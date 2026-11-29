@@ -17,6 +17,7 @@ import { ImageButton } from './Lightbox'
 import { ErrorBoundary } from './ErrorBoundary'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { SideChatActionCard } from './side-chat/SideChatTurnActions'
+import { remarkSoftBreaks } from '../lib/remark-soft-breaks'
 
 const MermaidDiagram = lazy(() =>
   import('./MermaidDiagram').then((m) => ({ default: m.MermaidDiagram }))
@@ -531,9 +532,17 @@ export interface MarkdownProps {
    * a document whose HTML is layout, not content.
    */
   stripHtml?: boolean
+  /**
+   * Keep the writer's line breaks: one newline renders as a `<br>`, the way it
+   * was typed. CommonMark reads a soft line ending as a space, which is right
+   * for a reply and wrong for the reader's own prompt — `UserMessage` opts in.
+   */
+  breaks?: boolean
 }
 
 const REMARK_PLUGINS = [remarkGfm]
+/** `breaks` on: the reader's own newlines survive the Markdown pass. */
+const REMARK_PLUGINS_BROKEN = [...REMARK_PLUGINS, remarkSoftBreaks]
 
 /** A Markdown tree node, as far as this module needs to see it. */
 interface MarkdownNode {
@@ -569,7 +578,8 @@ export const Markdown = memo(function Markdown({
   streaming = false,
   bare = false,
   resolveImage,
-  stripHtml = false
+  stripHtml = false,
+  breaks = false
 }: MarkdownProps) {
   const rawSearchQuery = useSearchQuery()
   const activeSearchQuery = useMemo(() => {
@@ -577,20 +587,24 @@ export const Markdown = memo(function Markdown({
     if (!trimmed) return ''
     return children.toLowerCase().includes(trimmed.toLowerCase()) ? rawSearchQuery : ''
   }, [rawSearchQuery, children])
+  // The array identity is what ReactMarkdown memoises the parsed tree by, so
+  // each combination is one constant rather than a list minted per render.
+  const plugins = breaks
+    ? REMARK_PLUGINS_BROKEN
+    : stripHtml
+      ? REMARK_PLUGINS_STRIPPED
+      : REMARK_PLUGINS
   const body = useMemo(
     () => (
       <SearchContext.Provider value={activeSearchQuery}>
         <ImageResolverContext.Provider value={resolveImage ?? null}>
-          <ReactMarkdown
-            remarkPlugins={stripHtml ? REMARK_PLUGINS_STRIPPED : REMARK_PLUGINS}
-            components={markdownComponents}
-          >
+          <ReactMarkdown remarkPlugins={plugins} components={markdownComponents}>
             {children}
           </ReactMarkdown>
         </ImageResolverContext.Provider>
       </SearchContext.Provider>
     ),
-    [children, resolveImage, stripHtml, activeSearchQuery]
+    [children, resolveImage, plugins, activeSearchQuery]
   )
   return (
     <ErrorBoundary inline scope="Markdown">

@@ -64,7 +64,10 @@ export const UserMessage = memo(function UserMessage({
             </div>
           ) : null}
           {item.text ? (
-            <Markdown>
+            // A prompt is quoted, not written: the lines the reader typed are
+            // the lines the bubble shows. A reply keeps the standard Markdown
+            // reading, where one newline inside a paragraph is a space.
+            <Markdown breaks>
               {item.images.length > 0 ? stripImageAnnotations(item.text) : item.text}
             </Markdown>
           ) : null}

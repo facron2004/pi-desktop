@@ -4162,6 +4162,12 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .composer__input {
+  /* The box grows with the prompt and then scrolls inside itself: five lines
+     is as tall as it gets, so a long prompt cannot push the conversation it
+     belongs to off the screen. Written as a line count (not a pixel height) so
+     a font-scale preset keeps the same number of visible lines; `Composer.tsx`
+     reads this resolved limit back instead of keeping its own constant. */
+  --composer-lines: 5;
   width: 100%;
   min-width: 0;
   border: none;
@@ -4171,7 +4177,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   padding: var(--sp-4) var(--sp-4) var(--sp-2);
   font-size: var(--text-md);
   line-height: var(--leading-composer);
-  max-height: 240px;
+  max-height: calc(var(--leading-composer) * var(--composer-lines) + var(--sp-4) + var(--sp-2));
   min-height: 48px;
   display: block;
 }

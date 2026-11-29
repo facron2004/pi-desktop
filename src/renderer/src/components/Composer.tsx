@@ -187,6 +187,20 @@ function detectMention(text: string, cursor: number): MentionMatch | null {
   return { query, start: at, cursor }
 }
 
+/**
+ * The height at which the box stops growing.
+ *
+ * The box grows with the prompt and then scrolls inside itself, so a long
+ * prompt cannot push the conversation it belongs to off the screen. The limit
+ * is the stylesheet's `max-height`, written as a line count so a font-scale
+ * preset keeps the same number of visible lines; reading it back leaves one
+ * number rather than a token and a constant that drift apart.
+ */
+function composerMaxHeight(node: HTMLTextAreaElement): number {
+  const limit = Number.parseFloat(getComputedStyle(node).maxHeight)
+  return Number.isFinite(limit) && limit > 0 ? limit : Number.POSITIVE_INFINITY
+}
+
 export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: () => void }) {
   // The composer follows the conversation scope it is rendered in. Without a
   // provider that scope is the main conversation, and its slice reads exactly
@@ -784,7 +798,9 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     newlines: number
     width: number
     fontScale: number
-  }>({ height: 0, minHeight: 0, len: 0, newlines: 0, width: 0, fontScale })
+    /** The stylesheet's max height, cached until the box is measured again. */
+    cap: number
+  }>({ height: 0, minHeight: 0, len: 0, newlines: 0, width: 0, fontScale, cap: 0 })
   const [textareaLayoutVersion, setTextareaLayoutVersion] = useState(0)
 
   useEffect(() => {
@@ -814,6 +830,10 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     const prev = textareaSizeRef.current
     const width = node.clientWidth
     const sameBox = prev.width === width && prev.fontScale === fontScale
+    // The stylesheet owns the limit, so the line count and the font scale stay
+    // in one place. It is read again only when the box is measured again —
+    // typing never asks for computed style.
+    const cap = sameBox && prev.cap > 0 ? prev.cap : composerMaxHeight(node)
     const caretAtEnd =
       document.activeElement === node &&
       node.selectionStart === text.length &&
@@ -838,7 +858,8 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         len: text.length,
         newlines,
         width,
-        fontScale
+        fontScale,
+        cap
       }
       return
     }
@@ -850,7 +871,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       text.length === prev.len + 1 &&
       newlines >= prev.newlines
     if (canOnlyGrow) {
-      if (prev.height >= 240) {
+      if (prev.height >= cap) {
         if (caretAtEnd) node.scrollTop = node.scrollHeight
         textareaSizeRef.current = {
           height: prev.height,
@@ -858,17 +879,18 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
           len: text.length,
           newlines,
           width,
-          fontScale
+          fontScale,
+          cap
         }
         return
       }
       const contentHeight = node.scrollHeight
-      const nextHeight = Math.min(contentHeight, 240)
+      const nextHeight = Math.min(contentHeight, cap)
       if (nextHeight > prev.height) {
         node.style.height = `${nextHeight}px`
-        node.style.overflowY = contentHeight > 240 ? 'auto' : 'hidden'
+        node.style.overflowY = contentHeight > cap ? 'auto' : 'hidden'
       }
-      if (contentHeight > 240 && caretAtEnd) {
+      if (contentHeight > cap && caretAtEnd) {
         node.scrollTop = contentHeight
       }
       textareaSizeRef.current = {
@@ -877,17 +899,18 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         len: text.length,
         newlines,
         width,
-        fontScale
+        fontScale,
+        cap
       }
       return
     }
     const previousScrollTop = node.scrollTop
     node.style.height = 'auto'
     const contentHeight = node.scrollHeight
-    const nextHeight = Math.min(contentHeight, 240)
+    const nextHeight = Math.min(contentHeight, cap)
     node.style.height = `${nextHeight}px`
-    node.style.overflowY = contentHeight > 240 ? 'auto' : 'hidden'
-    if (contentHeight > 240) {
+    node.style.overflowY = contentHeight > cap ? 'auto' : 'hidden'
+    if (contentHeight > cap) {
       node.scrollTop = caretAtEnd ? contentHeight : previousScrollTop
     }
     textareaSizeRef.current = {
@@ -896,7 +919,8 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       len: text.length,
       newlines,
       width,
-      fontScale
+      fontScale,
+      cap
     }
   }, [text, fontScale, inputPrompt, textareaLayoutVersion])
 
