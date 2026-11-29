@@ -38,8 +38,34 @@ export function TrayPopup() {
   }, [state])
 
   useEffect(() => {
+    if (state.theme === 'light' || state.theme === 'dark') {
+      document.documentElement.dataset.theme = state.theme
+    }
+  }, [state.theme])
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') window.pi.trayPopup.close()
+      if (event.key === 'Escape') {
+        window.pi.trayPopup.close()
+        return
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+      const items = [
+        ...(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])
+      ]
+      if (!items.length) return
+      event.preventDefault()
+      const active = document.activeElement
+      const index = items.findIndex((item) => item === active)
+      if (event.key === 'Home') {
+        items[0].focus()
+      } else if (event.key === 'End') {
+        items[items.length - 1].focus()
+      } else if (event.key === 'ArrowDown') {
+        items[index < 0 ? 0 : (index + 1) % items.length].focus()
+      } else {
+        items[index <= 0 ? items.length - 1 : index - 1].focus()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -53,8 +79,13 @@ export function TrayPopup() {
 
   return (
     <div className="tray" ref={rootRef}>
-      <div className="tray__card">
-        <button type="button" className="tray__row tray__row--action" onClick={() => window.pi.trayPopup.showWindow()}>
+      <div className="tray__card" role="menu" aria-label="Pi Desktop">
+        <button
+          type="button"
+          role="menuitem"
+          className="tray__row tray__row--action"
+          onClick={() => window.pi.trayPopup.showWindow()}
+        >
           <span className="tray__glyph" aria-hidden="true">
             <AppWindow size={14} strokeWidth={1.6} />
           </span>
@@ -69,6 +100,7 @@ export function TrayPopup() {
                 {state.running.map((item) => (
                   <button
                     type="button"
+                    role="menuitem"
                     className="tray__row tray__row--conversation"
                     key={item.key}
                     title={item.title}
@@ -86,6 +118,7 @@ export function TrayPopup() {
                 {state.recent.map((item) => (
                   <button
                     type="button"
+                    role="menuitem"
                     className="tray__row tray__row--conversation"
                     key={item.key}
                     title={item.title}
@@ -102,8 +135,13 @@ export function TrayPopup() {
           <div className="tray__empty">{state.labels.empty}</div>
         )}
 
-        <div className="tray__divider" />
-        <button type="button" className="tray__row tray__row--action tray__row--quit" onClick={() => window.pi.trayPopup.quit()}>
+        <div className="tray__divider" role="separator" />
+        <button
+          type="button"
+          role="menuitem"
+          className="tray__row tray__row--action tray__row--quit"
+          onClick={() => window.pi.trayPopup.quit()}
+        >
           <span className="tray__glyph" aria-hidden="true">
             <Power size={14} strokeWidth={1.6} />
           </span>

@@ -26,6 +26,26 @@ const RESOURCE_NAME_RE = /^[a-z0-9][a-z0-9-]{1,63}$/
 const RESOURCE_NAME_MAX = 64
 const RESOURCE_DESCRIPTION_MAX = 1024
 
+const SUBAGENT_STATUS_LABEL: Record<string, string> = {
+  proposed: 'Not run',
+  queued: 'Queued',
+  running: 'Running',
+  dispatched: 'Dispatched',
+  completed: 'Completed',
+  failed: 'Failed',
+  aborted: 'Stopped',
+  timed_out: 'Timed out'
+}
+
+const THINKING_LEVEL_LABEL: Record<string, string> = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Xhigh'
+}
+
 export type CreateMode = 'github' | 'npm' | 'custom'
 type ManageFilter = 'plugin' | 'skill' | 'mcp' | 'subagent'
 type PendingInstall = { mode: 'github' | 'npm'; value: string }
@@ -932,7 +952,9 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
                     <span className="settings-card__title">{t('Subagent reasoning effort')}</span>
                   </div>
                   <span className="marketplace-manage__source">
-                    {settings.subagentThinking || t('Follow the conversation')}
+                    {settings.subagentThinking
+                      ? t(THINKING_LEVEL_LABEL[settings.subagentThinking] ?? settings.subagentThinking)
+                      : t('Follow the conversation')}
                   </span>
                 </div>
               </div>
@@ -943,7 +965,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
                       <div className="settings-card__title-row">
                         <Bot size={13} />
                         <span className="settings-card__title">{task.task}</span>
-                        <span className="settings-tag">{task.status}</span>
+                        <span className="settings-tag">{t(SUBAGENT_STATUS_LABEL[task.status] ?? task.status)}</span>
                       </div>
                       {task.cwd ? (
                         <span className="marketplace-manage__source" title={task.cwd}>{task.cwd}</span>

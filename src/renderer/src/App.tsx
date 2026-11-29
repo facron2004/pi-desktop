@@ -16,7 +16,8 @@ import {
   PanelRight,
   PanelRightClose,
   PanelRightOpen,
-  Pencil
+  Pencil,
+  Search
 } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
 import { applyAppearance, useAppStore } from './store/useAppStore'
@@ -194,6 +195,7 @@ export default function App() {
   // The Files page's tree aside. The panel header owns its toggle, so the
   // control stays put whether the tree is open or folded away.
   const [fileTreeOpen, setFileTreeOpen] = useState(true)
+  const [filesTextSearchOpen, setFilesTextSearchOpen] = useState(false)
   // Keep the panel mounted after its first open. Collapsing it only hides the
   // column: the tabs, the browser page and the terminal stay alive underneath,
   // and opening the panel again shows the same pages. Unmounting here is what
@@ -502,11 +504,11 @@ export default function App() {
   const openAbout = useCallback(() => openSettings('about'), [openSettings])
   /**
    * The conversation search belongs to `Thread`, which owns the query and the
-   * hits. The menu asks for it through the same keyboard door the chord uses,
-   * so there is still one implementation of "search this conversation".
+   * hits. Dispatching a custom event works regardless of custom shortcut
+   * bindings or macOS/Windows modifier keys.
    */
   const searchConversation = useCallback(() => {
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }))
+    window.dispatchEvent(new CustomEvent('pi:search-conversation'))
   }, [])
   const closeChanges = useCallback(() => {
     // A close the reader aimed at (the panel's own X, Escape, its last page, the
@@ -534,6 +536,7 @@ export default function App() {
     setDeskPage(null)
     setPanelView(view)
     setInspectorFile(null)
+    if (view !== 'files') setFilesTextSearchOpen(false)
     setChangesOpen(true)
   }, [setDeskPage])
   const openChanges = useCallback(() => openInspector('changes'), [openInspector])
@@ -615,7 +618,10 @@ export default function App() {
     setPanelView(view)
     // The Files page keeps the open file while the reader visits
     // another page; its tree is the way back to the same preview.
-    if (view !== 'files') setInspectorFile(null)
+    if (view !== 'files') {
+      setInspectorFile(null)
+      setFilesTextSearchOpen(false)
+    }
   }, [])
   const handlePanelResizeEnd = useCallback(
     (width: number) => {
@@ -625,6 +631,7 @@ export default function App() {
     [updateSettings]
   )
   const toggleFileTree = useCallback(() => setFileTreeOpen((open) => !open), [])
+  const toggleFilesTextSearch = useCallback(() => setFilesTextSearchOpen((open) => !open), [])
   const handleSidebarResizeEnd = useCallback(
     (nextWidth: number) => {
       setDraggedSidebar(null)
@@ -633,24 +640,41 @@ export default function App() {
     [updateSettings]
   )
   const togglePanelFromCorner = useCallback(() => {
-    if (changesOpen) setChangesOpen(false)
-    else openInspector('start')
-  }, [changesOpen, openInspector])
+    if (changesOpen) {
+      closeChanges()
+      return
+    }
+    setDeskPage(null)
+    setChangesOpen(true)
+  }, [changesOpen, closeChanges, setDeskPage])
   const filesPanelAction = useMemo(
     () => (
-      <button
-        type="button"
-        className="tool-panel__action"
-        aria-label={fileTreeOpen ? t('Hide file tree') : t('Show file tree')}
-        title={fileTreeOpen ? t('Hide file tree') : t('Show file tree')}
-        aria-pressed={fileTreeOpen}
-        data-active={fileTreeOpen || undefined}
-        onClick={toggleFileTree}
-      >
-        <FolderTree size={16} strokeWidth={1.7} />
-      </button>
+      <>
+        <button
+          type="button"
+          className="tool-panel__action"
+          aria-label={t('Search inside the project files')}
+          title={t('Search inside the project files')}
+          aria-pressed={filesTextSearchOpen}
+          data-active={filesTextSearchOpen || undefined}
+          onClick={toggleFilesTextSearch}
+        >
+          <Search size={15} strokeWidth={1.7} />
+        </button>
+        <button
+          type="button"
+          className="tool-panel__action"
+          aria-label={fileTreeOpen ? t('Hide file tree') : t('Show file tree')}
+          title={fileTreeOpen ? t('Hide file tree') : t('Show file tree')}
+          aria-pressed={fileTreeOpen}
+          data-active={fileTreeOpen || undefined}
+          onClick={toggleFileTree}
+        >
+          <FolderTree size={16} strokeWidth={1.7} />
+        </button>
+      </>
     ),
-    [fileTreeOpen, t, toggleFileTree]
+    [fileTreeOpen, filesTextSearchOpen, t, toggleFileTree, toggleFilesTextSearch]
   )
   const launcherShell = useMemo<LauncherShell>(
     () => ({
@@ -842,6 +866,11 @@ export default function App() {
         if (settingsOpen && matches('open-settings')) {
           event.preventDefault()
           closeSettings()
+          return
+        }
+        if (document.getElementById('conversation-search-dialog') && matches('search-chats')) {
+          event.preventDefault()
+          window.dispatchEvent(new CustomEvent('pi:close-search-dialog'))
           return
         }
         return
@@ -1392,6 +1421,8 @@ export default function App() {
                   onOpenFile={setInspectorFile}
                   onClose={closeChanges}
                   fileTreeOpen={fileTreeOpen}
+                  textSearchOpen={filesTextSearchOpen}
+                  onTextSearchOpenChange={setFilesTextSearchOpen}
                 />
               ) : null}
             </Suspense>

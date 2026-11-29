@@ -6,7 +6,7 @@ import {
   Columns2,
   Copy,
   Ellipsis,
-  FileWarning,
+  FolderOpen,
   GitCommit,
   MessageSquarePlus,
   Minus,
@@ -488,6 +488,7 @@ export function ReviewView({
                 expandAll={expandAll}
                 onExpandAllChange={setExpandAll}
                 onOpen={() => onOpenFile({ path: selectedLocation })}
+                onOpenLine={(line) => onOpenFile({ path: selectedLocation, line })}
                 onReveal={() => void window.pi.fs.reveal(selectedLocation)}
                 onToggleStage={() => void toggleStage(selectedFile)}
                 onCopyPatch={() => void copyPatch(selectedFile.path)}
@@ -660,6 +661,7 @@ function ReviewFileDetail({
   expandAll,
   onExpandAllChange,
   onOpen,
+  onOpenLine,
   onReveal,
   onToggleStage,
   onCopyPatch,
@@ -675,6 +677,7 @@ function ReviewFileDetail({
   expandAll: boolean | undefined
   onExpandAllChange: (value: boolean | undefined) => void
   onOpen: () => void
+  onOpenLine: (line: number) => void
   onReveal: () => void
   onToggleStage: () => void
   onCopyPatch: () => void
@@ -742,7 +745,7 @@ function ReviewFileDetail({
                 <SquareArrowOutUpRight size={13} /> {t('Open the file')}
               </button>
               <button className="popover__item" role="menuitem" onClick={() => { close(); onReveal() }}>
-                <FileWarning size={13} /> {t('Reveal in the file manager')}
+                <FolderOpen size={13} /> {t('Reveal in the file manager')}
               </button>
               {file.untracked ? null : (
                 <button className="popover__item" role="menuitem" onClick={() => { close(); onRevert() }}>
@@ -784,6 +787,7 @@ function ReviewFileDetail({
             <DiffView
               diffs={blocks}
               mode={split ? 'split' : 'unified'}
+              onOpenLine={onOpenLine}
               patchPath={file.path}
               revertPath={file.untracked ? undefined : file.path}
               revertRoot={expectedRoot}

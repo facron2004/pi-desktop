@@ -132,12 +132,22 @@ export function ImageViewer({
 
   const stepZoom = (direction: 1 | -1) => {
     const current = zoom === 'fit' ? 1 : zoom
-    const next = ZOOM_STEPS.find((step) => (direction > 0 ? step > current : step < current))
+    let next: number | undefined
+    if (direction > 0) {
+      next = ZOOM_STEPS.find((step) => step > current)
+    } else {
+      for (let i = ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+        if (ZOOM_STEPS[i] < current) {
+          next = ZOOM_STEPS[i]
+          break
+        }
+      }
+    }
     setZoom(next ?? (direction > 0 ? ZOOM_STEPS[ZOOM_STEPS.length - 1] : ZOOM_STEPS[0]))
   }
 
   const saveCopy = async () => {
-    const payload = source ? imagePayloadOf(source.data) : null
+    const payload = activeSource ? imagePayloadOf(activeSource) : null
     if (!payload) return
     try {
       const saved = await window.pi.fs.saveImage(payload.data, payload.mimeType)
@@ -298,6 +308,7 @@ export function ImageViewer({
           <button
             className="icon-btn"
             onClick={() => void saveCopy()}
+            disabled={!activeSource}
             aria-label={t('Save a copy')}
             title={t('Save a copy')}
           >

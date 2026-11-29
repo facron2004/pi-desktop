@@ -7,12 +7,16 @@
  */
 
 .search-dialog-layer {
-  position: absolute;
-  inset: 0;
+  position: fixed;
+  top: var(--titlebar-h);
+  right: 0;
+  bottom: 0;
+  left: calc(var(--sidebar-track, 0px) + var(--shell-inset, 0px));
   z-index: var(--z-modal);
   display: grid;
   place-items: center;
   padding: var(--sp-6);
+  -webkit-app-region: no-drag;
 }
 
 .modal.search-dialog {

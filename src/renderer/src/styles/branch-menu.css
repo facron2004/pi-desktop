@@ -112,6 +112,18 @@
   border-radius: var(--r-xs);
 }
 
+.branch-menu__branch {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-hair);
+  min-width: 0;
+}
+
+.branch-menu__branch .branch-menu__row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .branch-menu__row {
   display: flex;
   align-items: center;
@@ -134,7 +146,8 @@
 }
 
 .branch-menu__row:hover:not(:disabled),
-.branch-menu__row[data-current='true'] {
+.branch-menu__row[data-current='true'],
+.branch-menu__row[data-highlighted='true'] {
   background: var(--bg-hover);
 }
 
@@ -167,6 +180,7 @@
   gap: 2.5px;
   height: 16px;
   padding: 0 4.5px;
+  border: none;
   border-radius: var(--r-xs);
   background: var(--accent-soft);
   color: var(--accent);
@@ -180,6 +194,11 @@
 
 .branch-menu__changes-badge:hover {
   opacity: 0.8;
+}
+
+.branch-menu__changes-badge:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 .branch-menu__meta {
@@ -220,6 +239,31 @@
   color: var(--text-faint);
   font-size: var(--text-2xs);
   line-height: 1.4;
+}
+
+.branch-menu__note--error {
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.branch-menu__retry {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.branch-menu__retry:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.branch-menu__retry:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* Bottom Actions */
@@ -396,7 +440,7 @@
 }
 
 /* The dirty count on a worktree row is a reading, not a button. */
-.branch-menu__list .branch-menu__changes-badge:not([role]) {
+.branch-menu__list span.branch-menu__changes-badge:not([role]) {
   cursor: default;
 }
 

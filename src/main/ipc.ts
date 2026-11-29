@@ -16,6 +16,7 @@ import path from 'node:path'
 import type {
   SessionExportResult,
   SessionHydrationResult,
+  AppEditCommand,
   AppInfo,
   AppUpdateProgress,
   AppSettings,
@@ -61,7 +62,7 @@ import type {
   Workspace
 } from '@shared/types'
 import { generateImages } from './image-generation'
-import { isQuitting, setTrayConversations } from './tray'
+import { isQuitting, setTrayConversations, setTrayTheme } from './tray'
 import {
   APP_RELEASE_PAGE_URL,
   checkAppVersion,
@@ -1417,6 +1418,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(
     'app:setTheme',
     (_event, theme: 'dark' | 'light', colors?: { color: string; symbolColor: string }) => {
+      if (theme === 'dark' || theme === 'light') setTrayTheme(theme)
       const window = getWindow()
       if (!window || window.isDestroyed() || process.platform === 'darwin') return
       // Fall back to the theme default when the renderer could not resolve a
@@ -1462,6 +1464,45 @@ export function registerIpc(context: IpcContext): void {
       window.setClosable(closable)
     } catch {
       /* the platform may not expose these toggles */
+    }
+  })
+
+  const ALLOWED_EDIT_COMMANDS = new Set<AppEditCommand>([
+    'undo',
+    'redo',
+    'cut',
+    'copy',
+    'paste',
+    'delete',
+    'selectAll'
+  ])
+
+  ipcMain.handle('app:editCommand', (event, command: unknown) => {
+    if (typeof command !== 'string' || !ALLOWED_EDIT_COMMANDS.has(command as AppEditCommand)) return
+    const sender = event.sender
+    if (!sender || sender.isDestroyed()) return
+    switch (command as AppEditCommand) {
+      case 'undo':
+        sender.undo()
+        break
+      case 'redo':
+        sender.redo()
+        break
+      case 'cut':
+        sender.cut()
+        break
+      case 'copy':
+        sender.copy()
+        break
+      case 'paste':
+        sender.paste()
+        break
+      case 'delete':
+        sender.delete()
+        break
+      case 'selectAll':
+        sender.selectAll()
+        break
     }
   })
 
@@ -1768,7 +1809,7 @@ export function registerIpc(context: IpcContext): void {
         })
       }
     }
-    if ('trayPersistent' in patch || 'language' in patch) context.syncTray?.()
+    if ('trayPersistent' in patch || 'language' in patch || 'theme' in patch) context.syncTray?.()
     // Other saves can finish while this request is waiting for Pi's settings.
     return 'thinkingLevel' in patch ? settings.get() : next
   })

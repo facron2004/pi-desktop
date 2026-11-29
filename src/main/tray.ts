@@ -129,7 +129,8 @@ function currentState(): TrayPopupState {
   return {
     running,
     recent,
-    labels: popupLabels(lastOptions?.language)
+    labels: popupLabels(lastOptions?.language),
+    theme: lastOptions?.theme ?? 'dark'
   }
 }
 
@@ -149,6 +150,13 @@ export function setTrayConversations(list: import('@shared/types').TrayConversat
   conversations = Array.isArray(list)
     ? list.slice(0, MAX_RUNNING + MAX_RECENT + 4)
     : []
+  sendToPopup('tray-popup:state', currentState())
+}
+
+/** Update the reused popup's theme as soon as the main window switches appearance. */
+export function setTrayTheme(theme: 'dark' | 'light'): void {
+  if (!lastOptions || lastOptions.theme === theme) return
+  lastOptions = { ...lastOptions, theme }
   sendToPopup('tray-popup:state', currentState())
 }
 
@@ -231,7 +239,10 @@ function createPopup(): boolean {
     // milliseconds when it arrives at all, so a short grace period keeps a
     // popup that never got focus from staying on screen forever.
     if (!everFocused && Date.now() - shownAt < BLUR_GRACE_MS) return
-    if (popup === created && !created.isDestroyed() && created.isVisible()) created.hide()
+    if (popup === created && !created.isDestroyed() && created.isVisible()) {
+      everFocused = false
+      created.hide()
+    }
   })
   created.once('ready-to-show', () => {
     ready = true
@@ -256,6 +267,7 @@ function showPopup(): void {
   if (!createPopup()) return
   if (!popup || popup.isDestroyed()) return
   if (popup.isVisible()) {
+    everFocused = false
     popup.hide()
     return
   }
@@ -267,22 +279,26 @@ function showPopup(): void {
   }
   sendToPopup('tray-popup:state', currentState())
   positionPopup()
+  // Reset per-open focus state so the blur grace window protects every reopen,
+  // not only the very first time the popup is shown.
+  everFocused = false
   shownAt = Date.now()
   popup.show()
   popup.focus()
 }
 
 function hidePopup(): void {
+  everFocused = false
   if (!popup || popup.isDestroyed()) return
   if (popup.isVisible()) popup.hide()
 }
 
 /**
- * Keep an already-open popup in sync with a settings change. Called after the
+ * Keep an already-created popup in sync with a settings change. Called after the
  * options are updated in `syncTray`.
  */
 function refreshPopup(): void {
-  if (!popup || popup.isDestroyed() || !popup.isVisible()) return
+  if (!popup || popup.isDestroyed() || !ready) return
   sendToPopup('tray-popup:state', currentState())
 }
 

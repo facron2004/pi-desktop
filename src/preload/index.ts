@@ -15,6 +15,7 @@ import type {
   SessionExportResult,
   SessionHydrationResult,
   SettingsPatchBaseline,
+  AppEditCommand,
   AppInfo,
   AppUpdateProgress,
   AppSettings,
@@ -108,6 +109,8 @@ const bridge: PiDesktopBridge = {
     ): Promise<void> => ipcRenderer.invoke('app:setTheme', theme, colors),
     setWindowClosable: (closable: boolean): Promise<void> =>
       ipcRenderer.invoke('app:setWindowClosable', closable),
+    editCommand: (command: AppEditCommand): Promise<void> =>
+      ipcRenderer.invoke('app:editCommand', command),
     getSystemFonts: (): Promise<string[]> => ipcRenderer.invoke('app:getSystemFonts'),
     emojiFont: (): Promise<Uint8Array | null> => ipcRenderer.invoke('app:emojiFont'),
     checkUpdate: (): Promise<VersionCheckResult> => ipcRenderer.invoke('app:checkUpdate'),
