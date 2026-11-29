@@ -48,7 +48,7 @@ export function ThreadErrorBanner({ message, onDismiss }: ThreadErrorBannerProps
     <div className="thread-error-banner" role="alert">
       <div className="thread-error-banner__content">
         <CircleAlert size={16} className="thread-error-banner__icon" aria-hidden="true" />
-        <span className="thread-error-banner__text" title={message}>{t(message)}</span>
+        <span className="thread-error-banner__text" title={t(message)}>{t(message)}</span>
       </div>
       {onDismiss ? (
         <div className="thread-error-banner__actions">

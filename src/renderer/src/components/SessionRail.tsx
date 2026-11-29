@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react'
+import { memo, useId, useMemo } from 'react'
 import type { Turn } from '../lib/turns'
 import type { UserItem } from '../lib/thread'
 import { useT } from '../lib/i18n'
@@ -98,7 +98,7 @@ const SessionRailMarker = memo(function SessionRailMarker({
     [turn.user, t]
   )
   const response = responsePreview(turn)
-  const tooltipId = `session-turn-${index}`
+  const tooltipId = useId()
 
   return (
     <button

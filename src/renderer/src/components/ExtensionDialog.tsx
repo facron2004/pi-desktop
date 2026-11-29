@@ -278,6 +278,13 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
     return () => window.clearInterval(timer)
   }, [request?.id, request?.timeout])
 
+  useEffect(() => {
+    if (request?.method !== 'select' || !selected) return
+    optionsRef.current
+      ?.querySelector<HTMLElement>('[data-active="true"]')
+      ?.scrollIntoView({ block: 'nearest' })
+  }, [request?.method, selected])
+
   const timeoutNote = useMemo(() => {
     if (!request?.timeout) return null
     if (remaining === null) return t('Pi resolves this on its own')
@@ -523,13 +530,27 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return
               const options = request.options ?? []
-              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              if (
+                event.key === 'ArrowDown' ||
+                event.key === 'ArrowUp' ||
+                event.key === 'Home' ||
+                event.key === 'End'
+              ) {
+                if (options.length === 0) return
                 event.preventDefault()
                 const index = options.indexOf(selected ?? '')
                 const next =
-                  event.key === 'ArrowDown'
-                    ? Math.min(options.length - 1, index + 1)
-                    : Math.max(0, index - 1)
+                  event.key === 'Home'
+                    ? 0
+                    : event.key === 'End'
+                      ? options.length - 1
+                      : event.key === 'ArrowDown'
+                        ? index < 0
+                          ? 0
+                          : Math.min(options.length - 1, index + 1)
+                        : index < 0
+                          ? options.length - 1
+                          : Math.max(0, index - 1)
                 setSelected(options[next])
                 setCustom('')
                 return
@@ -543,14 +564,17 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
             {(request.options ?? []).map((option, index) => (
               <button
                 key={option}
+                type="button"
                 id={`extension-option-${index}`}
                 role="option"
+                tabIndex={-1}
                 aria-selected={selected === option}
                 className="modal__option"
                 data-active={selected === option}
                 onClick={() => {
                   setSelected(option)
                   setCustom('')
+                  optionsRef.current?.focus({ preventScroll: true })
                 }}
                 onDoubleClick={() => void respondUi({ value: option }, uiTarget)}
               >

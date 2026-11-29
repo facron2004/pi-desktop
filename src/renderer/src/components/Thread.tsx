@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, List, MessagesSquare, Search, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
@@ -315,13 +315,39 @@ export const Thread = memo(function Thread() {
   const deferredSearchQuery = useDeferredValue(searchOpen ? query : '')
   const [hitIndex, setHitIndex] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const searchResultsId = useId()
+  const searchReturnFocusRef = useRef<HTMLElement | null>(null)
+  const searchJumpedRef = useRef(false)
   const jumpHitIndexRef = useRef<number | null>(null)
   const pendingJumpTargetRef = useRef<{ turnId: string; query: string } | null>(null)
 
+  const openSearch = useCallback(() => {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && !active.closest('.thread-search')) {
+      searchReturnFocusRef.current = active
+    }
+    setSearchOpen(true)
+    requestAnimationFrame(() => searchInputRef.current?.focus())
+  }, [])
+
   const closeSearch = useCallback(() => {
+    const active = document.activeElement
+    const insideSearch = active instanceof HTMLElement && Boolean(active.closest('.thread-search'))
+    const returnTo = searchReturnFocusRef.current
+    searchReturnFocusRef.current = null
+    searchJumpedRef.current = false
     setSearchOpen(false)
     setSearchResultsOpen(false)
     setQuery('')
+    if (insideSearch) {
+      requestAnimationFrame(() => {
+        if (returnTo && returnTo !== document.body && returnTo.isConnected && !returnTo.closest('[inert]')) {
+          returnTo.focus({ preventScroll: true })
+          return
+        }
+        scrollRef.current?.focus({ preventScroll: true })
+      })
+    }
   }, [])
 
   const turns = useMemo(() => buildTurns(items), [items])
@@ -568,7 +594,12 @@ export const Thread = memo(function Thread() {
     }
   }, [])
   useEffect(() => {
-    if (hits.length === 0) setSearchResultsOpen(false)
+    if (hits.length === 0) {
+      setSearchResultsOpen(false)
+      setHitIndex(0)
+      return
+    }
+    setHitIndex((current) => Math.min(current, hits.length - 1))
   }, [hits.length])
 
   /**
@@ -743,7 +774,8 @@ export const Thread = memo(function Thread() {
     return () => observer.disconnect()
   }, [])
 
-  // `Ctrl+F` searches the conversation, the way every other editor does.
+  // `Ctrl+F` (and the View menu's `pi:search-conversation` event) searches the
+  // conversation, the way every other editor does.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (document.querySelector('[aria-modal="true"]')) return
@@ -755,8 +787,7 @@ export const Thread = memo(function Thread() {
         // what `Ctrl+F` means and the draft survives a focus move.
         if (isEditingField(document.activeElement)) return
         event.preventDefault()
-        setSearchOpen(true)
-        requestAnimationFrame(() => searchInputRef.current?.focus())
+        openSearch()
         return
       }
       if (event.key === 'Escape' && searchOpen) {
@@ -764,13 +795,23 @@ export const Thread = memo(function Thread() {
         closeSearch()
       }
     }
+    const onSearchConversation = () => {
+      if (document.querySelector('[aria-modal="true"]')) return
+      if (focusIsInSideSurface() !== isSideSurface) return
+      openSearch()
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isSideSurface, searchOpen, closeSearch, shortcutBindings])
+    window.addEventListener('pi:search-conversation', onSearchConversation)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('pi:search-conversation', onSearchConversation)
+    }
+  }, [isSideSurface, searchOpen, openSearch, closeSearch, shortcutBindings])
 
   useEffect(() => {
     const jumpHitIndex = jumpHitIndexRef.current
     jumpHitIndexRef.current = null
+    searchJumpedRef.current = jumpHitIndex !== null
     setHitIndex(jumpHitIndex ?? 0)
   }, [query])
 
@@ -860,7 +901,12 @@ export const Thread = memo(function Thread() {
   const stepHit = useCallback(
     (delta: number) => {
       if (hits.length === 0) return
-      const next = (hitIndex + delta + hits.length) % hits.length
+      const next = !searchJumpedRef.current
+        ? delta >= 0
+          ? 0
+          : hits.length - 1
+        : (hitIndex + delta + hits.length) % hits.length
+      searchJumpedRef.current = true
       setHitIndex(next)
       jumpToHit(hits[next])
     },
@@ -1025,6 +1071,7 @@ export const Thread = memo(function Thread() {
         : -1
       if (query === pendingJump.query) {
         jumpHitIndexRef.current = null
+        searchJumpedRef.current = Boolean(turnId)
         setHitIndex(Math.max(0, targetHitIndex))
       } else {
         jumpHitIndexRef.current = targetHitIndex >= 0 ? targetHitIndex : null
@@ -1141,6 +1188,7 @@ export const Thread = memo(function Thread() {
                 : ''}
             </span>
             <button
+              type="button"
               className="icon-btn thread-search__previous"
               title={t('Previous match (Shift+Enter)')}
               aria-label={t('Previous match (Shift+Enter)')}
@@ -1150,6 +1198,7 @@ export const Thread = memo(function Thread() {
               <ChevronUp size={14} />
             </button>
             <button
+              type="button"
               className="icon-btn thread-search__next"
               title={t('Next match (Enter)')}
               aria-label={t('Next match (Enter)')}
@@ -1159,17 +1208,19 @@ export const Thread = memo(function Thread() {
               <ChevronDown size={14} />
             </button>
             <button
+              type="button"
               className="icon-btn thread-search__toggle"
               title={t(searchResultsOpen ? 'Hide search results' : 'Show search results')}
               aria-label={t(searchResultsOpen ? 'Hide search results' : 'Show search results')}
               aria-expanded={searchResultsOpen}
-              aria-controls="thread-search-results"
+              aria-controls={searchResultsOpen && hits.length > 0 ? searchResultsId : undefined}
               disabled={hits.length === 0}
               onClick={() => setSearchResultsOpen((open) => !open)}
             >
               <List size={14} />
             </button>
             <button
+              type="button"
               className="icon-btn"
               title={t('Close search')}
               aria-label={t('Close search')}
@@ -1180,21 +1231,23 @@ export const Thread = memo(function Thread() {
           </div>
 
           {searchResultsOpen && hits.length > 0 ? (
-            <div className="thread-search__results" id="thread-search-results">
-              {hits.slice(0, 6).map((hit, index) => {
+            <div className="thread-search__results" id={searchResultsId}>
+              {hits.map((hit, index) => {
                 const [before, match, after] = splitSnippet(hit.snippet, query)
                 return (
                   <button
                     key={hit.key}
+                    type="button"
                     className="thread-search__hit"
                     data-active={index === hitIndex}
                     aria-current={index === hitIndex ? 'location' : undefined}
                     onClick={() => {
+                      searchJumpedRef.current = true
                       setHitIndex(index)
                       jumpToHit(hit)
                     }}
                   >
-                    <span className="thread-search__source">{hit.source}</span>
+                    <span className="thread-search__source">{t(hit.source)}</span>
                     <span className="thread-search__snippet">
                       {before}
                       <mark>{match}</mark>
@@ -1519,14 +1572,14 @@ const ThreadTurnView = memo(function ThreadTurnView({
           : undefined
   const replySettled = lastAssistant && !lastAssistant.streaming && (!isLastTurn || run.settled)
   const liveTail = isLastTurn && !run.settled
-  const { autoFoldProcess, askSideChat, surface } = useThreadEnv()
+  const { autoFoldProcess, askSideChat, surface, workspacePath } = useThreadEnv()
   const processId = `turn-${turn.id}`
   const [manualProcessOpen, setManualProcessOpen] = useConversationValue(
     `${threadKey}\0${processId}`,
     () => readProcessOpen(threadKey, processId)
   )
   const query = useSearchQuery().trim().toLowerCase()
-  const searchMatch = Boolean(query) && findMatches(searchableChunks([turn]), query, 1).length > 0
+  const searchMatch = Boolean(query) && findMatches(searchableChunks([turn], workspacePath), query, 1).length > 0
   const failed = outcome?.outcome === 'failed'
   // A settled turn is a summary plus its answer: with auto-fold on, the tool
   // rows, commentary and thinking are one fold behind the run summary, so the
@@ -1825,6 +1878,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                     type="button"
                     className="assistant__copy"
                     onClick={() => onCopy(lastAssistant.id, replyText)}
+                    title={t(replyCopied ? 'Copied' : 'Copy this answer')}
                     aria-label={t(replyCopied ? 'Copied' : 'Copy this answer')}
                   >
                     {replyCopied ? (

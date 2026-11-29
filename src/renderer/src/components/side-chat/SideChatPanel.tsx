@@ -38,11 +38,14 @@ export const SideChatPanel = memo(function SideChatPanel({
   request
 }: SideChatPanelProps) {
   const sideSessionKey = useAppStore((state) => state.sideSessionKey)
-  const hasItems = useAppStore((state) => {
+  const showThread = useAppStore((state) => {
     const key = state.sideSessionKey
     if (!key) return false
+    if (state.hydratingSessions?.[key]) return true
     const thread = state.threads[key]
-    return Boolean(thread && thread.items.length > 0)
+    if (!thread) return false
+    const runOpen = thread.isStreaming || !thread.run.settled
+    return thread.items.length > 0 || runOpen || Boolean(thread.error)
   })
   const references = useAppStore((state) => {
     const key = state.sideSessionKey
@@ -157,7 +160,7 @@ export const SideChatPanel = memo(function SideChatPanel({
           onRunPreset={handleRunPreset}
           onClear={handleClear}
         />
-        {hasItems ? <Thread /> : <SideChatEmptyState onSelectPreset={handleRunPreset} />}
+        {showThread ? <Thread /> : <SideChatEmptyState onSelectPreset={handleRunPreset} />}
         {references.length > 0 ? (
           <div className="side-chat__refs side-chat__refs-tray">
             {references.map((reference) => (

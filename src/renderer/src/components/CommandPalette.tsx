@@ -35,7 +35,17 @@ export function CommandPalette({
   }, [activeIndex])
 
   return (
-    <div className="palette" ref={listRef} id={id} role="listbox" aria-label={t('Commands')} aria-busy={loading}>
+    <div
+      className="palette"
+      ref={listRef}
+      id={id}
+      role="listbox"
+      aria-label={t('Commands')}
+      aria-busy={loading}
+      // Keep focus in the composer textarea while clicking options or dragging
+      // the list scrollbar, so onBlur does not dismiss the popup mid-gesture.
+      onMouseDown={(event) => event.preventDefault()}
+    >
       <div className="palette__head">
         <CommandIcon size={12} />
         <span>
@@ -77,6 +87,7 @@ export function CommandPalette({
             return (
               <button
                 key={`${command.source}-${command.name}`}
+                type="button"
                 id={id ? `${id}-option-${index}` : undefined}
                 className="palette__item"
                 role="option"

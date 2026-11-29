@@ -14,7 +14,7 @@
    can cross into the thread; without this it prints its ticks over the panel.
    `visibility` keeps the rail's 22px in the thread layout, so restoring the
    panel does not reflow and move the reader's scroll position. */
-.app:has(.tool-panel--maximized) .session-rail {
+.app:has(.tool-panel--maximized) .main .session-rail {
   visibility: hidden;
 }
 
