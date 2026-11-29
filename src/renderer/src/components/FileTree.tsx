@@ -131,7 +131,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   const updateQuery = (next: string) => {
     searchVersion.current += 1
     const hasQuery = Boolean(next.trim())
-    if (hasQuery && openIndex === null) setOpenIndex(mode)
+    if (hasQuery && openIndex === null && indexChosen) setOpenIndex(mode)
     if (mode === 'all') {
       setMatches(hasQuery ? { entries: [], truncated: false } : null)
       setSearching(hasQuery)

@@ -174,7 +174,7 @@ test('item 7: search empty state, ArrowDown navigation, FileTree retry/IME, and 
 
   // FileTree surfaces failed directory reads with retry, auto-opens index when typing, and guards IME.
   assert.match(fileTree, /const \[failedDirs, setFailedDirs\] = useState<Set<string>>/)
-  assert.match(fileTree, /if \(hasQuery && openIndex === null\) setOpenIndex\(mode\)/)
+  assert.match(fileTree, /if \(hasQuery && openIndex === null && indexChosen\) setOpenIndex\(mode\)/)
   assert.match(fileTree, /t\('File read failed'\)/)
   assert.match(fileTree, /onRetry\(dir\)/)
   assert.match(fileTree, /if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return/)
