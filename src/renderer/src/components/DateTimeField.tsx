@@ -81,6 +81,7 @@ export function DateTimeField({
       align="left"
       width={mode === 'datetime' ? 400 : 232}
       className="datetime-field__popover"
+      focusPanel
       renderTrigger={({ open, toggle }) => (
         <button
           type="button"
@@ -96,7 +97,12 @@ export function DateTimeField({
       )}
     >
       {(close) => (
-        <div className="datetime-field" data-mode={mode}>
+        <div
+          className="datetime-field"
+          data-mode={mode}
+          role="dialog"
+          aria-label={mode === 'datetime' ? t('Date and time') : t('Time')}
+        >
           {mode === 'datetime' ? (
             <div className="datetime-field__calendar">
               <div className="datetime-field__month">

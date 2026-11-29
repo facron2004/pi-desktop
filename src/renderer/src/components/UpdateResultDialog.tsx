@@ -27,7 +27,7 @@ export function UpdateResultDialog() {
   const title = notice.kind === 'error' ? t('Check failed') : t('Up to date')
   const piCli = notice.kind === 'current' ? notice.piCli : undefined
   const body = notice.kind === 'error'
-    ? notice.error
+    ? t(notice.error)
     : piCli
       ? t('You are running the latest Pi Desktop version. A built-in service update is available in About settings.')
       : t('You are running the latest Pi Desktop version.')

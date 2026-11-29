@@ -4,36 +4,249 @@
   gap: 11px;
   margin: 18px 0 22px;
   padding: 13px 14px;
-  border: 1px solid color-mix(in srgb, var(--warning, #d7a44c) 35%, transparent);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--warning, #d7a44c) 8%, transparent);
-  color: var(--warning, #d7a44c);
+  border: 1px solid color-mix(in srgb, var(--status-warning) 35%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--status-warning) 8%, transparent);
+  color: var(--status-warning);
 }
 
-.remote-access-warning svg { flex: 0 0 auto; margin-top: 1px; }
-.remote-access-warning p { margin: 0; color: var(--text-secondary, #a6a8b0); font-size: 12px; line-height: 1.55; }
-.remote-access-pairing__content { display: flex; align-items: center; gap: 22px; padding: 4px 0 8px; }
-.remote-access-pairing__content > img { flex: 0 0 176px; border: 7px solid #fff; border-radius: 8px; image-rendering: pixelated; }
-.remote-access-pairing__info { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 8px; }
-.remote-access-pairing__info > strong { color: var(--text-primary, #e7e7e9); font-size: 13px; }
-.remote-access-pairing__info > span, .remote-access-pairing__info small, .remote-access-new-pairing > span { color: var(--text-secondary, #a6a8b0); font-size: 12px; line-height: 1.5; }
-.remote-access-expiry { color: var(--text-muted, #858791); font-size: 11px; }
-.remote-access-address { display: flex; max-width: 100%; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 5px; }
-.remote-access-address code { overflow: hidden; max-width: 100%; color: var(--text-primary, #e7e7e9); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
-.remote-access-address .btn { display: inline-flex; align-items: center; gap: 5px; }
-.remote-access-new-pairing { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding: 4px 0 8px; }
-.remote-access-new-pairing .btn { display: inline-flex; align-items: center; gap: 6px; }
-.remote-access-device { display: flex; align-items: center; gap: 10px; }
-.remote-access-device > svg { flex: 0 0 auto; color: var(--text-secondary, #a6a8b0); }
-.remote-access-device strong, .remote-access-device small { display: block; }
-.remote-access-device strong { color: var(--text-primary, #e7e7e9); font-size: 12px; font-weight: 550; }
-.remote-access-device small { margin-top: 3px; color: var(--text-muted, #858791); font-size: 10px; }
-.remote-access-revoke { color: var(--text-muted, #858791); }
-.remote-access-revoke:hover { color: var(--danger, #e97770); }
-.remote-access-empty { margin: 0; padding: 12px 0; color: var(--text-muted, #858791); font-size: 12px; }
-.remote-access-error { margin: 12px 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger, #e97770) 35%, transparent); border-radius: 9px; color: var(--danger, #e97770); font-size: 12px; line-height: 1.5; }
+.remote-access-warning svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.remote-access-warning p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.remote-access-pairing__content {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: var(--sp-1) 0 var(--sp-3);
+}
+
+/* A QR code needs a white quiet zone around its modules in both themes. */
+.remote-access-pairing__content > img {
+  flex: 0 0 176px;
+  border: 7px solid #ffffff;
+  border-radius: var(--r-sm);
+  image-rendering: pixelated;
+}
+
+.remote-access-pairing__info {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+
+.remote-access-pairing__info > strong {
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.remote-access-pairing__info > span,
+.remote-access-pairing__info small,
+.remote-access-new-pairing > span {
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.remote-access-expiry {
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.remote-access-address {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin-top: var(--sp-1);
+}
+
+.remote-access-address code {
+  overflow: hidden;
+  max-width: 100%;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-code-block);
+  line-height: var(--leading-code-block);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-access-address .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.remote-access-new-pairing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  padding: var(--sp-1) 0 var(--sp-3);
+}
+
+.remote-access-new-pairing .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.remote-access-device {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.remote-access-device > svg {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.remote-access-device strong,
+.remote-access-device small {
+  display: block;
+}
+
+.remote-access-device strong {
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-small);
+}
+
+.remote-access-device small {
+  margin-top: var(--sp-hair);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.remote-access-revoke {
+  color: var(--text-tertiary);
+}
+
+.remote-access-revoke:hover {
+  color: var(--status-danger);
+}
+
+.remote-access-empty {
+  margin: 0;
+  padding: var(--sp-4) 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.remote-access-error {
+  margin: var(--sp-4) 0;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid color-mix(in srgb, var(--status-danger) 35%, transparent);
+  border-radius: var(--r-md);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+/* ---- IM channels -------------------------------------------------- */
+
+.im-channel-row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.im-channel-test-result {
+  display: block;
+  margin-top: var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.im-channel-test-result[data-tone='error'] {
+  color: var(--status-danger);
+}
+
+.im-channel-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.im-channel-field {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.im-channel-field .input {
+  width: 100%;
+}
+
+.im-channel-field textarea.input {
+  height: auto;
+  min-height: 68px;
+  padding: var(--sp-2) var(--sp-4);
+  resize: vertical;
+  line-height: var(--leading-body);
+}
+
+.im-channel-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  cursor: pointer;
+}
+
+.im-channel-checkbox input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.im-channel-hint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.im-channel-form__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding-top: var(--sp-1);
+}
 
 @media (max-width: 720px) {
-  .remote-access-pairing__content { align-items: flex-start; flex-direction: column; }
-  .remote-access-pairing__content > img { align-self: center; }
+  .remote-access-pairing__content {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .remote-access-pairing__content > img {
+    align-self: center;
+  }
 }

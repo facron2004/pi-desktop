@@ -86,6 +86,8 @@ export function UsageSettings() {
   const t = useT()
 
   const [usageStats, setUsageStats] = useState<AggregatedUsageStats | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [selectedPeriod, setSelectedPeriod] = useState<'today' | 'week' | 'month' | 'allTime'>('today')
   const [hoveredDay, setHoveredDay] = useState<{
     day: DailyUsageStat
@@ -104,11 +106,18 @@ export function UsageSettings() {
   } | null>(null)
 
   const loadStats = useCallback(async () => {
+    setLoading(true)
+    setLoadError('')
     try {
       const res = await window.pi.sessions.usageStats()
       setUsageStats(res)
     } catch (err) {
       console.error('Failed to load usage stats:', err)
+      setLoadError(
+        err instanceof Error && err.message ? err.message : 'Could not load usage statistics'
+      )
+    } finally {
+      setLoading(false)
     }
   }, [settings.externalChatFolder])
 
@@ -254,6 +263,20 @@ export function UsageSettings() {
         title={t('Usage')}
         description={t('Global token consumption statistics and conversation activity across time horizons.')}
       />
+
+      {loadError ? (
+        <div className="usage-status" data-tone="error" role="alert">
+          <span>{t(loadError)}</span>
+          <button type="button" className="btn btn--sm" onClick={() => void loadStats()}>
+            {t('Try again')}
+          </button>
+        </div>
+      ) : loading && !usageStats ? (
+        <div className="usage-status" role="status">
+          <span className="spinner" aria-hidden="true" />
+          <span>{t('Loading…')}</span>
+        </div>
+      ) : null}
 
       <SettingsGroup title={t('Usage heatmap')}>
         <div
@@ -475,25 +498,27 @@ export function UsageSettings() {
 
       {/* Automation & context policy */}
       <SettingsGroup title={t('Automation & context policy')}>
-        <div className="field">
-          <div className="field__row settings-switch-row">
-            <Switch
-              checked={piState?.autoCompactionEnabled !== false}
-              onChange={(value) => void setAutoCompaction(value)}
-              label={t('Compact automatically')}
-            />
-            <span className="field__hint">{t('when the context window fills up')}</span>
+        <div className="settings-item-row">
+          <div className="settings-item-row__info">
+            <span className="settings-item-row__title">{t('Compact automatically')}</span>
+            <span className="settings-item-row__desc">{t('when the context window fills up')}</span>
           </div>
+          <Switch
+            checked={piState?.autoCompactionEnabled !== false}
+            onChange={(value) => void setAutoCompaction(value)}
+            label={t('Compact automatically')}
+          />
         </div>
-        <div className="field">
-          <div className="field__row settings-switch-row">
-            <Switch
-              checked={piState?.autoRetryEnabled !== false}
-              onChange={(value) => void setAutoRetry(value)}
-              label={t('Retry automatically')}
-            />
-            <span className="field__hint">{t('on transient provider errors')}</span>
+        <div className="settings-item-row">
+          <div className="settings-item-row__info">
+            <span className="settings-item-row__title">{t('Retry automatically')}</span>
+            <span className="settings-item-row__desc">{t('on transient provider errors')}</span>
           </div>
+          <Switch
+            checked={piState?.autoRetryEnabled !== false}
+            onChange={(value) => void setAutoRetry(value)}
+            label={t('Retry automatically')}
+          />
         </div>
       </SettingsGroup>
 

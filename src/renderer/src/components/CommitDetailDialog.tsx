@@ -136,7 +136,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
         return
       }
       setOpen(file.path)
-      if (diffs[file.path]) return
+      if (diffs[file.path] && diffs[file.path] !== 'error') return
       await loadFileDiff(file, worktreeMode)
     },
     [diffs, loadFileDiff, open, worktreeMode]
@@ -301,7 +301,14 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
           ) : state === 'error' || !detail ? (
             <div className="commit-detail__state" data-tone="error">
               <AlertTriangle size={13} />
-              {t('The commit could not be read.')}
+              <span>{t('The commit could not be read.')}</span>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => void load(currentHash)}
+              >
+                {t('Try again')}
+              </button>
             </div>
           ) : (
             <>
@@ -446,8 +453,16 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
                                 {t('Reading the changes…')}
                               </div>
                             ) : diff === 'error' ? (
-                              <div className="commit-detail__state">
-                                {t('Could not read the changes of this file.')}
+                              <div className="commit-detail__state" data-tone="error">
+                                <AlertTriangle size={12} />
+                                <span>{t('Could not read the changes of this file.')}</span>
+                                <button
+                                  type="button"
+                                  className="btn btn--sm"
+                                  onClick={() => void loadFileDiff(file, worktreeMode)}
+                                >
+                                  {t('Try again')}
+                                </button>
                               </div>
                             ) : diff.binary ? (
                               <div className="commit-detail__state">{t('Binary file changed.')}</div>

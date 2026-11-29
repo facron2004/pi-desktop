@@ -76,7 +76,7 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
                     className="icon-btn provider-models__expand"
                     type="button"
                     aria-expanded={expanded}
-                    aria-controls={detailsId}
+                    aria-controls={expanded ? detailsId : undefined}
                     aria-label={`${t(expanded ? 'Hide model configuration' : 'Show model configuration')}: ${model.id || t('New model')}`}
                     onClick={() => setOpen(current => {
                       const next = new Set(current)

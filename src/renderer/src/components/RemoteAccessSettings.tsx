@@ -3,22 +3,27 @@ import QRCode from 'qrcode'
 import { Copy, RefreshCw, ShieldOff, Smartphone, Wifi } from 'lucide-react'
 import type { RemoteAccessStatus } from '@shared/types'
 import { REMOTE_ACCESS_WARNING, useT } from '../lib/i18n'
+import { useAppStore } from '../store/useAppStore'
+import { ConfirmDialog } from './ConfirmDialog'
 import { Switch } from './Switch'
 import '../styles/remote-access-settings.css'
 
 export function RemoteAccessSettings() {
   const t = useT()
+  const showToast = useAppStore((state) => state.showToast)
   const [status, setStatus] = useState<RemoteAccessStatus>()
   const [qrCode, setQrCode] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [pollError, setPollError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [pendingRevoke, setPendingRevoke] = useState<{ id: string; name: string } | null>(null)
 
   const refresh = useCallback(async () => {
     try {
       setStatus(await window.pi.remote.status())
-      setError('')
+      setPollError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not read remote access status'))
+      setPollError(cause instanceof Error ? cause.message : t('Could not read remote access status'))
     }
   }, [t])
 
@@ -48,13 +53,13 @@ export function RemoteAccessSettings() {
 
   const setEnabled = async (enabled: boolean) => {
     setBusy(true)
-    setError('')
+    setActionError('')
     try {
       const next = await window.pi.remote.setEnabled(enabled)
       setStatus(next)
-      if (next.error) setError(next.error)
+      setPollError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not change remote access'))
+      setActionError(cause instanceof Error ? cause.message : t('Could not change remote access'))
     } finally {
       setBusy(false)
     }
@@ -62,13 +67,13 @@ export function RemoteAccessSettings() {
 
   const createPairing = async () => {
     setBusy(true)
-    setError('')
+    setActionError('')
     try {
       const next = await window.pi.remote.newPairing()
       setStatus(next)
-      if (next.error) setError(next.error)
+      setPollError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not create a pairing code'))
+      setActionError(cause instanceof Error ? cause.message : t('Could not create a pairing code'))
     } finally {
       setBusy(false)
     }
@@ -76,11 +81,12 @@ export function RemoteAccessSettings() {
 
   const revoke = async (id: string) => {
     setBusy(true)
-    setError('')
+    setActionError('')
     try {
       setStatus(await window.pi.remote.revokeDevice(id))
+      setPollError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not remove the paired phone'))
+      setActionError(cause instanceof Error ? cause.message : t('Could not remove the paired phone'))
     } finally {
       setBusy(false)
     }
@@ -89,12 +95,16 @@ export function RemoteAccessSettings() {
   const copyUrl = async () => {
     const url = status?.urls[0]
     if (!url) return
+    setActionError('')
     try {
       await navigator.clipboard.writeText(url)
+      showToast(t('Copied to clipboard'))
     } catch {
-      setError(t('Could not copy the address'))
+      setActionError(t('Could not copy the address'))
     }
   }
+
+  const displayError = actionError || status?.error || pollError
 
   return (
     <div className="settings-page settings-page--compact remote-access-settings">
@@ -175,9 +185,10 @@ export function RemoteAccessSettings() {
                     type="button"
                     className="icon-btn remote-access-revoke"
                     aria-label={t('Remove paired phone')}
+                    aria-haspopup="dialog"
                     title={t('Remove paired phone')}
                     disabled={busy}
-                    onClick={() => void revoke(device.id)}
+                    onClick={() => setPendingRevoke({ id: device.id, name: device.name })}
                   ><ShieldOff size={15} /></button>
                 </div>
               ))}
@@ -187,8 +198,25 @@ export function RemoteAccessSettings() {
         </>
       ) : null}
 
-      {status?.error ? <div className="remote-access-error">{t(status.error)}</div> : null}
-      {error ? <div className="remote-access-error">{t(error)}</div> : null}
+      {displayError ? <div className="remote-access-error" role="alert">{t(displayError)}</div> : null}
+
+      {pendingRevoke ? (
+        <ConfirmDialog
+          title={t('Remove paired phone?')}
+          body={t('“{name}” will lose access immediately and will need a new pairing code to reconnect.').replace(
+            '{name}',
+            () => pendingRevoke.name
+          )}
+          confirmLabel="Remove"
+          tone="danger"
+          onConfirm={() => {
+            const target = pendingRevoke
+            setPendingRevoke(null)
+            void revoke(target.id)
+          }}
+          onCancel={() => setPendingRevoke(null)}
+        />
+      ) : null}
     </div>
   )
 }

@@ -357,11 +357,15 @@
   line-height: 16px;
 }
 
-.scheduled-detail__tab[aria-selected='true'] {
+.scheduled-detail__tab:hover {
+  color: var(--text);
+}
+
+.scheduled-detail__tab[aria-pressed='true'] {
   color: var(--accent);
 }
 
-.scheduled-detail__tab[aria-selected='true']::after {
+.scheduled-detail__tab[aria-pressed='true']::after {
   position: absolute;
   right: 0;
   bottom: -1px;

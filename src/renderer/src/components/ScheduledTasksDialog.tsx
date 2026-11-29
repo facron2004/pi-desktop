@@ -203,6 +203,8 @@ export function ScheduledTasksDialog() {
   >(null)
   const [draftBase, setDraftBase] = useState('')
   const titleRef = useRef<HTMLInputElement>(null)
+  const unsavedRef = useRef<HTMLDivElement>(null)
+  const deleteConfirmRef = useRef<HTMLDivElement>(null)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active')
   const [search, setSearch] = useState('')
   const [saving, setSaving] = useState(false)
@@ -294,6 +296,26 @@ export function ScheduledTasksDialog() {
     setDraft(base)
     setDraftBase(key)
   }, [selectedTask, manualOpen, dirty, draftBase])
+
+  // Inline notices can mount above or below the current scroll position of the
+  // detail form; bring them into view so the user sees what blocked or awaits
+  // confirmation immediately.
+  useEffect(() => {
+    if (!blockedSwitch) return
+    const frame = requestAnimationFrame(() => {
+      unsavedRef.current?.scrollIntoView({ block: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [blockedSwitch])
+
+  useEffect(() => {
+    if (!confirmingDelete) return
+    const frame = requestAnimationFrame(() => {
+      deleteConfirmRef.current?.scrollIntoView({ block: 'nearest' })
+      deleteConfirmRef.current?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [confirmingDelete])
 
   /**
    * Move the pane without asking. The guarded entry points below are what the
@@ -856,7 +878,7 @@ export function ScheduledTasksDialog() {
 
           <div className="scheduled-detail__scroll">
             {blockedSwitch ? (
-              <div className="scheduled-detail__unsaved" role="alert">
+              <div ref={unsavedRef} className="scheduled-detail__unsaved" role="alert">
                 <span className="scheduled-detail__unsaved-title">{t('Unsaved changes')}</span>
                 <p>{t('Save or discard your changes before switching.')}</p>
                 <div className="scheduled-detail__unsaved-actions">
@@ -887,7 +909,7 @@ export function ScheduledTasksDialog() {
                       </span>
                     </div>
                     {selectedTask.lastError ? (
-                      <p className="scheduled-detail__record-error">{selectedTask.lastError}</p>
+                      <p className="scheduled-detail__record-error">{t(selectedTask.lastError)}</p>
                     ) : null}
                   </div>
                 ) : (
@@ -1065,7 +1087,12 @@ export function ScheduledTasksDialog() {
                   </p>
                 </form>
                 {confirmingDelete ? (
-                  <div className="scheduled-task__confirm">
+                  <div
+                    ref={deleteConfirmRef}
+                    className="scheduled-task__confirm"
+                    role="alert"
+                    tabIndex={-1}
+                  >
                     <span>{t('Delete this scheduled task?')}</span>
                     <button
                       type="button"

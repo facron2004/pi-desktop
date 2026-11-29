@@ -2489,6 +2489,19 @@ const zhCN: Record<string, string> = {
   'There is nothing to export yet': '还没有可导出的内容',
   'The conversation is too large to export as Markdown.': '对话内容过大，无法导出为 Markdown。',
   'Choose a Markdown file for the export.': '请选择用于导出的 Markdown 文件。',
+  // Wave 1 UX polish labels & shared strings.
+  'Export theme': '导出主题',
+  'Copy theme': '复制主题',
+  'Testing…': '正在测试…',
+  'Could not load usage statistics': '无法加载用量统计',
+  'Could not save project': '无法保存项目',
+  'Remove paired phone?': '移除已配对手机？',
+  '“{name}” will lose access immediately and will need a new pairing code to reconnect.':
+    '“{name}”将立即失去访问权限，之后需要重新配对才能连接。',
+  Tool: '工具',
+  'Image is too large to attach': '图片过大，无法附加',
+  'Rename project': '重命名项目',
+  'No matching conversations': '没有匹配的对话'
 }
 
 export function translate(text: string, language: AppLanguage): string {

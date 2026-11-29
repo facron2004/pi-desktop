@@ -45,22 +45,31 @@ export function EditProjectDialog({
     }
     return []
   })
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const hasFolders = folders.length > 0
 
   const handleAddFolder = async () => {
-    const defaultPath = folders[0] ?? project?.path
-    const selected = await window.pi.dialog.pickDirectory(defaultPath)
-    if (!selected) return
+    if (saving) return
+    setError('')
+    try {
+      const defaultPath = folders[0] ?? project?.path
+      const selected = await window.pi.dialog.pickDirectory(defaultPath)
+      if (!selected) return
 
-    const next = addProjectFolder(folders, selected)
-    if (!next) {
-      showToast(t('Folder is already in this project'))
-      return
-    }
+      const next = addProjectFolder(folders, selected)
+      if (!next) {
+        showToast(t('Folder is already in this project'))
+        return
+      }
 
-    setFolders(next)
+      setFolders(next)
 
-    if (!name.trim()) {
-      setName(basename(selected))
+      if (!name.trim()) {
+        setName(basename(selected))
+      }
+    } catch {
+      showToast(t('Could not pick directory'), 'error')
     }
   }
 
@@ -73,68 +82,78 @@ export function EditProjectDialog({
   }
 
   const handleSave = async () => {
-    if (folders.length === 0) {
+    if (saving) return
+    if (!hasFolders) {
       showToast(t('A project must have at least one folder'))
       return
     }
 
-    const trimmedName = name.trim() || basename(folders[0]) || 'Project'
-    const workspaces = (await window.pi.settings.get()).workspaces
-    const existingIndex = project
-      ? workspaces.findIndex((w) => w.id === project.id || samePath(w.path, project.path))
-      : workspaces.findIndex((w) => samePath(w.path, folders[0]))
+    setSaving(true)
+    setError('')
+    try {
+      const trimmedName = name.trim() || basename(folders[0]) || 'Project'
+      const workspaces = (await window.pi.settings.get()).workspaces
+      const existingIndex = project
+        ? workspaces.findIndex((w) => w.id === project.id || samePath(w.path, project.path))
+        : workspaces.findIndex((w) => samePath(w.path, folders[0]))
 
-    let updatedWorkspaces: Workspace[]
-    let targetWorkspace: Workspace
+      let updatedWorkspaces: Workspace[]
+      let targetWorkspace: Workspace
 
-    if (existingIndex >= 0) {
-      targetWorkspace = {
-        ...workspaces[existingIndex],
-        name: trimmedName,
-        path: folders[0],
-        folders,
-        lastOpenedAt: Date.now()
-      }
-      updatedWorkspaces = workspaces.map((w, idx) =>
-        idx === existingIndex ? targetWorkspace : w
-      )
-    } else {
-      targetWorkspace = {
-        id: crypto.randomUUID(),
-        name: trimmedName,
-        path: folders[0],
-        folders,
-        lastOpenedAt: Date.now()
-      }
-      updatedWorkspaces = [...workspaces, targetWorkspace]
-    }
-
-    await updateSettings({ workspaces: updatedWorkspaces }, { workspaces })
-
-    // Update active workspace in store if this project is currently active
-    if (
-      workspace &&
-      project &&
-      (workspace.id === project.id || samePath(workspace.path, project.path))
-    ) {
-      useAppStore.setState({
-        workspace: {
-          ...workspace,
+      if (existingIndex >= 0) {
+        targetWorkspace = {
+          ...workspaces[existingIndex],
           name: trimmedName,
           path: folders[0],
-          folders
+          folders,
+          lastOpenedAt: Date.now()
         }
-      })
-    }
+        updatedWorkspaces = workspaces.map((w, idx) =>
+          idx === existingIndex ? targetWorkspace : w
+        )
+      } else {
+        targetWorkspace = {
+          id: crypto.randomUUID(),
+          name: trimmedName,
+          path: folders[0],
+          folders,
+          createdAt: Date.now(),
+          lastOpenedAt: Date.now()
+        }
+        updatedWorkspaces = [...workspaces, targetWorkspace]
+      }
 
-    if (isCreate) {
-      await switchProject(targetWorkspace.path, { allowWhileRunning: true })
-      showToast(t('Project created'))
-    } else {
-      showToast(t('Project updated'))
-    }
+      await updateSettings({ workspaces: updatedWorkspaces }, { workspaces })
 
-    onClose()
+      // Update active workspace in store if this project is currently active
+      if (
+        workspace &&
+        project &&
+        (workspace.id === project.id || samePath(workspace.path, project.path))
+      ) {
+        useAppStore.setState({
+          workspace: {
+            ...workspace,
+            name: trimmedName,
+            path: folders[0],
+            folders
+          }
+        })
+      }
+
+      if (isCreate) {
+        await switchProject(targetWorkspace.path, { allowWhileRunning: true })
+        showToast(t('Project created'))
+      } else {
+        showToast(t('Project updated'))
+      }
+
+      onClose()
+    } catch (cause) {
+      setError(cause instanceof Error && cause.message ? cause.message : 'Could not save project')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -162,99 +181,121 @@ export function EditProjectDialog({
           </button>
         </div>
 
-        <div className="project-edit__body">
-          {/* Project name field */}
-          <div className="project-edit__field">
-            <label htmlFor="project-edit-name" className="project-edit__label">
-              {t('Project name')}
-            </label>
-            <input
-              id="project-edit-name"
-              className="project-edit__input"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t('Project name')}
-              autoFocus
-            />
-          </div>
+        <form
+          style={{ display: 'contents' }}
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleSave()
+          }}
+        >
+          <div className="project-edit__body">
+            {/* Project name field */}
+            <div className="project-edit__field">
+              <label htmlFor="project-edit-name" className="project-edit__label">
+                {t('Project name')}
+              </label>
+              <input
+                id="project-edit-name"
+                className="project-edit__input"
+                value={name}
+                disabled={saving}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t('Project name')}
+                autoFocus
+              />
+            </div>
 
-          {/* Folders management field */}
-          <div className="project-edit__field">
-            <span id="project-edit-folders-label" className="project-edit__label">
-              {t('Project folders')}
-            </span>
+            {/* Folders management field */}
+            <div className="project-edit__field">
+              <span id="project-edit-folders-label" className="project-edit__label">
+                {t('Project folders')}
+              </span>
 
-            <div
-              className="project-edit__folder-list"
-              role="group"
-              aria-labelledby="project-edit-folders-label"
-            >
-              {folders.map((folderPath, index) => {
-                const isPrimary = index === 0
-                return (
-                  <div className="project-edit__folder-item" key={folderPath}>
-                    <div className="project-edit__folder-info" title={folderPath}>
-                      <Folder size={15} className="project-edit__folder-icon" />
-                      <span className="project-edit__folder-name">
-                        {basename(folderPath)}
-                      </span>
-                    </div>
+              <div
+                className="project-edit__folder-list"
+                role="group"
+                aria-labelledby="project-edit-folders-label"
+              >
+                {folders.map((folderPath, index) => {
+                  const isPrimary = index === 0
+                  return (
+                    <div className="project-edit__folder-item" key={folderPath}>
+                      <div className="project-edit__folder-info" title={folderPath}>
+                        <Folder size={15} className="project-edit__folder-icon" />
+                        <span className="project-edit__folder-name">
+                          {basename(folderPath)}
+                        </span>
+                      </div>
 
-                    {isPrimary ? (
-                      <span className="project-edit__primary-chip">
-                        {t('Primary')}
-                      </span>
-                    ) : (
+                      {isPrimary ? (
+                        <span className="project-edit__primary-chip">
+                          {t('Primary')}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="project-edit__primary-btn"
+                          title={t('Set as primary')}
+                          disabled={saving}
+                          onClick={() => handleSetPrimary(folderPath)}
+                        >
+                          {t('Set as primary')}
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        className="project-edit__primary-btn"
-                        title={t('Set as primary')}
-                        onClick={() => handleSetPrimary(folderPath)}
+                        className="project-edit__remove-btn"
+                        title={t('Remove folder')}
+                        aria-label={`${t('Remove folder')}: ${folderPath}`}
+                        disabled={saving}
+                        onClick={() => handleRemoveFolder(folderPath)}
                       >
-                        {t('Set as primary')}
+                        <X size={14} />
                       </button>
-                    )}
+                    </div>
+                  )
+                })}
 
-                    <button
-                      type="button"
-                      className="project-edit__remove-btn"
-                      title={t('Remove folder')}
-                      aria-label={`${t('Remove folder')}: ${folderPath}`}
-                      onClick={() => handleRemoveFolder(folderPath)}
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                )
-              })}
-
-              {/* This row is always here: the first folder used to replace the
-                  empty state with a list that had no add control at all. */}
-              <button
-                type="button"
-                className="project-edit__add-row"
-                onClick={() => void handleAddFolder()}
-              >
-                <FolderPlus size={15} />
-                <span>{t('Add folder')}</span>
-              </button>
+                {/* This row is always here: the first folder used to replace the
+                    empty state with a list that had no add control at all. */}
+                <button
+                  type="button"
+                  className="project-edit__add-row"
+                  disabled={saving}
+                  onClick={() => void handleAddFolder()}
+                >
+                  <FolderPlus size={15} />
+                  <span>{t('Add folder')}</span>
+                </button>
+              </div>
+              {!hasFolders ? (
+                <span className="field__hint">
+                  {t('A project must have at least one folder')}
+                </span>
+              ) : null}
             </div>
-          </div>
-        </div>
 
-        <div className="modal__foot">
-          <button type="button" className="btn" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="btn btn--primary"
-            onClick={() => void handleSave()}
-            disabled={folders.length === 0}
-          >
-            {isCreate ? t('Create') : t('Save')}
-          </button>
-        </div>
+            {error ? (
+              <div className="memory-status" data-tone="error" role="alert">
+                {t(error)}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="modal__foot">
+            <button type="button" className="btn" disabled={saving} onClick={onClose}>
+              {t('Cancel')}
+            </button>
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={!hasFolders || saving}
+            >
+              {saving ? t('Saving…') : isCreate ? t('Create') : t('Save')}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   )

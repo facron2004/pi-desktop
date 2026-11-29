@@ -271,10 +271,14 @@ export function Popover({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        // Controls inside a portaled popover (emoji grid, color canvas) handle
+        // their own arrow navigation via React synthetic handlers; respect
+        // `defaultPrevented` so this document listener does not move focus twice.
+        if (event.defaultPrevented) return
         const active = document.activeElement
         if (
           active instanceof HTMLElement &&
-          active.matches('input, textarea, select, [contenteditable="true"]')
+          active.matches('input, textarea, select, [contenteditable="true"], [role="application"]')
         ) return
         const buttons = [...(popoverRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
           .filter((button) => button.getClientRects().length > 0)

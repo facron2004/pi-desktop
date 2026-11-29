@@ -139,7 +139,9 @@ const POPULAR_FONT_FAMILIES = [
   'Inter'
 ]
 
-export function AppearanceSettings() {
+const ADVANCED_HIT_LABELS = ['Text size', 'Diff layout', 'Desktop notifications'] as const
+
+export function AppearanceSettings({ revealHit }: { revealHit?: string } = {}) {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const showToast = useAppStore((state) => state.showToast)
@@ -147,6 +149,16 @@ export function AppearanceSettings() {
   const isDark = useIsDark()
 
   const [showAdvanced, setShowAdvanced] = useState(false)
+
+  // Searching for a setting tucked inside Advanced must expand that section so
+  // SettingsDialog's label lookup can scroll to and highlight the matched row.
+  useEffect(() => {
+    if (!revealHit) return
+    const needle = revealHit.trim()
+    if (ADVANCED_HIT_LABELS.some((label) => label === needle || t(label) === needle)) {
+      setShowAdvanced(true)
+    }
+  }, [revealHit, t])
   const [systemFonts, setSystemFonts] = useState<string[]>([])
   const [fontsLoading, setFontsLoading] = useState(true)
   const [fontQuery, setFontQuery] = useState('')
@@ -395,7 +407,7 @@ export function AppearanceSettings() {
     showToast(t('Appearance reset to defaults'))
   }
 
-  const copyThemeJson = () => {
+  const copyThemeJson = async () => {
     const config = {
       theme: settings.theme,
       themePreset: settings.themePreset ?? 'default',
@@ -405,8 +417,12 @@ export function AppearanceSettings() {
       themeTone: settings.themeTone ?? 'neutral',
       fontFamily: settings.fontFamily ?? 'system'
     }
-    void navigator.clipboard.writeText(JSON.stringify(config, null, 2))
-    showToast(t('Theme copied to clipboard'))
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(config, null, 2))
+      showToast(t('Theme copied to clipboard'))
+    } catch {
+      showToast(t('The clipboard is not available'), 'error')
+    }
   }
 
   const exportThemeJson = () => {
@@ -438,12 +454,13 @@ export function AppearanceSettings() {
       {/* 模式选择卡片 */}
       <div className="appearance-card appearance-card--mode">
         <div className="appearance-row__label">{t('Mode')}</div>
-        <div className="appearance-mode-picker" role="radiogroup" aria-label={t('Mode')}>
+        <div className="appearance-mode-picker" role="group" aria-label={t('Mode')}>
           {/* 跟随系统 */}
           <button
             type="button"
             className="appearance-mode-btn"
             data-active={settings.theme === 'system'}
+            aria-pressed={settings.theme === 'system'}
             onClick={() => handleModeChange('system')}
             title={t('System')}
             aria-label={t('System')}
@@ -467,6 +484,7 @@ export function AppearanceSettings() {
             type="button"
             className="appearance-mode-btn"
             data-active={settings.theme === 'light'}
+            aria-pressed={settings.theme === 'light'}
             onClick={() => handleModeChange('light')}
             title={t('Light')}
             aria-label={t('Light')}
@@ -484,6 +502,7 @@ export function AppearanceSettings() {
             type="button"
             className="appearance-mode-btn"
             data-active={settings.theme === 'dark'}
+            aria-pressed={settings.theme === 'dark'}
             onClick={() => handleModeChange('dark')}
             title={t('Dark')}
             aria-label={t('Dark')}
@@ -507,7 +526,8 @@ export function AppearanceSettings() {
             <button
               type="button"
               className="appearance-action-btn"
-              title={t('Export this conversation as HTML')}
+              title={t('Export theme')}
+              aria-label={t('Export theme')}
               onClick={exportThemeJson}
             >
               <Download size={14} />
@@ -515,8 +535,9 @@ export function AppearanceSettings() {
             <button
               type="button"
               className="appearance-action-btn"
-              title={t('Theme copied to clipboard')}
-              onClick={copyThemeJson}
+              title={t('Copy theme')}
+              aria-label={t('Copy theme')}
+              onClick={() => void copyThemeJson()}
             >
               <Copy size={14} />
             </button>
@@ -816,6 +837,7 @@ export function AppearanceSettings() {
         <button
           type="button"
           className="appearance-text-btn"
+          aria-expanded={showAdvanced}
           onClick={() => setShowAdvanced((v) => !v)}
         >
           <span>{t('Advanced')}</span>
@@ -880,19 +902,20 @@ export function AppearanceSettings() {
           </SettingsGroup>
 
           <SettingsGroup title={t('Notifications')}>
-            <div className="field">
-              <div className="field__row settings-switch-row">
-                <Switch
-                  checked={settings.desktopNotifications !== false}
-                  onChange={(value) => void updateSettings({ desktopNotifications: value })}
-                  label={t('Desktop notifications')}
-                />
-                <span className="field__hint">
+            <div className="settings-item-row">
+              <div className="settings-item-row__info">
+                <span className="settings-item-row__title">{t('Desktop notifications')}</span>
+                <span className="settings-item-row__desc">
                   {t(
                     'Notify when Pi finishes a turn or needs confirmation while the window is in the background.'
                   )}
                 </span>
               </div>
+              <Switch
+                checked={settings.desktopNotifications !== false}
+                onChange={(value) => void updateSettings({ desktopNotifications: value })}
+                label={t('Desktop notifications')}
+              />
             </div>
           </SettingsGroup>
         </div>

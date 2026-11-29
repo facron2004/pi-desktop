@@ -3953,6 +3953,18 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   box-shadow: 0 0 0 3px var(--violet-soft), var(--shadow-sm);
 }
 
+:root .composer[data-drag-over='true'],
+:root .composer[data-drag-over='true']:focus-within {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface-raised));
+  box-shadow: var(--accent-glow), var(--shadow-sm);
+}
+
+:root[data-theme='light'] .composer[data-drag-over='true'],
+:root[data-theme='light'] .composer[data-drag-over='true']:focus-within {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-chrome));
+}
+
 /* Taking an edit back: the branch the edit moved away from is still in the
    session file, and this row is the way to it. It sits on the composer's
    column rather than inside the box — it describes the conversation, not the
@@ -4561,13 +4573,16 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
    model stays borderless at rest, and ratio/quality sit in a soft whisper pill
    separated by a thin vertical hairline. */
 .composer__bar > .popover-wrap:has(.composer__image-chip.model-chip) {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .composer__image-chip.model-chip {
   height: var(--ctl-sm);
   gap: var(--sp-2);
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 220px;
   padding: 0 var(--sp-3);
   border-radius: var(--r-sm);
@@ -7279,15 +7294,30 @@ animation: fade var(--dur-fast) var(--ease);
   font-weight: var(--weight-medium);
 }
 
-/* Cancel: the white chip on the gray card. */
-.modal--narrow .modal__foot .btn:not(.btn--danger) {
-  background: var(--bg-elevated);
+/* Cancel: distinct secondary chip on the modal surface in both themes. */
+.modal--narrow .modal__foot .btn:not(.btn--danger):not(.btn--primary) {
+  background: var(--bg-hover);
+  border-color: var(--border);
   color: var(--text);
 }
 
-.modal--narrow .modal__foot .btn:not(.btn--danger):hover {
+.modal--narrow .modal__foot .btn:not(.btn--danger):not(.btn--primary):hover {
   background: var(--bg-active);
+  border-color: var(--border-strong);
   color: var(--text-pure);
+}
+
+/* Primary confirmation keeps its accent fill and computed contrast ink. */
+.modal--narrow .modal__foot .btn--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.modal--narrow .modal__foot .btn--primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--accent-contrast);
 }
 
 /* Delete: a pale-red wash with red ink — the tint carries the danger, not
@@ -7332,6 +7362,25 @@ animation: fade var(--dur-fast) var(--ease);
 }
 
 .memory-status[data-tone='error'] {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.usage-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--bg-active);
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.usage-status[data-tone='error'] {
   background: var(--status-danger-soft);
   color: var(--status-danger);
 }
@@ -10093,12 +10142,20 @@ button:focus-visible,
     scroll-behavior: auto !important;
   }
 
-  .spin,
-  .spinner,
+  .spin {
+    animation-duration: 0.8s !important;
+    animation-iteration-count: infinite !important;
+  }
+
+  .spinner {
+    animation-duration: 0.7s !important;
+    animation-iteration-count: infinite !important;
+  }
+
   .caret-blink {
-  display: none !important;
-  animation: none !important;
-}
+    display: none !important;
+    animation: none !important;
+  }
 }
 
 .component-error-fallback {

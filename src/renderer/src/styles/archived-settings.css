@@ -50,7 +50,7 @@
 }
 
 .archived-group__head:hover {
-  background: var(--surface-hover);
+  background: var(--bg-hover);
   color: var(--text);
 }
 

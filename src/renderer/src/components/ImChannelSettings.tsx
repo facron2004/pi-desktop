@@ -18,7 +18,7 @@ type EditState = {
   allowedChatIds: string
   bridgeUrl: string
   bridgeToken: string
-  listenPort: number
+  listenPort: string
   receiveToken: string
   sendTo: string
   sendToIsRoom: boolean
@@ -38,7 +38,7 @@ function emptyEdit(kind: ImChannelKind): EditState {
     allowedChatIds: '',
     bridgeUrl: kind === 'wechat' ? DEFAULT_BRIDGE_URL : '',
     bridgeToken: '',
-    listenPort: DEFAULT_LISTEN_PORT,
+    listenPort: String(DEFAULT_LISTEN_PORT),
     receiveToken: '',
     sendTo: '',
     sendToIsRoom: false,
@@ -56,7 +56,7 @@ function editFromStatus(status: ImChannelStatus): EditState {
     appId: status.feishu?.appId ?? '',
     allowedChatIds: (status.feishu?.allowedChatIds ?? []).join('\n'),
     bridgeUrl: status.wechat?.bridgeUrl ?? DEFAULT_BRIDGE_URL,
-    listenPort: status.wechat?.listenPort ?? DEFAULT_LISTEN_PORT,
+    listenPort: String(status.wechat?.listenPort ?? DEFAULT_LISTEN_PORT),
     sendTo: status.wechat?.sendTo ?? '',
     sendToIsRoom: status.wechat?.sendToIsRoom ?? false,
     workspaceId: status.binding.workspaceId,
@@ -77,13 +77,15 @@ function stateLabel(status: ImChannelStatus, t: (text: string) => string): strin
 export function ImChannelSettings() {
   const t = useT()
   const workspaces = useAppStore((state) => state.settings.workspaces)
+  const showToast = useAppStore((state) => state.showToast)
   const [channels, setChannels] = useState<ImChannelStatus[]>([])
   const [editing, setEditing] = useState<EditState | null>(null)
   const [formSessions, setFormSessions] = useState<SessionMeta[]>([])
   const [busy, setBusy] = useState(false)
+  const [testingId, setTestingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
-  const [testResult, setTestResult] = useState<Record<string, string>>({})
+  const [testResult, setTestResult] = useState<Record<string, { ok: boolean; text: string }>>({})
 
   const refresh = useCallback(async () => {
     try {
@@ -146,7 +148,7 @@ export function ImChannelSettings() {
               wechat: {
                 bridgeUrl: editing.bridgeUrl,
                 bridgeToken: editing.bridgeToken,
-                listenPort: editing.listenPort,
+                listenPort: Number(editing.listenPort),
                 receiveToken: editing.receiveToken,
                 sendTo: editing.sendTo,
                 sendToIsRoom: editing.sendToIsRoom
@@ -207,23 +209,34 @@ export function ImChannelSettings() {
   }
 
   const runTest = async (id: string) => {
+    if (testingId === id) return
+    setTestingId(id)
     try {
       const result = await window.pi.imChannels.test(id)
       setTestResult((current) => ({
         ...current,
-        [id]: result.ok ? t('Connection is working') : (result.error ?? t('Connection failed'))
+        [id]: {
+          ok: result.ok,
+          text: result.ok ? t('Connection is working') : t(result.error ?? 'Connection failed')
+        }
       }))
     } catch (cause) {
       setTestResult((current) => ({
         ...current,
-        [id]: cause instanceof Error ? cause.message : t('Connection failed')
+        [id]: {
+          ok: false,
+          text: t(cause instanceof Error ? cause.message : 'Connection failed')
+        }
       }))
+    } finally {
+      setTestingId((current) => (current === id ? null : current))
     }
   }
 
   const copyCallbackUrl = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url)
+      showToast(t('Copied to clipboard'))
     } catch {
       setError(t('Could not copy the address'))
     }
@@ -260,20 +273,37 @@ export function ImChannelSettings() {
                     {workspaceName(channel.binding.workspaceId)} · {sessionName(channel)} · {stateLabel(channel, t)}
                     {channel.error ? ` · ${t(channel.error)}` : ''}
                   </small>
-                  {testResult[channel.id] ? <small>{testResult[channel.id]}</small> : null}
+                  {testResult[channel.id] ? (
+                    <small
+                      className="im-channel-test-result"
+                      data-tone={testResult[channel.id].ok ? 'ok' : 'error'}
+                    >
+                      {testResult[channel.id].text}
+                    </small>
+                  ) : null}
                 </span>
               </div>
               <div className="im-channel-row-actions">
-                <button type="button" className="btn btn--sm" disabled={busy || !channel.enabled} onClick={() => void runTest(channel.id)}>
-                  {t('Test')}
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={busy || testingId === channel.id || !channel.enabled}
+                  onClick={() => void runTest(channel.id)}
+                >
+                  {testingId === channel.id ? t('Testing…') : t('Test')}
                 </button>
                 <button type="button" className="btn btn--sm" disabled={busy} onClick={() => openEditor(channel)}>
                   {t('Edit')}
                 </button>
                 {confirmRemove === channel.id ? (
-                  <button type="button" className="btn btn--sm btn--danger" disabled={busy} onClick={() => void removeChannel(channel.id)}>
-                    {t('Confirm removal')}
-                  </button>
+                  <>
+                    <button type="button" className="btn btn--sm btn--danger" disabled={busy} onClick={() => void removeChannel(channel.id)}>
+                      {t('Confirm removal')}
+                    </button>
+                    <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setConfirmRemove(null)}>
+                      {t('Cancel')}
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -313,10 +343,17 @@ export function ImChannelSettings() {
           <div className="settings-group__head">
             <h4>{editing.id ? t('Edit channel') : (editing.kind === 'feishu' ? t('Add Feishu channel') : t('Add WeChat channel'))}</h4>
           </div>
-          <div className="settings-fields im-channel-form">
+          <form
+            className="settings-fields im-channel-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!busy && editing.workspaceId && editing.sessionId) void saveChannel()
+            }}
+          >
             <label className="settings-item-row__info im-channel-field">
               <span className="settings-item-row__title">{t('Project')}</span>
               <select
+                className="input settings-select"
                 value={editing.workspaceId}
                 onChange={(event) => setEditing({ ...editing, workspaceId: event.target.value, sessionId: '' })}
               >
@@ -329,6 +366,7 @@ export function ImChannelSettings() {
             <label className="settings-item-row__info im-channel-field">
               <span className="settings-item-row__title">{t('Conversation')}</span>
               <select
+                className="input settings-select"
                 value={editing.sessionId}
                 disabled={!editing.workspaceId}
                 onChange={(event) => setEditing({ ...editing, sessionId: event.target.value })}
@@ -344,11 +382,12 @@ export function ImChannelSettings() {
               <>
                 <label className="settings-item-row__info im-channel-field">
                   <span className="settings-item-row__title">App ID</span>
-                  <input value={editing.appId} onChange={(event) => setEditing({ ...editing, appId: event.target.value })} />
+                  <input className="input" value={editing.appId} onChange={(event) => setEditing({ ...editing, appId: event.target.value })} />
                 </label>
                 <label className="settings-item-row__info im-channel-field">
                   <span className="settings-item-row__title">App Secret</span>
                   <input
+                    className="input"
                     type="password"
                     value={editing.appSecret}
                     placeholder={editing.id ? t('Already set — leave empty to keep') : ''}
@@ -358,6 +397,7 @@ export function ImChannelSettings() {
                 <label className="settings-item-row__info im-channel-field">
                   <span className="settings-item-row__title">{t('Allowed chat IDs (optional, one per line)')}</span>
                   <textarea
+                    className="input"
                     rows={2}
                     value={editing.allowedChatIds}
                     onChange={(event) => setEditing({ ...editing, allowedChatIds: event.target.value })}
@@ -372,6 +412,7 @@ export function ImChannelSettings() {
                 <label className="settings-item-row__info im-channel-field">
                   <span className="settings-item-row__title">{t('Bridge URL')}</span>
                   <input
+                    className="input"
                     value={editing.bridgeUrl}
                     placeholder={DEFAULT_BRIDGE_URL}
                     onChange={(event) => setEditing({ ...editing, bridgeUrl: event.target.value })}
@@ -380,6 +421,7 @@ export function ImChannelSettings() {
                 <label className="settings-item-row__info im-channel-field">
                   <span className="settings-item-row__title">{t('Bridge personal token')}</span>
                   <input
+                    className="input"
                     type="password"
                     value={editing.bridgeToken}
                     placeholder={editing.id ? t('Already set — leave empty to keep') : ''}
@@ -389,38 +431,43 @@ export function ImChannelSettings() {
                 <label className="settings-item-row__info im-channel-field">
                   <span className="settings-item-row__title">{t('Listen port')}</span>
                   <input
+                    className="input"
                     type="number"
                     min={1}
                     max={65535}
                     value={editing.listenPort}
-                    onChange={(event) => setEditing({ ...editing, listenPort: Number(event.target.value) })}
+                    onChange={(event) => setEditing({ ...editing, listenPort: event.target.value })}
                   />
                 </label>
                 <label className="settings-item-row__info im-channel-field">
                   <span className="settings-item-row__title">{t('Receive token')}</span>
                   <input
+                    className="input"
                     type="password"
                     value={editing.receiveToken}
                     placeholder={editing.id ? t('Already set — leave empty to keep') : ''}
                     onChange={(event) => setEditing({ ...editing, receiveToken: event.target.value })}
                   />
                 </label>
-                <label className="settings-item-row__info im-channel-field">
-                  <span className="settings-item-row__title">{t('Reply target (optional)')}</span>
-                  <input
-                    value={editing.sendTo}
-                    placeholder={t('Contact or group name — empty tracks the last sender')}
-                    onChange={(event) => setEditing({ ...editing, sendTo: event.target.value })}
-                  />
-                  <span className="settings-item-row__desc">
+                <div className="settings-item-row__info im-channel-field">
+                  <label className="im-channel-field">
+                    <span className="settings-item-row__title">{t('Reply target (optional)')}</span>
+                    <input
+                      className="input"
+                      value={editing.sendTo}
+                      placeholder={t('Contact or group name — empty tracks the last sender')}
+                      onChange={(event) => setEditing({ ...editing, sendTo: event.target.value })}
+                    />
+                  </label>
+                  <label className="im-channel-checkbox">
                     <input
                       type="checkbox"
                       checked={editing.sendToIsRoom}
                       onChange={(event) => setEditing({ ...editing, sendToIsRoom: event.target.checked })}
-                    />{' '}
-                    {t('The reply target is a group chat')}
-                  </span>
-                </label>
+                    />
+                    <span>{t('The reply target is a group chat')}</span>
+                  </label>
+                </div>
                 {editing.id && channels.find((channel) => channel.id === editing.id)?.wechat ? (
                   <div className="remote-access-address">
                     <code>{channels.find((channel) => channel.id === editing.id)?.wechat?.callbackUrl}</code>
@@ -439,19 +486,19 @@ export function ImChannelSettings() {
               </>
             )}
 
-            <div className="remote-access-new-pairing">
-              <button type="button" className="btn btn--sm" disabled={busy || !editing.workspaceId || !editing.sessionId} onClick={() => void saveChannel()}>
+            <div className="im-channel-form__actions">
+              <button type="submit" className="btn btn--primary btn--sm" disabled={busy || !editing.workspaceId || !editing.sessionId}>
                 {busy ? t('Saving…') : t('Save')}
               </button>
               <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setEditing(null)}>
                 {t('Cancel')}
               </button>
             </div>
-          </div>
+          </form>
         </section>
       )}
 
-      {error ? <div className="remote-access-error">{t(error)}</div> : null}
+      {error ? <div className="remote-access-error" role="alert">{t(error)}</div> : null}
     </div>
   )
 }

@@ -235,8 +235,10 @@ export function ShortcutsList({
             ref={searchRef}
             type="text"
             value={query}
+            data-escape-clears=""
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
               if (event.key === 'Escape' && query) {
                 event.preventDefault()
                 event.stopPropagation()

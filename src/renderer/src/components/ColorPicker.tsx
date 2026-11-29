@@ -84,11 +84,13 @@ function hsvToHex(h: number, s: number, v: number): string {
 export function ColorPicker({
   value,
   onChange,
-  onDone
+  onDone,
+  label
 }: {
   value: string
   onChange: (hex: string) => void
   onDone: () => void
+  label?: string
 }) {
   const t = useT()
   const [hsv, setHsv] = useState(() => hexToHsv(value))
@@ -195,7 +197,7 @@ export function ColorPicker({
   }
 
   return (
-    <div className="color-picker">
+    <div className="color-picker" role="dialog" aria-label={label ?? t('Hex color')}>
       <div
         ref={svRef}
         className="color-picker__sv"
@@ -217,6 +219,7 @@ export function ColorPicker({
           else if (event.key === 'ArrowDown') v = clamp(v - step)
           else return
           event.preventDefault()
+          event.stopPropagation()
           const next = { h: hsv.h, s, v }
           setHsv(next)
           emit(hsvToHex(next.h, next.s, next.v), true)
@@ -304,6 +307,7 @@ export function ColorField({
       align="right"
       width={268}
       className="color-picker__popover"
+      focusPanel
       renderTrigger={({ open, toggle }) => (
         <button
           type="button"
@@ -319,7 +323,7 @@ export function ColorField({
         </button>
       )}
     >
-      {(close) => <ColorPicker value={hex} onChange={onChange} onDone={close} />}
+      {(close) => <ColorPicker value={hex} label={label} onChange={onChange} onDone={close} />}
     </Popover>
   )
 }
