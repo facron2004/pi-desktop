@@ -779,7 +779,6 @@
   font-size: var(--text-assist);
   color: var(--text-muted);
   line-height: var(--leading-assist);
-  opacity: 0.85;
 }
 
 .settings-icon-select {

@@ -452,8 +452,6 @@ transition: background var(--dur-fast) var(--ease);
   min-height: 0;
   overflow-y: scroll;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
   /* Leave room under the last row: the foot's fade sits over this edge, so
      12px of padding made the final conversation look cut in half. */
   padding: var(--sp-5) var(--sp-3) var(--sp-7);
@@ -2019,8 +2017,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   min-height: 0;
   overflow-y: scroll;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
   /* Keep the reading position stable when a tool body above the viewport
      grows; the browser's anchored overflow handles the shift. */
   overflow-anchor: auto;
@@ -2209,7 +2205,9 @@ transition: background var(--dur-fast) var(--ease);
   max-width: calc(var(--content-w) + 48px);
   min-height: 100%;
   margin: 0 auto;
-  padding: var(--sp-6) var(--sp-6) 32px;
+  /* Clear the floating 30px `.scroll-jump` control (8px above the frame floor)
+     so the final turn's response metadata never sits behind the button. */
+  padding: var(--sp-6) var(--sp-6) calc(var(--sp-8) + var(--sp-3));
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -2526,7 +2524,7 @@ transition: background var(--dur-fast) var(--ease);
   position: absolute;
   left: var(--sp-6);
   right: var(--sp-6);
-  bottom: var(--sp-4);
+  bottom: var(--sp-3);
   z-index: var(--z-sticky);
   display: flex;
   flex-direction: row;
@@ -3301,7 +3299,7 @@ transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--
 }
 
 .diff__row[data-kind='add'] .diff__code {
-  color: var(--green);
+  color: var(--diff-add-text);
 }
 
 .diff__row[data-kind='del'] {
@@ -3309,7 +3307,7 @@ transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--
 }
 
 .diff__row[data-kind='del'] .diff__code {
-  color: var(--red);
+  color: var(--diff-del-text);
 }
 
 .diff__row[data-kind='ctx'] .diff__code {
@@ -3402,7 +3400,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .diff__side[data-kind='add'] .diff__code {
-  color: var(--green);
+  color: var(--diff-add-text);
 }
 
 .diff__side[data-kind='del'] {
@@ -3410,7 +3408,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .diff__side[data-kind='del'] .diff__code {
-  color: var(--red);
+  color: var(--diff-del-text);
 }
 
 .diff__side[data-kind='ctx'] .diff__code {
@@ -5780,6 +5778,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-pure);
 }
 
+.model-chip > svg,
+.model-chip .pill__caret {
+  flex-shrink: 0;
+}
+
 .model-chip .pill__caret {
   opacity: 1;
   transition: transform var(--dur-fast) var(--ease);
@@ -7997,8 +8000,6 @@ animation: fade var(--dur-fast) var(--ease);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
   border: 1px solid var(--border);
   border-radius: var(--composer-radius);
   background: var(--surface-raised);
@@ -8900,8 +8901,6 @@ body.is-resizing {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: scroll;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
   padding: var(--sp-4);
   display: flex;
   flex-direction: column;
@@ -9635,8 +9634,12 @@ button:focus-visible,
     display: none;
   }
 
+  /* Permission, mode and effort labels are hidden above, freeing room in the
+     bar; let the model name use that space up to its normal cap while the
+     composer bar's flex-shrink (`flex: 0 2 auto; min-width: 0`) still
+     ellipsizes it cleanly before the send button can clip. */
   .model-chip__name {
-    max-width: 8ch;
+    max-width: 22ch;
   }
 }
 
@@ -10875,7 +10878,7 @@ button:focus-visible,
   padding: 0 var(--sp-2);
   border-radius: var(--r-full);
   background: var(--bg-active);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: var(--text-2xs);
   line-height: 1;
   white-space: nowrap;
@@ -10890,7 +10893,7 @@ button:focus-visible,
 }
 
 .review-file__status[data-kind='rename'] {
-  color: var(--accent);
+  color: var(--accent-hover);
 }
 
 /* A narrow workspace panel cannot carry the full path in every bar; the file
