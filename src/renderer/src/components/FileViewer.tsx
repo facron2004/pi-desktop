@@ -211,21 +211,32 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     setSourceMode(Boolean(line))
   }, [file, line])
 
-  // A new file is a new reading context: find, jump and any highlight belong
-  // to the old one and must not point into the new code.
-  useEffect(() => {
+  const resetFind = useCallback(() => {
     findOpenRef.current = false
     queryRef.current = ''
     matchesRef.current = []
     activeRef.current = 0
+    findOpenerRef.current = null
     setFindOpen(false)
     setQuery('')
     setCount(0)
     setActive(0)
+    clearHighlights()
+  }, [])
+
+  // A new file is a new reading context: find, jump and any highlight belong
+  // to the old one and must not point into the new code.
+  useEffect(() => {
+    resetFind()
     setJump('')
     setSelectedRange(null)
-    clearHighlights()
-  }, [file])
+  }, [file, resetFind])
+
+  // Switching a Markdown document back to rendered preview hides the find bar;
+  // clear its state and highlights so Escape is not trapped by a hidden bar.
+  useEffect(() => {
+    if (content?.language === 'markdown' && !sourceMode) resetFind()
+  }, [content?.language, sourceMode, resetFind])
 
   useEffect(() => {
     try {
@@ -541,7 +552,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             <button
               className="ghost-btn"
               data-active={!sourceMode ? 'true' : 'false'}
-              onClick={() => setSourceMode((value) => !value)}
+              onClick={() => {
+                if (sourceMode) resetFind()
+                setSourceMode((value) => !value)
+              }}
               title={sourceMode ? t('Preview rendered output') : t('Show source code')}
               aria-label={sourceMode ? t('Preview rendered output') : t('Show source code')}
               aria-pressed={!sourceMode}

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Copy, RefreshCw, X } from 'lucide-react'
+import { Check, Copy, RefreshCw, X } from 'lucide-react'
 import type { GitCommit as GitCommitEntry } from '@shared/types'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
+import { rowIndexAfterKey } from '../lib/row-nav'
 import { useAppStore } from '../store/useAppStore'
 import { CommitDetailDialog } from './CommitDetailDialog'
 import '../styles/commit-history.css'
@@ -17,8 +18,10 @@ const HISTORY_LIMIT = 50
  */
 export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   const t = useT()
+  const [expectedRoot] = useState(() => useAppStore.getState().workspace?.path ?? '')
   const language = useAppStore((state) => state.settings.language)
-  const git = useAppStore((state) => state.git)
+  const git = useAppStore((state) => (state.workspace?.path === expectedRoot ? state.git : undefined))
+  const showToast = useAppStore((state) => state.showToast)
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(dialogRef, onClose)
 
@@ -31,11 +34,12 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   const copyTimer = useRef<number | null>(null)
 
   const loadHistory = useCallback(async () => {
+    if (!expectedRoot) return
     const request = ++requestId.current
     setLoading(true)
     setError(false)
     try {
-      const list = await window.pi.git.log(HISTORY_LIMIT)
+      const list = await window.pi.git.log(HISTORY_LIMIT, expectedRoot)
       if (request !== requestId.current) return
       setCommits(list)
     } catch {
@@ -45,7 +49,7 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     } finally {
       if (request === requestId.current) setLoading(false)
     }
-  }, [])
+  }, [expectedRoot])
 
   useEffect(() => {
     void loadHistory()
@@ -62,9 +66,9 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
       await navigator.clipboard.writeText(hash)
       setCopiedHash(hash)
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
-      copyTimer.current = window.setTimeout(() => setCopiedHash(undefined), 1200)
+      copyTimer.current = window.setTimeout(() => setCopiedHash(undefined), 1400)
     } catch {
-      /* clipboard may be denied; ignore */
+      showToast(t('The clipboard is not available'), 'error')
     }
   }
 
@@ -111,18 +115,38 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
             {!git?.isRepo ? (
               <p className="commit__history-state">{t('This folder is not a git repository.')}</p>
             ) : error ? (
-              <p className="commit__history-state">{t('The recent commits could not be read.')}</p>
+              <div className="commit__history-state" role="alert">
+                <span>{t('The recent commits could not be read.')}</span>{' '}
+                <button type="button" className="btn btn--sm" onClick={() => void loadHistory()}>
+                  {t('Try again')}
+                </button>
+              </div>
             ) : !commits ? (
               <p className="commit__history-state">{t('Reading recent commits…')}</p>
             ) : commits.length === 0 ? (
               <p className="commit__history-state">{t('This repository has no commits yet.')}</p>
             ) : (
-              <ul className="commit__history-list commit-history-float__list">
+              <ul
+                className="commit__history-list commit-history-float__list"
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey) return
+                  const target = event.target
+                  if (!(target instanceof HTMLElement) || !target.matches('[data-commit-row]')) return
+                  const rows = [
+                    ...event.currentTarget.querySelectorAll<HTMLElement>('[data-commit-row]')
+                  ]
+                  const next = rowIndexAfterKey(event.key, rows.indexOf(target), rows.length)
+                  if (next === undefined) return
+                  event.preventDefault()
+                  rows[next].focus()
+                }}
+              >
                 {commits.map((commit) => (
                   <li key={commit.hash} className="commit__history-row commit-history-float__row">
                     <button
                       type="button"
                       className="commit__history-pick commit-history-float__pick"
+                      data-commit-row={commit.hash}
                       onClick={() => setDetailHash(commit.hash)}
                     >
                       <span className="commit__history-hash">{commit.hash.slice(0, 7)}</span>
@@ -144,7 +168,7 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
                       aria-label={copiedHash === commit.hash ? t('Copied') : t('Copy the hash')}
                       onClick={() => void copyHash(commit.hash)}
                     >
-                      <Copy size={12} />
+                      {copiedHash === commit.hash ? <Check size={12} /> : <Copy size={12} />}
                     </button>
                   </li>
                 ))}

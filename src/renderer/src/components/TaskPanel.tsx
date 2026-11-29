@@ -24,6 +24,9 @@ import '../styles/task-panel.css'
 const CommitDialog = lazy(() =>
   import('./CommitDialog').then((m) => ({ default: m.CommitDialog }))
 )
+const CommitDetailDialog = lazy(() =>
+  import('./CommitDetailDialog').then((m) => ({ default: m.CommitDetailDialog }))
+)
 const CommitHistoryDialog = lazy(() =>
   import('./CommitHistoryDialog').then((m) => ({ default: m.CommitHistoryDialog }))
 )
@@ -305,6 +308,7 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
 
   const [refreshing, setRefreshing] = useState(false)
   const [commitOpen, setCommitOpen] = useState(false)
+  const [commitHash, setCommitHash] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
 
   const readGitStatus = useCallback(async () => {
@@ -379,7 +383,6 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
               <button
                 type="button"
                 className="task-panel__row"
-                disabled={Boolean(git.clean)}
                 onClick={() => setCommitOpen(true)}
               >
                 <GitCommitHorizontal
@@ -434,7 +437,15 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
       </div>
       {commitOpen ? (
         <Suspense fallback={null}>
-          <CommitDialog onClose={() => setCommitOpen(false)} />
+          <CommitDialog
+            onClose={() => setCommitOpen(false)}
+            onOpenCommit={(hash) => setCommitHash(hash)}
+          />
+        </Suspense>
+      ) : null}
+      {commitHash ? (
+        <Suspense fallback={null}>
+          <CommitDetailDialog hash={commitHash} onClose={() => setCommitHash(null)} />
         </Suspense>
       ) : null}
       {historyOpen ? (

@@ -162,6 +162,10 @@
   color: var(--text-primary);
 }
 
+.swarm__filter[aria-pressed='true'] > span {
+  color: var(--text-secondary);
+}
+
 .swarm__filter:hover {
   background: var(--bg-hover);
   color: var(--text-primary);

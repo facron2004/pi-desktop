@@ -106,19 +106,25 @@ interface Check {
 /** A draft survives a failed or cancelled commit, not a successful one. */
 const DRAFT_KEY = 'pi-desktop.commit-draft'
 
-function readDraft(): string {
+function draftStorageKey(root: string): string {
+  const normalized = root.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return normalized ? `${DRAFT_KEY}:${normalized}` : DRAFT_KEY
+}
+
+function readDraft(root: string): string {
   try {
-    return localStorage.getItem(DRAFT_KEY) ?? ''
+    return localStorage.getItem(draftStorageKey(root)) ?? ''
   } catch {
     // A private window or a full quota; the dialog works without remembering.
     return ''
   }
 }
 
-function writeDraft(value: string): void {
+function writeDraft(root: string, value: string): void {
   try {
-    if (value) localStorage.setItem(DRAFT_KEY, value)
-    else localStorage.removeItem(DRAFT_KEY)
+    const key = draftStorageKey(root)
+    if (value) localStorage.setItem(key, value)
+    else localStorage.removeItem(key)
   } catch {
     // Nothing to do: the message on screen is still the one that gets committed.
   }
@@ -148,11 +154,14 @@ export function CommitDialog({
   const language = useAppStore((state) => state.settings.language)
   const t = useT()
   const dialogRef = useRef<HTMLDivElement>(null)
-  useDialogFocus(dialogRef, onClose)
 
-  const [message, setMessage] = useState(readDraft)
+  const [message, setMessage] = useState(() => readDraft(expectedRoot))
   const [busyAction, setBusyAction] = useState<'commit' | 'commit-push' | 'push' | null>(null)
   const busy = busyAction !== null
+  const requestClose = useCallback(() => {
+    if (!busy) onClose()
+  }, [busy, onClose])
+  useDialogFocus(dialogRef, requestClose)
   const [error, setError] = useState<string>()
   // `null` means "the default for this index": staged files only when there
   // is something staged, everything otherwise.
@@ -200,8 +209,8 @@ export function CommitDialog({
   }, [loadHistory])
 
   useEffect(() => {
-    writeDraft(message)
-  }, [message])
+    writeDraft(expectedRoot, message)
+  }, [expectedRoot, message])
 
   useEffect(() => {
     return () => {
@@ -388,6 +397,7 @@ export function CommitDialog({
       try {
         const result = await pushGit(expectedRoot)
         if (result.ok) onClose()
+        else setError(result.error ?? t('Could not push branch'))
       } catch (cause) {
         setError(cause instanceof Error && cause.message ? cause.message : t('Could not push branch'))
       } finally {
@@ -401,7 +411,7 @@ export function CommitDialog({
     try {
       const result = await commitChanges(message.trim(), includeAll, expectedRoot)
       if (result.ok) {
-        writeDraft('')
+        writeDraft(expectedRoot, '')
         if (action === 'commit-push') {
           try {
             await pushGit(expectedRoot)
@@ -422,7 +432,7 @@ export function CommitDialog({
   }
 
   return (
-    <div className="modal-layer" onMouseDown={onClose}>
+    <div className="modal-layer" onMouseDown={requestClose}>
       <div
         ref={dialogRef}
         className="modal modal--commit"
@@ -570,86 +580,98 @@ export function CommitDialog({
                   ))}
                 </ul>
               ) : null}
+            </>
+          ) : null}
 
-              {error ? <p className="commit__error">{t(error)}</p> : null}
+          {error ? <p className="commit__error" role="alert">{t(error)}</p> : null}
 
-              <section
-                ref={historyRef}
-                className="commit__history"
-                aria-label={t('Recent commits')}
-              >
-                <div className="commit__history-head">
-                  <button
-                    type="button"
-                    className="commit__history-toggle"
-                    aria-expanded={historyOpen}
-                    aria-controls="commit-history"
-                    onClick={() => {
-                      const opening = !historyOpen
-                      setHistoryOpen(opening)
-                      if (opening && window.innerHeight < 860) {
-                        requestAnimationFrame(() =>
-                          historyRef.current?.scrollIntoView({ block: 'nearest' })
-                        )
-                      }
+          {git?.isRepo ? (
+            <section
+              ref={historyRef}
+              className="commit__history"
+              aria-label={t('Recent commits')}
+            >
+              <div className="commit__history-head">
+                <button
+                  type="button"
+                  className="commit__history-toggle"
+                  aria-expanded={historyOpen}
+                  aria-controls="commit-history"
+                  onClick={() => {
+                    const opening = !historyOpen
+                    setHistoryOpen(opening)
+                    if (opening && window.innerHeight < 860) {
+                      requestAnimationFrame(() =>
+                        historyRef.current?.scrollIntoView({ block: 'nearest' })
+                      )
+                    }
+                  }}
+                >
+                  <ChevronRight
+                    size={12}
+                    className="commit__history-chevron"
+                    data-open={historyOpen ? 'true' : undefined}
+                  />
+                  <span>{t('Recent commits')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn commit__history-refresh"
+                  disabled={historyLoading}
+                  title={t('Refresh recent commits')}
+                  aria-label={t('Refresh recent commits')}
+                  onClick={() => void loadHistory()}
+                >
+                  <RefreshCw size={12} className={historyLoading ? 'spin' : undefined} />
+                </button>
+              </div>
+
+              <div id="commit-history" hidden={!historyOpen}>
+                {historyError ? (
+                  <p className="commit__history-state">{t('The recent commits could not be read.')}</p>
+                ) : !commits ? (
+                  <p className="commit__history-state">{t('Reading recent commits…')}</p>
+                ) : commits.length === 0 ? (
+                  <p className="commit__history-state">{t('This repository has no commits yet.')}</p>
+                ) : (
+                  <ul
+                    className="commit__history-list"
+                    onKeyDown={(event) => {
+                      // The history is one keyboard column: the arrows walk
+                      // the recent commits so a reader can review them
+                      // without tabbing through each row's side actions.
+                      // Moving the focus does not apply a message — Enter on
+                      // the row still does, because the row is its own button.
+                      if (event.altKey || event.ctrlKey || event.metaKey) return
+                      const target = event.target
+                      if (!(target instanceof HTMLElement) || !target.matches('[data-commit-row]')) return
+                      const rows = [
+                        ...event.currentTarget.querySelectorAll<HTMLElement>('[data-commit-row]')
+                      ]
+                      const next = rowIndexAfterKey(event.key, rows.indexOf(target), rows.length)
+                      if (next === undefined) return
+                      event.preventDefault()
+                      rows[next].focus()
                     }}
                   >
-                    <ChevronRight
-                      size={12}
-                      className="commit__history-chevron"
-                      data-open={historyOpen ? 'true' : undefined}
-                    />
-                    <span>{t('Recent commits')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn commit__history-refresh"
-                    disabled={historyLoading}
-                    title={t('Refresh recent commits')}
-                    aria-label={t('Refresh recent commits')}
-                    onClick={() => void loadHistory()}
-                  >
-                    <RefreshCw size={12} className={historyLoading ? 'spin' : undefined} />
-                  </button>
-                </div>
-
-                <div id="commit-history" hidden={!historyOpen}>
-                  {historyError ? (
-                    <p className="commit__history-state">{t('The recent commits could not be read.')}</p>
-                  ) : !commits ? (
-                    <p className="commit__history-state">{t('Reading recent commits…')}</p>
-                  ) : commits.length === 0 ? (
-                    <p className="commit__history-state">{t('This repository has no commits yet.')}</p>
-                  ) : (
-                    <ul
-                      className="commit__history-list"
-                      onKeyDown={(event) => {
-                        // The history is one keyboard column: the arrows walk
-                        // the recent commits so a reader can review them
-                        // without tabbing through each row's side actions.
-                        // Moving the focus does not apply a message — Enter on
-                        // the row still does, because the row is its own button.
-                        if (event.altKey || event.ctrlKey || event.metaKey) return
-                        const target = event.target
-                        if (!(target instanceof HTMLElement) || !target.matches('[data-commit-row]')) return
-                        const rows = [
-                          ...event.currentTarget.querySelectorAll<HTMLElement>('[data-commit-row]')
-                        ]
-                        const next = rowIndexAfterKey(event.key, rows.indexOf(target), rows.length)
-                        if (next === undefined) return
-                        event.preventDefault()
-                        rows[next].focus()
-                      }}
-                    >
-                      {commits.map((commit) => (
+                    {commits.map((commit) => {
+                      const pickLabel = files.length > 0
+                        ? `${t('Use this commit message')}: ${commit.subject}`
+                        : onOpenCommit
+                          ? `${t('Open this commit')}: ${commit.subject}`
+                          : commit.subject
+                      return (
                         <li key={commit.hash} className="commit__history-row">
                           <button
                             type="button"
                             className="commit__history-pick"
                             data-commit-row={commit.hash}
-                            title={`${t('Use this commit message')}: ${commit.subject}`}
-                            aria-label={`${t('Use this commit message')}: ${commit.subject}`}
-                            onClick={() => pickCommit(commit)}
+                            title={pickLabel}
+                            aria-label={pickLabel}
+                            onClick={() => {
+                              if (files.length > 0) pickCommit(commit)
+                              else onOpenCommit?.(commit.hash)
+                            }}
                           >
                             <span className="commit__history-hash">{commit.hash.slice(0, 7)}</span>
                             <span className="commit__history-subject">{commit.subject}</span>
@@ -686,28 +708,28 @@ export function CommitDialog({
                             {copiedHash === commit.hash ? <Check size={11} /> : <Copy size={11} />}
                           </button>
                         </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </section>
-            </>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            </section>
           ) : null}
         </div>
 
         <div className="modal__foot">
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={busy} onClick={requestClose}>
             {t('Cancel')}
           </button>
-          <button className="btn" disabled={!canPush} onClick={() => void submit('push')}>
+          <button type="button" className="btn" disabled={!canPush} onClick={() => void submit('push')}>
             <Upload size={13} />
             {busyAction === 'push' ? t('Pushing…') : t('Push')}
           </button>
-          <button className="btn" disabled={!canCommit} onClick={() => void submit('commit-push')}>
+          <button type="button" className="btn" disabled={!canCommit} onClick={() => void submit('commit-push')}>
             <GitCommit size={13} />
             {busyAction === 'commit-push' ? t('Committing and pushing…') : t('Commit and push')}
           </button>
-          <button className="btn btn--primary" disabled={!canCommit} onClick={() => void submit('commit')}>
+          <button type="button" className="btn btn--primary" disabled={!canCommit} onClick={() => void submit('commit')}>
             <GitCommit size={13} />
             {busyAction === 'commit' ? t('Committing…') : t('Commit')}
           </button>

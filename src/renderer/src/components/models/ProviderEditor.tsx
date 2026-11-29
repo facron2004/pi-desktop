@@ -21,7 +21,16 @@ export function ProviderEditor({ controller }: { controller: ReturnType<typeof u
   return (
     <form className="provider-editor" onSubmit={event => { event.preventDefault(); save() }}>
       <div className="provider-editor__head">
-        <button className="btn btn--sm provider-editor__back" type="button" onClick={cancel} aria-label={t('Back')}><ArrowLeft size={14} /></button>
+        <button
+          className="btn btn--sm provider-editor__back"
+          type="button"
+          disabled={busy === 'save'}
+          onClick={cancel}
+          title={t('Back')}
+          aria-label={t('Back')}
+        >
+          <ArrowLeft size={14} />
+        </button>
       </div>
       {draft.external ? <p className="provider-notice">{t('This provider uses Pi-managed authentication. Choose a model here, or add an API-key provider for another endpoint.')}</p> : null}
       <section className="provider-connection" aria-label={t('Provider connection')}>

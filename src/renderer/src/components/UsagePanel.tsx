@@ -1,5 +1,5 @@
 import { Database, Gauge } from 'lucide-react'
-import { useAppStore } from '../store/useAppStore'
+import { useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import { formatDuration, formatExactTokens } from '../lib/format'
 import type { SessionMetrics } from '../lib/session-metrics'
@@ -15,10 +15,16 @@ import type { SessionMetrics } from '../lib/session-metrics'
  * Everything is derived by `lib/session-metrics.ts`; this panel only formats
  * what that function handed over.
  */
-export function UsagePanel({ metrics }: { metrics: SessionMetrics }) {
-  const stats = useAppStore((state) => state.stats)
+export function UsagePanel({
+  metrics,
+  hasLiveStats: explicitHasLiveStats
+}: {
+  metrics: SessionMetrics
+  hasLiveStats?: boolean
+}) {
+  const slice = useSessionViewSlice()
   const t = useT()
-  const hasLiveStats = Boolean(stats?.tokens.total)
+  const hasLiveStats = explicitHasLiveStats ?? Boolean(slice.stats?.tokens.total)
 
   return (
     <div className="usage-panel">

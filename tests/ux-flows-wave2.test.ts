@@ -1,0 +1,190 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { translate } from '../src/renderer/src/lib/i18n'
+
+const read = (rel: string) => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
+
+test('Finding 1: CommitDialog and TaskPanel allow pushing clean repos, guard mid-flight close, render clean-tree errors, and scope drafts by repo', () => {
+  const taskPanel = read('src/renderer/src/components/TaskPanel.tsx')
+  const commitDialog = read('src/renderer/src/components/CommitDialog.tsx')
+
+  assert.doesNotMatch(taskPanel, /disabled=\{Boolean\(git\.clean\)\}/, 'TaskPanel must not lock out Commit or Push on clean trees')
+  assert.match(taskPanel, /onOpenCommit=\{\(hash\) => setCommitHash\(hash\)\}/, 'TaskPanel must wire onOpenCommit to CommitDetailDialog')
+  assert.match(taskPanel, /<CommitDetailDialog hash=\{commitHash\}/, 'TaskPanel must render CommitDetailDialog')
+
+  assert.match(commitDialog, /function draftStorageKey\(root: string\)/, 'CommitDialog must scope draft key by repository root')
+  assert.match(commitDialog, /useDialogFocus\(dialogRef, requestClose\)/, 'CommitDialog must guard Escape via requestClose')
+  assert.match(commitDialog, /onMouseDown=\{requestClose\}/, 'CommitDialog must guard backdrop close while busy')
+  assert.match(commitDialog, /disabled=\{busy\} onClick=\{requestClose\}/, 'CommitDialog Cancel must be disabled while busy')
+  assert.match(commitDialog, /if \(result\.ok\) onClose\(\)\s*else setError\(result\.error \?\? t\('Could not push branch'\)\)/, 'CommitDialog push must surface !result.ok inline')
+
+  const filesBranchEnd = commitDialog.indexOf('{error ? <p className="commit__error"')
+  const filesBranchStart = commitDialog.indexOf('{files.length > 0 ? (')
+  const filesBranchClose = commitDialog.indexOf(') : null}', filesBranchStart)
+  assert.ok(filesBranchStart > 0 && filesBranchClose > filesBranchStart && filesBranchEnd > filesBranchClose, 'commit__error must render outside the files.length > 0 branch')
+  const historyIdx = commitDialog.indexOf('className="commit__history"')
+  assert.ok(historyIdx > filesBranchClose, 'commit__history must render outside the files.length > 0 branch')
+})
+
+test('Finding 2: CreateResourceDialog guards Escape/inputs while busy and ResourceManager fixes subagent prefix, error scoping, and load races', () => {
+  const resource = read('src/renderer/src/components/ResourceManager.tsx')
+
+  assert.match(resource, /useDialogFocus\(dialogRef, requestClose\)/, 'CreateResourceDialog must pass busy-guarded requestClose to useDialogFocus')
+  assert.match(resource, /value=\{name\}[\s\S]{0,120}?disabled=\{busy\}/, 'custom Name input must be disabled while busy')
+  assert.match(resource, /value=\{description\}[\s\S]{0,120}?disabled=\{busy\}/, 'custom Description textarea must be disabled while busy')
+  assert.match(resource, /!settings\.subagentModel\.includes\('\/'\)/, 'ResourceManager must not double-prefix provider on subagentModel')
+  assert.match(resource, /\(filter === 'plugin' \|\| filter === 'skill'\) && packagesError/, 'packagesError must be scoped to plugin/skill tabs')
+  assert.match(resource, /filter === 'mcp' && mcpError/, 'mcpError must be scoped to MCP tab')
+  assert.match(resource, /filter === 'mcp' && mcpConfig\?\.errors\.length/, 'mcpConfig errors must be scoped to MCP tab')
+  assert.match(resource, /if \(!mountedRef\.current \|\| seq !== requestSeqRef\.current\) return/, 'ResourceManager load must guard stale/unmounted responses')
+})
+
+test('Finding 3: Marketplace opens real GitHub URLs, clears stale tab cards, ignores stale refresh, and clarifies Mine empty state', () => {
+  const marketplace = read('src/renderer/src/components/Marketplace.tsx')
+
+  assert.match(marketplace, /const target = entry\.repo \? `https:\/\/github\.com\/\$\{entry\.repo\}` : entry\.url/, 'openGithub must open github.com when entry.repo is set')
+  assert.match(marketplace, /const switchKind = \(next: MarketplaceKind\) => \{[\s\S]{0,200}?setSnapshot\(EMPTY_SNAPSHOT\)[\s\S]{0,120}?setStatus\('loading'\)/, 'switchKind must clear stale cards and show loading skeletons')
+  assert.match(marketplace, /Promise<'ok' \| 'error' \| 'stale'>/, 'loadPage must distinguish stale requests from errors')
+  assert.match(marketplace, /if \(outcome === 'ok'\) showToast\('success', t\('Marketplace updated'\)\)\s*else if \(outcome === 'error'\) showToast\('error', t\('Could not refresh the marketplace'\)\)/, 'refresh must not toast an error on stale requests')
+  assert.match(marketplace, /serverInstalled\.length > 0[\s\S]{0,120}?No installed packages on the loaded pages\./, 'Mine empty state must distinguish loaded-page filtering when packages are installed')
+  assert.match(marketplace, /onClick=\{\(\) => setView\('manage'\)\}/, 'Mine empty state must offer a button straight to Manage')
+})
+
+test('Finding 4: SwarmPanel attaches ResizeObserver after spawn, stops WorkerDetail Escape propagation, explains disabled mode button, and fixes dark contrast', () => {
+  const swarm = read('src/renderer/src/components/SwarmPanel.tsx')
+  const css = read('src/renderer/src/styles/swarm-panel.css')
+
+  assert.match(swarm, /const hasData = workers\.length > 0 \|\| snapshot\.assignments\.length > 0/, 'SwarmPanel must track hasData for ResizeObserver attachment')
+  assert.match(swarm, /if \(node\.clientWidth === 0\) return/, 'ResizeObserver must ignore hidden zero-width measurements')
+  assert.match(swarm, /\}, \[hasData\]\)/, 'ResizeObserver effect must depend on hasData')
+  assert.match(swarm, /if \(event\.key !== 'Escape'\) return\s*event\.preventDefault\(\)\s*event\.stopPropagation\(\)/, 'WorkerDetail Escape must call stopPropagation')
+  assert.match(swarm, /title=\{!swarmMode && isStreaming \? t\('Stop the current run before changing modes'\) : undefined\}/, 'Disabled Use Swarm Mode button must explain why')
+  assert.match(css, /\.swarm__filter\[aria-pressed='true'\] > span\s*\{\s*color:\s*var\(--text-secondary\);/, 'Active filter count must use --text-secondary for dark WCAG contrast')
+})
+
+test('Finding 5: SubagentConversation renders errors after turns, ticks timer, offers Stop, and SubagentPanel survives draft rekey', () => {
+  const conv = read('src/renderer/src/components/SubagentConversation.tsx')
+  const panel = read('src/renderer/src/components/SubagentPanel.tsx')
+  const css = read('src/renderer/src/styles/subagent-conversation.css')
+
+  assert.match(conv, /window\.setInterval\(\(\) => setNow\(Date\.now\(\)\), 1000\)/, 'SubagentConversation must tick elapsed duration every 1s while active')
+  assert.match(conv, /className="subagent-conversation__stop"[\s\S]{0,160}?onClick=\{onCancel\}/, 'SubagentConversation header must offer Stop for stoppable tasks')
+  assert.match(conv, /active \? t\('Waiting for output…'\) : t\('No output yet'\)/, 'Empty non-running tasks must not claim Waiting for output')
+  assert.match(conv, /\{task\.errorMessage \? \(\s*<div className="subagent-conversation__error" role="alert">/, 'SubagentConversation must always render task.errorMessage regardless of turns.length')
+  assert.match(panel, /if \(selected\.sessionKey !== activeKey && !state\.threads\[selected\.sessionKey\]\) \{\s*return findTaskInItems\(state\.items, selected\.taskId\)/, 'SubagentDetail must fall back to state.items after draft->file rekey')
+  assert.match(panel, /onCancel=\{/, 'SubagentDetail must wire onCancel to SubagentConversation')
+  assert.equal(/useAppStore\(\s*\(?state\)?\s*=>\s*state\.threads\s*\)/.test(panel), false, 'SubagentPanel must not subscribe directly to state.threads')
+  assert.match(css, /\.subagent-conversation__error\b/, 'subagent-conversation.css must style inline error alert')
+  assert.match(css, /\.subagent-conversation__stop\b/, 'subagent-conversation.css must style header stop control')
+})
+
+test('Finding 6: Models settings show default custom model, support provider reload/retry & remove guard, and AgentSettings preserves uncatalogued saved models', () => {
+  const list = read('src/renderer/src/components/models/ModelList.tsx')
+  const settings = read('src/renderer/src/components/models/ModelsSettings.tsx')
+  const editor = read('src/renderer/src/components/models/ProviderEditor.tsx')
+  const hook = read('src/renderer/src/hooks/useProviders.ts')
+  const agent = read('src/renderer/src/components/settings/AgentSettings.tsx')
+  const css = read('src/renderer/src/styles/providers.css')
+
+  assert.match(list, /data-default=\{isDefault \|\| undefined\}/, 'ModelList row must carry data-default attribute')
+  assert.match(list, /className="provider-models__default-badge"[\s\S]{0,40}?t\('Default'\)/, 'ModelList must show a visible Default badge on custom rows')
+  assert.match(list, /className="provider-models__default-note"[\s\S]{0,40}?t\('Default'\)/, 'ModelList details must show a quiet Default note')
+  assert.match(hook, /const reload = useCallback\(/, 'useProviders must expose reload()')
+  assert.match(hook, /const \[removingId, setRemovingId\]/, 'useProviders must guard concurrent provider removals')
+  assert.match(hook, /if \(busy === 'save'\) return/, 'useProviders cancel must not drop an in-flight save')
+  assert.match(settings, /!controller\.loading && !controller\.loadError && !controller\.providers\.length/, 'ModelsSettings must suppress first-run empty state on loadError')
+  assert.match(settings, /onClick=\{\(\) => void controller\.reload\(\)\}[\s\S]{0,60}?t\('Try again'\)/, 'ModelsSettings must offer Try again on loadError')
+  assert.match(settings, /aria-label=\{`\$\{t\('Edit provider'\)\}: \$\{provider\.name\}`\}/, 'Edit button must name the provider in aria-label')
+  assert.match(settings, /aria-label=\{`\$\{t\('Delete provider'\)\}: \$\{provider\.name\}`\}/, 'Delete button must name the provider in aria-label')
+  assert.match(editor, /disabled=\{busy === 'save'\}[\s\S]{0,120}?title=\{t\('Back'\)\}/, 'ProviderEditor Back button must disable during save and carry title')
+  assert.match(agent, /value=\{defaultModel \? modelSpec\(defaultModel\) : \(settings\.model \?\? ''\)\}/, 'AgentSettings must preserve uncatalogued saved default model')
+  assert.match(agent, /value=\{subagentModel \? modelSpec\(subagentModel\) : \(settings\.subagentModel \?\? ''\)\}/, 'AgentSettings must preserve uncatalogued saved subagent model')
+  assert.match(css, /\.provider-models__default-badge\b/, 'providers.css must style the Default badge')
+})
+
+test('Finding 7: ReviewView handles filter Escape/ArrowDown, keys DiffView by file, guards stage/revert, and FileViewer resets find on Markdown preview', () => {
+  const review = read('src/renderer/src/components/ReviewView.tsx')
+  const viewer = read('src/renderer/src/components/FileViewer.tsx')
+
+  assert.match(review, /if \(event\.key === 'Escape'\) \{\s*event\.preventDefault\(\)\s*event\.stopPropagation\(\)\s*if \(filter\) setFilter\(''\)\s*else setFilterOpen\(false\)/, 'Review filter must consume Escape without un-maximizing ToolPanel')
+  assert.match(review, /if \(event\.key === 'ArrowDown'\) \{[\s\S]{0,160}?\[data-change-file\]/, 'Review filter must move focus to first file on ArrowDown')
+  assert.match(review, /<DiffView\s+key=\{file\.path\}/, 'ReviewView must key DiffView by file.path to prevent cross-file gap leaks')
+  assert.match(review, /const \[reverting, setReverting\] = useState\(false\)/, 'ReviewView must guard revert with reverting state')
+  assert.match(review, /if \(stageBusy\) return\s*setStageBusy\(true\)/, 'ReviewView toggleStage must guard with stageBusy')
+  assert.match(viewer, /if \(content\?\.language === 'markdown' && !sourceMode\) resetFind\(\)/, 'FileViewer must reset find state when switching Markdown to preview')
+  assert.match(viewer, /if \(sourceMode\) resetFind\(\)\s*setSourceMode\(\(value\) => !value\)/, 'FileViewer toggle must immediately reset find when leaving source mode')
+})
+
+test('Finding 8: Lightbox scopes Use as reference to conversation surface, shows image load errors, and guards Save dialogs', () => {
+  const lightbox = read('src/renderer/src/components/Lightbox.tsx')
+  const css = read('src/renderer/src/styles/lightbox.css')
+
+  assert.match(lightbox, /const \{ surface \} = useConversationScope\(\)/, 'Lightbox must read surface from useConversationScope')
+  assert.match(lightbox, /const imageTarget = surface === 'side' \? 'side' : 'main'/, 'Lightbox must derive scoped imageTarget')
+  assert.match(lightbox, /target: imageTarget,/, 'Lightbox pi:enter-image-mode must include scoped target')
+  assert.match(lightbox, /onError=\{\(\) => \{[\s\S]{0,80}?setLoadError\(true\)/, 'Lightbox must handle broken image onError')
+  assert.match(lightbox, /className="lightbox__error" role="alert"/, 'Lightbox must render accessible load error fallback')
+  assert.match(lightbox, /if \(!inline \|\| saving\) return/, 'Lightbox save must guard concurrent calls')
+  assert.match(lightbox, /disabled=\{saving\}/, 'Lightbox Save button must disable while saving')
+  assert.match(lightbox, /window\.clearTimeout\(savedTimerRef\.current\)/, 'Lightbox must clean up saved timer on unmount')
+  assert.match(css, /\.lightbox__error\b/, 'lightbox.css must style the error fallback')
+})
+
+test('Finding 9: MemorySettings and McpDialog offer Try again on load errors, translate error messages, and guard concurrent mutations', () => {
+  const memory = read('src/renderer/src/components/MemorySettings.tsx')
+  const mcp = read('src/renderer/src/components/McpDialog.tsx')
+
+  assert.match(memory, /const loadMemories = useCallback\(/, 'MemorySettings must extract loadMemories')
+  assert.match(memory, /loadError && !state \? \([\s\S]{0,360}?t\('Try again'\)/, 'MemorySettings must show error + Try again instead of empty state when load fails')
+  assert.match(memory, /disabled=\{learning \|\| clearing \|\| deletingId !== null \|\| state\?\.generating === true\}/, 'MemorySettings delete must disable during clearing or active delete')
+  assert.match(memory, /aria-label=\{`\$\{t\('Delete memory'\)\}: \$\{memoryPreview\(entry\.text\)\}`\}/, 'MemorySettings delete button must name the memory in aria-label')
+  assert.match(memory, /t\(error instanceof Error \? error\.message : String\(error\)\)/, 'MemorySettings must translate error messages via t()')
+
+  assert.match(mcp, /if \(!mountedRef\.current \|\| seq !== requestSeqRef\.current\) return/, 'McpDialog load must guard request sequence and unmount')
+  assert.match(mcp, /disabled=\{state === 'loading'\}/, 'McpDialog Refresh must disable while loading')
+  assert.match(mcp, /Could not read the MCP configuration\.[\s\S]{0,160}?t\('Try again'\)/, 'McpDialog error state must include inline Try again')
+})
+
+test('Finding 10: CommitDetailDialog, CommitHistoryDialog, SessionTreeDialog, and UsagePanel fix stale diffs, nav/retry, fork guards, and scoped stats', () => {
+  const detail = read('src/renderer/src/components/CommitDetailDialog.tsx')
+  const history = read('src/renderer/src/components/CommitHistoryDialog.tsx')
+  const tree = read('src/renderer/src/components/SessionTreeDialog.tsx')
+  const usagePanel = read('src/renderer/src/components/UsagePanel.tsx')
+  const usageBar = read('src/renderer/src/components/UsageBar.tsx')
+
+  assert.match(detail, /const refresh = useCallback\(async \(\) => \{\s*setDiffs\(\{\}\)/, 'CommitDetailDialog refresh must clear cached diffs')
+  assert.match(detail, /onClick=\{\(\) => void refresh\(\)\}/, 'CommitDetailDialog header Refresh must call refresh()')
+
+  assert.match(history, /window\.pi\.git\.log\(HISTORY_LIMIT, expectedRoot\)/, 'CommitHistoryDialog must pass expectedRoot to git.log')
+  assert.match(history, /The recent commits could not be read\.[\s\S]{0,180}?t\('Try again'\)/, 'CommitHistoryDialog must render inline Try again on error')
+  assert.match(history, /showToast\(t\('The clipboard is not available'\), 'error'\)/, 'CommitHistoryDialog must toast clipboard errors')
+  assert.match(history, /copiedHash === commit\.hash \? <Check size=\{12\} \/> : <Copy size=\{12\} \/>/, 'CommitHistoryDialog must swap Copy icon to Check on copy')
+  assert.match(history, /data-commit-row=\{commit\.hash\}/, 'CommitHistoryDialog rows must carry data-commit-row')
+  assert.match(history, /rowIndexAfterKey\(event\.key, rows\.indexOf\(target\), rows\.length\)/, 'CommitHistoryDialog must support arrow navigation')
+  assert.doesNotMatch(history, /rows\[next\]\.click\(\)/, 'CommitHistoryDialog arrow navigation must move focus only')
+
+  assert.match(tree, /aria-expanded=\{row\.hasChildren \? row\.childrenOpen : undefined\}/, 'SessionTreeDialog branch chevrons must declare aria-expanded')
+  assert.match(tree, /const busyForking = forking !== null/, 'SessionTreeDialog must track busyForking across all rows')
+  assert.match(tree, /useDialogFocus\(dialogRef, requestClose\)/, 'SessionTreeDialog must guard Escape while forking')
+  assert.match(tree, /disabled=\{state\.status === 'loading' \|\| busyForking\}/, 'SessionTreeDialog Refresh must disable while forking')
+  assert.match(tree, /isForking=\{busyForking\}/, 'SessionTreeDialog must disable all rows Fork buttons while forking')
+
+  assert.doesNotMatch(usagePanel, /useAppStore\(\(state\) => state\.stats\)/, 'UsagePanel must not read Main stats directly from useAppStore')
+  assert.match(usagePanel, /useSessionViewSlice\(\)/, 'UsagePanel must fall back to scoped session slice')
+  assert.match(usageBar, /<UsagePanel metrics=\{metrics\} hasLiveStats=\{Boolean\(stats\?\.tokens\.total\)\} \/>/, 'UsageBar must pass scoped hasLiveStats to UsagePanel')
+})
+
+test('Wave 2 new i18n keys resolve to Chinese readings', () => {
+  const keys = [
+    'This image could not be loaded.',
+    'No installed packages on the loaded pages.',
+    '“Mine” only filters the pages loaded so far. Open Manage to see all installed packages.'
+  ]
+  for (const key of keys) {
+    const zh = translate(key, 'zh-CN')
+    assert.notEqual(zh, key, `${key} has no zh-CN translation`)
+    assert.ok(zh.length > 0, `${key} translated to empty string`)
+  }
+})

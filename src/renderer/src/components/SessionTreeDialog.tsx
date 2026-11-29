@@ -70,9 +70,11 @@ const SessionTreeRow = memo(function SessionTreeRow({
       style={{ paddingLeft: 10 + row.depth * 16 }}
     >
       <button
+        type="button"
         className="session-tree__chevron"
         data-open={row.childrenOpen || undefined}
         disabled={!row.hasChildren}
+        aria-expanded={row.hasChildren ? row.childrenOpen : undefined}
         aria-label={
           row.hasChildren
             ? row.childrenOpen
@@ -185,13 +187,17 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
   const forkFrom = useAppStore((state) => state.forkFrom)
   const showToast = useAppStore((state) => state.showToast)
   const dialogRef = useRef<HTMLDivElement>(null)
-  useDialogFocus(dialogRef, onClose)
 
   const activeSessionFile = useAppStore((state) => state.activeSessionFile)
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   // Every branch starts open; the reader can fold the parts they do not need.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [forking, setForking] = useState<string | null>(null)
+  const busyForking = forking !== null
+  const requestClose = useCallback(() => {
+    if (!busyForking) onClose()
+  }, [busyForking, onClose])
+  useDialogFocus(dialogRef, requestClose)
   const [query, setQuery] = useState('')
   const [flash, setFlash] = useState<{ id: string; seq: number } | null>(null)
   const [rowLimit, setRowLimit] = useState(TREE_DIALOG_PAGE)
@@ -390,7 +396,7 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
   )
 
   return (
-    <div className="modal-layer" onMouseDown={onClose}>
+    <div className="modal-layer" onMouseDown={requestClose}>
       <div
         ref={dialogRef}
         className="modal session-tree"
@@ -493,14 +499,23 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
             </>
           ) : null}
           <button
+            type="button"
             className="icon-btn"
+            disabled={state.status === 'loading' || busyForking}
             onClick={() => void load()}
             title={t('Refresh the session tree')}
             aria-label={t('Refresh the session tree')}
           >
             <RefreshCw size={13} className={state.status === 'loading' ? 'spin' : undefined} />
           </button>
-          <button className="icon-btn" onClick={onClose} title={t('Close')} aria-label={t('Close')}>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={busyForking}
+            onClick={requestClose}
+            title={t('Close')}
+            aria-label={t('Close')}
+          >
             <X size={15} />
           </button>
         </div>
@@ -534,7 +549,7 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
                   key={`${row.id}-${row.depth}`}
                   row={row}
                   isFlashing={flash?.id === row.id}
-                  isForking={forking === row.id}
+                  isForking={busyForking}
                   t={t}
                   onToggle={toggle}
                   onFork={fork}
@@ -561,7 +576,7 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
               'Forking starts a new conversation before the prompt you pick; the current one is left as it is.'
             )}
           </span>
-          <button className="btn btn--primary" onClick={onClose}>
+          <button type="button" className="btn btn--primary" disabled={busyForking} onClick={requestClose}>
             {t('Close')}
           </button>
         </div>

@@ -2501,7 +2501,12 @@ const zhCN: Record<string, string> = {
   Tool: '工具',
   'Image is too large to attach': '图片过大，无法附加',
   'Rename project': '重命名项目',
-  'No matching conversations': '没有匹配的对话'
+  'No matching conversations': '没有匹配的对话',
+  // Wave 2 UX workflow labels & messages.
+  'This image could not be loaded.': '无法加载该图片。',
+  'No installed packages on the loaded pages.': '已加载页面中没有已安装的扩展包。',
+  '“Mine” only filters the pages loaded so far. Open Manage to see all installed packages.':
+    '“我的”仅筛选目前已加载的页面。打开“管理”可查看所有已安装的扩展包。'
 }
 
 export function translate(text: string, language: AppLanguage): string {

@@ -1,7 +1,8 @@
 import { memo, useMemo } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import { conversationRows } from '../lib/live-sessions'
-import { isDelegationTool, subagentCallOf } from '../lib/subagents'
+import { isDelegationTool, subagentCallOf, type SubagentTreeTask } from '../lib/subagents'
+import type { ThreadItem } from '../lib/thread'
 import { SubagentConversation } from './SubagentConversation'
 import { SubagentTree } from './SubagentTree'
 
@@ -47,6 +48,19 @@ export function SubagentOverview({
   return sessionKey === undefined ? <div className="subagent-panel">{tree}</div> : tree
 }
 
+function findTaskInItems(
+  items: readonly ThreadItem[] | undefined,
+  taskId: string
+): SubagentTreeTask | undefined {
+  if (!items) return undefined
+  for (const item of items) {
+    if (item.kind !== 'tool' || !isDelegationTool(item.toolName)) continue
+    const match = subagentCallOf(item).tasks.find((task) => task.id === taskId)
+    if (match) return match
+  }
+  return undefined
+}
+
 function SubagentDetail({
   selected,
   onSelectTask
@@ -54,6 +68,7 @@ function SubagentDetail({
   selected: SubagentSelection
   onSelectTask: (selection: SubagentSelection | null) => void
 }) {
+  const cancelSubagentTask = useAppStore((state) => state.cancelSubagentTask)
   // `subagentCallOf` is WeakMap-cached per ToolItem, so selecting the task
   // directly preserves object identity across parent text-delta frames.
   const selectedTask = useAppStore((state) => {
@@ -61,17 +76,38 @@ function SubagentDetail({
     const items = selected.sessionKey === activeKey
       ? state.items
       : state.threads[selected.sessionKey]?.items
-    if (!items) return undefined
-    for (const item of items) {
-      if (item.kind !== 'tool' || !isDelegationTool(item.toolName)) continue
-      const match = subagentCallOf(item).tasks.find((task) => task.id === selected.taskId)
-      if (match) return match
+    const direct = findTaskInItems(items, selected.taskId)
+    if (direct) return direct
+    // When Pi flushes a new draft to a JSONL session file, `threads[draft:...]`
+    // is rekeyed while `state.items` keeps holding the active conversation.
+    if (selected.sessionKey !== activeKey && !state.threads[selected.sessionKey]) {
+      return findTaskInItems(state.items, selected.taskId)
     }
     return undefined
   })
+  const resolvedSessionKey = useAppStore((state) => {
+    const activeKey = state.activeSessionFile ?? state.draftId ?? ''
+    if (selected.sessionKey === activeKey) return activeKey
+    if (state.threads[selected.sessionKey]) return selected.sessionKey
+    if (findTaskInItems(state.items, selected.taskId)) return activeKey
+    return selected.sessionKey
+  })
 
   if (selectedTask) {
-    return <SubagentConversation target={{ task: selectedTask }} onBack={() => onSelectTask(null)} />
+    const canStop =
+      selectedTask.source !== 'swarm' &&
+      (selectedTask.status === 'running' || selectedTask.status === 'queued')
+    return (
+      <SubagentConversation
+        target={{ task: selectedTask }}
+        onBack={() => onSelectTask(null)}
+        onCancel={
+          canStop
+            ? () => void cancelSubagentTask(selectedTask.id, resolvedSessionKey || undefined)
+            : undefined
+        }
+      />
+    )
   }
   return <SubagentOverview onSelectTask={onSelectTask} />
 }

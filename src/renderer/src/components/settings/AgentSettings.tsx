@@ -167,7 +167,7 @@ export function AgentSettings() {
         >
           <ModelSelect
             label={t('Default model')}
-            value={defaultModel ? modelSpec(defaultModel) : ''}
+            value={defaultModel ? modelSpec(defaultModel) : (settings.model ?? '')}
             groups={groups}
             emptyLabel={t('Automatic (Pi default)')}
             onChange={saveModel}
@@ -231,7 +231,7 @@ export function AgentSettings() {
         >
           <ModelSelect
             label={t('Subagent model')}
-            value={subagentModel ? modelSpec(subagentModel) : ''}
+            value={subagentModel ? modelSpec(subagentModel) : (settings.subagentModel ?? '')}
             groups={groups}
             emptyLabel={t('Follow the conversation')}
             className="settings-select--subagent"

@@ -69,6 +69,47 @@
   color: var(--status-danger);
 }
 
+.subagent-conversation__stop {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--ctl-sm);
+  padding: 0 var(--sp-2);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: var(--r-sm);
+  color: var(--status-danger);
+  font-size: var(--text-xs);
+}
+
+.subagent-conversation__stop:hover:not(:disabled) {
+  background: var(--status-danger-soft);
+}
+
+.subagent-conversation__stop:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.subagent-conversation__error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid color-mix(in srgb, var(--status-danger) 35%, transparent);
+  border-radius: var(--r-md);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.subagent-conversation__error > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
 /* The body keeps the conversation's reading rhythm: one turn per group, the
    same column gap the main thread uses, and the same message components
    inside. Only the panel's narrower gutters differ. */

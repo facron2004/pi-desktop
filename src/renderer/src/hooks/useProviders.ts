@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelInfo } from '@shared/types'
 import type { ModelParameter, ProviderApi, ProviderModel, ProviderProbeResult, ProviderProfile, SaveProviderInput } from '@shared/providers'
 import { mergeFetchedModels } from '@shared/provider-models'
@@ -61,21 +61,43 @@ export function useProviders() {
   const t = useT()
   const [configured, setConfigured] = useState<ProviderProfile[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   const [draft, setDraft] = useState<ProviderDraft | null>(null)
   const [busy, setBusy] = useState<'models' | 'probe' | 'save' | null>(null)
+  const [removingId, setRemovingId] = useState<string | null>(null)
   const [probe, setProbe] = useState<ProviderProbeResult | null>(null)
   const request = useRef(0)
+  const listRequest = useRef(0)
+  const mounted = useRef(true)
   const editGeneration = useRef(0)
   const loadedKey = useRef('')
 
-  useEffect(() => {
-    let active = true
-    window.pi.providers.list().then(value => { if (active) setConfigured(value) })
-      .catch(error => { if (active) setError(String(error instanceof Error ? error.message : error)) })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false; request.current++ }
+  const reload = useCallback(async () => {
+    const seq = ++listRequest.current
+    setLoading(true)
+    setLoadError('')
+    try {
+      const value = await window.pi.providers.list()
+      if (!mounted.current || seq !== listRequest.current) return
+      setConfigured(value)
+    } catch (cause) {
+      if (!mounted.current || seq !== listRequest.current) return
+      setLoadError(String(cause instanceof Error ? cause.message : cause))
+    } finally {
+      if (mounted.current && seq === listRequest.current) setLoading(false)
+    }
   }, [])
+
+  useEffect(() => {
+    mounted.current = true
+    void reload()
+    return () => {
+      mounted.current = false
+      listRequest.current++
+      request.current++
+    }
+  }, [reload])
 
   const providers = useMemo(() => {
     const ids = new Set(configured.map(provider => provider.id))
@@ -111,7 +133,15 @@ export function useProviders() {
     }
   }
 
-  const cancel = () => { editGeneration.current++; request.current++; setDraft(null); setBusy(null); setProbe(null); setError('') }
+  const cancel = () => {
+    if (busy === 'save') return
+    editGeneration.current++
+    request.current++
+    setDraft(null)
+    setBusy(null)
+    setProbe(null)
+    setError('')
+  }
   const change = (patch: Partial<ProviderDraft>) => {
     setDraft(current => current ? { ...current, ...patch } : current)
     setProbe(null); setError('')
@@ -253,18 +283,22 @@ export function useProviders() {
   }
 
   const remove = async (provider: ProviderProfile) => {
-    if (!provider.revision) return
+    if (!provider.revision || removingId) return
+    setRemovingId(provider.id)
     setError('')
     try {
       const store = useAppStore.getState()
       await store.removeProvider(provider.id)
+      if (!mounted.current) return
       setConfigured(current => current.filter(item => item.id !== provider.id))
       store.showToast(t('Provider removed'))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (mounted.current) setRemovingId(null)
     }
   }
 
-  return { providers, loading, draft, busy, probe, error, edit, cancel, change, patchModel, toggleModel, makeDefault, addModel, removeModel, remove,
+  return { providers, loading, loadError, removingId, reload, draft, busy, probe, error, edit, cancel, change, patchModel, toggleModel, makeDefault, addModel, removeModel, remove,
     fetchModels: () => void run('models'), test: () => void run('probe'), save: () => void run('save') }
 }
