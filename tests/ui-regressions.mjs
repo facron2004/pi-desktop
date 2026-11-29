@@ -648,8 +648,23 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     )
     // The mode chip only exists while a task mode is on, so it must grow to the
     // right of the permission control instead of pushing 完全访问 sideways.
+    //
+    // Measured **inside the bar**, not against the window: the composer is
+    // centred and capped at `--content-w`, so a narrow window that widens it —
+    // the task rail folding, a scrollbar coming or going — moves the whole box
+    // and every control in it without moving anything within the bar. The bug
+    // this guards against is the chip being placed *before* the permission
+    // control, which moves it inside the bar by the chip's own width.
+    const barLeft = () => document.querySelector('.composer__bar')?.getBoundingClientRect().left ?? NaN
+    const pickerOffset = () => {
+      const picker = document.querySelector('.permission-picker')?.getBoundingClientRect()
+      return picker ? picker.left - barLeft() : NaN
+    }
+    const composerWidth = () => Math.round(document.querySelector('.composer')?.getBoundingClientRect().width ?? 0)
     const permissionBeforeMode = document.querySelector('.permission-picker')?.getBoundingClientRect()
     check(permissionBeforeMode, 'The permission control is missing while checking the composer bar')
+    const offsetBeforeMode = pickerOffset()
+    const composerWidthBefore = composerWidth()
     await store.getState().setAgentMode('goal')
     const modeChipBox = await until(
       () => document.querySelector('.composer__mode')?.getBoundingClientRect(),
@@ -658,8 +673,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const permissionAfterMode = document.querySelector('.permission-picker')?.getBoundingClientRect()
     check(
-      permissionAfterMode && Math.abs(permissionAfterMode.left - permissionBeforeMode.left) <= 1,
-      'Picking a mode moved the permission control'
+      permissionAfterMode &&
+        Math.abs(pickerOffset() - offsetBeforeMode) <= 1,
+      `Picking a mode moved the permission control inside the bar: before=${offsetBeforeMode} after=${pickerOffset()} ` +
+        `composer=${composerWidthBefore}->${composerWidth()} inner=${innerWidth}`
     )
     check(
       modeChipBox.left >= permissionAfterMode.right - 0.5,
