@@ -151,8 +151,6 @@
     var(--surface-sunken);
   outline: none;
   user-select: none;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
 }
 
 .mermaid-diagram__viewport:focus-visible {

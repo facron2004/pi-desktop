@@ -1,0 +1,324 @@
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { test } from 'node:test'
+import { contrastRatio, type RgbaColor } from '../src/renderer/src/lib/accent-ink'
+import { THEME_PRESETS } from '../src/shared/theme-presets'
+
+const read = (rel: string): string => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
+
+function parseHex(hex: string): RgbaColor {
+  const clean = hex.trim()
+  assert.match(clean, /^#[0-9a-f]{6}$/i, `expected 6-digit hex color, got ${hex}`)
+  return {
+    r: Number.parseInt(clean.slice(1, 3), 16),
+    g: Number.parseInt(clean.slice(3, 5), 16),
+    b: Number.parseInt(clean.slice(5, 7), 16),
+    a: 1
+  }
+}
+
+function parseCssColor(value: string): RgbaColor {
+  const trimmed = value.trim()
+  if (trimmed.startsWith('#')) return parseHex(trimmed)
+  const match = /^rgba?\(([^)]+)\)$/i.exec(trimmed)
+  assert.ok(match, `unsupported CSS color literal: ${value}`)
+  const parts = match[1].split(',').map((part) => Number.parseFloat(part.trim()))
+  assert.ok(parts.length >= 3 && parts.every((n) => Number.isFinite(n)), `invalid rgba parts: ${value}`)
+  return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 }
+}
+
+function compositeOver(fg: RgbaColor, bg: RgbaColor): RgbaColor {
+  return {
+    r: fg.r * fg.a + bg.r * (1 - fg.a),
+    g: fg.g * fg.a + bg.g * (1 - fg.a),
+    b: fg.b * fg.a + bg.b * (1 - fg.a),
+    a: 1
+  }
+}
+
+function extractBlock(css: string, selector: string): string {
+  const idx = css.indexOf(selector)
+  assert.ok(idx >= 0, `selector not found: ${selector}`)
+  const open = css.indexOf('{', idx)
+  assert.ok(open >= 0, `opening brace not found for ${selector}`)
+  let depth = 0
+  for (let i = open; i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1
+    else if (css[i] === '}') {
+      depth -= 1
+      if (depth === 0) return css.slice(open + 1, i)
+    }
+  }
+  throw new Error(`unterminated block for ${selector}`)
+}
+
+function readTokens(block: string): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const match of block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    map.set(match[1], match[2].trim())
+  }
+  return map
+}
+
+function resolveTokenColor(tokens: Map<string, string>, name: string): RgbaColor {
+  const value = tokens.get(name)
+  assert.ok(value, `missing token ${name}`)
+  return parseCssColor(value)
+}
+
+function listCssFiles(dir: string, acc: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    const full = path.join(dir, entry)
+    if (statSync(full).isDirectory()) listCssFiles(full, acc)
+    else if (entry.endsWith('.css')) acc.push(full)
+  }
+  return acc
+}
+
+test('Light and Dark status, diff, badge, and Review tokens meet WCAG AA (>= 4.5:1)', () => {
+  const tokensCss = read('src/renderer/src/styles/tokens.css')
+  const darkTokens = readTokens(extractBlock(tokensCss, ':root {'))
+  const lightTokens = new Map<string, string>([
+    ...darkTokens,
+    ...readTokens(extractBlock(tokensCss, ":root[data-theme='light'] {"))
+  ])
+
+  const assertAA = (label: string, fg: RgbaColor, bg: RgbaColor) => {
+    const blended = fg.a < 1 ? compositeOver(fg, bg) : fg
+    const ratio = contrastRatio(blended, bg)
+    assert.ok(ratio >= 4.5, `${label} contrast ${ratio.toFixed(2)}:1 is below 4.5:1`)
+  }
+
+  // Light Mode surfaces
+  const lCanvas = resolveTokenColor(lightTokens, '--surface-canvas')
+  const lChrome = resolveTokenColor(lightTokens, '--surface-chrome')
+  const lActive = resolveTokenColor(lightTokens, '--bg-active')
+  const lSuccess = resolveTokenColor(lightTokens, '--status-success')
+  const lSuccessSoft = resolveTokenColor(lightTokens, '--status-success-soft')
+  const lDanger = resolveTokenColor(lightTokens, '--status-danger')
+  const lDangerSoft = resolveTokenColor(lightTokens, '--status-danger-soft')
+  const lDangerInk = resolveTokenColor(lightTokens, '--status-danger-ink')
+  const lWarning = resolveTokenColor(lightTokens, '--status-warning')
+  const lWarningSoft = resolveTokenColor(lightTokens, '--status-warning-soft')
+  const lDiffAddBg = resolveTokenColor(lightTokens, '--diff-add-bg')
+  const lDiffAddText = resolveTokenColor(lightTokens, '--diff-add-text')
+  const lDiffDelBg = resolveTokenColor(lightTokens, '--diff-del-bg')
+  const lDiffDelText = resolveTokenColor(lightTokens, '--diff-del-text')
+  const lTextSecondary = resolveTokenColor(lightTokens, '--text-secondary')
+  const lAccentHover = resolveTokenColor(lightTokens, '--accent-hover')
+
+  assertAA('light --status-success on canvas', lSuccess, lCanvas)
+  assertAA('light --status-success on chrome', lSuccess, lChrome)
+  assertAA('light --status-success on bg-active', lSuccess, lActive)
+  assertAA('light --status-success on success-soft/canvas', lSuccess, compositeOver(lSuccessSoft, lCanvas))
+  assertAA('light --status-success on success-soft/chrome', lSuccess, compositeOver(lSuccessSoft, lChrome))
+  assertAA('light --diff-add-text on --diff-add-bg', lDiffAddText, lDiffAddBg)
+  assertAA('light --diff-add-text on 9% green row over canvas', lDiffAddText, compositeOver({ ...lSuccess, a: 0.09 }, lCanvas))
+
+  assertAA('light --status-danger on canvas', lDanger, lCanvas)
+  assertAA('light --status-danger on chrome', lDanger, lChrome)
+  assertAA('light --status-danger on bg-active', lDanger, lActive)
+  assertAA('light --status-danger on danger-soft/canvas', lDanger, compositeOver(lDangerSoft, lCanvas))
+  assertAA('light --status-danger on danger-soft/chrome', lDanger, compositeOver(lDangerSoft, lChrome))
+  assertAA('light --status-danger on legacy #fce9e9', lDanger, parseHex('#fce9e9'))
+  assertAA('light --status-danger-ink on --status-danger', lDangerInk, lDanger)
+  assertAA('light --diff-del-text on --diff-del-bg', lDiffDelText, lDiffDelBg)
+  assertAA('light --diff-del-text on 9% red row over canvas', lDiffDelText, compositeOver({ ...lDanger, a: 0.09 }, lCanvas))
+
+  assertAA('light --status-warning on canvas', lWarning, lCanvas)
+  assertAA('light --status-warning on chrome', lWarning, lChrome)
+  assertAA('light --status-warning on bg-active', lWarning, lActive)
+  assertAA('light --status-warning (amber badge) on warning-soft/canvas', lWarning, compositeOver(lWarningSoft, lCanvas))
+  assertAA('light --status-warning (amber badge) on warning-soft/chrome', lWarning, compositeOver(lWarningSoft, lChrome))
+
+  assertAA('light --text-secondary (settings desc) on canvas', lTextSecondary, lCanvas)
+  assertAA('light --text-secondary (settings desc) on chrome', lTextSecondary, lChrome)
+  assertAA('light --text-secondary (review Modified badge) on bg-active', lTextSecondary, lActive)
+  assertAA('light --accent-hover (review Renamed badge) on bg-active', lAccentHover, lActive)
+
+  // Dark Mode surfaces
+  const dCanvas = resolveTokenColor(darkTokens, '--surface-canvas')
+  const dRaised = resolveTokenColor(darkTokens, '--surface-raised')
+  const dActive = resolveTokenColor(darkTokens, '--bg-active')
+  const dSuccess = resolveTokenColor(darkTokens, '--status-success')
+  const dSuccessSoft = resolveTokenColor(darkTokens, '--status-success-soft')
+  const dDanger = resolveTokenColor(darkTokens, '--status-danger')
+  const dDangerSoft = resolveTokenColor(darkTokens, '--status-danger-soft')
+  const dDangerInk = resolveTokenColor(darkTokens, '--status-danger-ink')
+  const dWarning = resolveTokenColor(darkTokens, '--status-warning')
+  const dWarningSoft = resolveTokenColor(darkTokens, '--status-warning-soft')
+  const dDiffAddBg = resolveTokenColor(darkTokens, '--diff-add-bg')
+  const dDiffAddText = resolveTokenColor(darkTokens, '--diff-add-text')
+  const dDiffDelBg = resolveTokenColor(darkTokens, '--diff-del-bg')
+  const dDiffDelText = resolveTokenColor(darkTokens, '--diff-del-text')
+  const dTextSecondary = resolveTokenColor(darkTokens, '--text-secondary')
+  const dAccentHover = resolveTokenColor(darkTokens, '--accent-hover')
+
+  assertAA('dark --text-secondary (review Modified badge) on bg-active', dTextSecondary, dActive)
+  assertAA('dark --text-secondary (settings desc) on canvas', dTextSecondary, dCanvas)
+  assertAA('dark --text-secondary (settings desc) on raised', dTextSecondary, dRaised)
+  assertAA('dark --status-success on bg-active', dSuccess, dActive)
+  assertAA('dark --status-success on success-soft/canvas', dSuccess, compositeOver(dSuccessSoft, dCanvas))
+  assertAA('dark --status-danger on bg-active', dDanger, dActive)
+  assertAA('dark --status-danger on danger-soft/canvas', dDanger, compositeOver(dDangerSoft, dCanvas))
+  assertAA('dark --status-danger-ink on --status-danger', dDangerInk, dDanger)
+  assertAA('dark --status-warning on warning-soft/canvas', dWarning, compositeOver(dWarningSoft, dCanvas))
+  assertAA('dark --accent-hover (review Renamed badge) on bg-active', dAccentHover, dActive)
+  assertAA('dark --diff-add-text on --diff-add-bg', dDiffAddText, dDiffAddBg)
+  assertAA('dark --diff-add-text on 9% green row over canvas', dDiffAddText, compositeOver({ ...dSuccess, a: 0.09 }, dCanvas))
+  assertAA('dark --diff-del-text on --diff-del-bg', dDiffDelText, dDiffDelBg)
+  assertAA('dark --diff-del-text on 9% red row over canvas', dDiffDelText, compositeOver({ ...dDanger, a: 0.09 }, dCanvas))
+})
+
+test('settings descriptions keep full opacity and diff/review styles reference AA tokens', () => {
+  const appearanceCss = read('src/renderer/src/styles/appearance.css')
+  const descBlock = extractBlock(appearanceCss, '.settings-item-row__desc {')
+  assert.doesNotMatch(descBlock, /opacity\s*:/, '.settings-item-row__desc must not attenuate --text-muted with opacity')
+
+  const globalCss = read('src/renderer/src/styles/global.css')
+  assert.match(globalCss, /\.diff__row\[data-kind='add'\] \.diff__code \{\s*color: var\(--diff-add-text\);/)
+  assert.match(globalCss, /\.diff__side\[data-kind='add'\] \.diff__code \{\s*color: var\(--diff-add-text\);/)
+  assert.match(globalCss, /\.diff__row\[data-kind='del'\] \.diff__code \{\s*color: var\(--diff-del-text\);/)
+  assert.match(globalCss, /\.diff__side\[data-kind='del'\] \.diff__code \{\s*color: var\(--diff-del-text\);/)
+
+  const reviewStatusBlock = extractBlock(globalCss, '.review-file__status {')
+  assert.match(reviewStatusBlock, /color:\s*var\(--text-secondary\);/)
+  assert.doesNotMatch(reviewStatusBlock, /color:\s*var\(--text-tertiary\);/)
+  assert.match(globalCss, /\.review-file__status\[data-kind='rename'\] \{\s*color: var\(--accent-hover\);/)
+})
+
+test('applyAppearance respects high-contrast tone over customFg and keeps derived preset tiers >= 4.5:1', async () => {
+  const props = new Map<string, string>()
+  const dataset: Record<string, string | undefined> = {}
+  const fakeRoot = {
+    dataset,
+    style: {
+      setProperty: (key: string, val: string) => props.set(key, val),
+      removeProperty: (key: string) => {
+        props.delete(key)
+        return ''
+      }
+    }
+  }
+  const prevWindow = (globalThis as Record<string, unknown>).window
+  const prevDocument = (globalThis as Record<string, unknown>).document
+  try {
+    ;(globalThis as Record<string, unknown>).document = {
+      documentElement: fakeRoot,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      visibilityState: 'visible'
+    }
+    ;(globalThis as Record<string, unknown>).window = {
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      pi: { app: { setTheme: async () => {} } }
+    }
+    const { applyAppearance } = await import('../src/renderer/src/store/useAppStore')
+
+    // High-contrast tone must clear inline --text-* overrides even when customFg is set.
+    applyAppearance({
+      theme: 'light',
+      themeTone: 'contrast',
+      customBg: '#FFFFFF',
+      customFg: '#242424',
+      fontScale: 1
+    } as never)
+    assert.equal(dataset.tone, 'contrast')
+    for (const token of ['--text-primary', '--text', '--text-secondary', '--text-tertiary', '--text-muted', '--text-faint']) {
+      assert.equal(props.has(token), false, `high-contrast tone must not leave inline ${token}`)
+    }
+
+    // Normal contrast with customFg restores derived tiers and clears >= 4.5:1 on every preset.
+    for (const mode of ['light', 'dark'] as const) {
+      applyAppearance({
+        theme: mode,
+        themeTone: 'neutral',
+        customFg: mode === 'light' ? '#242424' : '#F2F4F8',
+        fontScale: 1
+      } as never)
+      assert.equal(dataset.tone, undefined)
+      for (const token of ['--text-secondary', '--text-muted', '--text-tertiary', '--text-faint']) {
+        const value = props.get(token) ?? ''
+        const pctMatch = /(\d+)%/.exec(value)
+        assert.ok(pctMatch, `${mode} ${token} should use a percentage color-mix, got "${value}"`)
+        const alpha = Number.parseInt(pctMatch[1], 10) / 100
+        for (const preset of THEME_PRESETS) {
+          const palette = preset[mode]
+          const fg = { ...parseHex(palette.fg), a: alpha }
+          const bg = parseHex(palette.bg)
+          const ratio = contrastRatio(compositeOver(fg, bg), bg)
+          assert.ok(
+            ratio >= 4.5,
+            `${preset.id} ${mode} ${token} (${pctMatch[1]}%) contrast ${ratio.toFixed(2)}:1 is below 4.5:1`
+          )
+        }
+      }
+    }
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window
+    else (globalThis as Record<string, unknown>).window = prevWindow
+    if (prevDocument === undefined) delete (globalThis as Record<string, unknown>).document
+    else (globalThis as Record<string, unknown>).document = prevDocument
+  }
+})
+
+test('narrow composer keeps model-chip readable without clipping Send', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const narrowBlock = extractBlock(globalCss, '@container conversation (max-width: 520px) {')
+  assert.doesNotMatch(narrowBlock, /max-width:\s*8ch/, 'narrow breakpoint must not hard-cap model chip to 8ch')
+  assert.match(narrowBlock, /\.model-chip__name\s*\{[\s\S]*?max-width:\s*22ch;/)
+  assert.match(globalCss, /\.model-chip > svg,\s*\.model-chip \.pill__caret\s*\{[\s\S]*?flex-shrink:\s*0;/)
+  assert.match(globalCss, /\.composer__bar > \.popover-wrap:has\(\.model-chip\)\s*\{\s*flex:\s*0 2 auto;\s*\}/)
+  assert.match(globalCss, /\.btn\.composer__send\s*\{[\s\S]*?flex:\s*0 0 auto;/)
+})
+
+test('FileChangeSummary header wraps cleanly via CSS without crushing titles', () => {
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  const headBlock = extractBlock(streamCss, '.file-changes__head {')
+  assert.match(headBlock, /flex-wrap:\s*wrap;/)
+
+  const titlesBlock = extractBlock(streamCss, '.file-changes__titles {')
+  assert.match(titlesBlock, /flex:\s*1 1 140px;/)
+  assert.match(titlesBlock, /min-width:\s*min\(140px,\s*calc\(100% - 44px\)\);/)
+
+  const actionsBlock = extractBlock(streamCss, '.file-changes__actions {')
+  assert.match(actionsBlock, /flex-wrap:\s*wrap;/)
+  assert.match(actionsBlock, /margin-left:\s*auto;/)
+
+  assert.match(extractBlock(streamCss, '.file-changes__sublink {'), /white-space:\s*nowrap;/)
+  assert.match(extractBlock(streamCss, '.file-changes__undo {'), /white-space:\s*nowrap;/)
+  assert.match(extractBlock(streamCss, '.file-changes__review {'), /white-space:\s*nowrap;/)
+})
+
+test('thread bottom clearance keeps response metadata clear of the floating scroll-jump button', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const innerBlock = extractBlock(globalCss, '.thread__inner {')
+  assert.match(innerBlock, /padding:\s*var\(--sp-6\)\s+var\(--sp-6\)\s+calc\(var\(--sp-8\)\s*\+\s*var\(--sp-3\)\);/)
+
+  const jumpsBlock = extractBlock(globalCss, '.scroll-jumps {')
+  assert.match(jumpsBlock, /bottom:\s*var\(--sp-3\);/)
+  // Docked question rule must stay intact for tests/ask-dock.test.ts.
+  assert.match(globalCss, /\.scroll-jumps \{\s*bottom:\s*calc\(var\(--sp-4\) \+ 52px\);/)
+})
+
+test('custom scrollbars suppress Windows native arrow glyphs without leaving scrollbar-width: thin overrides', () => {
+  const tokensCss = read('src/renderer/src/styles/tokens.css')
+  assert.match(
+    tokensCss,
+    /::-webkit-scrollbar-button\s*\{[\s\S]*?display:\s*none;[\s\S]*?width:\s*0;[\s\S]*?height:\s*0;/
+  )
+  assert.match(tokensCss, /::-webkit-scrollbar-corner\s*\{\s*background:\s*transparent;\s*\}/)
+
+  // Chromium 121+ disables ::-webkit-scrollbar* whenever scrollbar-width: thin
+  // or scrollbar-color is set, bringing back native Windows arrow buttons.
+  const stylesDir = path.resolve(process.cwd(), 'src/renderer/src/styles')
+  for (const file of listCssFiles(stylesDir)) {
+    const text = readFileSync(file, 'utf8')
+    const rel = path.relative(process.cwd(), file)
+    assert.doesNotMatch(text, /scrollbar-width:\s*thin\b/, `${rel} must not set scrollbar-width: thin`)
+    assert.doesNotMatch(text, /scrollbar-color\s*:/, `${rel} must not set scrollbar-color`)
+  }
+})

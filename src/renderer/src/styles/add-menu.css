@@ -2,7 +2,6 @@
   min-width: 0;
   max-width: calc(100vw - 24px);
   overflow-x: hidden;
-  scrollbar-width: thin;
   background: var(--surface-overlay);
   backdrop-filter: none;
   border-color: var(--border);

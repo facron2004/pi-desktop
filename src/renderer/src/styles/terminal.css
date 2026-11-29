@@ -509,7 +509,6 @@ transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast)
 
 .terminal__xterm .xterm-viewport {
   background: transparent !important;
-  scrollbar-color: var(--border-strong) transparent;
 }
 
 .terminal__xterm .xterm-screen canvas {

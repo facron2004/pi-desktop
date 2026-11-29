@@ -6795,14 +6795,19 @@ export function applyAppearance(
     remove('--bg-active')
   }
 
-  // Custom Foreground
-  if (settings.customFg) {
+  // Custom Foreground. High-contrast tone owns the text ramp via
+  // `:root[data-tone='contrast']` in tokens.css; inline `--text-*` overrides
+  // would otherwise shadow it whenever a theme preset writes `customFg`.
+  if (settings.customFg && settings.themeTone !== 'contrast') {
+    // Keep every derived text tier >= 4.5:1 across all presets in both modes.
+    const secondaryMix = dark ? 70 : 78
+    const tertiaryMix = dark ? 62 : 72
     root.style.setProperty('--text-primary', settings.customFg)
     root.style.setProperty('--text', settings.customFg)
-    root.style.setProperty('--text-secondary', `color-mix(in srgb, var(--text-primary) 68%, transparent)`)
-    root.style.setProperty('--text-tertiary', `color-mix(in srgb, var(--text-primary) 48%, transparent)`)
-    root.style.setProperty('--text-muted', `color-mix(in srgb, var(--text-primary) 58%, transparent)`)
-    root.style.setProperty('--text-faint', `color-mix(in srgb, var(--text-primary) 36%, transparent)`)
+    root.style.setProperty('--text-secondary', `color-mix(in srgb, var(--text-primary) ${secondaryMix}%, transparent)`)
+    root.style.setProperty('--text-tertiary', `color-mix(in srgb, var(--text-primary) ${tertiaryMix}%, transparent)`)
+    root.style.setProperty('--text-muted', `color-mix(in srgb, var(--text-primary) ${secondaryMix}%, transparent)`)
+    root.style.setProperty('--text-faint', `color-mix(in srgb, var(--text-primary) ${tertiaryMix}%, transparent)`)
   } else {
     remove('--text-primary')
     remove('--text')
