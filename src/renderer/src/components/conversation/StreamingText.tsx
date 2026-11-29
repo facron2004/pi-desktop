@@ -14,10 +14,46 @@ import { Markdown, OpenFenceBlock } from '../Markdown'
 
 export interface StreamingTextProps {
   text: string
+  /** Stable identifier so remounting a live block resumes where the cursor left off. */
+  revealKey?: string
   /** Whether this text block is still streaming (used to defer code highlighting). */
   streaming?: boolean
   /** Progress spoken before a tool call uses quieter ink than the reply. */
   commentary?: boolean
+}
+
+const MAX_REVEAL_CACHE_ENTRIES = 128
+const revealedOffsetCache = new Map<string, number>()
+
+export function rememberRevealedOffset(key: string, offset: number): void {
+  const normalized = Math.max(0, Math.floor(offset))
+  if (revealedOffsetCache.has(key)) revealedOffsetCache.delete(key)
+  revealedOffsetCache.set(key, normalized)
+  while (revealedOffsetCache.size > MAX_REVEAL_CACHE_ENTRIES) {
+    const oldest = revealedOffsetCache.keys().next().value
+    if (oldest === undefined) break
+    revealedOffsetCache.delete(oldest)
+  }
+}
+
+export function readInitialRevealOffset(
+  key: string | undefined,
+  textLength: number,
+  streaming: boolean,
+  reduceMotion: boolean
+): number {
+  if (!streaming || reduceMotion) return textLength
+  if (!key) return 0
+  const remembered = revealedOffsetCache.get(key)
+  return remembered === undefined ? 0 : Math.min(remembered, textLength)
+}
+
+export function clearRevealedOffset(key: string): void {
+  revealedOffsetCache.delete(key)
+}
+
+export function clearAllRevealedOffsets(): void {
+  revealedOffsetCache.clear()
 }
 
 /**
@@ -32,15 +68,23 @@ export interface StreamingTextProps {
  * The cursor is clamped to a line-safe cut when the block is still growing,
  * so a half-written Markdown construct is never parsed as a finished block.
  */
-function useRevealedText(text: string, streaming: boolean): string {
+function useRevealedText(text: string, streaming: boolean, revealKey?: string): string {
   const reduceMotion = useMemo(() => prefersReducedMotion(), [])
   // A block that mounts already settled is a history message: show it whole.
-  const [shown, setShown] = useState(() => (streaming && !reduceMotion ? 0 : text.length))
+  // A live block remounting after switching views resumes from its remembered
+  // offset instead of blanking and re-typing from char 0.
+  const [shown, setShown] = useState(() =>
+    readInitialRevealOffset(revealKey, text.length, streaming, reduceMotion)
+  )
   const shownRef = useRef(shown)
   shownRef.current = shown
   const target = text.length
   const targetRef = useRef(target)
   targetRef.current = target
+  const streamingRef = useRef(streaming)
+  streamingRef.current = streaming
+  const revealKeyRef = useRef(revealKey)
+  revealKeyRef.current = revealKey
   const frameRef = useRef(0)
   const lastRef = useRef(0)
 
@@ -51,6 +95,11 @@ function useRevealedText(text: string, streaming: boolean): string {
         frameRef.current = 0
       }
       lastRef.current = 0
+      const key = revealKeyRef.current
+      if (key) {
+        if (streamingRef.current) rememberRevealedOffset(key, shownRef.current)
+        else clearRevealedOffset(key)
+      }
     },
     []
   )
@@ -63,6 +112,10 @@ function useRevealedText(text: string, streaming: boolean): string {
       }
       lastRef.current = 0
       shownRef.current = target
+      if (revealKey) {
+        if (streaming) rememberRevealedOffset(revealKey, target)
+        else clearRevealedOffset(revealKey)
+      }
       setShown(target)
       return
     }
@@ -74,10 +127,17 @@ function useRevealedText(text: string, streaming: boolean): string {
     if (shownRef.current > target) {
       shownRef.current = target
       lastRef.current = 0
+      if (revealKey) {
+        if (streaming) rememberRevealedOffset(revealKey, target)
+        else clearRevealedOffset(revealKey)
+      }
       setShown(target)
     }
     // A settled block that is already fully revealed needs no timer at all.
-    if (!streaming && shownRef.current >= target) return
+    if (!streaming && shownRef.current >= target) {
+      if (revealKey) clearRevealedOffset(revealKey)
+      return
+    }
     // Keep the running animation frame loop alive as deltas arrive so `lastRef`
     // measures real inter-frame elapsed time instead of resetting to 0 each frame.
     if (shownRef.current >= target || frameRef.current !== 0) return
@@ -96,6 +156,9 @@ function useRevealedText(text: string, streaming: boolean): string {
       const next = advanceReveal(shownRef.current, currentTarget, elapsed)
       if (next !== shownRef.current) {
         shownRef.current = next
+        if (revealKeyRef.current && streamingRef.current) {
+          rememberRevealedOffset(revealKeyRef.current, next)
+        }
         setShown(next)
       }
       // Keep revealing even after streaming flips false: text_end and
@@ -105,10 +168,13 @@ function useRevealedText(text: string, streaming: boolean): string {
         frameRef.current = requestAnimationFrame(tick)
       } else {
         lastRef.current = 0
+        if (revealKeyRef.current && !streamingRef.current) {
+          clearRevealedOffset(revealKeyRef.current)
+        }
       }
     }
     frameRef.current = requestAnimationFrame(tick)
-  }, [streaming, reduceMotion, target])
+  }, [streaming, reduceMotion, target, revealKey])
 
   if (reduceMotion || (!streaming && shown >= target)) return text
   return text.slice(0, Math.min(shown, target))
@@ -127,10 +193,11 @@ function useRevealedText(text: string, streaming: boolean): string {
  */
 export const StreamingText = memo(function StreamingText({
   text,
+  revealKey,
   streaming,
   commentary = false
 }: StreamingTextProps) {
-  const visible = useRevealedText(text, Boolean(streaming))
+  const visible = useRevealedText(text, Boolean(streaming), revealKey)
   // Keep code highlighting and settled-cache writes deferred while the
   // typewriter cursor is still moving, including the brief tail after
   // streaming flips false.

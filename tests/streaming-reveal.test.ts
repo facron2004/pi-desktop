@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 import { advanceReveal, revealSpeed } from '../src/renderer/src/lib/streaming-reveal'
+import {
+  clearAllRevealedOffsets,
+  clearRevealedOffset,
+  readInitialRevealOffset,
+  rememberRevealedOffset
+} from '../src/renderer/src/components/conversation/StreamingText'
 
 test('a large incoming chunk is revealed over many frames, not in one', () => {
   let shown = 0
@@ -50,4 +56,45 @@ test('StreamingText keeps its RAF loop continuous across deltas and defers split
   assert.match(source, /targetRef\.current/)
   assert.match(source, /cached\.revealing && revealing && visible\.startsWith\(cached\.text\)/)
   assert.match(source, /:\s*revealing\s*\?\s*splitStreamingMarkdown\(visible\)\s*:\s*splitSettledMarkdown\(visible\)/)
+})
+
+test('StreamingText reveal cache starts fresh blocks at 0, resumes remounted live blocks, clamps on shrink, and evicts past 128 entries', () => {
+  clearAllRevealedOffsets()
+  try {
+    // First mount of a new streaming block always starts at 0 (single-delta reveal guarantee).
+    assert.equal(readInitialRevealOffset('asst-1-0', 3000, true, false), 0)
+
+    // Remounting an already-seen live block resumes from the remembered offset instead of blanking.
+    rememberRevealedOffset('asst-1-0', 2400)
+    assert.equal(readInitialRevealOffset('asst-1-0', 3200, true, false), 2400)
+
+    // If authoritative text_end shortened the text while unmounted, clamp to the new length.
+    assert.equal(readInitialRevealOffset('asst-1-0', 1800, true, false), 1800)
+
+    // Settled or reduced-motion mounts always render full text immediately.
+    assert.equal(readInitialRevealOffset('asst-1-0', 3200, false, false), 3200)
+    assert.equal(readInitialRevealOffset('asst-1-0', 3200, true, true), 3200)
+
+    // Clearing on settle resets the key.
+    clearRevealedOffset('asst-1-0')
+    assert.equal(readInitialRevealOffset('asst-1-0', 3200, true, false), 0)
+
+    // Bounded to 128 entries (oldest evicted).
+    for (let i = 0; i < 140; i += 1) {
+      rememberRevealedOffset(`block-${i}`, 100 + i)
+    }
+    assert.equal(readInitialRevealOffset('block-0', 500, true, false), 0, 'oldest entry evicted')
+    assert.equal(readInitialRevealOffset('block-11', 500, true, false), 0, 'first 12 entries evicted')
+    assert.equal(readInitialRevealOffset('block-12', 500, true, false), 112, '128 newest entries retained')
+    assert.equal(readInitialRevealOffset('block-139', 500, true, false), 239)
+
+    // AssistantMessage passes a stable revealKey to StreamingText.
+    const assistantSource = readFileSync(
+      path.resolve(process.cwd(), 'src/renderer/src/components/conversation/AssistantMessage.tsx'),
+      'utf8'
+    )
+    assert.match(assistantSource, /revealKey=\{`\$\{assistant\.id\}-\$\{index\}`\}/)
+  } finally {
+    clearAllRevealedOffsets()
+  }
 })

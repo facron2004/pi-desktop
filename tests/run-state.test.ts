@@ -2211,3 +2211,188 @@ test('CONTEXT_BREAKDOWN_STATUS_KEY avoids double bindSet, drainPending avoids st
     useAppStore.setState(previous)
   }
 })
+
+test('stopSession during prewarmed startup records aborted instead of reverting to working and blocks cancelled prompt', async () => {
+  const previous = useAppStore.getState()
+  const originalRequest = bridge.runtime.request
+  const runtime = bridge.runtime as typeof bridge.runtime & {
+    ensure?: (options: RuntimeStartOptions) => Promise<{ ok: boolean }>
+    stop?: (key: string) => Promise<void>
+  }
+  const { ensure: originalEnsure, stop: originalStop } = runtime
+  const ready = Promise.withResolvers<{ ok: boolean }>()
+  const rpcCalls: string[] = []
+  const stoppedKeys: string[] = []
+  try {
+    await useAppStore.getState().newChat()
+    const key = useAppStore.getState().draftId!
+    runtime.ensure = () => ready.promise
+    runtime.stop = async (target) => {
+      stoppedKeys.push(target)
+    }
+    bridge.runtime.request = (command: string) => {
+      rpcCalls.push(command)
+      if (command === 'clear_queue') return Promise.reject(new Error('Pi is not running for this conversation.'))
+      return ok({})
+    }
+
+    // Prewarm hides status.phase='starting', keeping status.phase='ready' while ensureRuntime is in flight.
+    const sendPromise = useAppStore.getState().send('Do not run me after Stop', [])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(useAppStore.getState().status.phase, 'ready')
+    assert.equal(useAppStore.getState().run.phase, 'queued')
+
+    await useAppStore.getState().stopSession(key)
+    assert.deepEqual(stoppedKeys, [key])
+    assert.equal(useAppStore.getState().run.phase, 'idle')
+    assert.equal(useAppStore.getState().run.outcome, 'aborted')
+    assert.equal(useAppStore.getState().error, undefined, 'stop during startup must not flash an error banner')
+
+    // Even when ensureRuntime resolves moments later, sendPrompt honors Stop and never calls prompt.
+    ready.resolve({ ok: true })
+    const sent = await sendPromise
+    assert.equal(sent, false)
+    assert.equal(rpcCalls.includes('prompt'), false, 'cancelled prompt must never be sent after Stop')
+    assert.equal(useAppStore.getState().isStreaming, false)
+    assert.equal(useAppStore.getState().run.phase, 'idle')
+    assert.equal(useAppStore.getState().run.outcome, 'aborted')
+
+    // Even if runtime.stop rejects while ensureRuntime is in flight, catch records aborted instead of working.
+    const ready2 = Promise.withResolvers<{ ok: boolean }>()
+    rpcCalls.length = 0
+    await useAppStore.getState().newChat()
+    const key2 = useAppStore.getState().draftId!
+    runtime.ensure = () => ready2.promise
+    runtime.stop = async () => {
+      throw new Error('Pi is not running for this conversation.')
+    }
+    const sendPromise2 = useAppStore.getState().send('Also do not run after Stop', [])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await useAppStore.getState().stopSession(key2)
+    assert.equal(useAppStore.getState().run.phase, 'idle')
+    assert.equal(useAppStore.getState().run.outcome, 'aborted')
+    ready2.resolve({ ok: true })
+    assert.equal(await sendPromise2, false)
+    assert.equal(rpcCalls.includes('prompt'), false)
+  } finally {
+    ready.resolve({ ok: true })
+    bridge.runtime.request = originalRequest
+    if (originalEnsure) runtime.ensure = originalEnsure
+    else delete runtime.ensure
+    if (originalStop) runtime.stop = originalStop
+    else delete runtime.stop
+    useAppStore.setState(previous)
+    await useAppStore.getState().newChat().catch(() => undefined)
+  }
+})
+
+test('setThinkingLevel queues on cold/prewarming Main sessions, rolls back unset piState, and gates cycleThinkingLevel toast', async () => {
+  const previous = useAppStore.getState()
+  const originalRequest = bridge.runtime.request
+  const originalSettingsPatch = bridge.settings.patch
+  const runtime = bridge.runtime as typeof bridge.runtime & {
+    ensure?: (options: RuntimeStartOptions) => Promise<{ ok: boolean }>
+    has?: (key: string) => Promise<boolean>
+  }
+  const { ensure: originalEnsure, has: originalHas } = runtime
+  const rpcCalls: { command: string; payload: Record<string, unknown> | undefined }[] = []
+  try {
+    // 1. Cold resumed Main session queues pendingThinkingSelections and applies via RPC on ensureRuntime.
+    const resumedFile = 'C:/tmp/resumed-main-thinking.jsonl'
+    await useAppStore.getState().newChat()
+    const baseThread = useAppStore.getState().threads[useAppStore.getState().draftId!]
+    useAppStore.setState((state) => ({
+      activeSessionFile: resumedFile,
+      draftId: undefined,
+      piState: undefined,
+      thinkingLevels: ['low', 'high'],
+      threads: {
+        ...state.threads,
+        [resumedFile]: { ...baseThread, piState: undefined, thinkingLevels: ['low', 'high'] }
+      }
+    }))
+    runtime.has = async () => false
+    runtime.ensure = async () => ({ ok: true })
+    bridge.runtime.request = (command: string, payload?: Record<string, unknown>) => {
+      rpcCalls.push({ command, payload })
+      return ok({})
+    }
+
+    const okCold = await useAppStore.getState().setThinkingLevel('high', { sessionKey: resumedFile })
+    assert.equal(okCold, true)
+    assert.equal(rpcCalls.length, 0, 'cold selection must not boot Pi immediately')
+
+    await useAppStore.getState().ensureRuntime(resumedFile, 'prompt-send')
+    assert.ok(
+      rpcCalls.some((call) => call.command === 'set_thinking_level' && call.payload?.level === 'high'),
+      'ensureRuntime must apply queued Main thinking level on boot'
+    )
+
+    // 2. Prewarming Main draft (hasRuntimeEnsure true, status.phase='ready') also queues and applies on boot.
+    rpcCalls.length = 0
+    await useAppStore.getState().newChat()
+    const prewarmDraft = useAppStore.getState().draftId!
+    const prewarmReady = Promise.withResolvers<{ ok: boolean }>()
+    runtime.ensure = () => prewarmReady.promise
+    runtime.has = async () => false
+    const bootPromise = useAppStore.getState().ensureRuntime(prewarmDraft, 'composer-focus')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const okPrewarm = await useAppStore.getState().setThinkingLevel('low', { sessionKey: prewarmDraft })
+    assert.equal(okPrewarm, true)
+    prewarmReady.resolve({ ok: true })
+    await bootPromise
+    assert.ok(
+      rpcCalls.some((call) => call.command === 'set_thinking_level' && call.payload?.level === 'low'),
+      'in-flight prewarm ensureRuntime must apply thinking level chosen during startup'
+    )
+
+    // 3. Failed setModel and setThinkingLevel roll back synthetic piState to undefined when piState was unset.
+    useAppStore.setState((state) => ({
+      activeSessionFile: resumedFile,
+      draftId: undefined,
+      piState: undefined,
+      toast: undefined,
+      thinkingLevels: ['low', 'high'],
+      threads: {
+        ...state.threads,
+        [resumedFile]: { ...state.threads[resumedFile], piState: undefined, thinkingLevels: ['low', 'high'] }
+      }
+    }))
+    runtime.has = async () => true
+    runtime.ensure = async () => ({ ok: true })
+    bridge.runtime.request = (command: string) => {
+      if (command === 'set_model' || command === 'set_thinking_level') {
+        return Promise.reject(new Error('Provider rejected choice'))
+      }
+      return ok({})
+    }
+
+    const badModel: ModelInfo = {
+      id: 'bad-model', provider: 'test', api: 'openai-completions',
+      reasoning: true, input: ['text'], contextWindow: 32000, maxTokens: 4096
+    }
+    const modelOk = await useAppStore.getState().setModel(badModel, { sessionKey: resumedFile })
+    assert.equal(modelOk, false)
+    assert.equal(useAppStore.getState().piState, undefined, 'failed model pick must drop synthetic piState')
+
+    // 4. cycleThinkingLevel does not toast success when setThinkingLevel fails and rolls back.
+    useAppStore.setState({ toast: undefined })
+    await useAppStore.getState().cycleThinkingLevel(1, resumedFile)
+    assert.equal(useAppStore.getState().piState, undefined, 'failed thinking pick must drop synthetic piState')
+    assert.equal(useAppStore.getState().toast, undefined, 'cycleThinkingLevel must not show success toast on failure')
+
+    // 5. cycleThinkingLevel DOES toast when setThinkingLevel succeeds.
+    bridge.runtime.request = () => ok({})
+    await useAppStore.getState().cycleThinkingLevel(1, resumedFile)
+    assert.ok(useAppStore.getState().toast?.text.includes('Reasoning effort:'), 'successful cycleThinkingLevel toasts')
+  } finally {
+    bridge.runtime.request = originalRequest
+    bridge.settings.patch = originalSettingsPatch
+    if (originalEnsure) runtime.ensure = originalEnsure
+    else delete runtime.ensure
+    if (originalHas) runtime.has = originalHas
+    else delete runtime.has
+    useAppStore.setState(previous)
+    await useAppStore.getState().newChat().catch(() => undefined)
+  }
+})

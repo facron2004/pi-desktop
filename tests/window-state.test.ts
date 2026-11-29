@@ -4,7 +4,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { app, screen, type BrowserWindow } from 'electron'
-import { initialBounds, wasMaximized, watchWindowState, type WindowState } from '../src/main/window-state'
+import {
+  fitBoundsToDisplay,
+  initialBounds,
+  wasMaximized,
+  watchWindowState,
+  type WindowState
+} from '../src/main/window-state'
 
 /**
  * The window's size and place survive a restart, and a place that is no longer
@@ -198,4 +204,38 @@ test('a minimised window saves the bounds it will return to', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('fitBoundsToDisplay clamps default and oversized restored windows to the display workArea', () => {
+  // Standard 1080p laptop at 150% DPI (workArea 1280x672) and 125% DPI (1536x816)
+  assert.deepEqual(
+    fitBoundsToDisplay({ width: 1480, height: 940 }, { x: 0, y: 0, width: 1280, height: 672 }),
+    { width: 1280, height: 672 }
+  )
+  assert.deepEqual(
+    fitBoundsToDisplay({ width: 1480, height: 940 }, { x: 0, y: 0, width: 1536, height: 816 }),
+    { width: 1480, height: 816 }
+  )
+
+  // Window restored from a disconnected 4K monitor clamps into laptop workArea and keeps controls on-screen
+  assert.deepEqual(
+    fitBoundsToDisplay({ width: 2000, height: 1200, x: 200, y: 150 }, { x: 0, y: 0, width: 1280, height: 672 }),
+    { width: 1280, height: 672, x: 0, y: 0 }
+  )
+
+  // Tiny display smaller than MIN_WIDTH/MIN_HEIGHT still fits inside workArea instead of overflowing
+  assert.deepEqual(
+    fitBoundsToDisplay({ width: 1480, height: 940 }, { x: 0, y: 0, width: 800, height: 500 }),
+    { width: 800, height: 500 }
+  )
+
+  // Bounds that already fit on a spacious or secondary negative-x display are left untouched
+  assert.deepEqual(
+    fitBoundsToDisplay({ width: 1480, height: 940, x: 100, y: 80 }, { x: 0, y: 0, width: 2560, height: 1400 }),
+    { width: 1480, height: 940, x: 100, y: 80 }
+  )
+  assert.deepEqual(
+    fitBoundsToDisplay({ width: 1000, height: 700, x: -1250, y: 20 }, { x: -1280, y: 0, width: 1280, height: 720 }),
+    { width: 1000, height: 700, x: -1250, y: 20 }
+  )
 })

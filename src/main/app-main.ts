@@ -38,7 +38,14 @@ import {
   showWindow,
   syncTray
 } from './tray'
-import { initialBounds, wasMaximized, watchWindowState } from './window-state'
+import {
+  fitBoundsToDisplay,
+  initialBounds,
+  wasMaximized,
+  watchWindowState,
+  WINDOW_MIN_HEIGHT,
+  WINDOW_MIN_WIDTH
+} from './window-state'
 import { isTrustedRendererNavigation, resolveRendererEntry } from './navigation-policy'
 import {
   browserHistoryCommand,
@@ -122,6 +129,33 @@ let sideChatBridge: SideChatBridgeServer | null = null
 let startupFinished = false
 /** A second launch that arrived before the first window existed. */
 let revealPending = false
+/** Auto-reload a crashed renderer at most once per cooldown window before asking the user. */
+const RENDERER_CRASH_COOLDOWN_MS = 30_000
+let lastRendererCrashAt = 0
+let crashDialogOpen = false
+/** Windows whose renderer died while hidden (e.g. in the tray) and must reload on next reveal. */
+const crashedWhileHidden = new WeakSet<BrowserWindow>()
+/** Per-window loader so crash recovery re-enters the renderer entry cleanly. */
+const windowReloaders = new WeakMap<BrowserWindow, () => void>()
+
+function logRendererCrash(reason: string, exitCode: number): void {
+  try {
+    const logDir = app.getPath('logs')
+    mkdirSync(logDir, { recursive: true })
+    appendFileSync(
+      path.join(logDir, 'pi-desktop.log'),
+      `${new Date().toISOString()} [render-process-gone] reason=${reason} exitCode=${exitCode}\n\n`,
+      'utf8'
+    )
+  } catch {
+    /* logging must never throw */
+  }
+  try {
+    console.error(`[pi-desktop] renderer process gone: ${reason} (exitCode=${exitCode})`)
+  } catch {
+    /* stderr may already be closed */
+  }
+}
 
 /** Last time a webview walked history, so a side button's two events count once. */
 const browserHistoryNavAt = new Map<number, number>()
@@ -210,7 +244,7 @@ function disposeRemoteAccess(): void {
 }
 
 function createWindow(): BrowserWindow {
-  const bounds = initialBounds()
+  const bounds = fitBoundsToDisplay(initialBounds())
   const theme = startupTheme()
   const dark = theme === 'dark'
   const icon = windowIconImage()
@@ -229,8 +263,8 @@ function createWindow(): BrowserWindow {
     width: bounds.width,
     height: bounds.height,
     ...(bounds.x !== undefined && bounds.y !== undefined ? { x: bounds.x, y: bounds.y } : {}),
-    minWidth: 880,
-    minHeight: 572,
+    minWidth: Math.min(WINDOW_MIN_WIDTH, bounds.width),
+    minHeight: Math.min(WINDOW_MIN_HEIGHT, bounds.height),
     // window-state stores the content area, so width/height have to mean the
     // same thing when the window is created again. Without this the frame is
     // counted twice and the window creeps larger on every launch.
@@ -364,6 +398,26 @@ function createWindow(): BrowserWindow {
     }
   })
 
+  const handleWindowLoadError = (error: unknown) => {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : ''
+    if (code === 'ERR_ABORTED' || window.isDestroyed()) return
+    console.error('[pi-desktop] window load failed:', error)
+  }
+
+  const loadRenderer = (preferredTheme = startupTheme()) => {
+    if (window.isDestroyed()) return
+    if (rendererEntry.developmentUrl) {
+      const url = new URL(rendererEntry.developmentUrl)
+      url.searchParams.set('piDesktopTheme', preferredTheme)
+      void window.loadURL(url.toString()).catch(handleWindowLoadError)
+    } else {
+      void window.loadFile(rendererEntryFile, {
+        query: { piDesktopTheme: preferredTheme }
+      }).catch(handleWindowLoadError)
+    }
+  }
+  windowReloaders.set(window, () => loadRenderer())
+
   // A new main document loses the previous renderer's terminal IDs and output
   // acknowledgements, even when the renderer process itself survives a reload.
   window.webContents.on('did-navigate', () => {
@@ -371,9 +425,60 @@ function createWindow(): BrowserWindow {
   })
   window.webContents.on('render-process-gone', (_event, details) => {
     if (mainWindow === window) disposeRendererTerminals()
-    if (!app.isPackaged) {
-      console.error('[renderer] process gone:', details.reason)
+    if (details.reason === 'clean-exit') return
+    logRendererCrash(details.reason, details.exitCode)
+    if (window.isDestroyed() || isQuitting()) return
+    // A window hidden in the tray should not silently churn or pop a modal
+    // while away; mark it so the next reveal reloads cleanly.
+    if (!window.isVisible()) {
+      crashedWhileHidden.add(window)
+      return
     }
+    const now = Date.now()
+    if (now - lastRendererCrashAt >= RENDERER_CRASH_COOLDOWN_MS) {
+      lastRendererCrashAt = now
+      crashedWhileHidden.delete(window)
+      loadRenderer()
+      return
+    }
+    if (crashDialogOpen) return
+    crashDialogOpen = true
+    const zh = settings?.get().language === 'zh-CN'
+    const options: Electron.MessageBoxOptions = {
+      type: 'error',
+      title: 'Pi Desktop',
+      message: zh ? '界面进程意外中止' : 'The app window crashed unexpectedly',
+      detail: zh
+        ? '窗口刚刚多次崩溃。你可以重新加载窗口以恢复对话，或退出应用。'
+        : 'The window crashed more than once. You can reload to restore your conversations, or quit Pi Desktop.',
+      buttons: zh ? ['重新加载', '退出'] : ['Reload', 'Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    }
+    const prompt = !window.isDestroyed()
+      ? dialog.showMessageBox(window, options)
+      : dialog.showMessageBox(options)
+    void prompt
+      .then((result) => {
+        if (result.response === 1) {
+          app.quit()
+          return
+        }
+        lastRendererCrashAt = Date.now()
+        if (!window.isDestroyed()) {
+          crashedWhileHidden.delete(window)
+          loadRenderer()
+        } else if (!isQuitting()) {
+          revealNow()
+        }
+      })
+      .catch((error: unknown) => {
+        console.error('[pi-desktop] crash recovery dialog failed:', error)
+      })
+      .finally(() => {
+        crashDialogOpen = false
+      })
   })
 
   // Surface renderer problems in the terminal during development.
@@ -417,21 +522,7 @@ function createWindow(): BrowserWindow {
   window.webContents.on('will-navigate', guardNavigation)
   window.webContents.on('will-redirect', guardNavigation)
 
-  const handleWindowLoadError = (error: unknown) => {
-    const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : ''
-    if (code === 'ERR_ABORTED' || window.isDestroyed()) return
-    console.error('[pi-desktop] window load failed:', error)
-  }
-
-  if (rendererEntry.developmentUrl) {
-    const url = new URL(rendererEntry.developmentUrl)
-    url.searchParams.set('piDesktopTheme', theme)
-    void window.loadURL(url.toString()).catch(handleWindowLoadError)
-  } else {
-    void window.loadFile(rendererEntryFile, {
-      query: { piDesktopTheme: theme }
-    }).catch(handleWindowLoadError)
-  }
+  loadRenderer(theme)
 
   attachBrowserHistoryKeys(window)
   return window
@@ -514,6 +605,10 @@ function revealNow(): void {
     if (!settings) return
     mainWindow = createWindow()
     applyTray()
+  } else if (crashedWhileHidden.has(mainWindow)) {
+    crashedWhileHidden.delete(mainWindow)
+    lastRendererCrashAt = Date.now()
+    windowReloaders.get(mainWindow)?.()
   }
   showWindow(mainWindow)
 }
@@ -764,7 +859,7 @@ async function start(): Promise<void> {
 
   app.on('activate', () => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-      showWindow(mainWindow)
+      revealNow()
       return
     }
     if (BrowserWindow.getAllWindows().length === 0) {
