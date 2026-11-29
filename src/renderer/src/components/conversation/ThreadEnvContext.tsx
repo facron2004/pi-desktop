@@ -1,10 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
 import { isSideSessionKey } from '@shared/side-chat'
 import { useAppStore } from '../../store/useAppStore'
-import {
-  dispatchOpenSideChat,
-  type SideChatReferenceInput
-} from '../../lib/side-chat-context'
 
 export type ThreadSurface = 'main' | 'side' | 'subagent'
 
@@ -17,7 +13,6 @@ export interface ThreadEnvValue {
   diffSplit: boolean
   language: string
   insertIntoComposer: (text: string, mode?: 'append' | 'replace') => void
-  askSideChat?: (ref: SideChatReferenceInput) => void
 }
 
 const ThreadEnvContext = createContext<ThreadEnvValue | null>(null)
@@ -26,13 +21,11 @@ export function ThreadEnvStoreProvider({
   threadKey: providedThreadKey,
   workspacePath: providedWorkspacePath,
   surface: providedSurface,
-  askSideChat: providedAskSideChat,
   children
 }: {
   threadKey?: string
   workspacePath?: string
   surface?: ThreadSurface
-  askSideChat?: (ref: SideChatReferenceInput) => void
   children: ReactNode
 }) {
   const storeThreadKey = useAppStore((state) => state.activeSessionFile ?? state.draftId ?? 'draft')
@@ -60,13 +53,6 @@ export function ThreadEnvStoreProvider({
     [storeInsertIntoComposer, providedThreadKey]
   )
 
-  const defaultAskSideChat = useCallback((ref: SideChatReferenceInput) => {
-    dispatchOpenSideChat({ mode: 'open', focus: true, reference: ref })
-  }, [])
-
-  const askSideChat =
-    surface === 'main' ? (providedAskSideChat ?? defaultAskSideChat) : undefined
-
   const value = useMemo<ThreadEnvValue>(
     () => ({
       threadKey,
@@ -76,8 +62,7 @@ export function ThreadEnvStoreProvider({
       toolCallSummary,
       diffSplit,
       language,
-      insertIntoComposer,
-      askSideChat
+      insertIntoComposer
     }),
     [
       threadKey,
@@ -87,8 +72,7 @@ export function ThreadEnvStoreProvider({
       toolCallSummary,
       diffSplit,
       language,
-      insertIntoComposer,
-      askSideChat
+      insertIntoComposer
     ]
   )
 

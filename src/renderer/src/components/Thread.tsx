@@ -1,5 +1,5 @@
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, List, MessagesSquare, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, List, Search, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import type { AssistantItem, ToolItem, UserItem } from '../lib/thread'
@@ -20,7 +20,7 @@ import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleT
 import { useConversationValue } from '../hooks/useConversationValue'
 import { matchesAnyShortcut } from '../lib/shortcuts'
 import { SearchContext, useSearchQuery } from '../lib/search-context'
-import { dispatchOpenSideChat, JUMP_MAIN_TURN_EVENT, readJumpMainTurnId } from '../lib/side-chat-context'
+import { JUMP_MAIN_TURN_EVENT, readJumpMainTurnId } from '../lib/side-chat-context'
 import { NoticeMessage, UserMessage } from './MessageItem'
 import { ToolCard, BashCard } from './ToolCard'
 import { ProcessTrail } from './ProcessTrail'
@@ -31,7 +31,6 @@ import { isLiveRunSummary, RunSummary } from './conversation/RunSummary'
 import { ErrorNotice, ThreadErrorBanner } from './conversation/ErrorNotice'
 import { GoalCompleteRow } from './conversation/GoalCompleteRow'
 import { ThreadEnvStoreProvider, useThreadEnv } from './conversation/ThreadEnvContext'
-import { ThreadSelectionBar } from './side-chat/ThreadSelectionBar'
 import { SessionRail } from './SessionRail'
 import { Popover } from './Popover'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -1255,7 +1254,6 @@ export const Thread = memo(function Thread() {
               <ErrorBoundary key={`${clientKey}:${turn.id}`} scope="turn">
                 <ThreadTurnView
                   turn={turn}
-                  turnOrdinal={userOrdinal !== undefined ? userOrdinal + 1 : turnIndex + 1}
                   threadKey={sessionKey}
                   models={models}
                   t={t}
@@ -1327,9 +1325,6 @@ export const Thread = memo(function Thread() {
       </div>
 
     </div>
-      {/* "Ask Side Chat about the selection" belongs to the Main transcript: the
-          side chat's composer takes its own references through its chips. */}
-      {isMainSurface ? <ThreadSelectionBar containerRef={scrollRef} /> : null}
       {jumpTarget ? (
         <div className="scroll-jumps">
           <button
@@ -1355,7 +1350,6 @@ export const Thread = memo(function Thread() {
 
 interface ThreadTurnViewProps {
   turn: Turn
-  turnOrdinal: number
   threadKey: string
   models: ModelInfo[]
   t: (text: string) => string
@@ -1437,7 +1431,6 @@ function equalThreadTurnViewProps(
 
   return (
     sameTurnContent(previous.turn, next.turn) &&
-    previous.turnOrdinal === next.turnOrdinal &&
     previous.threadKey === next.threadKey &&
     previous.models === next.models &&
     previous.t === next.t &&
@@ -1452,7 +1445,6 @@ function equalThreadTurnViewProps(
 
 const ThreadTurnView = memo(function ThreadTurnView({
   turn,
-  turnOrdinal,
   threadKey,
   models,
   t,
@@ -1519,7 +1511,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           : undefined
   const replySettled = lastAssistant && !lastAssistant.streaming && (!isLastTurn || run.settled)
   const liveTail = isLastTurn && !run.settled
-  const { autoFoldProcess, askSideChat, surface } = useThreadEnv()
+  const { autoFoldProcess } = useThreadEnv()
   const processId = `turn-${turn.id}`
   const [manualProcessOpen, setManualProcessOpen] = useConversationValue(
     `${threadKey}\0${processId}`,
@@ -1684,20 +1676,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
                     })
                   )
                 }
-                // "Review in side chat" opens the panel beside a Main
-                // conversation; inside the side chat itself it would only point
-                // back at the surface the reader is already reading.
-                onReviewInSideChat={
-                  surface === 'main'
-                    ? () =>
-                        dispatchOpenSideChat({
-                          mode: 'open',
-                          focus: true,
-                          preset: 'review-session',
-                          autoSubmit: true
-                        })
-                    : undefined
-                }
               />
             ) : null}
 
@@ -1832,26 +1810,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
                     ) : (
                       <Copy size={13} aria-hidden="true" />
                     )}
-                  </button>
-                ) : null}
-                {askSideChat ? (
-                  <button
-                    type="button"
-                    className="assistant__ask-side"
-                    title={t('Ask Side Chat about this reply')}
-                    aria-label={t('Ask Side Chat about this reply')}
-                    onClick={() =>
-                      askSideChat({
-                        kind: 'turn',
-                        turnId: turn.id,
-                        turnOrdinal,
-                        assistantMessageId: lastAssistant.id,
-                        preview: assistantPreview || turn.user?.text.slice(0, 160) || ''
-                      })
-                    }
-                  >
-                    <MessagesSquare size={13} aria-hidden="true" />
-                    <span>{t('Ask Side Chat')}</span>
                   </button>
                 ) : null}
               </div>

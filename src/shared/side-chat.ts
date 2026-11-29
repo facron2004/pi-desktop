@@ -16,14 +16,6 @@ export const MAX_SIDE_CHAT_SNIPPET_CHARS = 2000
 
 export type SessionRuntimeRole = 'main' | 'side'
 
-export type SideChatPresetKind =
-  | 'explain-live'
-  | 'summarize-main'
-  | 'diagnose-error'
-  | 'breakdown-plan'
-  | 'review-session'
-  | 'review-worktree'
-
 export type SideChatReference =
   | {
       id: string
@@ -83,15 +75,11 @@ export interface SideChatStagePromptInput {
   sideSessionKey: string
   parentSessionKey: string
   references?: SideChatReference[]
-  preset?: SideChatPresetKind
-  stepText?: string
 }
 
 export interface SideChatTurnMetaPayload {
   userText?: string
   references?: SideChatReference[]
-  preset?: SideChatPresetKind
-  stepText?: string
   timestamp: number
 }
 

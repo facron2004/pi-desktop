@@ -59,15 +59,6 @@ test('the tab menu consumes Escape while it is open', () => {
   )
 })
 
-test('the side-chat selection bar consumes Escape only while it is up', () => {
-  const bar = read('src/renderer/src/components/side-chat/ThreadSelectionBar.tsx')
-  assert.match(
-    bar,
-    /if \(!targetRef\.current\) return[\s\S]{0,200}?event\.preventDefault\(\)/,
-    'the selection bar swallows Escape when it has nothing to close'
-  )
-})
-
 test('the in-thread hover card consumes Escape only while it is showing', () => {
   const tip = read('src/renderer/src/components/HoverTip.tsx')
   assert.match(

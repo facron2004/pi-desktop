@@ -1484,6 +1484,12 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     Math.round(replyCopy.getBoundingClientRect().width) === 20,
     'The reply copy control does not keep its 20px line'
   )
+  // The reply row used to carry an "Ask Side Chat" door. Nothing stages a side
+  // chat for the reader any more, so the row holds the copy control and its meta.
+  check(
+    !document.querySelector('.assistant__ask-side'),
+    'The reply row still offers to open Side Chat'
+  )
   const clipboardBefore = navigator.clipboard
   let copiedReply = ''
   const clipboardStub = {
@@ -3266,6 +3272,16 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(
     !document.querySelector('.side-chat__readonly'),
     'Side chat must not be presented as read-only'
+  )
+  // The panel no longer starts a prompt for the reader: its empty state says
+  // what it is for and leaves the box to them, and its header keeps only Clear.
+  check(
+    document.querySelectorAll('.side-chat .side-empty button').length === 0,
+    'Side chat still offers a starter that sends a prepared prompt'
+  )
+  check(
+    document.querySelectorAll('.side-chat__head button').length === 1,
+    'The side chat header offers more than its clear control'
   )
   passed.push('side chat opens as its own working panel, built from the main chat')
   // A side-chat draft belongs to the side session: hiding the pane and bringing

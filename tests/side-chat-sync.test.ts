@@ -149,8 +149,7 @@ test('MainConversationMirror tracks live mid-stream events, bounds digest <= 320
   const { digestXml } = await mirror.buildDigest(mainKey, {
     sideSessionKey: mintSideDraftKey(),
     parentSessionKey: mainKey,
-    references: [ref],
-    preset: 'explain-live'
+    references: [ref]
   })
 
   assert.equal(digestXml.length <= MAX_DIGEST_CHARS, true, `digest length ${digestXml.length} must be <= ${MAX_DIGEST_CHARS}`)
@@ -325,8 +324,7 @@ test('SideChatBridgeServer enforces bearer auth, tracks live rekey, enforces ope
     bridge.stagePrompt({
       sideSessionKey: draftSide,
       parentSessionKey: draftMain,
-      references: [stagedRef],
-      preset: 'explain-live'
+      references: [stagedRef]
     })
 
     // Turn 1: before_agent_start sets static section + appends turn meta (NOT digest!)
@@ -468,7 +466,7 @@ test('Session isolation excludes _side-chats from list/search, includes in getAg
       parentId: 'sc-meta',
       timestamp: nowIso,
       customType: SIDE_CHAT_TURN_META_ENTRY_TYPE,
-      data: { userText: 'Explain UNIQUE_SIDE_SECRET_TOKEN', references: [ref], preset: 'explain-live', timestamp: Date.now() }
+      data: { userText: 'Explain UNIQUE_SIDE_SECRET_TOKEN', references: [ref], timestamp: Date.now() }
     }),
     JSON.stringify({
       type: 'message',

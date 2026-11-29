@@ -29,7 +29,6 @@ import { trayConversations } from '../src/renderer/src/lib/tray-conversations'
 import { loadComposerDrafts, saveComposerDrafts } from '../src/renderer/src/lib/composer-drafts'
 import {
   buildMainSyncSummary,
-  buildPresetPrompt,
   cleanReplyForHandoff,
   extractActionablePrompts,
   OPEN_SIDE_CHAT_EVENT,
@@ -1221,9 +1220,7 @@ test('/side command, shortcuts, presets, prompt extraction, and main sync summar
   assert.deepEqual(extractActionablePrompts('Plain text reply'), [])
   assert.equal(cleanReplyForHandoff('  Plain text reply  '), 'Plain text reply')
 
-  // Preset prompts & Main Sync Summary
-  assert.match(buildPresetPrompt('breakdown-plan', { stepText: 'Refactor auth', language: 'en' }), /Refactor auth/)
-  assert.match(buildPresetPrompt('review-session', { language: 'zh-CN' }), /改动/)
+  // Main Sync Summary
   const summary = buildMainSyncSummary({
     items: [
       { id: 'u1', kind: 'user', text: 'Hi', images: [], timestamp: 1, order: 1 },

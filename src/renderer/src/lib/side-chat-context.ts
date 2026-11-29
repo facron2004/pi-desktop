@@ -2,7 +2,6 @@ import {
   GOAL_STATUS_KEY,
   MAX_SIDE_CHAT_SNIPPET_CHARS,
   type GitStatus,
-  type SideChatPresetKind,
   type SideChatReference
 } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
@@ -12,7 +11,7 @@ import { nextId, type ThreadItem } from './thread'
 import { buildTurns } from './turns'
 import type { RunState } from '../store/useAppStore'
 
-export type { SideChatPresetKind, SideChatReference }
+export type { SideChatReference }
 
 export const OPEN_SIDE_CHAT_EVENT = 'pi:open-side-chat'
 export const JUMP_MAIN_TURN_EVENT = 'pi:jump-main-turn'
@@ -48,8 +47,6 @@ export interface SideChatOpenRequest {
   mode?: 'open' | 'toggle'
   focus?: boolean
   reference?: SideChatReferenceInput | Omit<SideChatReference, 'id' | 'sourceMainKey'>
-  preset?: SideChatPresetKind
-  stepText?: string
   prompt?: string
   autoSubmit?: boolean
 }
@@ -240,46 +237,6 @@ export function describeSideReference(ref: SideChatReference, language = 'en'): 
       return ref.lineRange
         ? `${ref.filePath}:${ref.lineRange.start}-${ref.lineRange.end}`
         : ref.filePath
-  }
-}
-
-export function buildPresetPrompt(
-  preset: SideChatPresetKind,
-  options?: { stepText?: string; language?: string }
-): string {
-  const zh = options?.language === 'zh-CN'
-  const step = options?.stepText?.trim()
-
-  switch (preset) {
-    case 'explain-live':
-      return zh
-        ? '请结合主对话的最新上下文，简要解释主对话当前正在做什么、进展到了哪一步，以及有哪些关键操作需要关注。'
-        : 'Explain what the main conversation is currently doing, how far it has progressed, and any key actions worth watching.'
-    case 'summarize-main':
-      return zh
-        ? '请总结主对话目前的整体进展、关键技术决策，以及尚未完成的事项。'
-        : 'Summarize the main conversation’s progress so far, key technical decisions, and remaining open items.'
-    case 'diagnose-error':
-      return zh
-        ? '请诊断主对话中最新的报错或失败原因，结合相关代码定位根因，并给出可在主对话执行的修复建议（在合适处使用 ```prompt 代码块提供下一步指令）。'
-        : 'Diagnose the latest error or failure in the main conversation, inspect the relevant code to pinpoint the root cause, and suggest actionable fixes (include ready-to-send instructions in ```prompt fenced blocks where helpful).'
-    case 'breakdown-plan':
-      if (step) {
-        return zh
-          ? `请结合当前代码库拆解主对话中的这一待办步骤：「${step}」。说明涉及的文件、前置依赖与边界风险，并用 \`\`\`prompt 代码块给出可直接在主对话发送的具体执行指令。`
-          : `Break down this ongoing step from the main conversation against the codebase: "${step}". Identify the relevant files, dependencies, and edge cases, and provide concrete ready-to-send instructions in \`\`\`prompt fenced blocks.`
-      }
-      return zh
-        ? '请结合主对话当前目标与待办进行项，梳理阻塞点与执行顺序，拆解出具体可落地的子步骤，并用 ```prompt 代码块给出每一步可直接发回主对话的提示词。'
-        : 'Break down the ongoing items and active goal in the main conversation into concrete, ordered sub-steps, identifying blockers and relevant files, and emit ready-to-send instructions in ```prompt fenced blocks.'
-    case 'review-session':
-      return zh
-        ? '请独立审查主对话在本次会话中修改的文件（直接检查改动与上下文），按严重程度指出潜在 Bug、回归风险或遗漏测试，标注具体 `文件路径:行号`，并用 ```prompt 代码块附上可直接发回主对话的修复指令。'
-        : 'Perform an independent code review of the files changed in this conversation (inspecting diffs and context directly). Flag bugs, regressions, or missing tests by severity with exact `path:line` references, and include a ```prompt block with actionable fix instructions for the main chat.'
-    case 'review-worktree':
-      return zh
-        ? '请独立审查当前工作区尚未提交的 Git 变更，按严重程度指出潜在 Bug、边界情况或遗漏测试，标注具体 `文件路径:行号`，并用 ```prompt 代码块附上可直接发回主对话的修复指令。'
-        : 'Perform an independent code review of the uncommitted working-tree changes. Flag bugs, edge cases, or missing tests by severity with exact `path:line` references, and include a ```prompt block with actionable fix instructions for the main chat.'
   }
 }
 
