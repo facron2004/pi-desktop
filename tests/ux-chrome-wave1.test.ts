@@ -46,6 +46,7 @@ test('item 2: AppMenuBar Edit menu routes through validated main IPC with isDest
   assert.match(menuBar, /preserveFocus/)
   assert.match(menuBar, /onMouseDown=\{preserveFocus \? \(event\) => event\.preventDefault\(\) : undefined\}/)
   assert.match(menuBar, /lastEditTargetRef/)
+  assert.match(menuBar, /selection\.anchorNode\?\.childNodes\[selection\.anchorOffset\] === target/)
   assert.match(menuBar, /window\.pi\?\.app\?\.editCommand/)
 })
 
@@ -152,7 +153,7 @@ test('item 6: tray popup syncs theme live, resets blur focus flag, and supports 
   assert.match(ipc, /setTrayTheme\(theme\)/)
   assert.match(ipc, /'trayPersistent' in patch \|\| 'language' in patch \|\| 'theme' in patch/)
   assert.match(popup, /document\.documentElement\.dataset\.theme = state\.theme/)
-  assert.match(popup, /role="menu"/)
+  assert.match(popup, /role="menu" aria-label="Pi Desktop"/)
   assert.match(popup, /role="menuitem"/)
   assert.match(popup, /role="separator"/)
   assert.match(popup, /\['ArrowDown', 'ArrowUp', 'Home', 'End'\]\.includes\(event\.key\)/)

@@ -156,11 +156,21 @@ export const AppMenuBar = memo(function AppMenuBar({
   const editAction = (command: AppEditCommand) => () => {
     const target = lastEditTargetRef.current
     const selection = window.getSelection()
+    // In Chromium/Electron, selecting text inside an <input> or <textarea>
+    // places `window.getSelection()` on its parent node with `childNodes[offset] === target`.
+    const selectionBelongsToTarget = Boolean(
+      target &&
+        target.isConnected &&
+        selection &&
+        ((selection.anchorNode && target.contains(selection.anchorNode)) ||
+          selection.anchorNode?.childNodes[selection.anchorOffset] === target ||
+          selection.focusNode?.childNodes[selection.focusOffset] === target)
+    )
     const hasExternalSelection = Boolean(
       command === 'copy' &&
-      selection &&
-      !selection.isCollapsed &&
-      (!target || !target.isConnected || !selection.anchorNode || !target.contains(selection.anchorNode))
+        selection &&
+        !selection.isCollapsed &&
+        !selectionBelongsToTarget
     )
     if (!hasExternalSelection && target && target.isConnected) {
       target.focus({ preventScroll: true })

@@ -79,7 +79,7 @@ export function TrayPopup() {
 
   return (
     <div className="tray" ref={rootRef}>
-      <div className="tray__card" role="menu">
+      <div className="tray__card" role="menu" aria-label="Pi Desktop">
         <button
           type="button"
           role="menuitem"
