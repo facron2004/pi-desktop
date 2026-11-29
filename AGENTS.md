@@ -343,6 +343,17 @@ The live label is the only thing on screen while a turn has produced nothing, so
 on top of an answer the reader can already read; those stretches read `Working`.
 Codex draws the line the same way, and `tests/ui-regressions.mjs` guards it.
 
+**A live label keeps its words steady and animates only its ellipsis.** The run
+summary's wait label and the run status's label go through `LabelWithEllipsis`
+(`components/AnimatedEllipsis.tsx`): the translated text stays still while three
+dots wave in sequence (staggered opacity and a 1px lift, 1.25s). The ellipsis
+character stays in the DOM, visually clipped, so the transcript's text still
+reads "Working…" for selection and tests; the visible dots are `aria-hidden`,
+and `prefers-reduced-motion` shows them static. Do not pulse the whole label: a
+sentence that breathes reads as a blinking error, and the dots are the part that
+actually means "still going". `tests/run-state.test.ts` holds the splitter and
+the reduced-motion stop.
+
 Manual context compaction refreshes session state and keeps the transcript.
 Pi's `compaction_end` supplies the notice. The `get_messages` response is the
 compacted model context, so using it here would remove older messages and tool

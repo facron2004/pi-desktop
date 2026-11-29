@@ -22,6 +22,7 @@ import { activeConversationTitle } from '../lib/live-sessions'
 import { basename, normalisePathKey } from '../lib/path'
 import { isRateLimitError } from '../lib/provider-error'
 import { monotonicNow } from '../lib/session-timing'
+import { LabelWithEllipsis } from './AnimatedEllipsis'
 
 export function findSessionMeta(
   sessionKey: string,
@@ -250,7 +251,9 @@ export const RunStatusRow = memo(function RunStatusRow({
               left the command squeezed into the leftover width. */}
           {!waiting && activity && !compacting ? null : (
             <span className="run-status__label" title={waiting ? retry.errorMessage : undefined}>
-              {t(waiting && isRateLimitError(retry.errorMessage) ? 'Rate limit reached' : label)}
+              <LabelWithEllipsis
+                text={t(waiting && isRateLimitError(retry.errorMessage) ? 'Rate limit reached' : label)}
+              />
             </span>
           )}
           {waiting ? (
@@ -342,7 +345,9 @@ function RetryProgress({ retry }: { retry: RetryState }) {
   return (
     <span className="run-status__retry" title={retry.errorMessage} aria-live="off">
       <span>
-        {seconds > 0 ? `${t('Retry in')} ${seconds}${t('seconds-short')}` : t('Waiting for retry…')}
+        <LabelWithEllipsis
+          text={seconds > 0 ? `${t('Retry in')} ${seconds}${t('seconds-short')}` : t('Waiting for retry…')}
+        />
       </span>
       <span className="run-status__attempt">
         {t('attempt')} {retry.attempt}{retry.maxAttempts > 0 ? ` / ${retry.maxAttempts}` : ''}

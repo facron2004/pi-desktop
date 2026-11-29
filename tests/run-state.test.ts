@@ -2211,3 +2211,25 @@ test('CONTEXT_BREAKDOWN_STATUS_KEY avoids double bindSet, drainPending avoids st
     useAppStore.setState(previous)
   }
 })
+
+test('a live status keeps its words steady and animates only the ellipsis', () => {
+  const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const summary = read('src/renderer/src/components/conversation/RunSummary.tsx')
+  const status = read('src/renderer/src/components/RunStatusRow.tsx')
+  const helper = read('src/renderer/src/components/AnimatedEllipsis.tsx')
+  const css = read('src/renderer/src/styles/conversation-stream.css')
+
+  assert.match(helper, /export function LabelWithEllipsis/, 'the splitter is missing')
+  assert.match(helper, /ellipsis-anim__text/, 'the ellipsis must stay in the text')
+  assert.match(helper, /ellipsis-anim__dots/, 'the animated dots are missing')
+  assert.match(summary, /<LabelWithEllipsis text=\{label\} \/>/, 'the live summary label is not animated')
+  assert.match(status, /<LabelWithEllipsis/, 'the run status label is not animated')
+  assert.match(css, /\.ellipsis-anim__dots > span \{[\s\S]*?animation: ellipsis-dot/, 'the dots have no animation')
+  assert.match(css, /@keyframes ellipsis-dot/, 'the dot keyframes are missing')
+  assert.match(
+    css,
+    /prefers-reduced-motion: reduce[\s\S]*?\.ellipsis-anim__dots > span \{[\s\S]*?animation: none;/,
+    'the dots must stop under reduced motion'
+  )
+})
+
