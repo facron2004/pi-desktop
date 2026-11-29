@@ -86,7 +86,6 @@ export const UserMessage = memo(function UserMessage({
                 type="button"
                 className="ghost-btn"
                 onClick={() => onCopy(item.id, item.text)}
-                title={t(copied === item.id ? 'Copied' : 'Copy your message')}
                 aria-label={t(copied === item.id ? 'Copied' : 'Copy your message')}
               >
                 {copied === item.id ? <Check size={12} /> : <Copy size={12} />}
@@ -97,7 +96,6 @@ export const UserMessage = memo(function UserMessage({
                   className="ghost-btn ghost-btn--edit"
                   onClick={() => onEdit(item)}
                   disabled={editing}
-                  title={t('Edit message')}
                   aria-label={t('Edit message')}
                 >
                   <Pencil size={12} />

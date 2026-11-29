@@ -206,9 +206,17 @@ test('ARIA menu semantics and tooltips are present on ImageModelPicker, message 
 
   assert.match(composer, /className="composer__image-model-list" role="menu" aria-label=\{t\('Image model'\)\}/)
   assert.match(composer, /aria-haspopup="menu"/)
-  assert.match(thread, /className="assistant__copy"[\s\S]{0,180}?title=\{t\(replyCopied \? 'Copied' : 'Copy this answer'\)\}/)
-  assert.match(messageItem, /title=\{t\(copied === item\.id \? 'Copied' : 'Copy your message'\)\}/)
-  assert.match(messageItem, /title=\{t\('Edit message'\)\}/)
+  // Reply copy and user message actions intentionally use HoverTip via aria-label
+  // without native title attributes (guarded by tests/ui-regressions.mjs).
+  const replyCopyBtn = thread.match(/<button\b(?:=>|[^>])*?className="assistant__copy"(?:=>|[^>])*?>/)?.[0] ?? ''
+  assert.match(replyCopyBtn, /aria-label=\{t\(replyCopied \? 'Copied' : 'Copy this answer'\)\}/)
+  assert.doesNotMatch(replyCopyBtn, /\btitle=/)
+  const userCopyBtn = messageItem.match(/<button\b(?:=>|[^>])*?onClick=\{\(\) => onCopy\(item\.id, item\.text\)\}(?:=>|[^>])*?>/)?.[0] ?? ''
+  assert.match(userCopyBtn, /aria-label=\{t\(copied === item\.id \? 'Copied' : 'Copy your message'\)\}/)
+  assert.doesNotMatch(userCopyBtn, /\btitle=/)
+  const userEditBtn = messageItem.match(/<button\b(?:=>|[^>])*?className="ghost-btn ghost-btn--edit"(?:=>|[^>])*?>/)?.[0] ?? ''
+  assert.match(userEditBtn, /aria-label=\{t\('Edit message'\)\}/)
+  assert.doesNotMatch(userEditBtn, /\btitle=/)
   assert.match(welcome, /className="thread-error-banner__text" title=\{t\(error\)\}/)
   assert.match(errorNotice, /className="thread-error-banner__text" title=\{t\(message\)\}/)
 })

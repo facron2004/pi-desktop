@@ -1878,7 +1878,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
                     type="button"
                     className="assistant__copy"
                     onClick={() => onCopy(lastAssistant.id, replyText)}
-                    title={t(replyCopied ? 'Copied' : 'Copy this answer')}
                     aria-label={t(replyCopied ? 'Copied' : 'Copy this answer')}
                   >
                     {replyCopied ? (
