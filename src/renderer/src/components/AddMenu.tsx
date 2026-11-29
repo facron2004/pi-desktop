@@ -24,12 +24,26 @@ const ACTIONS = [
   { key: 'plugin', label: 'Plugin Mode', description: 'Build or modify a Pi extension', icon: Wrench }
 ] as const
 
-export const AddMenu = memo(function AddMenu({ ready, busy, imageMode, skillCommands, pluginCommands, onModeChange, onPickFiles, onInsertCommand, onEnterImageMode }: {
+export const AddMenu = memo(function AddMenu({
+  ready,
+  busy,
+  imageMode,
+  skillCommands,
+  pluginCommands,
+  loadingSkills = false,
+  onOpenSkills,
+  onModeChange,
+  onPickFiles,
+  onInsertCommand,
+  onEnterImageMode
+}: {
   ready: boolean
   busy: boolean
   imageMode?: boolean
   skillCommands: PiCommand[]
   pluginCommands: PiCommand[]
+  loadingSkills?: boolean
+  onOpenSkills?: () => void
   onModeChange: (mode: AgentMode) => Promise<void>
   onPickFiles: () => Promise<void>
   onInsertCommand: (command: PiCommand) => void
@@ -63,6 +77,11 @@ export const AddMenu = memo(function AddMenu({ ready, busy, imageMode, skillComm
       active = false
     }
   }, [page, language])
+
+  useEffect(() => {
+    if (page !== 'skills' || skillCommands.length > 0) return
+    onOpenSkills?.()
+  }, [page, skillCommands.length, onOpenSkills])
 
   const navigate = (next: AddMenuPage) => {
     if (next !== 'actions') returnPage.current = next
@@ -127,6 +146,7 @@ export const AddMenu = memo(function AddMenu({ ready, busy, imageMode, skillComm
                       role="menuitem"
                       data-page={entry.key}
                       disabled={busy && taskMode}
+                      title={busy && taskMode ? t('Stop the current run before changing modes') : undefined}
                       onClick={() => {
                         if (entry.key === 'diagrams' || entry.key === 'skills') {
                           navigate(entry.key)
@@ -210,7 +230,11 @@ export const AddMenu = memo(function AddMenu({ ready, busy, imageMode, skillComm
                   })}
                 </div>
               ) : (
-                <div className="composer__add-empty">{t(page === 'skills' ? 'No skills available' : 'No plugins available')}</div>
+                <div className="composer__add-empty">
+                  {page === 'skills' && loadingSkills
+                    ? t('Loading skills…')
+                    : t(page === 'skills' ? 'No skills available' : 'No plugins available')}
+                </div>
               )}
             </>
           )}

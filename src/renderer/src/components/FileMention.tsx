@@ -45,7 +45,15 @@ export function FileMention({
 }) {
   const t = useT()
   return (
-    <div className="mention" id={id} role="listbox" aria-label={t('Files')}>
+    <div
+      className="mention"
+      id={id}
+      role="listbox"
+      aria-label={t('Files')}
+      // Keep focus in the composer textarea while clicking items or dragging
+      // the list scrollbar so the popup never vanishes mid-gesture.
+      onMouseDown={(event) => event.preventDefault()}
+    >
       <div className="mention__head">
         <FileIcon size={12} />
         <span>
@@ -68,6 +76,7 @@ export function FileMention({
             return (
               <button
                 key={file.path}
+                type="button"
                 id={id ? `${id}-option-${index}` : undefined}
                 className="mention__item"
                 role="option"

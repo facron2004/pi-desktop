@@ -1,4 +1,4 @@
-import { createContext, useContext, isValidElement, lazy, memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, isValidElement, lazy, memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -133,26 +133,40 @@ function parseFileReference(raw: string): { path: string; line?: number } | null
   return { path: filePath, line: Number.isFinite(line) ? line : undefined }
 }
 
-/** Wrap every occurrence of the search query in a `<mark>`. */
-function Highlight({ children, query }: { children?: ReactNode; query: string }) {
-  if (!query || typeof children !== 'string') return <>{children}</>
+function highlightText(text: string, query: string): ReactNode {
   const needle = query.toLowerCase()
-  const parts = children.split(new RegExp(`(${escapeRegExp(query)})`, 'ig'))
-  if (parts.length === 1) return <>{children}</>
-  return (
-    <>
-      {parts.map((part, index) =>
-        part.toLowerCase() === needle ? (
-          // The text is re-split on every streamed delta, so the match itself
-          // is the stable part of the key; the index only keeps two identical
-          // matches apart.
-          <mark key={`${part}-${index}`}>{part}</mark>
-        ) : (
-          part
-        )
-      )}
-    </>
+  const parts = text.split(new RegExp(`(${escapeRegExp(query)})`, 'ig'))
+  if (parts.length === 1) return text
+  return parts.map((part, index) =>
+    part.toLowerCase() === needle ? (
+      // The text is re-split on every streamed delta, so the match itself
+      // is the stable part of the key; the index only keeps two identical
+      // matches apart.
+      <mark key={`${part}-${index}`}>{part}</mark>
+    ) : (
+      part
+    )
   )
+}
+
+/** Wrap every occurrence of the search query in a `<mark>`. */
+export function Highlight({ children, query }: { children?: ReactNode; query: string }) {
+  if (!query) return <>{children}</>
+  if (typeof children === 'string') return <>{highlightText(children, query)}</>
+  if (Array.isArray(children)) {
+    return (
+      <>
+        {children.map((child, index) =>
+          typeof child === 'string' ? (
+            <Fragment key={`t-${index}`}>{highlightText(child, query)}</Fragment>
+          ) : (
+            child
+          )
+        )}
+      </>
+    )
+  }
+  return <>{children}</>
 }
 
 function escapeRegExp(value: string): string {
@@ -262,7 +276,7 @@ const markdownComponents: Components = {
     }
     return (
       <code className={className} {...rest}>
-        {children}
+        {!className ? <Marked>{children}</Marked> : children}
       </code>
     )
   },
@@ -322,6 +336,27 @@ const markdownComponents: Components = {
       </em>
     )
   },
+  del({ children: content, node: _node, ...rest }) {
+    return (
+      <del {...rest}>
+        <Marked>{content}</Marked>
+      </del>
+    )
+  },
+  td({ children: content, node: _node, ...rest }) {
+    return (
+      <td {...rest}>
+        <Marked>{content}</Marked>
+      </td>
+    )
+  },
+  th({ children: content, node: _node, ...rest }) {
+    return (
+      <th {...rest}>
+        <Marked>{content}</Marked>
+      </th>
+    )
+  },
   a({ children, href, node: _node, ...rest }) {
     const external = Boolean(href && looksLikeUrl(href))
     return (
@@ -343,7 +378,7 @@ const markdownComponents: Components = {
             aria-hidden="true"
           />
         ) : null}
-        {children}
+        <Marked>{children}</Marked>
       </a>
     )
   },

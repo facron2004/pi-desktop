@@ -288,7 +288,7 @@
   margin: 18px 0 6px;
   padding: 12px 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg, 12px);
+  border-radius: var(--r-lg);
   background: var(--surface-raised, transparent);
   color: var(--text-secondary);
 }
@@ -301,8 +301,8 @@
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  color: var(--success, #3fb950);
-  background: color-mix(in srgb, var(--success, #3fb950) 14%, transparent);
+  color: var(--status-success);
+  background: var(--status-success-soft);
 }
 
 .goal-done__body {
@@ -318,7 +318,8 @@
 }
 
 .goal-done__label {
-  font-size: 12px;
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--text-primary);
@@ -341,27 +342,33 @@
 }
 
 .goal-done:hover .goal-done__clear,
+.goal-done:focus-within .goal-done__clear,
 .goal-done__clear:focus-visible {
   opacity: 1;
 }
 
+.goal-done__clear:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .goal-done__clear:hover {
-  background: var(--hover-surface, color-mix(in srgb, currentColor 12%, transparent));
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
 .goal-done__objective {
   margin: 2px 0 0;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 
 .goal-done__summary {
   margin: 4px 0 0;
-  font-size: 12.5px;
-  line-height: 1.55;
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
   color: var(--text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;

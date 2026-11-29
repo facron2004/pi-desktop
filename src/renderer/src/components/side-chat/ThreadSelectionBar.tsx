@@ -8,14 +8,15 @@ import { useT } from '../../lib/i18n'
 interface SelectionTarget {
   snippet: string
   turnId?: string
-  source: 'user' | 'assistant' | 'tool' | 'thinking'
+  source: 'user' | 'assistant' | 'tool' | 'thinking' | 'error'
   left: number
   top: number
 }
 
 function classifySelectionSource(
   node: Element
-): 'user' | 'assistant' | 'tool' | 'thinking' | null {
+): 'user' | 'assistant' | 'tool' | 'thinking' | 'error' | null {
+  if (node.closest('.notice[data-level="error"], .thread-error-banner')) return 'error'
   if (node.closest('.user-msg__bubble')) return 'user'
   if (node.closest('.thinking__body')) return 'thinking'
   if (node.closest('.tool__body')) return 'tool'
@@ -170,12 +171,19 @@ export const ThreadSelectionBar = memo(function ThreadSelectionBar({
           dispatchOpenSideChat({
             mode: 'open',
             focus: true,
-            reference: {
-              kind: 'selection',
-              turnId: snapshot.turnId,
-              source: snapshot.source,
-              snippet: snapshot.snippet
-            }
+            reference:
+              snapshot.source === 'error'
+                ? {
+                    kind: 'error',
+                    turnId: snapshot.turnId,
+                    message: snapshot.snippet
+                  }
+                : {
+                    kind: 'selection',
+                    turnId: snapshot.turnId,
+                    source: snapshot.source,
+                    snippet: snapshot.snippet
+                  }
           })
         }}
       >

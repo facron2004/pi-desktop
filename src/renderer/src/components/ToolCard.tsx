@@ -82,7 +82,7 @@ export const ToolCard = memo(function ToolCard({
   /** The reply already quotes the image prompt, so the fold must not repeat it. */
   hidePrompt?: boolean
 }) {
-  const { threadKey, insertIntoComposer, workspacePath, language, askSideChat } = useThreadEnv()
+  const { threadKey, insertIntoComposer, workspacePath, language, askSideChat, surface } = useThreadEnv()
   const [manualOpen, setManualOpen] = useConversationValue(
     `${threadKey}\0${item.id}`,
     () => readToolOpen(threadKey, item.id)
@@ -166,13 +166,15 @@ export const ToolCard = memo(function ToolCard({
     item.toolName === 'generate_image' && typeof item.args?.prompt === 'string'
       ? item.args.prompt.trim()
       : ''
+  const imageTarget = surface === 'side' ? 'side' : 'main'
   const reuseImage = () => {
     if (!imagePrompt) return
     window.dispatchEvent(
       new CustomEvent('pi:enter-image-mode', {
         detail: {
           prompt: imagePrompt,
-          options: imageOptionsFromItem(item)
+          options: imageOptionsFromItem(item),
+          target: imageTarget
         }
       })
     )
@@ -389,7 +391,7 @@ export const ToolCard = memo(function ToolCard({
             ) : null}
           </div>
           {details}
-          {item.toolName === 'generate_image' ? <GeneratedImageStrip item={item} /> : null}
+          {item.toolName === 'generate_image' ? <GeneratedImageStrip item={item} target={imageTarget} /> : null}
         </div>
       </ErrorBoundary>
     )
@@ -497,7 +499,7 @@ export const ToolCard = memo(function ToolCard({
         </div>
 
         {details}
-        {item.toolName === 'generate_image' ? <GeneratedImageStrip item={item} /> : null}
+        {item.toolName === 'generate_image' ? <GeneratedImageStrip item={item} target={imageTarget} /> : null}
       </div>
     </ErrorBoundary>
   )
@@ -527,7 +529,12 @@ function imageOptionsFromItem(item: ToolItem): {
   }
 }
 
-function useGeneratedImageAsReference(src: string, path: string, item: ToolItem): void {
+function useGeneratedImageAsReference(
+  src: string,
+  path: string,
+  item: ToolItem,
+  target: 'main' | 'side'
+): void {
   const inline = inlineOfDataUrl(src)
   if (!inline) return
   window.dispatchEvent(
@@ -538,7 +545,8 @@ function useGeneratedImageAsReference(src: string, path: string, item: ToolItem)
           mimeType: inline.mimeType,
           name: basename(path) || 'reference.png'
         },
-        options: imageOptionsFromItem(item)
+        options: imageOptionsFromItem(item),
+        target
       }
     })
   )
@@ -551,7 +559,7 @@ function useGeneratedImageAsReference(src: string, path: string, item: ToolItem)
  * the same verified image bridge as the Images page, so the conversation shows
  * the result without a second copy of the bytes.
  */
-function GeneratedImageStrip({ item }: { item: ToolItem }) {
+function GeneratedImageStrip({ item, target }: { item: ToolItem; target: 'main' | 'side' }) {
   const t = useT()
   const details = item.details
   const paths = useMemo(() => {
@@ -612,13 +620,13 @@ function GeneratedImageStrip({ item }: { item: ToolItem }) {
               alt={name}
               title={name}
               filePath={path}
-              onUseAsReference={() => useGeneratedImageAsReference(src, path, item)}
+              onUseAsReference={() => useGeneratedImageAsReference(src, path, item, target)}
             />
             <div className="tool__image-actions">
               <button
                 type="button"
                 className="tool__image-action"
-                onClick={() => useGeneratedImageAsReference(src, path, item)}
+                onClick={() => useGeneratedImageAsReference(src, path, item, target)}
                 title={t('Use as reference')}
                 aria-label={t('Use as reference')}
               >

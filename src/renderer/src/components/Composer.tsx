@@ -159,16 +159,55 @@ function findCommand(commands: PiCommand[], token: string, language: AppLanguage
   })
 }
 
-function recognizeCommandInput(
+export function recognizeCommandInput(
   text: string,
   commands: PiCommand[],
   language: AppLanguage
 ): { command: ComposerDraftCommand; argument: string } | undefined {
-  const match = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/u.exec(text)
+  const match = /^\s*\/([^\s/]+)\s+([\s\S]*)$/u.exec(text)
   if (!match) return undefined
   const command = findCommand(commands, match[1], language)
   if (!command) return undefined
   return { command: { name: command.name, source: command.source }, argument: match[2] ?? '' }
+}
+
+export interface PromptHistoryStepInput {
+  key: 'ArrowUp' | 'ArrowDown'
+  text: string
+  selectionStart: number
+  selectionEnd: number
+  history: readonly string[]
+  historyIndex: number
+}
+
+/**
+ * Decide whether an Up/Down press should step through sent-prompt history.
+ *
+ * When a prompt is already recalled (`historyIndex >= 0`), Up steps older only
+ * from the first line and Down steps newer only from the last line, so arrows
+ * still move the caret across lines inside a multiline prompt. Editing text
+ * resets `historyIndex` to `-1`, so a drafted edit is never overwritten.
+ */
+export function promptHistoryStep({
+  key,
+  text,
+  selectionStart,
+  selectionEnd,
+  history,
+  historyIndex
+}: PromptHistoryStepInput): { index: number; text: string } | null {
+  if (!history.length || selectionStart !== selectionEnd) return null
+  if (key === 'ArrowUp') {
+    const caretOnFirstLine = !text.slice(0, selectionStart).includes('\n')
+    if (text && !(historyIndex >= 0 && caretOnFirstLine)) return null
+    if (historyIndex >= history.length - 1) return null
+    const next = historyIndex + 1
+    return { index: next, text: history[next] }
+  }
+  const caretOnLastLine = !text.slice(selectionEnd).includes('\n')
+  if (historyIndex < 0 || !caretOnLastLine) return null
+  const next = historyIndex - 1
+  return { index: next, text: next < 0 ? '' : history[next] }
 }
 
 /**
@@ -327,6 +366,15 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
 
+  const [historyNav, setHistoryNav] = useState<{ key: string; index: number }>({
+    key: '',
+    index: -1
+  })
+  const historyIndex = historyNav.key === draftKey ? historyNav.index : -1
+  const setHistoryIndex = useCallback((index: number) => {
+    setHistoryNav({ key: draftKeyRef.current, index })
+  }, [])
+
   const patchDraft = useCallback(
     (targetKey: string, updater: (prev: ComposerDraft) => ComposerDraft) => {
       if (targetKey) {
@@ -433,8 +481,9 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         text: detail.prompt && detail.prompt.trim() ? detail.prompt : prev.text
       }
     })
+    setHistoryIndex(-1)
     focusComposer()
-  }, [defaultImageOptions, exitImageMode, focusComposer, patchDraft])
+  }, [defaultImageOptions, exitImageMode, focusComposer, patchDraft, setHistoryIndex])
 
   const setText = useCallback(
     (next: string | ((current: string) => string), targetKey = draftKeyRef.current) => {
@@ -546,6 +595,10 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const [paletteIndex, setPaletteIndex] = useState(0)
   const [commandSelected, setCommandSelected] = useState(false)
   const [imageSelected, setImageSelected] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
+  const blurTimerRef = useRef<number | null>(null)
+  const skillLoadSeqRef = useRef(0)
+  const mountedRef = useRef(true)
 
   const commandLabel = command
     ? command.source === 'app'
@@ -573,15 +626,6 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     const pending = Math.max(0, (pendingBytesByKeyRef.current.get(targetKey) ?? 0) - bytes)
     if (pending === 0) pendingBytesByKeyRef.current.delete(targetKey)
     else pendingBytesByKeyRef.current.set(targetKey, pending)
-  }, [])
-
-  const [historyNav, setHistoryNav] = useState<{ key: string; index: number }>({
-    key: '',
-    index: -1
-  })
-  const historyIndex = historyNav.key === draftKey ? historyNav.index : -1
-  const setHistoryIndex = useCallback((index: number) => {
-    setHistoryNav({ key: draftKeyRef.current, index })
   }, [])
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -758,24 +802,47 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     [commands]
   )
 
-  const slashOpen = slash !== null
   useEffect(() => {
-    if (!slashOpen || skillCommands.length > 0) {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current)
+        blurTimerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!canCompose) setDragOver(false)
+  }, [canCompose])
+
+  const loadSkillCommands = useCallback(() => {
+    if (skillCommands.length > 0) {
       setLoadingSkillCommands(false)
       return
     }
-    let active = true
+    const seq = ++skillLoadSeqRef.current
     setLoadingSkillCommands(true)
     // Skill commands land on the scoped conversation's own command list, so a
     // side chat refreshes its thread and the main view refreshes the one on
     // screen (its default when no key is passed).
     void refreshSkillCommands(draftKeyOrNothing).finally(() => {
-      if (active) setLoadingSkillCommands(false)
+      if (mountedRef.current && skillLoadSeqRef.current === seq) {
+        setLoadingSkillCommands(false)
+      }
     })
-    return () => {
-      active = false
+  }, [skillCommands.length, refreshSkillCommands, draftKeyOrNothing])
+
+  const slashOpen = slash !== null
+  useEffect(() => {
+    if (skillCommands.length > 0) {
+      setLoadingSkillCommands(false)
+      return
     }
-  }, [slashOpen, skillCommands.length, workspace?.path, refreshSkillCommands, draftKeyOrNothing])
+    if (!slashOpen) return
+    loadSkillCommands()
+  }, [slashOpen, skillCommands.length, workspace?.path, loadSkillCommands])
 
   const textareaSizeRef = useRef<{
     height: number
@@ -1037,14 +1104,16 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const insertMention = useCallback(
     (file: FileEntry) => {
       if (!mention) return
+      setHistoryIndex(-1)
       applyMention(`${mentionToken(workspace?.path ?? '', file.path)} `, mention)
     },
-    [applyMention, mention, mentionToken, workspace?.path]
+    [applyMention, mention, mentionToken, setHistoryIndex, workspace?.path]
   )
 
   const insertCommand = useCallback(
     (command: PiCommand) => {
       if (!slash) return
+      setHistoryIndex(-1)
       const targetKey = draftKeyRef.current
       const currentText = readTargetDraft(targetKey).text
       const node = textareaRef.current
@@ -1090,7 +1159,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       })
       setSlash(null)
     },
-    [slash, readTargetDraft, patchDraft, defaultImageOptions, focusComposer]
+    [slash, readTargetDraft, patchDraft, defaultImageOptions, focusComposer, setHistoryIndex]
   )
 
   const submit = useCallback(() => {
@@ -1197,6 +1266,13 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         setMention(null)
         return
       }
+      if (event.key === 'Tab' && event.shiftKey) {
+        // Shift+Tab leaves the box; it must not pick the highlighted file.
+        // The list closes with it so a popover is not left behind over the
+        // composer while the focus is somewhere else.
+        setMention(null)
+        return
+      }
       if (mentionFiles.length > 0) {
         const moved = listSelectionAfter(
           event.key,
@@ -1209,13 +1285,6 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
           setMentionIndex(moved)
           return
         }
-        if (event.key === 'Tab' && event.shiftKey) {
-          // Shift+Tab leaves the box; it must not pick the highlighted file.
-          // The list closes with it so a popover is not left behind over the
-          // composer while the focus is somewhere else.
-          setMention(null)
-          return
-        }
         if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
           event.preventDefault()
           insertMention(mentionFiles[mentionIndex])
@@ -1224,16 +1293,10 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       }
     }
 
-    if (slash && matching.length > 0) {
-      const moved = listSelectionAfter(
-        event.key,
-        paletteIndex,
-        matching.length,
-        listPageSize(listRows(commandListId))
-      )
-      if (moved !== undefined) {
+    if (slash) {
+      if (event.key === 'Escape') {
         event.preventDefault()
-        setPaletteIndex(moved)
+        closePalette()
         return
       }
       if (event.key === 'Tab' && event.shiftKey) {
@@ -1242,15 +1305,23 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         closePalette()
         return
       }
-      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
-        event.preventDefault()
-        insertCommand(matching[paletteIndex])
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        closePalette()
-        return
+      if (matching.length > 0) {
+        const moved = listSelectionAfter(
+          event.key,
+          paletteIndex,
+          matching.length,
+          listPageSize(listRows(commandListId))
+        )
+        if (moved !== undefined) {
+          event.preventDefault()
+          setPaletteIndex(moved)
+          return
+        }
+        if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
+          event.preventDefault()
+          insertCommand(matching[paletteIndex])
+          return
+        }
       }
     }
 
@@ -1320,20 +1391,35 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       }
     }
 
-    // Recall previous prompts with the arrow keys when the composer is empty.
-    if (event.key === 'ArrowUp' && !event.shiftKey && !text) {
-      if (!history.length) return
-      event.preventDefault()
-      const next = Math.min(historyIndex + 1, history.length - 1)
-      setHistoryIndex(next)
-      setText(history[next])
-      return
-    }
-    if (event.key === 'ArrowDown' && !event.shiftKey && historyIndex >= 0) {
-      event.preventDefault()
-      const next = historyIndex - 1
-      setHistoryIndex(next)
-      setText(next < 0 ? '' : history[next])
+    // Recall previous prompts with the arrow keys when empty or walking
+    // recalled history from the first/last line.
+    if (
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      const input = event.currentTarget
+      const step = promptHistoryStep({
+        key: event.key,
+        text,
+        selectionStart: input.selectionStart ?? text.length,
+        selectionEnd: input.selectionEnd ?? text.length,
+        history,
+        historyIndex
+      })
+      if (step) {
+        event.preventDefault()
+        setHistoryIndex(step.index)
+        setText(step.text)
+        requestAnimationFrame(() => {
+          const node = textareaRef.current
+          if (!node) return
+          const end = step.text.length
+          node.setSelectionRange(end, end)
+        })
+      }
     }
   }
 
@@ -1366,6 +1452,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const addPicturesInPlace = async (items: File[], targetKey: string, cwd: string): Promise<void> => {
     const mentions: string[] = []
     const attachments: ComposerDraftFile[] = []
+    let skippedOversizedImage = false
     for (const file of items) {
       if (!file.type.startsWith('image/')) {
         const filePath = window.pi.fs.pathForFile(file)
@@ -1375,6 +1462,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       if (file.size > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(file.size, targetKey)) {
         const filePath = window.pi.fs.pathForFile(file)
         if (filePath) attachments.push(makeComposerFile(filePath))
+        else skippedOversizedImage = true
         continue
       }
       const base64 = await readBase64(file)
@@ -1416,6 +1504,9 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       setFiles((current) => mergeComposerFiles(current, attachments), targetKey)
     }
     if (mentions.length) applyMention(`${mentions.join(' ')} `, null, targetKey)
+    if (skippedOversizedImage) {
+      useAppStore.getState().showToast(t('Image is too large to attach'), 'warning')
+    }
   }
 
   const addFiles = async (files: FileList | null): Promise<void> => {
@@ -1437,11 +1528,13 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         return
       }
       const attachments: ComposerDraftFile[] = []
+      let skippedOversizedImage = false
       for (const file of items) {
         if (file.type.startsWith('image/')) {
           if (file.size > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(file.size, targetKey)) {
             const filePath = window.pi.fs.pathForFile(file)
             if (filePath) attachments.push(makeComposerFile(filePath))
+            else skippedOversizedImage = true
             continue
           }
           const base64 = await readBase64(file)
@@ -1463,6 +1556,9 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       }
       if (attachments.length) {
         setFiles((current) => mergeComposerFiles(current, attachments), targetKey)
+      }
+      if (skippedOversizedImage) {
+        useAppStore.getState().showToast(t('Image is too large to attach'), 'warning')
       }
     } finally {
       bumpPendingAdds(targetKey, -1)
@@ -1528,6 +1624,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         enterImageMode()
         return
       }
+      setHistoryIndex(-1)
       const targetKey = draftKeyRef.current
       const currentDraft = readTargetDraft(targetKey)
       if (!currentDraft.text.trim()) {
@@ -1562,7 +1659,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         target.scrollTop = target.scrollHeight
       })
     },
-    [enterImageMode, language, readTargetDraft, patchDraft, setText]
+    [enterImageMode, language, readTargetDraft, patchDraft, setHistoryIndex, setText]
   )
 
   const commandListOpen = Boolean(slash && !mention)
@@ -1682,6 +1779,31 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
           className="composer"
           data-streaming={isStreaming}
           data-has-content={hasContent}
+          data-drag-over={dragOver ? 'true' : undefined}
+          onDragEnter={(event) => {
+            if (!canCompose || !Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
+            event.preventDefault()
+            setDragOver(true)
+          }}
+          onDragOver={(event) => {
+            if (!canCompose || !Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'copy'
+            if (!dragOver) setDragOver(true)
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setDragOver(false)
+            }
+          }}
+          onDrop={(event) => {
+            setDragOver(false)
+            if (!canCompose) return
+            const dropped = event.dataTransfer?.files
+            if (!dropped?.length) return
+            event.preventDefault()
+            void addFiles(dropped)
+          }}
         >
           {pendingQueue.length > 0 ? (
             <div className="composer__queue">
@@ -1878,10 +2000,17 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
             aria-activedescendant={activeOptionId}
             aria-label={inputPrompt}
             placeholder={inputPrompt}
-            onFocus={() => prewarmRuntime(draftKeyOrNothing)}
+            onFocus={() => {
+              if (blurTimerRef.current !== null) {
+                window.clearTimeout(blurTimerRef.current)
+                blurTimerRef.current = null
+              }
+              prewarmRuntime(draftKeyOrNothing)
+            }}
             onChange={(event) => {
               const value = event.target.value
               const cursor = event.target.selectionStart ?? value.length
+              setHistoryIndex(-1)
               const recognized = command ? undefined : recognizeCommandInput(value, commands, language)
               if (recognized) {
                 const argumentStart = value.length - recognized.argument.length
@@ -1943,7 +2072,11 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
               setCommandSelected(false)
               setImageSelected(false)
               // Let a click on a list item land before the list disappears.
-              window.setTimeout(() => {
+              if (blurTimerRef.current !== null) {
+                window.clearTimeout(blurTimerRef.current)
+              }
+              blurTimerRef.current = window.setTimeout(() => {
+                blurTimerRef.current = null
                 setSlash(null)
                 setMention(null)
               }, 120)
@@ -1963,10 +2096,6 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
                 void addFiles(files)
               }
             }}
-            onDrop={(event) => {
-              event.preventDefault()
-              void addFiles(event.dataTransfer?.files ?? null)
-            }}
           />
           </div>
 
@@ -1976,7 +2105,9 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
               busy={isStreaming}
               imageMode={Boolean(image)}
               skillCommands={skillCommands}
+              loadingSkills={loadingSkillCommands}
               pluginCommands={pluginCommands}
+              onOpenSkills={loadSkillCommands}
               onModeChange={setScopedAgentMode}
               onPickFiles={pickFiles}
               onInsertCommand={insertMenuCommand}
@@ -2155,6 +2286,7 @@ function ImageModelPicker({
           type="button"
           className="model-chip composer__image-chip composer__image-chip--model"
           data-active={open || undefined}
+          aria-haspopup="menu"
           aria-expanded={open}
           title={t('Image model')}
           onClick={toggle}
@@ -2167,7 +2299,7 @@ function ImageModelPicker({
       )}
     >
       {(close) => (
-        <div className="composer__image-model-list">
+        <div className="composer__image-model-list" role="menu" aria-label={t('Image model')}>
           <div className="popover__label">{t('Model')}</div>
           <button
             type="button"
