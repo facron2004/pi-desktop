@@ -1240,6 +1240,39 @@ export function registerIpc(context: IpcContext): void {
   }
   const workspaceMutations = new Map<string, Promise<unknown>>()
   const exportingPaths = new Set<string>()
+  const MAX_REMEMBERED_EXPORT_PATHS = 64
+  const exportedDocumentPaths = new Set<string>()
+  const rememberExportedDocument = async (target: string): Promise<void> => {
+    let realTarget: string
+    try {
+      realTarget = await realpath(target)
+    } catch {
+      return
+    }
+    const key = workspacePathKey(realTarget)
+    if (exportedDocumentPaths.has(key)) exportedDocumentPaths.delete(key)
+    exportedDocumentPaths.add(key)
+    while (exportedDocumentPaths.size > MAX_REMEMBERED_EXPORT_PATHS) {
+      const oldest = exportedDocumentPaths.values().next().value
+      if (oldest === undefined) break
+      exportedDocumentPaths.delete(oldest)
+    }
+  }
+  const resolveExportedDocumentPath = async (target: string): Promise<string | null> => {
+    if (!path.isAbsolute(target)) return null
+    try {
+      // Refuse symlinks at the target location itself so an exported path
+      // swapped out for a link cannot pivot `shell:openPath` elsewhere.
+      const linkInfo = await lstat(target)
+      if (!linkInfo.isFile()) return null
+      const realTarget = await realpath(target)
+      if (!exportedDocumentPaths.has(workspacePathKey(realTarget))) return null
+      const fileInfo = await stat(realTarget)
+      return fileInfo.isFile() ? realTarget : null
+    } catch {
+      return null
+    }
+  }
   let piCliUpgradeInFlight: Promise<UpgradeResult> | null = null
   let appUpdateInFlight: Promise<UpgradeResult> | null = null
   // One download at a time, remembered with its version so an install request
@@ -2003,6 +2036,7 @@ export function registerIpc(context: IpcContext): void {
     } finally {
       exportingPaths.delete(targetKey)
     }
+    await rememberExportedDocument(target)
     const openError = await openFile(target).catch(error =>
       error instanceof Error ? error.message : String(error)
     )
@@ -2053,6 +2087,7 @@ export function registerIpc(context: IpcContext): void {
         await unlink(temporary).catch(() => {})
         exportingPaths.delete(targetKey)
       }
+      await rememberExportedDocument(target)
       return { cancelled: false, path: target }
     }
   )
@@ -3137,7 +3172,9 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle('shell:openPath', async (_event, target: unknown): Promise<string> => {
     if (typeof target !== 'string' || !target) return 'Invalid path.'
-    const resolved = await resolveWorkspacePath(workspaceRoot(context), target)
+    const resolved =
+      (await resolveWorkspacePath(workspaceRoot(context), target)) ??
+      (await resolveExportedDocumentPath(target))
     if (!resolved) return 'Path is not available inside the open project.'
     if (!OPEN_PATH_DOCUMENT_EXTENSIONS.has(path.extname(resolved).toLowerCase())) {
       return 'Only an exported document can be opened from here.'

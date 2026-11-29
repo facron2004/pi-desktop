@@ -13,10 +13,26 @@ export interface WindowState {
 
 const MIN_WIDTH = 880
 const MIN_HEIGHT = 572
+export const WINDOW_MIN_WIDTH = MIN_WIDTH
+export const WINDOW_MIN_HEIGHT = MIN_HEIGHT
 const DEFAULT_WIDTH = 1480
 const DEFAULT_HEIGHT = 940
 const MIN_VISIBLE_TITLE_WIDTH = 80
 const MIN_VISIBLE_TITLE_HEIGHT = 40
+
+export interface WindowBounds {
+  width: number
+  height: number
+  x?: number
+  y?: number
+}
+
+export interface DisplayWorkArea {
+  x: number
+  y: number
+  width: number
+  height: number
+}
 
 function stateFile(): string {
   return path.join(app.getPath('userData'), 'window-state.json')
@@ -94,6 +110,55 @@ export function initialBounds(): { width: number; height: number; x?: number; y?
     y + MIN_VISIBLE_TITLE_HEIGHT <= workArea.y + workArea.height
   )
   return onScreen ? { width, height, x, y } : { width, height }
+}
+
+function targetWorkArea(bounds: WindowBounds): DisplayWorkArea | undefined {
+  if (bounds.x !== undefined && bounds.y !== undefined && typeof screen.getDisplayMatching === 'function') {
+    const matched = screen.getDisplayMatching({
+      x: bounds.x,
+      y: bounds.y,
+      width: Math.max(1, Math.round(bounds.width)),
+      height: Math.max(1, Math.round(bounds.height))
+    })
+    if (matched?.workArea) return matched.workArea
+  }
+  if (typeof screen.getPrimaryDisplay === 'function') {
+    const primary = screen.getPrimaryDisplay()
+    if (primary?.workArea) return primary.workArea
+  }
+  return screen.getAllDisplays?.()[0]?.workArea
+}
+
+/**
+ * Fit initial or restored bounds inside the target display's work area.
+ *
+ * Keeps the default/restored size unchanged whenever it fits, while clamping
+ * oversized windows (such as 1480x940 on a 1080p laptop at 125%/150% DPI, or
+ * a window restored after disconnecting a larger monitor) so the taskbar and
+ * title-bar controls stay reachable.
+ */
+export function fitBoundsToDisplay(
+  bounds: WindowBounds,
+  workArea?: DisplayWorkArea
+): WindowBounds {
+  const area = workArea ?? targetWorkArea(bounds)
+  if (!area || area.width <= 0 || area.height <= 0) return { ...bounds }
+
+  const maxWidth = Math.max(1, Math.floor(area.width))
+  const maxHeight = Math.max(1, Math.floor(area.height))
+  const minWidth = Math.min(MIN_WIDTH, maxWidth)
+  const minHeight = Math.min(MIN_HEIGHT, maxHeight)
+  const width = Math.max(minWidth, Math.min(Math.round(bounds.width), maxWidth))
+  const height = Math.max(minHeight, Math.min(Math.round(bounds.height), maxHeight))
+
+  if (bounds.x === undefined || bounds.y === undefined) {
+    return { width, height }
+  }
+  const maxX = area.x + maxWidth - width
+  const maxY = area.y + maxHeight - height
+  const x = Math.min(Math.max(Math.round(bounds.x), area.x), maxX)
+  const y = Math.min(Math.max(Math.round(bounds.y), area.y), maxY)
+  return { width, height, x, y }
 }
 
 /** True when the window was left maximised. */

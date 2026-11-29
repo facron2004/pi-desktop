@@ -109,6 +109,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           node: (
             <StreamingText
               key={`${assistant.id}-${index}`}
+              revealKey={`${assistant.id}-${index}`}
               text={text}
               streaming={assistant.streaming && index === lastTextIndex}
               commentary={beforeReply}

@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ChevronLeft, ChevronRight, Folder, MessageSquare, Monitor, MoreHorizontal, Send, Plus } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Folder, MessageSquare, Monitor, MoreHorizontal, Send, Plus, X } from 'lucide-react'
 import {
   MAX_REMOTE_MESSAGE_CHARS,
   type AgentMessage,
@@ -65,6 +65,30 @@ function formatTime(timestamp: number): string {
   return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(timestamp)
 }
 
+const MAX_COMPOSER_HEIGHT_PX = 150
+
+function resizeTextarea(element: HTMLTextAreaElement | null): void {
+  if (!element) return
+  element.style.height = 'auto'
+  element.style.height = `${Math.min(element.scrollHeight, MAX_COMPOSER_HEIGHT_PX)}px`
+}
+
+export function shouldClearSubmittedMessage(
+  current: string,
+  rawSubmitted: string,
+  submittedMessage: string
+): boolean {
+  return current === rawSubmitted || current.trim() === submittedMessage
+}
+
+export function remoteToolStatusLabel(status: string): string {
+  if (status === 'ok') return '完成'
+  if (status === 'error') return '错误'
+  if (status === 'aborted') return '已中止'
+  if (status === 'running') return '运行中'
+  return '等待'
+}
+
 export function RemoteApp() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? '')
   const activeToken = useRef(token)
@@ -97,10 +121,16 @@ export function RemoteApp() {
   const [creatingChat, setCreatingChat] = useState(false)
   const creatingChatRef = useRef(false)
   const [loading, setLoading] = useState(false)
+  const [loadingWorkspaces, setLoadingWorkspaces] = useState(false)
+  const [workspacesError, setWorkspacesError] = useState('')
+  const [confirmUnpair, setConfirmUnpair] = useState(false)
   const [sendingRequests, setSendingRequests] = useState<RemoteSendRequests>({})
   const sendingRequestsRef = useRef<RemoteSendRequests>({})
   const sendRequestSequence = useRef(0)
   const [message, setMessage] = useState('')
+  const draftsByConversation = useRef<Map<string, string>>(new Map())
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const newChatRef = useRef<HTMLTextAreaElement>(null)
   const [error, setError] = useState('')
   const [streamConnected, setStreamConnected] = useState(false)
   const [view, setView] = useState<'projects' | 'sessions' | 'conversation'>('projects')
@@ -132,6 +162,7 @@ export function RemoteApp() {
     cancelNavigationLoad()
     activeToken.current = ''
     activeConversationKey.current = null
+    draftsByConversation.current.clear()
     localStorage.removeItem(TOKEN_KEY)
     setToken('')
     setPairSecret('')
@@ -144,6 +175,13 @@ export function RemoteApp() {
     setSendingRequests({})
     setDialog(null)
     setDialogInput('')
+    setMessage('')
+    setNewChat(false)
+    setNewChatMessage('')
+    setConfirmUnpair(false)
+    setWorkspacesError('')
+    setLoadingWorkspaces(false)
+    setError('')
     creatingChatRef.current = false
     setCreatingChat(false)
     setLoading(false)
@@ -156,19 +194,29 @@ export function RemoteApp() {
 
   const loadWorkspaces = useCallback(async (accessToken: string) => {
     const controller = beginNavigationLoad()
+    setLoadingWorkspaces(true)
+    setWorkspacesError('')
     try {
       const result = await api<{ workspaces: RemoteWorkspace[] }>('/api/workspaces', accessToken, {
         signal: controller.signal
       })
       if (controller.signal.aborted || activeToken.current !== accessToken) return
       setWorkspaces(result.workspaces)
+      setWorkspacesError('')
       setError('')
     } catch (cause) {
       if (controller.signal.aborted || activeToken.current !== accessToken) return
       if ((cause as ApiError).status === 401) clearPairingForToken(accessToken)
-      else setError(cause instanceof Error ? cause.message : '无法加载项目。')
+      else {
+        const messageText = cause instanceof Error ? cause.message : '无法加载项目。'
+        setWorkspacesError(messageText)
+        setError(messageText)
+      }
     } finally {
-      if (navigationLoad.current === controller) navigationLoad.current = null
+      if (navigationLoad.current === controller) {
+        navigationLoad.current = null
+        setLoadingWorkspaces(false)
+      }
     }
   }, [beginNavigationLoad, clearPairingForToken])
 
@@ -543,6 +591,22 @@ export function RemoteApp() {
     if (transcript && stickToBottom.current) transcript.scrollTop = transcript.scrollHeight
   }, [items, loading])
 
+  useEffect(() => {
+    resizeTextarea(composerRef.current)
+  }, [message, view])
+
+  useEffect(() => {
+    if (newChat) resizeTextarea(newChatRef.current)
+  }, [newChatMessage, newChat])
+
+  const updateComposerMessage = (value: string) => {
+    setMessage(value)
+    const key = activeConversationKey.current
+    if (!key) return
+    if (value) draftsByConversation.current.set(key, value)
+    else draftsByConversation.current.delete(key)
+  }
+
   const title = useMemo(() => {
     if (view === 'conversation' && session) return sessionTitle(session)
     if (view === 'sessions' && workspace) return workspace.name
@@ -551,22 +615,29 @@ export function RemoteApp() {
 
   const goBack = () => {
     setError('')
+    setConfirmUnpair(false)
     cancelNavigationLoad()
     setLoading(false)
     if (view === 'conversation') {
       setView('sessions')
       setSession(null)
+      setMessage('')
       replaceItems([])
       setDialog(null)
     } else if (view === 'sessions') {
       setView('projects')
       setWorkspace(null)
       setSessions([])
+      setNewChat(false)
+      setNewChatMessage('')
     }
   }
 
   const openWorkspace = async (selected: RemoteWorkspace) => {
     const controller = beginNavigationLoad()
+    setConfirmUnpair(false)
+    setNewChat(false)
+    setNewChatMessage('')
     setLoading(true)
     setError('')
     try {
@@ -593,7 +664,10 @@ export function RemoteApp() {
 
   const openSession = (selected: RemoteSession) => {
     if (!workspace) return
+    const nextConversationKey = JSON.stringify([workspace.id, selected.id])
+    stickToBottom.current = true
     setSession(selected)
+    setMessage(draftsByConversation.current.get(nextConversationKey) ?? '')
     replaceItems([])
     setDialog(null)
     setView('conversation')
@@ -693,10 +767,12 @@ export function RemoteApp() {
     event.preventDefault()
     if (!workspace || !session || !message.trim()) return
     const conversationKey = JSON.stringify([workspace.id, session.id])
-    const submittedMessage = message.trim()
+    const rawSubmitted = message
+    const submittedMessage = rawSubmitted.trim()
     const requestToken = token
     const requestKey = JSON.stringify([requestToken, workspace.id, session.id])
     if (sendingRequestsRef.current[requestKey] !== undefined) return
+    stickToBottom.current = true
     const requestId = ++sendRequestSequence.current
     const startedRequests = beginRemoteSendRequest(sendingRequestsRef.current, requestKey, requestId)
     sendingRequestsRef.current = startedRequests
@@ -707,8 +783,12 @@ export function RemoteApp() {
         method: 'POST',
         body: JSON.stringify({ workspaceId: workspace.id, sessionId: session.id, message: submittedMessage })
       })
+      const savedDraft = draftsByConversation.current.get(conversationKey)
+      if (savedDraft !== undefined && shouldClearSubmittedMessage(savedDraft, rawSubmitted, submittedMessage)) {
+        draftsByConversation.current.delete(conversationKey)
+      }
       if (activeToken.current === requestToken && activeConversationKey.current === conversationKey) {
-        setMessage((current) => current === submittedMessage ? '' : current)
+        setMessage((current) => shouldClearSubmittedMessage(current, rawSubmitted, submittedMessage) ? '' : current)
         setError('')
       }
     } catch (cause) {
@@ -760,12 +840,41 @@ export function RemoteApp() {
           {view === 'conversation' && workspace ? <small>{workspace.name} / {session?.name || '对话'}</small> : null}
         </div>
         {view === 'projects' ? (
-          <button className="remote-menu" onClick={clearPairing} aria-label="断开手机连接" title="断开连接"><MoreHorizontal size={20} /></button>
+          <button
+            className="remote-menu"
+            onClick={() => setConfirmUnpair((current) => !current)}
+            aria-label="断开连接选项"
+            aria-expanded={confirmUnpair}
+            title="断开连接"
+          >
+            <MoreHorizontal size={20} />
+          </button>
         ) : null}
       </header>
 
       {view === 'projects' ? (
         <section className="remote-list-view remote-list-view--projects">
+          {confirmUnpair ? (
+            <div className="remote-unpair-bar" role="alertdialog" aria-label="确认断开连接">
+              <div className="remote-unpair-bar__text">断开后需要重新扫描桌面端二维码配对。</div>
+              <div className="remote-dialog__actions">
+                <button
+                  type="button"
+                  className="remote-dialog__option"
+                  onClick={() => setConfirmUnpair(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="remote-dialog__option remote-dialog__option--danger"
+                  onClick={clearPairing}
+                >
+                  断开连接
+                </button>
+              </div>
+            </div>
+          ) : null}
           {workspaces.map((item) => (
             <button className="remote-row remote-project" key={item.id} onClick={() => void openWorkspace(item)}>
               <span className="remote-project-icon">{item.icon || <Folder size={19} />}</span>
@@ -773,7 +882,22 @@ export function RemoteApp() {
               <span className="remote-chevron"><ChevronRight size={18} /></span>
             </button>
           ))}
-          {!workspaces.length && !error ? <div className="remote-empty">桌面端还没有登记的项目。</div> : null}
+          {!workspaces.length && workspacesError ? (
+            <div className="remote-empty">
+              <div>{workspacesError}</div>
+              <button
+                type="button"
+                className="remote-dialog__option remote-dialog__option--primary remote-empty__retry"
+                onClick={() => void loadWorkspaces(token)}
+                disabled={loadingWorkspaces}
+              >
+                {loadingWorkspaces ? '正在重试…' : '重试'}
+              </button>
+            </div>
+          ) : null}
+          {!workspaces.length && !workspacesError && !error && !loadingWorkspaces ? (
+            <div className="remote-empty">桌面端还没有登记的项目。</div>
+          ) : null}
         </section>
       ) : null}
 
@@ -783,6 +907,7 @@ export function RemoteApp() {
           {newChat ? (
             <form className="remote-composer remote-composer--new" onSubmit={(event) => void startNewConversation(event)}>
               <textarea
+                ref={newChatRef}
                 aria-label="新对话的第一条消息"
                 maxLength={MAX_REMOTE_MESSAGE_CHARS}
                 value={newChatMessage}
@@ -845,6 +970,7 @@ export function RemoteApp() {
                         that read the same must still be two buttons. */}
                     {dialog.options.map((option, index) => (
                       <button
+                        type="button"
                         className="remote-dialog__option"
                         key={`${index}:${option}`}
                         title={option}
@@ -852,6 +978,12 @@ export function RemoteApp() {
                         onClick={() => void answerDialog({ value: option })}
                       >{option}</button>
                     ))}
+                    <button
+                      type="button"
+                      className="remote-dialog__option remote-dialog__option--cancel"
+                      disabled={dialogBusy}
+                      onClick={() => void answerDialog({ cancelled: true })}
+                    >取消</button>
                   </div>
                 ) : null}
                 {dialog.method === 'confirm' ? (
@@ -911,10 +1043,11 @@ export function RemoteApp() {
           ) : null}
           <form className="remote-composer" onSubmit={(event) => void send(event)}>
             <textarea
+              ref={composerRef}
               aria-label="输入消息"
               maxLength={MAX_REMOTE_MESSAGE_CHARS}
               value={message}
-              onChange={(event) => setMessage(event.target.value)}
+              onChange={(event) => updateComposerMessage(event.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                 if (event.key === 'Enter' && !event.shiftKey) {
@@ -932,7 +1065,19 @@ export function RemoteApp() {
         </>
       ) : null}
 
-      {error ? <div className="remote-error remote-error--floating">{error}</div> : null}
+      {error ? (
+        <div className="remote-error remote-error--floating" role="alert">
+          <span className="remote-error__text">{error}</span>
+          <button
+            type="button"
+            className="remote-error__dismiss"
+            onClick={() => setError('')}
+            aria-label="关闭错误提示"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      ) : null}
       {loading && view !== 'conversation' ? <div className="remote-loading remote-loading--overlay">正在加载…</div> : null}
     </main>
   )
@@ -969,7 +1114,7 @@ const RemoteMessage = memo(function RemoteMessage({ item }: { item: ThreadItem }
     return (
       <details className="remote-tool" key={item.id}>
         <summary><span className="remote-tool__icon">›</span><strong>{label}</strong>
-          <span className={`remote-tool__state remote-tool__state--${item.status}`}>{item.status === 'ok' ? '完成' : item.status === 'error' ? '错误' : item.status === 'running' ? '运行中' : '等待'}</span>
+          <span className={`remote-tool__state remote-tool__state--${item.status}`}>{remoteToolStatusLabel(item.status)}</span>
         </summary>
         {item.progress || item.result ? <pre>{(item.progress || item.result || '').slice(0, 8_000)}</pre> : null}
       </details>

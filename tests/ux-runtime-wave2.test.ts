@@ -1,0 +1,341 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { app, dialog, ipcMain, shell } from 'electron'
+import { registerIpc } from '../src/main/ipc'
+import { fitBoundsToDisplay } from '../src/main/window-state'
+import { remoteToolStatusLabel, shouldClearSubmittedMessage } from '../src/remote/src/RemoteApp'
+import {
+  clearAllRevealedOffsets,
+  clearRevealedOffset,
+  readInitialRevealOffset,
+  rememberRevealedOffset
+} from '../src/renderer/src/components/conversation/StreamingText'
+
+const root = process.cwd()
+
+function readSource(relativePath: string): string {
+  return readFileSync(path.resolve(root, relativePath), 'utf8')
+}
+
+function relativeLuminance(hex: string): number {
+  const clean = hex.replace(/^#/, '')
+  const expanded = clean.length === 3
+    ? clean.split('').map((c) => c + c).join('')
+    : clean
+  const [r, g, b] = [0, 2, 4]
+    .map((offset) => parseInt(expanded.slice(offset, offset + 2), 16) / 255)
+    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+function contrastRatio(fgHex: string, bgHex: string): number {
+  const l1 = relativeLuminance(fgHex)
+  const l2 = relativeLuminance(bgHex)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+/* ------------------------------------------------------------------ *
+ * Finding 1: Export toast "Open" opens main-process-recorded exports
+ * saved outside the workspace while keeping outside/exec paths blocked
+ * ------------------------------------------------------------------ */
+
+test('F1 — shell:openPath allows exact Markdown & HTML exports outside workspace while blocking arbitrary outside files and executables', async () => {
+  const base = mkdtempSync(path.join(tmpdir(), 'pi-wave2-export-open-'))
+  const userData = path.join(base, 'userdata')
+  const workspace = path.join(base, 'project')
+  const desktopDir = path.join(base, 'desktop')
+  const mdExport = path.join(desktopDir, 'exported-chat.md')
+  const htmlExport = path.join(desktopDir, 'exported-chat.html')
+  const arbitraryOutside = path.join(desktopDir, 'not-exported.html')
+  const insideExec = path.join(workspace, 'runner.exe')
+  const originalGetPath = app.getPath
+  const originalOpenPath = shell.openPath
+  const originalSaveDialog = dialog.showSaveDialog
+  const opened: string[] = []
+  let nextSavePath = ''
+
+  try {
+    mkdirSync(userData, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(desktopDir, { recursive: true })
+    writeFileSync(arbitraryOutside, '<html></html>', 'utf8')
+    writeFileSync(insideExec, 'MZ', 'utf8')
+
+    app.getPath = () => userData
+    shell.openPath = async (target: string) => {
+      opened.push(target)
+      return ''
+    }
+    ;(dialog as unknown as { showSaveDialog: (...args: unknown[]) => Promise<{ canceled: boolean; filePath?: string }> }).showSaveDialog =
+      async () => ({ canceled: false, filePath: nextSavePath })
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const anyIpc = ipcMain as any
+    anyIpc._reset()
+    registerIpc({
+      supervisor: {
+        has: (key: string) => key === 'draft:active',
+        request: async (_key: string, command: string, payload?: { outputPath?: string }) => {
+          if (command === 'export_html' && payload?.outputPath) {
+            writeFileSync(payload.outputPath, '<html><body>chat</body></html>', 'utf8')
+          }
+          return {}
+        }
+      } as any,
+      settings: {
+        get: () => ({
+          activeWorkspaceId: 'ws-1',
+          workspaces: [{ id: 'ws-1', path: workspace, name: 'project', lastOpenedAt: 1 }]
+        })
+      } as any,
+      getWindow: () => null,
+      terminals: { create: () => {} } as any
+    } as any)
+
+    // 1. Export Markdown outside workspace -> shell:openPath permits that exact file
+    nextSavePath = mdExport
+    const mdResult = await anyIpc._invoke('sessions:exportMarkdown', {}, 'draft:active', '# Exported\n\nHello')
+    assert.equal(mdResult.cancelled, false)
+    assert.equal(mdResult.path, mdExport)
+    assert.equal(await anyIpc._invoke('shell:openPath', {}, mdExport), '')
+
+    // 2. Export HTML outside workspace -> shell:openPath permits that exact file on toast Open click
+    nextSavePath = htmlExport
+    const htmlResult = await anyIpc._invoke('sessions:exportHtml', {}, 'draft:active')
+    assert.equal(htmlResult.cancelled, false)
+    assert.equal(htmlResult.path, htmlExport)
+    opened.length = 0 // Clear the immediate openFile call inside exportHtml to test toast Open separately
+    assert.equal(await anyIpc._invoke('shell:openPath', {}, htmlExport), '')
+    assert.deepEqual(opened, [htmlExport])
+
+    // 3. Arbitrary outside document NOT exported by us remains rejected
+    assert.equal(
+      await anyIpc._invoke('shell:openPath', {}, arbitraryOutside),
+      'Path is not available inside the open project.'
+    )
+
+    // 4. Executable inside workspace remains rejected
+    assert.equal(
+      await anyIpc._invoke('shell:openPath', {}, insideExec),
+      'Only an exported document can be opened from here.'
+    )
+
+    // 5. Replacing an exported path with a symlink (when OS permits symlink creation) is refused
+    const swappedLink = path.join(desktopDir, 'swapped-export.md')
+    nextSavePath = swappedLink
+    await anyIpc._invoke('sessions:exportMarkdown', {}, 'draft:active', '# Temporary')
+    unlinkSync(swappedLink)
+    let symlinkCreated = false
+    try {
+      symlinkSync(arbitraryOutside, swappedLink)
+      symlinkCreated = true
+    } catch {
+      // Windows without developer mode / SeCreateSymbolicLinkPrivilege skips symlink creation.
+    }
+    if (symlinkCreated) {
+      assert.equal(
+        await anyIpc._invoke('shell:openPath', {}, swappedLink),
+        'Path is not available inside the open project.'
+      )
+    }
+
+    // 6. Exported-path allowlist is bounded to 64 entries (oldest outside export evicted)
+    for (let i = 0; i < 65; i += 1) {
+      nextSavePath = path.join(desktopDir, `batch-${i}.md`)
+      await anyIpc._invoke('sessions:exportMarkdown', {}, 'draft:active', `# Export ${i}`)
+    }
+    assert.equal(
+      await anyIpc._invoke('shell:openPath', {}, mdExport),
+      'Path is not available inside the open project.',
+      'exports evicted past the 64-entry cap must no longer be permitted'
+    )
+    assert.equal(
+      await anyIpc._invoke('shell:openPath', {}, path.join(desktopDir, 'batch-64.md')),
+      '',
+      'most recent export remains permitted'
+    )
+  } finally {
+    app.getPath = originalGetPath
+    shell.openPath = originalOpenPath
+    dialog.showSaveDialog = originalSaveDialog
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+/* ------------------------------------------------------------------ *
+ * Finding 2, 5, 6: Remote Web UI layout, composer, unpair, dialogs,
+ * WCAG contrast, and tool status labels
+ * ------------------------------------------------------------------ */
+
+test('F2 — Remote Web UI pins shell height to 100dvh with internal scrollers and resets stickToBottom on session switch', () => {
+  const css = readSource('src/remote/src/styles.css')
+  const tsx = readSource('src/remote/src/RemoteApp.tsx')
+
+  // .remote-shell must use bounded height: 100dvh; overflow: hidden (not unbounded min-height)
+  const shellMatch = css.match(/\.remote-shell\s*\{[^}]*\}/)
+  assert.ok(shellMatch, '.remote-shell rule must exist')
+  assert.match(shellMatch[0], /\bheight:\s*100dvh\b/)
+  assert.match(shellMatch[0], /\boverflow:\s*hidden\b/)
+  assert.doesNotMatch(shellMatch[0], /\bmin-height:\s*100dvh\b/)
+
+  // Desktop >=700px breakpoint keeps bounded height
+  assert.match(css, /@media\s*\(min-width:\s*700px\)[\s\S]*?\.remote-shell\s*\{[^}]*\bheight:\s*calc\(100dvh - 48px\)/)
+  assert.match(css, /\.remote-list-view\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/)
+  assert.match(css, /\.remote-pair\s*\{[^}]*overflow-y:\s*auto/)
+
+  // openSession resets stickToBottom.current = true
+  const openSessionMatch = tsx.match(/const openSession\s*=\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n  \}/)
+  assert.ok(openSessionMatch, 'openSession must exist')
+  assert.match(openSessionMatch[0], /stickToBottom\.current\s*=\s*true/)
+})
+
+test('F5 — Remote composer clears trailing whitespace, scopes drafts per chat/workspace, auto-grows, and uses >=16px inputs', () => {
+  // Trailing whitespace / newlines must still clear composer after send
+  assert.equal(shouldClearSubmittedMessage('hello world ', 'hello world ', 'hello world'), true)
+  assert.equal(shouldClearSubmittedMessage('hello world\n', 'hello world\n', 'hello world'), true)
+  assert.equal(shouldClearSubmittedMessage('  hello world  ', 'hello world ', 'hello world'), true)
+  assert.equal(shouldClearSubmittedMessage('typed something new', 'hello world ', 'hello world'), false)
+
+  const css = readSource('src/remote/src/styles.css')
+  const tsx = readSource('src/remote/src/RemoteApp.tsx')
+
+  // iOS Safari auto-zoom prevention: composer textarea & dialog inputs/textareas must be >= 16px
+  const composerTextarea = css.match(/\.remote-composer textarea\s*\{[^}]*\}/)
+  assert.ok(composerTextarea)
+  assert.match(composerTextarea[0], /font-size:\s*16px/)
+  const dialogInputs = css.match(/\.remote-dialog__form input,\s*\.remote-dialog__form textarea\s*\{[^}]*\}/)
+  assert.ok(dialogInputs)
+  assert.match(dialogInputs[0], /font-size:\s*16px/)
+
+  // Draft scoping & clearing across views/workspaces
+  assert.match(tsx, /draftsByConversation/)
+  assert.match(tsx, /setNewChat\(false\)/)
+  assert.match(tsx, /setNewChatMessage\(''\)/)
+  assert.match(tsx, /resizeTextarea/)
+})
+
+test('F6 — Remote UI confirms unpair, allows dismissing errors + retrying projects, cancels select dialogs, meets WCAG AA, and labels aborted tools', () => {
+  assert.equal(remoteToolStatusLabel('ok'), '完成')
+  assert.equal(remoteToolStatusLabel('error'), '错误')
+  assert.equal(remoteToolStatusLabel('aborted'), '已中止')
+  assert.equal(remoteToolStatusLabel('running'), '运行中')
+  assert.equal(remoteToolStatusLabel('proposed'), '等待')
+
+  const css = readSource('src/remote/src/styles.css')
+  const tsx = readSource('src/remote/src/RemoteApp.tsx')
+
+  // Unpair uses two-step confirmation rather than invoking clearPairing directly on MoreHorizontal
+  assert.doesNotMatch(tsx, /className="remote-menu"[^>]*onClick=\{clearPairing\}/)
+  assert.match(tsx, /confirmUnpair/)
+  assert.match(tsx, /className="remote-unpair-bar"/)
+
+  // Floating error banner has a dismiss button, and Projects failure shows Retry
+  assert.match(tsx, /remote-error__dismiss/)
+  assert.match(tsx, /workspacesError/)
+  assert.match(tsx, /onClick=\{\(\) => void loadWorkspaces\(token\)\}/)
+
+  // Forwarded select dialog includes Cancel button sending { cancelled: true } (AGENTS.md #7)
+  const selectBlock = tsx.match(/dialog\.method === 'select' && dialog\.options \? \([\s\S]*?\) : null/)
+  assert.ok(selectBlock, 'select dialog block must exist')
+  assert.match(selectBlock[0], /answerDialog\(\{\s*cancelled:\s*true\s*\}\)/)
+
+  // Primary dialog option passes WCAG AA (>= 4.5:1)
+  const accentMatch = css.match(/--remote-accent:\s*(#[0-9a-fA-F]{3,6})/)
+  const primaryOptionMatch = css.match(/\.remote-dialog__option--primary\s*\{[^}]*\bcolor:\s*(#[0-9a-fA-F]{3,6})/)
+  assert.ok(accentMatch && primaryOptionMatch, 'accent and primary option colors must exist')
+  const ratio = contrastRatio(primaryOptionMatch[1], accentMatch[1])
+  assert.ok(ratio >= 4.5, `Expected .remote-dialog__option--primary contrast >= 4.5:1, got ${ratio.toFixed(2)}:1`)
+})
+
+/* ------------------------------------------------------------------ *
+ * Finding 3 & 4: Store stopSession race & setThinkingLevel / rollback
+ * (Full behavioral coverage also lives in tests/run-state.test.ts)
+ * ------------------------------------------------------------------ */
+
+test('F3 & F4 — store checks hasRuntimeEnsure in stopSession/setThinkingLevel, rolls back unset piState, and gates cycleThinkingLevel toast', () => {
+  const storeSource = readSource('src/renderer/src/store/useAppStore.ts')
+
+  // F3: stopSession treats in-flight ensureRuntime as launching and records aborted in catch when !runId
+  const stopBlock = storeSource.match(/async stopSession\(sessionKey\)\s*\{[\s\S]*?\n  \},\n\n  async clearQueue/)
+  assert.ok(stopBlock, 'stopSession block must exist')
+  assert.match(stopBlock[0], /const launching = ownGet\(\)\.status\.phase === 'starting' \|\| hasRuntimeEnsure\(key\)/)
+  assert.match(stopBlock[0], /!state\.run\.runId && \(launching \|\| ensurePending\)/)
+  assert.match(stopBlock[0], /outcome: 'aborted'/)
+
+  // F4: setThinkingLevel returns Promise<boolean>, checks hasRuntimeEnsure, queues pendingThinkingSelections for Main, and gates cycleThinkingLevel toast
+  assert.match(storeSource, /setThinkingLevel:\s*\([\s\S]*?\)\s*=>\s*Promise<boolean>/)
+  const thinkingBlock = storeSource.match(/async setThinkingLevel\(level, options\)\s*\{[\s\S]*?\n  \},\n\n  \/\*\*/)
+  assert.ok(thinkingBlock, 'setThinkingLevel block must exist')
+  assert.match(thinkingBlock[0], /hasRuntimeEnsure\(threadKey\(key\)\)/)
+  assert.match(thinkingBlock[0], /pendingThinkingSelections\.set\(liveTargetKey, level\)/)
+  assert.match(thinkingBlock[0], /return \{ piState: undefined \}/)
+
+  const cycleBlock = storeSource.match(/async cycleThinkingLevel\([\s\S]*?\n  \},\n\n  async compact/)
+  assert.ok(cycleBlock, 'cycleThinkingLevel block must exist')
+  assert.match(cycleBlock[0], /const changed = await get\(\)\.setThinkingLevel\(/)
+  assert.match(cycleBlock[0], /if \(changed\)\s*\{\s*get\(\)\.showToast\(/)
+})
+
+/* ------------------------------------------------------------------ *
+ * Finding 7 & 8: Window clamping to display workArea & renderer crash
+ * recovery with cooldown, localized dialog, and hidden tray reload
+ * ------------------------------------------------------------------ */
+
+test('F7 — app-main clamps initial/restored window bounds via fitBoundsToDisplay before BrowserWindow and setContentSize', () => {
+  const clamped = fitBoundsToDisplay(
+    { width: 1480, height: 940 },
+    { x: 0, y: 0, width: 1280, height: 672 }
+  )
+  assert.deepEqual(clamped, { width: 1280, height: 672 })
+
+  const appMain = readSource('src/main/app-main.ts')
+  assert.match(appMain, /const bounds = fitBoundsToDisplay\(initialBounds\(\)\)/)
+  assert.match(appMain, /minWidth:\s*Math\.min\(WINDOW_MIN_WIDTH,\s*bounds\.width\)/)
+  assert.match(appMain, /minHeight:\s*Math\.min\(WINDOW_MIN_HEIGHT,\s*bounds\.height\)/)
+})
+
+test('F8 — app-main recovers from render-process-gone with logging, cooldown auto-reload, localized prompt, and hidden-window reveal reload', () => {
+  const appMain = readSource('src/main/app-main.ts')
+
+  // Must ignore clean-exit, log non-clean crashes unconditionally (not gated on !app.isPackaged), and guard isDestroyed()
+  const goneBlock = appMain.match(/window\.webContents\.on\('render-process-gone',[\s\S]*?\n  \}\)/)
+  assert.ok(goneBlock, 'render-process-gone listener must exist')
+  assert.match(goneBlock[0], /details\.reason === 'clean-exit'/)
+  assert.match(goneBlock[0], /logRendererCrash\(details\.reason,\s*details\.exitCode\)/)
+  assert.match(goneBlock[0], /window\.isDestroyed\(\)/)
+  assert.match(goneBlock[0], /crashedWhileHidden\.add\(window\)/)
+  assert.match(goneBlock[0], /RENDERER_CRASH_COOLDOWN_MS/)
+  assert.match(goneBlock[0], /dialog\.showMessageBox/)
+  assert.match(goneBlock[0], /\['Reload',\s*'Quit'\]/)
+  assert.match(goneBlock[0], /\['重新加载',\s*'退出'\]/)
+
+  // revealNow must reload a window that crashed while hidden in tray
+  const revealBlock = appMain.match(/function revealNow\(\): void \{[\s\S]*?\n\}/)
+  assert.ok(revealBlock, 'revealNow must exist')
+  assert.match(revealBlock[0], /crashedWhileHidden\.has\(mainWindow\)/)
+  assert.match(revealBlock[0], /windowReloaders\.get\(mainWindow\)\?\.\(\)/)
+})
+
+/* ------------------------------------------------------------------ *
+ * Finding 9: StreamingText remembers revealed offset across remounts
+ * ------------------------------------------------------------------ */
+
+test('F9 — StreamingText resumes live blocks after remount without blanking while preserving first-mount reveal at 0', () => {
+  clearAllRevealedOffsets()
+  try {
+    assert.equal(readInitialRevealOffset('msg-99-0', 4000, true, false), 0)
+    rememberRevealedOffset('msg-99-0', 3100)
+    assert.equal(readInitialRevealOffset('msg-99-0', 4000, true, false), 3100)
+    assert.equal(readInitialRevealOffset('msg-99-0', 2500, true, false), 2500)
+    clearRevealedOffset('msg-99-0')
+    assert.equal(readInitialRevealOffset('msg-99-0', 4000, true, false), 0)
+
+    const assistantSource = readSource('src/renderer/src/components/conversation/AssistantMessage.tsx')
+    assert.match(assistantSource, /revealKey=\{`\$\{assistant\.id\}-\$\{index\}`\}/)
+  } finally {
+    clearAllRevealedOffsets()
+  }
+})

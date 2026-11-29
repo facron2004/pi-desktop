@@ -1142,7 +1142,7 @@ export interface AppStore {
   setThinkingLevel: (
     level: string,
     options?: { sessionKey?: string; rememberDefaults?: boolean }
-  ) => Promise<void>
+  ) => Promise<boolean>
   /** Switch to the next model of Pi's list, or to the previous one. */
   cycleModel: (direction?: 1 | -1, sessionKey?: string) => Promise<void>
   /** Move to the next reasoning effort, or to the previous one. */
@@ -4783,18 +4783,22 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // "Stopping…" with every later prompt blocked. A stop on a finished run is
     // already the state the user asked for.
     if (ownGet().run.phase === 'idle' && ownGet().run.settled) return
-    const launching = ownGet().status.phase === 'starting'
+    const launching = ownGet().status.phase === 'starting' || hasRuntimeEnsure(key)
     const update = bindSet(set, get, key)
     update((state) => ({ run: { ...state.run, phase: 'aborting' } }))
     try {
       if (launching) {
-        await window.pi.runtime.stop(key)
+        if (typeof window.pi.runtime.stop === 'function') {
+          await window.pi.runtime.stop(threadKey(key))
+        }
+        queuedPromptDrafts.delete(threadKey(key))
         update((state) => ({
           cwdWait: undefined,
           isStreaming: false,
           run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
           status: { ...state.status, phase: 'ready' },
-          transport: 'connected'
+          transport: 'connected',
+          items: clearPendingPrompts(state.items)
         }))
         return
       }
@@ -4821,16 +4825,24 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // The stop never reached Pi. Leaving the phase on `aborting` would keep
       // rejecting every later prompt and keep the stop button disabled for
       // the rest of the process's life.
+      const ensurePending = hasRuntimeEnsure(threadKey(key))
       update((state) =>
         state.run.phase === 'aborting'
-          ? {
-              error: messageOf(error),
-              run: {
-                ...state.run,
-                phase: state.isStreaming ? 'working' : 'idle',
-                ...(state.isStreaming ? {} : { settled: true })
+          ? !state.run.runId && (launching || ensurePending)
+            ? {
+                cwdWait: undefined,
+                isStreaming: false,
+                run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
+                items: clearPendingPrompts(state.items)
               }
-            }
+            : {
+                error: messageOf(error),
+                run: {
+                  ...state.run,
+                  phase: state.isStreaming ? 'working' : 'idle',
+                  ...(state.isStreaming ? {} : { settled: true })
+                }
+              }
           : { error: messageOf(error) }
       )
     }
@@ -4882,7 +4894,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // every switch feel like the app was thinking. Paint first, record the
     // choice, and roll the reading back — with the error — if Pi refuses.
     const paintKey = threadKey(key)
-    const paintedFrom = (get().threads[paintKey]?.piState ?? get().piState)?.model
+    const previousPiState = isSide
+      ? get().threads[paintKey]?.piState
+      : (get().threads[paintKey]?.piState ?? (paintKey === threadKey(viewKeyOf(get())) ? get().piState : undefined))
+    const hadPiState = previousPiState !== undefined
+    const paintedFrom = previousPiState?.model
     const paintModel = (value: ModelInfo): void => {
       bindSet(set, get, paintKey)((state) => ({
         piState: {
@@ -4894,7 +4910,24 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }))
     }
     const restorePaintedModel = (): void => {
-      if (paintedFrom) paintModel(paintedFrom)
+      if (paintedFrom) {
+        paintModel(paintedFrom)
+        return
+      }
+      bindSet(set, get, paintKey)((state) => {
+        if (!state.piState) return {}
+        if (
+          !hadPiState &&
+          state.piState.thinkingLevel === undefined &&
+          !state.piState.sessionId &&
+          !state.piState.sessionFile
+        ) {
+          return { piState: undefined }
+        }
+        const next = { ...state.piState }
+        delete next.model
+        return { piState: next }
+      })
     }
     paintModel(model)
     try {
@@ -5059,7 +5092,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const lockKey = key || '__main__'
     if (agentSettingSelectionsInFlight.has(lockKey)) {
       get().showToast('A model or reasoning change is already in progress', 'warning')
-      return
+      return false
     }
     agentSettingSelectionsInFlight.add(lockKey)
     const isSide = isSideKeyInState(key, get())
@@ -5070,7 +5103,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // state snapshot, and painting only after both made the effort switch read
     // as slow as the model switch used to; paint it, then confirm.
     const paintKey = threadKey(key)
-    const paintedLevel = (get().threads[paintKey]?.piState ?? get().piState)?.thinkingLevel
+    const previousPiState = isSide
+      ? get().threads[paintKey]?.piState
+      : (get().threads[paintKey]?.piState ?? (paintKey === threadKey(viewKeyOf(get())) ? get().piState : undefined))
+    const hadPiState = previousPiState !== undefined
+    const paintedLevel = previousPiState?.thinkingLevel
     const paintLevel = (value: string): void => {
       bindSet(set, get, paintKey)((state) => ({
         piState: {
@@ -5082,9 +5119,29 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }))
     }
     const restorePaintedLevel = (): void => {
-      if (paintedLevel) paintLevel(paintedLevel)
+      if (paintedLevel !== undefined) {
+        paintLevel(paintedLevel)
+        return
+      }
+      bindSet(set, get, paintKey)((state) => {
+        if (!state.piState) return {}
+        if (
+          !hadPiState &&
+          state.piState.model === undefined &&
+          !state.piState.sessionId &&
+          !state.piState.sessionFile
+        ) {
+          return { piState: undefined }
+        }
+        const next = { ...state.piState }
+        delete next.thinkingLevel
+        return { piState: next }
+      })
     }
     paintLevel(level)
+    const liveTargetKey = key ? threadKey(key) : ''
+    const previousPendingThinking = liveTargetKey ? pendingThinkingSelections.get(liveTargetKey) : undefined
+    let queuedPendingThinking = false
     try {
       // A cold chat has no process yet. Starting one just to store the effort
       // is what the empty card was avoiding; the next launch already reads
@@ -5092,7 +5149,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       const running = key && typeof window.pi.runtime.has === 'function'
         ? await withTimeout(window.pi.runtime.has(key), 5_000, 'Pi did not answer. Try again.')
         : false
-      const starting = Boolean(key && get().threads[key]?.status.phase === 'starting')
+      const starting = Boolean(key && (get().threads[key]?.status.phase === 'starting' || hasRuntimeEnsure(threadKey(key))))
       const fresh = !key || key.startsWith('draft:')
       if (isSide) {
         if (key) {
@@ -5127,9 +5184,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         } else if (key && !fresh) {
           pendingThinkingSelections.set(key, level)
         }
-        return
+        return true
       }
       if (running) {
+        if (liveTargetKey) pendingThinkingSelections.delete(liveTargetKey)
         const liveKey = await withTimeout(
           get().ensureRuntime(owner, 'set-thinking'),
           20_000,
@@ -5141,6 +5199,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           'Pi did not acknowledge the reasoning change. Try again.'
         )
         void get().refreshState(liveKey).catch(() => undefined)
+      } else if (liveTargetKey && (starting || !fresh)) {
+        pendingThinkingSelections.set(liveTargetKey, level)
+        queuedPendingThinking = true
       }
       if (rememberDefaults && selection === thinkingPreferenceSequence) {
         const shouldWrite = get().settings.thinkingLevel !== level ||
@@ -5157,9 +5218,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           }
         }
       }
+      return true
     } catch (error) {
+      if (queuedPendingThinking && liveTargetKey && pendingThinkingSelections.get(liveTargetKey) === level) {
+        if (previousPendingThinking !== undefined) pendingThinkingSelections.set(liveTargetKey, previousPendingThinking)
+        else pendingThinkingSelections.delete(liveTargetKey)
+      }
       restorePaintedLevel()
       bindSet(set, get, owner)({ error: messageOf(error) })
+      return false
     } finally {
       agentSettingSelectionsInFlight.delete(lockKey)
     }
@@ -5252,13 +5319,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const current = levels.indexOf(currentLevel)
     const start = current === -1 ? (direction === 1 ? -1 : 0) : current
     const next = levels[(start + direction + levels.length) % levels.length]
-    await get().setThinkingLevel(next, {
+    const changed = await get().setThinkingLevel(next, {
       sessionKey: key || undefined,
       rememberDefaults: !isSide
     })
-    get().showToast(
-      translate('Reasoning effort: {level}', state.settings.language ?? 'en').replace('{level}', () => next)
-    )
+    if (changed) {
+      get().showToast(
+        translate('Reasoning effort: {level}', state.settings.language ?? 'en').replace('{level}', () => next)
+      )
+    }
   },
 
   async compact(instructions, sessionKey) {
