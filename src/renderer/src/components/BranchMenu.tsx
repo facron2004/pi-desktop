@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, FileDiff, GitFork, Loader2, Plus, Search, Trash2, X } from 'lucide-react'
 import type { GitBranches, GitWorktree } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
@@ -48,9 +48,22 @@ export const BranchMenu = memo(function BranchMenu({
   const [loadError, setLoadError] = useState(false)
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [searchQuery, setSearchQuery] = useState('')
+  const [highlighted, setHighlighted] = useState(0)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const branchListRef = useRef<HTMLDivElement | null>(null)
   const [showNew, setShowNew] = useState(false)
   const [newBranch, setNewBranch] = useState('')
   const [worktreeToRemove, setWorktreeToRemove] = useState<{ worktree: GitWorktree; root: string }>()
+
+  useEffect(() => {
+    setHighlighted(0)
+  }, [searchQuery])
+
+  useEffect(() => {
+    branchListRef.current
+      ?.querySelector('[data-highlighted="true"]')
+      ?.scrollIntoView({ block: 'nearest' })
+  }, [highlighted])
 
   const restoreFocus = () => requestAnimationFrame(() => gitChipRef.current?.focus())
 
@@ -77,6 +90,12 @@ export const BranchMenu = memo(function BranchMenu({
     if (!q) return data.branches
     return data.branches.filter((b) => b.name.toLowerCase().includes(q))
   }, [data?.branches, searchQuery])
+
+  useEffect(() => {
+    setHighlighted((current) =>
+      filteredBranches.length ? Math.min(current, filteredBranches.length - 1) : 0
+    )
+  }, [filteredBranches.length])
 
   const filteredWorktrees = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -207,6 +226,7 @@ export const BranchMenu = memo(function BranchMenu({
           onClick={(event) => {
             if (!open) {
               setSearchQuery('')
+              setHighlighted(0)
               setShowNew(false)
               setNewBranch('')
               void load()
@@ -228,18 +248,44 @@ export const BranchMenu = memo(function BranchMenu({
           <div className="branch-menu__search">
             <Search size={13} className="branch-menu__search-icon" />
             <input
+              ref={searchInputRef}
               type="text"
               className="branch-menu__search-input"
+              aria-label={t('Search branches')}
               placeholder={t('Search branches')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                const count = filteredBranches.length
+                if (!count) return
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setHighlighted((current) => {
+                    const next = event.key === 'ArrowDown' ? current + 1 : current - 1
+                    return (next + count) % count
+                  })
+                  return
+                }
+                if (event.key !== 'Enter') return
+                const picked = filteredBranches[Math.min(highlighted, count - 1)]
+                if (!picked) return
+                event.preventDefault()
+                event.stopPropagation()
+                void chooseBranch(picked.name, close)
+              }}
+              autoFocus
             />
             {searchQuery ? (
               <button
                 type="button"
                 className="branch-menu__search-clear"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear"
+                onClick={() => {
+                  setSearchQuery('')
+                  searchInputRef.current?.focus()
+                }}
+                aria-label={t('Clear')}
               >
                 <X size={11} />
               </button>
@@ -255,52 +301,63 @@ export const BranchMenu = memo(function BranchMenu({
           ) : null}
 
           {loadError ? (
-            <p className="branch-menu__note" role="status">
-              {t('Could not load branches and worktrees.')}
-            </p>
+            <div className="branch-menu__note branch-menu__note--error" role="status">
+              <span>{t('Could not load branches and worktrees.')}</span>
+              <button
+                type="button"
+                className="branch-menu__retry"
+                disabled={loading}
+                onClick={() => void load()}
+              >
+                {t('Try again')}
+              </button>
+            </div>
           ) : null}
 
           {/* Branch List */}
-          <div className="branch-menu__list">
-            {filteredBranches.map((branch) => {
+          <div className="branch-menu__list" ref={branchListRef}>
+            {filteredBranches.map((branch, index) => {
               const isCurrent = Boolean(branch.current)
               const hasUncommitted = isCurrent && (git.files?.length ?? 0) > 0
               return (
-                <button
-                  key={branch.name}
-                  className="branch-menu__row"
-                  data-current={isCurrent || undefined}
-                  disabled={Boolean(busy)}
-                  onClick={() => void chooseBranch(branch.name, close)}
-                  title={branch.subject ?? branch.name}
-                >
-                  <BranchMark size={13} className="branch-menu__icon" />
-                  <span className="branch-menu__name">{branch.name}</span>
-
-                  {/* Branch & changed files on the exact SAME line */}
+                <div className="branch-menu__branch" key={branch.name}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="branch-menu__row"
+                    data-current={isCurrent || undefined}
+                    data-highlighted={index === highlighted || undefined}
+                    disabled={Boolean(busy)}
+                    onMouseEnter={() => setHighlighted(index)}
+                    onClick={() => void chooseBranch(branch.name, close)}
+                    title={branch.subject ?? branch.name}
+                  >
+                    <BranchMark size={13} className="branch-menu__icon" />
+                    <span className="branch-menu__name">{branch.name}</span>
+                    {isCurrent ? <Check size={12} className="branch-menu__check" /> : null}
+                  </button>
+                  {/* Changed-files shortcut sits beside the branch button so
+                      neither interactive control is nested inside the other. */}
                   {hasUncommitted ? (
-                    <span
+                    <button
+                      type="button"
                       className="branch-menu__changes-badge"
-                      role="button"
-                      tabIndex={0}
+                      aria-label={`${git.files.length} ${t('uncommitted files')} · ${t('Review changes')}`}
                       title={`${git.files.length} ${t('uncommitted files')} · ${t('Review changes')}`}
-                      onClick={(e) => {
-                        e.stopPropagation()
+                      onClick={() => {
                         close()
                         onOpenChanges()
                       }}
                     >
                       <FileDiff size={11} />
                       <span>{git.files.length}</span>
-                    </span>
+                    </button>
                   ) : null}
-
-                  {isCurrent ? <Check size={12} className="branch-menu__check" /> : null}
-                </button>
+                </div>
               )
             })}
 
-            {!loading && filteredBranches.length === 0 ? (
+            {!loading && !loadError && filteredBranches.length === 0 ? (
               <div className="branch-menu__empty">{t('No matching branches')}</div>
             ) : null}
 
@@ -327,6 +384,7 @@ export const BranchMenu = memo(function BranchMenu({
                     <div className="branch-menu__worktree" key={worktree.path}>
                       <button
                         type="button"
+                        role="menuitem"
                         className="branch-menu__row"
                         data-current={worktree.current || undefined}
                         disabled={Boolean(busy)}
@@ -392,11 +450,13 @@ export const BranchMenu = memo(function BranchMenu({
                     type="text"
                     className="branch-menu__create-input"
                     autoFocus
+                    aria-label={t('Branch name')}
                     placeholder={t('Branch name')}
                     value={newBranch}
                     spellCheck={false}
                     onChange={(event) => setNewBranch(event.target.value)}
                     onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                       if (event.key === 'Escape') {
                         // The field owns Escape while it is open: mark it, or
                         // another handler that closes on Escape would also act.
@@ -411,6 +471,7 @@ export const BranchMenu = memo(function BranchMenu({
                     type="submit"
                     className="branch-menu__create-btn branch-menu__create-btn--submit"
                     disabled={!newBranch.trim() || Boolean(busy)}
+                    aria-label={t('Create and checkout branch')}
                     title={t('Create and checkout branch')}
                   >
                     {busy === 'create' ? <Loader2 size={11} className="spin" /> : <Check size={12} />}
@@ -422,6 +483,7 @@ export const BranchMenu = memo(function BranchMenu({
                       setShowNew(false)
                       setNewBranch('')
                     }}
+                    aria-label={t('Cancel')}
                     title={t('Cancel')}
                   >
                     <X size={12} />
@@ -433,6 +495,7 @@ export const BranchMenu = memo(function BranchMenu({
                 <button
                   className="branch-menu__action-btn branch-menu__action-btn--primary"
                   type="button"
+                  role="menuitem"
                   onClick={() => setShowNew(true)}
                 >
                   <Plus size={13} strokeWidth={1.8} />

@@ -491,7 +491,12 @@ export interface TrayPopupState {
   running: TrayConversation[]
   recent: TrayConversation[]
   labels: TrayPopupLabels
+  /** Effective appearance so a reused tray popup follows live theme switches. */
+  theme?: 'dark' | 'light'
 }
+
+/** Native Chromium edit actions invoked by the application's Edit menu. */
+export type AppEditCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'
 
 /** A conversation renamed in the main process, pushed so the UI can re-read it. */
 export interface SessionNameChange {
@@ -1385,6 +1390,8 @@ export interface PiDesktopBridge {
      * minimize.
      */
     setWindowClosable(closable: boolean): Promise<void>
+    /** Run a native Chromium edit command against the focused renderer target. */
+    editCommand(command: AppEditCommand): Promise<void>
     /** Query the font families installed on the operating system. */
     getSystemFonts(): Promise<string[]>
     /**

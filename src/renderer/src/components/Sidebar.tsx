@@ -1181,7 +1181,7 @@ export const Sidebar = memo(function Sidebar({
       />
     ))
 
-  const closeSearch = (restoreFocus = false) => {
+  const closeSearch = useCallback((restoreFocus = false) => {
     setSearchOpen(false)
     setQuery('')
     setSearchFocused(false)
@@ -1190,7 +1190,14 @@ export const Sidebar = memo(function Sidebar({
     if (restoreFocus) {
       window.requestAnimationFrame(() => searchTriggerRef.current?.focus())
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!searchOpen) return
+    const onClose = () => closeSearch(true)
+    window.addEventListener('pi:close-search-dialog', onClose)
+    return () => window.removeEventListener('pi:close-search-dialog', onClose)
+  }, [closeSearch, searchOpen])
 
   useDialogFocus(searchDialogRef, () => closeSearch(true), {
     enabled: searchOpen,
@@ -1260,15 +1267,15 @@ export const Sidebar = memo(function Sidebar({
     })
 
   const searchHost = searchOpen && typeof document !== 'undefined'
-    ? document.querySelector<HTMLElement>('.main__body')
+    ? (document.querySelector<HTMLElement>('.app') ?? document.body)
     : null
 
   return (
     <>
     <aside
       className="sidebar"
-      inert={open && !searchOpen ? undefined : true}
-      aria-hidden={open && !searchOpen ? undefined : true}
+      inert={open ? undefined : true}
+      aria-hidden={open ? undefined : true}
       onKeyDown={(event) => {
         // The list is one keyboard column: the arrows walk the project,
         // conversation and archived-group rows in the order they are drawn,
@@ -1668,48 +1675,21 @@ export const Sidebar = memo(function Sidebar({
                     }
                   >
                     <div className="project__row">
-                      <button
-                        className="project__main"
-                        type="button"
-                        data-sidebar-row
-                        ref={(element) => {
-                          if (!projectId) return
-                          if (element) projectRowRefs.current.set(projectId, element)
-                          else projectRowRefs.current.delete(projectId)
-                        }}
-                        // The card carries what the row cannot: when the folder
-                        // joined the list, how many conversations live in it,
-                        // and where it is.
-                        aria-describedby={
-                          projectTip.tip?.payload.path === project.path ? SIDEBAR_TIP_ID : undefined
-                        }
-                        onMouseEnter={projectTip.enter(getProjectTip)}
-                        onMouseLeave={projectTip.leave}
-                        onFocus={projectTip.enter(getProjectTip)}
-                        onBlur={projectTip.leave}
-                        aria-expanded={expanded}
-                        onPointerDown={(event) => onProjectPointerDown(project, event)}
-                        onClick={() => {
-                          if (suppressClick.current) {
-                            suppressClick.current = false
-                            return
-                          }
-                          void openProject(project)
-                        }}
-                      >
-                        <span className="project__icon" data-icon-color={iconTone}>
-                          {emoji ? (
-                            <span className="project__emoji">{emoji}</span>
-                          ) : expanded && projectSessions.length > 0 ? (
-                            <FolderOpen size={16} strokeWidth={1.5} />
-                          ) : (
-                            <Folder size={15} strokeWidth={1.5} />
-                          )}
-                        </span>
-                        <span className="project__text">
-                          {renamingProjectId === projectId ? (
+                      {renamingProjectId === projectId ? (
+                        <div className="project__main">
+                          <span className="project__icon" data-icon-color={iconTone}>
+                            {emoji ? (
+                              <span className="project__emoji">{emoji}</span>
+                            ) : expanded && projectSessions.length > 0 ? (
+                              <FolderOpen size={16} strokeWidth={1.5} />
+                            ) : (
+                              <Folder size={15} strokeWidth={1.5} />
+                            )}
+                          </span>
+                          <span className="project__text">
                             <input
                               className="project__rename-input"
+                              aria-label={`${t('Rename')}: ${project.name}`}
                               autoFocus
                               value={projectDraft}
                               onClick={(e) => e.stopPropagation()}
@@ -1755,11 +1735,52 @@ export const Sidebar = memo(function Sidebar({
                                 setRenamingProjectId(null)
                               }}
                             />
-                          ) : (
+                          </span>
+                        </div>
+                      ) : (
+                        <button
+                          className="project__main"
+                          type="button"
+                          data-sidebar-row
+                          ref={(element) => {
+                            if (!projectId) return
+                            if (element) projectRowRefs.current.set(projectId, element)
+                            else projectRowRefs.current.delete(projectId)
+                          }}
+                          // The card carries what the row cannot: when the folder
+                          // joined the list, how many conversations live in it,
+                          // and where it is.
+                          aria-describedby={
+                            projectTip.tip?.payload.path === project.path ? SIDEBAR_TIP_ID : undefined
+                          }
+                          onMouseEnter={projectTip.enter(getProjectTip)}
+                          onMouseLeave={projectTip.leave}
+                          onFocus={projectTip.enter(getProjectTip)}
+                          onBlur={projectTip.leave}
+                          aria-expanded={expanded}
+                          onPointerDown={(event) => onProjectPointerDown(project, event)}
+                          onClick={() => {
+                            if (suppressClick.current) {
+                              suppressClick.current = false
+                              return
+                            }
+                            void openProject(project)
+                          }}
+                        >
+                          <span className="project__icon" data-icon-color={iconTone}>
+                            {emoji ? (
+                              <span className="project__emoji">{emoji}</span>
+                            ) : expanded && projectSessions.length > 0 ? (
+                              <FolderOpen size={16} strokeWidth={1.5} />
+                            ) : (
+                              <Folder size={15} strokeWidth={1.5} />
+                            )}
+                          </span>
+                          <span className="project__text">
                             <span className="project__name">{project.name}</span>
-                          )}
-                        </span>
-                      </button>
+                          </span>
+                        </button>
+                      )}
 
                       {/* The icon is a control of its own: clicking it opens the
                           picker instead of folding the list, so the row keeps
@@ -2265,7 +2286,6 @@ export const Sidebar = memo(function Sidebar({
                   }
                   return
                 }
-                if (!trimmedQuery) return
                 const firstResult = () =>
                   searchDialogRef.current?.querySelector<HTMLElement>('[data-search-result]')
                 if (event.key === 'ArrowDown') {
@@ -2276,6 +2296,7 @@ export const Sidebar = memo(function Sidebar({
                   }
                   return
                 }
+                if (!trimmedQuery) return
                 // Enter takes the top result, so typing a search and pressing
                 // Enter is one action; the rows themselves keep their clicks.
                 if (event.key === 'Enter') {
@@ -2458,7 +2479,7 @@ export const Sidebar = memo(function Sidebar({
             conversationSearchMatches.length === 0 &&
             !showContentSearch ? (
               <div className="search-dialog__empty">
-                {needle ? t('No project or conversation matches') : t('No projects or conversations yet')}
+                {searchNeedle ? t('No project or conversation matches') : t('No projects or conversations yet')}
               </div>
             ) : null}
           </div>
@@ -2647,101 +2668,106 @@ const SessionRow = memo(function SessionRow({
               <Square size={9} strokeWidth={2.4} fill="currentColor" />
             </button>
           ) : null}
-          <Popover
-            align="right"
-            width={208}
-            className="session-actions-menu"
-            renderTrigger={({ open, toggle }) => (
-              <button
-                type="button"
-                className="session-item__more"
-                aria-label={t('More actions')}
-                title={t('More actions')}
-                aria-haspopup="menu"
-                aria-expanded={open}
-                onClick={toggle}
-              >
-                <Ellipsis size={14} strokeWidth={1.5} />
-              </button>
-            )}
-          >
-            {(close) => (
-              <div role="menu" aria-label={t('More actions')}>
-                {/* Pinning, renaming and deleting all address a JSONL file.
-                    A conversation Pi has not written yet has none, so its menu
-                    offers only what its own process can answer. */}
-                {session.onDisk ? (
-                  <button
-                    ref={focusMenuItem}
-                    type="button"
-                    className="popover__item"
-                    role="menuitem"
-                    onClick={() => {
-                      close()
-                      onTogglePin(session.file)
-                    }}
-                  >
-                    <Pin size={12} />
-                    {pinned ? t('Unpin conversation') : t('Pin conversation to the top')}
-                  </button>
-                ) : null}
-                {running ? (
-                  <button
-                    type="button"
-                    className="popover__item"
-                    role="menuitem"
-                    onClick={() => {
-                      close()
-                      onStop(session.file)
-                    }}
-                  >
-                    <Square size={12} />
-                    {t('Stop this conversation')}
-                  </button>
-                ) : null}
+          {session.onDisk || running ? (
+            <Popover
+              align="right"
+              width={208}
+              className="session-actions-menu"
+              renderTrigger={({ open, toggle }) => (
                 <button
                   type="button"
-                  className="popover__item"
-                  role="menuitem"
-                  onClick={() => {
-                    close()
-                    onStartRename(session)
-                  }}
+                  className="session-item__more"
+                  aria-label={t('More actions')}
+                  title={t('More actions')}
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  onClick={toggle}
                 >
-                  <Pencil size={12} />
-                  {t('Rename conversation')}
+                  <Ellipsis size={14} strokeWidth={1.5} />
                 </button>
-                {session.onDisk ? (
-                  <button
-                    type="button"
-                    className="popover__item"
-                    role="menuitem"
-                    onClick={() => {
-                      close()
-                      onToggleArchive(session.file, archived)
-                    }}
-                  >
-                    {archived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
-                    {t(archived ? 'Restore' : 'Archive conversation')}
-                  </button>
-                ) : null}
-                {session.onDisk ? (
-                  <button
-                    type="button"
-                    className="popover__item popover__item--danger"
-                    role="menuitem"
-                    onClick={() => {
-                      close()
-                      onDelete(session)
-                    }}
-                  >
-                    <Trash2 size={12} />
-                    {t('Delete conversation')}
-                  </button>
-                ) : null}
-              </div>
-            )}
-          </Popover>
+              )}
+            >
+              {(close) => (
+                <div role="menu" aria-label={t('More actions')}>
+                  {/* Pinning, renaming and deleting all address a JSONL file.
+                      A conversation Pi has not written yet has none, so its menu
+                      offers only what its own process can answer. */}
+                  {session.onDisk ? (
+                    <button
+                      ref={focusMenuItem}
+                      type="button"
+                      className="popover__item"
+                      role="menuitem"
+                      onClick={() => {
+                        close()
+                        onTogglePin(session.file)
+                      }}
+                    >
+                      <Pin size={12} />
+                      {pinned ? t('Unpin conversation') : t('Pin conversation to the top')}
+                    </button>
+                  ) : null}
+                  {running ? (
+                    <button
+                      ref={session.onDisk ? undefined : focusMenuItem}
+                      type="button"
+                      className="popover__item"
+                      role="menuitem"
+                      onClick={() => {
+                        close()
+                        onStop(session.file)
+                      }}
+                    >
+                      <Square size={12} />
+                      {t('Stop this conversation')}
+                    </button>
+                  ) : null}
+                  {session.onDisk ? (
+                    <button
+                      type="button"
+                      className="popover__item"
+                      role="menuitem"
+                      onClick={() => {
+                        close()
+                        onStartRename(session)
+                      }}
+                    >
+                      <Pencil size={12} />
+                      {t('Rename conversation')}
+                    </button>
+                  ) : null}
+                  {session.onDisk ? (
+                    <button
+                      type="button"
+                      className="popover__item"
+                      role="menuitem"
+                      onClick={() => {
+                        close()
+                        onToggleArchive(session.file, archived)
+                      }}
+                    >
+                      {archived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
+                      {t(archived ? 'Restore' : 'Archive conversation')}
+                    </button>
+                  ) : null}
+                  {session.onDisk ? (
+                    <button
+                      type="button"
+                      className="popover__item popover__item--danger"
+                      role="menuitem"
+                      onClick={() => {
+                        close()
+                        onDelete(session)
+                      }}
+                    >
+                      <Trash2 size={12} />
+                      {t('Delete conversation')}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+            </Popover>
+          ) : null}
         </div>
       ) : null}
     </div>

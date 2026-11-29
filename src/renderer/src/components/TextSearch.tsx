@@ -106,6 +106,7 @@ export function TextSearch({
     <div
       className="text-search"
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         if (event.key === 'Escape') {
           event.preventDefault()
           event.stopPropagation()
@@ -141,6 +142,7 @@ export function TextSearch({
           placeholder={t('Search inside the project files')}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
             if (event.altKey || event.ctrlKey || event.metaKey) return
             const firstHit = () =>
               inputRef.current?.closest('.text-search')?.querySelector<HTMLElement>('[data-text-search-hit]')

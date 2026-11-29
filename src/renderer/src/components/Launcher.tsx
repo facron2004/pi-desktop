@@ -76,6 +76,7 @@ const MESSAGE_ACTION_IDS = new Set([
   'tree',
   'copy-conversation',
   'export',
+  'export-markdown',
   'compact',
   'pin'
 ])
@@ -629,7 +630,7 @@ export function Launcher({
     [commands]
   )
 
-  const visible = useMemo(() => {
+  const { visible, groups } = useMemo(() => {
     const tokens = query.toLowerCase().split(/\s+/).filter(Boolean)
     const list: LauncherAction[] = [...actions]
     if (tokens.length) {
@@ -662,23 +663,39 @@ export function Launcher({
       }))
       .filter((entry): entry is { action: LauncherAction; score: number } => entry.score !== null)
       .sort((a, b) => b.score - a.score)
-    return scored.map((entry, position) => ({ ...entry, position }))
-  }, [actions, piCommands, query, insertIntoComposer, t])
-
-  const groups = useMemo(() => {
-    const map = new Map<string, typeof visible>()
-    for (const entry of visible) {
-      const list = map.get(entry.action.group)
-      if (list) list.push(entry)
+    // Bucket by group first, then assign sequential positions in render order so
+    // ArrowDown/ArrowUp/Enter always match the DOM rows on screen.
+    const map = new Map<string, Array<{ action: LauncherAction; score: number }>>()
+    for (const entry of scored) {
+      const bucket = map.get(entry.action.group)
+      if (bucket) bucket.push(entry)
       else map.set(entry.action.group, [entry])
     }
-    return Array.from(map, ([name, items]) => ({ name, items }))
-  }, [visible])
+    const orderedVisible: Array<{ action: LauncherAction; score: number; position: number }> = []
+    const orderedGroups: Array<{
+      name: string
+      items: Array<{ action: LauncherAction; score: number; position: number }>
+    }> = []
+    for (const [name, bucket] of map) {
+      const items = bucket.map((entry) => {
+        const positioned = { ...entry, position: orderedVisible.length }
+        orderedVisible.push(positioned)
+        return positioned
+      })
+      orderedGroups.push({ name, items })
+    }
+    return { visible: orderedVisible, groups: orderedGroups }
+  }, [actions, piCommands, query, insertIntoComposer, t])
 
   // A new query means a new list, so the highlight goes back to the top.
   useEffect(() => {
     setIndex(0)
   }, [query])
+
+  // Clamp the active index if actions disappear while the palette stays open.
+  useEffect(() => {
+    setIndex((current) => (visible.length ? Math.min(current, visible.length - 1) : 0))
+  }, [visible.length])
 
   useEffect(() => {
     const node = listRef.current?.querySelector<HTMLElement>('[data-active="true"]')

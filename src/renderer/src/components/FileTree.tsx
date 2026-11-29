@@ -103,6 +103,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   const [collapsedChanges, setCollapsedChanges] = useState<Set<string>>(() => new Set())
   const [children, setChildren] = useState<Map<string, FileListResult>>(new Map())
   const [loading, setLoading] = useState<Set<string>>(new Set())
+  const [failedDirs, setFailedDirs] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState<FileSearchResult | null>(null)
   const [matchLimitState, setMatchLimitState] = useState<{ matches: FileSearchResult | null; limit: number }>({
@@ -130,6 +131,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   const updateQuery = (next: string) => {
     searchVersion.current += 1
     const hasQuery = Boolean(next.trim())
+    if (hasQuery && openIndex === null) setOpenIndex(mode)
     if (mode === 'all') {
       setMatches(hasQuery ? { entries: [], truncated: false } : null)
       setSearching(hasQuery)
@@ -142,11 +144,20 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
     async (dir: string, force = false) => {
       if (!force && children.has(dir)) return
       setLoading((current) => new Set(current).add(dir))
+      setFailedDirs((current) => {
+        if (!current.has(dir)) return current
+        const next = new Set(current)
+        next.delete(dir)
+        return next
+      })
       try {
         const result = await window.pi.fs.list(dir)
         if (activeRoot.current === root) setChildren((current) => new Map(current).set(dir, result))
       } catch {
-        // The folder may disappear while it is being read.
+        // The folder may disappear or fail to read; surface a retry row.
+        if (activeRoot.current === root) {
+          setFailedDirs((current) => new Set(current).add(dir))
+        }
       } finally {
         if (activeRoot.current === root) {
           setLoading((current) => {
@@ -162,6 +173,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
 
   useEffect(() => {
     setChildren(new Map())
+    setFailedDirs(new Set())
     setExpanded(new Set())
     setCollapsedChanges(new Set())
     setMatches(null)
@@ -368,10 +380,16 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
           placeholder={placeholder}
           onChange={(event) => updateQuery(event.target.value)}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
             if (event.altKey || event.ctrlKey || event.metaKey) return
             const firstResult = () => treeRef.current?.querySelector<HTMLElement>('[data-tree-result]')
+            const firstRow = () => treeRef.current?.querySelector<HTMLElement>('[data-tree-row]')
             if (event.key === 'Enter') {
-              const first = firstResult()
+              const first =
+                firstResult() ??
+                (query.trim()
+                  ? treeRef.current?.querySelector<HTMLElement>('[data-tree-row][data-kind="file"]')
+                  : null)
               if (first) {
                 event.preventDefault()
                 first.click()
@@ -379,7 +397,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
               return
             }
             if (event.key === 'ArrowDown') {
-              const first = firstResult()
+              const first = firstResult() ?? firstRow()
               if (first) {
                 event.preventDefault()
                 first.focus()
@@ -501,6 +519,8 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
                 children={children}
                 expanded={expanded}
                 loading={loading}
+                failedDirs={failedDirs}
+                onRetry={(dir) => void load(dir, true)}
                 onToggle={toggle}
                 onOpen={onOpen}
               />
@@ -614,6 +634,8 @@ interface TreeLevelProps {
   children: Map<string, FileListResult>
   expanded: Set<string>
   loading: Set<string>
+  failedDirs: Set<string>
+  onRetry: (dir: string) => void
   onToggle: (dir: string) => void
   onOpen: (file: string) => void
 }
@@ -630,6 +652,8 @@ const TreeLevel = memo(function TreeLevel({
   children,
   expanded,
   loading,
+  failedDirs,
+  onRetry,
   onToggle,
   onOpen
 }: TreeLevelProps) {
@@ -641,11 +665,24 @@ const TreeLevel = memo(function TreeLevel({
   })
   const entryLimit = limitState.listing === listing ? limitState.limit : TREE_PAGE_SIZE
   if (!listing) {
-    return loading.has(dir) ? (
-      <div className="tree__loading" style={{ paddingLeft: depth * INDENT + 18 }}>
-        <Loader2 size={12} className="spin" />
-      </div>
-    ) : null
+    if (loading.has(dir)) {
+      return (
+        <div className="tree__loading" style={{ paddingLeft: depth * INDENT + 18 }}>
+          <Loader2 size={12} className="spin" />
+        </div>
+      )
+    }
+    if (failedDirs.has(dir)) {
+      return (
+        <div className="tree__empty" data-kind="error" style={{ paddingLeft: depth * INDENT + 18 }}>
+          <span>{t('File read failed')}</span>{' '}
+          <button type="button" className="ghost-btn" onClick={() => onRetry(dir)}>
+            {t('Try again')}
+          </button>
+        </div>
+      )
+    }
+    return null
   }
   if (listing.entries.length === 0 && !listing.truncated) {
     return <div className="tree__empty" style={{ paddingLeft: depth * INDENT + 18 }}>{t('empty')}</div>
@@ -713,6 +750,8 @@ const TreeLevel = memo(function TreeLevel({
                     children={children}
                     expanded={expanded}
                     loading={loading}
+                    failedDirs={failedDirs}
+                    onRetry={onRetry}
                     onToggle={onToggle}
                     onOpen={onOpen}
                   />

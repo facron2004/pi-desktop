@@ -1,5 +1,6 @@
-import { memo, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { PanelLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import type { AppEditCommand } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import { formatPlatformShortcut, keysFor, type ShortcutId } from '../lib/shortcuts'
@@ -22,6 +23,8 @@ interface MenuGroupProps {
   label: string
   items: MenuItem[]
   width?: number
+  /** Keep focus and selection on the underlying field when opening or clicking items. */
+  preserveFocus?: boolean
 }
 
 /**
@@ -29,7 +32,7 @@ interface MenuGroupProps {
  * popovers use; a chord sits on the right edge so the list reads like a
  * desktop menu rather than a list of buttons.
  */
-function MenuGroup({ label, items, width = 260 }: MenuGroupProps) {
+function MenuGroup({ label, items, width = 260, preserveFocus = false }: MenuGroupProps) {
   return (
     <Popover
       width={width}
@@ -40,6 +43,7 @@ function MenuGroup({ label, items, width = 260 }: MenuGroupProps) {
           type="button"
           aria-haspopup="menu"
           aria-expanded={open}
+          onMouseDown={preserveFocus ? (event) => event.preventDefault() : undefined}
           onClick={toggle}
         >
           {label}
@@ -58,6 +62,7 @@ function MenuGroup({ label, items, width = 260 }: MenuGroupProps) {
                 role="menuitem"
                 key={item.label}
                 disabled={item.disabled}
+                onMouseDown={preserveFocus ? (event) => event.preventDefault() : undefined}
                 onClick={() => {
                   close()
                   item.onSelect()
@@ -129,6 +134,18 @@ export const AppMenuBar = memo(function AppMenuBar({
   // After a click the pointer usually stays on the button; the arrow must not
   // pop back up until the pointer leaves and returns.
   const [toggleHoverMuted, setToggleHoverMuted] = useState(false)
+  const lastEditTargetRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof HTMLElement)) return
+      if (target.closest('.app-menu, .app-menu__popover')) return
+      lastEditTargetRef.current = target
+    }
+    document.addEventListener('focusin', onFocusIn, true)
+    return () => document.removeEventListener('focusin', onFocusIn, true)
+  }, [])
 
   /** A menu chord, using the reader's own bindings and platform glyphs. */
   const chord = (id: ShortcutId) =>
@@ -136,7 +153,23 @@ export const AppMenuBar = memo(function AppMenuBar({
   /** A browser-native chord (undo, copy…), still with the platform's modifier. */
   const nativeChord = (value: string) => formatPlatformShortcut(value, platform)
 
-  const editAction = (command: string) => () => {
+  const editAction = (command: AppEditCommand) => () => {
+    const target = lastEditTargetRef.current
+    const selection = window.getSelection()
+    const hasExternalSelection = Boolean(
+      command === 'copy' &&
+      selection &&
+      !selection.isCollapsed &&
+      (!target || !target.isConnected || !selection.anchorNode || !target.contains(selection.anchorNode))
+    )
+    if (!hasExternalSelection && target && target.isConnected) {
+      target.focus({ preventScroll: true })
+    }
+    const invoke = window.pi?.app?.editCommand
+    if (invoke) {
+      void invoke(command)
+      return
+    }
     document.execCommand(command)
   }
 
@@ -201,6 +234,7 @@ export const AppMenuBar = memo(function AppMenuBar({
         />
         <MenuGroup
           label={t('Edit')}
+          preserveFocus
           items={[
             { label: t('Undo'), onSelect: editAction('undo'), shortcut: nativeChord('Ctrl+Z') },
             {

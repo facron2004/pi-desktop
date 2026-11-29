@@ -58,7 +58,9 @@ export function InspectorPanel({
   onResize,
   onResizeEnd,
   embedded = false,
-  fileTreeOpen = true
+  fileTreeOpen = true,
+  textSearchOpen: controlledTextSearchOpen,
+  onTextSearchOpenChange
 }: {
   onClose: () => void
   overlay: boolean
@@ -76,6 +78,9 @@ export function InspectorPanel({
   embedded?: boolean
   /** Whether the Files page shows its tree aside. The panel header owns the toggle. */
   fileTreeOpen?: boolean
+  /** Controlled full-text search toggle for the Files page. */
+  textSearchOpen?: boolean
+  onTextSearchOpenChange?: (open: boolean) => void
 }) {
   const panelRef = useRef<HTMLElement>(null)
   useDialogFocus(panelRef, onClose, overlay)
@@ -172,7 +177,15 @@ export function InspectorPanel({
   // Full-text search is a wide-pane mode, not a third tab in the tree: the
   // tree's own two indexes are the navigation, and the search opens over the
   // preview when the reader asks for it.
-  const [textSearchOpen, setTextSearchOpen] = useState(false)
+  const [internalTextSearchOpen, setInternalTextSearchOpen] = useState(false)
+  const textSearchOpen = controlledTextSearchOpen ?? internalTextSearchOpen
+  const setTextSearchOpen = useCallback(
+    (next: boolean) => {
+      if (onTextSearchOpenChange) onTextSearchOpenChange(next)
+      else setInternalTextSearchOpen(next)
+    },
+    [onTextSearchOpenChange]
+  )
   // MCode's Files page keeps the file tree in a right-hand sidebar beside the
   // preview, so reading a file does not replace the way back to the project.
   // The panel header owns the button that folds it away; App keeps the state.
@@ -465,7 +478,10 @@ export function InspectorPanel({
                 <div className="file-workspace__tree-body">
                   <FileTree
                     root={workspace?.path ?? ''}
-                    onOpen={(path) => setOpenFile({ path })}
+                    onOpen={(path) => {
+                      setTextSearchOpen(false)
+                      setOpenFile({ path })
+                    }}
                   />
                 </div>
               </aside>

@@ -73,7 +73,7 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
     const onDomReady = () => {
       try {
         // The webview's own methods exist once its guest page is attached.
-        setCanForward(false)
+        syncNavigation(view)
       } catch {
         /* ignore */
       }

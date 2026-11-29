@@ -100,7 +100,7 @@ function WorkerRow({
         type="button"
         className="swarm__worker-toggle"
         aria-pressed={selected}
-        aria-controls="swarm-worker-detail"
+        aria-controls={selected ? 'swarm-worker-detail' : undefined}
         onClick={onSelect}
       >
         <span className="swarm__mark" data-status={status} />

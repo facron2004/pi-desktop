@@ -32,6 +32,7 @@ export const ProjectSelector = memo(function ProjectSelector({
   // focus, and a menu whose arrows and Enter do nothing is not a menu.
   const [highlighted, setHighlighted] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
 
   // Deduplicate strictly by canonical path key so no duplicate projects can ever appear.
   const projects = useMemo(() => {
@@ -51,7 +52,7 @@ export const ProjectSelector = memo(function ProjectSelector({
     if (!q) return projects
     return projects.filter((p) => {
       const name = basename(p.name).toLowerCase()
-      return name.includes(q)
+      return name.includes(q) || p.path.toLowerCase().includes(q)
     })
   }, [projects, searchQuery])
 
@@ -68,6 +69,12 @@ export const ProjectSelector = memo(function ProjectSelector({
   useEffect(() => {
     setHighlighted(0)
   }, [searchQuery])
+
+  useEffect(() => {
+    setHighlighted((current) =>
+      filteredProjects.length ? Math.min(current, filteredProjects.length - 1) : 0
+    )
+  }, [filteredProjects.length])
 
   useEffect(() => {
     listRef.current
@@ -91,7 +98,10 @@ export const ProjectSelector = memo(function ProjectSelector({
             aria-haspopup="menu"
             aria-label={t('Projects')}
             onClick={(e) => {
-              if (!open) setSearchQuery('')
+              if (!open) {
+                setSearchQuery('')
+                setHighlighted(0)
+              }
               toggle(e)
             }}
             title={workspace?.path ?? displayName}
@@ -161,13 +171,15 @@ export const ProjectSelector = memo(function ProjectSelector({
           <div className="project-menu__search">
             <Search size={13} className="project-menu__search-icon" />
             <input
+              ref={searchInputRef}
               type="text"
               className="project-menu__search-input"
+              aria-label={t('Search projects')}
               placeholder={t('Search projects')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                 const count = filteredProjects.length
                 if (!count) return
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -195,8 +207,11 @@ export const ProjectSelector = memo(function ProjectSelector({
               <button
                 type="button"
                 className="project-menu__search-clear"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear"
+                onClick={() => {
+                  setSearchQuery('')
+                  searchInputRef.current?.focus()
+                }}
+                aria-label={t('Clear')}
               >
                 <X size={11} />
               </button>
@@ -217,6 +232,7 @@ export const ProjectSelector = memo(function ProjectSelector({
                   data-highlighted={index === highlighted || undefined}
                   role="menuitem"
                   title={p.path}
+                  onMouseEnter={() => setHighlighted(index)}
                   onClick={async () => {
                     close()
                     if (!isCurrent) {

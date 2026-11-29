@@ -708,9 +708,14 @@ export function TerminalPanel({
         return
       }
       // A background tab's close removes the button that held the keyboard, so
-      // the tab that takes its place gets it back. Closing the active tab hands
-      // the keyboard to the shell in front instead — the pane focuses itself
-      // when it becomes active, which is where the reader was working.
+      // the tab that takes its place gets it back. When an embedded panel drops
+      // back to a single terminal, the tab strip unmounts too — hand focus to
+      // that remaining shell pane instead of dropping it on <body>.
+      if (embedded && next.length === 1) {
+        const remainingKey = next[0].key
+        requestAnimationFrame(() => paneApis.current.get(remainingKey)?.focus())
+        return
+      }
       const focusIndex = tabIndexAfterClose(index, next.length)
       if (focusIndex < 0) return
       requestAnimationFrame(() => {
@@ -719,7 +724,7 @@ export function TerminalPanel({
           [focusIndex]?.focus()
       })
     },
-    [tabs, activeKey, assignedRequest, onRequestHandled, onClose]
+    [tabs, activeKey, assignedRequest, embedded, onRequestHandled, onClose]
   )
 
   const activePane = useCallback(() => paneApis.current.get(activeKey), [activeKey])
