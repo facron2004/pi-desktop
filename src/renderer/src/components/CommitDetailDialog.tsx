@@ -57,18 +57,20 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
   const worktreeRef = useRef(worktreeMode)
   worktreeRef.current = worktreeMode
 
-  const load = useCallback(async (target: string) => {
+  const load = useCallback(async (target: string): Promise<GitCommitDetail | null> => {
     const request = ++requestRef.current
     setState('loading')
     try {
       const data = await window.pi.git.commitDetail(target)
-      if (request !== requestRef.current) return
+      if (request !== requestRef.current) return null
       setDetail(data ?? null)
       setState(data ? 'ready' : 'error')
+      return data ?? null
     } catch {
-      if (request !== requestRef.current) return
+      if (request !== requestRef.current) return null
       setDetail(null)
       setState('error')
+      return null
     }
   }, [])
 
@@ -141,6 +143,15 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
     },
     [diffs, loadFileDiff, open, worktreeMode]
   )
+
+  const refresh = useCallback(async () => {
+    setDiffs({})
+    const openPath = open
+    const data = await load(currentHash)
+    if (!data || !openPath) return
+    const file = data.files.find((entry) => entry.path === openPath)
+    if (file) void loadFileDiff(file, worktreeRef.current)
+  }, [currentHash, load, loadFileDiff, open])
 
   // Switching the comparison drops every cached diff and reloads the file that
   // is on screen, so the row the reader is looking at changes sides with it.
@@ -279,8 +290,10 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
               <ClipboardCopy size={13} />
             </button>
             <button
+              type="button"
               className="icon-btn"
-              onClick={() => void load(currentHash)}
+              disabled={state === 'loading'}
+              onClick={() => void refresh()}
               title={t('Refresh')}
               aria-label={t('Refresh')}
             >

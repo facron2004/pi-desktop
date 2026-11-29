@@ -152,7 +152,7 @@ export const UsageBar = memo(function UsageBar({
           </button>
         )}
       >
-        {() => <UsagePanel metrics={metrics} />}
+        {() => <UsagePanel metrics={metrics} hasLiveStats={Boolean(stats?.tokens.total)} />}
       </Popover>
 
       {/* The ring owns the window reading, including its percentage label. */}

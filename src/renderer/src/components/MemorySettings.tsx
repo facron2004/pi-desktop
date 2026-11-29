@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, FolderOpen, Loader2, Sparkles, Trash2 } from 'lucide-react'
 import type { MemoryEntry, MemoryKind, MemoryState } from '@shared/types'
 import { useT } from '../lib/i18n'
@@ -59,14 +59,18 @@ export function MemorySettings() {
 
   const [state, setState] = useState<MemoryState | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [learning, setLearning] = useState(false)
   const [clearing, setClearing] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
   /** The entry a delete is waiting on: the list has no undo, so it asks first. */
   const [pendingDelete, setPendingDelete] = useState<MemoryEntry | null>(null)
   const [status, setStatus] = useState<{ tone: 'info' | 'error'; text: string } | null>(null)
   /** Project groups the reader folded; a view preference, not memory state. */
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsedMemoryGroups())
+  const loadRequestRef = useRef(0)
+  const aliveRef = useRef(true)
 
   const toggleGroup = (key: string): void => {
     const next = toggleCollapsedMemoryGroup(collapsed, key)
@@ -76,31 +80,42 @@ export function MemorySettings() {
   const [model, setModel] = useState(settings.memoryModel ?? '')
   const { groups: modelGroups } = useModelChoices()
 
+  const errorTextOf = useCallback(
+    (error: unknown) => t(error instanceof Error ? error.message : String(error)),
+    [t]
+  )
+
+  const loadMemories = useCallback(async () => {
+    const seq = ++loadRequestRef.current
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const next = await window.pi.memory.get()
+      if (!aliveRef.current || seq !== loadRequestRef.current) return
+      setState(next)
+    } catch (error: unknown) {
+      if (!aliveRef.current || seq !== loadRequestRef.current) return
+      setLoadError(`${t('Could not load memories')}: ${errorTextOf(error)}`)
+    } finally {
+      if (aliveRef.current && seq === loadRequestRef.current) setLoading(false)
+    }
+  }, [t, errorTextOf])
+
   useEffect(() => {
-    let alive = true
-    void window.pi.memory
-      .get()
-      .then((next) => {
-        if (!alive) return
-        setState(next)
-        setLoading(false)
-      })
-      .catch((error: unknown) => {
-        if (!alive) return
-        setLoading(false)
-        setStatus({
-          tone: 'error',
-          text: `${t('Could not load memories')}: ${error instanceof Error ? error.message : String(error)}`
-        })
-      })
+    aliveRef.current = true
+    void loadMemories()
     const unsubscribe = window.pi.memory.onChanged((next) => {
-      if (alive) setState(next)
+      if (aliveRef.current) {
+        setState(next)
+        setLoadError(null)
+      }
     })
     return () => {
-      alive = false
+      aliveRef.current = false
+      loadRequestRef.current += 1
       unsubscribe()
     }
-  }, [])
+  }, [loadMemories])
 
   // The settings dialog can stay open while another window changes the value.
   useEffect(() => {
@@ -154,7 +169,7 @@ export function MemorySettings() {
     } catch (error) {
       setStatus({
         tone: 'error',
-        text: `${t('Could not learn from recent conversations')}: ${error instanceof Error ? error.message : String(error)}`
+        text: `${t('Could not learn from recent conversations')}: ${errorTextOf(error)}`
       })
     } finally {
       setLearning(false)
@@ -162,14 +177,21 @@ export function MemorySettings() {
   }
 
   const removeEntry = async (id: string) => {
+    if (clearing || deletingId !== null) return
+    setDeletingId(id)
     setStatus(null)
     try {
-      setState(await window.pi.memory.remove(id))
+      const next = await window.pi.memory.remove(id)
+      if (aliveRef.current) setState(next)
     } catch (error) {
-      setStatus({
-        tone: 'error',
-        text: `${t('Could not delete the memory')}: ${error instanceof Error ? error.message : String(error)}`
-      })
+      if (aliveRef.current) {
+        setStatus({
+          tone: 'error',
+          text: `${t('Could not delete the memory')}: ${errorTextOf(error)}`
+        })
+      }
+    } finally {
+      if (aliveRef.current) setDeletingId(null)
     }
   }
 
@@ -183,7 +205,7 @@ export function MemorySettings() {
     } catch (error) {
       setStatus({
         tone: 'error',
-        text: `${t('Could not clear memories')}: ${error instanceof Error ? error.message : String(error)}`
+        text: `${t('Could not clear memories')}: ${errorTextOf(error)}`
       })
     } finally {
       setClearing(false)
@@ -197,7 +219,7 @@ export function MemorySettings() {
     } catch (error) {
       setStatus({
         tone: 'error',
-        text: `${t('Could not open the memory folder')}: ${error instanceof Error ? error.message : String(error)}`
+        text: `${t('Could not open the memory folder')}: ${errorTextOf(error)}`
       })
     }
   }
@@ -313,7 +335,7 @@ export function MemorySettings() {
               type="button"
               className="btn btn--sm"
               onClick={() => void learnFromRecent()}
-              disabled={learning || clearing || state?.generating === true}
+              disabled={learning || clearing || deletingId !== null || state?.generating === true}
             >
               {learning ? <Loader2 size={13} className="memory-spin" /> : <Sparkles size={13} />}
               {learning ? t('Learning…') : t('Learn from recent')}
@@ -329,7 +351,7 @@ export function MemorySettings() {
               // Not gated on entryCount: the confirmation also clears the
               // per-session ledger, which is the only way back when every
               // conversation was skipped and nothing was ever stored.
-              disabled={clearing || learning || state?.generating === true}
+              disabled={clearing || learning || deletingId !== null || state?.generating === true}
             >
               <Trash2 size={13} />
               {clearing ? t('Clearing…') : t('Clear all')}
@@ -354,13 +376,28 @@ export function MemorySettings() {
           ) : null}
 
           {status ? (
-            <div className="memory-status" data-tone={status.tone}>
+            <div
+              className="memory-status"
+              data-tone={status.tone}
+              role={status.tone === 'error' ? 'alert' : 'status'}
+            >
               {status.text}
             </div>
           ) : null}
 
           {loading ? (
-            <div className="settings-empty">{t('Loading memories…')}</div>
+            <div className="settings-empty" role="status">{t('Loading memories…')}</div>
+          ) : loadError && !state ? (
+            <div className="memory-status" data-tone="error" role="alert">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => void loadMemories()}
+              >
+                {t('Try again')}
+              </button>
+            </div>
           ) : groups.length === 0 ? (
             <div className="settings-empty">
               {t('No memories yet. Finished conversations will appear here after Pi learns from them.')}
@@ -417,8 +454,8 @@ export function MemorySettings() {
                               // Deleting during a background pass bumps the
                               // ledger generation and discards the whole pass
                               // silently, the way Clear all already guards.
-                              disabled={learning || state?.generating === true}
-                              aria-label={t('Delete memory')}
+                              disabled={learning || clearing || deletingId !== null || state?.generating === true}
+                              aria-label={`${t('Delete memory')}: ${memoryPreview(entry.text)}`}
                               aria-haspopup="dialog"
                               title={t('Delete memory')}
                             >

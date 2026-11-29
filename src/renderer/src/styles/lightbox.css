@@ -102,7 +102,12 @@ animation: lightbox-fade var(--dur-fast) var(--ease);
 transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-.lightbox__btn:hover {
+.lightbox__btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.lightbox__btn:hover:not(:disabled) {
   color: var(--lightbox-fg-strong);
   background: var(--lightbox-control);
 }
@@ -134,6 +139,22 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   object-fit: contain;
   -webkit-user-select: none;
   user-select: none;
+}
+
+.lightbox__error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-width: 240px;
+  padding: var(--sp-6) var(--sp-5);
+  border: 1px solid var(--lightbox-control-line);
+  border-radius: var(--r-md);
+  background: var(--lightbox-control-line);
+  color: var(--lightbox-fg-strong);
+  font-size: var(--text-sm);
+  text-align: center;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -497,11 +497,11 @@ export function Marketplace() {
   }, [installingId])
 
   const loadPage = useCallback(
-    async (nextPage: number, append: boolean, force = false) => {
+    async (nextPage: number, append: boolean, force = false): Promise<'ok' | 'error' | 'stale'> => {
       if (typeof catalog !== 'function') {
         setError(t('The marketplace is not available in this build.'))
         setStatus('error')
-        return false
+        return 'error'
       }
       const seq = ++requestSeq.current
       if (append) setLoadingMore(true)
@@ -517,7 +517,7 @@ export function Marketplace() {
           page: nextPage,
           force: force || undefined
         })
-        if (seq !== requestSeq.current) return
+        if (seq !== requestSeq.current) return 'stale'
         setSnapshot((previous) => ({
           generatedAt: new Date().toISOString(),
           source: 'pi',
@@ -532,7 +532,7 @@ export function Marketplace() {
         failedAppendPage.current = 0
         setAppendFailed(false)
       } catch (cause) {
-        if (seq !== requestSeq.current) return false
+        if (seq !== requestSeq.current) return 'stale'
         if (append) {
           failedAppendPage.current = nextPage
           setAppendFailed(true)
@@ -541,11 +541,11 @@ export function Marketplace() {
           setError(errorMessage(cause))
           setStatus('error')
         }
-        return false
+        return 'error'
       } finally {
         if (append && seq === requestSeq.current) setLoadingMore(false)
       }
-      return true
+      return 'ok'
     },
     [catalog, kind, query, sort, showToast, t]
   )
@@ -609,9 +609,9 @@ export function Marketplace() {
     }
     setRefreshing(true)
     try {
-      const ok = await loadPage(1, false, true)
-      if (ok) showToast('success', t('Marketplace updated'))
-      else showToast('error', t('Could not refresh the marketplace'))
+      const outcome = await loadPage(1, false, true)
+      if (outcome === 'ok') showToast('success', t('Marketplace updated'))
+      else if (outcome === 'error') showToast('error', t('Could not refresh the marketplace'))
     } finally {
       setRefreshing(false)
     }
@@ -699,8 +699,9 @@ export function Marketplace() {
 
   const openGithub = useCallback(
     (entry: MarketplaceEntry) => {
+      const target = entry.repo ? `https://github.com/${entry.repo}` : entry.url
       void window.pi.shell
-        .openExternal(entry.url)
+        .openExternal(target)
         .catch(() => showToast('error', t('Could not open the package page')))
     },
     [showToast, t]
@@ -767,7 +768,15 @@ export function Marketplace() {
   const searchLabel = t('Search Pi packages…')
 
   const switchKind = (next: MarketplaceKind) => {
+    if (next === kind) return
     setKind(next)
+    setSnapshot(EMPTY_SNAPSHOT)
+    setPage(1)
+    setTotal(0)
+    setStatus('loading')
+    setError('')
+    setAppendFailed(false)
+    failedAppendPage.current = 0
   }
 
   const clearFilters = () => {
@@ -1012,18 +1021,38 @@ export function Marketplace() {
           <Package size={20} />
           <strong>
             {mineOnly && mineCount === 0
-              ? t('You have not installed any plugins or skills yet.')
+              ? serverInstalled.length > 0
+                ? t('No installed packages on the loaded pages.')
+                : t('You have not installed any plugins or skills yet.')
               : kindTotal === 0
                 ? t('No packages are available in this section yet.')
                 : t('No entries match your filters.')}
           </strong>
-          {kindTotal > 0 && !(mineOnly && mineCount === 0) ? (
+          {mineOnly && mineCount === 0 && serverInstalled.length > 0 ? (
+            <span>
+              {t('“Mine” only filters the pages loaded so far. Open Manage to see all installed packages.')}
+            </span>
+          ) : kindTotal > 0 && !(mineOnly && mineCount === 0) ? (
             <span>{t('Try a different search or clear the filters.')}</span>
           ) : null}
-          {hasFilters ? (
-            <button type="button" className="btn btn--sm" onClick={clearFilters}>
-              {t('Clear filters')}
-            </button>
+          {hasFilters || (mineOnly && serverInstalled.length > 0) ? (
+            <div className="marketplace-top__actions">
+              {mineOnly && serverInstalled.length > 0 ? (
+                <button
+                  type="button"
+                  className="btn btn--sm btn--primary"
+                  onClick={() => setView('manage')}
+                >
+                  <Settings2 size={13} />
+                  {t('Manage')}
+                </button>
+              ) : null}
+              {hasFilters ? (
+                <button type="button" className="btn btn--sm" onClick={clearFilters}>
+                  {t('Clear filters')}
+                </button>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : (

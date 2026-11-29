@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, Download, FolderOpen, Image as ImageIcon, ImagePlus, X } from 'lucide-react'
+import { AlertTriangle, Check, Download, FolderOpen, Image as ImageIcon, ImagePlus, X } from 'lucide-react'
 import { useDialogFocus } from '../hooks/useDialogFocus'
+import { useConversationScope } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import { useAppStore } from '../store/useAppStore'
 import '../styles/lightbox.css'
@@ -103,24 +104,50 @@ function Lightbox({
   onClose: () => void
 }) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const { surface } = useConversationScope()
+  const imageTarget = surface === 'side' ? 'side' : 'main'
   const showToast = useAppStore((state) => state.showToast)
   const t = useT()
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
+  const [loadError, setLoadError] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const savedTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
   // Escape and Tab are handled here, so the conversation's shortcuts stay off
   // while the picture is open; focus goes back to the trigger on close.
   useDialogFocus(dialogRef, onClose)
 
+  useEffect(() => {
+    setLoadError(false)
+    setSize(null)
+  }, [src])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
+    }
+  }, [])
+
   const save = async () => {
-    if (!inline) return
+    if (!inline || saving) return
+    setSaving(true)
     try {
       const path = await window.pi.fs.saveImage(inline.data, inline.mimeType)
-      if (!path) return
+      if (!mountedRef.current || !path) return
       setSaved(true)
-      window.setTimeout(() => setSaved(false), 1600)
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
+      savedTimerRef.current = window.setTimeout(() => {
+        savedTimerRef.current = null
+        if (mountedRef.current) setSaved(false)
+      }, 1600)
       showToast(t('The image was saved'))
     } catch {
-      showToast(t('The image could not be saved'), 'error')
+      if (mountedRef.current) showToast(t('The image could not be saved'), 'error')
+    } finally {
+      if (mountedRef.current) setSaving(false)
     }
   }
 
@@ -134,6 +161,7 @@ function Lightbox({
     window.dispatchEvent(
       new CustomEvent('pi:enter-image-mode', {
         detail: {
+          target: imageTarget,
           referenceImage: {
             data: inline.data,
             mimeType: inline.mimeType,
@@ -193,6 +221,7 @@ function Lightbox({
               <button
                 type="button"
                 className="lightbox__btn"
+                disabled={saving}
                 onClick={() => void save()}
                 title={t('Save the image')}
               >
@@ -212,17 +241,29 @@ function Lightbox({
           </span>
         </div>
         <div className="lightbox__stage">
-          <img
-            src={src}
-            alt={alt ?? ''}
-            draggable={false}
-            onLoad={(event) =>
-              setSize({
-                width: event.currentTarget.naturalWidth,
-                height: event.currentTarget.naturalHeight
-              })
-            }
-          />
+          {loadError ? (
+            <div className="lightbox__error" role="alert">
+              <AlertTriangle size={20} aria-hidden="true" />
+              <span>{t('This image could not be loaded.')}</span>
+            </div>
+          ) : (
+            <img
+              src={src}
+              alt={alt ?? ''}
+              draggable={false}
+              onLoad={(event) => {
+                setLoadError(false)
+                setSize({
+                  width: event.currentTarget.naturalWidth,
+                  height: event.currentTarget.naturalHeight
+                })
+              }}
+              onError={() => {
+                setSize(null)
+                setLoadError(true)
+              }}
+            />
+          )}
         </div>
       </div>
     </div>,

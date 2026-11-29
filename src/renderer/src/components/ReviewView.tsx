@@ -260,15 +260,28 @@ export function ReviewView({
   }, [active, selectedFile, signatures, diffs, git, load])
 
   const [stageBusy, setStageBusy] = useState(false)
+  const [reverting, setReverting] = useState(false)
+  const listRef = useRef<HTMLDivElement>(null)
 
   const toggleStage = useCallback(
     async (file: GitFileStatus) => {
-      const result = file.staged ? await unstageFile(file.path, expectedRoot) : await stageFile(file.path, expectedRoot)
-      if (!result.ok) {
-        showToast(result.error ?? t('The file could not be staged'), 'error')
+      if (stageBusy) return
+      setStageBusy(true)
+      try {
+        if (file.staged) await unstageFile(file.path, expectedRoot)
+        else await stageFile(file.path, expectedRoot)
+      } catch (error) {
+        showToast(
+          error instanceof Error && error.message
+            ? error.message
+            : t(file.staged ? 'The file could not be unstaged' : 'The file could not be staged'),
+          'error'
+        )
+      } finally {
+        setStageBusy(false)
       }
     },
-    [stageFile, unstageFile, expectedRoot, showToast, t]
+    [stageBusy, stageFile, unstageFile, expectedRoot, showToast, t]
   )
 
   const stageEverything = useCallback(async () => {
@@ -351,17 +364,27 @@ export function ReviewView({
   const revert = useCallback(async () => {
     const target = revertTarget
     setRevertTarget(null)
-    if (!target) return
-    const result = await window.pi.git.revertFile(target.file, target.root)
-    if (!result.ok) {
-      showToast(result.error ?? t('The file could not be reverted'), 'error')
-      return
+    if (!target || reverting) return
+    setReverting(true)
+    try {
+      const result = await window.pi.git.revertFile(target.file, target.root)
+      if (!result.ok) {
+        showToast(result.error ?? t('The file could not be reverted'), 'error')
+        return
+      }
+      // The file went back to HEAD, so its entry has no signature any more and
+      // the new reading drops it.
+      await refreshGit()
+      showToast(t('The changes were reverted'))
+    } catch (error) {
+      showToast(
+        error instanceof Error && error.message ? error.message : t('The file could not be reverted'),
+        'error'
+      )
+    } finally {
+      setReverting(false)
     }
-    // The file went back to HEAD, so its entry has no signature any more and
-    // the new reading drops it.
-    await refreshGit()
-    showToast(t('The changes were reverted'))
-  }, [revertTarget, refreshGit, showToast, t])
+  }, [revertTarget, reverting, refreshGit, showToast, t])
 
   const revertBody = revertTarget
     ? language === 'zh-CN'
@@ -490,6 +513,8 @@ export function ReviewView({
                 onOpen={() => onOpenFile({ path: selectedLocation })}
                 onOpenLine={(line) => onOpenFile({ path: selectedLocation, line })}
                 onReveal={() => void window.pi.fs.reveal(selectedLocation)}
+                stageBusy={stageBusy}
+                reverting={reverting}
                 onToggleStage={() => void toggleStage(selectedFile)}
                 onCopyPatch={() => void copyPatch(selectedFile.path)}
                 onRevert={() => setRevertTarget({ file: selectedFile.path, root: expectedRoot })}
@@ -520,6 +545,22 @@ export function ReviewView({
                     placeholder={t('Filter files')}
                     aria-label={t('Filter the working tree')}
                     onChange={(event) => setFilter(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        if (filter) setFilter('')
+                        else setFilterOpen(false)
+                        return
+                      }
+                      if (event.key === 'ArrowDown') {
+                        const first = listRef.current?.querySelector<HTMLElement>('[data-change-file]')
+                        if (first) {
+                          event.preventDefault()
+                          first.focus()
+                        }
+                      }
+                    }}
                   />
                   {filter ? (
                     <button className="icon-btn" onClick={() => setFilter('')} title={t('Clear the filter')} aria-label={t('Clear the filter')}>
@@ -530,6 +571,7 @@ export function ReviewView({
               </div>
             ) : null}
             <div
+              ref={listRef}
               className="change-files__list"
               onKeyDown={(event) => {
                 // The file list is one keyboard column: the arrows walk the rows
@@ -663,6 +705,8 @@ function ReviewFileDetail({
   onOpen,
   onOpenLine,
   onReveal,
+  stageBusy,
+  reverting,
   onToggleStage,
   onCopyPatch,
   onRevert,
@@ -679,6 +723,8 @@ function ReviewFileDetail({
   onOpen: () => void
   onOpenLine: (line: number) => void
   onReveal: () => void
+  stageBusy: boolean
+  reverting: boolean
   onToggleStage: () => void
   onCopyPatch: () => void
   onRevert: () => void
@@ -731,7 +777,7 @@ function ReviewFileDetail({
         >
           {(close) => (
             <div role="menu" aria-label={`${t('More actions')}: ${file.path}`}>
-              <button className="popover__item" role="menuitem" onClick={() => { close(); onToggleStage() }}>
+              <button className="popover__item" role="menuitem" disabled={stageBusy} onClick={() => { close(); onToggleStage() }}>
                 {file.staged ? <Minus size={13} /> : <Plus size={13} />}
                 {file.staged ? t('Unstage this file') : t('Stage this file')}
               </button>
@@ -748,7 +794,7 @@ function ReviewFileDetail({
                 <FolderOpen size={13} /> {t('Reveal in the file manager')}
               </button>
               {file.untracked ? null : (
-                <button className="popover__item" role="menuitem" onClick={() => { close(); onRevert() }}>
+                <button className="popover__item" role="menuitem" disabled={reverting} onClick={() => { close(); onRevert() }}>
                   <RotateCcw size={13} /> {t('Revert this file')}
                 </button>
               )}
@@ -785,6 +831,7 @@ function ReviewFileDetail({
               <div className="review__note">{t('The file is too large to show in full.')}</div>
             ) : null}
             <DiffView
+              key={file.path}
               diffs={blocks}
               mode={split ? 'split' : 'unified'}
               onOpenLine={onOpenLine}

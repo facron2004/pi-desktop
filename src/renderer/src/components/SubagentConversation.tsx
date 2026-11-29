@@ -1,5 +1,5 @@
-import { ArrowLeft } from 'lucide-react'
-import { memo, useCallback, useMemo, useState } from 'react'
+import { AlertTriangle, ArrowLeft, Square } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SubagentTreeTask } from '../lib/subagents'
 import { itemsFromMessages, type UserItem } from '../lib/thread'
 import { buildTurns, type Turn } from '../lib/turns'
@@ -33,12 +33,23 @@ export interface SubagentConversationTarget {
 
 function useCopy() {
   const [copied, setCopied] = useState<string | null>(null)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    }
+  }, [])
 
   const copy = useCallback(async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text)
       setCopied(id)
-      window.setTimeout(() => setCopied((current) => (current === id ? null : current)), 1600)
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        setCopied((current) => (current === id ? null : current))
+      }, 1600)
     } catch {
       /* clipboard may be unavailable */
     }
@@ -140,10 +151,12 @@ const SubagentTurn = memo(function SubagentTurn({
  */
 export function SubagentConversation({
   target,
-  onBack
+  onBack,
+  onCancel
 }: {
   target: SubagentConversationTarget
   onBack: () => void
+  onCancel?: () => void
 }) {
   const t = useT()
   const task = target.task
@@ -151,9 +164,20 @@ export function SubagentConversation({
   const turns = useMemo(() => buildTurns(items), [items])
   const hasUserMessage = items.some((item) => item.kind === 'user')
   const { copied, copy } = useCopy()
+  const active = task.status === 'running' || task.status === 'queued'
+  const canStop = Boolean(onCancel) && active && task.source !== 'swarm'
+  const [now, setNow] = useState(Date.now)
+
+  useEffect(() => {
+    if (!active || task.finishedAt !== undefined) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [active, task.finishedAt])
+
   const duration = task.startedAt === undefined
     ? undefined
-    : Math.max(0, (task.finishedAt ?? Date.now()) - task.startedAt)
+    : Math.max(0, (task.finishedAt ?? now) - task.startedAt)
   const liveTail = task.status === 'running'
   const liveProgress = liveTail ? task.progressText : undefined
   const threadKey = `subagent:${task.id}`
@@ -183,6 +207,18 @@ export function SubagentConversation({
         <span className="subagent-conversation__meta">
           <span data-status={task.status}>{t(STATUS_LABEL[task.status])}</span>
           {duration !== undefined ? <span>{formatDuration(duration)}</span> : null}
+          {canStop ? (
+            <button
+              type="button"
+              className="subagent-conversation__stop"
+              title={t('Stop')}
+              aria-label={t('Stop')}
+              onClick={onCancel}
+            >
+              <Square size={10} aria-hidden="true" />
+              {t('Stop')}
+            </button>
+          ) : null}
         </span>
       </div>
       <div className="subagent-conversation__body">
@@ -212,11 +248,19 @@ export function SubagentConversation({
             </div>
           ) : null}
           {turns.length === 0 && !liveProgress ? (
-            task.output || task.errorMessage ? (
-              <LogOutput text={task.output || task.errorMessage || ''} />
-            ) : (
-              <div className="subagent-conversation__empty" role="status">{t('Waiting for output…')}</div>
-            )
+            task.output ? (
+              <LogOutput text={task.output} />
+            ) : !task.errorMessage ? (
+              <div className="subagent-conversation__empty" role="status">
+                {active ? t('Waiting for output…') : t('No output yet')}
+              </div>
+            ) : null
+          ) : null}
+          {task.errorMessage ? (
+            <div className="subagent-conversation__error" role="alert">
+              <AlertTriangle size={14} aria-hidden="true" />
+              <span>{t(task.errorMessage)}</span>
+            </div>
           ) : null}
         </ThreadEnvStoreProvider>
       </div>

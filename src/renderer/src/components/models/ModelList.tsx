@@ -70,7 +70,14 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
             const isDefault = Boolean(model.id) && model.id === selectedId && (external || enabled)
             const detailsId = `provider-model-config-${model.clientKey}`
             return (
-              <div className="provider-models__item" role="listitem" key={model.clientKey} data-open={expanded} data-enabled={external || enabled}>
+              <div
+                className="provider-models__item"
+                role="listitem"
+                key={model.clientKey}
+                data-open={expanded}
+                data-enabled={external || enabled}
+                data-default={isDefault || undefined}
+              >
                 <div className="provider-models__row">
                   <button
                     className="icon-btn provider-models__expand"
@@ -110,6 +117,9 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
                         placeholder={model.id || t('Display name')}
                         onChange={event => onPatch(model.clientKey, { name: event.target.value || undefined }, ['name'])}
                       />
+                      {!external && isDefault ? (
+                        <span className="provider-models__default-badge">{t('Default')}</span>
+                      ) : null}
                     </div>
                   </div>
                   {external ? (
@@ -143,10 +153,14 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
                     />
                     {external ? null : (
                       <div className="provider-models__detail-actions">
-                        {model.id.trim() && enabled && !isDefault ? (
-                          <button className="btn btn--sm" type="button" disabled={busy} onClick={() => onMakeDefault(model.clientKey)}>
-                            {t('Use as default')}
-                          </button>
+                        {model.id.trim() && enabled ? (
+                          isDefault ? (
+                            <span className="provider-models__default-note">{t('Default')}</span>
+                          ) : (
+                            <button className="btn btn--sm" type="button" disabled={busy} onClick={() => onMakeDefault(model.clientKey)}>
+                              {t('Use as default')}
+                            </button>
+                          )
                         ) : null}
                         <button className="btn btn--sm" type="button" disabled={busy} onClick={() => onRemove(model.clientKey)}>
                           {t('Remove model')}

@@ -201,6 +201,7 @@ function WorkerDetail({
   const leave = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape') return
     event.preventDefault()
+    event.stopPropagation()
     onBack()
   }
 
@@ -328,6 +329,7 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
   const [stopPending, setStopPending] = useState(false)
   const [now, setNow] = useState(Date.now)
   const working = live && summary.working > 0
+  const hasData = workers.length > 0 || snapshot.assignments.length > 0
   const selectedWorker = workers.find((worker) => worker.name === selectedName) ?? null
   const selected = snapshot.assignments.find((assignment) => assignment.id === selectedId)
   const rows = filterWorkers(workers, live, filter)
@@ -352,14 +354,18 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
   }, [working])
 
   useEffect(() => {
+    if (!hasData) return
     const node = rootRef.current
     if (!node) return
-    const measure = () => setNarrow(node.clientWidth < NARROW_PANEL)
+    const measure = () => {
+      if (node.clientWidth === 0) return
+      setNarrow(node.clientWidth < NARROW_PANEL)
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [])
+  }, [hasData])
 
   useEffect(() => {
     if (selectedName && !workers.some((worker) => worker.name === selectedName)) setSelectedName(null)
@@ -423,6 +429,7 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
               type="button"
               className="btn"
               disabled={!swarmMode && isStreaming}
+              title={!swarmMode && isStreaming ? t('Stop the current run before changing modes') : undefined}
               onClick={() => {
                 if (!swarmMode) void setAgentMode('swarm')
                 focusComposer()

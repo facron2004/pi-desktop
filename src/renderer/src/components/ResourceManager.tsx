@@ -104,7 +104,6 @@ function kindLabel(kind: ManagedPackage['kind'], t: (text: string) => string): s
 export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github' }: CreateResourceDialogProps) {
   const t = useT()
   const dialogRef = useRef<HTMLFormElement>(null)
-  useDialogFocus(dialogRef, onClose)
 
   const [mode, setMode] = useState<CreateMode>(initialMode)
   const [githubRepository, setGithubRepository] = useState('')
@@ -114,6 +113,10 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
   const [description, setDescription] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const requestClose = useCallback(() => {
+    if (!busy) onClose()
+  }, [busy, onClose])
+  useDialogFocus(dialogRef, requestClose)
   const [pendingInstall, setPendingInstall] = useState<PendingInstall | null>(null)
   // An install is a `pi install` process that can run for a minute. Without a
   // line of its own output the dialog was a still picture with a 13px spinner,
@@ -282,7 +285,7 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
 
   return (
     <>
-      <div className="modal-layer" onMouseDown={busy ? undefined : onClose}>
+      <div className="modal-layer" onMouseDown={requestClose}>
         <form
           ref={dialogRef}
           className="modal marketplace-create"
@@ -302,7 +305,7 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
               className="icon-btn modal__close"
               aria-label={t('Close')}
               disabled={busy}
-              onClick={onClose}
+              onClick={requestClose}
             >
               <X size={15} />
             </button>
@@ -403,6 +406,7 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
                     value={name}
                     maxLength={RESOURCE_NAME_MAX}
                     autoFocus
+                    disabled={busy}
                     placeholder={t('Name')}
                     onChange={(event) => {
                       setName(event.target.value)
@@ -417,6 +421,7 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
                     value={description}
                     maxLength={RESOURCE_DESCRIPTION_MAX}
                     rows={4}
+                    disabled={busy}
                     placeholder={t('Description')}
                     onChange={(event) => {
                       setDescription(event.target.value)
@@ -458,7 +463,7 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
           </div>
 
           <div className="modal__foot">
-            <button type="button" className="btn" disabled={busy} onClick={onClose}>
+            <button type="button" className="btn" disabled={busy} onClick={requestClose}>
               {t('Cancel')}
             </button>
             <button type="submit" className="btn btn--primary" disabled={busy}>
@@ -502,9 +507,20 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
   // streams, so subscribing to it would repaint the whole page per frame.
   // The revision moves only when a tool does; same read as the task rail.
   const activeToolsRevision = useAppStore((state) => state.activeToolsRevision)
+  const requestSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+    }
+  }, [])
 
   const load = useCallback(
     async (mode: 'initial' | 'refresh' = 'initial') => {
+      const seq = ++requestSeqRef.current
       if (mode === 'refresh') setRefreshing(true)
       else setLoading(true)
       setPackagesError('')
@@ -519,6 +535,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
           ? readFn()
           : Promise.reject(new Error(t('The MCP configuration is not available in this build.')))
       ])
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
       if (packagesResult.status === 'fulfilled') setPackages(packagesResult.value)
       else {
         setPackages([])
@@ -750,10 +767,10 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
         </div>
       ) : (
         <>
-          {packagesError ? (
+          {(filter === 'plugin' || filter === 'skill') && packagesError ? (
             <div className="marketplace-banner" role="alert">
               <AlertTriangle size={14} />
-              <span>{shortOutput(packagesError, 240)}</span>
+              <span>{shortOutput(t(packagesError), 240)}</span>
               <button type="button" className="btn btn--sm" onClick={() => void load('refresh')}>
                 {t('Retry')}
               </button>
@@ -823,19 +840,19 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
           </section>
           ) : null}
 
-          {mcpError ? (
+          {filter === 'mcp' && mcpError ? (
             <div className="marketplace-banner" role="alert">
               <AlertTriangle size={14} />
-              <span>{shortOutput(mcpError, 240)}</span>
+              <span>{shortOutput(t(mcpError), 240)}</span>
               <button type="button" className="btn btn--sm" onClick={() => void load('refresh')}>
                 {t('Retry')}
               </button>
             </div>
           ) : null}
-          {mcpConfig?.errors.length ? (
+          {filter === 'mcp' && mcpConfig?.errors.length ? (
             <div className="marketplace-banner" role="alert">
               <AlertTriangle size={14} />
-              <span>{mcpConfig.errors.map((message) => shortOutput(message, 240)).join(' · ')}</span>
+              <span>{mcpConfig.errors.map((message) => shortOutput(t(message), 240)).join(' · ')}</span>
             </div>
           ) : null}
 
@@ -940,7 +957,11 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
                   </div>
                   <span className="marketplace-manage__source">
                     {settings.subagentModel
-                      ? `${settings.subagentProvider ? `${settings.subagentProvider}/` : ''}${settings.subagentModel}`
+                      ? settings.subagentProvider &&
+                        !settings.subagentModel.includes('/') &&
+                        !settings.subagentModel.startsWith(`${settings.subagentProvider}/`)
+                        ? `${settings.subagentProvider}/${settings.subagentModel}`
+                        : settings.subagentModel
                       : t('Follow the conversation')}
                   </span>
                 </div>

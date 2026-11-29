@@ -18,19 +18,30 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
   useDialogFocus(dialogRef, onClose)
   const [config, setConfig] = useState<McpConfig | null>(null)
   const [state, setState] = useState<LoadState>('loading')
+  const requestSeqRef = useRef(0)
+  const mountedRef = useRef(true)
 
   const load = useCallback(async () => {
+    const seq = ++requestSeqRef.current
     setState('loading')
     try {
-      setConfig(await window.pi.mcp.read())
+      const next = await window.pi.mcp.read()
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
+      setConfig(next)
       setState('ready')
     } catch {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
       setState('error')
     }
   }, [])
 
   useEffect(() => {
+    mountedRef.current = true
     void load()
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+    }
   }, [load])
 
   const servers = config?.servers ?? []
@@ -60,14 +71,16 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
           ) : null}
           <span style={{ flex: 1 }} />
           <button
+            type="button"
             className="icon-btn"
+            disabled={state === 'loading'}
             onClick={() => void load()}
             aria-label={t('Refresh')}
             title={t('Refresh')}
           >
             <RefreshCw size={13} className={state === 'loading' ? 'spin' : undefined} />
           </button>
-          <button className="icon-btn" onClick={onClose} aria-label={t('Close')} title={t('Close')}>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('Close')} title={t('Close')}>
             <X size={15} />
           </button>
         </div>
@@ -79,9 +92,12 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
               {t('Reading the MCP configuration…')}
             </div>
           ) : state === 'error' || !config ? (
-            <div className="mcp__state" data-tone="error">
+            <div className="mcp__state" data-tone="error" role="alert">
               <AlertTriangle size={13} />
-              {t('Could not read the MCP configuration.')}
+              <span>{t('Could not read the MCP configuration.')}</span>
+              <button type="button" className="btn btn--sm" onClick={() => void load()}>
+                {t('Try again')}
+              </button>
             </div>
           ) : (
             <>
