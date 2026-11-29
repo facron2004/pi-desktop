@@ -886,13 +886,6 @@ export class MainConversationMirror {
       )
     }
 
-    if (staged?.preset || staged?.stepText) {
-      const metaParts: string[] = []
-      if (staged.preset) metaParts.push(`preset="${escapeXmlAttr(staged.preset)}"`)
-      const inner = staged.stepText ? clipText(collapseSpaces(staged.stepText), 240) : ''
-      sections.push(`  <workflow ${metaParts.join(' ')}>${inner}</workflow>`)
-    }
-
     if (staged?.references && staged.references.length > 0) {
       const refLines = staged.references.slice(0, 6).map((ref) => `    ${formatReferenceLine(ref)}`)
       sections.push(

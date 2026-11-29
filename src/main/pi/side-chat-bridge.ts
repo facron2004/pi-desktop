@@ -277,7 +277,7 @@ export class SideChatBridgeServer {
     return { bridgeUrl, bridgeToken, revoke }
   }
 
-  /** Stage reference chips / workflow preset for the next Side Chat prompt turn. */
+  /** Stage reference chips for the next Side Chat prompt turn. */
   stagePrompt(input: SideChatStagePromptInput): void {
     if (!input.sideSessionKey || !input.parentSessionKey) return
     const refs = sanitizeReferences(input.references)
@@ -285,11 +285,7 @@ export class SideChatBridgeServer {
       input: {
         sideSessionKey: input.sideSessionKey,
         parentSessionKey: input.parentSessionKey,
-        ...(refs ? { references: refs } : {}),
-        ...(input.preset ? { preset: input.preset } : {}),
-        ...(typeof input.stepText === 'string' && input.stepText.trim()
-          ? { stepText: input.stepText.trim().slice(0, 500) }
-          : {})
+        ...(refs ? { references: refs } : {})
       },
       stagedAt: Date.now()
     })
@@ -364,11 +360,9 @@ export class SideChatBridgeServer {
       const effectiveParent = parentKey || staged?.parentSessionKey || ''
       const { digestXml } = await this.mirror.buildDigest(effectiveParent, staged, this.getSessionRoots())
       let turnMeta: SideChatTurnMetaPayload | undefined
-      if (staged && (staged.references?.length || staged.preset || staged.stepText)) {
+      if (staged?.references?.length) {
         turnMeta = {
-          ...(staged.references?.length ? { references: staged.references } : {}),
-          ...(staged.preset ? { preset: staged.preset } : {}),
-          ...(staged.stepText ? { stepText: staged.stepText } : {}),
+          references: staged.references,
           timestamp: Date.now()
         }
       }

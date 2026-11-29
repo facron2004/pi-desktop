@@ -298,8 +298,8 @@ paragraph, so the inline row and the thread banner are both clamped to two lines
 (`-webkit-line-clamp: 2`) and keep the whole message in their tooltip. Neither
 carries actions beside the text: the copy button and the Side Chat diagnosis were
 removed, because a row that grows past two lines pushes the answer it belongs to
-off the screen — and the diagnosis is still one click away in the side-chat panel
-and the transcript's selection bar.
+off the screen — and the message is still one click away by selecting it, or in
+the side-chat panel the reader opens themselves.
 
 **A failed startup offers Try again.** The welcome screen's error banner carries
 a `Try again` button beside Dismiss; it calls `bootstrap()` again. A retry clears
@@ -342,6 +342,17 @@ The live label is the only thing on screen while a turn has produced nothing, so
 *next* block — after a tool, or between text blocks — must not put the label back
 on top of an answer the reader can already read; those stretches read `Working`.
 Codex draws the line the same way, and `tests/ui-regressions.mjs` guards it.
+
+**A live label keeps its words steady and animates only its ellipsis.** The run
+summary's wait label and the run status's label go through `LabelWithEllipsis`
+(`components/AnimatedEllipsis.tsx`): the translated text stays still while three
+dots wave in sequence (staggered opacity and a 1px lift, 1.25s). The ellipsis
+character stays in the DOM, visually clipped, so the transcript's text still
+reads "Working…" for selection and tests; the visible dots are `aria-hidden`,
+and `prefers-reduced-motion` shows them static. Do not pulse the whole label: a
+sentence that breathes reads as a blinking error, and the dots are the part that
+actually means "still going". `tests/run-state.test.ts` holds the splitter and
+the reduced-motion stop.
 
 Manual context compaction refreshes session state and keeps the transcript.
 Pi's `compaction_end` supplies the notice. The `get_messages` response is the
@@ -859,6 +870,20 @@ menu) on the left and the round send button on the right. Nothing about the
 composer is conditional on a run — the model, reasoning and session controls
 used to live in this bar, which is why starting or sending used to rearrange it.
 
+**The box grows to five lines and then scrolls.** The textarea follows the prompt
+until five lines are visible and scrolls inside itself after that, so a long
+prompt cannot push the conversation it belongs to off the screen. The limit is
+the stylesheet's, written as a line count (`--composer-lines: 5`) so a font-scale
+preset keeps the same number of visible lines; `Composer.tsx` reads the resolved
+`max-height` back once per box measurement instead of keeping a pixel constant of
+its own. `tests/composer-lines.test.ts` pins both halves.
+
+**A prompt keeps the lines it was typed with.** The newlines in the box are the
+reader's own structure, so the user bubble renders Markdown with `breaks`, and
+`lib/remark-soft-breaks.ts` turns each soft line ending into a `<br>` — the
+prompt is quoted, not written. A reply keeps the standard reading, where one
+newline inside a paragraph is a space; an assistant message must never opt in.
+
 **A new chat puts the caret in the box.** `newChat` dispatches
 `pi:focus-composer` after the branch has rendered; the main composer focuses and
 puts the caret at the end. It skips the request while a dialog, menu, lightbox or
@@ -885,14 +910,14 @@ holds the composer to the one kind and refuses the retired setting.
 **Escape is the stop key, and only a key nobody took stops anything.** `Composer`
 stops the run from a window-level Escape whose `defaultPrevented` is false.
 Every control that closes itself on Escape — a rename field, a hover card, the
-update tip, the tab menu, the side-chat selection bar, a new branch name, the
-tool panel's restored or closed state — must `preventDefault()`, or cancelling
+update tip, the tab menu, a new branch name, the tool panel's restored or closed
+state — must `preventDefault()`, or cancelling
 it also aborts the agent's run. Both card
 systems count: `SidebarTip` (sidebar and title-bar rows) and `HoverTip` (any
 `[title]` control), and the in-thread card only takes the key while it is
 actually on screen, so a pending hover never swallows a stop. A global handler
-that only acts while something it owns is up (the selection bar) checks that
-first, so an Escape with nothing to close still reaches the stop.
+that only acts while something it owns is up (the transcript's selection bar)
+checks that first, so an Escape with nothing to close still reaches the stop.
 `tests/escape-ownership.test.ts` pins the individual cases and also walks every
 `.ts`/`.tsx` under `src/renderer/src`: an `'Escape'` the nearby code never marks
 fails the suite (only the tray window and the shortcut-label table are exempt).
@@ -1316,10 +1341,11 @@ real window and writes a screenshot.
 
 ### The usage line under the composer
 
-`UsageBar` is one compact line **centred** under the input after a run, and it
-carries three readings plus the ring, in that order: turns/steps with TPS, token
-usage with cache hit rate, then `ContextRing` at the end of the line. The bar is
-a summary, not a report: **the first-token delay is not on it.** Speed and TTFT
+`UsageBar` is one compact line **centred** under the input once a conversation
+has an answer, and it carries three readings plus the ring, in that order:
+turns/steps with TPS, token usage with cache hit rate, then `ContextRing` at the
+end of the line. The bar is a summary, not a report: **the first-token delay is
+not on it.** Speed and TTFT
 describe measured model responses, so they share
 a second popover behind the turns/steps and speed reading (`GenerationPanel`). It
 uses the compact session statistics layout: turns and steps, model time, tool
@@ -1368,20 +1394,16 @@ cache hit rate, uncached input, cache read, cache write and output. Two
 questions, two cards; a reading printed in both would be two things to keep in
 sync.
 
-**The readings are a report on a finished turn, never a live readout.** While a
-run is open — streaming, `queued` before Pi's first event, `aborting` after a
-stop, and equally a run the reader has just steered a prompt into — the numbers
-would tick under a turn nobody can compare them with yet, and an interjection
-must not turn the line into a figure for a half-finished turn. `lib/usage-line.ts`
-decides: `usageReadingsVisible(run, isStreaming)` is false for every open run,
-and `UsageBar` then draws only the ring. The ring is not one of those readings —
+**The usage line keeps its readings while a run is live.** The counts, tokens
+and cache hit rate describe the conversation so far; they stay printed while Pi
+is still working, or waiting for a retry, so a reader comparing a long run does
+not lose the figures they were watching. The ring is not one of those readings —
 it is the live gauge of how full the window the next prompt has to fit in is —
-so it stays while the run goes, and the line keeps its 18px height in both
-states so the composer never jumps when the readings appear. The line's own live
-model clock went with the readings: a number that is not printed cannot tick.
-`tests/usage-line.test.ts` pins the predicate and the guard;
+and the line keeps its 18px height so the composer never jumps. The line's model
+clock still waits for the answer: a start left on a settled or idle run is not
+read as live model time. `tests/usage-line.test.ts` refuses a visibility gate;
 `tests/ui-regressions.mjs` drives the real app from a settled turn to a live one
-and back, and requires the figures to leave and the ring to stay.
+and requires all three controls to stay.
 
 The ring is `ContextRing`: the arc plus its percentage, one colour, following
 the `showContextUsage` setting. It opens `ContextPanel`, which asks Pi for
@@ -1399,9 +1421,8 @@ transcript as a fallback; the hit rate counts cache reads against every prompt
 token — fresh input, cache reads and cache writes. A run start drops the old
 snapshot so the transcript can drive the line, and every finished answer or
 tool result re-reads Pi's statistics (throttled per conversation by
-`refreshLiveStats`) — the line is not printed during a run, so this is what
-makes the figure current the moment it appears after a long tool-heavy turn,
-instead of jumping only at `agent_settled`. Pi reports no generation
+`refreshLiveStats`) — the readings move during a long tool-heavy turn instead of
+jumping only at `agent_settled`. Pi reports no generation
 timing, so `run` mints `firstTokenAt` on the first nonempty content delta of
 each model request and starts each answer's generation window at its first
 block of any kind — text, thinking or a tool call — summing the window into
@@ -1544,25 +1565,38 @@ that and they were deleted.
 
 What the pane adds on top of those two components:
 
-- **Header** (`SideChatHeader`): the review/preset menu (`explain-live`,
-  `summarize-main`, `diagnose-error`, `breakdown-plan`, `review-session`,
-  `review-worktree`) and Clear with confirmation. It carries no read-only badge:
+- **Header** (`SideChatHeader`): Clear with confirmation. It used to carry a
+  review/preset menu and a Break down button; those went with every other door
+  that sent a prepared prompt into the panel. It carries no read-only badge:
   the side chat works with the same tools as the conversation beside it.
-- **Empty state** (`SideChatEmptyState`): the preset cards, drawn only while the
-  side thread has no items — `Thread` renders nothing for an empty
-  conversation.
+- **Empty state** (`SideChatEmptyState`): one glyph, a title and a line saying
+  what the panel is for — no starter cards — drawn only while the side thread
+  has no items (`Thread` renders nothing for an empty conversation).
 - **Reference chips**: `sideQuotes` rendered above the composer through
   `SideChatRefChip`, so a quoted turn stays visible and removable now that the
-  chips do not live inside a bespoke composer.
+  chips do not live inside a bespoke composer. No UI attaches one any more, but
+  the contract stays because a saved side chat can still carry them.
 
 ### Doors
 
-`Ctrl+Shift+L` (`toggle-side-chat`), `/side [question]` (open, or follow with a
-question), the tool panel's own **Side chat** card and tab, the Progress
-section's breakdown action, the context menus on the main transcript, and the
-tray card. `lib/side-chat-context.ts` owns `OPEN_SIDE_CHAT_EVENT` and the
-request shape; `App.tsx` stamps every request with a new `seq` so repeating
-the same question still runs.
+Opening the panel is the only door: `Ctrl+Shift+L` (`toggle-side-chat`),
+`/side [question]` (open, or follow with a question), the tool panel's own
+**Side chat** card and tab, and the menu's Side chat row, plus the tray card.
+`lib/side-chat-context.ts` owns `OPEN_SIDE_CHAT_EVENT` and the request shape;
+`App.tsx` stamps every request with a new `seq` so repeating the same question
+still runs.
+
+**Nothing carries content into the side chat.** The doors that used to — the
+selection bar on the transcript, the "Ask Side Chat" buttons under a reply and
+on a tool row, the file-change summary's review button, the goal bar's
+break-down button, the task rail's two break-down buttons, the Inspector's
+review actions, and the panel's own Review / Break down buttons and empty-state
+preset chips — are gone, together with the preset prompt builder and
+`SideChatPresetKind`. The panel starts with what the reader types. `Ask Pi`
+in the Inspector's more menu still hands the change set to the main composer,
+and the fenced-`prompt` cards inside a side reply still insert or queue into the
+main chat; those run the other way. `tests/side-chat-doors.test.ts` walks the
+renderer and refuses a new door until someone changes that test on purpose.
 
 ### Model and reasoning
 

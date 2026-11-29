@@ -1038,7 +1038,7 @@ export default function App() {
     // Contextual doors, slash command `/side`, and the launcher can open Side Chat.
     const onOpenSideChat = (event: Event) => {
       const detail = (event as CustomEvent<SideChatOpenRequest | undefined>).detail
-      if (detail?.mode === 'toggle' && !detail.reference && !detail.preset && !detail.prompt) {
+      if (detail?.mode === 'toggle' && !detail.reference && !detail.prompt) {
         toggleSideChat()
         return
       }

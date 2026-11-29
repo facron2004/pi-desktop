@@ -648,8 +648,23 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     )
     // The mode chip only exists while a task mode is on, so it must grow to the
     // right of the permission control instead of pushing 完全访问 sideways.
+    //
+    // Measured **inside the bar**, not against the window: the composer is
+    // centred and capped at `--content-w`, so a narrow window that widens it —
+    // the task rail folding, a scrollbar coming or going — moves the whole box
+    // and every control in it without moving anything within the bar. The bug
+    // this guards against is the chip being placed *before* the permission
+    // control, which moves it inside the bar by the chip's own width.
+    const barLeft = () => document.querySelector('.composer__bar')?.getBoundingClientRect().left ?? NaN
+    const pickerOffset = () => {
+      const picker = document.querySelector('.permission-picker')?.getBoundingClientRect()
+      return picker ? picker.left - barLeft() : NaN
+    }
+    const composerWidth = () => Math.round(document.querySelector('.composer')?.getBoundingClientRect().width ?? 0)
     const permissionBeforeMode = document.querySelector('.permission-picker')?.getBoundingClientRect()
     check(permissionBeforeMode, 'The permission control is missing while checking the composer bar')
+    const offsetBeforeMode = pickerOffset()
+    const composerWidthBefore = composerWidth()
     await store.getState().setAgentMode('goal')
     const modeChipBox = await until(
       () => document.querySelector('.composer__mode')?.getBoundingClientRect(),
@@ -658,8 +673,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const permissionAfterMode = document.querySelector('.permission-picker')?.getBoundingClientRect()
     check(
-      permissionAfterMode && Math.abs(permissionAfterMode.left - permissionBeforeMode.left) <= 1,
-      'Picking a mode moved the permission control'
+      permissionAfterMode &&
+        Math.abs(pickerOffset() - offsetBeforeMode) <= 1,
+      `Picking a mode moved the permission control inside the bar: before=${offsetBeforeMode} after=${pickerOffset()} ` +
+        `composer=${composerWidthBefore}->${composerWidth()} inner=${innerWidth}`
     )
     check(
       modeChipBox.left >= permissionAfterMode.right - 0.5,
@@ -1484,6 +1501,12 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     Math.round(replyCopy.getBoundingClientRect().width) === 20,
     'The reply copy control does not keep its 20px line'
   )
+  // The reply row used to carry an "Ask Side Chat" door. Nothing stages a side
+  // chat for the reader any more, so the row holds the copy control and its meta.
+  check(
+    !document.querySelector('.assistant__ask-side'),
+    'The reply row still offers to open Side Chat'
+  )
   const clipboardBefore = navigator.clipboard
   let copiedReply = ''
   const clipboardStub = {
@@ -1618,10 +1641,18 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     `The settings search field shrank to ${Math.round(searchFieldBox().height)}px at the minimum height`
   )
   settingsNavEl.scrollTop = settingsNavEl.scrollHeight
-  await pause(120)
+  await pause(160)
+  // "Stays at the top" is the property, not "keeps the exact pixel": a sticky
+  // field pins to the scrollport's top edge, which is a few pixels above where
+  // it rests while the list is still at scroll 0, and the padding/fractional
+  // rounding differs between display scales. Being inside the top band is what
+  // the reader gets; a field that scrolled away is nowhere near it.
+  const navTop = Math.round(settingsNavEl.getBoundingClientRect().top)
+  const searchTopAfter = Math.round(searchFieldBox().top)
   check(
-    Math.abs(searchFieldBox().top - searchTopBefore) <= 1,
-    'The settings search scrolled away with the page list'
+    searchTopAfter >= navTop - 1 && searchTopAfter <= navTop + 48,
+    `The settings search scrolled away with the page list: before=${Math.round(searchTopBefore)} ` +
+      `after=${searchTopAfter} navTop=${navTop} scrollTop=${Math.round(settingsNavEl.scrollTop)}`
   )
   settingsModal.style.height = ''
   await pause(80)
@@ -2849,14 +2880,16 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // The line is a report on a turn, not a live readout: while a run is going —
   // including when the reader has interjected into it — no figure is printed.
   // The ring is a live gauge rather than a report, so it keeps drawing.
+  // The line is a running summary, not a finished-turn report: the readings
+  // stay while a run is going, so a reader comparing a long turn does not lose
+  // the numbers they were watching. The ring stays as the live window gauge.
   store.setState({ isStreaming: true, run: { phase: 'working', turns: 1, settled: false } })
-  await pause(80)
+  await until(
+    () => document.querySelectorAll('.usage-bar__control').length === 2,
+    'The usage readings disappeared while a run was live'
+  )
   const liveBar = document.querySelector('.usage-bar')
   check(Boolean(liveBar), 'The usage line vanished entirely while a run was live')
-  check(
-    liveBar.querySelectorAll('.usage-bar__control').length === 0,
-    'A live run still printed the turn, speed, token or cache figures'
-  )
   check(
     Boolean(liveBar.querySelector('.context-ring__svg')),
     'The context ring went away with the live-run readings'
@@ -2864,9 +2897,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   store.setState({ isStreaming: false, run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' } })
   await until(
     () => document.querySelectorAll('.usage-bar__control').length === 2,
-    'The readings did not come back when the run settled'
+    'The readings disappeared when the run settled'
   )
-  passed.push('the usage readings wait for the run to settle, and the context ring does not')
+  passed.push('the usage readings stay while a run is live, and the context ring stays with them')
 
   // Queued prompts are not a read-only list: while the run keeps going, the
   // reader can take them back to the editor or discard them. A queue that can
@@ -3266,6 +3299,16 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(
     !document.querySelector('.side-chat__readonly'),
     'Side chat must not be presented as read-only'
+  )
+  // The panel no longer starts a prompt for the reader: its empty state says
+  // what it is for and leaves the box to them, and its header keeps only Clear.
+  check(
+    document.querySelectorAll('.side-chat .side-empty button').length === 0,
+    'Side chat still offers a starter that sends a prepared prompt'
+  )
+  check(
+    document.querySelectorAll('.side-chat__head button').length === 1,
+    'The side chat header offers more than its clear control'
   )
   passed.push('side chat opens as its own working panel, built from the main chat')
   // A side-chat draft belongs to the side session: hiding the pane and bringing

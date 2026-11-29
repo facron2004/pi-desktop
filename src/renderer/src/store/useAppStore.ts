@@ -38,7 +38,6 @@ import type {
   SessionSearchHit,
   SessionStats,
   SettingsPatchBaseline,
-  SideChatPresetKind,
   SideChatReference,
   Workspace
 } from '@shared/types'
@@ -66,7 +65,6 @@ import {
   type UserItem
 } from '../lib/thread'
 import {
-  buildPresetPrompt,
   dispatchOpenSideChat,
   normalizeSideReference,
   sameSideReferenceTarget,
@@ -379,8 +377,6 @@ export type SideToMainHandoffResult = 'inserted' | 'queued' | 'noop'
 export interface SendSidePromptOptions {
   sideSessionKey?: string
   references?: SideChatReference[]
-  preset?: SideChatPresetKind
-  stepText?: string
   images?: { data: string; mimeType: string }[]
   kind?: QueueKind
   image?: ComposerImageOptions
@@ -1085,16 +1081,6 @@ export interface AppStore {
   removeSideReference: (idOrSideKey: string, sideKeyOrId?: string) => void
   /** Clear all pending reference chips for a Side Chat composer. */
   clearSideReferences: (sideKey?: string) => void
-  /** Run one of the built-in Side Chat preset actions. */
-  runSidePreset: (
-    preset: SideChatPresetKind,
-    options?: {
-      stepText?: string
-      sideSessionKey?: string
-      autoSubmit?: boolean
-      autoSend?: boolean
-    }
-  ) => Promise<boolean>
   /** Send a prompt inside Side Chat, staging live Main context + references beforehand. */
   sendSidePrompt: (
     textOrInput: string | SendSidePromptObjectInput,
@@ -3892,27 +3878,6 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     })
   },
 
-  async runSidePreset(preset, options) {
-    const sideKey = options?.sideSessionKey
-      ? threadKey(options.sideSessionKey)
-      : await get().ensureSideChatForActiveMain()
-    if (!sideKey) return false
-    const prompt = buildPresetPrompt(preset, {
-      stepText: options?.stepText,
-      language: get().settings.language
-    })
-    const shouldSend = options?.autoSend ?? options?.autoSubmit ?? true
-    if (!shouldSend) {
-      get().insertIntoComposer(prompt, 'replace', sideKey)
-      return true
-    }
-    return get().sendSidePrompt(prompt, {
-      sideSessionKey: sideKey,
-      preset,
-      stepText: options?.stepText
-    })
-  },
-
   async sendSidePrompt(textOrInput, imagesOrOptions, extraOptions) {
     flushPendingDraftWrite()
     let rawText: string
@@ -4074,9 +4039,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         await window.pi.sideChat.stagePrompt({
           sideSessionKey: liveSideKey,
           parentSessionKey: liveParentKey,
-          references: attachedQuotes,
-          preset: options?.preset,
-          stepText: options?.stepText
+          references: attachedQuotes
         })
       }
       if (attachedQuotes.length > 0) {

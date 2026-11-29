@@ -151,10 +151,9 @@ test('Thread in-conversation search fixes first-Enter jump, hit clamping, focus 
   assert.match(markdown, /<a[\s\S]{0,420}?<Marked>\{children\}<\/Marked>/, 'Markdown links must highlight search matches')
 })
 
-test('Side Chat image reuse, hydration/error visibility, error text selection, and layout CSS are fixed', () => {
+test('Side Chat image reuse, hydration/error visibility, and layout CSS are fixed', () => {
   const toolCard = read('src/renderer/src/components/ToolCard.tsx')
   const sidePanel = read('src/renderer/src/components/side-chat/SideChatPanel.tsx')
-  const selBar = read('src/renderer/src/components/side-chat/ThreadSelectionBar.tsx')
   const sideCss = read('src/renderer/src/styles/side-chat.css')
 
   assert.match(toolCard, /const imageTarget = surface === 'side' \? 'side' : 'main'/, 'ToolCard must scope image reuse by surface')
@@ -163,9 +162,6 @@ test('Side Chat image reuse, hydration/error visibility, error text selection, a
 
   assert.match(sidePanel, /state\.hydratingSessions\?\.\[key\]/, 'SideChatPanel must mount Thread while hydrating')
   assert.match(sidePanel, /Boolean\(thread\.error\)/, 'SideChatPanel must mount Thread when thread has an error')
-
-  assert.match(selBar, /node\.closest\('\.notice\[data-level="error"\], \.thread-error-banner'\)/, 'ThreadSelectionBar must recognize error notice/banner selections')
-  assert.match(selBar, /kind: 'error'/, 'ThreadSelectionBar must dispatch error reference for error selections')
 
   assert.doesNotMatch(sideCss, /\.side-empty\s*\{[^}]*min-height:\s*220px/, '.side-empty must not lock min-height to 220px')
   assert.match(sideCss, /\.side-empty\s*\{[^}]*overflow-y:\s*auto/, '.side-empty must scroll vertically when tight')
