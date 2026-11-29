@@ -6,22 +6,23 @@ import { sessionMetrics } from '../lib/session-metrics'
 import { formatTokens } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { readSessionTiming } from '../lib/session-timing'
-import { usageReadingsVisible } from '../lib/usage-line'
 import { ContextRing } from './ContextRing'
 import { Popover } from './Popover'
 import { GenerationPanel, UsagePanel } from './UsagePanel'
 import '../styles/usage-bar.css'
 
 /**
- * The compact reading centred under the composer after a run: turn/step counts
- * and generation speed, then token usage and cache hit rate, then context.
+ * The compact reading centred under the composer once a conversation has an
+ * answer: turn/step counts and generation speed, then token usage and cache hit
+ * rate, then context.
  *
  * Session statistics and usage are separate controls because they describe
  * different scopes. Their order follows the status line in the reference UI.
  *
- * It is a report, not a live readout: while a run is open — a prompt the reader
- * interjected is still part of that run — only the context ring stays, and the
- * readings appear when the turn settles (`lib/usage-line.ts`).
+ * It is a running summary of the conversation: the counts and tokens are
+ * printed while a turn is still going, because the reader comparing a long run
+ * should not lose the figures they were watching. The context ring is the live
+ * gauge of the window the next prompt has to fit in.
  *
  * Every value is derived by `lib/session-metrics.ts`; nothing here is stored.
  */
@@ -61,7 +62,8 @@ export const UsageBar = memo(function UsageBar({
         itemsRef.current,
         stats,
         // A start left on a settled or idle run must not be read as live model
-        // time: the line only prints finished runs, so it prints their clocks.
+        // time. While a turn is live the line still reports what the
+        // conversation has used so far; the model clock waits for the answer.
         { ...run, modelTurnStartedAt: undefined },
         readSessionTiming(sessionKey),
         { historyTruncated }
@@ -71,16 +73,6 @@ export const UsageBar = memo(function UsageBar({
   const hasRun =
     hasAssistant || (stats?.tokens.total ?? 0) > 0
   if (!hasRun) return null
-  // A run that is still going has no report to print: the numbers would tick
-  // under a turn that is not finished. The ring is not a report — it is the
-  // live reading of how full the window is — so it stays on its own line.
-  if (!usageReadingsVisible(run, slice.isStreaming)) {
-    return (
-      <div className="usage-bar" role="group" aria-label={t('Usage')}>
-        <ContextRing sessionKey={sessionKey} />
-      </div>
-    )
-  }
   const countLabel =
     t('turns') === '轮'
       ? `${metrics.turnCount}轮 ${metrics.stepCount}步`

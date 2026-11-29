@@ -2880,14 +2880,16 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // The line is a report on a turn, not a live readout: while a run is going —
   // including when the reader has interjected into it — no figure is printed.
   // The ring is a live gauge rather than a report, so it keeps drawing.
+  // The line is a running summary, not a finished-turn report: the readings
+  // stay while a run is going, so a reader comparing a long turn does not lose
+  // the numbers they were watching. The ring stays as the live window gauge.
   store.setState({ isStreaming: true, run: { phase: 'working', turns: 1, settled: false } })
-  await pause(80)
+  await until(
+    () => document.querySelectorAll('.usage-bar__control').length === 2,
+    'The usage readings disappeared while a run was live'
+  )
   const liveBar = document.querySelector('.usage-bar')
   check(Boolean(liveBar), 'The usage line vanished entirely while a run was live')
-  check(
-    liveBar.querySelectorAll('.usage-bar__control').length === 0,
-    'A live run still printed the turn, speed, token or cache figures'
-  )
   check(
     Boolean(liveBar.querySelector('.context-ring__svg')),
     'The context ring went away with the live-run readings'
@@ -2895,9 +2897,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   store.setState({ isStreaming: false, run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' } })
   await until(
     () => document.querySelectorAll('.usage-bar__control').length === 2,
-    'The readings did not come back when the run settled'
+    'The readings disappeared when the run settled'
   )
-  passed.push('the usage readings wait for the run to settle, and the context ring does not')
+  passed.push('the usage readings stay while a run is live, and the context ring stays with them')
 
   // Queued prompts are not a read-only list: while the run keeps going, the
   // reader can take them back to the editor or discard them. A queue that can

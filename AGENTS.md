@@ -1341,10 +1341,11 @@ real window and writes a screenshot.
 
 ### The usage line under the composer
 
-`UsageBar` is one compact line **centred** under the input after a run, and it
-carries three readings plus the ring, in that order: turns/steps with TPS, token
-usage with cache hit rate, then `ContextRing` at the end of the line. The bar is
-a summary, not a report: **the first-token delay is not on it.** Speed and TTFT
+`UsageBar` is one compact line **centred** under the input once a conversation
+has an answer, and it carries three readings plus the ring, in that order:
+turns/steps with TPS, token usage with cache hit rate, then `ContextRing` at the
+end of the line. The bar is a summary, not a report: **the first-token delay is
+not on it.** Speed and TTFT
 describe measured model responses, so they share
 a second popover behind the turns/steps and speed reading (`GenerationPanel`). It
 uses the compact session statistics layout: turns and steps, model time, tool
@@ -1393,20 +1394,16 @@ cache hit rate, uncached input, cache read, cache write and output. Two
 questions, two cards; a reading printed in both would be two things to keep in
 sync.
 
-**The readings are a report on a finished turn, never a live readout.** While a
-run is open — streaming, `queued` before Pi's first event, `aborting` after a
-stop, and equally a run the reader has just steered a prompt into — the numbers
-would tick under a turn nobody can compare them with yet, and an interjection
-must not turn the line into a figure for a half-finished turn. `lib/usage-line.ts`
-decides: `usageReadingsVisible(run, isStreaming)` is false for every open run,
-and `UsageBar` then draws only the ring. The ring is not one of those readings —
+**The usage line keeps its readings while a run is live.** The counts, tokens
+and cache hit rate describe the conversation so far; they stay printed while Pi
+is still working, or waiting for a retry, so a reader comparing a long run does
+not lose the figures they were watching. The ring is not one of those readings —
 it is the live gauge of how full the window the next prompt has to fit in is —
-so it stays while the run goes, and the line keeps its 18px height in both
-states so the composer never jumps when the readings appear. The line's own live
-model clock went with the readings: a number that is not printed cannot tick.
-`tests/usage-line.test.ts` pins the predicate and the guard;
+and the line keeps its 18px height so the composer never jumps. The line's model
+clock still waits for the answer: a start left on a settled or idle run is not
+read as live model time. `tests/usage-line.test.ts` refuses a visibility gate;
 `tests/ui-regressions.mjs` drives the real app from a settled turn to a live one
-and back, and requires the figures to leave and the ring to stay.
+and requires all three controls to stay.
 
 The ring is `ContextRing`: the arc plus its percentage, one colour, following
 the `showContextUsage` setting. It opens `ContextPanel`, which asks Pi for
@@ -1424,9 +1421,8 @@ transcript as a fallback; the hit rate counts cache reads against every prompt
 token — fresh input, cache reads and cache writes. A run start drops the old
 snapshot so the transcript can drive the line, and every finished answer or
 tool result re-reads Pi's statistics (throttled per conversation by
-`refreshLiveStats`) — the line is not printed during a run, so this is what
-makes the figure current the moment it appears after a long tool-heavy turn,
-instead of jumping only at `agent_settled`. Pi reports no generation
+`refreshLiveStats`) — the readings move during a long tool-heavy turn instead of
+jumping only at `agent_settled`. Pi reports no generation
 timing, so `run` mints `firstTokenAt` on the first nonempty content delta of
 each model request and starts each answer's generation window at its first
 block of any kind — text, thinking or a tool call — summing the window into
