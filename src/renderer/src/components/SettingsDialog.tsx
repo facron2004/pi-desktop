@@ -376,7 +376,7 @@ export function SettingsDialog({
               {page === 'general' ? <GeneralSettings /> : null}
               {page === 'agent' ? <AgentSettings /> : null}
               {page === 'models' ? <ModelsSettings /> : null}
-              {page === 'appearance' ? <AppearanceSettings revealHit={hit?.text} /> : null}
+              {page === 'appearance' ? <AppearanceSettings revealHit={hit} /> : null}
               {page === 'usage' ? <UsageSettings /> : null}
               {page === 'shortcuts' ? <ShortcutsSettings /> : null}
               {page === 'personalization' ? (

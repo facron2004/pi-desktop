@@ -25,7 +25,6 @@ export function EditProjectDialog({
   onClose
 }: EditProjectDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
-  useDialogFocus(dialogRef, onClose)
 
   const t = useT()
   const showToast = useAppStore((state) => state.showToast)
@@ -48,6 +47,12 @@ export function EditProjectDialog({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const hasFolders = folders.length > 0
+
+  const requestClose = () => {
+    if (!saving) onClose()
+  }
+
+  useDialogFocus(dialogRef, requestClose)
 
   const handleAddFolder = async () => {
     if (saving) return
@@ -157,7 +162,7 @@ export function EditProjectDialog({
   }
 
   return (
-    <div className="modal-layer" onMouseDown={onClose}>
+    <div className="modal-layer" onMouseDown={requestClose}>
       <div
         ref={dialogRef}
         className="modal modal--project-edit"
@@ -175,7 +180,8 @@ export function EditProjectDialog({
             type="button"
             className="icon-btn modal__close"
             aria-label={t('Close')}
-            onClick={onClose}
+            disabled={saving}
+            onClick={requestClose}
           >
             <X size={15} />
           </button>
@@ -284,7 +290,7 @@ export function EditProjectDialog({
           </div>
 
           <div className="modal__foot">
-            <button type="button" className="btn" disabled={saving} onClick={onClose}>
+            <button type="button" className="btn" disabled={saving} onClick={requestClose}>
               {t('Cancel')}
             </button>
             <button

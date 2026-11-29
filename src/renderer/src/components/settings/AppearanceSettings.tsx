@@ -141,7 +141,9 @@ const POPULAR_FONT_FAMILIES = [
 
 const ADVANCED_HIT_LABELS = ['Text size', 'Diff layout', 'Desktop notifications'] as const
 
-export function AppearanceSettings({ revealHit }: { revealHit?: string } = {}) {
+export function AppearanceSettings({
+  revealHit
+}: { revealHit?: { text: string; seq: number } } = {}) {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const showToast = useAppStore((state) => state.showToast)
@@ -153,8 +155,8 @@ export function AppearanceSettings({ revealHit }: { revealHit?: string } = {}) {
   // Searching for a setting tucked inside Advanced must expand that section so
   // SettingsDialog's label lookup can scroll to and highlight the matched row.
   useEffect(() => {
-    if (!revealHit) return
-    const needle = revealHit.trim()
+    if (!revealHit?.text) return
+    const needle = revealHit.text.trim()
     if (ADVANCED_HIT_LABELS.some((label) => label === needle || t(label) === needle)) {
       setShowAdvanced(true)
     }

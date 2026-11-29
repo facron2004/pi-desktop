@@ -104,7 +104,8 @@ test('AppearanceSettings fixes export/copy labels, mode toggle ARIA, and expands
   assert.match(appearance, /aria-pressed=\{settings\.theme === 'system'\}/)
   assert.match(appearance, /aria-expanded=\{showAdvanced\}/)
   assert.match(appearance, /className="settings-item-row__title">\{t\('Desktop notifications'\)\}/)
-  assert.match(settingsDialog, /<AppearanceSettings revealHit=\{hit\?\.text\} \/>/)
+  assert.match(settingsDialog, /<AppearanceSettings revealHit=\{hit\} \/>/)
+  assert.match(appearance, /revealHit\?:\s*\{\s*text:\s*string;\s*seq:\s*number\s*\}/)
 })
 
 test('UsageSettings renders visible switch titles and error/retry state', () => {
@@ -122,10 +123,14 @@ test('ShortcutsList claims Escape before dialog close and Settings search gets a
   assert.match(focusCss, /\.settings-nav__search,/)
 })
 
-test('EditProjectDialog submits on Enter, guards double-submit with error state, and hints empty folders', () => {
+test('EditProjectDialog submits on Enter, guards double-submit and mid-save close, and hints empty folders', () => {
   const dialog = read('src/renderer/src/components/EditProjectDialog.tsx')
   assert.match(dialog, /onSubmit=\{\(event\) => \{[\s\S]{0,80}?handleSave\(\)/)
   assert.match(dialog, /if \(saving\) return/)
+  assert.match(dialog, /const requestClose = \(\) => \{\s*if \(!saving\) onClose\(\)\s*\}/)
+  assert.match(dialog, /useDialogFocus\(dialogRef, requestClose\)/)
+  assert.match(dialog, /className="modal-layer" onMouseDown=\{requestClose\}/)
+  assert.match(dialog, /className="icon-btn modal__close"[\s\S]{0,120}?disabled=\{saving\}[\s\S]{0,120}?onClick=\{requestClose\}/)
   assert.match(dialog, /type="submit"[\s\S]{0,80}?disabled=\{!hasFolders \|\| saving\}/)
   assert.match(dialog, /role="alert"/)
 })
