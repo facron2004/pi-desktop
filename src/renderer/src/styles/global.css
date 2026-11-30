@@ -7435,6 +7435,7 @@ animation: fade var(--dur-fast) var(--ease);
 
 .memory-group__caret {
   flex: 0 0 auto;
+  margin-left: auto;
   color: var(--text-faint);
   transition: transform var(--dur-fast) var(--ease);
 }
