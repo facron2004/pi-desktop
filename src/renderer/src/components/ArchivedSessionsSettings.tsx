@@ -75,7 +75,6 @@ export function ArchivedSessionsSettings() {
       <section className="settings-group">
         <div className="settings-group__head">
           <h4>{t('Archived')}</h4>
-          <span className="settings-badge">{rows.length}</span>
         </div>
 
         {rows.length === 0 ? (
@@ -95,7 +94,6 @@ export function ArchivedSessionsSettings() {
                     <span className="archived-group__name" title={group.key ? group.name : undefined}>
                       {group.name}
                     </span>
-                    <span className="archived-group__count">{group.sessions.length}</span>
                     <ChevronDown
                       className="archived-group__caret"
                       data-open={open ? 'true' : undefined}

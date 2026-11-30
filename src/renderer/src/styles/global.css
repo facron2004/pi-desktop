@@ -7456,12 +7456,6 @@ animation: fade var(--dur-fast) var(--ease);
   color: var(--text);
 }
 
-.memory-group__count {
-  font-size: var(--text-2xs);
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-
 .memory-group__path {
   min-width: 0;
   overflow: hidden;

@@ -415,7 +415,6 @@ export function MemorySettings() {
                       onClick={() => toggleGroup(group.key)}
                     >
                       <span className="memory-group__title">{group.title}</span>
-                      <span className="memory-group__count">{group.entries.length}</span>
                       {group.path ? (
                         <span className="memory-group__path" title={group.path}>
                           {group.path}
