@@ -1,26 +1,18 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import {
   Ban,
-  Bot,
   ChevronRight,
   CircleAlert,
   CornerDownLeft,
   FileSearch,
-  FileText,
   FolderOpen,
   ImagePlus,
-  ListChecks,
-  Monitor,
-  Pencil,
-  Play,
-  Search,
-  SquareTerminal,
-  WandSparkles,
-  Wrench
+  Play
 } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
 import type { ToolItem } from '../lib/thread'
 import { diffableEdits, summarizeTool, writtenContent } from '../lib/tool-renderers'
+import { toolIconOf } from '../lib/tool-icons'
 import { formatDuration } from '../lib/format'
 import { buildDiff } from '../lib/diff-fold'
 import { formatDiff } from '../lib/diff-text'
@@ -35,18 +27,6 @@ import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { runInTerminal } from './conversation/tool-actions'
 import { useT } from '../lib/i18n'
 import { ErrorBoundary } from './ErrorBoundary'
-
-const TONE_ICONS = {
-  read: FileText,
-  edit: Pencil,
-  command: SquareTerminal,
-  search: Search,
-  subagent: Bot,
-  plan: ListChecks,
-  computer: Monitor,
-  image: WandSparkles,
-  generic: Wrench
-} as const
 
 // A bash execution card is one of the stream's leaves now; the stream still
 // imports it from this module, so the old name is re-exported.
@@ -110,7 +90,9 @@ export const ToolCard = memo(function ToolCard({
   const t = useT()
 
   const summary = useMemo(() => summarizeTool(item), [item])
-  const Icon = TONE_ICONS[summary.tone]
+  // The row's glyph is drawn per tool name — a read, a listing, a text search,
+  // a new page, a pen — so a trace of different work reads as different work.
+  const Icon = toolIconOf(item.toolName, summary.tone, item.args)
   const edits = useMemo(() => diffableEdits(item), [item])
   const diffs = useMemo(
     () => (open && edits.length > 0 ? edits.map((pair) => buildDiff(pair.oldText, pair.newText)) : []),

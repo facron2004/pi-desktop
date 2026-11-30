@@ -354,6 +354,67 @@ sentence that breathes reads as a blinking error, and the dots are the part that
 actually means "still going". `tests/run-state.test.ts` holds the splitter and
 the reduced-motion stop.
 
+**The live glyph is one breathing accent dot, worn wherever work is going.**
+`LiveDot` (`components/conversation/LiveIndicator.tsx`) is a 6px accent dot that
+breathes (`live-dot-breathe`, 1.6s — the pulse rhythm, not the ellipsis rhythm).
+The live run summary wears it before its label, the run status line wears it in
+its icon slot for every phase that is still going (working, writing, running
+tools, retrying, compacting — the exceptional states keep their own glyphs:
+`Hand`, `X`, `AlertTriangle`, `Clock`, `Check`), and the thinking row wears it
+beside its caret while it streams. A running tool row wears the same signal as a
+**halo**: the tone icon takes the accent and a soft `--accent-soft` circle
+breathes behind it (`.tool--link[data-status='running'] .tool-link__icon::before`
+and friends, including the bash card and the process head, whose icon is wrapped
+in a span because a pseudo-element cannot hang off an `<svg>`). It is a dot, not
+a spinner — the stream's rule that text pulses and nothing spins is unchanged,
+and the icon itself must not pulse with the text (two motions in one row would
+flicker); settling eases back through a colour/opacity transition instead of
+snapping. Under `prefers-reduced-motion` the dot and halo hold still at their
+resting ink. `tests/ui-regressions.mjs` holds the dot on the live summary, the
+retry status and the streaming thinking row, the halo on a running command row,
+and that a settled summary and thinking row carry neither.
+
+**Every kind of work wears its own glyph, one drawing per call.**
+`lib/tool-icons.ts` is the one icon registry: `toolIconOf(toolName, tone, args)`
+picks the glyph by tool name — `read` a page, `ls` an open folder, `grep` a
+magnifier over text, `find` a magnifier over files, `write` a new page, `edit` a
+pen, `bash` and `powershell` their two prompt glyphs, MCP tools the plug,
+`subagent` the bot, `swarm_*` the team, `desktop_todo` the checklist,
+`desktop_goal_finish` the target, `exit_plan_mode` the clipboard,
+`desktop_ask_user` the speech bubble, `generate_image` the picture, and a
+`computer` call the action it performs (pointer for click/move/scroll, keyboard
+for type/key, camera for screenshot). An unknown name falls back to the tone's
+glyph — a project extension is a normal outcome, not a question mark — and the
+caller passes the `summarizeTool` tone so the registry never re-derives it.
+`toneIconOf(tone)` is the batch form: `ProcessTrail`'s head and `ToolGroup` draw
+the glyph of the work the batch is mostly made of, so a pen-headed group is
+edits and a prompt-headed group is commands before their labels are read. The
+state is the glyph's other half: running takes the accent and breathes (the halo
+above), settled returns to quiet ink, error and aborted keep `CircleAlert` and
+`Ban`. Keep the vocabulary in that one file — no component keeps a second icon
+table. `tests/tool-icons.test.ts` pins the mapping and the wiring.
+
+**The question card is the ask-user call's other half, and it wears the same
+drawing.** A docked question (`select` on the composer) carries
+`MessageCircleQuestion` — the same glyph the `desktop_ask_user` tool row wears
+just above it in the transcript — as a small inline mark before its title
+(`modal__ask-mark`), never the dialog's 30px banner tile (that stays hidden on
+the dock; the tile is a dialog's, the glyph is every line of work's). The mark's
+18px box ends where a row's number chip ends, and the title it hands off to
+starts on the same column as the option labels (both 43px, measured): the card
+reads as two columns — marks and words — the way the rows below it already do.
+The modal form of a question (another conversation's, a covered column) keeps
+its tile and draws the same speech-bubble glyph, so one question is one drawing
+everywhere. **Exactly one row of the card is ever the answer:** a picked option
+carries the accent wash and its chip fills with the accent; a typed answer
+carries the same wash and its pencil chip fills the same way
+(`modal__answer[data-active]`, written by the component and answered by the
+stylesheet) — typing clears the picked option, so the two states never overlap.
+An unpicked row lifts its number chip while the pointer is on it
+(`:not([data-active='true']):hover`), or the chip's grey disappears into the
+row's own hover grey. `output/audit/check-ask-card.mjs` prints the two columns,
+the glyph, and the typed-answer state.
+
 Manual context compaction refreshes session state and keeps the transcript.
 Pi's `compaction_end` supplies the notice. The `get_messages` response is the
 compacted model context, so using it here would remove older messages and tool

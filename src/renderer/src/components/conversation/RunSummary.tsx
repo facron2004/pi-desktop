@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react'
 import { ChevronDown, CircleAlert, X } from 'lucide-react'
 import { LabelWithEllipsis } from '../AnimatedEllipsis'
+import { LiveDot } from './LiveIndicator'
 import type { RunState } from '../../store/useAppStore'
 import { useAppStore } from '../../store/useAppStore'
 import { useT } from '../../lib/i18n'
@@ -134,6 +135,7 @@ export const RunSummary = memo(function RunSummary({
       aria-expanded={canFold ? open : undefined}
       onClick={canFold ? onToggle : undefined}
     >
+      {isRunning ? <LiveDot /> : null}
       {aborted ? <X size={12} aria-hidden="true" /> : null}
       {failed ? <CircleAlert size={12} aria-hidden="true" /> : null}
       <span className="run-outcome__label">

@@ -54,6 +54,7 @@ const suites = [
   'git-status.test.ts',
   'diff-fold.test.ts',
   'session-rail.test.ts',
+  'tool-icons.test.ts',
   'permissions.test.ts',
   'task-modes.test.ts',
   'computer-use.test.ts',

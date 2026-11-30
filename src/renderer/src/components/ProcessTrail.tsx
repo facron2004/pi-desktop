@@ -1,21 +1,14 @@
 import { memo, type ReactNode } from 'react'
-import { ChevronRight, CircleAlert, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react'
+import { ChevronRight, CircleAlert } from 'lucide-react'
 import type { ToolItem } from '../lib/thread'
 import { describeTool } from '../lib/tools'
+import { toneIconOf } from '../lib/tool-icons'
 import { useSearchQuery } from '../lib/search-context'
 import { readProcessOpen, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
 import { activityHeadline } from './ToolGroup'
 import { useT } from '../lib/i18n'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
-
-const ACTION_ICONS = {
-  edit: Pencil,
-  command: SquareTerminal,
-  search: Search,
-  read: FileText,
-  generic: ListChecks
-}
 
 /** A consecutive group of tool calls with one disclosure in the reading column. */
 export const ProcessTrail = memo(function ProcessTrail({
@@ -60,7 +53,10 @@ export const ProcessTrail = memo(function ProcessTrail({
     writeProcessOpen(threadKey, processId, next)
   }
   const status = busy && activity.status === 'proposed' ? 'running' : activity.status
-  const Icon = status === 'error' ? CircleAlert : ACTION_ICONS[activity.tone]
+  // The head wears the glyph of the work the batch is mostly made of: a pen
+  // for edits, a prompt for commands, a page for reads, a magnifier for
+  // searches — the group is findable by shape before its label is read.
+  const Icon = status === 'error' ? CircleAlert : toneIconOf(activity.tone)
   const label = status !== activity.status ? t('Working…') : activity.label
   const stateLabel = status === 'aborted' ? t('Stopped') : status === 'proposed' ? t('Not run') : ''
 
@@ -77,7 +73,11 @@ export const ProcessTrail = memo(function ProcessTrail({
         aria-expanded={open}
         onClick={toggleOpen}
       >
-        <Icon size={14} aria-hidden="true" className="process__icon" />
+        {/* The icon sits in its own span so the running halo can breathe
+            behind it: a pseudo-element cannot hang off an <svg>. */}
+        <span className="process__icon" aria-hidden="true">
+          <Icon size={14} />
+        </span>
         <span className="process__label">{label}{stateLabel ? ` · ${stateLabel}` : ''}</span>
         {activity.failedCount > 0 ? (
           <span className="process__failure">

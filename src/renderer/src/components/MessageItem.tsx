@@ -20,6 +20,7 @@ import { stripImageAnnotations } from '../lib/message-text'
 import { readProcessOpen, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
+import { LiveDot } from './conversation/LiveIndicator'
 import { SideChatRefChip } from './side-chat/SideChatRefChip'
 
 export const UserMessage = memo(function UserMessage({
@@ -206,6 +207,7 @@ export const ThinkingBlock = memo(
           onClick={toggle}
         >
           <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
+          {streaming ? <LiveDot /> : null}
           <span className="thinking__title">{t('Thinking content')}</span>
         </button>
         {open ? (

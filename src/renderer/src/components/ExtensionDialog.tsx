@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUpRight, ListChecks, MessageSquareText, Pencil, TriangleAlert, X } from 'lucide-react'
+import { ArrowUpRight, ListChecks, MessageCircleQuestion, Pencil, TriangleAlert, X } from 'lucide-react'
 import { isSideSessionKey, PLAN_REVIEW_TITLE } from '@shared/types'
 import { draftKeyOf, useAppStore, type SessionThread } from '../store/useAppStore'
 import { useAskDockHost } from '../lib/ask-dock'
@@ -437,13 +437,24 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
         </div>
       ) : null}
       <header className="modal__head modal__head--prompt">
+        {/* The docked card wears the question's own glyph — the same drawing
+            the ask-user tool row carries just above it in the transcript — so
+            the card and the call that opened it read as one interaction. It is
+            a row-sized inline mark, not the dialog's 30px banner tile (which
+            stays hidden here): the tile is a dialog's, the glyph is every
+            line of work's. */}
+        {docked && request.method === 'select' ? (
+          <span className="modal__ask-mark" aria-hidden="true">
+            <MessageCircleQuestion size={15} />
+          </span>
+        ) : null}
         <span className="modal__icon" data-kind={planReview ? 'plan-review' : request.method}>
           {planReview ? (
             <ListChecks size={16} />
           ) : request.method === 'confirm' ? (
             <TriangleAlert size={15} />
           ) : (
-            <MessageSquareText size={15} />
+            <MessageCircleQuestion size={15} />
           )}
         </span>
         <div className="modal__headings">

@@ -7859,6 +7859,19 @@ animation: fade var(--dur-fast) var(--ease);
   border-color: var(--border-strong);
 }
 
+/* A typed answer is a chosen answer: the row carries the picked wash and its
+   pencil takes the accent, so exactly one row of the card reads as the answer
+   at any moment. */
+.modal__answer[data-active='true'] {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+}
+
+.modal__answer[data-active='true'] .modal__option-mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .modal__answer-input {
   flex: 1 1 auto;
   min-width: 0;
@@ -7899,6 +7912,14 @@ animation: fade var(--dur-fast) var(--ease);
 
 .modal__option:hover {
   background: var(--bg-hover);
+}
+
+/* The chip is a number on a quiet circle of its own; on a hovered row the two
+   greys merge and the number disappears. An unpicked row lifts its chip so the
+   choice stays countable while the pointer is on it. */
+.modal__option:not([data-active='true']):hover .modal__option-mark {
+  background: var(--bg-active);
+  color: var(--text-secondary);
 }
 
 /* The picked row says so with the fill and the hairline, so the number chip can
@@ -8154,6 +8175,35 @@ animation: fade var(--dur-fast) var(--ease);
 :root .composer-ask .modal__option[data-active='true'] .modal__option-mark {
   background: var(--accent);
   color: var(--accent-contrast);
+}
+
+/* The typed answer is the docked card's other picked row: the accent wash and
+   the accent pencil, so a card with a marked option and a card with typed
+   words both show exactly one answer. */
+:root .composer-ask .modal__answer:focus-within,
+:root .composer-ask .modal__answer[data-active='true'] {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+:root .composer-ask .modal__answer[data-active='true'] .modal__option-mark {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* The inline question glyph, aligned to the title's first line. Its box ends
+   where a row's number chip ends, and the title it hands off to starts on the
+   same column as the option labels: the card reads as two columns — marks and
+   words — the way the rows below it already do. */
+:root .composer-ask .modal__ask-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 15px;
+  /* The title's first line is ~26px; a 15px glyph centres on it. */
+  margin-top: 6px;
+  color: var(--text-tertiary);
 }
 
 /* The list is one Tab stop and the arrows walk its rows, so the ring belongs to
