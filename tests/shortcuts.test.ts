@@ -22,6 +22,7 @@ import { translate } from '../src/renderer/src/lib/i18n'
 
 function fakeKeyEvent(init: {
   key: string
+  code?: string
   ctrlKey?: boolean
   metaKey?: boolean
   shiftKey?: boolean
@@ -29,6 +30,7 @@ function fakeKeyEvent(init: {
 }): KeyboardEvent {
   return {
     key: init.key,
+    code: init.code ?? '',
     ctrlKey: Boolean(init.ctrlKey),
     metaKey: Boolean(init.metaKey),
     shiftKey: Boolean(init.shiftKey),
@@ -251,4 +253,48 @@ test('the conversation search has a chord of its own', () => {
   )
   const sidebar = read('src/renderer/src/components/Sidebar.tsx')
   assert.match(sidebar, /if \(focusSearchSignal > 0\) setSearchOpen\(true\)/)
+})
+
+test('chordFromEvent falls back to physical code for macOS Option dead keys, composed glyphs, and IME punctuation', () => {
+  // macOS Option+E / Option+` produce 'Dead'
+  assert.deepEqual(
+    chordFromEvent(fakeKeyEvent({ key: 'Dead', code: 'KeyE', altKey: true })),
+    ['Alt', 'E']
+  )
+  assert.deepEqual(
+    chordFromEvent(fakeKeyEvent({ key: 'Dead', code: 'Backquote', altKey: true })),
+    ['Alt', '`']
+  )
+  // macOS Option+P produces composed Unicode 'π'
+  assert.deepEqual(
+    chordFromEvent(fakeKeyEvent({ key: 'π', code: 'KeyP', altKey: true })),
+    ['Alt', 'P']
+  )
+  // CJK IME punctuation chords produce 'Process' or fullwidth glyphs ('，')
+  assert.deepEqual(
+    chordFromEvent(fakeKeyEvent({ key: 'Process', code: 'Slash', ctrlKey: true })),
+    ['Ctrl', '/']
+  )
+  assert.deepEqual(
+    chordFromEvent(fakeKeyEvent({ key: '，', code: 'Comma', ctrlKey: true })),
+    ['Ctrl', ',']
+  )
+  // Dead/Process without a mappable physical code remains unbindable (null)
+  assert.equal(chordFromEvent(fakeKeyEvent({ key: 'Dead', altKey: true })), null)
+  assert.equal(chordFromEvent(fakeKeyEvent({ key: 'Process', ctrlKey: true })), null)
+  // Matching works through the same physical code fallback
+  assert.equal(
+    matchesAnyShortcut(
+      fakeKeyEvent({ key: '，', code: 'Comma', ctrlKey: true }),
+      'open-settings'
+    ),
+    true
+  )
+  assert.equal(
+    matchesAnyShortcut(
+      fakeKeyEvent({ key: 'Process', code: 'Slash', ctrlKey: true }),
+      'shortcut-list'
+    ),
+    true
+  )
 })

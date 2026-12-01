@@ -1,15 +1,102 @@
 import { Database, Gauge } from 'lucide-react'
-import { memo, useMemo, useRef } from 'react'
-import { useAppStore } from '../store/useAppStore'
-import { useSessionViewSlice } from '../lib/conversation-scope'
+import { memo, useMemo } from 'react'
+import { useAppStore, type AppStore } from '../store/useAppStore'
+import { readSessionViewSlice, useConversationScope, type SessionViewSlice } from '../lib/conversation-scope'
 import { sessionMetrics } from '../lib/session-metrics'
 import { formatTokens } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { readSessionTiming } from '../lib/session-timing'
+import type { AssistantItem, ThreadItem } from '../lib/thread'
 import { ContextRing } from './ContextRing'
 import { Popover } from './Popover'
 import { GenerationPanel, UsagePanel } from './UsagePanel'
 import '../styles/usage-bar.css'
+
+interface TailAssistantCache {
+  length: number
+  lastCompleted: AssistantItem | undefined
+}
+
+// Keyed by the penultimate item so 60fps streaming text deltas on the trailing
+// assistant message resolve in O(1) without walking `items`.
+const tailAssistantCache = new WeakMap<ThreadItem, TailAssistantCache>()
+
+function inspectUsageItems(items: readonly ThreadItem[]): {
+  hasAssistant: boolean
+  hasStreamingAssistant: boolean
+  lastCompleted: AssistantItem | undefined
+} {
+  const length = items.length
+  if (length === 0) {
+    return { hasAssistant: false, hasStreamingAssistant: false, lastCompleted: undefined }
+  }
+  const last = items[length - 1]
+  if (last.kind === 'assistant' && last.streaming) {
+    if (length === 1) {
+      return { hasAssistant: true, hasStreamingAssistant: true, lastCompleted: undefined }
+    }
+    const prev = items[length - 2]
+    const cached = tailAssistantCache.get(prev)
+    if (cached && cached.length === length) {
+      return {
+        hasAssistant: true,
+        hasStreamingAssistant: true,
+        lastCompleted: cached.lastCompleted
+      }
+    }
+    let lastCompleted: AssistantItem | undefined
+    for (let index = length - 2; index >= 0; index -= 1) {
+      const item = items[index]
+      if (item.kind === 'assistant' && !item.streaming) {
+        lastCompleted = item
+        break
+      }
+    }
+    tailAssistantCache.set(prev, { length, lastCompleted })
+    return { hasAssistant: true, hasStreamingAssistant: true, lastCompleted }
+  }
+  let lastCompleted: AssistantItem | undefined
+  let hasAssistant = false
+  let hasStreamingAssistant = false
+  for (let index = length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    if (item.kind !== 'assistant') continue
+    hasAssistant = true
+    if (item.streaming) {
+      hasStreamingAssistant = true
+    } else if (!lastCompleted) {
+      lastCompleted = item
+      break
+    }
+  }
+  return { hasAssistant, hasStreamingAssistant, lastCompleted }
+}
+
+function usageMetricsSignature(slice: SessionViewSlice, state: AppStore): string {
+  const { hasAssistant, hasStreamingAssistant, lastCompleted } = inspectUsageItems(slice.items)
+  const toolsRev = slice.surface === 'side' ? state.sideToolsRevision : state.activeToolsRevision
+  const run = slice.run
+  return [
+    slice.sessionKey,
+    toolsRev,
+    slice.items.length,
+    hasAssistant ? 1 : 0,
+    hasStreamingAssistant ? 1 : 0,
+    lastCompleted?.id ?? '',
+    lastCompleted?.durationMs ?? '',
+    lastCompleted?.usage?.totalTokens ?? '',
+    run.phase,
+    run.settled ? 1 : 0,
+    run.turns,
+    run.durationMs ?? '',
+    run.ttftMs ?? '',
+    run.generationMs ?? '',
+    run.messageGenerationBaseMs ?? '',
+    run.runId ?? '',
+    hasStreamingAssistant ? '' : (run.lastTokenAt ?? ''),
+    slice.historyTruncated ? 1 : 0
+  ].join('\u0000')
+}
 
 /**
  * The compact reading centred under the composer once a conversation has an
@@ -31,45 +118,35 @@ export const UsageBar = memo(function UsageBar({
 }: {
   sessionKey?: string
 } = {}) {
-  // Text deltas do not change usage. Recompute on new items, completed
-  // answers or run/stat changes instead of walking the transcript each frame.
-  const slice = useSessionViewSlice(explicitSessionKey)
-  const items = slice.items
-  const itemsRef = useRef(items)
-  itemsRef.current = items
-  const itemCount = items.length
-  const historyTruncated = useAppStore((state) =>
-    explicitSessionKey
-      ? state.threads[explicitSessionKey]?.historyTruncated === true
-      : state.historyTruncated === true
+  // Text deltas do not change usage. Subscribe only to stats and a compact
+  // revision signature that omits live streaming text deltas, so UsageBar does
+  // not re-render or walk the transcript at 60fps while a reply streams.
+  const scope = useConversationScope()
+  const stats = useAppStore((state) => readSessionViewSlice(state, scope, explicitSessionKey).stats)
+  const metricsSig = useAppStore((state) =>
+    usageMetricsSignature(readSessionViewSlice(state, scope, explicitSessionKey), state)
   )
-  const lastCompletedAssistant = useMemo(
-    () => items.findLast((item) => item.kind === 'assistant' && !item.streaming),
-    [items]
-  )
-  const hasAssistant = useMemo(
-    () => items.findLast((item) => item.kind === 'assistant') !== undefined,
-    [items]
-  )
-  const stats = slice.stats
-  const run = slice.run
-  const sessionKey = explicitSessionKey ?? slice.sessionKey
   const t = useT()
 
-  const metrics = useMemo(
-    () =>
-      sessionMetrics(
-        itemsRef.current,
+  const { sessionKey, hasAssistant, metrics } = useMemo(() => {
+    const slice = readSessionViewSlice(useAppStore.getState(), scope, explicitSessionKey)
+    const key = explicitSessionKey ?? slice.sessionKey
+    const { hasAssistant: foundAssistant } = inspectUsageItems(slice.items)
+    return {
+      sessionKey: key,
+      hasAssistant: foundAssistant,
+      metrics: sessionMetrics(
+        slice.items,
         stats,
         // A start left on a settled or idle run must not be read as live model
         // time. While a turn is live the line still reports what the
         // conversation has used so far; the model clock waits for the answer.
-        { ...run, modelTurnStartedAt: undefined },
-        readSessionTiming(sessionKey),
-        { historyTruncated }
-      ),
-    [itemCount, lastCompletedAssistant, stats, run.phase, run.settled, run.turns, run.durationMs, sessionKey, historyTruncated]
-  )
+        { ...slice.run, modelTurnStartedAt: undefined },
+        readSessionTiming(key),
+        { historyTruncated: slice.historyTruncated }
+      )
+    }
+  }, [scope, explicitSessionKey, stats, metricsSig])
   const hasRun =
     hasAssistant || (stats?.tokens.total ?? 0) > 0
   if (!hasRun) return null

@@ -17,6 +17,7 @@ import type {
   AgentMessage,
   AgentMode,
   AppInfo,
+  AppLanguage,
   AppSettings,
   ClearedRuntimeQueue,
   ContextBreakdown,
@@ -80,7 +81,7 @@ import {
 } from '../lib/live-sessions'
 import { stripAnsi } from '../lib/ansi'
 import { sessionMarkdown } from '../lib/session-markdown'
-import { accentInk } from '../lib/accent-ink'
+import { accentInk, contrastRatio } from '../lib/accent-ink'
 import { trayConversations } from '../lib/tray-conversations'
 import { translate } from '../lib/i18n'
 import { collectProjects, type Project } from '../lib/projects'
@@ -736,6 +737,22 @@ function mirrorPromotedDraft(
   return { ...drafts, [mirrorKey]: draft }
 }
 
+function draftWorkspaceKeyForCwd(state: AppStore, cwd: string | undefined): string {
+  if (cwd) {
+    const matched =
+      (state.workspace && samePath(state.workspace.path, cwd) ? state.workspace : undefined) ??
+      state.settings.workspaces.find((entry) => samePath(entry.path, cwd))
+    if (matched) return draftWorkspaceKey(matched)
+    if (
+      (state.settings.externalChatFolder && samePath(state.settings.externalChatFolder, cwd)) ||
+      (state.info?.sessionRoot && samePath(state.info.sessionRoot, cwd))
+    ) {
+      return 'projectless'
+    }
+  }
+  return draftWorkspaceKey(state.workspace)
+}
+
 /** Drop a promotion link once nothing is left to rescue (sent, or cleared). */
 function dropPromotedDraft(
   state: AppStore,
@@ -743,11 +760,18 @@ function dropPromotedDraft(
   drafts: Record<string, ComposerDraft>
 ): Record<string, ComposerDraft> {
   const links = readCachedPromotedDrafts()
-  if (!links[key]) return drafts
-  const cleared = clearedPromotedDraftSnapshot(
-    { drafts, lastDraftKeys: readCachedLastDraftKeys(), promotedDrafts: links },
-    key,
-    draftWorkspaceKey(state.workspace)
+  const mirrorKey = links[key]
+  if (!mirrorKey) return drafts
+  const cwd =
+    state.threads[key]?.status.cwd ??
+    state.sessions.find((entry) => entry.file === key)?.cwd
+  const cleared = forgetLastDraftKey(
+    clearedPromotedDraftSnapshot(
+      { drafts, lastDraftKeys: readCachedLastDraftKeys(), promotedDrafts: links },
+      key,
+      draftWorkspaceKeyForCwd(state, cwd)
+    ),
+    mirrorKey
   )
   rememberCachedPromotedDrafts(cleared.promotedDrafts ?? {})
   rememberCachedLastDraftKeys(cleared.lastDraftKeys)
@@ -804,7 +828,8 @@ function persistPromotedDraft(
   state: AppStore,
   from: string,
   drafts: Record<string, ComposerDraft>,
-  promotedKey?: string
+  promotedKey?: string,
+  threadCwd?: string
 ): void {
   if (draftSaveTimer !== null) {
     globalThis.clearTimeout(draftSaveTimer)
@@ -812,17 +837,18 @@ function persistPromotedDraft(
   }
   pendingDraftSnapshotWrite = null
   const lastDraftKeys = readCachedLastDraftKeys()
+  const promotedDrafts = readCachedPromotedDrafts()
   // A draft chat gets a Pi session file as soon as the composer starts a
   // runtime, which promotes the draft. `promotedDraftSnapshot` keeps the
   // unsent text reachable when that empty session never reaches the index.
   const updated = promotedKey
     ? promotedDraftSnapshot(
-        { drafts, lastDraftKeys },
+        { drafts, lastDraftKeys, promotedDrafts },
         from,
         promotedKey,
-        draftWorkspaceKey(state.workspace)
+        draftWorkspaceKeyForCwd(state, threadCwd)
       )
-    : forgetLastDraftKey({ drafts, lastDraftKeys }, from)
+    : forgetLastDraftKey({ drafts, lastDraftKeys, promotedDrafts }, from)
   writeDraftSnapshot(state, updated)
 }
 
@@ -974,7 +1000,7 @@ export interface AppStore {
   error?: string
   /** The mark of the conversation on screen; the sidebar reads the threads. */
   notice?: SessionNotice
-  toast?: { text: string; level: 'info' | 'warning' | 'error'; sessionKey?: string; openPath?: string }
+  toast?: { id: number; text: string; level: 'info' | 'warning' | 'error'; sessionKey?: string; openPath?: string }
   /** Branch and working tree of the open project, when it is a git repo. */
   git?: GitStatus
   /** 1 while the app has asked the review panel to open its commit dialog. */
@@ -1251,6 +1277,8 @@ const DEFAULT_SETTINGS: AppSettings = {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
+let toastSequence = 0
+let toastHeld = false
 let unsubscribeRuntime: (() => void) | undefined
 let bootstrapPromise: Promise<void> | undefined
 
@@ -1815,10 +1843,12 @@ interface ThreadMetaDigest {
   isStreaming: boolean
   notice: SessionNotice | undefined
   pendingUiCount: number
+  pendingUiHeadId: string | undefined
   firstPrompt: string
   firstPromptIndex: number
   itemsRef: readonly ThreadItem[]
   sessionFile: string | undefined
+  sessionName: string | undefined
 }
 
 const threadMetaDigests = new WeakMap<SessionThread, ThreadMetaDigest>()
@@ -1858,14 +1888,17 @@ function digestOfThread(thread: SessionThread, previousThread?: SessionThread): 
     prevDigest && prevDigest.itemsRef === thread.items
       ? { text: prevDigest.firstPrompt, index: prevDigest.firstPromptIndex }
       : threadFirstPrompt(thread.items, prevDigest)
+  const pendingDialogs = pendingDialogsFor(thread)
   const digest: ThreadMetaDigest = {
     isStreaming: thread.isStreaming,
     notice: thread.notice,
-    pendingUiCount: pendingDialogsFor(thread).length,
+    pendingUiCount: pendingDialogs.length,
+    pendingUiHeadId: pendingDialogs[0]?.id,
     firstPrompt: firstPrompt.text,
     firstPromptIndex: firstPrompt.index,
     itemsRef: thread.items,
-    sessionFile: thread.piState?.sessionFile
+    sessionFile: thread.piState?.sessionFile,
+    sessionName: thread.piState?.sessionName
   }
   threadMetaDigests.set(thread, digest)
   return digest
@@ -1885,9 +1918,14 @@ function hasThreadsMetaChange(
     const nextThread = nextThreads[key]
     if (isSideSessionKey(key)) {
       const prevThread = prevThreads[key]
-      const prevUi = prevThread ? digestOfThread(prevThread).pendingUiCount : 0
-      const nextUi = digestOfThread(nextThread, prevThread).pendingUiCount
-      if (prevUi !== nextUi) return true
+      const prevDigest = prevThread ? digestOfThread(prevThread) : undefined
+      const nextDigest = digestOfThread(nextThread, prevThread)
+      if (
+        (prevDigest?.pendingUiCount ?? 0) !== nextDigest.pendingUiCount ||
+        prevDigest?.pendingUiHeadId !== nextDigest.pendingUiHeadId
+      ) {
+        return true
+      }
       continue
     }
     nextMainCount += 1
@@ -1900,8 +1938,10 @@ function hasThreadsMetaChange(
       prevDigest.isStreaming !== nextDigest.isStreaming ||
       prevDigest.notice !== nextDigest.notice ||
       prevDigest.pendingUiCount !== nextDigest.pendingUiCount ||
+      prevDigest.pendingUiHeadId !== nextDigest.pendingUiHeadId ||
       prevDigest.firstPrompt !== nextDigest.firstPrompt ||
-      prevDigest.sessionFile !== nextDigest.sessionFile
+      prevDigest.sessionFile !== nextDigest.sessionFile ||
+      prevDigest.sessionName !== nextDigest.sessionName
     ) {
       return true
     }
@@ -2519,31 +2559,45 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         void get().refreshSessions()
       })
 
-      const offNotificationOpen = window.pi.app.onNotificationOpen?.(({ sessionKey, reply }) => {
+      const findConversationRow = (rawKey: string) => {
+        const current = get()
+        const canonical = threadKey(rawKey)
+        if (deletedSessionKeys.has(canonical)) return undefined
+        return conversationRows(current.sessions, current.threads, current.workspace?.path)
+          .find((row) => threadKey(row.file) === canonical)
+      }
+
+      const offNotificationOpen = window.pi.app.onNotificationOpen?.(async ({ sessionKey, reply }) => {
         if (!sessionKey) return
-        const state = get()
-        const key = threadKey(sessionKey)
-        if (deletedSessionKeys.has(key)) return
-        const target = conversationRows(state.sessions, state.threads, state.workspace?.path)
-          .find((row) => threadKey(row.file) === key)
+        let target = findConversationRow(sessionKey)
+        if (!target) {
+          if (deletedSessionKeys.has(threadKey(sessionKey))) return
+          await get().refreshSessions().catch(() => {})
+          target = findConversationRow(sessionKey)
+        }
         if (!target) return
+        const key = threadKey(target.file)
+        if (deletedSessionKeys.has(key)) return
         if (reply === undefined) {
-          void state.selectSession(target, 'notification-open')
+          void get().selectSession(target, 'notification-open')
         } else {
           const text = reply.trim()
-          if (text) void state.sendPrompt(key, text, [], 'followUp')
+          if (text) void get().sendPrompt(key, text, [], 'followUp')
         }
       })
 
       // The tray bridge is added by the preload; a renderer hot-reload can land
       // before a dev process is rebuilt with that bridge, so tolerate its absence.
-      const offTrayOpen = window.pi.tray?.onOpenConversation?.(({ key }) => {
+      const offTrayOpen = window.pi.tray?.onOpenConversation?.(async ({ key }) => {
         if (!key) return
-        const state = get()
         // The key is a thread key (a file path or a draft id). Match through the
         // same projection the sidebar uses so a live, unflushed chat is found.
-        const target = conversationRows(state.sessions, state.threads, state.workspace?.path)
-          .find((row) => threadKey(row.file) === threadKey(key))
+        let target = findConversationRow(key)
+        if (!target) {
+          if (deletedSessionKeys.has(threadKey(key))) return
+          await get().refreshSessions().catch(() => {})
+          target = findConversationRow(key)
+        }
         if (target) void get().selectSession(target, 'tray-open')
       })
 
@@ -2692,31 +2746,74 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const epoch = beginProjectChange(workspace?.path ?? null)
     drainPending()
     pendingProjectPath = undefined
-    const cached = sessionFile ? get().threads[sessionFile] : undefined
-    const shouldHydrate = Boolean(sessionFile && needsSessionHydration(sessionFile, cached))
-    const hydratingSessionFile = shouldHydrate ? sessionFile : undefined
     const savedDrafts = loadComposerDrafts()
     rememberCachedLastDraftKeys(savedDrafts.lastDraftKeys)
     const drafts = { ...savedDrafts.drafts, ...get().drafts }
-    const restoredDraftId = savedDrafts.lastDraftKeys[draftWorkspaceKey(workspace)]
-    const draftId = sessionFile ? undefined : restoredDraftId || mintDraft()
+    let effectiveSessionFile = sessionFile
+    let draftId: string | undefined
+    let cached = effectiveSessionFile ? get().threads[effectiveSessionFile] : undefined
+    let restoredDraftId: string | undefined
+    let reusedDraftThread = false
+    if (!effectiveSessionFile) {
+      restoredDraftId = savedDrafts.lastDraftKeys[draftWorkspaceKey(workspace)]
+      if (restoredDraftId) {
+        const resolved = threadKey(restoredDraftId)
+        if (resolved !== restoredDraftId) {
+          // `restoredDraftId` was already promoted to a session file during this
+          // app session. Reuse that promoted session if it is still empty or
+          // live; otherwise ignore the stale alias and mint a fresh draft id so
+          // `draftId` and `threadKey(draftId)` never split across two keys.
+          const promotedThread = deletedSessionKeys.has(resolved) ? undefined : get().threads[resolved]
+          if (
+            promotedThread &&
+            (promotedThread.items.length === 0 || !promotedThread.run.settled || promotedThread.isStreaming)
+          ) {
+            effectiveSessionFile = resolved
+            cached = promotedThread
+          } else {
+            restoredDraftId = undefined
+            draftId = mintDraft()
+          }
+        } else {
+          const existingDraft = get().threads[restoredDraftId]
+          const hasLiveOrContent = Boolean(
+            existingDraft &&
+              (existingDraft.items.length > 0 ||
+                existingDraft.isStreaming ||
+                !existingDraft.run.settled ||
+                existingDraft.cwdWait ||
+                existingDraft.uiRequest ||
+                (existingDraft.uiRequests?.length ?? 0) > 0)
+          )
+          draftId = restoredDraftId
+          if (hasLiveOrContent) {
+            cached = existingDraft
+            reusedDraftThread = true
+          }
+        }
+      } else {
+        draftId = mintDraft()
+      }
+    }
+    const shouldHydrate = Boolean(effectiveSessionFile && needsSessionHydration(effectiveSessionFile, cached))
+    const hydratingSessionFile = shouldHydrate ? effectiveSessionFile : undefined
     // Opening a conversation is what clears its mark: the reader has seen it.
     const thread = cached
       ? { ...cached, clientKey: cached.clientKey || mintClientKey(), notice: undefined }
-      : emptyThread(workspace?.path, draftMode(get().settings), !sessionFile && !restoredDraftId)
-    const noticeKey = sessionFile ? threadKey(sessionFile) : ''
+      : emptyThread(workspace?.path, draftMode(get().settings), !effectiveSessionFile && !restoredDraftId)
+    const noticeKey = effectiveSessionFile ? threadKey(effectiveSessionFile) : ''
     let nextSessionNotices = get().sessionNotices
     if (noticeKey && noticeKey in nextSessionNotices) {
       nextSessionNotices = { ...nextSessionNotices }
       delete nextSessionNotices[noticeKey]
       saveSessionNotices(nextSessionNotices)
     }
-    if (sessionFile) {
-      deletedSessionKeys.delete(sessionFile)
-      deletedSessionKeys.delete(threadKey(sessionFile))
-      touchSessionLru(sessionFile)
+    if (effectiveSessionFile) {
+      deletedSessionKeys.delete(effectiveSessionFile)
+      deletedSessionKeys.delete(threadKey(effectiveSessionFile))
+      touchSessionLru(effectiveSessionFile)
     }
-    const activeKey = sessionFile ?? draftId!
+    const activeKey = effectiveSessionFile ?? draftId!
     const nextSideRaw = get().sideByMainKey[threadKey(activeKey)]
     const nextSideKey = nextSideRaw ? threadKey(nextSideRaw) : undefined
     if (nextSideKey) touchSessionLru(nextSideKey)
@@ -2727,15 +2824,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       { ...prunedThreads, [activeKey]: thread },
       protectedKeys
     )
-    const nextHydratingSessions = shouldHydrate && sessionFile
-      ? { ...get().hydratingSessions, [sessionFile]: true as const }
+    const nextHydratingSessions = shouldHydrate && effectiveSessionFile
+      ? { ...get().hydratingSessions, [effectiveSessionFile]: true as const }
       : get().hydratingSessions
     set({
       workspace,
       threads,
       drafts,
       draftId,
-      activeSessionFile: sessionFile,
+      activeSessionFile: effectiveSessionFile,
       sideSessionKey: nextSideKey,
       hydratingSessionFile,
       ...(nextHydratingSessions !== get().hydratingSessions ? { hydratingSessions: nextHydratingSessions } : {}),
@@ -2748,11 +2845,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       pendingProject: undefined,
       ...projectThread(thread),
       // Cold is ready to type. Focusing the composer starts Pi in the background.
-      status: thread.version > 0 ? thread.status : { phase: 'ready', cwd: workspace?.path },
+      status:
+        thread.version > 0 || (reusedDraftThread && thread.status.phase !== 'stopped')
+          ? thread.status
+          : { phase: 'ready', cwd: workspace?.path },
       transport: 'connected'
     })
-    if (!sessionFile && draftId) persistDraftSnapshot(get(), drafts, draftId)
-    if (shouldHydrate && sessionFile) void get().hydrateSession(sessionFile)
+    if (!effectiveSessionFile && draftId) persistDraftSnapshot(get(), drafts, draftId)
+    if (shouldHydrate && effectiveSessionFile) void get().hydrateSession(effectiveSessionFile)
     if (get().sideChatOpen) void get().ensureSideChatForActiveMain()
     if (epoch !== workspaceEpoch) return
     const sessionsTask = get().refreshSessions()
@@ -3199,7 +3299,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       const removed = await window.pi.sessions.remove(file)
       if (!removed) {
         await get().refreshSessions().catch(() => {})
-        set({ error: `Could not delete ${session?.name ?? 'the conversation'}` })
+        const language = get().settings.language ?? 'en'
+        const targetName = session?.name || translate('the conversation', language)
+        set({ error: translate('Could not delete {name}', language).replace('{name}', () => targetName) })
         return
       }
       const currentState = get()
@@ -3207,7 +3309,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       delete threads[file]
       delete threads[canonicalFile]
       if (boundSideKey) delete threads[boundSideKey]
-      const drafts = { ...currentState.drafts }
+      let drafts = dropPromotedDraft(currentState, file, { ...currentState.drafts })
+      if (canonicalFile !== file) drafts = dropPromotedDraft(currentState, canonicalFile, drafts)
       delete drafts[file]
       delete drafts[canonicalFile]
       if (boundSideKey) delete drafts[boundSideKey]
@@ -3311,7 +3414,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }
       await get().refreshSessions()
       if (preferenceCleanupError) {
-        set({ error: `Conversation deleted, but saved preferences could not be updated: ${preferenceCleanupError}` })
+        const language = get().settings.language ?? 'en'
+        set({
+          error: translate(
+            'Conversation deleted, but saved preferences could not be updated: {message}',
+            language
+          ).replace('{message}', () => translate(preferenceCleanupError, language))
+        })
       }
       get().showToast('Conversation deleted')
     } catch (error) {
@@ -3349,6 +3458,41 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       })
       if (!archivedNow) return
       get().forgetSessionNotice(file)
+      const canonicalFile = threadKey(file)
+      const current = get()
+      const boundSideRaw = current.sideByMainKey[file] ?? current.sideByMainKey[canonicalFile]
+      const boundSideKey = boundSideRaw ? threadKey(boundSideRaw) : undefined
+      const needsThreadPatch = Boolean(
+        current.threads[file]?.notice ||
+        current.threads[canonicalFile]?.notice ||
+        (boundSideKey && current.threads[boundSideKey]?.notice)
+      )
+      const needsSideNoticePatch = Boolean(boundSideKey && boundSideKey in current.sideNotices)
+      if (needsThreadPatch || needsSideNoticePatch) {
+        set((state) => {
+          let nextThreads = state.threads
+          const clearNotice = (key: string | undefined) => {
+            if (!key) return
+            const thread = nextThreads[key]
+            if (!thread || thread.notice === undefined) return
+            if (nextThreads === state.threads) nextThreads = { ...state.threads }
+            nextThreads[key] = { ...thread, notice: undefined }
+          }
+          clearNotice(file)
+          if (canonicalFile !== file) clearNotice(canonicalFile)
+          clearNotice(boundSideKey)
+          let nextSideNotices = state.sideNotices
+          if (boundSideKey && boundSideKey in state.sideNotices) {
+            nextSideNotices = { ...state.sideNotices }
+            delete nextSideNotices[boundSideKey]
+          }
+          return {
+            ...(nextThreads !== state.threads ? { threads: nextThreads } : {}),
+            ...(nextSideNotices !== state.sideNotices ? { sideNotices: nextSideNotices } : {}),
+            ...(state.activeSessionFile === file && state.notice !== undefined ? { notice: undefined } : {})
+          }
+        })
+      }
       if (get().activeSessionFile === file) await get().newChat()
       get().showToast('Conversation archived')
     } catch (error) {
@@ -5269,9 +5413,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       )
       return
     }
+    const language = state.settings.language ?? 'en'
     if (levels.length === 1) {
+      const label = localizedThinkingLevel(levels[0], language)
       get().showToast(
-        translate('Reasoning effort: {level}', state.settings.language ?? 'en').replace('{level}', () => levels[0]),
+        translate('Reasoning effort: {level}', language).replace('{level}', () => label),
         'warning'
       )
       return
@@ -5288,7 +5434,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     })
     if (changed) {
       get().showToast(
-        translate('Reasoning effort: {level}', state.settings.language ?? 'en').replace('{level}', () => next)
+        translate('Reasoning effort: {level}', language).replace('{level}', () => localizedThinkingLevel(next, language))
       )
     }
   },
@@ -5865,34 +6011,50 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   showToast(message, level = 'info', sessionKey, openPath) {
-    set({
-      toast: {
-        text: message,
-        level,
-        ...(sessionKey ? { sessionKey } : {}),
-        ...(openPath ? { openPath } : {})
-      }
-    })
+    const id = ++toastSequence
+    const toast = {
+      text: message,
+      level,
+      ...(sessionKey ? { sessionKey } : {}),
+      ...(openPath ? { openPath } : {})
+    } as NonNullable<AppStore['toast']>
+    // Keep the monotonic id non-enumerable so AppToast can key on `toast.id`
+    // for replacement animations without altering the enumerable shape checked
+    // by store tests (`deepEqual(toast, { text, level })`).
+    Object.defineProperty(toast, 'id', { value: id, enumerable: false })
+    set({ toast })
     if (toastTimer) clearTimeout(toastTimer)
-    toastTimer = setTimeout(() => set({ toast: undefined }), 3200)
+    toastTimer = null
+    if (!toastHeld) {
+      toastTimer = setTimeout(() => {
+        toastTimer = null
+        set({ toast: undefined })
+      }, 3200)
+    }
   },
 
   clearToast() {
     if (toastTimer) clearTimeout(toastTimer)
     toastTimer = null
+    toastHeld = false
     set({ toast: undefined })
   },
 
   holdToast() {
+    toastHeld = true
     if (toastTimer) clearTimeout(toastTimer)
     toastTimer = null
   },
 
   releaseToast() {
+    toastHeld = false
     if (toastTimer) clearTimeout(toastTimer)
     toastTimer = null
     if (!get().toast) return
-    toastTimer = setTimeout(() => set({ toast: undefined }), 3200)
+    toastTimer = setTimeout(() => {
+      toastTimer = null
+      set({ toast: undefined })
+    }, 3200)
   },
 
   async togglePin(file) {
@@ -5906,10 +6068,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       set({ settings })
       return wasPinned
     })
-    const name = get().sessions.find((session) => session.file === file)?.name
-    get().showToast(
-      wasPinned ? `${name ?? 'Conversation'} unpinned` : `${name ?? 'Conversation'} pinned to the top`
+    const language = get().settings.language ?? 'en'
+    const name =
+      get().sessions.find((session) => session.file === file)?.name ||
+      translate('Conversation', language)
+    const template = translate(
+      wasPinned ? '{name} unpinned' : '{name} pinned to the top',
+      language
     )
+    get().showToast(template.replace('{name}', () => name))
   },
 
   async respondUi(response, target) {
@@ -6549,6 +6716,21 @@ useAppStore.subscribe((state) => {
   pushTrayConversations(state)
 })
 
+const THINKING_LEVEL_LABELS: Record<string, string> = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Xhigh',
+  max: 'Max'
+}
+
+function localizedThinkingLevel(level: string, language: AppLanguage): string {
+  const label = THINKING_LEVEL_LABELS[level.toLowerCase()]
+  return label ? translate(label, language) : level
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -6556,6 +6738,105 @@ function messageOf(error: unknown): string {
 function rgbToHex(r: number, g: number, b: number): string {
   const part = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')
   return `#${part(r)}${part(g)}${part(b)}`
+}
+
+const DEFAULT_CANVAS_DARK = { r: 22, g: 24, b: 29 }
+const DEFAULT_CANVAS_LIGHT = { r: 255, g: 255, b: 255 }
+const DEFAULT_ACCENT_DARK = { r: 76, g: 154, b: 255 }
+const DEFAULT_ACCENT_LIGHT = { r: 41, g: 41, b: 41 }
+const RGB_WHITE = { r: 255, g: 255, b: 255 }
+const RGB_BLACK = { r: 0, g: 0, b: 0 }
+
+function parseHexOrRgbColor(color: string): { r: number; g: number; b: number; a: number } | null {
+  const value = color.trim()
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(value)
+  if (hex6) {
+    const raw = hex6[1]
+    return {
+      r: Number.parseInt(raw.slice(0, 2), 16),
+      g: Number.parseInt(raw.slice(2, 4), 16),
+      b: Number.parseInt(raw.slice(4, 6), 16),
+      a: 1
+    }
+  }
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(value)
+  if (hex3) {
+    const raw = hex3[1]
+    return {
+      r: Number.parseInt(raw[0] + raw[0], 16),
+      g: Number.parseInt(raw[1] + raw[1], 16),
+      b: Number.parseInt(raw[2] + raw[2], 16),
+      a: 1
+    }
+  }
+  const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)$/i.exec(value)
+  if (rgb) {
+    return {
+      r: Math.min(255, Math.max(0, Number(rgb[1]))),
+      g: Math.min(255, Math.max(0, Number(rgb[2]))),
+      b: Math.min(255, Math.max(0, Number(rgb[3]))),
+      a: rgb[4] !== undefined ? Math.min(1, Math.max(0, Number(rgb[4]))) : 1
+    }
+  }
+  return null
+}
+
+function resolveColorChannels(color: string): { r: number; g: number; b: number; a: number } | null {
+  return parseHexOrRgbColor(color) ?? resolveCssColor(color)
+}
+
+function mixRgb(
+  base: { r: number; g: number; b: number },
+  toward: { r: number; g: number; b: number },
+  weight: number
+): { r: number; g: number; b: number } {
+  const keep = 1 - weight
+  return {
+    r: Math.round(base.r * keep + toward.r * weight),
+    g: Math.round(base.g * keep + toward.g * weight),
+    b: Math.round(base.b * keep + toward.b * weight)
+  }
+}
+
+/**
+ * Derive an accessible foreground accent for links, file references, and active
+ * text when `--accent` fails contrast against the active canvas or its
+ * `--accent-soft` badge fill (`15%` accent over canvas). Returns `null` when
+ * `--accent` already clears the floor (`>= 4.5:1`, or `>= 7:1` in High
+ * Contrast) on both surfaces so CSS keeps `--accent-text: var(--accent)`.
+ */
+export function accessibleAccentText(
+  accent: { r: number; g: number; b: number },
+  canvas: { r: number; g: number; b: number },
+  dark: boolean,
+  highContrast: boolean
+): string | null {
+  const target = highContrast ? 7 : 4.5
+  const accentSoft = mixRgb(canvas, accent, 0.15)
+  const minContrast = (color: { r: number; g: number; b: number }) =>
+    Math.min(contrastRatio(color, canvas), contrastRatio(color, accentSoft))
+  if (minContrast(accent) >= target) return null
+  const preferred = dark ? RGB_WHITE : RGB_BLACK
+  const alternate = dark ? RGB_BLACK : RGB_WHITE
+  const toward =
+    minContrast(preferred) >= target ||
+    minContrast(preferred) >= minContrast(alternate)
+      ? preferred
+      : alternate
+  let lo = 0
+  let hi = 1
+  let best = toward
+  for (let step = 0; step < 12; step += 1) {
+    const mid = (lo + hi) / 2
+    const candidate = mixRgb(accent, toward, mid)
+    if (minContrast(candidate) >= target) {
+      best = candidate
+      hi = mid
+    } else {
+      lo = mid
+    }
+  }
+  return rgbToHex(best.r, best.g, best.b)
 }
 
 let colorProbeCanvas: HTMLCanvasElement | null = null
@@ -6779,7 +7060,7 @@ export function applyAppearance(
   }
 
   // Accent color
-  const accentInkColor = settings.accentColor ? resolveCssColor(settings.accentColor) : null
+  const accentInkColor = settings.accentColor ? resolveColorChannels(settings.accentColor) : null
   if (settings.accentColor) {
     root.style.setProperty('--accent', settings.accentColor)
     root.style.setProperty('--focus-ring', settings.accentColor)
@@ -6801,6 +7082,22 @@ export function applyAppearance(
     remove('--accent-glow')
     remove('--accent-contrast')
   }
+
+  // Foreground accent text (links, file refs, active labels) must meet WCAG AA
+  // (>= 4.5:1, or >= 7:1 in High Contrast) against the active canvas while
+  // leaving `--accent` unchanged for filled controls.
+  const effectiveAccent = settings.accentColor
+    ? accentInkColor
+    : (dark ? DEFAULT_ACCENT_DARK : DEFAULT_ACCENT_LIGHT)
+  const effectiveCanvas = settings.customBg
+    ? resolveColorChannels(settings.customBg)
+    : (dark ? DEFAULT_CANVAS_DARK : DEFAULT_CANVAS_LIGHT)
+  const accentText =
+    effectiveAccent && effectiveCanvas
+      ? accessibleAccentText(effectiveAccent, effectiveCanvas, dark, settings.themeTone === 'contrast')
+      : null
+  if (accentText) root.style.setProperty('--accent-text', accentText)
+  else remove('--accent-text')
 
   // Custom Background
   if (settings.customBg) {
@@ -7199,7 +7496,10 @@ function rekeyThread(
     if (isSide) {
       if (nextDrafts) persistDraftSnapshot(state, nextDrafts)
     } else {
-      persistPromotedDraft(state, from, nextDrafts ?? state.drafts, to)
+      const promotedCwd =
+        targetThread?.status.cwd ??
+        state.sessions.find((entry) => entry.file === to)?.cwd
+      persistPromotedDraft(state, from, nextDrafts ?? state.drafts, to, promotedCwd)
     }
   }
   const resetSideForMainBranch = !shouldMove && !isSide && viewing

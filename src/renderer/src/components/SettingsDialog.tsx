@@ -143,13 +143,15 @@ export function SettingsDialog({
     if (!hit) return
     let cancelled = false
     let attempts = 0
-    let timer: number | undefined
+    let retryTimer: number | undefined
+    let highlightTimer: number | undefined
     const clear = () => {
       contentRef.current?.querySelectorAll('.settings-hit').forEach((node) => {
         node.classList.remove('settings-hit')
       })
     }
     const find = () => {
+      retryTimer = undefined
       if (cancelled) return
       const container = contentRef.current
       if (!container) return
@@ -157,7 +159,7 @@ export function SettingsDialog({
       if (!node) {
         if (attempts < 20) {
           attempts += 1
-          window.setTimeout(find, 80)
+          retryTimer = window.setTimeout(find, 80)
         }
         return
       }
@@ -166,13 +168,14 @@ export function SettingsDialog({
       // The page just changed under the pointer; an animated scroll would make
       // the reader wait to see where the label landed.
       node.scrollIntoView({ block: 'center' })
-      timer = window.setTimeout(() => node.classList.remove('settings-hit'), 1800)
+      highlightTimer = window.setTimeout(() => node.classList.remove('settings-hit'), 1800)
     }
     const frame = requestAnimationFrame(find)
     return () => {
       cancelled = true
       cancelAnimationFrame(frame)
-      if (timer !== undefined) window.clearTimeout(timer)
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+      if (highlightTimer !== undefined) window.clearTimeout(highlightTimer)
       clear()
     }
   }, [hit])
@@ -247,8 +250,8 @@ export function SettingsDialog({
         onKeyDown={(event) => {
           // The conversation's Ctrl+F searches the transcript and is disabled
           // while a modal is open; inside Settings the same chord should reach
-          // the settings search instead of doing nothing.
-          if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+          // the settings search instead of doing nothing (keep Ctrl+Shift+F free).
+          if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
             event.preventDefault()
             searchRef.current?.focus()
             searchRef.current?.select()
@@ -421,5 +424,9 @@ function findSettingLabel(root: HTMLElement, label: string): HTMLElement | null 
   const matches = [...root.querySelectorAll<HTMLElement>('*')].filter(
     (node) => node.textContent?.trim() === needle
   )
-  return matches.find((node) => !matches.some((other) => other !== node && node.contains(other))) ?? null
+  const textMatch = matches.find((node) => !matches.some((other) => other !== node && node.contains(other)))
+  if (textMatch) return textMatch
+  return [...root.querySelectorAll<HTMLElement>('[aria-label]')].find(
+    (node) => node.getAttribute('aria-label')?.trim() === needle
+  ) ?? null
 }

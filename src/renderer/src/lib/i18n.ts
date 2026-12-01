@@ -187,16 +187,16 @@ const zhCN: Record<string, string> = {
   'Compact older local chat history to save disk space. Changes take effect after restarting.':
     '压缩较早的本地聊天历史记录，以节省磁盘空间。重启应用后更改生效。',
   'Allow using installed plugins': '允许使用已安装的插件',
-  'Keep running in the tray': '托盘持久化',
+  'Keep running in the tray': '保留在系统托盘',
   'Closing the window hides Pi Desktop in the system tray instead of quitting.':
     '关闭窗口时留在系统托盘，而不是退出应用。',
   Editor: '编辑器',
   'Plain text editor': '纯文本编辑器',
   'When composing messages, keep code, Markdown, and tables as plain text only':
-    '编写信息时，将代码、Markdown 和表格仅包含为纯文本',
+    '编写消息时，将代码、Markdown 和表格仅保留为纯文本',
   'Show context window usage': '显示上下文窗口使用情况',
   'Send shortcut': '发送快捷键',
-  'Choose whether pressing Enter sends or inserts a new line': '选择按 Enter 发送还是提示词换行',
+  'Choose whether pressing Enter sends or inserts a new line': '选择按 Enter 键是发送消息还是换行',
   'Press Enter': '按 Enter 键',
   'Press Ctrl+Enter': '按 Ctrl+Enter',
   Change: '更改',
@@ -2487,7 +2487,63 @@ const zhCN: Record<string, string> = {
   'This image could not be loaded.': '无法加载该图片。',
   'No installed packages on the loaded pages.': '已加载页面中没有已安装的扩展包。',
   '“Mine” only filters the pages loaded so far. Open Manage to see all installed packages.':
-    '“我的”仅筛选目前已加载的页面。打开“管理”可查看所有已安装的扩展包。'
+    '“我的”仅筛选目前已加载的页面。打开“管理”可查看所有已安装的扩展包。',
+  // Wave 3 UX state, core rendering & main-process i18n coverage.
+  'Pi stopped before the run finished': 'Pi 在本次运行完成前已停止',
+  'Could not rename that conversation': '无法重命名该对话',
+  'Pi did not answer. Try switching the model again.': 'Pi 没有响应，请重试切换模型。',
+  'Saving the model selection timed out. Try again.': '保存模型选择超时，请重试。',
+  'Pi did not acknowledge the model change. Try again.': 'Pi 未确认模型切换，请重试。',
+  'Pi did not apply the model choice. Try switching the model again.': 'Pi 未应用所选模型，请重试切换模型。',
+  'Pi did not answer. Try again.': 'Pi 没有响应，请重试。',
+  'Pi did not start in time. Try again.': 'Pi 启动超时，请重试。',
+  'Pi did not acknowledge the reasoning change. Try again.': 'Pi 未确认推理强度切换，请重试。',
+  'Saving the reasoning selection timed out. Try again.': '保存推理强度选择超时，请重试。',
+  '{name} unpinned': '已取消置顶 {name}',
+  '{name} pinned to the top': '已将 {name} 置顶',
+  'the conversation': '该对话',
+  'Could not delete {name}': '无法删除 {name}',
+  'Conversation deleted, but saved preferences could not be updated: {message}':
+    '对话已删除，但无法更新已保存的偏好设置：{message}',
+  'The installer did not take over. Retry, or open the download page.':
+    '安装程序未能接管更新。请重试，或打开下载页面手动安装。',
+  'Pi configuration must be a JSON object': 'Pi 配置文件必须是 JSON 对象',
+  'The providers field in models.json must be an object': 'models.json 中的 providers 字段必须是对象',
+  'Choose at least one model': '请至少选择一个模型',
+  'Model IDs must be nonempty and unique': '模型 ID 不能为空且不能重复',
+  'Reasoning must be true or false': '推理能力必须是布尔值',
+  'Tool support must be true or false': '工具能力必须是布尔值',
+  'Output types must be text or image': '输出类型必须是 text 或 image',
+  'Model prices must be nonnegative numbers': '模型价格必须是非负数字',
+  'Invalid model configuration': '模型配置无效',
+  'The selected model is not in the provider model list': '所选模型不在该提供商的模型列表中',
+  'Could not fully restore the previous provider configuration.': '无法完整恢复先前的提供商配置。',
+  'Enter an API key. Pi sign-in and credential commands remain managed by Pi.':
+    '请填写 API Key。Pi 登录与凭据命令仍由 Pi 管理。',
+  'Enter a provider name': '请填写提供商名称',
+  'Provider configuration changed. Reload it before saving.': '提供商配置已发生变化，请重新加载后再保存。',
+  'The providers field in the desktop model list must be an object': '桌面端模型列表中的 providers 字段必须是对象',
+  'The diagram is empty.': '图表内容为空。',
+  'The diagram could not be rendered.': '无法渲染该图表。',
+  'Show end': '查看末尾',
+  'Show first lines': '查看开头',
+  'tool panel': '工具面板',
+  'tool card': '工具卡片',
+  'Mermaid diagram': 'Mermaid 图表',
+  Markdown: 'Markdown 内容',
+  'Failed to render {scope}': '{scope}渲染失败',
+  'Copy error': '复制错误信息',
+  'Could not update that goal': '无法更新该目标',
+  'Remove this goal?': '移除此目标？',
+  'Remove goal': '移除目标',
+  'This conversation is already open in another Pi Desktop process.': '该对话已在另一个 Pi Desktop 进程中打开。',
+  'Git is not installed or could not be found on PATH.': '未安装 Git，或在 PATH 中找不到 Git。',
+  'Git timed out while reading the repository.': '读取 Git 仓库超时。',
+  'Git output exceeded the size limit.': 'Git 输出超出大小限制。',
+  'Could not read git status.': '无法读取 Git 状态。',
+  'Could not read the previous version from git.': '无法从 Git 读取上一个版本。',
+  'Remote access could not bind to a local network address. Check your network connection and try again.':
+    '远程访问无法绑定到本地网络地址，请检查网络连接后重试。'
 }
 
 export function translate(text: string, language: AppLanguage): string {
@@ -2533,6 +2589,18 @@ export function translate(text: string, language: AppLanguage): string {
       ? `上下文已压缩（压缩前 ${compacted[1]} 个 Token，压缩后约 ${compacted[2]} 个 Token）`
       : '上下文已压缩'
   }
+  const compactedSummary = /^Context compacted — (.*)$/s.exec(text)
+  if (compactedSummary) {
+    const detail = compactedSummary[1].trim()
+    return detail && detail !== 'summary'
+      ? `上下文已压缩 — ${detail}`
+      : '上下文已压缩 — 摘要'
+  }
+  const branchSummary = /^Branch summary — (.*)$/s.exec(text)
+  if (branchSummary) {
+    const detail = branchSummary[1].trim()
+    return detail ? `分支摘要 — ${detail}` : '分支摘要'
+  }
   const exported = /^Exported (.+)$/.exec(text)
   if (exported) return `已导出 ${exported[1]}`
   const committed = /^Committed (.+)$/.exec(text)
@@ -2540,7 +2608,20 @@ export function translate(text: string, language: AppLanguage): string {
   const model = /^Model: (.+)$/.exec(text)
   if (model) return `模型：${model[1]}`
   const effort = /^Reasoning effort: (.+)$/.exec(text)
-  if (effort) return `推理强度：${effort[1]}`
+  if (effort) {
+    const rawLevel = effort[1].trim()
+    const levelNames: Record<string, string> = {
+      off: 'Off',
+      minimal: 'Minimal',
+      low: 'Low',
+      medium: 'Medium',
+      high: 'High',
+      xhigh: 'Xhigh',
+      max: 'Max'
+    }
+    const mapped = levelNames[rawLevel.toLowerCase()]
+    return `推理强度：${mapped ? translate(mapped, language) : translate(rawLevel, language)}`
+  }
   const onlyModel = /^Only (.+) is available$/.exec(text)
   if (onlyModel) return `仅 ${onlyModel[1]} 可用`
   const editedFiles = /^Edited (\d+) files?$/.exec(text)
@@ -2549,8 +2630,30 @@ export function translate(text: string, language: AppLanguage): string {
   if (moreFiles) return `再显示 ${moreFiles[1]} 个文件`
   const earlierMessages = /^Up (\d+) messages$/.exec(text)
   if (earlierMessages) return `上 ${earlierMessages[1]} 条消息`
-  const rateNotice = /^Retrying \(attempt (\d+)\/(\d+)\) — rate limit, next try in (\d+)s$/.exec(text)
+  const rateNotice = /^Retrying \(attempt (\d+)\/(\d+|\?)\) — rate limit, next try in (\d+)s$/.exec(text)
   if (rateNotice) return `正在重试（第 ${rateNotice[1]}/${rateNotice[2]} 次），速率限制，${rateNotice[3]} 秒后再试`
+  const retryNotice = /^Retrying \(attempt (\d+)\/(\d+|\?)\) — (.+)$/s.exec(text)
+  if (retryNotice) {
+    const detail = retryNotice[3].trim()
+    const localized = detail === 'transient error' ? '临时错误' : translate(detail, language)
+    return `正在重试（第 ${retryNotice[1]}/${retryNotice[2]} 次）— ${localized}`
+  }
+  const retryFailed = /^Retry failed:\s*(.+)$/s.exec(text)
+  if (retryFailed) {
+    const detail = retryFailed[1].trim()
+    const localized =
+      detail === 'still rate limited'
+        ? '仍受速率限制'
+        : detail === 'unknown error'
+          ? '未知错误'
+          : translate(detail, language)
+    return `重试失败：${localized}`
+  }
+  const extensionError = /^Extension error:\s*(.*)$/s.exec(text)
+  if (extensionError) {
+    const detail = extensionError[1].trim()
+    return detail ? `扩展错误：${translate(detail, language)}` : '扩展错误'
+  }
   const activity = /^(\d+) (file reads?|search(?:es)?|edits?|commands? run|tool calls?|failed calls?)$/.exec(text)
   if (activity) {
     const units: Record<string, string> = {
@@ -2603,6 +2706,32 @@ export function translate(text: string, language: AppLanguage): string {
   if (expectedCli) return `安装后应为 Pi CLI ${expectedCli[1]}，实际为 ${expectedCli[2]}。`
   const couldNotLock = /^Could not lock this conversation:\s*(.+)$/.exec(text)
   if (couldNotLock) return `无法锁定这个对话：${couldNotLock[1]}`
+  const unreadableProviderJson = /^Could not read (.+?)\. Check its JSON before editing providers\.$/.exec(text)
+  if (unreadableProviderJson) return `无法读取 ${unreadableProviderJson[1]}。编辑提供商前请先检查其 JSON 格式。`
+  const positiveModelInt = /^(contextWindow|maxTokens) must be a positive integer$/.exec(text)
+  if (positiveModelInt) {
+    return `${positiveModelInt[1] === 'contextWindow' ? '上下文长度' : '最大输出'}必须是正整数`
+  }
+  const wechatDupPort = /^Listen port (\d+) is already used by another enabled WeChat channel\. Choose a different port\.$/.exec(text)
+  if (wechatDupPort) return `监听端口 ${wechatDupPort[1]} 已被另一个已启用的微信频道占用，请更换其他端口。`
+  const wechatInUsePort = /^Listen port (\d+) is already in use by another app or channel\. Choose a different port\.$/.exec(text)
+  if (wechatInUsePort) return `监听端口 ${wechatInUsePort[1]} 已被其他应用或频道占用，请更换其他端口。`
+  const wechatDeniedPort = /^Permission denied for listen port (\d+)\. Choose a port above 1024\.$/.exec(text)
+  if (wechatDeniedPort) return `监听端口 ${wechatDeniedPort[1]} 权限不足，请选择大于 1024 的端口。`
+  const wechatBindFail = /^Listen port (\d+) could not bind to the local network address\. Check your network settings or choose another port\.$/.exec(text)
+  if (wechatBindFail) return `监听端口 ${wechatBindFail[1]} 无法绑定到本地网络地址，请检查网络设置或更换端口。`
+  const remoteInUse = /^Remote access could not bind its local port(?: \(port (\d+)\))? because it is already in use\.$/.exec(text)
+  if (remoteInUse) {
+    return remoteInUse[1]
+      ? `远程访问无法绑定本地端口（端口 ${remoteInUse[1]}），该端口已被占用。`
+      : '远程访问无法绑定本地端口，该端口已被占用。'
+  }
+  const remoteDenied = /^Permission denied while starting the remote access server(?: \(port (\d+)\))?\. Check firewall or port permissions\.$/.exec(text)
+  if (remoteDenied) {
+    return remoteDenied[1]
+      ? `启动远程访问服务时权限不足（端口 ${remoteDenied[1]}），请检查防火墙或端口权限。`
+      : '启动远程访问服务时权限不足，请检查防火墙或端口权限。'
+  }
   return text
 }
 

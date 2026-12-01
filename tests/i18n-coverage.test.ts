@@ -147,6 +147,7 @@ const MAIN_DOORS = [
   'app-updates.ts',
   'image-generation.ts',
   'providers/network.ts',
+  'providers/store.ts',
   'providers/ipc.ts',
   'channels/im-channel-service.ts',
   'pi/supervisor.ts',
@@ -231,5 +232,93 @@ test('a toast built from a literal cannot stay English', () => {
     `toast messages with no Chinese translation:\n${missing
       .map(([message, file]) => `  ${JSON.stringify(message)} (${file})`)
       .join('\n')}`
+  )
+})
+
+test('Wave 3 dynamic patterns and shared static keys translate in zh-CN', () => {
+  const staticSamples = [
+    'Pi stopped before the run finished',
+    'Could not rename that conversation',
+    'The installer did not take over. Retry, or open the download page.',
+    'The diagram is empty.',
+    'The diagram could not be rendered.',
+    'Show end',
+    'Show first lines',
+    'tool panel',
+    'tool card',
+    'Mermaid diagram',
+    'Markdown',
+    'Failed to render {scope}',
+    'Copy error',
+    'Could not update that goal',
+    'Remove this goal?',
+    'Remove goal',
+    'This conversation is already open in another Pi Desktop process.',
+    'Git is not installed or could not be found on PATH.',
+    'Git timed out while reading the repository.',
+    'Git output exceeded the size limit.',
+    'Could not read git status.',
+    'Could not read the previous version from git.',
+    'Remote access could not bind to a local network address. Check your network connection and try again.'
+  ]
+  for (const key of staticSamples) {
+    assert.notEqual(translate(key, 'zh-CN'), key, `${key} must translate in zh-CN`)
+  }
+
+  assert.equal(translate('Keep running in the tray', 'zh-CN'), '保留在系统托盘')
+  assert.equal(
+    translate('When composing messages, keep code, Markdown, and tables as plain text only', 'zh-CN'),
+    '编写消息时，将代码、Markdown 和表格仅保留为纯文本'
+  )
+  assert.equal(
+    translate('Choose whether pressing Enter sends or inserts a new line', 'zh-CN'),
+    '选择按 Enter 键是发送消息还是换行'
+  )
+
+  // Dynamic patterns: retry, extension error, compaction/branch summary, reasoning effort, provider store, ports.
+  assert.equal(
+    translate('Retrying (attempt 2/?) — rate limit, next try in 5s', 'zh-CN'),
+    '正在重试（第 2/? 次），速率限制，5 秒后再试'
+  )
+  assert.equal(
+    translate('Retrying (attempt 1/3) — transient error', 'zh-CN'),
+    '正在重试（第 1/3 次）— 临时错误'
+  )
+  assert.equal(translate('Retry failed: still rate limited', 'zh-CN'), '重试结束：仍在速率限制中')
+  assert.equal(translate('Retry failed: timeout', 'zh-CN'), '重试失败：超时')
+  assert.equal(translate('Retry failed: HTTP 503', 'zh-CN'), '重试失败：HTTP 503')
+  assert.equal(translate('Extension error: boom', 'zh-CN'), '扩展错误：boom')
+  assert.equal(translate('Context compacted — summary', 'zh-CN'), '上下文已压缩 — 摘要')
+  assert.equal(translate('Context compacted — kept API design', 'zh-CN'), '上下文已压缩 — kept API design')
+  assert.equal(translate('Branch summary — explored option A', 'zh-CN'), '分支摘要 — explored option A')
+  assert.equal(translate('Reasoning effort: high', 'zh-CN'), '推理强度：高')
+  assert.equal(
+    translate('Could not read models.json. Check its JSON before editing providers.', 'zh-CN'),
+    '无法读取 models.json。编辑提供商前请先检查其 JSON 格式。'
+  )
+  assert.equal(translate('contextWindow must be a positive integer', 'zh-CN'), '上下文长度必须是正整数')
+  assert.equal(
+    translate('Listen port 8740 is already used by another enabled WeChat channel. Choose a different port.', 'zh-CN'),
+    '监听端口 8740 已被另一个已启用的微信频道占用，请更换其他端口。'
+  )
+  assert.equal(
+    translate('Listen port 8740 is already in use by another app or channel. Choose a different port.', 'zh-CN'),
+    '监听端口 8740 已被其他应用或频道占用，请更换其他端口。'
+  )
+  assert.equal(
+    translate('Permission denied for listen port 80. Choose a port above 1024.', 'zh-CN'),
+    '监听端口 80 权限不足，请选择大于 1024 的端口。'
+  )
+  assert.equal(
+    translate('Listen port 8740 could not bind to the local network address. Check your network settings or choose another port.', 'zh-CN'),
+    '监听端口 8740 无法绑定到本地网络地址，请检查网络设置或更换端口。'
+  )
+  assert.equal(
+    translate('Remote access could not bind its local port (port 8765) because it is already in use.', 'zh-CN'),
+    '远程访问无法绑定本地端口（端口 8765），该端口已被占用。'
+  )
+  assert.equal(
+    translate('Permission denied while starting the remote access server (port 80). Check firewall or port permissions.', 'zh-CN'),
+    '启动远程访问服务时权限不足（端口 80），请检查防火墙或端口权限。'
   )
 })

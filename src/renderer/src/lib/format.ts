@@ -38,11 +38,16 @@ export function formatCost(value: number | undefined | null): string {
  * year, which keeps the common case short. `now` is injectable for tests so a
  * calendar-day boundary does not depend on when the suite happens to run.
  */
-export function formatClock(timestamp: number | undefined, now: Date = new Date()): string {
+export function formatClock(
+  timestamp: number | undefined,
+  now: Date = new Date(),
+  language: AppLanguage = 'en'
+): string {
   if (!timestamp) return ''
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return ''
-  const time = date.toLocaleTimeString(undefined, {
+  const locale = language === 'zh-CN' ? 'zh-CN' : undefined
+  const time = date.toLocaleTimeString(locale, {
     hour: '2-digit',
     minute: '2-digit'
   })
@@ -52,7 +57,7 @@ export function formatClock(timestamp: number | undefined, now: Date = new Date(
     date.getDate() === now.getDate()
   if (isToday) return time
   const sameYear = date.getFullYear() === now.getFullYear()
-  const day = date.toLocaleDateString(undefined, {
+  const day = date.toLocaleDateString(locale, {
     ...(sameYear ? {} : { year: 'numeric' }),
     month: 'short',
     day: 'numeric'
@@ -99,14 +104,17 @@ export function formatRelativeTime(timestamp: number | undefined, language: AppL
 }
 
 /** A coarse bucket for grouping conversations by when they happened. */
-export function formatDayBucket(timestamp: number | undefined, language: AppLanguage = 'en'): string {
+export function formatDayBucket(
+  timestamp: number | undefined,
+  language: AppLanguage = 'en',
+  now: Date = new Date()
+): string {
   if (!timestamp) return 'Earlier'
-  const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   const day = 86_400_000
   const age = startOfToday - new Date(timestamp).getTime()
-  if (age < day) return 'Today'
-  if (age < day * 2) return 'Yesterday'
+  if (age <= 0) return 'Today'
+  if (age <= day) return 'Yesterday'
   if (age < day * 7) return 'Earlier this week'
   if (age < day * 30) return 'Earlier this month'
   return new Date(timestamp).toLocaleDateString(language === 'zh-CN' ? 'zh-CN' : undefined, {

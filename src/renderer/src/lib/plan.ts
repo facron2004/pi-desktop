@@ -1,4 +1,4 @@
-import type { AssistantBlock, AssistantItem, ThreadItem, ToolItem } from './thread'
+import { changedThreadItemsFrom, type AssistantItem, type ThreadItem, type ToolItem } from './thread'
 
 export interface PlanEntry {
   text: string
@@ -45,10 +45,19 @@ function assistantHasCheckboxCandidate(item: AssistantItem): boolean {
 }
 
 function assistantText(item: AssistantItem): string {
-  return item.blocks
-    .filter((block): block is Extract<AssistantBlock, { type: 'text' }> => block.type === 'text')
-    .map((block) => block.text)
-    .join('\n')
+  let single: string | undefined
+  let parts: string[] | undefined
+  for (const block of item.blocks) {
+    if (block.type !== 'text') continue
+    if (single === undefined) {
+      single = block.text
+    } else {
+      if (!parts) parts = [single]
+      parts.push(block.text)
+    }
+  }
+  if (parts) return parts.join('\n')
+  return single ?? ''
 }
 
 /**
@@ -66,13 +75,14 @@ function stepText(text: string): string {
     .trim()
 }
 
-/** Every checklist entry in a piece of markdown, in the order it is written. */
-export function parseChecklist(markdown: string): PlanEntry[] {
-  if (!hasCheckboxCandidate(markdown)) return EMPTY_ENTRIES
-  const entries: PlanEntry[] = []
-  let fence: string | null = null
-
-  for (const line of markdown.split(/\r?\n/)) {
+function parseChecklistLines(
+  chunk: string,
+  startFence: string | null,
+  outEntries: PlanEntry[]
+): string | null {
+  let fence = startFence
+  for (const rawLine of chunk.split(/\r?\n/)) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
     const open = FENCE.exec(line)
     if (open) {
       // A checklist inside a fence is an example of one, not the plan itself.
@@ -81,14 +91,37 @@ export function parseChecklist(markdown: string): PlanEntry[] {
       continue
     }
     if (fence) continue
-
+    if (!hasCheckboxCandidate(line)) continue
     const match = CHECKLIST_LINE.exec(line)
     if (!match) continue
     const text = stepText(match[2])
     if (!text) continue
-    entries.push({ text, done: match[1] !== ' ' })
+    outEntries.push({ text, done: match[1] !== ' ' })
   }
+  return fence
+}
 
+function parseTailChecklistLine(rawLine: string, fence: string | null): PlanEntry | null {
+  const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+  if (fence || !hasCheckboxCandidate(line)) return null
+  const match = CHECKLIST_LINE.exec(line)
+  if (!match) return null
+  const text = stepText(match[2])
+  if (!text) return null
+  return { text, done: match[1] !== ' ' }
+}
+
+function sameEntry(left: PlanEntry | null, right: PlanEntry | null): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  return left.text === right.text && left.done === right.done && left.active === right.active
+}
+
+/** Every checklist entry in a piece of markdown, in the order it is written. */
+export function parseChecklist(markdown: string): PlanEntry[] {
+  if (!hasCheckboxCandidate(markdown)) return EMPTY_ENTRIES
+  const entries: PlanEntry[] = []
+  parseChecklistLines(markdown, null, entries)
   return entries
 }
 
@@ -106,6 +139,9 @@ export function parseChecklist(markdown: string): PlanEntry[] {
  */
 let cachedItems: ThreadItem[] | null = null
 let cachedPlan: Plan | null = null
+let cachedTodoPlan: Plan | null = null
+let cachedPrefixMarkdownPlan: Plan | null | undefined = undefined
+let cachedToolsRevision: number | undefined = undefined
 
 /**
  * Checklist entries per assistant message.
@@ -113,20 +149,143 @@ let cachedPlan: Plan | null = null
  * The backward walk has to look at every answer until it finds one that
  * carries a plan, and a conversation without checklists makes it look at all
  * of them on every streamed frame. Items are immutable, so one answer's
- * entries are computed once and reused; only the answer being written is
- * re-parsed as its text grows.
+ * entries are computed once and reused; streaming answers advance incrementally
+ * line-by-line so long responses stay O(delta) instead of O(L^2).
  */
 const entriesCache = new WeakMap<AssistantItem, PlanEntry[]>()
 const planObjectCache = new WeakMap<AssistantItem | ToolItem, Plan>()
 
+interface StreamingParseState {
+  /** Index immediately after the last newline already folded into `prefixEntries`. */
+  parsedLen: number
+  /** Full text length seen on the previous streaming frame. */
+  prevLen: number
+  /** O(1) prefix anchor (first 32 chars) to detect non-append replacements. */
+  headAnchor: string
+  /** O(1) boundary anchor (32 chars before `parsedLen`) to verify append continuity. */
+  boundaryAnchor: string
+  prefixEntries: PlanEntry[]
+  prefixFence: string | null
+  tailEntry: PlanEntry | null
+  entries: PlanEntry[]
+}
+
+const STREAMING_CACHE_LIMIT = 8
+const streamingParseCache = new Map<string, StreamingParseState>()
+
+function streamingPlanEntries(item: AssistantItem): PlanEntry[] {
+  const cachedByRef = entriesCache.get(item)
+  if (cachedByRef) return cachedByRef
+
+  const text = assistantText(item)
+  if (!text) {
+    entriesCache.set(item, EMPTY_ENTRIES)
+    return EMPTY_ENTRIES
+  }
+
+  const prev = streamingParseCache.get(item.id)
+  const canContinue = Boolean(
+    prev &&
+      text.length >= prev.prevLen &&
+      text.startsWith(prev.headAnchor) &&
+      (prev.parsedLen === 0 ||
+        text.slice(prev.parsedLen - prev.boundaryAnchor.length, prev.parsedLen) === prev.boundaryAnchor)
+  )
+
+  let parsedLen = 0
+  let prefixEntries: PlanEntry[] = []
+  let prefixFence: string | null = null
+  let prevTailEntry: PlanEntry | null = null
+  let prevEntries: PlanEntry[] = EMPTY_ENTRIES
+
+  if (canContinue && prev) {
+    parsedLen = prev.parsedLen
+    prefixEntries = prev.prefixEntries
+    prefixFence = prev.prefixFence
+    prevTailEntry = prev.tailEntry
+    prevEntries = prev.entries
+  }
+
+  const delta = parsedLen > 0 ? text.slice(parsedLen) : text
+  const lastNewline = delta.lastIndexOf('\n')
+
+  let nextPrefixEntries = prefixEntries
+  let nextFence = prefixFence
+  let nextParsedLen = parsedLen
+  let tailSlice = delta
+  let prefixChanged = !canContinue
+
+  if (lastNewline >= 0) {
+    const completedEnd =
+      lastNewline > 0 && delta.charCodeAt(lastNewline - 1) === 13 ? lastNewline - 1 : lastNewline
+    const completedChunk = delta.slice(0, completedEnd)
+    const added: PlanEntry[] = []
+    nextFence = parseChecklistLines(completedChunk, prefixFence, added)
+    if (added.length > 0) {
+      nextPrefixEntries = prefixEntries.length > 0 ? [...prefixEntries, ...added] : added
+      prefixChanged = true
+    }
+    nextParsedLen = parsedLen + lastNewline + 1
+    tailSlice = delta.slice(lastNewline + 1)
+  }
+
+  const nextTailEntry = parseTailChecklistLine(tailSlice, nextFence)
+  const entries =
+    !prefixChanged && sameEntry(prevTailEntry, nextTailEntry)
+      ? prevEntries
+      : nextTailEntry
+        ? [...nextPrefixEntries, nextTailEntry]
+        : nextPrefixEntries.length > 0
+          ? nextPrefixEntries
+          : EMPTY_ENTRIES
+
+  const nextState: StreamingParseState = {
+    parsedLen: nextParsedLen,
+    prevLen: text.length,
+    headAnchor: text.slice(0, 32),
+    boundaryAnchor: nextParsedLen > 0 ? text.slice(Math.max(0, nextParsedLen - 32), nextParsedLen) : '',
+    prefixEntries: nextPrefixEntries,
+    prefixFence: nextFence,
+    tailEntry: nextTailEntry,
+    entries
+  }
+
+  if (streamingParseCache.has(item.id)) streamingParseCache.delete(item.id)
+  streamingParseCache.set(item.id, nextState)
+  if (streamingParseCache.size > STREAMING_CACHE_LIMIT) {
+    const oldest = streamingParseCache.keys().next().value
+    if (oldest !== undefined) streamingParseCache.delete(oldest)
+  }
+
+  entriesCache.set(item, entries)
+  return entries
+}
+
 function planEntries(item: AssistantItem): PlanEntry[] {
+  if (item.streaming) return streamingPlanEntries(item)
   const cached = entriesCache.get(item)
   if (cached) return cached
+  streamingParseCache.delete(item.id)
   const entries = assistantHasCheckboxCandidate(item)
     ? parseChecklist(assistantText(item))
     : EMPTY_ENTRIES
   entriesCache.set(item, entries)
   return entries
+}
+
+function markdownPlanFor(item: AssistantItem, entries: PlanEntry[]): Plan {
+  let nextPlan = planObjectCache.get(item)
+  if (!nextPlan) {
+    nextPlan = {
+      entries,
+      done: entries.filter((entry) => entry.done).length,
+      total: entries.length,
+      sourceId: item.id,
+      source: 'markdown'
+    }
+    planObjectCache.set(item, nextPlan)
+  }
+  return nextPlan
 }
 
 function samePlan(left: Plan | null, right: Plan | null): boolean {
@@ -219,41 +378,99 @@ function todoPlan(items: ThreadItem[]): Plan | null {
   return null
 }
 
-export function extractPlan(items: ThreadItem[]): Plan | null {
-  if (cachedItems === items) return cachedPlan
-  // A todo list is the explicit plan; markdown checklists are the fallback
-  // for conversations whose agent never called the tool.
-  const todo = todoPlan(items)
-  if (todo) {
-    const resolved = samePlan(cachedPlan, todo) ? cachedPlan : todo
-    cachedItems = items
-    cachedPlan = resolved
-    return resolved
-  }
-  let plan: Plan | null = null
-  for (let index = items.length - 1; index >= 0; index -= 1) {
+function scanMarkdownPlan(items: ThreadItem[], fromIndex: number): Plan | null {
+  for (let index = fromIndex; index >= 0; index -= 1) {
     const item = items[index]
     if (item.kind !== 'assistant') continue
     const entries = planEntries(item)
     // The answer after a plan is prose, not a second plan; keep looking back
     // until a message actually carries one.
     if (entries.length < MIN_ENTRIES) continue
-    let nextPlan = planObjectCache.get(item)
-    if (!nextPlan) {
-      nextPlan = {
-        entries,
-        done: entries.filter((entry) => entry.done).length,
-        total: entries.length,
-        sourceId: item.id,
-        source: 'markdown'
-      }
-      planObjectCache.set(item, nextPlan)
-    }
-    plan = nextPlan
-    break
+    return markdownPlanFor(item, entries)
   }
+  return null
+}
+
+export function extractPlan(items: ThreadItem[], toolsRevision?: number): Plan | null {
+  if (cachedItems === items) return cachedPlan
+
+  // Fast path for 60fps streaming deltas: when only the trailing assistant item
+  // changed in place, no tool changed so we skip rescanning the full transcript.
+  const tailIndex = items.length - 1
+  if (cachedItems !== null && cachedItems.length === items.length && tailIndex >= 0) {
+    const prevTail = cachedItems[tailIndex]
+    const nextTail = items[tailIndex]
+    const firstChanged = changedThreadItemsFrom(items, cachedItems)
+    const onlyTailAssistantChanged =
+      prevTail?.kind === 'assistant' &&
+      nextTail?.kind === 'assistant' &&
+      prevTail.id === nextTail.id &&
+      (firstChanged === tailIndex ||
+        (firstChanged === undefined &&
+          toolsRevision !== undefined &&
+          toolsRevision === cachedToolsRevision &&
+          (tailIndex === 0 || (items[0] === cachedItems[0] && items[tailIndex - 1] === cachedItems[tailIndex - 1]))))
+
+    if (onlyTailAssistantChanged) {
+      if (cachedTodoPlan !== null) {
+        if (nextTail.streaming || nextTail.stopReason !== 'stop' || cachedTodoPlan.done === cachedTodoPlan.total) {
+          cachedItems = items
+          cachedToolsRevision = toolsRevision
+          return cachedPlan
+        }
+      } else {
+        const entries = planEntries(nextTail)
+        let nextPlan: Plan | null
+        if (entries.length >= MIN_ENTRIES) {
+          nextPlan = markdownPlanFor(nextTail, entries)
+        } else {
+          if (cachedPrefixMarkdownPlan === undefined) {
+            cachedPrefixMarkdownPlan = scanMarkdownPlan(items, tailIndex - 1)
+          }
+          nextPlan = cachedPrefixMarkdownPlan
+        }
+        const resolved = samePlan(cachedPlan, nextPlan) ? cachedPlan : nextPlan
+        cachedItems = items
+        cachedPlan = resolved
+        cachedToolsRevision = toolsRevision
+        return resolved
+      }
+    }
+  }
+
+  // A todo list is the explicit plan; markdown checklists are the fallback
+  // for conversations whose agent never called the tool.
+  const todo = todoPlan(items)
+  cachedTodoPlan = todo
+  if (todo) {
+    cachedPrefixMarkdownPlan = undefined
+    const resolved = samePlan(cachedPlan, todo) ? cachedPlan : todo
+    cachedItems = items
+    cachedPlan = resolved
+    cachedToolsRevision = toolsRevision
+    return resolved
+  }
+
+  let plan: Plan | null = null
+  let prefixPlan: Plan | null | undefined = undefined
+  if (tailIndex >= 0 && items[tailIndex].kind === 'assistant') {
+    const tailEntries = planEntries(items[tailIndex] as AssistantItem)
+    if (tailEntries.length >= MIN_ENTRIES) {
+      plan = markdownPlanFor(items[tailIndex] as AssistantItem, tailEntries)
+      prefixPlan = undefined
+    } else {
+      prefixPlan = scanMarkdownPlan(items, tailIndex - 1)
+      plan = prefixPlan
+    }
+  } else {
+    plan = scanMarkdownPlan(items, tailIndex)
+    prefixPlan = plan
+  }
+
   const resolved = samePlan(cachedPlan, plan) ? cachedPlan : plan
   cachedItems = items
   cachedPlan = resolved
+  cachedPrefixMarkdownPlan = prefixPlan
+  cachedToolsRevision = toolsRevision
   return resolved
 }
