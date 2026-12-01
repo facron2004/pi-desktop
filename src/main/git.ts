@@ -44,6 +44,44 @@ interface GitOutput {
   stderr: string
 }
 
+/** Normalize child-process git failures (missing binary, timeout, maxBuffer) into readable text. */
+export function formatGitFailure(error: unknown): string {
+  const failure = error as {
+    code?: unknown
+    killed?: unknown
+    signal?: unknown
+    stdout?: unknown
+    stderr?: unknown
+    message?: unknown
+  }
+  if (failure?.code === 'ENOENT') {
+    return 'Git is not installed or could not be found on PATH.'
+  }
+  if (failure?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return 'Git output exceeded the size limit.'
+  }
+  const stderr = typeof failure?.stderr === 'string' ? failure.stderr.trim() : ''
+  if (failure?.killed === true || failure?.code === 'ETIMEDOUT') {
+    return stderr || 'Git timed out while reading the repository.'
+  }
+  if (stderr) return stderr
+  const rawMessage = typeof failure?.message === 'string' ? failure.message.trim() : ''
+  if (!rawMessage || /^Command failed:\s*git\b/i.test(rawMessage)) {
+    return ''
+  }
+  return rawMessage
+}
+
+/** True when git specifically reported that the directory is outside any repository. */
+export function isNotGitRepositoryError(stderr: string): boolean {
+  return /not a git repository/i.test(stderr)
+}
+
+/** True when `git show HEAD:<path>` failed only because the file/commit does not exist in HEAD yet. */
+export function isMissingInHeadError(stderr: string): boolean {
+  return /does not exist in 'HEAD'|exists on disk, but not in 'HEAD'|invalid object name 'HEAD'|ambiguous argument 'HEAD:|unknown revision or path not in the working tree/i.test(stderr)
+}
+
 /**
  * Run git in a directory without letting a missing binary or a non-zero exit
  * become an exception. Every caller decides what a failure means.
@@ -55,8 +93,9 @@ async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS):
       maxBuffer: 8 * 1024 * 1024,
       windowsHide: true,
       // A repository owned by another user makes git refuse to run; the UI
-      // would rather see the error than a hung process.
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
+      // would rather see the error than a hung process. Disable terminal auth
+      // prompts too so push/pull never hangs holding the workspace lock.
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }
     })
     return { code: 0, stdout: stdout ?? '', stderr: stderr ?? '' }
   } catch (error) {
@@ -64,12 +103,7 @@ async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS):
     return {
       code: typeof failure.code === 'number' ? failure.code : 1,
       stdout: typeof failure.stdout === 'string' ? failure.stdout : '',
-      stderr:
-        typeof failure.stderr === 'string' && failure.stderr
-          ? failure.stderr
-          : typeof failure.message === 'string'
-            ? failure.message
-            : ''
+      stderr: formatGitFailure(error)
     }
   }
 }
@@ -241,7 +275,13 @@ export async function readStatus(root: string): Promise<GitStatus> {
       resolveGitWorktreeRoot(root),
       git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--'])
     ])
-    if (porcelain.code !== 0) return { ...NO_REPOSITORY }
+    if (porcelain.code !== 0) {
+      if (isNotGitRepositoryError(porcelain.stderr)) return { ...NO_REPOSITORY }
+      return {
+        ...NO_REPOSITORY,
+        error: cleanError(porcelain.stderr) || 'Could not read git status.'
+      }
+    }
 
     const parsed = parsePorcelainV2(porcelain.stdout)
     const files = parsed.files
@@ -350,7 +390,14 @@ export async function commitWorkingTree(
 
   return withGitMutation(root, async () => {
     const statusOut = await git(root, ['status', '--porcelain=v1', '--untracked-files=all', '-z'])
-    if (statusOut.code !== 0) return { ok: false, error: 'This folder is not a git repository.' }
+    if (statusOut.code !== 0) {
+      return {
+        ok: false,
+        error: isNotGitRepositoryError(statusOut.stderr)
+          ? 'This folder is not a git repository.'
+          : cleanError(statusOut.stderr) || 'Could not read git status.'
+      }
+    }
     const statusFiles = parsePorcelain(statusOut.stdout)
     if (statusFiles.length === 0) return { ok: false, error: 'There is nothing to commit.' }
 
@@ -572,11 +619,25 @@ export async function readFileDiff(root: string, filePath: string): Promise<GitF
   if (!target) return { ...blank, error: 'The file is outside the project.' }
 
   const status = await gitLiteralPathspecs(root, ['status', '--porcelain=v1', '-z', '--', filePath])
+  if (status.code !== 0) {
+    return {
+      ...blank,
+      error: isNotGitRepositoryError(status.stderr)
+        ? 'This folder is not a git repository.'
+        : cleanError(status.stderr) || 'Could not read git status.'
+    }
+  }
   let entry = parsePorcelain(status.stdout)[0]
   // A pathspec can turn a staged rename into an addition. Resolve that
   // ambiguous status against the whole tree before reading the old side.
   if (entry?.index === 'A' && !entry.oldPath) {
     const wholeStatus = await git(root, ['status', '--porcelain=v1', '--untracked-files=all', '-z'])
+    if (wholeStatus.code !== 0) {
+      return {
+        ...blank,
+        error: cleanError(wholeStatus.stderr) || 'Could not read git status.'
+      }
+    }
     entry = parsePorcelain(wholeStatus.stdout).find((file) => file.path === filePath) ?? entry
   }
   const letters = entry ? `${entry.index}${entry.worktree}` : ' M'
@@ -597,6 +658,13 @@ export async function readFileDiff(root: string, filePath: string): Promise<GitF
         const capped = capText(shown.stdout)
         oldText = capped.text
         oldTruncated = capped.truncated
+      }
+    } else if (!isMissingInHeadError(shown.stderr)) {
+      return {
+        ...blank,
+        status: letters,
+        untracked,
+        error: cleanError(shown.stderr) || 'Could not read the previous version from git.'
       }
     }
   }
@@ -1274,7 +1342,14 @@ export async function revertFile(root: string, filePath: string): Promise<GitCom
       gitLiteralPathspecs(root, ['status', '--porcelain=v1', '--untracked-files=all', '-z', '--', filePath]),
       git(root, ['rev-parse', '--verify', 'HEAD'])
     ])
-    if (statusOut.code !== 0) return { ok: false, error: 'This folder is not a git repository.' }
+    if (statusOut.code !== 0) {
+      return {
+        ok: false,
+        error: isNotGitRepositoryError(statusOut.stderr)
+          ? 'This folder is not a git repository.'
+          : cleanError(statusOut.stderr) || 'Could not read git status.'
+      }
+    }
     const file = parsePorcelain(statusOut.stdout).find((entry) => entry.path === filePath)
     if (!file) return { ok: false, error: 'That file has no uncommitted changes.' }
     if (file.untracked) {

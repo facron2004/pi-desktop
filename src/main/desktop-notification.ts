@@ -53,16 +53,77 @@ export function describeRunCompletion(messages: unknown): { body: string; failed
  * build already carries the right name and icon, so that cost buys nothing
  * for anyone who is not running the source tree.
  */
+export interface QueuedWindowMessage {
+  channel: string
+  payload: unknown
+}
+
+/**
+ * Buffer main->renderer navigation/action messages while a BrowserWindow is
+ * booting, recreated (macOS), or reloading after a hidden tray crash, and
+ * flush them in order once `app:startup-ready` reports React is mounted.
+ */
+export class WindowMessageQueue<W extends object> {
+  private readonly ready = new WeakSet<W>()
+  private pending: QueuedWindowMessage[] = []
+
+  constructor(private readonly maxPending = 16) {}
+
+  markLoading(window: W): void {
+    this.ready.delete(window)
+  }
+
+  markClosed(window: W): void {
+    this.ready.delete(window)
+  }
+
+  isReady(window: W | null | undefined): boolean {
+    return Boolean(window && this.ready.has(window))
+  }
+
+  markReadyAndFlush(window: W, send: (window: W, channel: string, payload: unknown) => void): void {
+    this.ready.add(window)
+    if (this.pending.length === 0) return
+    const queued = this.pending
+    this.pending = []
+    for (const message of queued) {
+      send(window, message.channel, message.payload)
+    }
+  }
+
+  deliverOrQueue(
+    window: W | null | undefined,
+    channel: string,
+    payload: unknown,
+    canDeliverNow: boolean,
+    send: (window: W, channel: string, payload: unknown) => void
+  ): boolean {
+    if (window && canDeliverNow && this.ready.has(window)) {
+      send(window, channel, payload)
+      return true
+    }
+    if (this.pending.length >= this.maxPending) this.pending.shift()
+    this.pending.push({ channel, payload })
+    return false
+  }
+
+  clear(): void {
+    this.pending = []
+  }
+}
+
 export function showDesktopNotification(
-  mainWindow: BrowserWindow,
-  { title, body, onActivate, reply }: {
+  mainWindow: BrowserWindow | null,
+  { title, body, onActivate, revealWindow, reply }: {
     title: string
     body: string
     onActivate: () => void
+    /** Preferred window-reveal hook (reloads hidden-crash windows and recreates closed macOS windows). */
+    revealWindow?: () => void
     reply?: { placeholder: string; submit: (message: string) => void }
   }
 ): void {
-  if (mainWindow.isDestroyed() || !Notification.isSupported()) return
+  if ((!revealWindow && (!mainWindow || mainWindow.isDestroyed())) || !Notification.isSupported()) return
 
   const icon = windowIconImage()
   const inlineReply = process.platform === 'win32' || process.platform === 'darwin' ? reply : undefined
@@ -74,7 +135,12 @@ export function showDesktopNotification(
   })
 
   notification.on('click', () => {
-    if (mainWindow.isDestroyed()) return
+    if (revealWindow) {
+      revealWindow()
+      onActivate()
+      return
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     if (!mainWindow.isVisible()) mainWindow.show()
     mainWindow.focus()
@@ -83,7 +149,9 @@ export function showDesktopNotification(
   if (inlineReply) {
     notification.once('reply', (event) => {
       const message = event.reply.trim()
-      if (message && !mainWindow.isDestroyed()) inlineReply.submit(message)
+      if (message && (revealWindow || (mainWindow && !mainWindow.isDestroyed()))) {
+        inlineReply.submit(message)
+      }
     })
   }
   notification.on('failed', (_event, error) => {

@@ -10,6 +10,8 @@ import {
   type SessionRuntimeRole
 } from '@shared/types'
 import { bridgeRuntime, registerIpc, sendToWindow } from './ipc'
+import { WindowMessageQueue } from './desktop-notification'
+import { syncApplicationMenu } from './menu'
 import { MemoryService } from './memory/service'
 import { AutoTitleService } from './auto-title'
 import { MemoryStore } from './memory/store'
@@ -137,6 +139,8 @@ let crashDialogOpen = false
 const crashedWhileHidden = new WeakSet<BrowserWindow>()
 /** Per-window loader so crash recovery re-enters the renderer entry cleanly. */
 const windowReloaders = new WeakMap<BrowserWindow, () => void>()
+/** Queues navigation/menu/notification IPC while a window is booting, recreated, or reloading. */
+const windowDelivery = new WindowMessageQueue<BrowserWindow>()
 
 function logRendererCrash(reason: string, exitCode: number): void {
   try {
@@ -353,7 +357,10 @@ function createWindow(): BrowserWindow {
     if (event.sender !== startupContents || rendererStartupReady) return
     rendererStartupReady = true
     clearShowFallback()
-    if (!window.isDestroyed()) window.show()
+    if (!window.isDestroyed()) {
+      window.show()
+      windowDelivery.markReadyAndFlush(window, sendToWindow)
+    }
     // The native window can defer its first show during initial navigation.
     setImmediate(() => {
       if (!window.isDestroyed() && !window.isVisible()) window.show()
@@ -392,6 +399,7 @@ function createWindow(): BrowserWindow {
   window.on('closed', () => {
     ipcMain.removeListener('app:startup-ready', onStartupReady)
     clearShowFallback()
+    windowDelivery.markClosed(window)
     if (mainWindow === window) {
       mainWindow = null
       disposeRendererTerminals()
@@ -406,6 +414,8 @@ function createWindow(): BrowserWindow {
 
   const loadRenderer = (preferredTheme = startupTheme()) => {
     if (window.isDestroyed()) return
+    rendererStartupReady = false
+    windowDelivery.markLoading(window)
     if (rendererEntry.developmentUrl) {
       const url = new URL(rendererEntry.developmentUrl)
       url.searchParams.set('piDesktopTheme', preferredTheme)
@@ -432,6 +442,7 @@ function createWindow(): BrowserWindow {
     // while away; mark it so the next reveal reloads cleanly.
     if (!window.isVisible()) {
       crashedWhileHidden.add(window)
+      windowDelivery.markLoading(window)
       return
     }
     const now = Date.now()
@@ -613,6 +624,45 @@ function revealNow(): void {
   showWindow(mainWindow)
 }
 
+function deliverToMainWindow(
+  channel: string,
+  payload: unknown,
+  options: { reveal?: boolean } = {}
+): void {
+  if (isQuitting()) return
+  if (options.reveal) {
+    revealMainWindow()
+  } else if (startupFinished) {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      if (settings) {
+        mainWindow = createWindow()
+        applyTray()
+      }
+    } else if (crashedWhileHidden.has(mainWindow)) {
+      crashedWhileHidden.delete(mainWindow)
+      lastRendererCrashAt = Date.now()
+      windowReloaders.get(mainWindow)?.()
+    }
+  }
+  const canDeliverNow = Boolean(
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    !crashedWhileHidden.has(mainWindow)
+  )
+  windowDelivery.deliverOrQueue(mainWindow, channel, payload, canDeliverNow, sendToWindow)
+}
+
+function applyApplicationMenu(): void {
+  syncApplicationMenu({
+    language: settings?.get().language,
+    isPackaged: app.isPackaged,
+    onAction: (action) => deliverToMainWindow('app:menu-action', action, { reveal: true }),
+    openExternal: (url) => {
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    }
+  })
+}
+
 function applyTray(): void {
   const current = settings?.get()
   syncTray({
@@ -622,10 +672,10 @@ function applyTray(): void {
     show: () => revealMainWindow(),
     openConversation: (key) => {
       // The tray click must open the app on the conversation the reader picked,
-      // not on whatever was last on screen. Bring the window up first, then
-      // hand the key to the renderer to select (it owns the session list).
-      revealMainWindow()
-      sendToWindow(mainWindow, 'tray:open-conversation', { key })
+      // not on whatever was last on screen. Bring the window up first, and
+      // buffer delivery until `app:startup-ready` if the window had to be
+      // recreated or reloaded after a hidden crash.
+      deliverToMainWindow('tray:open-conversation', { key }, { reveal: true })
     }
   })
 }
@@ -821,6 +871,7 @@ async function start(): Promise<void> {
     console.error('[pi-desktop] im channel initialization failed:', error)
   })
 
+  applyApplicationMenu()
   mainWindow = createWindow()
   applyTray()
   // The child ACL pass is a migration, not a launch step: it touches tens of
@@ -841,7 +892,11 @@ async function start(): Promise<void> {
     sideChatBindings,
     mainMirror,
     sideChatBridge,
-    syncTray: () => applyTray()
+    syncTray: () => applyTray(),
+    syncMenu: () => applyApplicationMenu(),
+    revealWindow: () => revealMainWindow(),
+    deliverToWindow: (channel: string, payload: unknown, options?: { reveal?: boolean }) =>
+      deliverToMainWindow(channel, payload, options)
   }
   registerIpc(context)
   bridgeRuntime(context)
@@ -888,6 +943,7 @@ if (primaryInstance) {
 app.on('before-quit', () => {
   // Set before any window closes, so the close handler does not hide a quit.
   noteQuitting()
+  windowDelivery.clear()
   disposeRemoteAccess()
   memoryService?.dispose()
   autoTitleService?.dispose()

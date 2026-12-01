@@ -498,6 +498,29 @@ export interface TrayPopupState {
 /** Native Chromium edit actions invoked by the application's Edit menu. */
 export type AppEditCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'
 
+/** Actions dispatched from the native macOS application menu to the renderer. */
+export type AppMenuAction =
+  | 'new-chat'
+  | 'new-project'
+  | 'export-html'
+  | 'export-markdown'
+  | 'settings'
+  | 'toggle-sidebar'
+  | 'toggle-task-panel'
+  | 'toggle-side-chat'
+  | 'open-changes'
+  | 'open-files'
+  | 'open-browser'
+  | 'open-subagents'
+  | 'toggle-terminal'
+  | 'session-tree'
+  | 'search-conversation'
+  | 'compact'
+  | 'shortcuts'
+  | 'command-palette'
+  | 'check-updates'
+  | 'about'
+
 /** A conversation renamed in the main process, pushed so the UI can re-read it. */
 export interface SessionNameChange {
   file: string
@@ -656,6 +679,8 @@ export interface GitStatus {
   unstaged: number
   /** No changes in the working tree and nothing untracked. */
   clean: boolean
+  /** Operational error when git failed (timeout, ownership, missing binary). Absent for a plain non-repo folder. */
+  error?: string
 }
 
 export interface GitCommit {
@@ -1432,6 +1457,8 @@ export interface PiDesktopBridge {
      * The event names the conversation that raised the notification.
      */
     onNotificationOpen(handler: (payload: { sessionKey: string; reply?: string }) => void): () => void
+    /** The reader picked an item from the native application menu (macOS). */
+    onMenuAction(handler: (action: AppMenuAction) => void): () => void
   }
   tray: {
     /** Publish the conversations the right-click menu should list (renderer → main). */

@@ -17,6 +17,7 @@ import type {
   SettingsPatchBaseline,
   AppEditCommand,
   AppInfo,
+  AppMenuAction,
   AppUpdateProgress,
   AppSettings,
   AuthStatus,
@@ -125,7 +126,9 @@ const bridge: PiDesktopBridge = {
     onPiCliUpgradeProgress: (handler: (progress: PiCliUpgradeProgress) => void) =>
       subscribe<PiCliUpgradeProgress>('app:piCliUpgradeProgress', handler),
     openReleasePage: (): Promise<UpgradeResult> => ipcRenderer.invoke('app:openReleasePage'),
-    onNotificationOpen: (handler) => subscribe('notification:open', handler)
+    onNotificationOpen: (handler) => subscribe('notification:open', handler),
+    onMenuAction: (handler: (action: AppMenuAction) => void) =>
+      subscribe<AppMenuAction>('app:menu-action', handler)
   },
   tray: {
     setConversations: (conversations: TrayConversation[]): void =>

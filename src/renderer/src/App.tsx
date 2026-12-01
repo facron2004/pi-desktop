@@ -19,7 +19,7 @@ import {
   Pencil,
   Search
 } from 'lucide-react'
-import type { InspectorRequest } from '@shared/types'
+import type { AppMenuAction, InspectorRequest } from '@shared/types'
 import { applyAppearance, useAppStore } from './store/useAppStore'
 import { collectProjects, sortProjects } from './lib/projects'
 import { Sidebar } from './components/Sidebar'
@@ -41,6 +41,7 @@ import { Popover } from './components/Popover'
 import {
   appUpdateInstall,
   availableAppUpdate,
+  checkForAppUpdates,
   noteAppUpdateCheck,
   notePiCliUpdate,
   restoreDownloadedAppUpdate,
@@ -117,6 +118,7 @@ export default function App() {
   const updateSettings = useAppStore((state) => state.updateSettings)
   const activeSessionFile = useAppStore((state) => state.activeSessionFile)
   const draftId = useAppStore((state) => state.draftId)
+  const sessions = useAppStore((state) => state.sessions)
   const switchProject = useAppStore((state) => state.switchProject)
   const isCompacting = useAppStore((state) => Boolean(state.run.compaction))
   const cycleModel = useAppStore((state) => state.cycleModel)
@@ -690,10 +692,12 @@ export default function App() {
   // The sidebar lists disk sessions plus live threads, so a chat Pi has not
   // flushed yet still has a name there. The title bar must resolve the same
   // row, or it falls back to the project name while the sidebar shows the
-  // conversation's first prompt.
-  const conversationTitle = useAppStore((state) =>
-    activeConversationTitle(state.sessions, state.threads, state.activeSessionFile ?? state.draftId)
-  )
+  // conversation's first prompt. Recompute only on session/metadata changes
+  // instead of scanning every streaming text delta at 60fps.
+  const conversationTitle = useMemo(() => {
+    const state = useAppStore.getState()
+    return activeConversationTitle(state.sessions, state.threads, activeSessionFile ?? draftId)
+  }, [sessions, threadsMetaVersion, activeSessionFile, draftId, sessionName, hasItems])
   const title = sessionName || conversationTitle || workspace?.name || 'Pi Desktop'
 
   const canRename = Boolean(hasItems || activeSessionFile || sessionName)
@@ -1110,6 +1114,100 @@ export default function App() {
     closeShortcuts,
     closeSessionTree,
     closeSettings
+  ])
+
+  // Dispatch actions from the native macOS application menu to the same shell
+  // callbacks that `AppMenuBar` uses.
+  useEffect(() => {
+    const offMenuAction = window.pi?.app?.onMenuAction?.((action: AppMenuAction) => {
+      switch (action) {
+        case 'new-chat':
+          handleNewChat()
+          break
+        case 'new-project':
+          handleNewProject()
+          break
+        case 'export-html':
+          if (useAppStore.getState().items.length > 0) handleExportConversation()
+          break
+        case 'export-markdown':
+          if (useAppStore.getState().items.length > 0) handleExportMarkdown()
+          break
+        case 'settings':
+          openSettings()
+          break
+        case 'toggle-sidebar':
+          toggleSidebar()
+          break
+        case 'toggle-task-panel':
+          toggleTaskPanel()
+          break
+        case 'toggle-side-chat':
+          toggleSideChat()
+          break
+        case 'open-changes':
+          openChanges()
+          break
+        case 'open-files':
+          openFiles()
+          break
+        case 'open-browser':
+          openBrowser()
+          break
+        case 'open-subagents':
+          openSubagentPanel()
+          break
+        case 'toggle-terminal':
+          toggleTerminal()
+          break
+        case 'session-tree':
+          if (useAppStore.getState().items.length > 0) handleOpenSessionTree()
+          break
+        case 'search-conversation':
+          if (useAppStore.getState().items.length > 0) searchConversation()
+          break
+        case 'compact': {
+          const current = useAppStore.getState()
+          if (current.items.length > 0 && current.status.phase === 'ready' && !current.run.compaction) {
+            handleCompact()
+          }
+          break
+        }
+        case 'shortcuts':
+          openShortcuts()
+          break
+        case 'command-palette':
+          handleOpenLauncher()
+          break
+        case 'check-updates':
+          void checkForAppUpdates().catch(() => {})
+          break
+        case 'about':
+          openAbout()
+          break
+      }
+    })
+    return () => offMenuAction?.()
+  }, [
+    handleNewChat,
+    handleNewProject,
+    handleExportConversation,
+    handleExportMarkdown,
+    openSettings,
+    toggleSidebar,
+    toggleTaskPanel,
+    toggleSideChat,
+    openChanges,
+    openFiles,
+    openBrowser,
+    openSubagentPanel,
+    toggleTerminal,
+    handleOpenSessionTree,
+    searchConversation,
+    handleCompact,
+    openShortcuts,
+    handleOpenLauncher,
+    openAbout
   ])
 
   // An extension can rename the session window through `setTitle`.

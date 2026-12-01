@@ -30,7 +30,7 @@ interface HeldSessionFileLock {
   release: () => Promise<void>
 }
 
-class SessionFileLockError extends Error {}
+export class SessionFileLockError extends Error {}
 
 /** How long an idle hot session keeps its process. Viewing it does not reset this. */
 const WARM_MS = 10 * 60 * 1000
@@ -252,6 +252,15 @@ export class SessionSupervisor extends EventEmitter {
 
   has(key: string): boolean {
     return this.runtimes.get(this.canonical(key))?.isRunning ?? false
+  }
+
+  /** True when a live, non-stopping runtime in this supervisor currently owns `file`. */
+  hasHotSession(file: string): boolean {
+    const fileOwner = this.fileOwners.get(canonicalSessionFile(file))
+    const id = fileOwner ? this.canonical(fileOwner) : this.canonical(file)
+    const runtime = this.runtimes.get(id)
+    const activity = runtime && this.activity.get(runtime)
+    return Boolean(runtime?.isRunning && activity && !activity.stopping)
   }
 
   /** Fast check for whether a ready runtime already owns `(sessionKey, cwd, sessionFile)`. */
@@ -728,7 +737,13 @@ export class SessionSupervisor extends EventEmitter {
     return this.rename(file, name, undefined, true)
   }
 
-  async rename(file: string, name: string, handle?: FileHandle, onlyIfUnnamed = false): Promise<boolean> {
+  async rename(
+    file: string,
+    name: string,
+    handle?: FileHandle,
+    onlyIfUnnamed = false,
+    options?: { hotOnly?: boolean }
+  ): Promise<boolean> {
     const resolveTargetId = (): string => {
       const fileOwner = this.fileOwners.get(canonicalSessionFile(file))
       return fileOwner ? this.canonical(fileOwner) : this.canonical(file)
@@ -772,11 +787,13 @@ export class SessionSupervisor extends EventEmitter {
       // updates its file owners. Use the same transition guard as other RPCs.
       await this.request(id, 'set_session_name', { name }, 30_000, { sourceAction: 'session-rename' })
       renamed = true
+    } else if (options?.hotOnly) {
+      return false
     } else {
       try {
         renamed = await this.withSessionFileMutation(file, () => appendSessionName(file, name, handle, onlyIfUnnamed))
       } catch (error) {
-        if (error instanceof SessionFileLockError) return false
+        if (onlyIfUnnamed && error instanceof SessionFileLockError) return false
         throw error
       }
     }

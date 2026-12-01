@@ -111,6 +111,14 @@ export function isRpcCommandError(error: unknown): boolean {
   )
 }
 
+/** Format child exit status without leaking literal `code null` / `signal null`. */
+export function formatProcessExit(code: number | null, signal: string | null): string {
+  const parts: string[] = []
+  if (code !== null) parts.push(`code ${code}`)
+  if (signal) parts.push(`signal ${signal}`)
+  return parts.join(', ')
+}
+
 function stderrTail(line: string): string {
   const bytes = Buffer.from(line, 'utf8')
   if (bytes.length <= MAX_RPC_STDERR_TAIL_BYTES) return line
@@ -340,7 +348,8 @@ export class PiRpcClient extends EventEmitter {
       this.closed = true
       this.child = null
       this.clearWriteQueue()
-      this.failAll(new Error(`pi exited (code ${code ?? 'null'}, signal ${signal ?? 'null'})`))
+      const exitDetail = formatProcessExit(code, signal)
+      this.failAll(new Error(exitDetail ? `pi exited (${exitDetail})` : 'pi exited'))
       this.emit('exit', { code, signal, pid: child.pid })
     })
   }

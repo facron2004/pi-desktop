@@ -330,6 +330,20 @@ export class ImChannelService extends EventEmitter {
     if (!bridgeUrl || !/^https?:\/\//i.test(bridgeUrl)) return { ok: false, error: 'The bridge URL must start with http:// or https://.' }
     const listenPort = parsePort(raw.listenPort)
     if (!listenPort) return { ok: false, error: 'The listen port must be a number between 1 and 65535.' }
+    if (enabled && options.requireRegisteredWorkspace !== false) {
+      const portConflict = existing.find((item) =>
+        item.id !== id &&
+        item.kind === 'wechat' &&
+        item.enabled &&
+        item.wechat?.listenPort === listenPort
+      )
+      if (portConflict) {
+        return {
+          ok: false,
+          error: `Listen port ${listenPort} is already used by another enabled WeChat channel. Choose a different port.`
+        }
+      }
+    }
     const bridgeToken = boundedString(raw.bridgeToken, 400)
     if (!bridgeToken && !(previous?.wechat?.bridgeToken)) return { ok: false, error: "Fill in the bridge's personal token." }
     const receiveToken = boundedString(raw.receiveToken, 400) ?? previous?.wechat?.receiveToken ?? randomBytes(24).toString('base64url')
@@ -401,7 +415,10 @@ export class ImChannelService extends EventEmitter {
       // A failed start is a state, not an exception: the settings page reads it.
       next.startTask = next.adapter.start()
         .then(() => {
-          if (this.runtimes.get(id) === next) next.state = 'connected'
+          if (this.runtimes.get(id) !== next) return
+          const reported = next.adapter.state()
+          next.state = reported.state
+          next.error = reported.error
         })
         .catch((error: unknown) => {
           if (this.runtimes.get(id) !== next) return

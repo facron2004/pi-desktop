@@ -68,6 +68,22 @@ function logError(channelId: string, error: unknown): void {
   console.error(`[pi-desktop] wechat channel ${channelId}:`, message)
 }
 
+/** Turn raw Node listen errnos into actionable, user-facing port diagnostics. */
+export function formatListenError(error: unknown, port: number): Error {
+  const err = error instanceof Error ? error : new Error(String(error))
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (code === 'EADDRINUSE') {
+    return new Error(`Listen port ${port} is already in use by another app or channel. Choose a different port.`)
+  }
+  if (code === 'EACCES') {
+    return new Error(`Permission denied for listen port ${port}. Choose a port above 1024.`)
+  }
+  if (code === 'EADDRNOTAVAIL') {
+    return new Error(`Listen port ${port} could not bind to the local network address. Check your network settings or choose another port.`)
+  }
+  return err
+}
+
 export interface WechatAdapterDeps {
   fetcher?: typeof fetch
 }
@@ -228,15 +244,16 @@ export function buildWechatAdapter(
         const onStartError = (error: Error) => {
           listening.off('listening', onListening)
           if (server === listening) server = null
-          reject(error)
+          reject(formatListenError(error, config.listenPort))
         }
         const onListening = () => {
           listening.off('error', onStartError)
           listening.on('error', (error: Error) => {
             logError(channelId, error)
             if (server === listening) {
-              current = { state: 'error', error: error.message }
-              context.onState('error', error.message)
+              const formatted = formatListenError(error, config.listenPort)
+              current = { state: 'error', error: formatted.message }
+              context.onState('error', formatted.message)
             }
           })
           resolve()

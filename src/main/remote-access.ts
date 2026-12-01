@@ -331,6 +331,23 @@ function sanitizeRemoteValue(value: unknown, depth: number, budget: RemoteValueB
   return result
 }
 
+export function formatRemoteBindError(error: unknown): Error {
+  const err = error instanceof Error ? error : new Error(String(error))
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  const port = (error as { port?: number } | undefined)?.port
+  const portLabel = typeof port === 'number' && port > 0 ? ` (port ${port})` : ''
+  if (code === 'EADDRINUSE') {
+    return new Error(`Remote access could not bind its local port${portLabel} because it is already in use.`)
+  }
+  if (code === 'EACCES') {
+    return new Error(`Permission denied while starting the remote access server${portLabel}. Check firewall or port permissions.`)
+  }
+  if (code === 'EADDRNOTAVAIL') {
+    return new Error('Remote access could not bind to a local network address. Check your network connection and try again.')
+  }
+  return err
+}
+
 export class RemoteAccessService {
   private readonly stateFile: string
   private stateFingerprint: string | undefined
@@ -374,16 +391,23 @@ export class RemoteAccessService {
   async initialize(): Promise<RemoteAccessStatus> {
     this.readState()
     if (this.enabled) {
+      let started = false
       try {
         await this.startServer()
+        started = true
         const persisted = await this.persistState((current) => current)
         if (!persisted || !this.enabled) await this.stopServer()
         else this.newPairing()
       } catch (error) {
         this.enabled = false
+        this.pairing = undefined
         this.error = error instanceof Error ? error.message : String(error)
         await this.stopServer()
-        await this.persistState((current) => ({ ...current, enabled: false }))
+        // Keep the user's on-disk opt-in preference when launch fails transiently
+        // (e.g. offline before Wi-Fi associates or temporary bind failure).
+        if (started) {
+          await this.persistState((current) => ({ ...current, enabled: false }))
+        }
       }
     }
     return this.status()
@@ -668,7 +692,7 @@ export class RemoteAccessService {
     const listening = new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => {
         server.off('listening', onListening)
-        reject(error)
+        reject(formatRemoteBindError(error))
       }
       const onListening = () => {
         server.off('error', onError)
