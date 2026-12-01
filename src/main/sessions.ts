@@ -844,8 +844,9 @@ async function* readJsonlRecords(
         if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === CR) {
           lineBuf = lineBuf.subarray(0, lineBuf.length - 1)
         }
+        const decoded = lineBuf.toString('utf8')
         yield {
-          line: lineBuf.toString('utf8'),
+          line: recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded,
           startOffset: recordStart,
           endOffset: recordEnd,
           terminated: true
@@ -862,8 +863,9 @@ async function* readJsonlRecords(
       if (finalLine.length > 0 && finalLine[finalLine.length - 1] === CR) {
         finalLine = finalLine.subarray(0, finalLine.length - 1)
       }
+      const decoded = finalLine.toString('utf8')
       yield {
-        line: finalLine.toString('utf8'),
+        line: bufferStartOffset === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded,
         startOffset: bufferStartOffset,
         endOffset: bufferStartOffset + pendingLength,
         terminated: false
@@ -1175,7 +1177,7 @@ export async function getSessionMeta(
 }
 
 function parseSessionTreeEntry(raw: string): TreeEntry | undefined {
-  const line = raw.trim()
+  const line = raw.replace(/^\uFEFF/, '').trim()
   if (!line) return
   try {
     const parsed = JSON.parse(line) as TreeEntry
@@ -1185,19 +1187,49 @@ function parseSessionTreeEntry(raw: string): TreeEntry | undefined {
   }
 }
 
-function activeBranch(lines: string[], leafId?: string): TreeEntry[] {
+function activeBranchWithDiagnostics(
+  lines: string[],
+  leafId?: string,
+  allowUnambiguousRecovery = true
+): { branch: TreeEntry[]; historyTruncated: boolean } {
   const entries: TreeEntry[] = []
-  for (const line of lines) {
-    const entry = parseSessionTreeEntry(line)
-    if (entry && entry.type !== 'session') entries.push(entry)
+  let skippedCorruptLines = 0
+  for (const raw of lines) {
+    const trimmed = raw.replace(/^\uFEFF/, '').trim()
+    if (!trimmed) continue
+    const entry = parseSessionTreeEntry(trimmed)
+    if (!entry) {
+      skippedCorruptLines += 1
+      continue
+    }
+    if (entry.type !== 'session') entries.push(entry)
   }
-  return branchFromEntries(entries, leafId)
+  return branchFromEntriesWithDiagnostics(entries, {
+    leafId,
+    skippedCorruptLines,
+    allowUnambiguousRecovery
+  })
 }
 
-/** Active-branch entries, leaf first in the walk and then reversed into order. */
-function branchFromEntries(entries: TreeEntry[], leafId?: string): TreeEntry[] {
+function activeBranch(lines: string[], leafId?: string): TreeEntry[] {
+  return activeBranchWithDiagnostics(lines, leafId).branch
+}
+
+/**
+ * Active-branch entries, leaf first in the walk and then reversed into order.
+ *
+ * When unparseable JSONL lines broke the active parent chain, flag
+ * `historyTruncated: true` so the UI warns the reader instead of silently
+ * dropping earlier turns, and stitch unambiguous linear preceding history when
+ * no alternate branch exists.
+ */
+function branchFromEntriesWithDiagnostics<T extends BaseEntry>(
+  entries: T[],
+  options: { leafId?: string; skippedCorruptLines?: number; allowUnambiguousRecovery?: boolean } = {}
+): { branch: T[]; historyTruncated: boolean } {
+  const { leafId, skippedCorruptLines = 0, allowUnambiguousRecovery = true } = options
   const parentIds = new Set<string>()
-  const byId = new Map<string, TreeEntry>()
+  const byId = new Map<string, T>()
   for (const entry of entries) {
     if (!entry.id) continue
     byId.set(entry.id, entry)
@@ -1210,16 +1242,47 @@ function branchFromEntries(entries: TreeEntry[], leafId?: string): TreeEntry[] {
     }
     leaf ??= entries.at(-1)
   }
-  const branch: TreeEntry[] = []
   const seen = new Set<string>()
-  let cursor = leaf
-  while (cursor && cursor.id && !seen.has(cursor.id)) {
-    seen.add(cursor.id)
-    branch.push(cursor)
-    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
+  const walkFrom = (start: T | undefined): T[] => {
+    const segment: T[] = []
+    let cursor = start
+    while (cursor && cursor.id && !seen.has(cursor.id)) {
+      seen.add(cursor.id)
+      segment.push(cursor)
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
+    }
+    segment.reverse()
+    return segment
   }
-  branch.reverse()
-  return branch
+  const branch = walkFrom(leaf)
+
+  let historyTruncated = false
+  if (skippedCorruptLines > 0) {
+    while (branch.length > 0) {
+      const head = branch[0]!
+      if (!head.parentId || byId.has(head.parentId)) break
+      historyTruncated = true
+      if (!allowUnambiguousRecovery) break
+      const headIndex = entries.indexOf(head)
+      if (headIndex <= 0) break
+      const precedingLeaves: T[] = []
+      for (let index = 0; index < headIndex; index += 1) {
+        const candidate = entries[index]!
+        if (!candidate.id || seen.has(candidate.id)) continue
+        if (!parentIds.has(candidate.id)) precedingLeaves.push(candidate)
+      }
+      if (precedingLeaves.length !== 1) break
+      const recovered = walkFrom(precedingLeaves[0])
+      if (recovered.length === 0) break
+      branch.unshift(...recovered)
+    }
+  }
+  return { branch, historyTruncated }
+}
+
+/** Active-branch entries, leaf first in the walk and then reversed into order. */
+function branchFromEntries(entries: TreeEntry[], leafId?: string): TreeEntry[] {
+  return branchFromEntriesWithDiagnostics(entries, { leafId }).branch
 }
 
 async function readEarlierBranch(
@@ -1498,6 +1561,8 @@ export interface SessionConversationRead {
   externalContext: boolean
   contextChecked: boolean
   taskMode?: SessionTaskMode
+  /** True when corrupt JSONL lines broke the active branch chain during parse. */
+  historyTruncated?: boolean
 }
 
 export interface SessionConversationWindowRead extends SessionConversationRead {
@@ -1550,7 +1615,7 @@ export async function readSessionConversation(
       externalContext: cached.externalContext,
       contextChecked: cached.contextChecked,
       ...(cached.taskMode ? { taskMode: cached.taskMode } : {}),
-      historyTruncated: fileStats.size > MAX_SESSION_BYTES
+      historyTruncated: Boolean(cached.historyTruncated) || fileStats.size > MAX_SESSION_BYTES
     }
   }
   if (cached) deleteCachedSessionMessages(key)
@@ -1614,7 +1679,8 @@ export async function readSessionConversation(
       historyTruncated: windowStart > 0
     }
   }
-  let branch = activeBranch(lines)
+  const resolved = activeBranchWithDiagnostics(lines, undefined, windowStart === 0)
+  let branch = resolved.branch
   let messages = messagesFromBranch(branch)
   const missingParent = branch[0]?.parentId
   if (!messages.length && windowStart > 0 && missingParent) {
@@ -1628,9 +1694,16 @@ export async function readSessionConversation(
     hasExternalContextChecked(branch) || (fileStats.size <= MAX_SESSION_BYTES && !hasLocalToolCall(branch))
   )
   const taskMode = taskModeFromBranch(branch)
-  const conversation = { messages, externalContext, contextChecked, ...(taskMode ? { taskMode } : {}) }
+  const historyTruncated = windowStart > 0 || resolved.historyTruncated
+  const conversation = {
+    messages,
+    externalContext,
+    contextChecked,
+    ...(taskMode ? { taskMode } : {}),
+    ...(resolved.historyTruncated ? { historyTruncated: true } : {})
+  }
   cacheSessionMessages(file, { size: fileStats.size, mtimeMs: fileStats.mtimeMs, identity }, conversation)
-  return { ...conversation, historyTruncated: windowStart > 0 }
+  return { ...conversation, historyTruncated }
 }
 
 export async function readSessionMessages(
@@ -1952,16 +2025,18 @@ export async function parseSession(
   const entries: BaseEntry[] = []
   let lastEntryTimestamp: string | undefined
   let scannedLines = 0
+  let skippedCorruptLines = 0
 
   for await (const raw of readJsonlLines(file, MAX_SESSION_BYTES, 0, false, handle)) {
     scannedLines += 1
     if (scannedLines % 256 === 0) await yieldToEventLoop()
-    const line = raw.trim()
+    const line = raw.replace(/^\uFEFF/, '').trim()
     if (!line) continue
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
     } catch {
+      skippedCorruptLines += 1
       continue
     }
     if (!parsed || typeof parsed !== 'object') continue
@@ -2011,32 +2086,10 @@ export async function parseSession(
 
   if (!header) return null
 
-  const parentIds = new Set<string>()
-  const byId = new Map<string, BaseEntry>()
-  for (const entry of entries) {
-    if (!entry.id) continue
-    byId.set(entry.id, entry)
-    if (entry.parentId) parentIds.add(entry.parentId)
-  }
-
-  // The leaf is the newest entry that is not the parent of another entry.
-  let leaf: BaseEntry | null = null
-  for (const entry of entries) {
-    if (!entry.id) continue
-    if (!parentIds.has(entry.id)) leaf = entry
-  }
-  if (!leaf) leaf = entries[entries.length - 1] ?? null
-
-  // Walk from the leaf back to the root to recover the active branch.
-  const branch: BaseEntry[] = []
-  const seen = new Set<string>()
-  let cursor: BaseEntry | null = leaf
-  while (cursor && cursor.id && !seen.has(cursor.id)) {
-    seen.add(cursor.id)
-    branch.push(cursor)
-    cursor = cursor.id ? byId.get(cursor.parentId ?? '') ?? null : null
-  }
-  branch.reverse()
+  const { branch, historyTruncated: truncatedByCorruption } = branchFromEntriesWithDiagnostics(entries, {
+    skippedCorruptLines,
+    allowUnambiguousRecovery: true
+  })
   // Decouple background metadata scans (listSessions, startupScan) from
   // evicting active conversations out of the 12-entry sessionMessagesCache.
   if (cacheMessages) {
@@ -2050,7 +2103,8 @@ export async function parseSession(
         messages: messagesFromBranch(branch),
         externalContext,
         contextChecked,
-        ...(taskMode ? { taskMode } : {})
+        ...(taskMode ? { taskMode } : {}),
+        ...(truncatedByCorruption ? { historyTruncated: true } : {})
       })
     } else {
       deleteCachedSessionMessages(canonicalSessionFile(file))

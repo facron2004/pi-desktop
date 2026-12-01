@@ -189,6 +189,12 @@ export interface IpcContext {
   sideChatBridge?: SideChatBridgeServer
   /** Rebuild the tray after a setting that changes it. Optional for tests. */
   syncTray?: () => void
+  /** Rebuild the native application menu after a language change. Optional for tests. */
+  syncMenu?: () => void
+  /** Reveal/focus the main window, reloading if it crashed while hidden or recreating on macOS. */
+  revealWindow?: () => void
+  /** Send to the main window or queue until `app:startup-ready` when reloading/recreating. */
+  deliverToWindow?: (channel: string, payload: unknown, options?: { reveal?: boolean }) => void
 }
 
 /**
@@ -1037,7 +1043,7 @@ function runNpmCommand(
         finish(undefined, { stdout, stderr })
         return
       }
-      const detail = stderr.trim() || stdout.trim()
+      const detail = summarizeNpmError(stderr, stdout)
       finish(new Error(detail || `npm ${args[0]} exited with ${code ?? signal ?? 'no status'}`))
     })
 
@@ -1045,12 +1051,29 @@ function runNpmCommand(
       if (settled) return
       timedOut = true
       killProcessTree(child, () => {
-        const detail = stderr.trim() || stdout.trim()
+        const detail = summarizeNpmError(stderr, stdout)
         const message = `npm ${args[0]} timed out after ${timeoutMs}ms`
         finish(new Error(detail ? `${message}\n${detail}` : message))
       })
     }, timeoutMs)
   })
+}
+
+/** Extract concise npm error lines instead of flooding Settings with 4 KB of `npm http` noise. */
+export function summarizeNpmError(stderr: string, stdout = ''): string {
+  const raw = stderr.trim() || stdout.trim()
+  if (!raw) return ''
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  const errorLines = lines.filter((line) =>
+    /^npm (?:error|ERR!)\b/i.test(line) &&
+    !/^npm (?:error|ERR!)\s*$/i.test(line) &&
+    !/A complete log of this run can be found/i.test(line)
+  )
+  const chosen = errorLines.length > 0
+    ? errorLines.slice(0, 4)
+    : lines.filter((line) => !/^npm (?:http|notice|verb|timing|sill)\b/i.test(line)).slice(-4)
+  const text = (chosen.length > 0 ? chosen : lines.slice(-3)).join('\n')
+  return text.length > 500 ? `${text.slice(0, 499)}…` : text
 }
 
 /**
@@ -1843,6 +1866,7 @@ export function registerIpc(context: IpcContext): void {
       }
     }
     if ('trayPersistent' in patch || 'language' in patch || 'theme' in patch) context.syncTray?.()
+    if ('language' in patch) context.syncMenu?.()
     // Other saves can finish while this request is waiting for Pi's settings.
     return 'thinkingLevel' in patch ? settings.get() : next
   })
@@ -2169,7 +2193,14 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('sessions:rename', async (_event, file: string, name: string) => {
     if (typeof name !== 'string') return false
     const opened = await openSessionFile(file, resolveSessionRoots(settings.get().externalChatFolder), true)
-    if (!opened) return false
+    if (!opened) {
+      // Allow hot live conversations owned by the supervisor (not yet flushed
+      // to disk) to rename over RPC without bypassing FileHandle checks on disk.
+      if (typeof file === 'string' && supervisor.hasHotSession?.(file)) {
+        return await supervisor.rename(file, name, undefined, false, { hotOnly: true })
+      }
+      return false
+    }
     try {
       return await supervisor.rename(opened.target, name, opened.handle)
     } finally {
@@ -3566,7 +3597,8 @@ export function bridgeRuntime(context: IpcContext): void {
     if (!settled && !needsInput) return
 
     const preferences = settings.getCached()
-    if (!window || window.isDestroyed() || window.isFocused() || preferences.desktopNotifications === false) return
+    const canNotify = Boolean(context.revealWindow || (window && !window.isDestroyed()))
+    if (!canNotify || (window && !window.isDestroyed() && window.isFocused()) || preferences.desktopNotifications === false) return
 
     const chinese = preferences.language === 'zh-CN'
     let heading: string
@@ -3580,19 +3612,40 @@ export function bridgeRuntime(context: IpcContext): void {
         : completion?.body || heading
     } else {
       const ask = String(event.title ?? event.message ?? '').trim()
-      heading = ask || 'Needs your input'
-      body = ask ? `Needs your input: ${ask}` : heading
+      const needsInputLabel = chinese ? '需要你的输入' : 'Needs your input'
+      heading = ask || needsInputLabel
+      body = ask
+        ? (chinese ? `需要你的输入：${ask}` : `Needs your input: ${ask}`)
+        : needsInputLabel
     }
 
     void describeNotificationSession(sessionKey).then((name) => {
-      if (window.isDestroyed() || window.isFocused() || settings.getCached().desktopNotifications === false) return
-      showDesktopNotification(window, {
+      const currentWindow = activeWindow()
+      if (
+        (currentWindow && !currentWindow.isDestroyed() && currentWindow.isFocused()) ||
+        settings.getCached().desktopNotifications === false
+      ) return
+      if (!context.revealWindow && (!currentWindow || currentWindow.isDestroyed())) return
+      showDesktopNotification(currentWindow, {
         title: name || heading,
         body,
-        onActivate: () => sendToWindow(window, 'notification:open', { sessionKey }),
+        revealWindow: context.revealWindow,
+        onActivate: () => {
+          if (context.deliverToWindow) {
+            context.deliverToWindow('notification:open', { sessionKey }, { reveal: true })
+          } else {
+            sendToWindow(activeWindow(), 'notification:open', { sessionKey })
+          }
+        },
         reply: settled ? {
           placeholder: chinese ? '回复此对话…' : 'Reply to this conversation…',
-          submit: (reply) => sendToWindow(window, 'notification:open', { sessionKey, reply })
+          submit: (reply) => {
+            if (context.deliverToWindow) {
+              context.deliverToWindow('notification:open', { sessionKey, reply }, { reveal: false })
+            } else {
+              sendToWindow(activeWindow(), 'notification:open', { sessionKey, reply })
+            }
+          }
         } : undefined
       })
     })

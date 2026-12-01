@@ -23,7 +23,7 @@ import type {
   SessionRuntimeRole
 } from '@shared/types'
 import { resolvePiLaunch } from './locate'
-import { PiRpcClient } from './rpc-client'
+import { formatProcessExit, PiRpcClient } from './rpc-client'
 import { buildRpcArgs } from './rpc-args'
 import { canAutoApprove, parseToolApproval, permissionExtension } from './permissions'
 import { ensurePatientRetrySettingsAsync } from './retry-policy'
@@ -542,11 +542,9 @@ export class PiRuntime extends EventEmitter {
         return { ok: false }
       }
       const message = error instanceof Error ? error.message : String(error)
-      // Pi usually explains itself on stderr before it gives up.
-      const tail = client.stderrTail
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .slice(-2)
+      // Pi usually explains itself on stderr before it gives up; prefer real
+      // error lines over trailing stack frames.
+      const tail = summarizeStderr(client.stderrTail, 2)
       if (this.client === client) this.client = null
       await this.dispose(client)
       if (generation !== this.generation) return { ok: false }
@@ -933,11 +931,27 @@ export async function cleanupStaticExtensionCache(): Promise<void> {
   await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})))
 }
 
-function describeExit(stderr: string[], code: number | null, signal: string | null): string {
-  const tail = stderr
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(-3)
-  const reason = `pi stopped unexpectedly (code ${code}, signal ${signal})`
+/** Prefer real error lines over trailing stack frames when explaining a Pi crash. */
+export function summarizeStderr(stderr: readonly string[], maxLines = 2): string[] {
+  const trimmed = stderr.map((line) => line.trim()).filter(Boolean)
+  if (trimmed.length === 0) return []
+  const nonStack = trimmed.filter((line) =>
+    !/^at\s+/.test(line) &&
+    !/^Node\.js\s+v\d/i.test(line) &&
+    !/^\^+$/.test(line)
+  )
+  const errorLines = nonStack.filter((line) =>
+    /^(?:[A-Za-z]*Error|FATAL|Exception|ERR_[\w]+):/i.test(line) ||
+    /\b(?:Error|EACCES|ENOENT|EISDIR|ECONNREFUSED|EADDRINUSE):/i.test(line)
+  )
+  if (errorLines.length > 0) return errorLines.slice(-maxLines)
+  if (nonStack.length > 0) return nonStack.slice(-maxLines)
+  return trimmed.slice(-maxLines)
+}
+
+export function describeExit(stderr: string[], code: number | null, signal: string | null): string {
+  const tail = summarizeStderr(stderr, 3)
+  const detail = formatProcessExit(code, signal)
+  const reason = detail ? `pi stopped unexpectedly (${detail})` : 'pi stopped unexpectedly'
   return tail.length > 0 ? `${reason}: ${tail.join(' ')}` : reason
 }

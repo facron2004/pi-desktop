@@ -4,7 +4,22 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { applyPatch, readCommitDetail, readCommitFileDiff, readCommitWorktreeDiff, readFileDiff, readPatch, readStatus, revertFile, stageFile, unstageFile } from '../src/main/git'
+import {
+  applyPatch,
+  commitWorkingTree,
+  formatGitFailure,
+  isMissingInHeadError,
+  isNotGitRepositoryError,
+  readCommitDetail,
+  readCommitFileDiff,
+  readCommitWorktreeDiff,
+  readFileDiff,
+  readPatch,
+  readStatus,
+  revertFile,
+  stageFile,
+  unstageFile
+} from '../src/main/git'
 
 function fixture(): { root: string; git: (...args: string[]) => string; cleanup: () => void } {
   const temp = realpathSync(os.tmpdir())
@@ -288,6 +303,65 @@ test('readCommitWorktreeDiff reads the renamed post-commit path and async applyP
     assert.equal((await applyPatch(root, patch.text, true)).ok, true)
     const reverted = await readCommitWorktreeDiff(root, renameCommit, 'after-rename.txt')
     assert.equal(reverted?.newText.replace(/\r\n/g, '\n'), 'line 1\nline 2\n')
+  } finally {
+    cleanup()
+  }
+})
+
+test('git error classification distinguishes non-repo folders from operational failures and staged additions', async () => {
+  // Plain non-repo folder preserves AGENTS.md non-repo contract (isRepo: false, no operational error).
+  const plainDir = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'pi-desktop-non-repo-'))
+  try {
+    const status = await readStatus(plainDir)
+    assert.equal(status.isRepo, false)
+    assert.equal(status.error, undefined)
+
+    const committed = await commitWorkingTree(plainDir, 'msg', true)
+    assert.equal(committed.ok, false)
+    assert.equal(committed.error, 'This folder is not a git repository.')
+
+    const diff = await readFileDiff(plainDir, 'missing.txt')
+    assert.equal(diff.error, 'This folder is not a git repository.')
+  } finally {
+    rmSync(plainDir, { recursive: true, force: true })
+  }
+
+  // Operational child-process errors are normalized into clear messages.
+  assert.match(formatGitFailure({ code: 'ENOENT', message: 'spawn git ENOENT' }), /Git is not installed/i)
+  assert.match(formatGitFailure({ killed: true, signal: 'SIGTERM', stderr: '', message: 'Command failed: git -C /repo push' }), /Git timed out/i)
+  assert.match(formatGitFailure({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', stderr: '' }), /size limit/i)
+  assert.equal(formatGitFailure({ code: 128, stderr: '', message: 'Command failed: git -C /repo push' }), '')
+  assert.equal(isNotGitRepositoryError('fatal: not a git repository (or any of the parent directories): .git'), true)
+  assert.equal(isNotGitRepositoryError('fatal: detected dubious ownership in repository at /repo'), false)
+  assert.equal(isMissingInHeadError("fatal: path 'new.txt' exists on disk, but not in 'HEAD'"), true)
+  assert.equal(isMissingInHeadError("fatal: invalid object name 'HEAD'."), true)
+  assert.equal(isMissingInHeadError('Git timed out while reading the repository.'), false)
+
+  // Staged brand-new files in both unborn and committed repos still read cleanly without error.
+  const { root, git, cleanup } = fixture()
+  try {
+    writeFileSync(path.join(root, 'unborn-staged.txt'), 'hello\n')
+    git('add', 'unborn-staged.txt')
+    const unbornDiff = await readFileDiff(root, 'unborn-staged.txt')
+    assert.equal(unbornDiff.error, undefined)
+    assert.equal(unbornDiff.oldText, '')
+    assert.equal(unbornDiff.newText, 'hello\n')
+
+    git('commit', '-qm', 'initial')
+    writeFileSync(path.join(root, 'staged-new.txt'), 'world\n')
+    git('add', 'staged-new.txt')
+    const addedDiff = await readFileDiff(root, 'staged-new.txt')
+    assert.equal(addedDiff.error, undefined)
+    assert.equal(addedDiff.oldText, '')
+    assert.equal(addedDiff.newText, 'world\n')
+
+    // Corrupting the HEAD blob for a tracked modified file surfaces an error instead of an all-added diff.
+    const blobHash = git('rev-parse', 'HEAD:unborn-staged.txt').trim()
+    const blobFile = path.join(root, '.git', 'objects', blobHash.slice(0, 2), blobHash.slice(2))
+    rmSync(blobFile, { force: true })
+    writeFileSync(path.join(root, 'unborn-staged.txt'), 'hello modified\n')
+    const brokenDiff = await readFileDiff(root, 'unborn-staged.txt')
+    assert.ok(brokenDiff.error, 'failed git show HEAD must surface diff.error instead of an all-added diff')
   } finally {
     cleanup()
   }

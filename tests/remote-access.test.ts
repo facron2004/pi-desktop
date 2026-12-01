@@ -1310,3 +1310,36 @@ function pathKeyOf(file: string): string {
   const resolved = path.resolve(file)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
+
+test('offline startup keeps remote-access.json enabled=true so future online launches resume', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-remote-offline-'))
+  const stateFile = path.join(userData, 'remote-access.json')
+  writeFileSync(stateFile, JSON.stringify({ enabled: true, devices: [] }))
+  const service = new RemoteAccessService({
+    userData,
+    uiDirectory: userData,
+    settings: { get: () => ({ workspaces: [] }) } as never,
+    supervisor: new EventEmitter() as never,
+    customInstructions: () => undefined
+  })
+  const internals = service as unknown as {
+    startServer: () => Promise<void>
+    stopServer: () => Promise<void>
+  }
+  internals.startServer = async () => {
+    throw new Error('No private IPv4 network address is available.')
+  }
+
+  try {
+    const status = await service.initialize()
+    assert.equal(status.enabled, false)
+    assert.equal(status.error, 'No private IPv4 network address is available.')
+    assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), {
+      enabled: true,
+      devices: []
+    }, 'transient offline launch failure must not overwrite enabled=true on disk')
+  } finally {
+    await service.dispose().catch(() => {})
+    rmSync(userData, { recursive: true, force: true })
+  }
+})

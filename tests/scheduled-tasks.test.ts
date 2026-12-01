@@ -2381,3 +2381,49 @@ test('a dirty task form asks before the pane moves on', () => {
   assert.match(source, /onClick=\{requestCloseDetail\}/)
   assert.match(source, /if \(blockedSwitch\) runBlockedSwitch\(\)/)
 })
+
+test('re-enabling a paused recurring task advances past stale occurrences instead of firing a catch-up run', async (t) => {
+  const start = new Date(2026, 4, 10, 9, 0, 0).getTime()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-reenable-'))
+  const supervisor = new CompletingSupervisor()
+  const service = new ScheduledTaskService({
+    userData,
+    settings: { get: () => ({ workspaces: [{ id: 'project', path: userData }] }) } as unknown as SettingsStore,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined
+  })
+
+  try {
+    const [created] = service.create({
+      title: 'Daily morning summary',
+      prompt: 'Summarize changes',
+      workspaceId: 'project',
+      schedule: { kind: 'daily', time: '09:30' }
+    })
+    assert.equal(created.nextRunAt, new Date(2026, 4, 10, 9, 30, 0).getTime())
+
+    const [disabled] = service.setEnabled(created.id, false)
+    assert.equal(disabled.enabled, false)
+    assert.equal(disabled.nextRunAt, undefined)
+
+    // Even if a legacy disk snapshot still had a stale past nextRunAt while disabled,
+    // re-enabling hours later must schedule the next future occurrence, not fire immediately.
+    const file = path.join(userData, 'scheduled-tasks.json')
+    const disk = JSON.parse(readFileSync(file, 'utf8')) as Array<Record<string, unknown>>
+    disk[0].nextRunAt = new Date(2026, 4, 10, 9, 30, 0).getTime()
+    writeFileSync(file, JSON.stringify(disk))
+
+    t.mock.timers.setTime(new Date(2026, 4, 10, 15, 0, 0).getTime())
+    const [reenabled] = service.setEnabled(created.id, true)
+    assert.equal(reenabled.enabled, true)
+    assert.equal(reenabled.nextRunAt, new Date(2026, 4, 11, 9, 30, 0).getTime())
+
+    t.mock.timers.tick(500)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(supervisor.ensureCalls, 0, 're-enabling a paused task must not trigger an immediate catch-up run')
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})

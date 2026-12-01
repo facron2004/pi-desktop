@@ -487,12 +487,26 @@ export function ReviewView({
           {t('Reading the working tree…')}
         </div>
       ) : !git.isRepo ? (
-        <div className="review__empty">
-          <p>{t('This folder is not a git repository.')}</p>
-          <p className="review__empty-hint">
-            {t('Open a project that git tracks to review its changes here.')}
-          </p>
-        </div>
+        git.error ? (
+          <div className="review__empty">
+            <p>{t(git.error)}</p>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={refreshing}
+              onClick={() => void refresh()}
+            >
+              {t('Try again')}
+            </button>
+          </div>
+        ) : (
+          <div className="review__empty">
+            <p>{t('This folder is not a git repository.')}</p>
+            <p className="review__empty-hint">
+              {t('Open a project that git tracks to review its changes here.')}
+            </p>
+          </div>
+        )
       ) : git.clean ? (
         <div className="review__empty">
           <p>{t('The working tree is clean.')}</p>

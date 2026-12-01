@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import path from 'node:path'
 
 export interface ShellSpec {
   file: string
@@ -12,7 +13,17 @@ export interface ShellSpec {
  * The labels are what the terminal header shows; the executable is resolved
  * here because the renderer never touches the filesystem or the process list.
  */
-export function resolveShellSpec(value: string | undefined): ShellSpec {
+export function resolveShellSpec(
+  value: string | undefined,
+  platform: NodeJS.Platform = process.platform
+): ShellSpec {
+  if (platform !== 'win32') {
+    const fallback = platform === 'darwin' ? '/bin/zsh' : '/bin/bash'
+    const configured = process.env.SHELL?.trim()
+    const file = configured || fallback
+    const label = path.posix.basename(file) || 'Shell'
+    return { file, args: [], label }
+  }
   switch (value) {
     case 'cmd':
       return { file: process.env.ComSpec || 'cmd.exe', args: [], label: 'Command Prompt' }

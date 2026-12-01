@@ -10,7 +10,7 @@ import {
   type ChannelAdapterContext
 } from '../src/main/channels/im-channel-service'
 import { createFeishuAdapter } from '../src/main/channels/feishu-core'
-import { buildWechatAdapter, WECHAT_HTTP_LIMITS } from '../src/main/channels/wechat'
+import { buildWechatAdapter, formatListenError, WECHAT_HTTP_LIMITS } from '../src/main/channels/wechat'
 import { parseMultipartTextFields } from '../src/main/channels/multipart'
 import type { ImChannelConfig } from '../src/shared/types'
 
@@ -528,4 +528,106 @@ test('event ids survive a restart so a re-pushed instruction cannot run twice', 
   assert.equal(adapterAgain.contexts[0].rememberInbound?.('om_restart'), false)
   assert.equal(adapterAgain.contexts[0].rememberInbound?.('om_new'), true)
   await second.instance.dispose()
+})
+
+test('ImChannelService preserves Feishu connecting/error state when start() resolves before handshake', async (t) => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-im-feishu-state-'))
+  t.after(() => rmSync(userData, { recursive: true, force: true }))
+  let ready: (() => void) | undefined
+  let failBeforeResolve = false
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => ({ running: false, waitingForInput: false, cwd: 'C:/project', externalContext: false }),
+    ensure: async () => ({ ok: true }),
+    request: async () => ({}),
+    stop: async () => {},
+    respondUi: () => {}
+  })
+  const instance = new ImChannelService({
+    userData,
+    settings: {
+      get: () => ({ workspaces: [{ id: 'ws-1', name: 'Project', path: 'C:/project' }] }),
+      getRegisteredWorkspaces: () => [{ id: 'ws-1', name: 'Project', path: 'C:/project' }]
+    } as never,
+    supervisor: supervisor as never,
+    customInstructions: () => undefined,
+    createAdapter: (channel, context) => createFeishuAdapter(channel, context, {
+      createClient: () => ({ sendText: async () => {} }),
+      createWsClient: () => ({
+        async start(_onMessage, handlers) {
+          ready = handlers?.onReady
+          if (failBeforeResolve) handlers?.onError(new Error('invalid app credentials'))
+        },
+        close() {}
+      })
+    })
+  })
+
+  await instance.save(FEISHU)
+  // Wait for startTask microtasks to settle.
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(instance.status()[0]?.state, 'connecting', 'must not force connected before onReady')
+  assert.equal((await instance.test('channel-1')).ok, false)
+
+  ready?.()
+  assert.equal(instance.status()[0]?.state, 'connected')
+  assert.equal((await instance.test('channel-1')).ok, true)
+
+  // If onError fires before start() resolves, the service must keep 'error' and its reason.
+  failBeforeResolve = true
+  await instance.save({ ...FEISHU, feishu: { ...FEISHU.feishu!, appId: 'cli_bad' } })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(instance.status()[0]?.state, 'error')
+  assert.match(instance.status()[0]?.error ?? '', /invalid app credentials/)
+  await instance.dispose()
+})
+
+test('WeChat channels reject duplicate enabled listen ports and translate raw bind errnos', async (t) => {
+  const adapter = fakeAdapter()
+  const { instance } = service(t, adapter)
+  const wechatBase: ImChannelConfig = {
+    id: 'wx-1',
+    kind: 'wechat',
+    enabled: true,
+    binding: { workspaceId: 'ws-1', sessionId: 's-1' },
+    wechat: {
+      bridgeUrl: 'http://127.0.0.1:3001',
+      bridgeToken: 'bridge-secret',
+      listenPort: 8740,
+      receiveToken: 'recv-1',
+      sendTo: '',
+      sendToIsRoom: false
+    }
+  }
+  await instance.save(wechatBase)
+
+  await assert.rejects(
+    () => instance.save({
+      ...wechatBase,
+      id: 'wx-2',
+      wechat: { ...wechatBase.wechat!, listenPort: 8740, receiveToken: 'recv-2' }
+    }),
+    /Listen port 8740 is already used by another enabled WeChat channel/
+  )
+
+  // Updating the same channel on its own port succeeds, and a disabled channel may keep the default port.
+  await instance.save({ ...wechatBase, wechat: { ...wechatBase.wechat!, sendTo: 'Alice' } })
+  await instance.save({
+    ...wechatBase,
+    id: 'wx-disabled',
+    enabled: false,
+    wechat: { ...wechatBase.wechat!, listenPort: 8740, receiveToken: 'recv-3' }
+  })
+  // Enabling a second channel on a distinct port succeeds.
+  await instance.save({
+    ...wechatBase,
+    id: 'wx-2',
+    enabled: true,
+    wechat: { ...wechatBase.wechat!, listenPort: 8741, receiveToken: 'recv-2' }
+  })
+
+  const makeErrno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`listen ${code}`), { code })
+  assert.match(formatListenError(makeErrno('EADDRINUSE'), 8740).message, /8740.*already in use/i)
+  assert.match(formatListenError(makeErrno('EACCES'), 80).message, /Permission denied.*80.*1024/i)
+  assert.match(formatListenError(makeErrno('EADDRNOTAVAIL'), 8740).message, /8740.*could not bind/i)
+  await instance.dispose()
 })

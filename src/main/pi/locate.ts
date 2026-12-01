@@ -1,10 +1,18 @@
 import { app } from 'electron'
-import { existsSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import path from 'node:path'
 import { isNewerVersion } from '../app-updates'
 import { piCliVersionAtEntry, readPiCliOverlay } from './cli-overlay'
 
 export type PiSource = 'custom' | 'bundled' | 'path' | 'none'
+
+function isExistingFile(target: string): boolean {
+  try {
+    return statSync(target).isFile()
+  } catch {
+    return false
+  }
+}
 
 const LAUNCH_CACHE_TTL_MS = 10_000
 let cachedLaunch: { key: string; expiresAt: number; spec: PiLaunchSpec } | undefined
@@ -19,8 +27,8 @@ function launchCacheHit(key: string): PiLaunchSpec | undefined {
   if (!entry || entry.key !== key || Date.now() >= entry.expiresAt) return undefined
   const { spec } = entry
   if (spec.source === 'none') return undefined
-  if (spec.command && spec.source !== 'bundled' && !existsSync(spec.command)) return undefined
-  if (spec.prefixArgs[0] && !existsSync(spec.prefixArgs[0])) return undefined
+  if (spec.command && spec.source !== 'bundled' && !isExistingFile(spec.command)) return undefined
+  if (spec.prefixArgs[0] && !isExistingFile(spec.prefixArgs[0])) return undefined
   return { ...spec, prefixArgs: [...spec.prefixArgs], env: { ...spec.env } }
 }
 
@@ -73,7 +81,7 @@ function findShippedBundledCli(): string | null {
     path.join(app.getAppPath(), CLI_RELATIVE)
   ]
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate
+    if (isExistingFile(candidate)) return candidate
   }
   return null
 }
@@ -116,7 +124,7 @@ function findOnPath(executable: string): string | null {
     if (!dir) continue
     for (const ext of exts) {
       const candidate = path.join(dir, executable + ext)
-      if (existsSync(candidate)) return candidate
+      if (isExistingFile(candidate)) return candidate
     }
   }
   return null
@@ -162,7 +170,7 @@ export function resolvePiLaunch(customPath?: string): PiLaunchSpec {
     const target = customPath.trim()
     if (isScriptFile(target)) {
       const node = nodeSatisfiesPi() ? process.execPath : findOnPath('node')
-      if (node && existsSync(target)) {
+      if (node && isExistingFile(target)) {
         return remember({
           command: node,
           prefixArgs: [target],
@@ -171,7 +179,7 @@ export function resolvePiLaunch(customPath?: string): PiLaunchSpec {
           env: node === process.execPath ? { ...baseEnv, ELECTRON_RUN_AS_NODE: '1' } : baseEnv
         })
       }
-    } else if (existsSync(target)) {
+    } else if (isExistingFile(target)) {
       return remember({
         command: target,
         prefixArgs: [],

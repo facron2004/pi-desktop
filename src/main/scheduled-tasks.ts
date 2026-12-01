@@ -375,7 +375,7 @@ export class ScheduledTaskService extends EventEmitter {
       const normalized = validateInput(input, { allowPastOnce: !current.enabled })
       this.assertWorkspace(normalized.workspaceId)
       // Editing the task details must keep an occurrence that is already due.
-      const nextRunAt = current.nextRunAt !== undefined && sameSchedule(current.schedule, normalized.schedule)
+      const nextRunAt = current.enabled && current.nextRunAt !== undefined && sameSchedule(current.schedule, normalized.schedule)
         ? current.nextRunAt
         : current.enabled ? nextOccurrence(normalized.schedule, Date.now()) : undefined
       return tasks.map((task) => task.id === id
@@ -402,7 +402,8 @@ export class ScheduledTaskService extends EventEmitter {
   setEnabled(id: string, enabled: boolean): ScheduledTask[] {
     this.mutateTasks((tasks) => {
       const current = this.requireTask(id, tasks)
-      if (enabled && current.schedule.kind === 'once' && current.schedule.at <= Date.now()) {
+      const now = Date.now()
+      if (enabled && current.schedule.kind === 'once' && current.schedule.at <= now) {
         throw new Error('Edit this one-time task to choose a future date before enabling it.')
       }
       return tasks.map((task) => task.id === id
@@ -410,8 +411,10 @@ export class ScheduledTaskService extends EventEmitter {
             ...task,
             enabled,
             nextRunAt: enabled
-              ? (task.nextRunAt ?? nextOccurrence(task.schedule, Date.now()))
-              : task.nextRunAt
+              ? (task.nextRunAt !== undefined && task.nextRunAt > now
+                  ? task.nextRunAt
+                  : nextOccurrence(task.schedule, now))
+              : undefined
           }
         : task)
     })
