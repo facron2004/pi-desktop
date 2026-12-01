@@ -24,10 +24,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // General
   { page: 'general', label: 'Language', keywords: ['language', 'locale', 'english', 'chinese', '语言', '界面', '中文', '英文'] },
   { page: 'general', label: 'Default file opening location', keywords: ['open', 'editor', 'folder', '默认', '打开', '编辑器'] },
+  { page: 'general', label: 'Where links open', keywords: ['link', 'links', 'url', 'browser', 'external', 'in-app', '链接', '浏览器', '网址'] },
   { page: 'general', label: 'Out-of-project chat folder', keywords: ['chat folder', 'storage', '数据', '文件夹', '聊天目录'] },
   { page: 'general', label: 'Compact locally saved chat history', keywords: ['history', 'disk', 'cleanup', '历史', '磁盘', '压缩'] },
+  { page: 'general', label: 'Plugins', keywords: ['plugin', 'plugins', 'extension', 'marketplace', '插件', '扩展'] },
   { page: 'general', label: 'Keep running in the tray', keywords: ['tray', 'close', 'quit', '托盘', '关闭', '后台'] },
   { page: 'general', label: 'Computer Use', keywords: ['computer', 'screen', 'mouse', 'desktop', '电脑', '屏幕', '鼠标'] },
+  { page: 'general', label: 'Trust project-local extensions and settings', keywords: ['trust', 'safety', 'security', 'project', 'extension', 'local', 'mcp', '信任', '安全', '项目安全', '本地扩展'] },
   { page: 'general', label: 'Plain text editor', keywords: ['plain text', 'markdown', 'editor', '纯文本', '编辑器'] },
   { page: 'general', label: 'Show context window usage', keywords: ['context', 'usage', 'ring', '上下文', '用量'] },
   { page: 'general', label: 'Send shortcut', keywords: ['enter', 'ctrl enter', 'send', '发送', '回车'] },
@@ -35,7 +38,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'general', label: 'Agent environment', keywords: ['windows', 'native', 'environment', '环境', '原生'] },
   // Agent and conversation
   { page: 'agent', label: 'Default model', keywords: ['model', 'provider', '模型', '提供商'] },
-  { page: 'agent', label: 'Default permission', keywords: ['permission', 'approval', 'tools', '权限', '批准', '审批'] },
+  { page: 'agent', label: 'Default permission', keywords: ['permission', 'approval', 'tools', 'full access', 'yolo', '权限', '批准', '审批', '完全访问'] },
   { page: 'agent', label: 'Default reasoning effort', keywords: ['reasoning', 'thinking', 'effort', '推理', '思考', '强度'] },
   { page: 'agent', label: 'Default plan mode', keywords: ['plan', 'plan mode', '计划', '计划模式'] },
   { page: 'agent', label: 'Subagent model', keywords: ['subagent', 'child', 'delegate', '子智能体', '子代理', '委派'] },
@@ -44,7 +47,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'agent', label: 'Auto-fold the working process', keywords: ['fold', 'process', 'tools', '折叠', '过程', '工具'] },
   { page: 'agent', label: 'Tool call summary', keywords: ['tool', 'summary', 'group', '工具', '汇总', '合并'] },
   { page: 'agent', label: 'Auto-generate title', keywords: ['title', 'name', 'rename', '标题', '命名'] },
-  { page: 'agent', label: 'Enable full access?', keywords: ['full access', 'permission', 'yolo', '完全访问', '权限'] },
   // Models
   { page: 'models', label: 'Add provider', keywords: ['provider', 'api', 'key', 'base url', '提供商', '接口', '密钥'] },
   { page: 'models', label: 'Providers', keywords: ['provider', 'model list', '提供商', '模型列表'] },
@@ -55,6 +57,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // Appearance
   { page: 'appearance', label: 'Mode', keywords: ['theme', 'dark', 'light', 'system', '模式', '深色', '浅色', '跟随系统'] },
   { page: 'appearance', label: 'Theme', keywords: ['theme', 'preset', 'palette', '主题', '预设', '配色'] },
+  { page: 'appearance', label: 'Export theme', keywords: ['export', 'theme', 'json', 'share', '导出', '主题'] },
+  { page: 'appearance', label: 'Copy theme', keywords: ['copy', 'theme', 'json', 'clipboard', '复制', '主题'] },
   { page: 'appearance', label: 'Accent color', keywords: ['accent', 'color', '强调色', '颜色'] },
   { page: 'appearance', label: 'Background', keywords: ['background', 'canvas', '背景'] },
   { page: 'appearance', label: 'Foreground', keywords: ['foreground', 'text', '前景', '文字颜色'] },
@@ -63,6 +67,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'appearance', label: 'Text size', keywords: ['font size', 'scale', '字号', '字体大小', '缩放'] },
   { page: 'appearance', label: 'Diff layout', keywords: ['diff', 'unified', 'split', '差异', '并排', '统一'] },
   { page: 'appearance', label: 'Desktop notifications', keywords: ['notification', 'notify', '通知', '提醒'] },
+  { page: 'appearance', label: 'Reset to default settings', keywords: ['reset', 'reset appearance', 'default', 'appearance', 'restore', '重置', '恢复默认', '外观'] },
   // Usage
   { page: 'usage', label: 'Total cost', keywords: ['cost', 'price', 'spend', '费用', '花费'] },
   { page: 'usage', label: 'Cache hit rate', keywords: ['cache', 'hit rate', '缓存', '命中率'] },
@@ -83,13 +88,17 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // IM channels
   { page: 'im-channels', label: 'Add Feishu channel', keywords: ['feishu', 'lark', 'bot', '飞书', '机器人'] },
   { page: 'im-channels', label: 'Add WeChat channel', keywords: ['wechat', 'webhook', '微信'] },
+  { page: 'im-channels', label: 'Enable channel', keywords: ['enable', 'toggle', 'switch', 'channel', '启用', '开关', '通道'] },
   { page: 'im-channels', label: 'Bridge URL', keywords: ['url', 'bridge', 'webhook', '地址', '桥接'] },
   { page: 'im-channels', label: 'Bridge personal token', keywords: ['token', 'secret', 'personal token', '密钥', '令牌'] },
+  { page: 'im-channels', label: 'Listen port', keywords: ['port', 'listen', 'webhook', 'wechat', '端口', '监听', '微信'] },
+  { page: 'im-channels', label: 'Receive token', keywords: ['receive', 'token', 'secret', 'webhook', 'wechat', '接收', '令牌', '微信'] },
   { page: 'im-channels', label: 'Allowed chat IDs (optional, one per line)', keywords: ['chat id', 'allowed', '群', '会话', '允许'] },
   { page: 'im-channels', label: 'Remove channel', keywords: ['remove', 'delete', '移除', '删除'] },
   // Memory
   { page: 'memory', label: 'Use memories in new conversations', keywords: ['memory', 'memories', '记忆', '记忆库'] },
   { page: 'memory', label: 'Learn from finished conversations', keywords: ['learn', 'learning', '学习', '记忆'] },
+  { page: 'memory', label: 'Skip external or unverified tool context', keywords: ['external', 'unverified', 'tool', 'context', 'safety', 'security', 'skip', '外部', '未验证', '安全', '工具上下文'] },
   { page: 'memory', label: 'Extraction model', keywords: ['extraction', 'model', '提取', '模型'] },
   { page: 'memory', label: 'Learn from recent', keywords: ['learn', 'recent', '学习', '最近'] },
   { page: 'memory', label: 'Clear all', keywords: ['clear', 'delete all', '清空', '删除全部'] },

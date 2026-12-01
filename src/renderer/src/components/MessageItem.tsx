@@ -36,6 +36,8 @@ export const UserMessage = memo(function UserMessage({
   editing?: boolean
 }) {
   const t = useT()
+  const { language } = useThreadEnv()
+  const clockLanguage = language === 'zh-CN' ? 'zh-CN' : 'en'
   const sideRefs = (item as UserItem & { sideRefs?: SideChatReference[] }).sideRefs
   return (
     <div className="user-msg" data-pending={item.pending ? 'true' : undefined}>
@@ -81,7 +83,7 @@ export const UserMessage = memo(function UserMessage({
               {t('Waiting to send')}
             </span>
           ) : (
-            <span className="user-msg__time">{formatClock(item.timestamp)}</span>
+            <span className="user-msg__time">{formatClock(item.timestamp, undefined, clockLanguage)}</span>
           )}
           {item.pending ? null : (
             <>

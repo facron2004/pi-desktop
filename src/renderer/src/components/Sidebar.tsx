@@ -29,7 +29,7 @@ import {
 import { useAppStore } from '../store/useAppStore'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { archiveSessionKey } from '@shared/session-archive'
-import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
+import { isSideSessionKey, MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { AppLanguage, ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
 import { formatBytes, formatDateTime, formatRelativeTime } from '../lib/format'
 import { normalisePathKey, samePath } from '../lib/path'
@@ -130,7 +130,8 @@ function buildAttentionSignature(
     >
   >,
   workspacePath: string | undefined,
-  sessionNotices: Readonly<Record<string, 'error' | 'unread'>>
+  sessionNotices: Readonly<Record<string, 'error' | 'unread'>>,
+  archivedFiles: ReadonlySet<string>
 ): string {
   const cwdByFile = new Map<string, string>()
   for (const session of sessions) {
@@ -139,6 +140,8 @@ function buildAttentionSignature(
   const rows: string[] = []
   const seen = new Set<string>()
   for (const [key, thread] of Object.entries(threads)) {
+    if (isSideSessionKey(key)) continue
+    if (archivedFiles.has(archiveSessionKey(key))) continue
     const needsInput = Boolean(thread.uiRequest || thread.uiRequests?.length)
     const indicator = sessionIndicator({
       isStreaming: thread.isStreaming,
@@ -158,6 +161,8 @@ function buildAttentionSignature(
   // opened the conversation) still has to reach the row and its project.
   for (const [file, notice] of Object.entries(sessionNotices)) {
     if (seen.has(file)) continue
+    if (isSideSessionKey(file)) continue
+    if (archivedFiles.has(archiveSessionKey(file))) continue
     const cwd = cwdByFile.get(normalisePathKey(file))
     rows.push(`${file}\u0000${notice}\u0000${cwd ? normalisePathKey(cwd) : ''}`)
   }
@@ -254,6 +259,10 @@ export const Sidebar = memo(function Sidebar({
   // The card is anchored by hand rather than through `useHoverTip`: its rows
   // change while the download runs, and the card must show the live percent.
   const [updateTipAnchor, setUpdateTipAnchor] = useState<HTMLElement | null>(null)
+  const archivedFiles = useMemo(
+    () => new Set((archivedSessions ?? []).map(archiveSessionKey)),
+    [archivedSessions]
+  )
   // A folded project draws one mark for all of its chats. An expanded project
   // keeps the dot for an answer, a failure or a waiting dialog the reader has
   // not opened, because its conversation row can sit below the fold. Track the
@@ -265,13 +274,10 @@ export const Sidebar = memo(function Sidebar({
         sessions,
         useAppStore.getState().threads,
         workspace?.path,
-        sessionNotices
+        sessionNotices,
+        archivedFiles
       ),
-    [sessions, threadsMetaVersion, workspace?.path, sessionNotices]
-  )
-  const archivedFiles = useMemo(
-    () => new Set((archivedSessions ?? []).map(archiveSessionKey)),
-    [archivedSessions]
+    [sessions, threadsMetaVersion, workspace?.path, sessionNotices, archivedFiles]
   )
   const searchScope = useMemo(
     () => ({ archiveFilter: sidebarArchiveFilter, archivedFiles }),

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import type { AuthStatus } from '@shared/types'
 import { useT } from '../../lib/i18n'
+import { formatPlatformShortcut } from '../../lib/shortcuts'
 import { useAppStore } from '../../store/useAppStore'
 import { Popover } from '../Popover'
 import { Switch } from '../Switch'
@@ -352,7 +353,7 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
             }
             options={[
               { value: 'enter', label: t('Press Enter'), icon: '' },
-              { value: 'ctrlEnter', label: t('Press Ctrl+Enter'), icon: '' }
+              { value: 'ctrlEnter', label: formatPlatformShortcut(t('Press Ctrl+Enter'), info?.platform), icon: '' }
             ]}
           />
         </div>

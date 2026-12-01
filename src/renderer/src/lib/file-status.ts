@@ -146,11 +146,16 @@ interface MutableFolder {
   files: ChangedFileNode[]
 }
 
-function folderFor(parent: MutableFolder, name: string, path: string): MutableFolder {
+function folderFor(
+  parent: MutableFolder,
+  name: string,
+  path: string,
+  initialChange: FileChangeKind
+): MutableFolder {
   const key = normalisePathKey(name)
   const existing = parent.folders.get(key)
   if (existing) return existing
-  const created: MutableFolder = { name, path, change: 'modified', folders: new Map(), files: [] }
+  const created: MutableFolder = { name, path, change: initialChange, folders: new Map(), files: [] }
   parent.folders.set(key, created)
   return created
 }
@@ -202,7 +207,7 @@ export function changedFileTree(
     let path = root.replace(/[\\/]+$/, '')
     for (const segment of segments) {
       path = `${path}/${segment}`
-      parent = folderFor(parent, segment, path)
+      parent = folderFor(parent, segment, path, entry.kind)
       parent.change = strongest(parent.change, entry.kind)
     }
     parent.files.push({ kind: 'file', name, path: absolute, change: entry.kind })

@@ -144,3 +144,36 @@ test('the changed tree is empty without a repository or changes', () => {
   assert.deepEqual(changedFileTree(fileChangeIndex(undefined, 'C:/project'), 'C:/project'), [])
   assert.deepEqual(changedFileTree(fileChangeIndex(status([]), 'C:/project'), 'C:/project'), [])
 })
+
+test('changedFileTree keeps folders containing only added files marked as added', () => {
+  const index = fileChangeIndex(
+    status([
+      file('docs/guides/intro.md', { untracked: true }),
+      file('docs/guides/setup.md', { index: 'A' })
+    ]),
+    'C:/project'
+  )
+  const tree = changedFileTree(index, 'C:/project')
+  assert.equal(tree.length, 1)
+  const docs = tree[0] as ChangedFolderNode
+  assert.equal(docs.kind, 'folder')
+  assert.equal(docs.name, 'docs')
+  assert.equal(docs.change, 'added')
+  const guides = docs.children[0] as ChangedFolderNode
+  assert.equal(guides.kind, 'folder')
+  assert.equal(guides.name, 'guides')
+  assert.equal(guides.change, 'added')
+
+  // Adding a modified sibling upgrades the parent folder to modified.
+  const mixed = fileChangeIndex(
+    status([
+      file('docs/guides/intro.md', { untracked: true }),
+      file('docs/existing.md', { worktree: 'M' })
+    ]),
+    'C:/project'
+  )
+  const mixedTree = changedFileTree(mixed, 'C:/project')
+  const mixedDocs = mixedTree[0] as ChangedFolderNode
+  assert.equal(mixedDocs.change, 'modified')
+  assert.equal((mixedDocs.children[0] as ChangedFolderNode).change, 'added')
+})

@@ -129,9 +129,44 @@ export function heldModifiersFromEvent(event: KeyboardEvent): string[] {
   return modifiers
 }
 
+const CODE_KEYS: Record<string, string> = {
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Backquote: '`',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Minus: '-',
+  Equal: '=',
+  Space: 'Space'
+}
+
+function keyFromCode(code: string | undefined): string | null {
+  if (!code) return null
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3)
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5)
+  return CODE_KEYS[code] ?? null
+}
+
 /** The name a pressed key has in the table, or null when it cannot be bound. */
 function keyName(event: KeyboardEvent): string | null {
   const key = event.key
+  // On macOS, Option (Alt) composes dead keys ('Dead') or non-ASCII glyphs
+  // ('π', '˚'), and CJK/non-Latin IMEs can emit 'Process' or fullwidth
+  // punctuation ('，'). Fall back to physical `event.code` when present so
+  // recording and matching stay reliable across keyboard layouts.
+  const needsCodeFallback =
+    key === 'Dead' ||
+    key === 'Process' ||
+    (key.length === 1 && (event.altKey || event.ctrlKey || event.metaKey) && key.charCodeAt(0) > 127)
+  if (needsCodeFallback) {
+    const fromCode = keyFromCode(event.code)
+    if (fromCode) return fromCode
+    if (key === 'Dead' || key === 'Process') return null
+  }
   if (key.length === 1) {
     if (key === ' ') return 'Space'
     return key.toUpperCase()

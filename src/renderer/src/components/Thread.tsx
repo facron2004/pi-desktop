@@ -1564,7 +1564,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
           : undefined
   const replySettled = lastAssistant && !lastAssistant.streaming && (!isLastTurn || run.settled)
   const liveTail = isLastTurn && !run.settled
-  const { autoFoldProcess, workspacePath } = useThreadEnv()
+  const { autoFoldProcess, workspacePath, language } = useThreadEnv()
+  const clockLanguage = language === 'zh-CN' ? 'zh-CN' : 'en'
   const processId = `turn-${turn.id}`
   const [manualProcessOpen, setManualProcessOpen] = useConversationValue(
     `${threadKey}\0${processId}`,
@@ -1848,7 +1849,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                       — {t('tokens')}
                     </span>
                   ) : null}
-                  <span>{formatClock(lastAssistant.timestamp)}</span>
+                  <span>{formatClock(lastAssistant.timestamp, undefined, clockLanguage)}</span>
                 </div>
                 ) : null}
                 {replyText ? (

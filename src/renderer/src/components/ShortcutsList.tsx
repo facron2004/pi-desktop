@@ -151,7 +151,7 @@ export function ShortcutsList({
         cancelRecording()
         return
       }
-      if (event.isComposing || event.keyCode === 229) return
+      if (event.isComposing || (event.keyCode === 229 && !event.ctrlKey && !event.metaKey && !event.altKey)) return
       event.preventDefault()
       event.stopPropagation()
 
@@ -166,7 +166,7 @@ export function ShortcutsList({
       setHeldModifiers([])
 
       if (!chord.includes('Ctrl') && !chord.includes('Alt')) {
-        setError({ id: recording.id, text: t('Include Ctrl or Alt') })
+        setError({ id: recording.id, text: formatPlatformShortcut(t('Include Ctrl or Alt'), platform) })
         return
       }
 
@@ -219,7 +219,7 @@ export function ShortcutsList({
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('blur', cancelRecording)
     }
-  }, [bindings, cancelRecording, entries, recording, saveChords, t])
+  }, [bindings, cancelRecording, entries, platform, recording, saveChords, t])
 
   const recordingText =
     heldModifiers.length > 0

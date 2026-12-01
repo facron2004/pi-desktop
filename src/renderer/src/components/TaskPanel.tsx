@@ -199,10 +199,10 @@ const DeliverableRow = memo(function DeliverableRow({
  */
 const TaskProgressSection = memo(function TaskProgressSection() {
   const t = useT()
-  // `extractPlan` caches unchanged checklists by identity and fast-paths prose
-  // without checkbox tokens, so subscribing to the derived plan skips renders
-  // on streaming text deltas that do not change progress.
-  const rawPlan = useAppStore((state) => extractPlan(state.items))
+  // `extractPlan` caches unchanged checklists by identity and fast-paths
+  // streaming deltas using `activeToolsRevision` so text deltas without
+  // checklist changes skip transcript scans and re-renders.
+  const rawPlan = useAppStore((state) => extractPlan(state.items, state.activeToolsRevision))
   const running = useAppStore((state) => state.isStreaming)
   const plan = useDeferredValue(rawPlan)
 

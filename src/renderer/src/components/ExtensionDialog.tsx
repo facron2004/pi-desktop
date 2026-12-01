@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ListChecks, MessageSquareText, Pencil, TriangleAlert, X } from 'lucide-react'
-import { isSideSessionKey, PLAN_REVIEW_TITLE } from '@shared/types'
-import { draftKeyOf, useAppStore, type SessionThread } from '../store/useAppStore'
+import { isSideSessionKey, PLAN_REVIEW_TITLE, type ExtensionUiRequest, type SessionMeta } from '@shared/types'
+import { draftKeyOf, useAppStore, type AppStore, type SessionThread } from '../store/useAppStore'
 import { useAskDockHost } from '../lib/ask-dock'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
@@ -20,6 +20,54 @@ function pendingUiSignature(threads: Readonly<Record<string, SessionThread>>): s
     if (count > 0) sig += `${key}:${thread.uiRequests?.[0]?.id ?? thread.uiRequest?.id ?? ''}:${count}|`
   }
   return sig
+}
+
+let cachedPendingMetaVersion = -1
+let cachedPendingActiveUi: ExtensionUiRequest | undefined
+let cachedPendingSideUi: ExtensionUiRequest | undefined
+let cachedPendingSig = ''
+
+function selectPendingUiSignature(state: AppStore): string {
+  const sideUi = state.sideSessionKey ? state.threads[state.sideSessionKey]?.uiRequest : undefined
+  if (
+    state.threadsMetaVersion > 0 &&
+    state.threadsMetaVersion === cachedPendingMetaVersion &&
+    state.uiRequest === cachedPendingActiveUi &&
+    sideUi === cachedPendingSideUi
+  ) {
+    return cachedPendingSig
+  }
+  cachedPendingMetaVersion = state.threadsMetaVersion
+  cachedPendingActiveUi = state.uiRequest
+  cachedPendingSideUi = sideUi
+  cachedPendingSig = pendingUiSignature(state.threads)
+  return cachedPendingSig
+}
+
+let cachedTitleSessions: readonly SessionMeta[] | undefined
+let cachedTitleMetaVersion = -1
+let cachedTitleKey: string | undefined
+let cachedTitleSessionName: string | undefined
+let cachedTitleValue = ''
+
+function selectActiveConversationTitle(state: AppStore): string {
+  const key = state.activeSessionFile ?? state.draftId
+  const sessionName = state.piState?.sessionName
+  if (
+    state.threadsMetaVersion > 0 &&
+    state.threadsMetaVersion === cachedTitleMetaVersion &&
+    state.sessions === cachedTitleSessions &&
+    key === cachedTitleKey &&
+    sessionName === cachedTitleSessionName
+  ) {
+    return cachedTitleValue
+  }
+  cachedTitleSessions = state.sessions
+  cachedTitleMetaVersion = state.threadsMetaVersion
+  cachedTitleKey = key
+  cachedTitleSessionName = sessionName
+  cachedTitleValue = activeConversationTitle(state.sessions, state.threads, key)
+  return cachedTitleValue
 }
 
 export interface ExtensionDialogProps {
@@ -55,13 +103,11 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
       ? state.threads[state.sideSessionKey]?.uiRequest
       : undefined
   )
-  const pendingSig = useAppStore((state) => pendingUiSignature(state.threads))
+  const pendingSig = useAppStore(selectPendingUiSignature)
   const respondUi = useAppStore((state) => state.respondUi)
   const dismissUi = useAppStore((state) => state.dismissUi)
   const selectSession = useAppStore((state) => state.selectSession)
-  const activeTitle = useAppStore((state) =>
-    activeConversationTitle(state.sessions, state.threads, state.activeSessionFile ?? state.draftId)
-  )
+  const activeTitle = useAppStore(selectActiveConversationTitle)
   const t = useT()
 
   const pendingSessions = useMemo(() => {

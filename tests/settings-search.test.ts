@@ -60,3 +60,31 @@ test('every page has at least two searchable rows', () => {
     assert.ok(count >= 2, `${id} has ${count} rows`)
   }
 })
+
+test('core General, Memory, Appearance, and IM rows are indexed and unmounted modal title is gone', () => {
+  assert.equal(
+    SETTINGS_SEARCH_ENTRIES.some((entry) => entry.label === 'Enable full access?'),
+    false,
+    'unmounted confirmation dialog title must not be indexed'
+  )
+  // Full access keywords route to Default permission on the Agent page.
+  for (const query of ['full access', 'yolo', '完全访问']) {
+    const hits = searchSettings(pages, query, query === '完全访问' ? zh : en)
+    assert.equal(hits[0]?.page, 'agent', query)
+    assert.equal(hits[0]?.match, query === '完全访问' ? zh('Default permission') : 'Default permission', query)
+  }
+  // Newly indexed high-traffic settings.
+  assert.equal(searchSettings(pages, 'browser', en).some((r) => r.page === 'general' && r.match === 'Where links open'), true)
+  assert.equal(searchSettings(pages, '浏览器', zh).some((r) => r.page === 'general' && r.match === zh('Where links open')), true)
+  assert.equal(searchSettings(pages, 'plugin', en).some((r) => r.page === 'general' && r.match === 'Plugins'), true)
+  assert.equal(searchSettings(pages, '插件', zh).some((r) => r.page === 'general' && r.match === zh('Plugins')), true)
+  assert.equal(searchSettings(pages, 'trust', en).some((r) => r.page === 'general' && r.match === 'Trust project-local extensions and settings'), true)
+  assert.equal(searchSettings(pages, '安全', zh).some((r) => r.page === 'general' && r.match === zh('Trust project-local extensions and settings')), true)
+  assert.equal(searchSettings(pages, 'unverified', en).some((r) => r.page === 'memory' && r.match === 'Skip external or unverified tool context'), true)
+  assert.equal(searchSettings(pages, 'export theme', en).some((r) => r.page === 'appearance' && r.match === 'Export theme'), true)
+  assert.equal(searchSettings(pages, 'copy theme', en).some((r) => r.page === 'appearance' && r.match === 'Copy theme'), true)
+  assert.equal(searchSettings(pages, 'reset appearance', en).some((r) => r.page === 'appearance' && r.match === 'Reset to default settings'), true)
+  assert.equal(searchSettings(pages, 'listen port', en).some((r) => r.page === 'im-channels' && r.match === 'Listen port'), true)
+  assert.equal(searchSettings(pages, 'receive token', en).some((r) => r.page === 'im-channels' && r.match === 'Receive token'), true)
+  assert.equal(searchSettings(pages, 'enable channel', en).some((r) => r.page === 'im-channels' && r.match === 'Enable channel'), true)
+})
