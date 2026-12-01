@@ -78,11 +78,24 @@ export const ToolResultPanel = memo(function ToolResultPanel({
   )
 
   const result = item.result ?? ''
-  const truncated = result.length > RESULT_PREVIEW
+  const resultLines = useMemo(
+    () => (open && result ? countLines(result) : 0),
+    [open, result]
+  )
+  // Multi-line command/error/large-read output is already line-paged by
+  // LogOutput (200 lines per page + tail jump), so slicing by characters first
+  // would double-truncate and hide the tail of long build logs. Keep character
+  // truncation for single-line blobs, subagent markdown, and highlighted reads.
+  const usesLogOutput =
+    item.status === 'error' ||
+    (item.toolName !== 'subagent' && (item.toolName !== 'read' || resultLines > LOG_PAGE_LINES))
+  const bypassCharTruncate =
+    usesLogOutput && resultLines > 1 && result.length <= resultLines * RESULT_PREVIEW
+  const truncated = !bypassCharTruncate && result.length > RESULT_PREVIEW
   const visibleResult = truncated && !full ? result.slice(0, RESULT_PREVIEW) : result
   const visibleResultLines = useMemo(
-    () => (open && visibleResult ? countLines(visibleResult) : 0),
-    [open, visibleResult]
+    () => (open && visibleResult ? (visibleResult === result ? resultLines : countLines(visibleResult)) : 0),
+    [open, visibleResult, result, resultLines]
   )
   const contentLines = useMemo(() => (open ? countLines(content) : 0), [open, content])
   const shellCommand =
@@ -220,14 +233,14 @@ export const ToolResultPanel = memo(function ToolResultPanel({
       ) : null}
 
       {truncated && !suppressResult ? (
-        <button className="tool__more" onClick={() => onFullChange?.(!full)}>
+        <button type="button" className="tool__more" onClick={() => onFullChange?.(!full)}>
           {full
             ? t('Show less')
             : `${t('Show')} ${(result.length - RESULT_PREVIEW).toLocaleString()} ${t('more characters')}`}
         </button>
       ) : null}
 
-      {!diffs.length && !visibleResult && !content && !plan && !shot && !shellCommand && !imagePrompt ? (
+      {!diffs.length && !visibleResult && !content && !plan && !shot && !shellCommand && !imagePrompt && !question ? (
         <pre className="tool__pre">{JSON.stringify(item.args ?? {}, null, 2)}</pre>
       ) : null}
     </div>

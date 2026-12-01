@@ -330,7 +330,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
    highlight means the same thing everywhere in the app. */
 .session-search__snippet mark {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-radius: var(--r-xs);
   padding: 0 1px;
 }

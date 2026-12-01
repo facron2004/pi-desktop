@@ -211,7 +211,7 @@ function PreBlock({ children: content }: { children?: ReactNode }) {
     if (isMermaidLanguage(match?.[1])) {
       // One bad diagram must not take down the rest of the Markdown tree.
       return (
-        <ErrorBoundary inline scope="Mermaid diagram">
+        <ErrorBoundary inline scope="Mermaid diagram" resetKey={text}>
           <Suspense fallback={<pre className="md-mermaid-loading"><code>{text}</code></pre>}>
             <MermaidDiagram code={text} streaming={streaming} />
           </Suspense>
@@ -642,7 +642,7 @@ export const Markdown = memo(function Markdown({
     [children, resolveImage, plugins, activeSearchQuery]
   )
   return (
-    <ErrorBoundary inline scope="Markdown">
+    <ErrorBoundary inline scope="Markdown" resetKey={children}>
       <StreamingContext.Provider value={streaming}>
         {bare ? body : <div className="md">{body}</div>}
       </StreamingContext.Provider>

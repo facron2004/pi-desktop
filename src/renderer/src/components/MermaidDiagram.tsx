@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject
 } from 'react'
@@ -37,6 +38,7 @@ import {
 } from '../lib/mermaid'
 import { readMermaidPalette, renderMermaid } from '../lib/mermaid-renderer'
 import { useIsDark } from '../lib/theme'
+import { useAppStore } from '../store/useAppStore'
 import '../styles/mermaid.css'
 
 interface RenderedDiagram {
@@ -360,7 +362,8 @@ interface DiagramToolbarProps {
   zoom: DiagramZoom
   showSource: boolean
   fullscreen: boolean
-  canInteract: boolean
+  canZoom: boolean
+  canExport: boolean
   copied: boolean
   onToggleSource: () => void
   onToggleFullscreen: () => void
@@ -374,7 +377,8 @@ function DiagramToolbar({
   zoom,
   showSource,
   fullscreen,
-  canInteract,
+  canZoom,
+  canExport,
   copied,
   onToggleSource,
   onToggleFullscreen,
@@ -393,7 +397,7 @@ function DiagramToolbar({
           type="button"
           className="mermaid-diagram__tool"
           onClick={zoom.zoomOut}
-          disabled={!canInteract || !zoom.canZoomOut}
+          disabled={!canZoom || !zoom.canZoomOut}
           title={t('Zoom out')}
           aria-label={t('Zoom out')}
         >
@@ -406,7 +410,7 @@ function DiagramToolbar({
           type="button"
           className="mermaid-diagram__tool"
           onClick={zoom.zoomIn}
-          disabled={!canInteract || !zoom.canZoomIn}
+          disabled={!canZoom || !zoom.canZoomIn}
           title={t('Zoom in')}
           aria-label={t('Zoom in')}
         >
@@ -416,7 +420,7 @@ function DiagramToolbar({
           type="button"
           className="mermaid-diagram__tool"
           onClick={zoom.fit}
-          disabled={!canInteract}
+          disabled={!canZoom}
           title={t('Fit diagram to width')}
           aria-label={t('Fit diagram to width')}
         >
@@ -426,7 +430,7 @@ function DiagramToolbar({
           type="button"
           className="mermaid-diagram__tool"
           onClick={onToggleFullscreen}
-          disabled={!canInteract && !fullscreen}
+          disabled={!canExport && !fullscreen}
           title={fullscreen ? t('Exit fullscreen') : t('Enter fullscreen')}
           aria-label={fullscreen ? t('Exit fullscreen') : t('Enter fullscreen')}
         >
@@ -456,7 +460,7 @@ function DiagramToolbar({
           type="button"
           className="mermaid-diagram__tool"
           onClick={onDownload}
-          disabled={!canInteract}
+          disabled={!canExport}
           title={t('Download SVG')}
           aria-label={t('Download SVG')}
         >
@@ -467,15 +471,31 @@ function DiagramToolbar({
   )
 }
 
-function MermaidErrorPanel({ message, code }: { message: string; code: string }) {
+function MermaidErrorPanel({
+  message,
+  code,
+  onRetry
+}: {
+  message: string
+  code: string
+  onRetry: () => void
+}) {
   const t = useT()
   return (
     <div className="mermaid-diagram__error" role="alert">
       <div className="mermaid-diagram__error-head">
         <AlertTriangle size={13} aria-hidden="true" />
         <span>{t('Could not render diagram')}</span>
+        <button
+          type="button"
+          className="btn btn--sm mermaid-diagram__retry"
+          style={{ marginLeft: 'auto' }}
+          onClick={onRetry}
+        >
+          {t('Try again')}
+        </button>
       </div>
-      <pre className="mermaid-diagram__error-message">{message}</pre>
+      <pre className="mermaid-diagram__error-message">{t(message)}</pre>
       <div className="mermaid-diagram__error-source">
         <span className="mermaid-diagram__error-source-label">{t('Diagram source')}</span>
         <pre>
@@ -497,6 +517,7 @@ interface DiagramSurfaceProps {
   fullscreen: boolean
   showSource: boolean
   copied: boolean
+  onRetry: () => void
   onToggleSource: () => void
   onToggleFullscreen: () => void
   onCopy: () => void
@@ -514,6 +535,7 @@ function DiagramSurface({
   fullscreen,
   showSource,
   copied,
+  onRetry,
   onToggleSource,
   onToggleFullscreen,
   onCopy,
@@ -522,7 +544,22 @@ function DiagramSurface({
   const t = useT()
   const viewportRef = useRef<HTMLDivElement>(null)
   const zoom = useDiagramZoom(viewportRef, size)
-  const canInteract = Boolean(svg && size && !error)
+  const canZoom = Boolean(svg && size && !error)
+  const canExport = Boolean(svg && !error)
+
+  const handleViewportKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!canZoom || event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key === '+' || event.key === '=') {
+      event.preventDefault()
+      zoom.zoomIn()
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault()
+      zoom.zoomOut()
+    } else if (event.key === '0') {
+      event.preventDefault()
+      zoom.reset()
+    }
+  }
 
   let body
   if (showSource) {
@@ -532,7 +569,7 @@ function DiagramSurface({
       </pre>
     )
   } else if (error) {
-    body = <MermaidErrorPanel message={error} code={code} />
+    body = <MermaidErrorPanel message={error} code={code} onRetry={onRetry} />
   } else if (svg && size) {
     body = (
       <div
@@ -544,6 +581,7 @@ function DiagramSurface({
         role="group"
         aria-label={label}
         tabIndex={0}
+        onKeyDown={handleViewportKeyDown}
         onDoubleClick={zoom.reset}
         {...zoom.viewportProps}
       >
@@ -578,6 +616,7 @@ function DiagramSurface({
         role="group"
         aria-label={label}
         tabIndex={0}
+        onKeyDown={handleViewportKeyDown}
         onDoubleClick={zoom.reset}
         {...zoom.viewportProps}
       >
@@ -601,7 +640,8 @@ function DiagramSurface({
         zoom={zoom}
         showSource={showSource}
         fullscreen={fullscreen}
-        canInteract={canInteract}
+        canZoom={canZoom}
+        canExport={canExport}
         copied={copied}
         onToggleSource={onToggleSource}
         onToggleFullscreen={onToggleFullscreen}
@@ -631,6 +671,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code, streaming = f
   const [rendered, setRendered] = useState<RenderedDiagram | null>(() => cached)
   const [error, setError] = useState<string | null>(null)
   const [rendering, setRendering] = useState(false)
+  const [retryToken, setRetryToken] = useState(0)
   const [showSource, setShowSource] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -641,6 +682,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code, streaming = f
   const fullscreenRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
 
+  const retry = useCallback(() => setRetryToken((count) => count + 1), [])
   const closeFullscreen = useCallback(() => setFullscreen(false), [])
   useDialogFocus(fullscreenRef, closeFullscreen, { enabled: fullscreen, initialFocus: 'dialog' })
 
@@ -712,7 +754,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code, streaming = f
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [normalized, streaming, isDark, themeRevision])
+  }, [normalized, streaming, isDark, themeRevision, retryToken])
 
   const copySource = useCallback(async () => {
     try {
@@ -721,9 +763,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code, streaming = f
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current)
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
     } catch {
-      /* clipboard may be unavailable */
+      useAppStore.getState().showToast(t('The clipboard is not available'), 'error')
     }
-  }, [normalized])
+  }, [normalized, t])
 
   const downloadSvg = useCallback(() => {
     if (!activeDiagram) return
@@ -749,6 +791,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code, streaming = f
     streaming,
     showSource,
     copied,
+    onRetry: retry,
     onToggleSource: toggleSource,
     onCopy: () => void copySource(),
     onDownload: downloadSvg

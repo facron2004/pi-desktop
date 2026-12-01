@@ -5,6 +5,79 @@
  * component and the Node tests can both use it. The heavy library lives in
  * `mermaid-renderer.ts` behind a dynamic import.
  */
+import { contrastRatio, INK_DARK, INK_LIGHT, type Rgba } from './accent-ink'
+
+const WHITE_RGB: Pick<Rgba, 'r' | 'g' | 'b'> = { r: 255, g: 255, b: 255 }
+const DARK_RGB: Pick<Rgba, 'r' | 'g' | 'b'> = { r: 8, g: 11, b: 17 }
+
+function parseCssColor(value: string): Rgba | null {
+  const trimmed = value.trim()
+  if (trimmed.startsWith('#')) {
+    const hex = trimmed.slice(1)
+    if (hex.length === 3 && /^[0-9a-f]{3}$/i.test(hex)) {
+      return {
+        r: Number.parseInt(hex[0] + hex[0], 16),
+        g: Number.parseInt(hex[1] + hex[1], 16),
+        b: Number.parseInt(hex[2] + hex[2], 16),
+        a: 1
+      }
+    }
+    if ((hex.length === 6 || hex.length === 8) && /^[0-9a-f]+$/i.test(hex)) {
+      return {
+        r: Number.parseInt(hex.slice(0, 2), 16),
+        g: Number.parseInt(hex.slice(2, 4), 16),
+        b: Number.parseInt(hex.slice(4, 6), 16),
+        a: hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1
+      }
+    }
+    return null
+  }
+  const match = /^rgba?\(([^)]+)\)$/i.exec(trimmed)
+  if (!match) return null
+  const parts = match[1].split(',').map((part) => Number.parseFloat(part.trim()))
+  if (parts.length < 3 || parts.some((n) => !Number.isFinite(n))) return null
+  return {
+    r: Math.min(255, Math.max(0, parts[0])),
+    g: Math.min(255, Math.max(0, parts[1])),
+    b: Math.min(255, Math.max(0, parts[2])),
+    a: parts.length > 3 ? Math.min(1, Math.max(0, parts[3])) : 1
+  }
+}
+
+function compositeOver(fg: Rgba, bg: Pick<Rgba, 'r' | 'g' | 'b'>): Pick<Rgba, 'r' | 'g' | 'b'> {
+  if (fg.a >= 1) return fg
+  return {
+    r: fg.r * fg.a + bg.r * (1 - fg.a),
+    g: fg.g * fg.a + bg.g * (1 - fg.a),
+    b: fg.b * fg.a + bg.b * (1 - fg.a)
+  }
+}
+
+/** Pick whichever of `#ffffff` or `#080b11` achieves higher contrast on `fill`. */
+function contrastingInk(fill: string, canvas: string, fallback: string): string {
+  const parsed = parseCssColor(fill)
+  if (!parsed) return fallback
+  const base = parseCssColor(canvas) ?? WHITE_RGB
+  const surface = compositeOver(parsed, base)
+  return contrastRatio(surface, WHITE_RGB) >= contrastRatio(surface, DARK_RGB) ? INK_LIGHT : INK_DARK
+}
+
+/** Pick one ink that maximises the worst-case contrast across a group of fills. */
+function bestContrastingInk(fills: readonly string[], canvas: string, fallback: string): string {
+  const base = parseCssColor(canvas) ?? WHITE_RGB
+  const surfaces = fills
+    .map((fill) => parseCssColor(fill))
+    .filter((color): color is Rgba => color !== null)
+    .map((color) => compositeOver(color, base))
+  if (surfaces.length === 0) return fallback
+  let minLight = Infinity
+  let minDark = Infinity
+  for (const surface of surfaces) {
+    minLight = Math.min(minLight, contrastRatio(surface, WHITE_RGB))
+    minDark = Math.min(minDark, contrastRatio(surface, DARK_RGB))
+  }
+  return minLight >= minDark ? INK_LIGHT : INK_DARK
+}
 
 /** A recognised Mermaid diagram type, as shown in the block's toolbar. */
 export interface MermaidDiagramType {
@@ -245,7 +318,7 @@ export function buildMermaidThemeVariables(palette: MermaidPalette): Record<stri
     taskTextColor: text,
     taskTextOutsideColor: text,
     taskTextLightColor: text,
-    taskTextDarkColor: text,
+    taskTextDarkColor: bestContrastingInk([accent, success, danger], background, text),
     taskTextClickableColor: accent,
     activeTaskBkgColor: accent,
     activeTaskBorderColor: accent,
@@ -257,7 +330,7 @@ export function buildMermaidThemeVariables(palette: MermaidPalette): Record<stri
     todayLineColor: warning,
     // Pie
     pieTitleTextColor: text,
-    pieSectionTextColor: text,
+    pieSectionTextColor: bestContrastingInk(series.length ? series : [accent], background, text),
     pieLegendTextColor: text,
     pieStrokeColor: background,
     pieOuterStrokeColor: border,
@@ -272,7 +345,7 @@ export function buildMermaidThemeVariables(palette: MermaidPalette): Record<stri
     quadrant3TextFill: text,
     quadrant4TextFill: text,
     quadrantPointFill: accent,
-    quadrantPointTextFill: accentContrast,
+    quadrantPointTextFill: text,
     quadrantXAxisTextFill: textMuted,
     quadrantYAxisTextFill: textMuted,
     quadrantInternalBorderStrokeFill: border,
@@ -286,7 +359,7 @@ export function buildMermaidThemeVariables(palette: MermaidPalette): Record<stri
   series.forEach((color, index) => {
     variables[`pie${index + 1}`] = color
     variables[`cScale${index}`] = color
-    variables[`cScaleLabel${index}`] = text
+    variables[`cScaleLabel${index}`] = contrastingInk(color, background, text)
   })
 
   return variables
@@ -371,7 +444,9 @@ export interface MermaidSvgSize {
 
 function toPositiveNumber(value: string | undefined): number | null {
   if (!value) return null
-  const parsed = Number.parseFloat(value.replace(/px$/i, '').trim())
+  const trimmed = value.trim()
+  if (!/^\d+(?:\.\d+)?(?:px)?$/i.test(trimmed)) return null
+  const parsed = Number.parseFloat(trimmed)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null
 }
 
@@ -428,7 +503,13 @@ export function prepareMermaidSvgForDownload(svg: string, background: string): s
   if (!/\bxmlns=/.test(openTag)) {
     openTag = openTag.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"')
   }
-  const rect = `<rect x="0" y="0" width="100%" height="100%" fill="${escapeXmlAttribute(background)}"/>`
+  const viewBox = /\bviewBox="([^"]+)"/i.exec(openTag)?.[1]
+  const parts = viewBox ? viewBox.trim().split(/[\s,]+/).map(Number) : []
+  const hasViewBox = parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0
+  const fill = escapeXmlAttribute(background)
+  const rect = hasViewBox
+    ? `<rect x="${parts[0]}" y="${parts[1]}" width="${parts[2]}" height="${parts[3]}" fill="${fill}"/>`
+    : `<rect x="0" y="0" width="100%" height="100%" fill="${fill}"/>`
   const bodyStart = match.index + match[0].length
   return `${svg.slice(0, match.index)}${openTag}${rect}${svg.slice(bodyStart)}`
 }

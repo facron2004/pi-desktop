@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ChevronDown, FileDiff, Undo2 } from 'lucide-react'
 import type { FileChange } from '../lib/changes'
@@ -7,6 +7,9 @@ import { relativePath } from '../lib/path'
 import { useT } from '../lib/i18n'
 import { ConfirmDialog } from './ConfirmDialog'
 import { FileChangePreview, FileChangeRow, previewAnchor } from './conversation/FileChangeRow'
+
+/** Grace window so the pointer can cross the 6px gap into the preview card. */
+const PREVIEW_CLOSE_DELAY_MS = 150
 
 /**
  * What a turn changed, as one row per file.
@@ -30,9 +33,28 @@ export const FileChangeSummary = memo(function FileChangeSummary({
   const [undoing, setUndoing] = useState(false)
   const [hovered, setHovered] = useState<FileChange | null>(null)
   const [anchor, setAnchor] = useState<ReturnType<typeof previewAnchor> | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  const closeTimerRef = useRef<number | null>(null)
   const visibleChanges = expanded ? changes : changes.slice(0, 3)
   const hiddenCount = changes.length - visibleChanges.length
+
+  const cancelClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleClose = useCallback(() => {
+    cancelClose()
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      setHovered(null)
+    }, PREVIEW_CLOSE_DELAY_MS)
+  }, [cancelClose])
+
+  useEffect(() => cancelClose, [cancelClose])
 
   const undo = async () => {
     const target = undoTarget
@@ -65,23 +87,37 @@ export const FileChangeSummary = memo(function FileChangeSummary({
     const dismiss = (event: Event) => {
       const target = event.target
       if (target instanceof Node && previewRef.current?.contains(target)) return
+      cancelClose()
+      setHovered(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      cancelClose()
       setHovered(null)
     }
     window.addEventListener('scroll', dismiss, { capture: true, passive: true })
     window.addEventListener('resize', dismiss)
+    document.addEventListener('keydown', onKeyDown, true)
     return () => {
       window.removeEventListener('scroll', dismiss, { capture: true })
       window.removeEventListener('resize', dismiss)
+      document.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [hovered])
+  }, [hovered, cancelClose])
 
   return (
     <div
+      ref={containerRef}
       className="file-changes"
+      onMouseEnter={cancelClose}
       onMouseLeave={(event) => {
         const next = event.relatedTarget
-        if (next instanceof Node && previewRef.current?.contains(next)) return
-        setHovered(null)
+        if (next instanceof Node && previewRef.current?.contains(next)) {
+          cancelClose()
+          return
+        }
+        scheduleClose()
       }}
     >
       <div className="file-changes__head">
@@ -119,6 +155,7 @@ export const FileChangeSummary = memo(function FileChangeSummary({
             key={change.path}
             change={change}
             onHover={(next, row) => {
+              cancelClose()
               setHovered(next)
               setAnchor(previewAnchor(row))
             }}
@@ -149,11 +186,19 @@ export const FileChangeSummary = memo(function FileChangeSummary({
               role="tooltip"
               style={{
                 left: anchor.left,
-                bottom: anchor.bottom,
+                ...(anchor.top !== undefined ? { top: anchor.top } : { bottom: anchor.bottom }),
                 width: anchor.width,
                 maxHeight: anchor.maxHeight
               }}
-              onMouseLeave={() => setHovered(null)}
+              onMouseEnter={cancelClose}
+              onMouseLeave={(event) => {
+                const next = event.relatedTarget
+                if (next instanceof Node && containerRef.current?.contains(next)) {
+                  cancelClose()
+                  return
+                }
+                scheduleClose()
+              }}
             >
               <FileChangePreview key={hovered.path} change={hovered} />
             </div>,

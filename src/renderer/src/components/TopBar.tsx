@@ -219,6 +219,7 @@ export const ModelPicker = memo(function ModelPicker({
   const [recency, setRecency] = useState(readModelRecency)
   const [highlighted, setHighlighted] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const t = useT()
 
   const levelLabel = (level: string) => t(level.charAt(0).toUpperCase() + level.slice(1))
@@ -226,6 +227,7 @@ export const ModelPicker = memo(function ModelPicker({
   const effortLabel = currentLevel ? levelLabel(currentLevel) : t('Thinking')
   const updating = modelUpdating || effortUpdating
   const focusSearch = useCallback((input: HTMLInputElement | null) => {
+    searchInputRef.current = input
     if (!input) return
     requestAnimationFrame(() => {
       if (input.isConnected && !input.closest('.model-picker')?.contains(document.activeElement)) {
@@ -320,6 +322,16 @@ export const ModelPicker = memo(function ModelPicker({
   }, [showModels])
 
   useEffect(() => {
+    setHighlighted((current) => {
+      if (displayModels.length === 0) return 0
+      return Math.min(current, displayModels.length - 1)
+    })
+  }, [displayModels.length])
+
+  const safeHighlighted =
+    displayModels.length === 0 ? -1 : Math.min(highlighted, displayModels.length - 1)
+
+  useEffect(() => {
     if (!showModels) return
     const list = listRef.current
     const row = list?.querySelector<HTMLElement>('.model-picker__row[data-highlighted="true"]')
@@ -328,7 +340,7 @@ export const ModelPicker = memo(function ModelPicker({
     const rowRect = row.getBoundingClientRect()
     if (rowRect.top < listRect.top) list.scrollTop += rowRect.top - listRect.top
     else if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom
-  }, [highlighted, showModels, displayModels.length])
+  }, [safeHighlighted, showModels, displayModels.length])
 
   const pickModel = async (model: ModelInfo, close: () => void): Promise<void> => {
     modelTip.dismiss()
@@ -377,8 +389,8 @@ export const ModelPicker = memo(function ModelPicker({
         role="option"
         className="popover__item model-picker__row"
         data-selected={selected}
-        data-highlighted={highlighted === modelIndex}
-        aria-selected={highlighted === modelIndex}
+        data-highlighted={safeHighlighted === modelIndex}
+        aria-selected={safeHighlighted === modelIndex}
         aria-disabled={updating}
         data-updating={modelUpdating || undefined}
         onMouseEnter={(event) => {
@@ -386,7 +398,10 @@ export const ModelPicker = memo(function ModelPicker({
           enter(event)
         }}
         onMouseLeave={modelTip.leave}
-        onFocus={enter}
+        onFocus={(event) => {
+          setHighlighted(modelIndex)
+          enter(event)
+        }}
         onBlur={modelTip.leave}
         onClick={() => void pickModel(model, close)}
       >
@@ -466,6 +481,12 @@ export const ModelPicker = memo(function ModelPicker({
             if (!showModels || event.key !== 'Escape' || event.nativeEvent.isComposing) return
             event.preventDefault()
             event.stopPropagation()
+            if (modelQuery) {
+              setModelQuery('')
+              setHighlighted(0)
+              searchInputRef.current?.focus()
+              return
+            }
             setShowModels(false)
           }}
         >
@@ -495,8 +516,8 @@ export const ModelPicker = memo(function ModelPicker({
                     aria-expanded={showModels}
                     aria-controls={modelListId}
                     aria-activedescendant={
-                      displayModels[highlighted]
-                        ? `${modelListId}-option-${highlighted}`
+                      safeHighlighted >= 0 && displayModels[safeHighlighted]
+                        ? `${modelListId}-option-${safeHighlighted}`
                         : undefined
                     }
                     onChange={(event) => {
@@ -509,12 +530,21 @@ export const ModelPicker = memo(function ModelPicker({
                         event.preventDefault()
                         if (displayModels.length === 0) return
                         const direction = event.key === 'ArrowDown' ? 1 : -1
-                        setHighlighted((index) => (index + direction + displayModels.length) % displayModels.length)
+                        setHighlighted((index) => {
+                          const base = Math.min(index, displayModels.length - 1)
+                          return (base + direction + displayModels.length) % displayModels.length
+                        })
+                        return
+                      }
+                      if (event.key === 'Home' || event.key === 'End') {
+                        if (displayModels.length === 0) return
+                        event.preventDefault()
+                        setHighlighted(event.key === 'Home' ? 0 : displayModels.length - 1)
                         return
                       }
                       if (event.key === 'Enter') {
                         event.preventDefault()
-                        const model = displayModels[highlighted]
+                        const model = safeHighlighted >= 0 ? displayModels[safeHighlighted] : undefined
                         if (model && !updating) void pickModel(model, close)
                       }
                     }}
@@ -523,7 +553,11 @@ export const ModelPicker = memo(function ModelPicker({
                     <button
                       type="button"
                       className="project-menu__search-clear"
-                      onClick={() => setModelQuery('')}
+                      onClick={() => {
+                        setModelQuery('')
+                        setHighlighted(0)
+                        searchInputRef.current?.focus()
+                      }}
                       aria-label={t('Clear')}
                     >
                       <X size={12} />

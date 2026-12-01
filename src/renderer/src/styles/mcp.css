@@ -79,7 +79,7 @@
   padding: 0 var(--sp-2);
   border-radius: var(--r-xs);
   background: var(--bg-hover);
-  color: var(--text-faint);
+  color: var(--text-secondary);
   font-size: var(--text-2xs);
 }
 

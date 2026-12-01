@@ -170,8 +170,8 @@ const ALIASES: Record<string, Grammar> = {
 }
 
 const THEMES = {
-  'vitesse-dark': () => import('@shikijs/themes/vitesse-dark'),
-  'vitesse-light': () => import('@shikijs/themes/vitesse-light')
+  'github-dark-default': () => import('@shikijs/themes/github-dark-default'),
+  'github-light-default': () => import('@shikijs/themes/github-light-default')
 } as const
 
 type Theme = keyof typeof THEMES
@@ -180,8 +180,8 @@ type Highlighter = Awaited<
   ReturnType<ReturnType<typeof createBundledHighlighter<Grammar, Theme>>>
 >
 
-const DARK: Theme = 'vitesse-dark'
-const LIGHT: Theme = 'vitesse-light'
+const DARK: Theme = 'github-dark-default'
+const LIGHT: Theme = 'github-light-default'
 /** Shiki renders plain text without loading a grammar. */
 const PLAIN = 'text'
 
@@ -251,8 +251,8 @@ async function loadGrammarOnce(highlighter: Highlighter, grammar: Grammar): Prom
 
 function plainShikiHtml(code: string, isDark: boolean): string {
   const theme = themeName(isDark)
-  const bg = isDark ? '#121212' : '#ffffff'
-  const fg = isDark ? '#dbd7caee' : '#393a34'
+  const bg = isDark ? '#0d1117' : '#ffffff'
+  const fg = isDark ? '#e6edf3' : '#1f2328'
   const lines = code.split(/\r?\n/)
   const body = lines.map((line) => `<span class="line">${escapeHtml(line)}</span>`).join('\n')
   return `<pre class="shiki ${theme}" style="background-color:${bg};color:${fg}" tabindex="0"><code>${body}</code></pre>`
@@ -287,8 +287,8 @@ async function highlightInChunks(
   }
 
   let grammarState: ReturnType<Highlighter['getLastGrammarState']> | undefined
-  let bg = theme === DARK ? '#121212' : '#ffffff'
-  let fg = theme === DARK ? '#dbd7caee' : '#393a34'
+  let bg = theme === DARK ? '#0d1117' : '#ffffff'
+  let fg = theme === DARK ? '#e6edf3' : '#1f2328'
   let themeClass = theme
   const lineHtml: string[] = []
   let sliceStart = nowMs()

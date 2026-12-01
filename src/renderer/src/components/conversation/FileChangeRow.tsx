@@ -4,6 +4,7 @@ import { relativePath, resolveAgainst } from '../../lib/path'
 import type { InspectorRequest } from '@shared/types'
 import type { FileChange } from '../../lib/changes'
 import { diffStats, type DiffRow } from '../../lib/diff-fold'
+import { windowShellBottom } from '../../lib/hover-tip'
 import { useT } from '../../lib/i18n'
 import { LOG_PAGE_LINES } from '../../lib/log-output'
 import { useAppStore } from '../../store/useAppStore'
@@ -218,18 +219,30 @@ export function FileChangePreview({ change }: { change: FileChange }) {
   )
 }
 
-export function previewAnchor(row: HTMLElement): {
+export interface PreviewAnchor {
   left: number
-  bottom: number
+  top?: number
+  bottom?: number
   width: number
   maxHeight: number
-} {
+}
+
+export function previewAnchor(row: HTMLElement): PreviewAnchor {
   const box = row.getBoundingClientRect()
   const card = row.closest('.file-changes')?.getBoundingClientRect()
   const width = Math.min(card?.width ?? 560, window.innerWidth - 24)
   const left = Math.max(12, Math.min(card?.left ?? box.left, window.innerWidth - width - 12))
-  const bottom = window.innerHeight - box.top + 6
+  const edge = 12
+  const gap = 6
+  const topInset = Math.max(edge, windowShellBottom() + 4)
   const lineBox = 22 * 8 + 36
-  const maxHeight = Math.min(lineBox, Math.max(22 * 3 + 36, box.top - 16))
-  return { left, bottom, width, maxHeight }
+  const minComfort = 22 * 3 + 36
+  const spaceAbove = Math.max(0, box.top - topInset - gap)
+  const spaceBelow = Math.max(0, window.innerHeight - box.bottom - edge - gap)
+  if (spaceAbove < minComfort && spaceBelow > spaceAbove) {
+    const maxHeight = Math.max(48, Math.min(lineBox, spaceBelow))
+    return { left, top: box.bottom + gap, width, maxHeight }
+  }
+  const maxHeight = Math.max(48, Math.min(lineBox, spaceAbove))
+  return { left, bottom: window.innerHeight - box.top + gap, width, maxHeight }
 }

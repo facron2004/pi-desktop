@@ -53,6 +53,8 @@ interface TipSession {
   dismissedText: string
   openTimer: number | null
   observer: MutationObserver | null
+  disconnectObserver: MutationObserver | null
+  disconnectFrame: number
   cursor: { x: number; y: number } | null
   lastShownAt: number
   /** A click focuses its target too. That focus must not open a second bubble. */
@@ -197,12 +199,15 @@ function unlinkDescribed(host: HTMLElement): void {
 export function HoverTip() {
   const [tip, setTip] = useState<ShownTip | null>(null)
   const tipRef = useRef<HTMLDivElement>(null)
+  const dismissHostRef = useRef<((host: HTMLElement) => void) | null>(null)
   const session = useRef<TipSession>({
     host: null,
     dismissed: null,
     dismissedText: '',
     openTimer: null,
     observer: null,
+    disconnectObserver: null,
+    disconnectFrame: 0,
     cursor: null,
     lastShownAt: 0,
     lastPointerDown: 0,
@@ -215,12 +220,24 @@ export function HoverTip() {
   useLayoutEffect(() => {
     const node = tipRef.current
     const host = session.current.host
-    if (!tip || !node || !host || !host.isConnected) return
+    if (!tip || !node || !host) return
+    if (!host.isConnected) {
+      dismissHostRef.current?.(host)
+      return
+    }
     const place = () => {
       const currentHost = session.current.host
       const panel = tipRef.current
-      if (!currentHost || !panel || !currentHost.isConnected) return
+      if (!currentHost || !panel) return
+      if (!currentHost.isConnected || currentHost.getClientRects().length === 0) {
+        dismissHostRef.current?.(currentHost)
+        return
+      }
       const rect = currentHost.getBoundingClientRect()
+      if (rect.width === 0 && rect.height === 0) {
+        dismissHostRef.current?.(currentHost)
+        return
+      }
       if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
         return
       }
@@ -258,6 +275,12 @@ export function HoverTip() {
     const unwatch = () => {
       state.observer?.disconnect()
       state.observer = null
+      state.disconnectObserver?.disconnect()
+      state.disconnectObserver = null
+      if (state.disconnectFrame !== 0) {
+        window.cancelAnimationFrame(state.disconnectFrame)
+        state.disconnectFrame = 0
+      }
     }
 
     const hideVisual = () => {
@@ -277,14 +300,21 @@ export function HoverTip() {
       }
     }
 
+    const dismissHost = (host: HTMLElement) => {
+      clearTimer()
+      state.dismissed = null
+      state.dismissedText = ''
+      hideVisual()
+      release(host)
+    }
+    dismissHostRef.current = dismissHost
+
     const watch = (host: HTMLElement) => {
       unwatch()
       const observer = new MutationObserver(() => {
         if (!state.alive) return
-        if (!host.isConnected) {
-          clearTimer()
-          hideVisual()
-          release(host)
+        if (!host.isConnected || host.getClientRects().length === 0) {
+          dismissHost(host)
           return
         }
         if (state.fromPointer || state.visible) suppressNativeTitle(host)
@@ -327,14 +357,32 @@ export function HoverTip() {
       })
       observer.observe(host, { attributes: true, attributeFilter: ['title', 'aria-label', 'aria-expanded'] })
       state.observer = observer
+
+      // Chromium drops `pointerout` when a hovered node unmounts or its
+      // ancestor flips to `display: none`. Coalesce body tree checks to one
+      // rAF per frame while a host is active so ghosts cannot linger on screen.
+      if (document.body) {
+        const disconnectObserver = new MutationObserver(() => {
+          if (!state.alive || state.disconnectFrame !== 0) return
+          state.disconnectFrame = window.requestAnimationFrame(() => {
+            state.disconnectFrame = 0
+            if (!state.alive || state.host !== host) return
+            if (!host.isConnected || host.getClientRects().length === 0) {
+              dismissHost(host)
+            }
+          })
+        })
+        disconnectObserver.observe(document.body, { childList: true, subtree: true })
+        state.disconnectObserver = disconnectObserver
+      }
     }
 
     const show = () => {
       if (!state.alive) return
       state.openTimer = null
       const host = state.host
-      if (!host || !host.isConnected) {
-        if (host) release(host)
+      if (!host || !host.isConnected || host.getClientRects().length === 0) {
+        if (host) dismissHost(host)
         return
       }
       suppressNativeTitle(host)
@@ -385,7 +433,12 @@ export function HoverTip() {
     }
 
     const onPointerMove = (event: PointerEvent) => {
-      if (!state.host) return
+      const host = state.host
+      if (!host) return
+      if (!host.isConnected || host.getClientRects().length === 0) {
+        dismissHost(host)
+        return
+      }
       state.cursor = { x: event.clientX, y: event.clientY }
     }
 
@@ -448,7 +501,10 @@ export function HoverTip() {
     const onScroll = () => {
       if (!state.host && !state.visible) return
       clearTimer()
+      state.dismissed = null
+      state.dismissedText = ''
       hideVisual()
+      if (state.host) release(state.host)
     }
 
     const onBlur = () => {
@@ -471,6 +527,7 @@ export function HoverTip() {
 
     return () => {
       state.alive = false
+      dismissHostRef.current = null
       clearTimer()
       hideVisual()
       if (state.host) release(state.host)

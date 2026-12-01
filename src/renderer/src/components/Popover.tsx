@@ -299,6 +299,7 @@ export function Popover({
         return
       }
       if (event.key !== 'Escape') return
+      if (event.defaultPrevented) return
       event.preventDefault()
       event.stopPropagation()
       close()

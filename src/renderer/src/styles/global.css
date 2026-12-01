@@ -825,7 +825,7 @@ transition: background var(--dur-fast) var(--ease);
    rounded fill behind it reads as a bubble and is not part of the cue. */
 .project__action-btn--new-chat:hover {
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .project__rename-input {
@@ -1958,7 +1958,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .popover__item[data-selected='true'] {
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
 }
 
@@ -2162,7 +2162,7 @@ transition: background var(--dur-fast) var(--ease);
 
 .thread-search__snippet mark {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-radius: var(--r-xs);
   padding: 0 1px;
 }
@@ -2824,7 +2824,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
    the row already lifts, and a second gray bubble behind the icon is the
    stacking the transcript avoids. */
 .tool__reuse-icon:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .tool__caret:hover {
@@ -2923,7 +2923,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .tool__state[data-state='running'] {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .tool__state[data-state='error'] {
@@ -3115,7 +3115,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .tool[data-status='error'] > .tool__body:not(.tool__body--group) {
-  max-height: 132px;
+  max-height: min(360px, 45vh);
   padding: var(--sp-3) var(--sp-4);
 }
 
@@ -3181,7 +3181,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   place-items: center;
   width: 12px;
   height: 12px;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .tool__question-none {
@@ -3236,13 +3236,14 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   width: 100%;
   padding: var(--sp-3) var(--sp-4);
   font-size: var(--text-2xs);
-  color: var(--accent);
+  color: var(--accent-text);
   border-top: 1px solid var(--border-soft);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .tool__more:hover {
-  color: var(--accent-hover);
+  background: var(--bg-hover);
+  color: var(--accent-text);
 }
 
 /* diff view */
@@ -3255,6 +3256,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   overflow-x: auto;
 }
 
+.diff:not(.diff--split) .diff__block {
+  width: max-content;
+  min-width: 100%;
+}
+
 .diff__row {
   display: flex;
   white-space: pre;
@@ -3263,9 +3269,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .diff__gutter {
   flex: 0 0 auto;
-  width: 34px;
+  min-width: calc(4.5ch + var(--sp-3));
   padding: 0 var(--sp-2) 0 var(--sp-1);
   text-align: right;
+  font-variant-numeric: tabular-nums;
   color: var(--text-faint);
   user-select: none;
   border-right: 1px solid var(--border-soft);
@@ -3283,7 +3290,7 @@ transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--
 }
 
 .diff__gutter--link:hover {
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
 }
 
@@ -3374,10 +3381,15 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   overflow-x: auto;
 }
 
+.diff--split .diff__block {
+  width: max-content;
+  min-width: 100%;
+}
+
 .diff__split {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  min-width: 0;
+  grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr);
+  min-width: 560px;
 }
 
 .diff__split[data-gap='true'] .diff__gap {
@@ -3392,7 +3404,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .diff__side .diff__gutter {
-  width: 30px;
+  min-width: calc(4.5ch + var(--sp-3));
 }
 
 .diff__side[data-kind='add'] {
@@ -3425,13 +3437,13 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .diff__side .diff__code {
   flex: 1 1 auto;
-  padding: 0 var(--sp-4);
-  white-space: pre-wrap;
-  word-break: break-word;
+  padding: 0 var(--sp-2);
+  white-space: pre;
+  word-break: normal;
 }
 
 .drawer .diff__gutter {
-  width: var(--ctl-sm);
+  min-width: calc(4.5ch + var(--sp-3));
   border-right: 0;
 }
 
@@ -3458,7 +3470,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .notice[data-level='warn'] {
   border-color: var(--accent-line);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .notice[data-level='error'] {
@@ -3566,7 +3578,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   flex: 0 0 auto;
   padding: 2px 6px;
   border-radius: var(--r-xs);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--text-small);
   font-weight: 600;
 }
@@ -3704,7 +3716,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .palette__head code {
   font-family: var(--font-mono);
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
   padding: 1px var(--sp-2);
   border-radius: var(--r-xs);
@@ -3784,7 +3796,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
    command, and the tile says which family that command came from. */
 .palette__icon[data-source='app'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .palette__icon[data-source='skill'] {
@@ -3896,7 +3908,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .palette__badge--app {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .palette__badge--extension {
@@ -3913,7 +3925,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .palette__empty code {
   font-family: var(--font-mono);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .palette__foot {
@@ -3996,7 +4008,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
   font: inherit;
   font-weight: var(--weight-medium);
   cursor: pointer;
@@ -4028,7 +4040,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .composer__queue-item[data-kind='followUp'] {
-  color: var(--blue);
+  color: var(--accent-text);
 }
 
 .composer__queue-tag {
@@ -4045,7 +4057,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .composer__queue-item[data-kind='followUp'] .composer__queue-tag {
   background: var(--blue-soft);
-  color: var(--blue);
+  color: var(--accent-text);
 }
 
 .composer__queue-text {
@@ -5492,6 +5504,14 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   background: var(--accent);
 }
 
+.tool-panel__resizer:focus-visible::after {
+  background: var(--accent);
+}
+
+.tool-panel__resizer:focus-visible {
+  outline: none;
+}
+
 .tool-panel__head {
   display: flex;
   align-items: center;
@@ -5716,6 +5736,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   box-shadow: var(--shadow-lg);
 }
 
+.tool-panel--overlay:focus:not(:focus-visible) {
+  outline: none;
+}
+
 /* Task rail open: tighten chat right gutter so rail doesn't double-margin */
 /* The rail's right gutter only exists while the rail is a column of the
    stage. Below 760px the rail floats over the stage (see the main-stage
@@ -5933,7 +5957,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .effort-panel__level[data-selected='true'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -6007,7 +6031,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .session-bar__changes {
-  color: var(--accent);
+  color: var(--accent-text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -6026,7 +6050,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .session-bar__check {
   flex: 0 0 auto;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .session-bar__empty {
@@ -6306,9 +6330,9 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .md a {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
-  border-bottom: 1px dotted color-mix(in srgb, var(--accent) 45%, transparent);
+  border-bottom: 1px dotted color-mix(in srgb, var(--accent-text) 45%, transparent);
 }
 
 /* A quiet outbound arrow on the baseline, not a boxed badge: the link text is
@@ -6336,18 +6360,18 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   border-radius: var(--r-sm);
   border: 1px solid var(--border-soft);
   border-bottom: 1px solid var(--border-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .md a.md-link--url:hover {
   background: var(--bg-hover);
-  color: var(--accent-hover);
+  color: var(--accent-text);
 }
 
 .md a:hover,
 .md a:focus-visible,
 .md a:active {
-  color: var(--accent-hover);
+  color: var(--accent-text);
   border-bottom-color: currentColor;
 }
 
@@ -6673,7 +6697,7 @@ animation: fade var(--dur-fast) var(--ease);
 }
 
 .settings-nav button[data-active='true'] svg {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* The one field above the page list. It is a control inside `button`-styled
@@ -7077,7 +7101,7 @@ animation: fade var(--dur-fast) var(--ease);
 .settings-tag[data-tone='accent'] {
   border-color: var(--accent-line);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .settings-tag[data-tone='green'] {
@@ -7430,7 +7454,7 @@ animation: fade var(--dur-fast) var(--ease);
 }
 
 .memory-group__head:hover .memory-group__title {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .memory-group__caret {
@@ -7513,7 +7537,7 @@ animation: fade var(--dur-fast) var(--ease);
 
 .memory-kind[data-kind='preference'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .memory-kind[data-kind='environment'] {
@@ -7685,7 +7709,7 @@ animation: fade var(--dur-fast) var(--ease);
   height: 24px;
   padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--text-2xs);
   font-weight: 500;
   white-space: nowrap;
@@ -7771,7 +7795,7 @@ animation: fade var(--dur-fast) var(--ease);
   display: grid;
   place-items: center;
   background: var(--bg-active);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .modal__icon[data-kind='confirm'] {
@@ -7924,7 +7948,7 @@ animation: fade var(--dur-fast) var(--ease);
 
 .modal__option[data-active='true'] .modal__option-mark {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .modal__option-label {
@@ -8749,10 +8773,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   display: inline-block;
   position: sticky;
   left: 0;
-  width: 2.4em;
+  width: 4.2em;
   margin-right: 1em;
   padding-right: 0.9em;
   text-align: right;
+  font-variant-numeric: tabular-nums;
   color: var(--text-faint);
   background: var(--bg-deep);
   border-right: 1px solid var(--border-soft);
@@ -9179,8 +9204,16 @@ transition: transform var(--dur-base) var(--ease);
   word-break: break-word;
 }
 
-.crash-screen__card .btn {
+.crash-screen__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
   margin-top: var(--sp-2);
+}
+
+.crash-screen__card .btn {
+  margin-top: 0;
 }
 
 
@@ -9382,7 +9415,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .launcher__item[data-indicator='running'] .palette__icon,
 .launcher__item[data-indicator='unread'] .palette__icon {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .launcher__name {
@@ -9807,7 +9840,7 @@ button:focus-visible,
 }
 
 .commit__status[data-kind='edit'] {
-  color: var(--blue);
+  color: var(--accent-text);
 }
 
 .commit__status[data-kind='rename'] {
@@ -10014,7 +10047,7 @@ button:focus-visible,
   gap: var(--sp-1);
   padding: 0;
   margin: 0 1px;
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: var(--font-mono);
   font-size: 0.92em;
   line-height: 1.4;
@@ -10023,7 +10056,7 @@ button:focus-visible,
 }
 
 .md-file-link:is(:hover, :focus-visible, :active) {
-  color: var(--accent-hover);
+  color: var(--accent-text);
 }
 
 .md-file-link:is(:hover, :focus-visible, :active) > span {
@@ -10033,7 +10066,7 @@ button:focus-visible,
 
 .code-block__tool[data-active='true'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .code-block__preview-wrap {
@@ -10068,7 +10101,7 @@ button:focus-visible,
 .turn-changes__icon {
   display: grid;
   place-items: center;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .turn-changes__count {
@@ -10130,7 +10163,7 @@ button:focus-visible,
 
 .turn-changes__review {
   margin-left: auto;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ------------------------------------------------------------------ *
@@ -10373,12 +10406,12 @@ button:focus-visible,
 /* A page action that is "on" — the Files page's tree toggle — reads as a
    pressed control, the way the reference app tints its explorer button. */
 .tool-panel__action[data-active='true'] {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .tool-panel__action[data-active='true']:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* MCode's maximize control makes the workspace panel the whole work area,
@@ -10911,5 +10944,18 @@ button:focus-visible,
 
   .change-preview__name {
     flex: 1 1 auto;
+  }
+}
+
+@container tool-panel (max-width: 560px) {
+  .change-workspace {
+    flex-direction: column;
+  }
+
+  .change-workspace__files {
+    flex: 0 0 auto;
+    max-height: 168px;
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
   }
 }

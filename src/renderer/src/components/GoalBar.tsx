@@ -7,6 +7,7 @@ import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import { formatElapsed } from './conversation/RunSummary'
+import { ConfirmDialog } from './ConfirmDialog'
 import { Popover } from './Popover'
 import { GoalTargetIcon } from './GoalTargetIcon'
 import '../styles/goal.css'
@@ -61,6 +62,7 @@ export function GoalBar() {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
 
   const goal = readGoalStatus(rawGoal)
   const goalText = goal?.text
@@ -70,6 +72,7 @@ export function GoalBar() {
   useEffect(() => {
     setEditing(false)
     setDraft('')
+    setConfirmClear(false)
   }, [goalText])
 
   if (!goal) return null
@@ -122,8 +125,16 @@ export function GoalBar() {
       cancelEdit()
       return
     }
-    const savedGoal = readGoalStatus(await runGoalAction('edit ' + text))
-    if (savedGoal?.text === text) cancelEdit()
+    try {
+      const savedGoal = readGoalStatus(await runGoalAction('edit ' + text))
+      if (savedGoal?.text === text) {
+        cancelEdit()
+      } else {
+        useAppStore.getState().showToast(t('Could not update that goal'), 'error')
+      }
+    } catch {
+      useAppStore.getState().showToast(t('Could not update that goal'), 'error')
+    }
   }
 
   return (
@@ -160,7 +171,7 @@ export function GoalBar() {
                   aria-label={t('Delete')}
                   data-tone="danger"
                   disabled={isStreaming || pending}
-                  onClick={() => void runGoalAction('clear')}
+                  onClick={() => setConfirmClear(true)}
                 >
                   <Trash2 size={14} aria-hidden="true" />
                 </button>
@@ -281,6 +292,19 @@ export function GoalBar() {
           </div>
         ) : null}
       </div>
+      {confirmClear ? (
+        <ConfirmDialog
+          title={t('Remove this goal?')}
+          body={goal.text}
+          confirmLabel={t('Remove goal')}
+          tone="danger"
+          onConfirm={() => {
+            setConfirmClear(false)
+            void runGoalAction('clear')
+          }}
+          onCancel={() => setConfirmClear(false)}
+        />
+      ) : null}
     </div>
   )
 }

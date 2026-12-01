@@ -97,7 +97,7 @@ function displayRows(rows: DiffRow[], opened: ReadonlySet<string>): DiffRow[] {
 function blockKey(rows: DiffRow[], fallback: number): string {
   const first = rows[0]
   if (!first) return `block-${fallback}`
-  return `block-${first.oldLine ?? 'x'}-${first.newLine ?? 'x'}`
+  return `block-${fallback}-${first.oldLine ?? 'x'}-${first.newLine ?? 'x'}`
 }
 
 /** A row that carries a line of text, as opposed to a folded run. */
@@ -593,7 +593,7 @@ export const DiffView = memo(function DiffView({
                     data-kind={row.kind}
                     key={`${row.oldLine}-${row.newLine}`}
                   >
-                    {gutter(row.oldLine, stops)}
+                    {gutter(row.oldLine, row.newLine === null ? stops : null)}
                     {gutter(row.newLine, stops)}
                     <span className="diff__code">
                       {row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}

@@ -123,7 +123,13 @@ export const ToolPanel = memo(function ToolPanel({
   const panelRef = useRef<HTMLElement>(null)
   // The overlay keeps the focus trap but not Escape: a find box inside the
   // panel owns that key. The panel's own handler below closes it otherwise.
-  useDialogFocus(panelRef, onClose, { enabled: overlay && !concealed, closeOnEscape: false })
+  // Focus the dialog container rather than the first focusable descendant,
+  // which is `.tool-panel__resizer` on the left edge.
+  useDialogFocus(panelRef, onClose, {
+    enabled: overlay && !concealed,
+    closeOnEscape: false,
+    initialFocus: 'dialog'
+  })
 
   // The strip holds the pages the reader opened in this panel visit. App still
   // owns the active view, while each new-tab page gets its own tab identity.
@@ -658,7 +664,7 @@ export const ToolPanel = memo(function ToolPanel({
         aria-labelledby={activeTab ? toolTabDomId(activeTab.id) : undefined}
         data-view={activeTab?.view ?? 'start'}
       >
-        <ErrorBoundary scope="tool panel">
+        <ErrorBoundary scope="tool panel" resetKey={activeTab?.id ?? 'none'}>
           {activeTab?.view == null ? (
             <>
               <ToolStart onOpen={openView} />

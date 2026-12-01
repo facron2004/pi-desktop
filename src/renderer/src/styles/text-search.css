@@ -117,7 +117,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 /* The same treatment the conversation search gives its matches. */
 .text-search__preview mark {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-radius: var(--r-xs);
   padding: 0 1px;
 }

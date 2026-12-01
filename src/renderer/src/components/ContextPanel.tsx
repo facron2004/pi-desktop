@@ -16,14 +16,14 @@ import { contextReading, alignBreakdown } from '../lib/context-reading'
  * sit on "Waiting for Pi statistics" forever, and it marks the reading source
  * in a tooltip: an estimate must never be presented as Pi's own number.
  */
-function formatContextTokens(value: number | null): string {
+export function formatContextTokens(value: number | null): string {
   if (value === null || Number.isNaN(value)) return '—'
-  if (value >= 1_000_000) return `${Math.round(value / 1_000_000)}M`
+  if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(1))}M`
   if (value >= 1_000) return `${Math.round(value / 1_000)}K`
   return String(value)
 }
 
-function formatBreakdownTokens(value: number | null | undefined): string {
+export function formatBreakdownTokens(value: number | null | undefined): string {
   if (value == null) return '—'
   if (value >= 1_000_000) return `~${Number((value / 1_000_000).toFixed(1))}M`
   if (value >= 1_000) return `~${Number((value / 1_000).toFixed(1))}K`
@@ -126,7 +126,7 @@ export function ContextPanel({
       )
 
   return (
-    <div className="ctx">
+    <div className="ctx" role="dialog" aria-label={t('Context window')} tabIndex={-1}>
       <div className="ctx__overview">
         <div className="ctx__head">
           <div className="ctx__headline" role="group" aria-label={t('Context window')}>

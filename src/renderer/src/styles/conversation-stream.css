@@ -141,7 +141,7 @@
   border: 0;
   border-radius: var(--r-sm);
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font: inherit;
   cursor: pointer;
 }
@@ -436,7 +436,7 @@
 .process__head:hover,
 .process__head:focus-visible {
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .process__head:focus-visible {
@@ -1292,7 +1292,7 @@
 }
 
 .file-change__open:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .file-change__content {
@@ -1322,12 +1322,39 @@
   min-width: 0;
 }
 
+.log-output__actions {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--border-soft);
+}
+
+.log-output__actions > .tool__more {
+  border-top: 0;
+}
+
 .log-output__more {
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  width: auto;
   text-align: left;
 }
 
-.log-output__more:focus-visible {
+.log-output__range {
+  flex: 1 1 auto;
+  padding: var(--sp-3) var(--sp-4);
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.log-output__tail {
+  flex: 0 0 auto;
+  width: auto;
+  border-left: 1px solid var(--border-soft);
+  white-space: nowrap;
+}
+
+.log-output__more:focus-visible,
+.log-output__tail:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }

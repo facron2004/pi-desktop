@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { CheckCircle2, Trash2 } from 'lucide-react'
 import { GOAL_STATUS_KEY } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
@@ -21,6 +22,7 @@ import { useT } from '../../lib/i18n'
 export function GoalCompleteRow() {
   const scope = useConversationScope()
   const view = useSessionViewSlice()
+  const [clearing, setClearing] = useState(false)
   const raw = view.uiStatuses.find((entry) => entry.key === GOAL_STATUS_KEY)?.text
   const t = useT()
   const goal = readGoalStatus(raw)
@@ -40,14 +42,18 @@ export function GoalCompleteRow() {
             className="goal-done__clear"
             title={t('Clear goal')}
             aria-label={t('Clear goal')}
-            onClick={() =>
+            disabled={clearing}
+            onClick={() => {
+              if (clearing) return
+              setClearing(true)
               void useAppStore
                 .getState()
                 .runTaskCommand(
                   '/desktop-goal clear',
                   scope.surface === 'main' ? scope.sessionKey : (scope.sessionKey ?? '')
                 )
-            }
+                .finally(() => setClearing(false))
+            }}
           >
             <Trash2 size={12} aria-hidden="true" />
           </button>

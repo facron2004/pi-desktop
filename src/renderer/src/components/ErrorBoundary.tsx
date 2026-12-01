@@ -5,6 +5,7 @@ import { dismissStartupScreen } from '../lib/startup-screen'
 
 interface State {
   error: Error | null
+  copied: boolean
 }
 
 /**
@@ -19,13 +20,29 @@ export interface ErrorBoundaryProps {
   fallback?: ReactNode | ((error: Error, retry: () => void) => ReactNode)
   scope?: string
   inline?: boolean
+  /** Clear a caught error automatically when the bounded view/content changes. */
+  resetKey?: string | number
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
-  override state: State = { error: null }
+  override state: State = { error: null, copied: false }
+  private copyTimer: number | null = null
 
-  static getDerivedStateFromError(error: Error): State {
-    return { error }
+  static getDerivedStateFromError(error: Error): Partial<State> {
+    return { error, copied: false }
+  }
+
+  override componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null, copied: false })
+    }
+  }
+
+  override componentWillUnmount() {
+    if (this.copyTimer !== null) {
+      window.clearTimeout(this.copyTimer)
+      this.copyTimer = null
+    }
   }
 
   override componentDidCatch(error: Error, info: { componentStack?: string | null }) {
@@ -36,7 +53,30 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
   }
 
   retry = () => {
-    this.setState({ error: null })
+    this.setState({ error: null, copied: false })
+  }
+
+  copyError = () => {
+    const error = this.state.error
+    if (!error) return
+    const language = useAppStore.getState().settings.language ?? 'en'
+    const t = (text: string) => translate(text, language)
+    const detail = error.stack
+      ? `${error.message || String(error)}\n\n${error.stack}`
+      : error.message || String(error)
+    void navigator.clipboard
+      .writeText(detail)
+      .then(() => {
+        this.setState({ copied: true })
+        if (this.copyTimer !== null) window.clearTimeout(this.copyTimer)
+        this.copyTimer = window.setTimeout(() => {
+          this.copyTimer = null
+          this.setState({ copied: false })
+        }, 1600)
+      })
+      .catch(() => {
+        useAppStore.getState().showToast(t('The clipboard is not available'), 'error')
+      })
   }
 
   override render() {
@@ -58,12 +98,16 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
       // transcript passes its own English scope ("turn"), and a key that does
       // not exist simply reads as itself.
       const scope = this.props.scope ? t(this.props.scope) : ''
+      const message = scope
+        ? t('Failed to render {scope}').replace('{scope}', scope)
+        : t('Failed to render this section')
       return (
         <div className="component-error-fallback" role="alert">
-          <span className="component-error-fallback__message">
-            {scope
-              ? `${t('Failed to render')} ${scope}`
-              : t('Failed to render this section')}
+          <span
+            className="component-error-fallback__message"
+            title={error.message || String(error)}
+          >
+            {message}
           </span>
           <button type="button" className="btn btn--sm" onClick={this.retry}>
             {t('Retry')}
@@ -78,13 +122,22 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
           <h1 className="crash-screen__title">{t('The interface hit an error')}</h1>
           <p className="crash-screen__message">{error.message || String(error)}</p>
           {error.stack ? <pre className="crash-screen__stack">{error.stack}</pre> : null}
-          <button
-            type="button"
-            className="btn"
-            onClick={() => window.location.reload()}
-          >
-            {t('Reload the window')}
-          </button>
+          <div className="crash-screen__actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => window.location.reload()}
+            >
+              {t('Reload the window')}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={this.copyError}
+            >
+              {this.state.copied ? t('Copied') : t('Copy error')}
+            </button>
+          </div>
         </div>
       </div>
     )

@@ -32,7 +32,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .icon-btn[data-active='true'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .pill {
@@ -70,7 +70,7 @@ transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(
 
 .pill[data-active='true'] {
   border-color: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
 }
 

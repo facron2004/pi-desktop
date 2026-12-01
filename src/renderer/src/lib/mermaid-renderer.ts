@@ -23,7 +23,14 @@ let renderQueue: Promise<unknown> = Promise.resolve()
 
 /** Load the library once. Safe to call from an effect; the promise is shared. */
 export function loadMermaid(): Promise<MermaidApi> {
-  mermaidPromise ??= import('mermaid').then((module) => module.default)
+  if (!mermaidPromise) {
+    mermaidPromise = import('mermaid')
+      .then((module) => module.default)
+      .catch((error) => {
+        mermaidPromise = null
+        throw error
+      })
+  }
   return mermaidPromise
 }
 

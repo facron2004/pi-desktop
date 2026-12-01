@@ -1,8 +1,9 @@
-import { memo, useMemo, useRef } from 'react'
+import { memo, useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { resolveSavedModel } from '@shared/provider-models'
 import { isSideSessionKey } from '@shared/side-chat'
 import { useAppStore } from '../store/useAppStore'
-import { useSessionViewSlice } from '../lib/conversation-scope'
+import { readSessionViewSlice, useConversationScope } from '../lib/conversation-scope'
 import { contextReading } from '../lib/context-reading'
 import { formatTokens } from '../lib/format'
 import { useT } from '../lib/i18n'
@@ -23,29 +24,40 @@ export const ContextRing = memo(function ContextRing({
 }: {
   sessionKey?: string
 } = {}) {
-  const slice = useSessionViewSlice(explicitSessionKey)
-  const resolvedKey = explicitSessionKey ?? slice.sessionKey
+  const scope = useConversationScope()
+  // Subscribe narrowly so 60fps streaming text deltas in `state.items` do not
+  // re-render the ring or rescan the transcript on every animation frame.
+  const {
+    sessionKey: resolvedKey,
+    stats,
+    liveModel,
+    models,
+    lastAssistantUsage,
+    lastCompletedAssistantId
+  } = useAppStore(
+    useShallow((state) => {
+      const slice = readSessionViewSlice(state, scope, explicitSessionKey)
+      let usage: unknown
+      let completedId: string | undefined
+      for (let index = slice.items.length - 1; index >= 0; index -= 1) {
+        const item = slice.items[index]
+        if (item.kind !== 'assistant') continue
+        if (usage === undefined && item.usage) usage = item.usage
+        if (completedId === undefined && !item.streaming) completedId = item.id
+        if (usage !== undefined && completedId !== undefined) break
+      }
+      return {
+        sessionKey: explicitSessionKey ?? slice.sessionKey,
+        stats: slice.stats,
+        liveModel: slice.piState?.model,
+        models: slice.models.length > 0 ? slice.models : state.models,
+        lastAssistantUsage: usage,
+        lastCompletedAssistantId: completedId
+      }
+    })
+  )
   const isSide = Boolean(resolvedKey && isSideSessionKey(resolvedKey))
   const showContextUsage = useAppStore((state) => state.settings.showContextUsage !== false)
-  const stats = slice.stats
-  const items = slice.items
-  const itemsRef = useRef(items)
-  itemsRef.current = items
-  const itemCount = items.length
-  const lastAssistantUsage = useMemo(() => {
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      const item = items[index]
-      if (item.kind === 'assistant' && item.usage) return item.usage
-    }
-    return undefined
-  }, [items])
-  const lastCompletedAssistant = useMemo(
-    () => items.findLast((item) => item.kind === 'assistant' && !item.streaming),
-    [items]
-  )
-  const piState = slice.piState
-  const mainModels = useAppStore((state) => state.models)
-  const models = slice.models.length > 0 ? slice.models : mainModels
   const catalogModels = useAppStore((state) => state.catalogModels)
   const sideOverride = useAppStore((state) =>
     resolvedKey ? state.sideModelOverrides?.[resolvedKey] : undefined
@@ -73,7 +85,6 @@ export const ContextRing = memo(function ContextRing({
   const reportedWindow = stats?.contextUsage?.contextWindow
   const modelWindow = reportedWindow ? undefined : fallbackModel
 
-  const liveModel = piState?.model
   // Recompute only when usage/completed-message/stat/model inputs change rather
   // than re-scanning the transcript on every streamed text delta frame.
   const reading = useMemo(
@@ -81,12 +92,22 @@ export const ContextRing = memo(function ContextRing({
       showContextUsage
         ? contextReading({
             stats,
-            items: itemsRef.current,
+            items: readSessionViewSlice(useAppStore.getState(), scope, explicitSessionKey).items,
             model: liveModel,
             fallbackModel: modelWindow
           })
         : null,
-    [showContextUsage, stats, itemCount, lastAssistantUsage, lastCompletedAssistant, liveModel, modelWindow]
+    [
+      showContextUsage,
+      scope,
+      explicitSessionKey,
+      resolvedKey,
+      stats,
+      lastAssistantUsage,
+      lastCompletedAssistantId,
+      liveModel,
+      modelWindow
+    ]
   )
 
   if (!showContextUsage || !reading) return null
@@ -110,6 +131,7 @@ export const ContextRing = memo(function ContextRing({
       align="right"
       width={290}
       className="context-popover"
+      focusPanel
       renderTrigger={({ open, toggle }) => (
         <button
           type="button"
@@ -117,6 +139,7 @@ export const ContextRing = memo(function ContextRing({
           data-empty={known ? undefined : 'true'}
           data-active={open}
           aria-expanded={open}
+          aria-haspopup="dialog"
           aria-label={known ? `${t('Session details')} · ${percentText}` : t('Session details')}
           title={title}
           onClick={toggle}

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import { useT } from '../../lib/i18n'
@@ -20,14 +20,25 @@ export const CopyButton = memo(function CopyButton({
   className?: string
 }) {
   const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
   const showToast = useAppStore((state) => state.showToast)
   const t = useT()
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    },
+    []
+  )
+
   if (!text) return null
+  const tip = copied ? t('Copied') : t(label)
   return (
     <button
+      type="button"
       className={className}
-      title={t(label)}
-      aria-label={t(label)}
+      title={tip}
+      aria-label={tip}
       onClick={() => {
         const payload = typeof text === 'function' ? text() : text
         if (!payload) return
@@ -35,7 +46,11 @@ export const CopyButton = memo(function CopyButton({
           .writeText(payload)
           .then(() => {
             setCopied(true)
-            window.setTimeout(() => setCopied(false), 1600)
+            if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+            timerRef.current = window.setTimeout(() => {
+              timerRef.current = null
+              setCopied(false)
+            }, 1600)
           })
           .catch(() => {
             showToast(t('The clipboard is not available'), 'error')

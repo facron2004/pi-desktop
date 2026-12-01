@@ -576,6 +576,7 @@ export function InspectorPanel({
                       <div className="change-preview__body">
                         {selectedChange.diffs.length > 0 ? (
                           <DiffView
+                            key={selectedChange.path}
                             diffs={selectedChange.diffs}
                             mode={diffSplit ? 'split' : 'unified'}
                             onOpenLine={(line) => setOpenFile({ path: selectedChange.path, line })}

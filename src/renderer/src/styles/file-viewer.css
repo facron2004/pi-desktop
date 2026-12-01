@@ -244,7 +244,7 @@ transition: border-color var(--dur-fast) var(--ease);
   position: relative;
   display: block;
   min-height: 1.6em;
-  padding-left: 3.4em;
+  padding-left: 5.2em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -261,7 +261,7 @@ transition: border-color var(--dur-fast) var(--ease);
    find bar is open. */
 ::highlight(pi-file-find) {
   background-color: var(--blue-soft);
-  color: var(--blue);
+  color: var(--accent-text);
 }
 
 ::highlight(pi-file-find-current) {
