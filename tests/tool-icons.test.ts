@@ -1,0 +1,93 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  Bot,
+  Camera,
+  ClipboardList,
+  FilePen,
+  FilePlus,
+  FileSearch,
+  FileText,
+  FolderOpen,
+  ImagePlus,
+  Keyboard,
+  ListChecks,
+  MessageCircleQuestion,
+  Monitor,
+  MousePointerClick,
+  Plug,
+  SquareTerminal,
+  Target,
+  Terminal,
+  TextSearch,
+  Users,
+  Wrench
+} from 'lucide-react'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { toolIconOf, toneIconOf } from '../src/renderer/src/lib/tool-icons'
+
+const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+
+/**
+ * A tool row is read by its glyph before its verb is, and the registry is the
+ * one place that decides the drawing. This pins the vocabulary: every kind of
+ * work keeps its own glyph, and the two same-verb pairs (write/edit, bash/
+ * powershell, ls/grep) draw apart, so a trace of mixed work reads as mixed
+ * work at a glance.
+ */
+test('every kind of tool call wears its own glyph', () => {
+  assert.equal(toolIconOf('read', 'read'), FileText)
+  assert.equal(toolIconOf('ls', 'search'), FolderOpen)
+  assert.equal(toolIconOf('grep', 'search'), TextSearch)
+  assert.equal(toolIconOf('find', 'search'), FileSearch)
+  assert.equal(toolIconOf('write', 'edit'), FilePlus)
+  assert.equal(toolIconOf('edit', 'edit'), FilePen)
+  assert.equal(toolIconOf('bash', 'command'), SquareTerminal)
+  assert.equal(toolIconOf('powershell', 'command'), Terminal)
+  assert.equal(toolIconOf('subagent', 'subagent'), Bot)
+  assert.equal(toolIconOf('swarm_task', 'subagent'), Users)
+  assert.equal(toolIconOf('desktop_todo', 'generic'), ListChecks)
+  assert.equal(toolIconOf('todoWrite', 'generic'), ListChecks)
+  assert.equal(toolIconOf('desktop_goal_finish', 'plan'), Target)
+  assert.equal(toolIconOf('exit_plan_mode', 'plan'), ClipboardList)
+  assert.equal(toolIconOf('desktop_ask_user', 'question'), MessageCircleQuestion)
+  assert.equal(toolIconOf('generate_image', 'image'), ImagePlus)
+  assert.equal(toolIconOf('mcp__server__tool', 'generic'), Plug)
+})
+
+test('an unknown tool falls back to the tone glyph, not a question mark', () => {
+  assert.equal(toolIconOf('someExtension', 'edit'), FilePen)
+  assert.equal(toolIconOf('someExtension', 'command'), SquareTerminal)
+  assert.equal(toolIconOf('someExtension', 'search'), TextSearch)
+  assert.equal(toolIconOf('someExtension', 'generic'), Wrench)
+  assert.equal(toneIconOf('read'), FileText)
+  assert.equal(toneIconOf('edit'), FilePen)
+  assert.equal(toneIconOf('command'), SquareTerminal)
+  assert.equal(toneIconOf('search'), TextSearch)
+  assert.equal(toneIconOf('generic'), Wrench)
+})
+
+test('a computer call draws the action it performs', () => {
+  assert.equal(toolIconOf('computer', 'computer', { action: 'click' }), MousePointerClick)
+  assert.equal(toolIconOf('computer', 'computer', { action: 'move' }), MousePointerClick)
+  assert.equal(toolIconOf('computer', 'computer', { action: 'scroll' }), MousePointerClick)
+  assert.equal(toolIconOf('computer', 'computer', { action: 'type' }), Keyboard)
+  assert.equal(toolIconOf('computer', 'computer', { action: 'key' }), Keyboard)
+  assert.equal(toolIconOf('computer', 'computer', { action: 'screenshot' }), Camera)
+  assert.equal(toolIconOf('computer', 'computer', {}), Monitor)
+  assert.equal(toolIconOf('computer', 'computer', undefined), Monitor)
+})
+
+test('the stream wears the registry, not its own private table', () => {
+  const card = read('src/renderer/src/components/ToolCard.tsx')
+  const trail = read('src/renderer/src/components/ProcessTrail.tsx')
+  const group = read('src/renderer/src/components/ToolGroup.tsx')
+  // The row asks for its glyph by tool name and arguments; the batch heads ask
+  // by the tone the activity summary chose. Neither keeps a copy of the map.
+  assert.match(card, /toolIconOf\(item\.toolName, summary\.tone, item\.args\)/)
+  assert.match(trail, /toneIconOf\(activity\.tone\)/)
+  assert.match(group, /toneIconOf\(tone\)/)
+  assert.doesNotMatch(card, /const TONE_ICONS/, 'ToolCard must not keep a second icon table')
+  assert.doesNotMatch(trail, /const ACTION_ICONS/, 'ProcessTrail must not keep a second icon table')
+})

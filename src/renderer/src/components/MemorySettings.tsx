@@ -414,19 +414,18 @@ export function MemorySettings() {
                       aria-expanded={!isCollapsed}
                       onClick={() => toggleGroup(group.key)}
                     >
+                      <span className="memory-group__title">{group.title}</span>
+                      {group.path ? (
+                        <span className="memory-group__path" title={group.path}>
+                          {group.path}
+                        </span>
+                      ) : null}
                       <ChevronRight
                         size={12}
                         className="memory-group__caret"
                         data-open={!isCollapsed || undefined}
                         aria-hidden="true"
                       />
-                      <span className="memory-group__title">{group.title}</span>
-                      <span className="memory-group__count">{group.entries.length}</span>
-                      {group.path ? (
-                        <span className="memory-group__path" title={group.path}>
-                          {group.path}
-                        </span>
-                      ) : null}
                     </button>
                     {!isCollapsed ? (
                       <ul className="memory-rows">

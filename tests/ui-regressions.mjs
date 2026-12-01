@@ -768,6 +768,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const liveThinking = await until(thinkingHead, 'Readable streamed thinking has no disclosure')
     check(liveThinking.textContent.trim() === 'Thinking content' && liveThinking.querySelectorAll('svg').length === 1,
       'The thinking header has extra text or icons')
+    // While the reasoning streams, the row wears the same live dot as the run
+    // summary; a settled thinking row carries none.
+    check(Boolean(liveThinking.querySelector('.live-dot')), 'The streaming thinking row lost its live dot')
     check(liveThinking.getAttribute('aria-expanded') === 'false' && !document.querySelector('.thinking__body'),
       'The thinking body was visible by default')
     liveThinking.click()
@@ -785,6 +788,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const thinkingSummary = await until(() => document.querySelector('.run-outcome'), 'The settled turn has no run summary')
     thinkingSummary.click()
     const settledThinking = await until(thinkingHead, 'Reopening the run summary did not restore the thinking row')
+    check(!settledThinking.querySelector('.live-dot'), 'A settled thinking row kept its live dot')
     if (!document.querySelector('.thinking__body')) settledThinking.click()
     await until(() => thinkingSteps().join('\n\n') === joinedThinking,
       'The thought fold did not survive the tool call with both fragments in order')
@@ -1770,6 +1774,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   showStream(waitDraft, waitItems, { ...slowRun, phase: 'retrying' })
   store.setState({ retry: { attempt: 1, maxAttempts: 3, delayMs: 60_000, retryAt: Date.now() + 60_000 } })
   await until(() => document.querySelector('.run-status[data-phase="retrying"]'), 'The retry status did not appear')
+  check(
+    Boolean(document.querySelector('.run-status[data-phase="retrying"] .run-status__icon .live-dot')),
+    'The retry status lost its live dot'
+  )
   check(waitSummary() && !waitSummary().textContent.toLowerCase().includes('waiting for model response'), 'The model wait status conflicted with a retry')
   passed.push('the live summary shows request preparation and model waiting until the first output or retry')
 
@@ -1794,6 +1802,14 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   })
   await until(() => document.querySelector('.run-outcome[data-running="true"]'), 'Live elapsed summary did not render')
   check(document.querySelector('.run-outcome').textContent.includes('Working'), 'Live elapsed summary claimed the run was finished')
+  // The live summary carries the breathing dot, the one glyph every live
+  // surface shares; a settled summary has none.
+  const liveDot = document.querySelector('.run-outcome[data-running="true"] .live-dot')
+  check(Boolean(liveDot), 'The live run summary lost its live dot')
+  check(
+    getComputedStyle(liveDot).animationName === 'live-dot-breathe',
+    'The live run summary dot does not breathe'
+  )
   check(streamBody().textContent.includes('STREAM_PROGRESS'), 'The live partial progress disappeared')
   check(!document.querySelector('.run-status'), 'A routine working status repeated below the live output')
   const processBox = document.querySelector('.process').getBoundingClientRect()
@@ -1824,11 +1840,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     getComputedStyle(commandRow.querySelector('.tool-link__verb')).animationName === 'stream-running-pulse',
     'The command row lost its running pulse state'
   )
+  // The running row's cue is on its icon: the accent colour and a breathing
+  // halo — the icon itself must not pulse with the text, or the row would
+  // flicker twice in one rhythm.
+  const commandIcon = commandRow.querySelector('.tool-link__icon')
+  const commandIconStyles = getComputedStyle(commandIcon)
+  const commandHalo = getComputedStyle(commandIcon, '::before')
+  check(
+    commandIconStyles.animationName === 'none',
+    'A running row pulses its icon with the text instead of letting the halo breathe'
+  )
+  check(
+    commandHalo.content !== 'none' && commandHalo.animationName === 'live-halo-breathe',
+    'A running row lost the breathing halo behind its icon'
+  )
   check(!document.querySelector('.run-status'), 'A tool status repeated below the live output')
 
   showStream('draft:stream-replay', streamItems, { phase: 'idle', turns: 0, settled: true })
   await until(() => document.querySelector('.run-outcome[data-foldable="true"]'), 'Replayed turn lost its process fold without saved timing')
   check(Boolean(document.querySelector('.run-outcome__meta')), 'Replayed turn lost its worked-for duration')
+  check(!document.querySelector('.run-outcome .live-dot'), 'A settled run summary kept its live dot')
   // A replayed turn is folded like a live one that just settled: the reply
   // stays on screen, the commentary and the tool summaries wait behind the fold.
   check(streamBody().textContent.includes('STREAM_FINAL'), 'Replayed turn lost its reply')

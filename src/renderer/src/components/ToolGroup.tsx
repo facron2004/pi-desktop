@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { Ban, ChevronRight, CircleAlert, ListChecks } from 'lucide-react'
+import { Ban, ChevronRight, CircleAlert } from 'lucide-react'
 import type { ToolItem } from '../lib/thread'
 import { describeTool } from '../lib/tools'
 import { summarizeTool } from '../lib/tool-renderers'
+import { toneIconOf } from '../lib/tool-icons'
 import { useSearchQuery } from '../lib/search-context'
 import { useAppStore } from '../store/useAppStore'
 import { readToolOpen, writeToolOpen } from '../lib/view-state'
@@ -90,10 +91,10 @@ export function ToolGroup({ items }: { items: ToolItem[] }) {
   const threadKey = useAppStore((state) => state.activeSessionFile ?? state.draftId ?? 'draft')
   const query = useSearchQuery().trim().toLowerCase()
   const t = useT()
-  const { title, summary, status } = activityHeadline(items, t)
+  const { title, summary, status, tone } = activityHeadline(items, t)
   // A tool that was named but never ran is not a failure either: the group
   // says so rather than marking the whole batch red.
-  const Icon = status === 'error' ? CircleAlert : status === 'aborted' ? Ban : ListChecks
+  const Icon = status === 'error' ? CircleAlert : status === 'aborted' ? Ban : toneIconOf(tone)
   const searchMatch = Boolean(query) && items.some((item) =>
     `${item.toolName} ${describeTool(item.toolName).summary(item.args ?? {}, workspace?.path)}`
       .toLowerCase().includes(query)
