@@ -2361,3 +2361,56 @@ for (const outcome of ['succeeds', 'fails'] as const) {
     assert.equal(await supervisor.withCwdLock(root, async () => 'unlocked'), 'unlocked')
   })
 }
+
+const rekeysOf = (supervisor: SessionSupervisor) => {
+  const events: { from: string; to: string }[] = []
+  supervisor.on('rekey', (payload: { from: string; to: string }) => events.push({ from: payload.from, to: payload.to }))
+  return events
+}
+
+test('a speculative start does not bind a new chat to the file Pi only announced', async () => {
+  const runtime = new FakeRuntime()
+  runtime.boundFile = 'C:/sessions/announced.jsonl'
+  const supervisor = supervisorOf([runtime])
+  const rekeys = rekeysOf(supervisor)
+
+  assert.deepEqual(await supervisor.ensure({ sessionKey: 'draft:1', cwd: 'C:/a', prewarm: true }), { ok: true })
+  assert.deepEqual(rekeys, [], 'a speculative start renamed the draft to a file nobody wrote')
+  assert.equal(supervisor.has('draft:1'), true)
+  assert.equal(supervisor.has('C:/sessions/announced.jsonl'), false)
+
+  // Reading the state back is a read, not the reader taking the chat over.
+  await supervisor.request('draft:1', 'get_state')
+  assert.deepEqual(rekeys, [], 'a state read bound the speculative draft')
+
+  // The first real use binds it, before the prompt can be written.
+  assert.deepEqual(await supervisor.ensure({ sessionKey: 'draft:1', cwd: 'C:/a' }), { ok: true })
+  assert.deepEqual(rekeys, [{ from: 'draft:1', to: 'C:/sessions/announced.jsonl' }])
+  assert.equal(supervisor.has('C:/sessions/announced.jsonl'), true)
+})
+
+test('a send that joins a warming new chat binds it once, after that start settles', async () => {
+  const runtime = new FakeRuntime()
+  runtime.boundFile = 'C:/sessions/joined.jsonl'
+  const supervisor = supervisorOf([runtime])
+  const rekeys = rekeysOf(supervisor)
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const start = runtime.start.bind(runtime)
+  runtime.start = async (options: RuntimeStartOptions) => {
+    entered.resolve()
+    await release.promise
+    return start(options)
+  }
+
+  const warm = supervisor.ensure({ sessionKey: 'draft:9', cwd: 'C:/a', prewarm: true })
+  await entered.promise
+  const send = supervisor.ensure({ sessionKey: 'draft:9', cwd: 'C:/a' })
+  release.resolve()
+
+  assert.deepEqual(await warm, { ok: true })
+  assert.deepEqual(await send, { ok: true })
+  assert.equal(runtime.starts, 1, 'the send started a second process next to the warming one')
+  assert.deepEqual(rekeys, [{ from: 'draft:9', to: 'C:/sessions/joined.jsonl' }],
+    'the joined start did not bind the chat exactly once')
+})

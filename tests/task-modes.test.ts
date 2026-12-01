@@ -1277,11 +1277,19 @@ test('a seeded Plan Mode starts a new conversation read-only and writes the mode
   assert.equal(f.mode(), 'plan')
   assert.deepEqual(f.active(), PLAN_TOOLS)
   assert.equal((f.emit('tool_call', { toolName: 'write' }) as { block: boolean }).block, true)
+  // A process can be started only to warm a new chat. The seed must not reach
+  // the session before the first turn: that write is what creates the JSONL.
+  assert.equal(f.entries.length, 0, 'the seeded mode wrote a session entry at start-up')
   const next = f.emit('before_agent_start') as { message: { customType: string } }
   assert.equal(next.message.customType, 'desktop-plan-context')
   // Persisting the seed is what keeps this conversation in Plan Mode once the
   // setting is turned off and the session is opened again.
-  assert.equal((f.entries.at(-1)!.data as { mode: string }).mode, 'plan')
+  const written = f.entries.filter((entry) => entry.customType === 'pi-desktop-mode')
+  assert.equal(written.length, 1, 'the seeded mode never reached the session')
+  assert.equal((written[0]!.data as { mode: string }).mode, 'plan')
+  // One write: a second turn must not append the same seed again.
+  f.emit('before_agent_start')
+  assert.equal(f.entries.filter((entry) => entry.customType === 'pi-desktop-mode').length, 1)
 })
 
 test('a session entry still decides the mode when Plan Mode is the default', () => {
@@ -1305,6 +1313,9 @@ test('a session entry still decides the mode when Plan Mode is the default', () 
 test('a conversation seeded into Plan Mode keeps it after the setting is turned off', () => {
   const started = fixture([], false, 'plan')
   started.emit('session_start')
+  // The seed reaches the session with the first turn, not at start-up: a
+  // process only warming a new chat leaves nothing on disk.
+  started.emit('before_agent_start')
   const reopened = fixture([...started.entries], false, 'default')
   reopened.emit('session_start')
   assert.equal(reopened.mode(), 'plan')

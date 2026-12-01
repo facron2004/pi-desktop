@@ -589,14 +589,27 @@ is not the missing thing — and the first-run project tree offers *Open project
 (`pickWorkspace()`). Its line says "No projects yet.", not "No project selected
 yet.": there is nothing to select.
 
+**The project on screen follows the conversation.** Selecting a conversation
+resolves its folder (`workspaceOfSession`) and writes `workspace` in the same
+commit as the transcript: a New chat, a Git read or a runtime start issued before
+the `activeWorkspaceId` write came back used to land in the folder of the
+conversation the reader had just left. The settings answer is guarded by
+`projectEpoch`, not `workspaceEpoch`: a view-only change (New chat, another
+conversation in the same folder) must not discard it, while a newer *project*
+change still owns the answer. A click inside the project already open writes no
+settings at all. `switchProject` answers `undefined` when a newer navigation
+overtook it, and a caller with a follow-up action (*New chat in this project*)
+stops instead of acting on a project that never became active. The row reveal in
+the sidebar marks itself done only after it actually scrolled: the conversation
+list can land a frame later, and the old mark made the reveal a one-shot any
+refresh could cancel.
+
 Opening a conversation does not start Pi. A conversation that stays on screen
 for a moment prewarms its own process in the background (`schedulePrewarm`),
 and focusing the composer starts a cold runtime; the prompt itself is still sent
 only when the user submits it. A prewarmed process carries the speculative mark,
-so moving the view on stops it again. Drafts are never prewarmed: Pi writes a
-session file as soon as it starts, so a chat that was never written would leave
-an empty conversation on disk. `SessionSupervisor` holds one process per hot
-conversation, and the same JSONL never has two writers (`fileOwners` and the
+so moving the view on stops it again. `SessionSupervisor` holds one process per
+hot conversation, and the same JSONL never has two writers (`fileOwners` and the
 per-file lock keep every open session file single-writer). Separate
 conversations in the same working directory claim `'shared'` access and run
 concurrently; desktop Git writes take `'exclusive'` access via `withCwdLock`
@@ -613,6 +626,48 @@ row used to sit on screen for all of it. `stopCwd` claims the folder
 synchronously, so nothing new starts there while the old runtimes shut down.
 The removal also answers with the settings it wrote, so the renderer does not
 re-read them under the settings lock a second time.
+
+**A new chat is warmed at once, and New chat does not throw it away.** The app
+opens on a new chat, and that chat used to have no process: the first prompt
+paid Pi's whole start-up (measured 4.3 s with a reader's own loadout of seven
+extension packages and three MCP servers, 13 s on a cold cache) before a byte
+left for the model. `schedulePrewarm` therefore warms a draft immediately —
+not on a timer — because a draft is the box the reader is about to type in.
+**The warm is asked for on a zero-delay timer, and the request is sent
+while the reader is still typing.** The gap between the composer appearing and
+the request reaching the supervisor is the renderer's own first paint
+(measured at 396 ms), and it is *not* on the reader's critical path: they are
+typing, and a prompt cannot leave before they send it. Moving the request
+ahead of that paint was tried and reverted — it overlaps the warm with the
+start-up's own state transitions, and it broke four store invariants
+(the no-project choice, a send that outlives the view, a held prompt, and a
+stop that captured its target). `output/audit/check-boot-window.mjs`
+measures the whole road — launch, composer, warm request, ready — and fails
+above 1000 ms (`node output/audit/check-boot-window.mjs`, needs `npm run
+build`); it reads the store through `PI_DESKTOP_DEV=1`, which exposes the
+renderer store the way the screenshot harness does, without taking the app
+down with it. A saved conversation keeps its 1 s delay: the reader is reading
+it, not typing into it.
+Warming a draft is safe even though it has no
+session file: **Pi announces the JSONL path it would write but creates nothing
+until the first message**, so an unused chat leaves nothing on disk. What it
+does leave is a draft id that must stay a draft: `boot` skips the
+draft→file bind for a speculative start and only claims the announced file in
+`fileOwners`; a `get_state` on a prewarm-only runtime is a read and does not
+bind either; the first real use (`ensure` without `prewarm`, or the prompt
+itself) calls `adoptAnnouncedFile`, which binds before the prompt can be
+written. The renderer holds the same rule from its side: a ready reading for a
+prewarm-only draft neither refreshes (`refreshState` would rekey to the empty
+file) nor rekeys on its own, and leaving the chat stops the process
+(`stopPrewarmOnlyRuntime`). `newChatDraft` keeps the blank new chat that is
+already on screen, so the New chat click in the first seconds keeps the process
+warming the box instead of minting a second empty id and paying the start-up
+after all. `output/audit/check-cold-start.mjs` measures the whole road — the
+real New chat button, the real composer, the real send — against a local
+provider stub and fails above 500 ms with a warm process
+(`node output/audit/check-cold-start.mjs`, needs `npm run build`);
+`tests/new-chat-prewarm.test.ts` and the last two cases in
+`tests/supervisor.test.ts` pin the store and the bind rules.
 
 The sidebar running mark reads `threads[file].isStreaming`. `stop()` aborts the
 conversation on screen, not whichever one happens to be running in the
@@ -950,6 +1005,17 @@ newline inside a paragraph is a space; an assistant message must never opt in.
 puts the caret at the end. It skips the request while a dialog, menu, lightbox or
 covering tool panel owns the keyboard, so a New chat command cannot pull focus
 out of a layer that is waiting on an answer.
+
+**A new chat keeps the project's unsent draft.** A chat Pi has never written has
+no row in the sidebar, so its unsent text is reachable only through the project's
+`lastDraftKeys` pointer; minting a fresh `draft:` id moved that pointer and left
+the prompt behind, which is how New chat and `Ctrl+N` used to discard a prompt
+the reader was still composing. `newChatDraft` therefore opens the remembered
+draft while it holds content (and mints an id only when there is nothing to
+carry), and a draft a run already owns keeps its own key instead. The cost is
+deliberate: in a chat that was never sent, New chat is not a way to empty the
+box — select and delete is. `tests/session-switch-lifecycle.test.ts` pins the
+survival of the text and the recall after leaving for another conversation.
 
 The round button stops an active run while the composer is empty or a submission
 is awaiting confirmation. Otherwise it sends the current draft, and
@@ -1938,6 +2004,32 @@ a start is a new chat. If no saved project can be restored, the start becomes a
 projectless chat and `activeWorkspaceId` is persisted as `null`; the welcome
 screen never falls back to a dead "open project folder" state.
 
+### The launch budget
+
+Every millisecond of a launch belongs to one of four owners, and only two of
+them are the app's. Measured on a quiet machine with
+`output/audit/check-boot-window.mjs` (the reader's own loadout decides the
+last one):
+
+| stage | measured | owner |
+|---|---|---|
+| launch → the renderer's document starts | ~1.3 s | Electron |
+| document start → the composer is on screen | ~0.68 s | Chromium's first paint (122 ms of script) |
+| composer → Pi is asked to start | ~0.23 s | the renderer's first paint (see the prewarm rule) |
+| Pi asked → Pi answers its first state read | 2.1–9.7 s | Pi, its extensions and the reader's MCP servers |
+
+The app's own share is the second and third rows, and the first row used to
+carry the ACL check on top of it (see below). Two things follow from this
+table: **the reader's first prompt is bounded by Pi's boot, not by the app**,
+and the app's remaining levers are the first paint and the hand-off.
+
+The renderer's counters are worth reading before touching anything:
+`Performance.enable` *resets* them, so the audit turns them on before the
+app paints and reads them after — a reading taken between the two calls
+measures nothing at all (it reported 10 ms of script for a 600 ms start-up).
+The composer draft snapshot is not a suspect either: a 2.9 MB blob with
+twenty images parses in 2 ms (`output/audit/check-draft-parse.mjs`).
+
 ### Windows user-data ACLs
 
 `secureUserDataDirectory` runs before the settings file is read, so it must stay
@@ -1949,6 +2041,22 @@ inheritable-ACE propagation blocked the main process for 60–90 s, and the wind
 did not appear until it finished — the app looked like it refused to start.
 Existing children are handled once, after the window is up, by the asynchronous
 `scheduleUserDataAclSweep`; it only runs when the root ACL actually changed.
+
+**The check does not hold the launch up.** It is two Windows tools — `whoami`
+for the SID and `icacls <dir> /L` for the ACL — plus three more `icacls`
+writes on a folder that is not restricted yet, and it used to run
+synchronously at module scope, so every launch paid for the whole of it on
+top of Electron's own start-up (measured at 331 ms median for the serial
+shape, `output/audit/check-acl-cost.mjs`).
+`secureUserDataDirectoryAsync` runs the two reads together and is *started*
+at module scope while Electron boots; `start()` awaits it **before the window
+is created**, so the guarantee is unchanged — the window never appears over an
+unsecured folder, and a folder that cannot be restricted still ends the launch
+— but the launch no longer waits for the tools on top of its own start-up.
+The read parallelism is inside the measurement noise on this machine (the
+audit reports both shapes); the overlap is the part that pays. The synchronous
+`secureUserDataDirectory` is kept for the callers that need a plain answer
+(the tests, and any path that is not a launch).
 
 ### One-shot Pi CLI processes
 

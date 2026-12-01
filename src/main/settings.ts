@@ -424,6 +424,112 @@ function settingsFileVersion(file: string): string | undefined {
 
 const settingsLockWait = new Int32Array(new SharedArrayBuffer(4))
 
+/**
+ * Restrict the app's private data directory, without holding the launch up.
+ *
+ * The Windows pass reads the account with `whoami` and the folder's ACL with
+ * `icacls`: two tools that do not depend on each other, so they run together
+ * and the check costs one tool's time instead of two. The decision is the
+ * same one the synchronous pass makes — the folder is already restricted, or
+ * it is restricted now, or the app must not start.
+ *
+ * The check still has to finish before the folder is read from, so the caller
+ * awaits it before the window is created. What it no longer does is run on the
+ * main thread while the process is still starting.
+ */
+export async function secureUserDataDirectoryAsync(directory: string): Promise<boolean> {
+  try {
+    if (!directory || !path.isAbsolute(directory)) return false
+    const target = path.resolve(directory)
+    const volumeRoot = path.parse(target).root
+    const isVolumeRoot = process.platform === 'win32'
+      ? target.toLowerCase() === volumeRoot.toLowerCase()
+      : target === volumeRoot
+    if (isVolumeRoot) return false
+
+    mkdirSync(target, { recursive: true, mode: 0o700 })
+    const info = lstatSync(target)
+    if (!info.isDirectory() || info.isSymbolicLink()) return false
+    if (process.platform === 'win32') return await secureWindowsUserDataDirectoryAsync(target)
+    if ((statSync(target).mode & 0o077) !== 0) chmodSync(target, 0o700)
+    return (statSync(target).mode & 0o077) === 0
+  } catch {
+    return false
+  }
+}
+
+/** Run a Windows tool and hand back its output. */
+function runWindowsTool(command: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      command,
+      args,
+      {
+        encoding: 'utf8',
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true
+      },
+      (error: Error | null, stdout: string) => {
+        if (error) reject(error)
+        else resolve(stdout)
+      }
+    )
+  })
+}
+
+async function windowsUserIdentityAsync(
+  systemDirectory: string
+): Promise<WindowsUserIdentity | undefined> {
+  if (cachedWindowsIdentity) return cachedWindowsIdentity
+  try {
+    const userOutput = await runWindowsTool(
+      path.join(systemDirectory, 'whoami.exe'),
+      ['/user', '/fo', 'csv', '/nh']
+    )
+    const account = parseWindowsUserName(userOutput)
+    const userSid = parseWindowsUserSid(userOutput)
+    if (!account || !userSid) return undefined
+    cachedWindowsIdentity = { account, userSid }
+    return cachedWindowsIdentity
+  } catch {
+    return undefined
+  }
+}
+
+async function secureWindowsUserDataDirectoryAsync(directory: string): Promise<boolean> {
+  const target = path.resolve(directory)
+  const systemRoot = process.env.SystemRoot
+  if (!systemRoot) return false
+
+  const systemDirectory = path.join(systemRoot, 'System32')
+  const icacls = path.join(systemDirectory, 'icacls.exe')
+  try {
+    // The two reads are independent: the SID says which principal is "us",
+    // the ACL says which principals are there.
+    const [identity, acl] = await Promise.all([
+      windowsUserIdentityAsync(systemDirectory),
+      runWindowsTool(icacls, [target, '/L']).catch(() => undefined)
+    ])
+    if (!identity) return false
+    if (acl && windowsUserDataAclSecure(acl, identity.account, identity.userSid, target)) {
+      return true
+    }
+    const marker = path.join(target, '.acl-secured-v1')
+    for (const args of windowsUserDataAclCommands(target, identity.userSid)) {
+      await runWindowsTool(icacls, args)
+    }
+    userDataAclChanged = true
+    try {
+      if (/^[a-f\d]{64}$/i.test(readFileSync(marker, 'utf8').trim())) unlinkSync(marker)
+    } catch {
+      /* No legacy marker to remove. */
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Restrict the app's private data directory before reading persisted user data. */
 export function secureUserDataDirectory(directory: string): boolean {
   try {

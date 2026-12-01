@@ -110,6 +110,22 @@ const CONVERSATION_SEARCH_RESULTS_PAGE = 50
 const INITIAL_CONTENT_SEARCH_RESULTS = 50
 const CONTENT_SEARCH_RESULTS_PAGE = 50
 
+/**
+ * Write a project edit onto the workspace the app is showing *now*.
+ *
+ * The rename and icon handlers read the settings file, await that write, and
+ * only then update the active workspace. The project can change under those
+ * awaits (the launcher, a sidebar click, `Ctrl+1…9`), so the workspace captured
+ * at render time must never be written back: doing it resurrected the project
+ * the reader had left and left `workspace` disagreeing with the conversation on
+ * screen.
+ */
+function patchActiveWorkspace(id: string, patch: Partial<Workspace>): void {
+  const current = useAppStore.getState().workspace
+  if (!current || current.id !== id) return
+  useAppStore.setState({ workspace: { ...current, ...patch } })
+}
+
 interface AttentionSummary {
   attentionKeys: Set<string>
   projectIndicators: Map<string, SessionIndicator>
@@ -598,7 +614,6 @@ export const Sidebar = memo(function Sidebar({
   useEffect(() => {
     const key = activeSessionFile ?? draftId
     if (!key || revealedActive.current === key) return
-    revealedActive.current = key
     const projectPath =
       sessions.find((session) => session.file === key)?.cwd ?? workspace?.path ?? null
     if (projectPath) {
@@ -612,10 +627,23 @@ export const Sidebar = memo(function Sidebar({
         return next
       })
     }
+    // A draft has no row of its own: the project fold above is the whole
+    // reveal, and waiting for a row would schedule a frame on every refresh.
+    if (key.startsWith('draft:')) {
+      revealedActive.current = key
+      return
+    }
     const frame = requestAnimationFrame(() => {
-      document
-        .querySelector<HTMLElement>(`.session-item[data-session-file="${CSS.escape(key)}"]`)
-        ?.scrollIntoView({ block: 'nearest' })
+      const row = document.querySelector<HTMLElement>(
+        `.session-item[data-session-file="${CSS.escape(key)}"]`
+      )
+      // The row may not be rendered yet — the conversation list lands after the
+      // selection — and marking the reveal done before the scroll happened made
+      // it a one-shot that any refresh could cancel. Leaving the mark unset
+      // means the next data change tries again.
+      if (!row) return
+      row.scrollIntoView({ block: 'nearest' })
+      revealedActive.current = key
     })
     return () => cancelAnimationFrame(frame)
   }, [activeSessionFile, draftId, sessions, workspace?.path])
@@ -887,9 +915,20 @@ export const Sidebar = memo(function Sidebar({
       item.id === project.id ? { ...item, icon: icon || undefined, iconColor } : item
     )
     await updateSettings({ workspaces: updated }, { workspaces })
-    if (workspace?.id === project.id) {
-      useAppStore.setState({ workspace: { ...workspace, icon: icon || undefined, iconColor } })
-    }
+    patchActiveWorkspace(project.id, { icon: icon || undefined, iconColor })
+  }
+
+  /**
+   * Rename a project in the settings file and on the workspace on screen.
+   *
+   * Both `Enter` and leaving the field end the edit, so one helper serves both
+   * and the two copies cannot drift apart.
+   */
+  const renameProject = async (projectId: string, name: string) => {
+    const workspaces = (await window.pi.settings.get()).workspaces
+    const updated = workspaces.map((item) => (item.id === projectId ? { ...item, name } : item))
+    await updateSettings({ workspaces: updated }, { workspaces })
+    patchActiveWorkspace(projectId, { name })
   }
 
   // Dragging starts as soon as the pointer travels a few pixels. The row is a
@@ -1699,16 +1738,7 @@ export const Sidebar = memo(function Sidebar({
                                 if (e.key === 'Enter') {
                                   e.preventDefault()
                                   const trimmed = projectDraft.trim()
-                                  if (trimmed && projectId) {
-                                    const workspaces = (await window.pi.settings.get()).workspaces
-                                    const updated = workspaces.map((w) =>
-                                      w.id === projectId ? { ...w, name: trimmed } : w
-                                    )
-                                    await updateSettings({ workspaces: updated }, { workspaces })
-                                    if (workspace?.id === projectId) {
-                                      useAppStore.setState({ workspace: { ...workspace, name: trimmed } })
-                                    }
-                                  }
+                                  if (trimmed && projectId) await renameProject(projectId, trimmed)
                                   setRenamingProjectId(null)
                                   if (projectId) requestAnimationFrame(() => projectRowRefs.current.get(projectId)?.focus())
                                 } else if (e.key === 'Escape') {
@@ -1723,14 +1753,7 @@ export const Sidebar = memo(function Sidebar({
                               onBlur={async () => {
                                 const trimmed = projectDraft.trim()
                                 if (trimmed && projectId && trimmed !== project.name) {
-                                  const workspaces = (await window.pi.settings.get()).workspaces
-                                  const updated = workspaces.map((w) =>
-                                    w.id === projectId ? { ...w, name: trimmed } : w
-                                  )
-                                  await updateSettings({ workspaces: updated }, { workspaces })
-                                  if (workspace?.id === projectId) {
-                                    useAppStore.setState({ workspace: { ...workspace, name: trimmed } })
-                                  }
+                                  await renameProject(projectId, trimmed)
                                 }
                                 setRenamingProjectId(null)
                               }}
@@ -1987,7 +2010,11 @@ export const Sidebar = memo(function Sidebar({
                             onClick={async (e) => {
                               e.stopPropagation()
                               if (!workspace || !samePath(workspace.path, project.path)) {
-                                await switchProject(project.path, { allowWhileRunning: true })
+                                // A switch that a newer navigation overtook never
+                                // moves the project; a new chat on top of it would
+                                // land in the folder the reader never left.
+                                const switched = await switchProject(project.path, { allowWhileRunning: true })
+                                if (switched === undefined) return
                               }
                               await newChat()
                             }}
