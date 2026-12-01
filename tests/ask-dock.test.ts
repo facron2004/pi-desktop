@@ -182,7 +182,7 @@ test('a question offers numbered choices instead of a tick', () => {
   // the chip, so the numbers survive the selection.
   const css = read('src/renderer/src/styles/global.css')
   assert.match(css, /\.modal__option-mark \{[^}]*font-variant-numeric: tabular-nums/, 'the number chip is not tabular')
-  assert.match(css, /\.modal__option\[data-active='true'\] \.modal__option-mark \{[^}]*color: var\(--accent\)/, 'the picked row does not mark its number')
+  assert.match(css, /\.modal__option\[data-active='true'\] \.modal__option-mark \{[^}]*color: var\(--accent-text\)/, 'the picked row does not mark its number')
 })
 
 test('a question keeps an answer typed in its own words', () => {
