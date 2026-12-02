@@ -673,7 +673,7 @@ function parseJson(input: string): FeedbackItem[] {
         throw new Error(`Invalid JSON feedback: ${(error as Error).message}`)
       }
     } else {
-      throw new Error(`Invalid JSON feedback: ${(error as Error).message}`)
+      throw new Error(`Invalid JSON feedback: ${(error as Error).message}`, { cause: error })
     }
   }
 

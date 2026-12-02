@@ -2181,7 +2181,7 @@ async function listSessionsInRoot(cwd: string | undefined, root: string): Promis
 
     const targetDir = await findWorkspaceSessionDir(root, cwd)
     if (targetDir) {
-      let files: string[] = []
+      let files: string[]
       let dirVerified = false
       try {
         const [names, dirReal] = await Promise.all([readdir(targetDir), realpath(targetDir)])
@@ -2193,7 +2193,7 @@ async function listSessionsInRoot(cwd: string | undefined, root: string): Promis
       if (files.length > 0) appendMetas(await readMetas(files, cwd, dirVerified))
     }
 
-    let directFiles: string[] = []
+    let directFiles: string[]
     try {
       const entries = await readdir(root, { withFileTypes: true })
       directFiles = entries
@@ -2225,7 +2225,7 @@ async function listSessionsInRoot(cwd: string | undefined, root: string): Promis
     const readDirectory = async (dir: string): Promise<SessionMeta[]> => {
       const dirPath = path.join(root, dir)
       let files: string[]
-      let dirVerified = false
+      let dirVerified: boolean
       try {
         const [names, dirReal] = await Promise.all([readdir(dirPath), realpath(dirPath)])
         dirVerified = isBelowDirectory(realRoot, dirReal)
@@ -3515,7 +3515,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
     }
 
     let workspaceDirs: string[] = []
-    let directFiles: string[] = []
+    let directFiles: string[]
     try {
       const entries = await readdir(root, { withFileTypes: true })
       workspaceDirs = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)
@@ -3549,7 +3549,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
       while (nextWorkspaceDir < workspaceDirs.length) {
         const dir = workspaceDirs[nextWorkspaceDir++]!
         const dirPath = path.join(root, dir)
-        let names: string[] = []
+        let names: string[]
         let dirReal: string | undefined
         try {
           const [dirNames, resolvedDir] = await Promise.all([readdir(dirPath), realpath(dirPath)])

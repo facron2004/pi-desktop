@@ -328,7 +328,7 @@ export async function generateImages(
   }
 
   const images = parseImageResponse(payload)
-  let dir = ensureOutputDirectory(outputPaths, expectedRoot)
+  let dir: string
   const responseModel =
     payload && typeof payload === 'object' && typeof (payload as { model?: unknown }).model === 'string'
       ? (payload as { model: string }).model

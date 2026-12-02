@@ -200,7 +200,7 @@ test('STRESS TEST 4: Multi-session interleaved dialogs, view switches and aborts
   }
 
   const supervisor = new SessionSupervisor(() => {
-    for (const [k, r] of runtimes) {
+    for (const r of runtimes.values()) {
       if (!r.running) return r
     }
     throw new Error('No available runtime')

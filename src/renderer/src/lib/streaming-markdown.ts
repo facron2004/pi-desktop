@@ -269,7 +269,9 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
         scanPos = nextEnd
       }
       if (!foundNonBlank) {
-        cpFrozen = true
+        // Everything after the blank line is blank as well, so the block never
+        // ends here: the live tail starts at the last checkpoint and there is
+        // nothing left in this text for the loop to scan.
         break
       }
 

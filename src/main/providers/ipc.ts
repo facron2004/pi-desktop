@@ -18,7 +18,12 @@ export function registerProviderIpc({ supervisor, settings }: IpcContext): void 
     const key = store.key(connection)
     try {
       return await fetchProviderModels(connection, key, await loadModelCatalog(catalogDirectory))
-    } catch (error) { throw new Error(safeError(error, key)) }
+    } catch (error) {
+      // `safeError` takes the API key out of the message; a `cause` would carry
+      // the unredacted error, and Node prints a cause when it inspects an error.
+      // eslint-disable-next-line preserve-caught-error
+      throw new Error(safeError(error, key))
+    }
   })
   ipcMain.handle('providers:probe', async (_event, connection: ProviderConnection, modelId?: string) => {
     try { return await probeProvider(connection, store.key(connection), modelId) }

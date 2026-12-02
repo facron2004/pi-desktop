@@ -776,7 +776,7 @@ export class SessionSupervisor extends EventEmitter {
 
     const runtime = this.runtimes.get(id)
     const activity = runtime && this.activity.get(runtime)
-    let renamed = false
+    let renamed: boolean
     if (runtime?.isRunning && activity && !activity.stopping) {
       if (onlyIfUnnamed) {
         if (activity.running || activity.writes > 0 || activity.changingSession) return false
@@ -1420,7 +1420,7 @@ export class SessionSupervisor extends EventEmitter {
         }
         // Claim BOTH the local gate and the interprocess gate BEFORE dequeuing
         // so cross-process contention preserves strict FIFO order without churn.
-        let claimed = false
+        let claimed: boolean
         try {
           claimed = this.claimCwd(next.cwd, owner, 'shared')
         } catch (error) {
@@ -1532,8 +1532,7 @@ export class SessionSupervisor extends EventEmitter {
       () => this.bindFileNow(runtime, activity, from, file, startup),
       () => this.bindFileNow(runtime, activity, from, file, startup)
     )
-    let tracked: Promise<void>
-    tracked = binding.finally(() => {
+    const tracked = binding.finally(() => {
       if (activity.binding === tracked) activity.binding = undefined
     })
     activity.binding = tracked
@@ -1680,7 +1679,7 @@ export class SessionSupervisor extends EventEmitter {
       if (code === 'ELOCKED') {
         throw new SessionFileLockError('This conversation is already open in another Pi Desktop process.')
       }
-      throw new Error(`Could not lock this conversation: ${error instanceof Error ? error.message : String(error)}`)
+      throw new Error(`Could not lock this conversation: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
     this.sessionFileLocks.set(key, lock)
     return lock

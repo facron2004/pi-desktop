@@ -187,7 +187,7 @@ test('fs:saveImage correctly decodes data URLs and raw base64, verifying magic b
   const tempDir = mkdtempSync(path.join(tmpdir(), 'save-image-test-'))
   try {
     // Register IPC handlers
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
 
@@ -371,7 +371,7 @@ test('image save IPC rejects payloads above the shared size limit before decodin
   const tempDir = mkdtempSync(path.join(tmpdir(), 'save-image-limit-test-'))
   const originalShowSaveDialog = dialog.showSaveDialog
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -404,7 +404,7 @@ test('pasting an image does not recreate a workspace that disappeared', async ()
   const parent = mkdtempSync(path.join(tmpdir(), 'pasted-image-missing-workspace-'))
   const deletedWorkspace = path.join(parent, 'deleted-project', 'nested')
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -430,7 +430,7 @@ test('a newer project search and a cleared text search cancel previous walks', a
   try {
     writeFileSync(path.join(tempDir, 'match-file.txt'), 'needle text', 'utf8')
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -473,7 +473,7 @@ test('project file and text searches stop when their renderer is destroyed', asy
       })
     ].join('\n') + '\n', 'utf8')
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -514,7 +514,7 @@ test('cancelling one project file search does not cancel another UI scope', asyn
     writeFileSync(path.join(tempDir, 'tree-match.txt'), 'tree result', 'utf8')
     writeFileSync(path.join(tempDir, 'composer-match.txt'), 'composer result', 'utf8')
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -547,7 +547,7 @@ test('workspace directory listings cap rendered entries and report truncation', 
       mkdirSync(path.join(tempDir, `directory-${String(index).padStart(4, '0')}`))
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -577,7 +577,7 @@ test('workspace text search keeps its byte cap and returns normal file matches',
     writeFileSync(oversizedFile, 'needle must be skipped\n', 'utf8')
     truncateSync(oversizedFile, MAX_FILE_BYTES + 1)
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -605,7 +605,7 @@ test('workspace text search handles a half-million-line file without losing its 
   try {
     writeFileSync(file, '\n'.repeat(emptyLines) + 'needle at end\n', 'utf8')
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -648,7 +648,7 @@ test('project searches continue past incomplete and over-deep subdirectories', a
       mkdirSync(deepDirectory)
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -678,7 +678,7 @@ test('workspace scans report an unreadable root as incomplete', async () => {
   const rootFile = path.join(parent, 'not-a-directory')
   writeFileSync(rootFile, 'workspace root is not a directory', 'utf8')
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -721,7 +721,7 @@ test('full-text search marks a rejected workspace hard link as incomplete', asyn
       throw error
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -753,7 +753,7 @@ test('fs:reveal only opens files within the active workspace', async () => {
     writeFileSync(insideFile, 'inside', 'utf8')
     writeFileSync(outsideFile, 'outside', 'utf8')
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -802,7 +802,7 @@ test('shell:openPath resolves projectless exports, rejects paths outside the cha
       return ''
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -845,7 +845,7 @@ test('runtime:ensure keeps blank cwd in the app-owned chats folder', async () =>
   try {
     app.getPath = () => userData
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -896,7 +896,7 @@ test('sessions:usageStats uses the configured session folder, not a renderer pat
   writeSession(configured, configuredCwd, 'configured', 7, 'configured/model')
   writeSession(untrusted, untrustedCwd, 'untrusted', 900, 'untrusted/model')
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -939,7 +939,7 @@ test('shell:openInExplorer only opens registered workspace roots', async () => {
       return ''
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -991,7 +991,7 @@ test('session IPC handlers reject files outside the Pi session root', async () =
   const ensuredOptions: Record<string, unknown>[] = []
   try {
     process.env.PI_CODING_AGENT_SESSION_DIR = root
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({

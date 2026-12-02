@@ -719,9 +719,8 @@ export function TerminalPanel({
       const focusIndex = tabIndexAfterClose(index, next.length)
       if (focusIndex < 0) return
       requestAnimationFrame(() => {
-        tabStripRef.current
-          ?.querySelectorAll<HTMLElement>('[role="tab"]')
-          [focusIndex]?.focus()
+        const tabsInStrip = tabStripRef.current?.querySelectorAll<HTMLElement>('[role="tab"]')
+        tabsInStrip?.[focusIndex]?.focus()
       })
     },
     [tabs, activeKey, assignedRequest, embedded, onRequestHandled, onClose]
@@ -784,7 +783,7 @@ export function TerminalPanel({
   const resizeFromKeyboard = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       const step = event.shiftKey ? RESIZE_STEP * 4 : RESIZE_STEP
-      let delta = 0
+      let delta: number
       if (event.key === 'ArrowUp') delta = step
       else if (event.key === 'ArrowDown') delta = -step
       else return

@@ -68,6 +68,7 @@ over its RPC protocol. It does **not** reimplement the agent — it is a protoco
 npm run dev         # run with hot reload
 npm run build       # production build into out/
 npm run typecheck   # must pass before committing
+npm run lint        # repo conventions (scripts/lint.mjs) then ESLint
 npm run dist        # installers into release/
 npm test            # unit suites (tests/run.mjs), a couple of minutes
 npm run test:ui     # real renderer against the built app (needs `out/`)
@@ -75,6 +76,34 @@ npm run test:e2e    # bundled CLI, a real run, stop mid-run
 node scripts/rpc-smoke.mjs "C:/some/project"   # protocol smoke test
 node scripts/rpc-ui-smoke.mjs                  # extension UI smoke test
 ```
+
+## The two linters
+
+**One reads bytes, the other parses the tree, and each owns what it can see.**
+`scripts/lint.mjs` (`lint:repo`) is dependency-free on purpose: byte-order marks,
+line endings, trailing whitespace, and the rules this file states that are visible
+in a line — `readline` in the main process, stdout in `src/main/pi`, Node access in
+the renderer. `eslint.config.mjs` (`lint:eslint`) is for everything that needs a
+syntax tree: unused bindings, dead assignments, a rethrown error that forgets its
+`cause`, a hook called from a callback. `npm run lint` runs both, in that order,
+and CI runs it before typecheck. A new rule belongs in whichever half can prove it;
+do not grow the shell script into a parser.
+
+Errors fail the build; `react-hooks/exhaustive-deps` is a warning on purpose.
+Adding the dependency it asks for changes behaviour, so it is a decision for
+whoever touches the effect, not a gate — a warning left on screen is the point.
+
+**A name that starts with `use` is a hook to React's rules, whether it is one or
+not.** `referenceGeneratedImage` in `ToolCard.tsx` dispatches `pi:enter-image-mode`
+and is called from click handlers; it used to be `useGeneratedImageAsReference`,
+which made the linter (correctly) refuse the call and readers look for state that
+was never there. A plain helper gets a verb.
+
+The ESLint baseline is `recommended` from ESLint and typescript-eslint, with no
+type-aware rules yet: `tests/`, `scripts/` and `plugins/` belong to neither
+tsconfig, so a project service spanning them would cost more than it catches.
+`no-restricted-imports` refuses `readline` by name in `src/main` and `src/preload`,
+so the first non-negotiable is enforced at the import, not only in prose.
 
 ## Adding a Pi capability
 
@@ -466,6 +495,22 @@ JSX with the automatic runtime (matching the app's tsconfig) and the child
 runs with `--test-timeout` plus `--test-force-exit`: a hung test fails on its
 own, and a library that leaves a pending handle cannot hold the run open after
 its suite has reported.
+
+**The renderer suite measures in a pinned window.** Several checks in
+`tests/ui-regressions.mjs` are geometry — the question card against the box it
+rests on, a chip against the bar it sits in — and those numbers move with the
+window. The app opens at the remembered size clamped to the display work area,
+so a CI runner (smaller desktop than a reader's) measured a 456px question card
+where a reader's window gives it the full 560px reading width: that one check is
+what made the renderer job red on `main` for the v0.11.25, v0.11.26 and v0.11.27
+pushes. The suite therefore passes `PI_DESKTOP_UI_SIZE` (default `1480x940`) and
+`harnessWindowSize()` in `src/main/window-state.ts` takes it verbatim, skipping
+the clamp: what is measured is the renderer's viewport, not how much of it fits
+on a screen nobody is looking at. A deliberately narrow run still passes —
+`PI_DESKTOP_UI_SIZE=880x572` — because the one check that needs a box wider than
+the card is gated on the box being that wide, and the invariant checked at every
+size is that the card fits inside the box. `tests/window-state.test.ts` pins the
+override (taken verbatim, the clamp it skips, and the values it refuses).
 
 ## The session tree
 

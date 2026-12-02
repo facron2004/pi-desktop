@@ -1066,7 +1066,7 @@ export class SettingsStore {
   async waitForLock(timeoutMs = 5_000): Promise<void> {
     const deadline = Date.now() + Math.max(0, timeoutMs)
     for (;;) {
-      let locked = false
+      let locked: boolean
       try {
         locked = await properLockfile.check(this.file, { realpath: false })
       } catch {

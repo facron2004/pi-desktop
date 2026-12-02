@@ -417,10 +417,10 @@ function jsonValueEnd(text, start) {
     if (inString) {
       if (escaped) escaped = false;
       else if (character.charCodeAt(0) === 92) escaped = true;
-      else if (character === '\"') inString = false;
+      else if (character === '"') inString = false;
       continue;
     }
-    if (character === '\"') {
+    if (character === '"') {
       inString = true;
       continue;
     }

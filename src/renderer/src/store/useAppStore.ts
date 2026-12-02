@@ -8329,7 +8329,7 @@ function handleEvent(
     case 'auto_retry_end': {
       scheduleItems(set, get, event, owner)
       const retryFailed =
-        !Boolean(event.success) && String(event.finalError ?? '') !== 'Retry cancelled'
+        !event.success && String(event.finalError ?? '') !== 'Retry cancelled'
       set((state) => ({
         retry: undefined,
         run: {

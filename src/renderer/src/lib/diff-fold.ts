@@ -161,7 +161,7 @@ export function foldDiff(rows: DiffRow[], context = CONTEXT_LINES, scope = '0'):
 
     let head: DiffRow[] = []
     let tail: DiffRow[] = []
-    let hidden: DiffRow[] = []
+    let hidden: DiffRow[]
 
     if (leading) {
       hidden = run.slice(0, run.length - keep)

@@ -352,7 +352,7 @@ export function restoreDownloadedAppUpdate(): Promise<void> {
   if (install) return Promise.resolve()
   if (restoreInFlight) return restoreInFlight
   restoreInFlight = (async () => {
-    let downloaded: DownloadedAppUpdate | null = null
+    let downloaded: DownloadedAppUpdate | null
     try {
       downloaded = await window.pi.app.downloadedUpdate()
     } catch {
@@ -442,7 +442,7 @@ export async function restorePersistedAppUpdate(): Promise<void> {
   // one that names this run's Pi CLI version. Restoring over it would replace
   // a live answer with yesterday's snapshot.
   if (lastCheck) return
-  let state: UpdateState | null = null
+  let state: UpdateState | null
   try {
     state = await window.pi.app.updateState()
   } catch {

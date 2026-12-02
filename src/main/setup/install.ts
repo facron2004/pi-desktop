@@ -357,7 +357,7 @@ async function swapIntoPlace(staging: string, target: string): Promise<void> {
     try {
       await retryRename(backup, target)
     } catch (restoreError) {
-      throw new AggregateError([error, restoreError], `无法恢复旧版本，备份保存在 ${backup}。`)
+      throw new AggregateError([error, restoreError], `无法恢复旧版本，备份保存在 ${backup}。`, { cause: restoreError })
     }
     throw error
   }

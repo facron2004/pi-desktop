@@ -103,7 +103,7 @@ try {
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }) })
   socket.addEventListener('message', ({ data }) => {
     const record = JSON.parse(data), entry = pending.get(record.id)
-    if (entry) { pending.delete(record.id); record.error ? entry.reject(new Error(record.error.message)) : entry.resolve(record.result) }
+    if (entry) { pending.delete(record.id); void (record.error ? entry.reject(new Error(record.error.message)) : entry.resolve(record.result)) }
     else if (record.method === 'Runtime.exceptionThrown') errors.push(record.params.exceptionDetails.exception?.description || record.params.exceptionDetails.text)
   })
   socket.addEventListener('close', () => { for (const entry of pending.values()) entry.reject(new Error('CDP closed')); pending.clear() })

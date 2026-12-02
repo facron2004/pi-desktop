@@ -20,6 +20,9 @@ npm run dev
 | `npm run dev` | 启动 Electron 开发环境与热更新（同时监听手机端 bundle）。 |
 | `npm run remote:watch` | 只监听并重建手机端 bundle。 |
 | `npm run typecheck` | 检查主进程、preload 与渲染器的 TypeScript 类型。 |
+| `npm run lint` | 先跑仓库约定检查，再跑 ESLint；CI 与发布流程的第一个门。 |
+| `npm run lint:repo` | 只跑不依赖第三方库的约定检查：BOM、换行、行尾空白、`readline`、stdout 与渲染器越界。 |
+| `npm run lint:eslint` | 只跑 ESLint（需要语法树的规则：未使用绑定、Hook 顺序、死赋值、丢失的 `cause`）。 |
 | `npm test` | 运行全部单元与集成套件（主进程、IPC、渲染器、对抗用例），约两分钟。 |
 | `node tests/run.mjs --only=<名称>` | 用同一套打包器、mock 与环境只跑匹配的套件，便于调试。 |
 | `npm run test:ui` | 构建后用真实 Electron 渲染器跑界面回归检查（隔离 profile）。 |
@@ -117,11 +120,11 @@ npx electron .
 
 ## 持续集成
 
-`.github/workflows/ci.yml` 在每次推送到 `main` 与每个 Pull Request 上运行：类型检查、全部单元套件，以及 `npm run test:ui` 的真实渲染器验收。发布工作流（`release.yml`）只由标签触发，并保留自己的一份类型检查与单元测试，所以发布永远不是从一棵未验证的树上切出来的；真实渲染器验收留在 CI——标签通常切自已通过 CI 的提交，把它放进发布任务只会让发布更容易被一个与产物无关的界面检查卡住。
+`.github/workflows/ci.yml` 在每次推送到 `main` 与每个 Pull Request 上运行：规范检查（`npm run lint`，仓库约定 + ESLint）、类型检查、全部单元套件，以及 `npm run test:ui` 的真实渲染器验收。发布工作流（`release.yml`）只由标签触发，并保留自己的一份规范检查、类型检查与单元测试，所以发布永远不是从一棵未验证的树上切出来的；真实渲染器验收留在 CI——标签通常切自已通过 CI 的提交，把它放进发布任务只会让发布更容易被一个与产物无关的界面检查卡住。
 
 ## 提交与发布
 
-提交前运行 `npm run typecheck`、相关测试和 `git diff --check`。对界面与打包改动，应同时保存实际运行证据。
+提交前运行 `npm run lint`、`npm run typecheck`、相关测试和 `git diff --check`。对界面与打包改动，应同时保存实际运行证据。
 
 发布时同步 `package.json` 与 `package-lock.json` 的版本，更新 [`CHANGELOG.md`](../CHANGELOG.md) 和版本说明。构建后的 EXE、ZIP 与校验文件通过 GitHub Release 分发，不提交到 Git。
 

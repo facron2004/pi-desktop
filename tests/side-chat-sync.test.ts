@@ -22,7 +22,6 @@ import {
   TASK_MODE_STATUS_KEY,
   mintSideDraftKey,
   type ExtensionUiResponse,
-  type PiEvent,
   type RuntimeStartOptions,
   type RuntimeStatus,
   type SideChatReference

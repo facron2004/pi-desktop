@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -153,7 +153,7 @@ test('addWorktree rejects a project-local target whose name begins with two dots
 })
 
 test('countUntracked bounds reading: large files > 512KB count as 1 line without reading whole file', async () => {
-  const { root, git, cleanup } = gitRepoFixture()
+  const { root, cleanup } = gitRepoFixture()
   try {
     // Normal small untracked file (3 lines)
     writeFileSync(path.join(root, 'small.txt'), 'line 1\nline 2\nline 3\n')
@@ -181,7 +181,7 @@ test('countUntracked bounds reading: large files > 512KB count as 1 line without
 })
 
 test('readFileDiff treats large file > 2MB gracefully as binary', async () => {
-  const { root, git, cleanup } = gitRepoFixture()
+  const { root, cleanup } = gitRepoFixture()
   try {
     const hugeSize = 2.5 * 1024 * 1024 // 2.5MB > MAX_DIFF_FILE_BYTES (2MB)
     const hugeBuffer = Buffer.alloc(hugeSize, 0x78) // 'x'

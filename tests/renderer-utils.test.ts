@@ -8,9 +8,7 @@ import { sortModelsByRecency } from '../src/renderer/src/lib/model-recency'
 import type { ModelInfo } from '../src/shared/types'
 import {
   enforceSessionLru,
-  touchSessionLru,
-  forgetSessionLru,
-  MAX_CACHED_INACTIVE_THREADS
+  touchSessionLru
 } from '../src/renderer/src/store/useAppStore'
 import type { SessionThread } from '../src/renderer/src/store/useAppStore'
 import type { ToolItem } from '../src/renderer/src/lib/thread'
