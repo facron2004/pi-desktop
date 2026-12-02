@@ -251,8 +251,6 @@ test('Wave 3 dynamic patterns and shared static keys translate in zh-CN', () => 
     'Failed to render {scope}',
     'Copy error',
     'Could not update that goal',
-    'Remove this goal?',
-    'Remove goal',
     'This conversation is already open in another Pi Desktop process.',
     'Git is not installed or could not be found on PATH.',
     'Git timed out while reading the repository.',

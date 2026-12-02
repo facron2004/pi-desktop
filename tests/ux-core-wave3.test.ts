@@ -274,15 +274,14 @@ test('#79-9: ErrorBoundary resets on resetKey, translates scope template, expose
   assert.match(markdown, /<ErrorBoundary inline scope="Markdown" resetKey=\{children\}>/)
 })
 
-test('#79-10 & #78-4: GoalBar confirms clear & toasts edit failure; ContextRing uses narrow selector & dialog a11y; ContextPanel unifies M rounding', () => {
+test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteRow disables while clearing; ContextRing uses narrow selector & dialog a11y; ContextPanel unifies M rounding', () => {
   assert.equal(formatContextTokens(1_500_000), '1.5M')
   assert.equal(formatContextTokens(1_000_000), '1M')
   assert.equal(formatBreakdownTokens(1_500_000), '~1.5M')
   assert.equal(formatBreakdownTokens(1_000_000), '~1M')
 
   const goalBar = read('src/renderer/src/components/GoalBar.tsx')
-  assert.match(goalBar, /<ConfirmDialog[\s\S]{0,200}?t\('Remove this goal\?'\)/)
-  assert.match(goalBar, /t\('Remove goal'\)/)
+  assert.doesNotMatch(goalBar, /<ConfirmDialog/, 'GoalBar must open nothing on delete')
   assert.match(goalBar, /showToast\(t\('Could not update that goal'\), 'error'\)/)
 
   const goalDone = read('src/renderer/src/components/conversation/GoalCompleteRow.tsx')

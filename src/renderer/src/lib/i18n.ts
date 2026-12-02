@@ -2535,8 +2535,6 @@ const zhCN: Record<string, string> = {
   'Failed to render {scope}': '{scope}渲染失败',
   'Copy error': '复制错误信息',
   'Could not update that goal': '无法更新该目标',
-  'Remove this goal?': '移除此目标？',
-  'Remove goal': '移除目标',
   'This conversation is already open in another Pi Desktop process.': '该对话已在另一个 Pi Desktop 进程中打开。',
   'Git is not installed or could not be found on PATH.': '未安装 Git，或在 PATH 中找不到 Git。',
   'Git timed out while reading the repository.': '读取 Git 仓库超时。',

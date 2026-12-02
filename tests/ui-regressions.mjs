@@ -753,11 +753,6 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     check(store.getState().activeSessionFile === goalFile && store.getState().agentMode === 'goal', 'Rewinding failed to restore Goal Mode in the same conversation')
     await store.getState().setAgentMode('plan')
     goalButton('Delete').click()
-    const confirmGoalDelete = await until(
-      () => document.querySelector('.modal--narrow .btn--danger'),
-      'Deleting a goal did not ask for confirmation'
-    )
-    confirmGoalDelete.click()
     await until(() => !document.querySelector('.goal-bar'), 'The retained goal did not clear')
     check(store.getState().agentMode === 'plan', 'Clearing the goal left Plan Mode')
     passed.push('the bundled Pi CLI edits, continues, pauses, resumes and rewinds a goal')
