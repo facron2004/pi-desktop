@@ -713,13 +713,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       !document.querySelector('.composer__mode'),
       'The composer still wears the goal mode chip while the goal bar already says it'
     )
-    const activeDetails = await until(() => store.getState().isStreaming && goalButton('Goal details'), 'A running goal has no details')
-    activeDetails.click()
-    const activeEdit = await until(() => document.querySelector('.goal-details__head button'), 'A running goal could not be edited')
-    check(document.querySelector('.goal-details__duration'), 'An active goal has no run duration in its details')
-    activeEdit.click()
+    // Exactly three controls, and nothing opens a panel: the objective, the run
+    // control and the bin are the whole bar.
+    await until(() => store.getState().isStreaming &&
+      [...document.querySelectorAll('.goal-bar__actions button')].map((button) => button.getAttribute('title')).join('|') ===
+        'Edit|Pause|Delete', 'A running goal does not offer exactly edit, pause and delete')
+    check(!document.querySelector('.goal-bar__details-trigger, .goal-details'), 'The goal bar still opens a details panel')
+    goalButton('Edit').click()
     const goalEditor = await until(() => document.querySelector('.goal-bar__input'), 'Goal editor did not open while running')
-    check(!document.querySelector('.goal-details') && document.activeElement === goalEditor, 'Opening the goal editor did not move focus from the details')
+    check(document.activeElement === goalEditor, 'Opening the goal editor did not move focus into it')
     setInputValue(goalEditor, goalFixture.revised)
     document.querySelector('.goal-bar__action[data-tone="primary"]').click()
     await until(() => document.querySelector('.goal-bar__objective')?.textContent === goalFixture.revised, 'Pi did not confirm the exact multiline edit')
@@ -760,24 +762,37 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const cold = await until(() => store.getState().sessions.find(({ name }) => name === 'Archive scope fixture active'), 'The saved goal fixture was missing')
     // Skip speculative prewarming here so this exercises the verified disk read.
     await store.getState().selectSession({ ...cold, messageCount: 0 })
-    const detailTrigger = await until(() => document.querySelector('.goal-bar[data-status="blocked"] .goal-bar__details-trigger'), 'The saved blocker did not render')
-    check(!(await window.pi.runtime.has(cold.file)), 'Reading goal details started a Pi process')
-    detailTrigger.focus()
-    detailTrigger.click()
-    const details = await until(() => document.querySelector('.goal-details[role="dialog"]'), 'Goal details did not open')
-    check(document.activeElement === details && detailTrigger.getAttribute('aria-expanded') === 'true', 'Goal details did not receive accessible focus')
-    check([...details.querySelectorAll('.goal-details__text')].map((node) => node.textContent).join('\n') ===
-      [goalFixture.saved.text, goalFixture.saved.summary].join('\n'), 'Goal details lost the full objective or blocker')
-    const detailsRect = details.getBoundingClientRect()
-    const barRect = document.querySelector('.goal-bar').getBoundingClientRect()
+    const blockedBar = await until(() => document.querySelector('.goal-bar[data-status="blocked"]'), 'The saved blocker did not render')
+    check(!(await window.pi.runtime.has(cold.file)), 'Reading a blocked goal started a Pi process')
+    // A blocker's reason is part of the bar's own line now: "Blocked" with no
+    // reason would be a dead end, and there is no panel to open.
+    check(blockedBar.querySelector('.goal-bar__objective')?.textContent === goalFixture.saved.text,
+      'The blocked bar lost the saved objective')
+    const reason = blockedBar.querySelector('.goal-bar__summary')
+    check(reason?.textContent?.includes(goalFixture.saved.summary),
+      'The blocked bar lost its blocker')
+    check(reason.getAttribute('title') === goalFixture.saved.summary, 'The blocked bar lost the full blocker text')
+    check(!blockedBar.querySelector('.goal-bar__details-trigger, .goal-details'), 'The blocked bar still opens a details panel')
+    const barRect = blockedBar.getBoundingClientRect()
     const composerRect = document.querySelector('.composer').getBoundingClientRect()
     check(Math.abs(barRect.left - composerRect.left) <= 1 && Math.abs(barRect.right - composerRect.right) <= 1 && barRect.bottom < composerRect.top,
       'The goal bar does not share the composer column and keep a gap')
-    check(detailsRect.left >= 0 && detailsRect.right <= innerWidth && detailsRect.bottom <= barRect.top, 'Goal details did not fit above the bar')
-    details.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    await until(() => !document.querySelector('.goal-details'), 'Escape did not close the goal details')
-    check(document.activeElement === detailTrigger, 'Closing goal details did not return focus to the trigger')
-    passed.push('cold goals show their full blocker before Pi starts and return keyboard focus on close')
+    check(barRect.left >= 0 && barRect.right <= innerWidth, 'The goal bar does not fit in the window')
+    passed.push('cold goals show their full blocker in the bar itself, without starting Pi')
+
+    // Deleting a running goal is allowed: the bar goes at once, the turn in
+    // flight is left alone, and no automatic round follows it.
+    await store.getState().newChat()
+    await store.getState().setAgentMode('goal')
+    await store.getState().send(goalFixture.original, [])
+    await until(() => document.querySelector('.goal-bar') && store.getState().isStreaming,
+      'A second running goal did not appear')
+    goalButton('Delete').click()
+    await until(() => !document.querySelector('.goal-bar'), 'Deleting a running goal kept its bar')
+    check(store.getState().isStreaming, 'Deleting a running goal stopped the turn as well')
+    await until(() => !store.getState().isStreaming, 'The run did not settle after its goal was deleted')
+    check(!document.querySelector('.goal-bar'), 'The deleted goal came back after the run settled')
+    passed.push('a running goal can be deleted: the turn finishes, the bar is gone and no round follows')
 
     await store.getState().newChat()
     await store.getState().send(thinkingFixture.prompt, [])
@@ -4412,7 +4427,7 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  assert.equal(passed.length, process.platform === 'win32' ? 87 : 81)
+  assert.equal(passed.length, process.platform === 'win32' ? 88 : 82)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

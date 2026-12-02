@@ -912,6 +912,46 @@ test('clearing a retained goal preserves Plan Mode and its read-only tools', asy
   }
 })
 
+test('deleting a running goal leaves the turn alone and stops the next round', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.modeCommand('goal')
+  f.emit('input', { source: 'rpc', text: 'Ship the feature' })
+  assert.ok(f.active().includes('desktop_goal_finish'))
+  f.idle(false)
+  await f.command('desktop-goal', 'clear')
+  // The deletion is not a stop: the turn in flight keeps running. What changes
+  // is that nothing describes the goal to it any more.
+  assert.equal(f.aborts(), 0)
+  assert.equal(f.goal(), undefined)
+  assert.equal(f.mode(), 'default')
+  assert.equal(f.active().includes('desktop_goal_finish'), false)
+  const context = f.emit('context', { messages: [{ role: 'user', content: 'Ship the feature' }] }) as { messages: unknown[] }
+  assert.equal(context.messages.length, 1, 'a deleted goal still reached the model context')
+  // The settle boundary finds no active goal to continue toward, so the run
+  // ends here instead of opening another round.
+  f.emit('turn_end', { toolResults: [{ toolName: 'read', isError: false, content: [] }] })
+  assert.equal(f.emit('agent_before_settle', boundary), undefined)
+  assert.equal(f.emit('agent_settled', { aborted: false }), undefined)
+  assert.equal(f.goal(), undefined)
+})
+
+test('a goal report after the goal was deleted ends the turn instead of failing', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.modeCommand('goal')
+  f.emit('input', { source: 'rpc', text: 'Ship the feature' })
+  f.idle(false)
+  await f.command('desktop-goal', 'clear')
+  // The model may already have decided to report an outcome. It has nothing to
+  // report on, so the batch closes there rather than looping on a tool error.
+  const outcome = await f.finish('complete')
+  assert.equal(outcome.terminate, true)
+  assert.match(outcome.content[0].text, /no goal any more/i)
+  assert.equal(f.goal(), undefined)
+  assert.equal(f.mode(), 'default')
+})
+
 test('Goal Mode keeps one objective across active, paused and blocked messages', async () => {
   const f = fixture()
   f.emit('session_start')
