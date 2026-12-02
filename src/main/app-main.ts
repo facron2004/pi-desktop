@@ -40,6 +40,7 @@ import {
 } from './tray'
 import {
   fitBoundsToDisplay,
+  harnessWindowSize,
   initialBounds,
   wasMaximized,
   watchWindowState,
@@ -248,7 +249,9 @@ function disposeRemoteAccess(): void {
 }
 
 function createWindow(): BrowserWindow {
-  const bounds = fitBoundsToDisplay(initialBounds())
+  // A measurement harness pins the viewport it measures, so the geometry checks
+  // do not move with the runner's smaller desktop (see harnessWindowSize).
+  const bounds = harnessWindowSize() ?? fitBoundsToDisplay(initialBounds())
   const theme = startupTheme()
   const dark = theme === 'dark'
   const icon = windowIconImage()

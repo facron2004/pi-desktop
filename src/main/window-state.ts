@@ -19,6 +19,8 @@ const DEFAULT_WIDTH = 1480
 const DEFAULT_HEIGHT = 940
 const MIN_VISIBLE_TITLE_WIDTH = 80
 const MIN_VISIBLE_TITLE_HEIGHT = 40
+/** The largest size a harness may ask for: past this it is a typo, not a test. */
+const HARNESS_MAX_SIZE = 8000
 
 export interface WindowBounds {
   width: number
@@ -110,6 +112,33 @@ export function initialBounds(): { width: number; height: number; x?: number; y?
     y + MIN_VISIBLE_TITLE_HEIGHT <= workArea.y + workArea.height
   )
   return onScreen ? { width, height, x, y } : { width, height }
+}
+
+/**
+ * An explicit content size for a measurement harness, or `null`.
+ *
+ * `PI_DESKTOP_UI_SIZE=1480x940` pins the window the renderer regression suite
+ * measures in. That suite checks geometry — a card against the box it rests on,
+ * a chip against the bar it sits in — and a CI runner's desktop is smaller than
+ * a reader's, so the default size is clamped by `fitBoundsToDisplay` and every
+ * measurement shifts with the runner. The override is a deliberate request from
+ * a harness, so it skips the clamp: what is measured is the renderer's viewport,
+ * not how much of it fits on a screen nobody is looking at.
+ *
+ * Only the environment sets this; there is no user-facing control for it. A
+ * value that cannot be a window size is ignored and the remembered size wins.
+ */
+export function harnessWindowSize(): WindowBounds | null {
+  const raw = process.env.PI_DESKTOP_UI_SIZE?.trim()
+  if (!raw) return null
+  const match = /^(\d{2,5})\s*[x×]\s*(\d{2,5})$/i.exec(raw)
+  if (!match) return null
+  const width = Number(match[1])
+  const height = Number(match[2])
+  if (!Number.isInteger(width) || !Number.isInteger(height)) return null
+  if (width < MIN_WIDTH || height < MIN_HEIGHT) return null
+  if (width > HARNESS_MAX_SIZE || height > HARNESS_MAX_SIZE) return null
+  return { width, height }
 }
 
 function targetWorkArea(bounds: WindowBounds): DisplayWorkArea | undefined {

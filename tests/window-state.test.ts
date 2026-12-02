@@ -6,6 +6,7 @@ import path from 'node:path'
 import { app, screen, type BrowserWindow } from 'electron'
 import {
   fitBoundsToDisplay,
+  harnessWindowSize,
   initialBounds,
   wasMaximized,
   watchWindowState,
@@ -238,4 +239,59 @@ test('fitBoundsToDisplay clamps default and oversized restored windows to the di
     fitBoundsToDisplay({ width: 1000, height: 700, x: -1250, y: 20 }, { x: -1280, y: 0, width: 1280, height: 720 }),
     { width: 1000, height: 700, x: -1250, y: 20 }
   )
+})
+
+/**
+ * A measurement harness asks for the window it measures in.
+ *
+ * The renderer regression suite compares geometry — a card against the box it
+ * rests on — and a runner whose desktop is smaller than a reader's used to give
+ * it a different layout, because the default size is clamped to the work area.
+ * The harness size is the answer: it is taken verbatim, and the clamp that would
+ * move it is skipped.
+ */
+
+function withHarnessSize<T>(value: string | undefined, run: () => T): T {
+  const previous = process.env.PI_DESKTOP_UI_SIZE
+  if (value === undefined) delete process.env.PI_DESKTOP_UI_SIZE
+  else process.env.PI_DESKTOP_UI_SIZE = value
+  try {
+    return run()
+  } finally {
+    if (previous === undefined) delete process.env.PI_DESKTOP_UI_SIZE
+    else process.env.PI_DESKTOP_UI_SIZE = previous
+  }
+}
+
+test('a harness size is taken verbatim and skips the display clamp', () => {
+  withHarnessSize('1480x940', () => {
+    assert.deepEqual(harnessWindowSize(), { width: 1480, height: 940 })
+  })
+  // The same size on a runner's smaller desktop is what the clamp would move;
+  // the harness answer is the size the geometry checks are written against.
+  const runnerWorkArea = { x: 0, y: 0, width: 800, height: 500 }
+  assert.deepEqual(
+    fitBoundsToDisplay({ width: 1480, height: 940 }, runnerWorkArea),
+    { width: 800, height: 500 }
+  )
+
+  // Punctuation and case are the caller's convenience, not a second format.
+  withHarnessSize(' 1280 X 800 ', () => {
+    assert.deepEqual(harnessWindowSize(), { width: 1280, height: 800 })
+  })
+  withHarnessSize('1280×800', () => {
+    assert.deepEqual(harnessWindowSize(), { width: 1280, height: 800 })
+  })
+})
+
+test('a harness size that cannot be a window is ignored', () => {
+  // Below the window's own minimum: the renderer would lay out in a box the app
+  // can never open, so the remembered size is the better answer.
+  withHarnessSize('400x300', () => assert.equal(harnessWindowSize(), null))
+  withHarnessSize('880x300', () => assert.equal(harnessWindowSize(), null))
+  // Not a size at all, or a size no display could show.
+  for (const value of ['', '1480', '1480x', 'x940', 'big', '1480px', '100000x940', '-1480x940']) {
+    withHarnessSize(value, () => assert.equal(harnessWindowSize(), null, `accepted ${JSON.stringify(value)}`))
+  }
+  withHarnessSize(undefined, () => assert.equal(harnessWindowSize(), null))
 })
