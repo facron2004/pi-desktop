@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyEvent, itemsFromMessages, type ToolItem } from '../src/renderer/src/lib/thread'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { applyEvent, itemsFromMessages, type ThreadItem, type ToolItem } from '../src/renderer/src/lib/thread'
 import type { AgentMessage } from '../src/shared/types'
 import {
   subagentCalls,
@@ -203,4 +205,91 @@ test('a finished task preview can come from its replayed messages rather than ra
   const preview = subagentPreview(finished)
   assert.equal(preview, 'The refactor is complete.')
   assert.equal(preview.includes('RAW HIDDEN THOUGHT'), false)
+})
+
+/* ------------------------------------------------------------------ *
+ * A re-projected transcript keeps its identities
+ *
+ * A running child's task snapshot is re-parsed on every update, so the
+ * messages array is a new pointer each time even when its content is not.
+ * If the projection mints fresh ids from it, every turn is a new React key
+ * and the panel rebuilds its whole transcript on every child event — the
+ * flicker the subagent conversation used to show.
+ * ------------------------------------------------------------------ */
+
+const childTranscript: AgentMessage[] = [
+  { role: 'user', timestamp: 1_000, content: 'Inspect apps/api/src/store' },
+  {
+    role: 'assistant',
+    timestamp: 2_000,
+    content: [
+      { type: 'text', text: 'Reading the schema first.' },
+      { type: 'toolCall', id: 'call_schema', name: 'read', arguments: { path: 'db.ts' } }
+    ]
+  },
+  {
+    role: 'toolResult',
+    timestamp: 3_000,
+    toolCallId: 'call_schema',
+    toolName: 'read',
+    isError: false,
+    content: 'export function initSchema() {}'
+  },
+  { role: 'compactionSummary', timestamp: 3_500, content: '', summary: 'earlier work' },
+  { role: 'assistant', timestamp: 4_000, content: 'N+1 queries in listItems().' }
+]
+
+const idsOf = (items: ThreadItem[]): string[] => items.map((item) => item.id)
+const assistantsOf = (items: ThreadItem[]): string[] =>
+  items.filter((item) => item.kind === 'assistant').map((item) => item.id)
+
+test('re-projecting the same child transcript keeps every id and position', () => {
+  const first = itemsFromMessages(childTranscript, { idBase: 'subagent-batch:0' })
+  // The child's snapshot arrives as freshly parsed JSON on every update.
+  const reparsed = JSON.parse(JSON.stringify(childTranscript)) as AgentMessage[]
+  const second = itemsFromMessages(reparsed, { idBase: 'subagent-batch:0' })
+  assert.deepEqual(idsOf(second), idsOf(first))
+  assert.deepEqual(second.map((item) => item.order), first.map((item) => item.order))
+  // One projection still names each item once.
+  assert.equal(new Set(idsOf(first)).size, first.length)
+})
+
+test('a child that grows keeps the identities it already had', () => {
+  const first = itemsFromMessages(childTranscript, { idBase: 'subagent-batch:0' })
+  const grown = [
+    ...childTranscript,
+    { role: 'assistant', timestamp: 5_000, content: 'Writing the fix.' }
+  ] as AgentMessage[]
+  const second = itemsFromMessages(grown, { idBase: 'subagent-batch:0' })
+  assert.deepEqual(idsOf(second).slice(0, first.length), idsOf(first))
+  assert.equal(second.at(-1)!.id, 'subagent-batch:0:assistant:5000')
+})
+
+test('a truncated transcript keeps the identity of what is left', () => {
+  const first = itemsFromMessages(childTranscript, { idBase: 'subagent-batch:0' })
+  // The main process drops the oldest messages past its limits; what survives
+  // must not be renamed just because it moved to the front.
+  const window = itemsFromMessages(childTranscript.slice(2), { idBase: 'subagent-batch:0' })
+  const toolId = (items: ThreadItem[]) => items.find((item) => item.kind === 'tool')?.id
+  assert.equal(toolId(window), toolId(first))
+  assert.deepEqual(assistantsOf(window), assistantsOf(first).slice(1))
+})
+
+test('two subagent transcripts never share ids, and a plain replay still mints fresh ones', () => {
+  const first = itemsFromMessages(childTranscript, { idBase: 'subagent-batch:0' })
+  const second = itemsFromMessages(childTranscript, { idBase: 'subagent-batch:1' })
+  assert.notEqual(first[0]!.id, second[0]!.id)
+  // The default stays positional-free: callers that never asked for stability
+  // keep the counter-minted ids the rest of the app already uses.
+  assert.notEqual(itemsFromMessages(childTranscript)[0]!.id, itemsFromMessages(childTranscript)[0]!.id)
+})
+
+test('the subagent panel projects its transcript with a namespace', () => {
+  // The wiring is the fix: a stable projection with no caller asking for it
+  // would still flicker. Held to the call site, like the other component rules.
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/SubagentConversation.tsx'),
+    'utf8'
+  )
+  assert.match(source, /itemsFromMessages\(task\.messages \?\? \[\], \{ idBase: `subagent-\$\{task\.id\}` \}\)/)
 })

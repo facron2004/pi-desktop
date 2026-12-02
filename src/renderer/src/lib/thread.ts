@@ -641,6 +641,22 @@ function notice(level: NoticeItem['level'], text: string, runId?: string): Notic
  * Hydration
  * ------------------------------------------------------------------ */
 
+export interface ThreadProjectionOptions {
+  /**
+   * A namespace for ids that survive being projected again.
+   *
+   * A saved thread is projected more than once when its source is re-parsed
+   * rather than appended to: a running subagent's task carries a freshly parsed
+   * `messages` array on every child update, so `itemsFromMessages` runs again
+   * with equal content in a new array. A counter-minted id makes that look like
+   * a different item, and React tears the whole transcript down and builds it
+   * again on every update — the flicker a live child used to show. With a
+   * namespace an item is named by what it is about (a message's timestamp, a
+   * tool call's id), so equal content keeps equal ids.
+   */
+  idBase?: string
+}
+
 /**
  * Build a thread from a full message list (session hydration).
  *
@@ -648,8 +664,32 @@ function notice(level: NoticeItem['level'], text: string, runId?: string): Notic
  * one node with a final status, never a second card — so a reopened
  * conversation and a running one render identically.
  */
-export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
+export function itemsFromMessages(
+  messages: AgentMessage[],
+  options?: ThreadProjectionOptions
+): ThreadItem[] {
   const items: ThreadItem[] = []
+  const idBase = options?.idBase
+  // Ids and positions for a re-projectable transcript: named by content, and
+  // counted locally so a second projection of the same messages is identical.
+  let position = 0
+  const seenKeys = new Map<string, number>()
+  const itemId = (kind: string, key: string | number): string => {
+    if (!idBase) return nextId(kind)
+    const raw = `${kind}:${key}`
+    const seen = seenKeys.get(raw) ?? 0
+    seenKeys.set(raw, seen + 1)
+    return `${idBase}:${raw}${seen === 0 ? '' : `#${seen}`}`
+  }
+  const itemOrder = (): number => {
+    position += 1
+    return idBase ? position : nextOrder()
+  }
+  /** A compaction or branch notice, named by the message it came from. */
+  const pushNotice = (text: string, key: number): void => {
+    const item = notice('info', text)
+    items.push(idBase ? { ...item, id: itemId('notice', key), order: itemOrder() } : item)
+  }
 
   // The arguments of a tool call live on the assistant message, not on the
   // result. Collect them once while parsing assistant blocks so replay avoids
@@ -677,14 +717,14 @@ export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
         const sideRefs =
           Array.isArray(message.sideRefs) && message.sideRefs.length > 0 ? message.sideRefs : undefined
         items.push({
-          id: nextId('user'),
+          id: itemId('user', message.timestamp ?? index),
           kind: 'user',
           text: textOf(message.content),
           images: imagesOf(message.content),
           ...(message.entryId ? { entryId: message.entryId } : {}),
           ...(sideRefs ? { sideRefs } : {}),
           timestamp: message.timestamp ?? Date.now(),
-          order: nextOrder()
+          order: itemOrder()
         })
         break
       }
@@ -692,7 +732,7 @@ export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
         const blocks = assistantBlocks[index] ?? blocksFromContent(message.content)
         const rawDuration = (message as unknown as { durationMs?: unknown }).durationMs
         items.push({
-          id: nextId('assistant'),
+          id: itemId('assistant', message.timestamp ?? index),
           kind: 'assistant',
           blocks,
           usage: message.usage,
@@ -702,7 +742,7 @@ export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
           durationMs: typeof rawDuration === 'number' ? rawDuration : undefined,
           streaming: false,
           timestamp: message.timestamp ?? Date.now(),
-          order: nextOrder()
+          order: itemOrder()
         })
         // A call the model named but that never produced a result must still
         // be visible after a replay. The node starts `proposed`; a later
@@ -711,14 +751,14 @@ export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
           if (block.type !== 'toolCall' || toolNodes.has(block.id)) continue
           toolNodes.set(block.id, items.length)
           items.push({
-            id: nextId('tool'),
+            id: itemId('tool', block.id ?? index),
             kind: 'tool',
             toolCallId: block.id,
             toolName: block.name,
             args: block.args ?? {},
             status: 'proposed',
             timestamp: message.timestamp ?? Date.now(),
-            order: nextOrder()
+            order: itemOrder()
           })
         }
         break
@@ -754,7 +794,7 @@ export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
         }
         toolNodes.set(toolCallId, items.length)
         items.push({
-          id: nextId('tool'),
+          id: itemId('tool', toolCallId || index),
           kind: 'tool',
           toolCallId,
           toolName: message.toolName ?? call?.name ?? 'tool',
@@ -766,7 +806,7 @@ export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
           durationMs: duration,
           finishedAt: resultTimestamp,
           timestamp: resultTimestamp,
-          order: nextOrder()
+          order: itemOrder()
         })
         break
       }
@@ -782,24 +822,24 @@ export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
           timestamp?: number
         }
         items.push({
-          id: nextId('bash'),
+          id: itemId('bash', bash.timestamp ?? index),
           kind: 'bash',
           command: bash.command ?? '',
           output: bash.output ?? '',
           exitCode: bash.exitCode,
           timestamp: bash.timestamp ?? Date.now(),
-          order: nextOrder()
+          order: itemOrder()
         })
         break
       }
       case 'compactionSummary': {
         const summary = message as unknown as { summary?: string }
-        items.push(notice('info', `Context compacted — ${summary?.summary ?? 'summary'}`))
+        pushNotice(`Context compacted — ${summary?.summary ?? 'summary'}`, index)
         break
       }
       case 'branchSummary': {
         const summary = message as unknown as { summary?: string }
-        items.push(notice('info', `Branch summary — ${summary?.summary ?? ''}`))
+        pushNotice(`Branch summary — ${summary?.summary ?? ''}`, index)
         break
       }
       case 'custom': {
@@ -808,12 +848,12 @@ export function itemsFromMessages(messages: AgentMessage[]): ThreadItem[] {
         const entryId = typeof custom.entryId === 'string' && custom.entryId ? custom.entryId : undefined
         const resumedAt = goalResumeTime(message)
         items.push({
-          id: nextId('round'),
+          id: itemId('round', entryId ?? resumedAt ?? message.timestamp ?? index),
           kind: 'roundBreak',
           ...(entryId ? { entryId } : {}),
           ...(resumedAt !== undefined ? { resumed: true } : {}),
           timestamp: resumedAt ?? message.timestamp ?? Date.now(),
-          order: nextOrder()
+          order: itemOrder()
         })
         break
       }
