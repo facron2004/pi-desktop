@@ -293,6 +293,29 @@ test('FileChangeSummary header wraps cleanly via CSS without crushing titles', (
   assert.match(extractBlock(streamCss, '.file-changes__review {'), /white-space:\s*nowrap;/)
 })
 
+test('assistant Markdown keeps nested lists, tables and inline code compact', () => {
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  const nestedList = extractBlock(streamCss, '.assistant__text .md li > ul,')
+  assert.match(nestedList, /margin:\s*var\(--sp-1\) 0 var\(--sp-2\);/)
+  assert.match(extractBlock(streamCss, '.assistant__text .md li > :last-child {'), /margin-bottom:\s*0;/)
+
+  const table = extractBlock(streamCss, '.assistant__text .md table {')
+  assert.match(table, /border:\s*1px solid var\(--border-subtle\);/)
+  assert.match(table, /border-radius:\s*var\(--r-md\);/)
+  assert.match(table, /border-collapse:\s*separate;/)
+  assert.match(table, /overflow-x:\s*auto;/)
+
+  const cells = extractBlock(streamCss, '.assistant__text .md th,')
+  assert.match(cells, /padding:\s*var\(--sp-2\) var\(--sp-3\);/)
+  assert.match(cells, /border-right:\s*1px solid var\(--border-subtle\);/)
+  assert.match(cells, /border-bottom:\s*1px solid var\(--border-subtle\);/)
+  assert.match(extractBlock(streamCss, '.assistant__text .md tbody tr:last-child td {'), /border-bottom:\s*0;/)
+
+  const inlineCode = extractBlock(streamCss, '.assistant__text .md :not(pre) > code {')
+  assert.match(inlineCode, /padding:\s*1px var\(--sp-1\);/)
+  assert.match(inlineCode, /background:\s*var\(--surface-sunken\);/)
+})
+
 test('thread bottom clearance keeps response metadata clear of the floating scroll-jump button', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
   const innerBlock = extractBlock(globalCss, '.thread__inner {')

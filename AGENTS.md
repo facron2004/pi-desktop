@@ -349,6 +349,25 @@ The launcher's *Copy the last answer* / *Copy the whole conversation* commands
 remain the whole-conversation doors; they are not a second implementation of
 this button.
 
+**The answer's Markdown is spaced by the reply's own column, not by the shared
+`.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
+for `.assistant__text .md` only, so a reply reads as one document instead of a
+stack of panels: a nested list continues the item above it (`li > ul` / `li > ol`
+take `--sp-1` above and `--sp-2` below, and a list that ends its item adds no
+tail), a reply table carries its own frame — a 1px `--border-subtle` outline, an
+`--r-md` radius, `border-collapse: separate` and horizontal scroll on the table,
+`--sp-2`/`--sp-3` cells that keep only the separators they need, one
+`--surface-sunken` head — inline code stays a `1px`/`--sp-1` mark instead of the
+generic badge, and a quote keeps its `--sp-4` inset. Fenced code is deliberately
+excluded: `.code-block` already owns its surface, and a long line scrolls inside
+it instead of widening the reading column. `tests/ux-visual-wave2.test.ts` holds
+each declaration; `tests/ui-regressions.mjs` measures the painted result (a
+representative answer inside 740px, the nested list's tail, the table's 10px
+radius and 8px cell padding, the inline mark's 4px padding, a code block no wider
+than the column, and no window overflow), and
+`output/audit/check-output-style.mjs` re-measured it in dark at 900×800 and light
+at 1480×940.
+
 **A conversation leaves as Markdown through the same projection.** The File
 menu's *Export as Markdown…* (and the launcher's matching entry, and the
 `export-md` app command) call `exportSessionMarkdown`, which wraps

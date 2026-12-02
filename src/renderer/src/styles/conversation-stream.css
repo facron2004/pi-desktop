@@ -379,6 +379,64 @@
   line-height: var(--leading-body);
 }
 
+/* A nested list continues the item above it; the top-level list margin must
+   not become a paragraph-sized gap before the next sibling. */
+.assistant__text .md li > ul,
+.assistant__text .md li > ol {
+  margin: var(--sp-1) 0 var(--sp-2);
+}
+
+.assistant__text .md li > :last-child {
+  margin-bottom: 0;
+}
+
+/* Reply tables are compact data, not a grid of equal-weight boxes. The outer
+   rule carries the frame while cells keep only the separators they need. */
+.assistant__text .md table {
+  margin-bottom: var(--sp-5);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-chrome);
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow-x: auto;
+}
+
+.assistant__text .md th,
+.assistant__text .md td {
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.assistant__text .md th:last-child,
+.assistant__text .md td:last-child {
+  border-right: 0;
+}
+
+.assistant__text .md tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.assistant__text .md th {
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
+
+/* Inline code marks a term without growing into a badge. Fenced code keeps
+   its own surface and is deliberately excluded from this rule. */
+.assistant__text .md :not(pre) > code {
+  padding: 1px var(--sp-1);
+  border-color: var(--border-subtle);
+  background: var(--surface-sunken);
+}
+
+.assistant__text .md blockquote {
+  margin-bottom: var(--sp-5);
+  padding-left: var(--sp-4);
+}
+
 /* Activity stays on the document's column, with a guide only when opened.
    Finished stretches collapse thinking plus tool calls into one line. */
 .assistant__body .tool--group,

@@ -1587,6 +1587,58 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   }
   passed.push('a reply can be copied as Markdown from its own row')
 
+  // A representative answer keeps the reading column compact: nested lists do
+  // not inherit a paragraph-sized tail, tables use a quiet frame, and inline
+  // code stays a mark rather than a badge.
+  const outputStyleReply = [
+    '# Output style audit',
+    '',
+    'A compact answer mixes **bold text**, `inlineCode()`, and `src/renderer/src/components/Markdown.tsx:42`.',
+    '',
+    '## Nested structure',
+    '',
+    '- First item',
+    '  - Nested child',
+    '- Second item',
+    '',
+    '| Name | Purpose |',
+    '| --- | --- |',
+    '| Markdown | Render the reply |',
+    '',
+    '```ts',
+    "const answer = 'a deliberately long line that should scroll inside the code block instead of widening the conversation'",
+    '```'
+  ].join('\n')
+  showStream('draft:output-style', [
+    streamItems[0],
+    { ...streamItems[3], id: 'style-reply', blocks: [{ type: 'text', text: outputStyleReply }] }
+  ], streamRun)
+  const outputText = await until(
+    () => document.querySelector('.assistant__text table') ? document.querySelector('.assistant__text') : null,
+    'The Markdown style fixture did not render'
+  )
+  const outputBox = outputText.getBoundingClientRect()
+  check(outputBox.width <= 740, `The reply reading column grew to ${Math.round(outputBox.width)}px`)
+  const nestedList = outputText.querySelector('li ul')
+  check(nestedList, 'The nested list fixture is missing')
+  check(
+    Number.parseFloat(getComputedStyle(nestedList).marginBottom) <= 6,
+    'A nested list kept a paragraph-sized tail before the next item'
+  )
+  const table = outputText.querySelector('table')
+  const tableStyle = getComputedStyle(table)
+  check(tableStyle.borderRadius === '10px', 'The reply table lost its quiet rounded frame')
+  check(tableStyle.borderCollapse === 'separate', 'The reply table returned to the heavy grid')
+  check(getComputedStyle(table.querySelector('td')).paddingLeft === '8px', 'The reply table cells are not compact')
+  const inlineCode = outputText.querySelector('p code')
+  check(inlineCode && getComputedStyle(inlineCode).paddingLeft === '4px', 'Inline code grew back into a wide badge')
+  const codeBlock = outputText.querySelector('.code-block')
+  check(codeBlock && codeBlock.getBoundingClientRect().width <= outputBox.width + 1, 'A code block widened the reply')
+  check(document.documentElement.scrollWidth <= innerWidth + 1, 'The Markdown fixture overflowed the window')
+  showStream('draft:stream-a')
+  await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the style audit')
+  passed.push('assistant Markdown keeps compact nested lists, quiet tables and bounded code blocks')
+
   // The File menu carries the Markdown export beside the HTML one, so the
   // capability is not launcher-only.
   const fileMenu = [...document.querySelectorAll('.app-menu__trigger')]
@@ -4438,7 +4490,7 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  assert.equal(passed.length, process.platform === 'win32' ? 88 : 82)
+  assert.equal(passed.length, process.platform === 'win32' ? 89 : 83)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })
