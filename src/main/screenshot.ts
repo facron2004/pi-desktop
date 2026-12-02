@@ -9,6 +9,39 @@ export interface CaptureContext {
 }
 
 /**
+ * Make the measurement environment as fixed as the window it measures in.
+ *
+ * The renderer regression suite compares rendered animation names — the live
+ * dot's `live-dot-breathe`, the running row's `stream-running-pulse` — and the
+ * system accessibility preference changes them: a runner that reports
+ * `prefers-reduced-motion: reduce` computes `animation: none` for every one of
+ * them, so the checks fail on a machine whose only difference is a power plan.
+ * Pinning the viewport (`PI_DESKTOP_UI_SIZE`) is the suite saying "measure a
+ * fixed environment", so the preference is answered as `no-preference` there.
+ *
+ * Electron has no API for a media preference; the debugger does. The attach is
+ * best-effort — a harness that cannot attach still measures the real app — and
+ * a normal run never reaches it, because the knob is only set by the suite.
+ */
+export function emulateHarnessMedia(window: BrowserWindow): void {
+  if (!process.env.PI_DESKTOP_UI_SIZE) return
+  const contents = window.webContents
+  if (!contents || contents.isDestroyed()) return
+  try {
+    contents.debugger.attach('1.3')
+    void contents.debugger
+      .sendCommand('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]
+      })
+      .catch((error: unknown) => {
+        console.warn('[pi-desktop] could not emulate the media preference:', error)
+      })
+  } catch (error) {
+    console.warn('[pi-desktop] could not attach the harness debugger:', error)
+  }
+}
+
+/**
  * Development helper: capture the running window to a PNG and exit.
  *
  * Enabled only when PI_DESKTOP_SCREENSHOT is set, so it never affects

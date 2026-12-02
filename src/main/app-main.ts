@@ -26,7 +26,7 @@ import { RemoteAccessService } from './remote-access'
 import { ImChannelService } from './channels/im-channel-service'
 import { createChannelAdapter } from './channels/adapters'
 import { applyTaskbarIcon, windowIconImage } from './app-icon'
-import { scheduleCapture, scheduleWindowClose } from './screenshot'
+import { emulateHarnessMedia, scheduleCapture, scheduleWindowClose } from './screenshot'
 import { didUserDataAclChange, scheduleUserDataAclSweep, secureUserDataDirectoryAsync, SettingsStore } from './settings'
 import { configureExternalSessionRoots, encodeWorkspaceDir, resolveSessionRoot, resolveSessionRoots } from './sessions'
 import { TerminalManager } from './terminal'
@@ -383,6 +383,9 @@ function createWindow(): BrowserWindow {
   // The size and place the user left the window in are kept for the next run.
   if (wasMaximized()) window.maximize()
   watchWindowState(window)
+  // A harness that pinned the viewport also pins what the system reports about
+  // motion, so a runner's power plan cannot change a computed animation name.
+  emulateHarnessMedia(window)
 
   window.on('close', (event) => {
     // Hide only when the tray is up. A real quit sets the quitting flag first,
