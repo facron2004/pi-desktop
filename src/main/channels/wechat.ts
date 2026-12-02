@@ -315,6 +315,10 @@ export function buildWechatAdapter(
         if (result.success === false) throw new Error(result.message || '桥接服务未能发送消息')
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
+        // The message is scrubbed because the bridge token can appear in it. A
+        // `cause` would put the raw string back into the error, and Node prints
+        // a cause when it inspects one, so the token would reach the log anyway.
+        // eslint-disable-next-line preserve-caught-error
         throw new Error(scrubBridgeToken(message, config.bridgeToken))
       }
     },

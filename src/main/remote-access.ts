@@ -1000,7 +1000,7 @@ export class RemoteAccessService {
     if (!isPrivateClient(request.socket.remoteAddress)) throw new HttpError(403, 'Local network access only.')
 
     const hostHeader = request.headers.host ?? ''
-    let hostname = ''
+    let hostname: string
     try {
       hostname = new URL(`http://${hostHeader}`).hostname
     } catch {
@@ -1060,7 +1060,7 @@ export class RemoteAccessService {
       const opened = await openSessionFile(ref.file)
       if (!opened) throw new HttpError(404, 'Conversation not found in this project.')
       let messages: AgentMessage[]
-      let historyTruncated = false
+      let historyTruncated: boolean
       try {
         this.requireActiveSession(device.id, ref)
         const conversation = await this.awaitSessionAction(device.id, ref, () =>
@@ -1361,6 +1361,7 @@ export class RemoteAccessService {
       'Cache-Control': 'no-cache, no-transform'
     })
     response.write('retry: 2000\n\n')
+    // eslint-disable-next-line prefer-const -- its single assignment is below; the heartbeat above reads it first.
     let stream: EventStream | undefined
     const heartbeat = setInterval(() => {
       if (stream) this.writeStream(stream, ': keep-alive\n\n')

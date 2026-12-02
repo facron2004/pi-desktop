@@ -85,7 +85,6 @@ const childStartedFile = path.join(dir, 'child-started')
 const permissionExtensionFile = path.join(dir, 'permission-extension.mjs')
 const workspaceToolsFile = path.join(dir, 'workspace-tools.mjs')
 const permissionTitle = 'test-private-permission-title'
-const counterFile = path.join(dir, 'attempts.count')
 
 writeFileSync(
   fakeScript,

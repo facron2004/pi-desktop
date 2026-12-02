@@ -7,11 +7,10 @@ import { renderToStaticMarkup } from 'react-dom/server.browser'
 
 // Subject under test imports
 import { countChangedFiles, collectChanges } from '../src/renderer/src/lib/changes'
-import { diffableEdits, summarizeTool, writtenContent } from '../src/renderer/src/lib/tool-renderers'
+import { diffableEdits } from '../src/renderer/src/lib/tool-renderers'
 import { buildDiff } from '../src/renderer/src/lib/diff-fold'
 import { formatDiff } from '../src/renderer/src/lib/diff-text'
 import {
-  normalizeTree,
   pathToLeaf,
   treeStats,
   branchIds,

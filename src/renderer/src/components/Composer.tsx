@@ -1508,7 +1508,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       const targetDraft = readTargetDraft(targetKey)
       const earlier = targetDraft.pastedRefs?.[signature]
       if (earlier && targetDraft.text.includes(earlier)) continue
-      let saved: { path: string; root: string } | null = null
+      let saved: { path: string; root: string } | null
       try {
         saved = await window.pi.fs.savePastedImage(base64, file.type, cwd)
       } catch {

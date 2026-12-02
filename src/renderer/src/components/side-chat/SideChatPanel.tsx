@@ -87,7 +87,12 @@ export const SideChatPanel = memo(function SideChatPanel({
       if (request.prompt?.trim()) {
         const cleanPrompt = request.prompt.trim()
         if (request.autoSubmit) {
-          await sendSidePrompt(cleanPrompt)
+          const accepted = await sendSidePrompt(cleanPrompt)
+          // `/side <question>` clears the main composer when the command is
+          // accepted. A side chat that cannot take the prompt (Pi refuses to
+          // start, the send is cancelled) must put it back, or the only copy
+          // left is the error notice on a conversation that never ran.
+          if (!accepted && !cancelled) insertIntoComposer(cleanPrompt, 'append')
           if (request.focus) focusSideComposer()
           return
         }

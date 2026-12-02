@@ -328,8 +328,8 @@ export function buildTurns(items: ThreadItem[]): Turn[] {
     return cache.turns
   }
 
-  let reuseTurns = 0
-  let rebuildFrom = 0
+  let reuseTurns: number
+  let rebuildFrom: number
   if (firstDiff >= cache.items.length) {
     // Items were appended. Anything other than a user prompt or Goal Mode
     // continuation continues the old last turn, so that turn has to be

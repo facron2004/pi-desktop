@@ -401,7 +401,7 @@ function noticeTextForRetryStart(event: PiEvent): string {
 }
 
 function noticeTextForCompactionEnd(event: PiEvent): { level: StreamNoticeLevel; text: string } {
-  if (Boolean(event.aborted)) return { level: 'warn', text: 'Compaction aborted' }
+  if (event.aborted) return { level: 'warn', text: 'Compaction aborted' }
   if (event.errorMessage) {
     // Pi's own errorMessage is already prefixed ("Compaction failed: …" or
     // "Auto-compaction failed: …"). Classify it instead of stacking another
@@ -826,7 +826,7 @@ export function normalizePiEvent(
         type: 'notice',
         level,
         text,
-        status: Boolean(event.aborted) ? 'aborted' : 'working'
+        status: event.aborted ? 'aborted' : 'working'
       }
     }
     case 'auto_retry_start': {

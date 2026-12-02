@@ -441,6 +441,10 @@ for (const rejected of [false, true]) {
     }
     useAppStore.setState({ refreshState: (...args) => (refreshed = active.refreshState(...args)) })
     const boot = active.ensureRuntime(key, 'composer-focus').catch((error) => error)
+    // Declared before the cleanup hook so an early failure can still run it: a
+    // `const` assigned below would be in its temporal dead zone there, and the
+    // ReferenceError would replace the assertion that actually failed.
+    // eslint-disable-next-line prefer-const
     let send: Promise<boolean> | undefined
     t.after(async () => {
       ready.resolve({ ok: true })

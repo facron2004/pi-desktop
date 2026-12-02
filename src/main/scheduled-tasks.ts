@@ -1023,6 +1023,7 @@ export class ScheduledTaskService extends EventEmitter {
     const runOwner: TaskRunOwner = { token: randomUUID(), ownerPid: process.pid, lastRunAt: now }
     const taskRunLockFile = this.taskRunLockFile(task.id)
     const taskRunOwnerFile = this.taskRunOwnerFile(task.id)
+    // eslint-disable-next-line prefer-const -- its single assignment is below; `onCompromised` above reads it first.
     let leaseRun: ActiveRun | undefined
     let stoppingForLeaseLoss = false
     const onCompromised = (): void => {

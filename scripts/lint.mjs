@@ -4,9 +4,11 @@
 // This is deliberately dependency-free: the conventions it enforces are the
 // ones AGENTS.md already states, and none of them need a parser. A new rule
 // belongs here when it can be checked by reading bytes or lines; the moment a
-// rule needs a syntax tree, add a real tool instead of growing this one.
+// rule needs a syntax tree it belongs in `eslint.config.mjs`, which is the other
+// half of `npm run lint`.
 //
-//   npm run lint
+//   npm run lint        # this, then ESLint
+//   npm run lint:repo   # this alone
 //
 // Exits non-zero with one line per violation.
 
@@ -60,8 +62,6 @@ const IGNORED_DIRS = new Set([
 const vendoredDirs = ['packages', 'vendor']
 
 function lintFile(file, bytes, isSource) {
-  const rel = path.relative(root, file)
-
   if (bytes.length >= 3 && bytes[0] === BOM[0] && bytes[1] === BOM[1] && bytes[2] === BOM[2]) {
     report(file, 0, 'has a UTF-8 byte-order mark')
   }
@@ -105,7 +105,7 @@ const rules = [
       // sessions' "never uses readline") are documentation, not violations.
       const codeWithoutComments = text
         .split('\n')
-        .filter((line) => !/^\s*(\/\/|\/\*|\*|\#\s)/.test(line))
+        .filter((line) => !/^\s*(\/\/|\/\*|\*|#\s)/.test(line))
         .join('\n')
       if (/readline/.test(codeWithoutComments)) {
         const line = codeWithoutComments.slice(0, codeWithoutComments.indexOf('readline')).split('\n').length

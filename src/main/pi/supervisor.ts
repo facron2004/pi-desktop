@@ -20,6 +20,7 @@ import {
 } from '@shared/types'
 import { appendSessionName } from '../sessions'
 import { isExternalToolName } from '../memory/policy'
+import { markBoot } from './boot-timing'
 import { CwdGate, InterprocessCwdGate, type CwdClaimMode } from './cwd-gate'
 import { PiRpcPreSendError, isPreSendRpcError, isRpcCommandError } from './rpc-client'
 import { canonicalSessionFile } from './session-file'
@@ -411,6 +412,12 @@ export class SessionSupervisor extends EventEmitter {
     options: RuntimeEnsureOptions,
     scheduledRunIsCurrent?: () => boolean
   ): Promise<{ ok: boolean; error?: string }> {
+    const ensureStartedAt = Date.now()
+    markBoot('ensure', {
+      key: options.sessionKey,
+      cwd: options.cwd,
+      prewarm: options.prewarm === true
+    })
     if (scheduledRunIsCurrent && !scheduledRunIsCurrent()) return { ok: false }
     if (this.cliUpgradeInProgress) return { ok: false, error: 'The Pi CLI is updating. Try again when it finishes.' }
     if (this.shuttingDown) return { ok: false, error: 'Pi is shutting down.' }
@@ -470,13 +477,20 @@ export class SessionSupervisor extends EventEmitter {
           this.linkSideToParent(id, options.parentSessionKey)
         }
         if (!options.prewarm) {
+          const wasPrewarm = activity.prewarmOnly
           activity.prewarmOnly = false
           this.touchRuntime(activity)
+          // A speculative start announced the file Pi would write but never
+          // bound the draft to it. The first real use is where a cold
+          // conversation has always bound, so the draft keeps its identity
+          // until somebody is actually going to write to it.
+          if (wasPrewarm) await this.adoptAnnouncedFile(id, existing)
         } else if (activity.lastAccessed === 0) {
           this.touchRuntime(activity)
         }
       }
       this.pruneIdleRuntimes(id)
+      markBoot('ensure-ready', { key: id, ms: Date.now() - ensureStartedAt })
       return { ok: true }
     }
     const pending = this.starting.get(id)
@@ -500,8 +514,10 @@ export class SessionSupervisor extends EventEmitter {
         if (settledActivity) {
           settledActivity.prewarmOnly = false
           this.touchRuntime(settledActivity)
+          await this.adoptAnnouncedFile(settledId, settledRuntime)
         }
       }
+      markBoot('ensure-joined', { key: settledId, ms: Date.now() - ensureStartedAt, prewarm: options.prewarm === true })
       return res
     }
     this.cancelledStarts.delete(id)
@@ -509,7 +525,9 @@ export class SessionSupervisor extends EventEmitter {
     const init = this.boot(id, options)
     this.starting.set(id, init)
     try {
-      return await init
+      const result = await init
+      markBoot('ensure-started', { key: id, ms: Date.now() - ensureStartedAt, prewarm: options.prewarm === true })
+      return result
     } finally {
       this.starting.delete(id)
       this.startingCwds.delete(id)
@@ -572,7 +590,11 @@ export class SessionSupervisor extends EventEmitter {
       throw new PiRpcPreSendError('Wait for the active run or queued work to finish before changing sessions.', 'closed')
     }
     this.touchRuntime(activity)
-    activity.prewarmOnly = false
+    // A read does not take the conversation over. `refreshState` polls a
+    // process the moment it reports ready — a prewarmed draft would lose its
+    // speculative mark there, before the reader has typed anything, and the
+    // `get_state` below would bind the draft to a file nobody is written to.
+    if (writing) activity.prewarmOnly = false
     if (command === 'abort' || command === 'abort_retry') {
       this.dropQueued(id)
       this.approvals.delete(id)
@@ -607,8 +629,9 @@ export class SessionSupervisor extends EventEmitter {
       if (command === 'clear_queue') {
         return await this.clearPromptQueue(id, timeoutMs, trace) as T
       }
+      if (command === 'prompt') markBoot('prompt-write', { key: id, cwd: activity.cwd })
       const result = await this.invoke<T>(id, command, payload, timeoutMs, trace)
-      if (command === 'get_state' && this.ownerOf(runtime) === id) {
+      if (command === 'get_state' && this.ownerOf(runtime) === id && !activity.prewarmOnly) {
         const file = (result as PiState | undefined)?.sessionFile
         if (file && file !== id) {
           try {
@@ -768,7 +791,7 @@ export class SessionSupervisor extends EventEmitter {
 
     const runtime = this.runtimes.get(id)
     const activity = runtime && this.activity.get(runtime)
-    let renamed = false
+    let renamed: boolean
     if (runtime?.isRunning && activity && !activity.stopping) {
       if (onlyIfUnnamed) {
         if (activity.running || activity.writes > 0 || activity.changingSession) return false
@@ -1032,7 +1055,11 @@ export class SessionSupervisor extends EventEmitter {
     }
     const file = runtime.currentStatus.sessionFile
     try {
-      if (file && file !== id) await this.bindFile(id, file, true)
+      // A speculative start owns the file it would write, but it does not
+      // rename the draft to that path: nothing is on disk yet, and the reader
+      // may never send the prompt this process was warmed for. The bind waits
+      // for the first real use (`adoptAnnouncedFile`).
+      if (file && file !== id && options.prewarm !== true) await this.bindFile(id, file, true)
       else if (file) this.fileOwners.set(canonicalSessionFile(file), id)
     } catch (error) {
       await runtime.stop()
@@ -1410,7 +1437,7 @@ export class SessionSupervisor extends EventEmitter {
         }
         // Claim BOTH the local gate and the interprocess gate BEFORE dequeuing
         // so cross-process contention preserves strict FIFO order without churn.
-        let claimed = false
+        let claimed: boolean
         try {
           claimed = this.claimCwd(next.cwd, owner, 'shared')
         } catch (error) {
@@ -1486,6 +1513,33 @@ export class SessionSupervisor extends EventEmitter {
     }
   }
 
+  /**
+   * Bind a draft to the session file Pi announced, once the reader uses it.
+   *
+   * A speculative start knows the JSONL path it would write, but nothing exists
+   * on disk until the first message. Binding the draft to that path while the
+   * process only warms would move the transcript, the composer draft and the
+   * sidebar's idea of the conversation onto a file that cannot be listed or
+   * reopened — and an unsent prompt would be left behind an unreachable key.
+   * The bind therefore waits for the first real use (a send), which is the same
+   * moment a cold conversation has always bound: `ensure` without `prewarm`.
+   */
+  private async adoptAnnouncedFile(
+    id: string,
+    runtime: ManagedSessionRuntime | undefined
+  ): Promise<void> {
+    if (!runtime?.isRunning || !id.startsWith('draft:')) return
+    const file = runtime.currentStatus.sessionFile
+    if (!file || file === id) return
+    try {
+      await this.bindFile(id, file, true)
+    } catch {
+      // A file lock that cannot be acquired is reported by the command that
+      // needed it; `ensure` is not the place to invent an error the send can
+      // explain better.
+    }
+  }
+
   private bindFile(from: string, file: string, startup = false): Promise<void> {
     const runtime = this.runtimes.get(from)
     const activity = runtime && this.activity.get(runtime)
@@ -1495,8 +1549,7 @@ export class SessionSupervisor extends EventEmitter {
       () => this.bindFileNow(runtime, activity, from, file, startup),
       () => this.bindFileNow(runtime, activity, from, file, startup)
     )
-    let tracked: Promise<void>
-    tracked = binding.finally(() => {
+    const tracked = binding.finally(() => {
       if (activity.binding === tracked) activity.binding = undefined
     })
     activity.binding = tracked
@@ -1643,7 +1696,7 @@ export class SessionSupervisor extends EventEmitter {
       if (code === 'ELOCKED') {
         throw new SessionFileLockError('This conversation is already open in another Pi Desktop process.')
       }
-      throw new Error(`Could not lock this conversation: ${error instanceof Error ? error.message : String(error)}`)
+      throw new Error(`Could not lock this conversation: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
     this.sessionFileLocks.set(key, lock)
     return lock

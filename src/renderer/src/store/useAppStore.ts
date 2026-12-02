@@ -1052,11 +1052,13 @@ export interface AppStore {
   pickWorkspace: () => Promise<void>
   closeWorkspace: () => Promise<void>
   /**
-   * Make the project at `path` the active one and run Pi there.
+   * Make the project at `path` the active one.
    *
-   * `allowWhileRunning` is for a *deliberate* project change (a picked folder,
-   * a worktree, the launcher). A project row in the sidebar only expands and
-   * collapses, so it never has to ask, and expanding never ends a run.
+   * Resolves to the conversation now on screen, or `undefined` when the switch
+   * did not happen: a newer navigation owned the screen before the settings
+   * write came back. A caller that does something *after* the switch (New chat
+   * in this project, Open project) must look at the answer — otherwise it acts
+   * on whichever project the reader never left.
    */
   switchProject: (path: string | null, options?: { allowWhileRunning?: boolean }) => Promise<string | undefined>
   /**
@@ -1313,6 +1315,15 @@ let projectEpoch = 0
 let sessionListRequest = 0
 let sessionMutationSeq = 0
 let sessionsRefreshInFlight: { epoch: number; mutation: number; promise: Promise<void> } | null = null
+/**
+ * How long the launch waits for the session index.
+ *
+ * `bootstrap` awaits the list before it lets go of the startup screen, and the
+ * main process scans every session folder on a cold start. Without a deadline a
+ * stalled folder (a sleeping drive, a network home) froze the app behind an
+ * inert splash for good.
+ */
+const SESSION_LIST_TIMEOUT_MS = 20_000
 /** Prevent older Pi state reads from overwriting a newer snapshot per thread. */
 let refreshStateRequestSequence = 0
 const refreshStateRequests = new Map<string, number>()
@@ -1403,6 +1414,15 @@ const retryArmed = new Set<string>()
 const prewarmOnlyRuntimes = new Set<string>()
 /** How long a conversation has to stay on screen before Pi is started for it. */
 const PREWARM_DELAY_MS = 1000
+/**
+ * A new chat starts Pi while the reader is still typing.
+ *
+ * The delay is the store's own tick rather than a person's pause: the view has
+ * to settle (and a click that immediately moves on has to be able to cancel it)
+ * before a process is spent on it, but every millisecond here is a millisecond
+ * the first send waits.
+ */
+const NEW_CHAT_PREWARM_DELAY_MS = 0
 let scheduledPrewarmTimer: ReturnType<typeof setTimeout> | null = null
 let scheduledPrewarmKey: string | null = null
 let scheduledSidePrewarmTimer: ReturnType<typeof setTimeout> | null = null
@@ -1701,16 +1721,22 @@ function cancelScheduledSidePrewarm(): void {
  * process is speculative: it carries the prewarm mark, so moving the view on
  * stops it again unless a run has taken it over.
  *
- * Drafts are left out on purpose. Pi writes a session file as soon as it
- * starts, so prewarming a chat that was never written would leave an empty
- * conversation on disk.
+ * A new chat is warmed at once. It is the box the reader is about to type in,
+ * and its start is the whole cost of the first prompt — a chat that waited for
+ * the send paid Pi's boot while the reader watched. Warming a draft is safe:
+ * Pi announces the JSONL path it would write but creates nothing until the
+ * first message, and a speculative start never binds the draft to that path
+ * (`adoptAnnouncedFile` in the supervisor), so an unused chat leaves no empty
+ * conversation on disk and keeps no key nobody can reopen.
  */
 function schedulePrewarm(sessionKey: string | undefined, messageCount: number): void {
   cancelScheduledPrewarm()
-  if (!sessionKey || sessionKey.startsWith('draft:')) return
-  // An empty session file is nothing to warm: Pi would reopen it only to sit
-  // on a blank conversation, and a pending one would show up in the list.
-  if (messageCount <= 0) return
+  if (!sessionKey) return
+  const newChat = sessionKey.startsWith('draft:')
+  // An empty saved session is nothing to warm: Pi would reopen it only to sit
+  // on a blank conversation. A new chat has no file at all yet, which is the
+  // case this exists for.
+  if (!newChat && messageCount <= 0) return
   scheduledPrewarmKey = sessionKey
   scheduledPrewarmTimer = globalThis.setTimeout(() => {
     scheduledPrewarmTimer = null
@@ -1721,7 +1747,7 @@ function schedulePrewarm(sessionKey: string | undefined, messageCount: number): 
     if (viewKeyOf(state) !== key) return
     if (state.threads[key]?.isStreaming || state.threads[key]?.run.settled === false) return
     state.prewarmRuntime(key)
-  }, PREWARM_DELAY_MS)
+  }, newChat ? NEW_CHAT_PREWARM_DELAY_MS : PREWARM_DELAY_MS)
   // Node's timer object has unref; a browser's numeric handle does not. Tests
   // run the store in Node, and a pending speculative start must not hold that
   // process open after the last assertion.
@@ -1751,6 +1777,61 @@ function scheduleSidePrewarm(sessionKey: string | undefined, messageCount: numbe
     state.prewarmRuntime(key)
   }, PREWARM_DELAY_MS)
   ;(scheduledSidePrewarmTimer as unknown as { unref?: () => void }).unref?.()
+}
+
+/**
+ * The project a conversation belongs to.
+ *
+ * Opening a conversation is also a project change: the transcript, the Git
+ * panel and the next new chat all belong to the folder that conversation runs
+ * in. Resolve it here, synchronously, so the view and the project move in one
+ * commit instead of waiting for the settings write to come back.
+ */
+function workspaceOfSession(
+  state: Pick<AppStore, 'workspace' | 'settings'>,
+  session: Pick<SessionMeta, 'cwd' | 'id'>
+): Workspace | undefined {
+  if (!session.cwd) return undefined
+  if (state.workspace && samePath(session.cwd, state.workspace.path)) return state.workspace
+  const known = state.settings.workspaces.find((workspace) => samePath(workspace.path, session.cwd))
+  if (known) return known
+  return {
+    id: `session-${session.id.slice(0, 8)}`,
+    path: session.cwd,
+    name: session.cwd.split(/[\\/]/).filter(Boolean).pop() ?? session.cwd,
+    lastOpenedAt: Date.now()
+  }
+}
+
+/**
+ * What `activeWorkspaceId` — and, for a folder the app has not registered yet,
+ * `workspaces` — has to say after the conversation in `session` was opened.
+ *
+ * `null` means the store already agrees, so no write is queued: reading and
+ * writing settings take the same inter-process lock, and clicking between
+ * conversations inside the project already on screen must not ask for it.
+ */
+function projectSettingsPatch(
+  state: Pick<AppStore, 'workspace' | 'settings'>,
+  session: Pick<SessionMeta, 'cwd'>,
+  selected: Workspace | undefined
+): { value: Partial<AppSettings>; baseline?: SettingsPatchBaseline } | null {
+  if (!session.cwd || !selected) {
+    return state.settings.activeWorkspaceId === null && !state.workspace
+      ? null
+      : { value: { activeWorkspaceId: null } }
+  }
+  const workspaces = state.settings.workspaces
+  const known = workspaces.find((workspace) => samePath(workspace.path, session.cwd))
+  if (!known) {
+    return {
+      value: { workspaces: [...workspaces, selected], activeWorkspaceId: selected.id },
+      baseline: { workspaces }
+    }
+  }
+  return state.settings.activeWorkspaceId === known.id
+    ? null
+    : { value: { activeWorkspaceId: known.id } }
 }
 
 /** The name a project is shown with, for a folder the user has not opened yet. */
@@ -2079,6 +2160,42 @@ function withRevisions(
     ...(bumpThreadsTools ? { threadsToolsRevision: prev.threadsToolsRevision + 1 } : {}),
     ...(bumpSideTools ? { sideToolsRevision: prev.sideToolsRevision + 1 } : {})
   }
+}
+
+/**
+ * The draft a new chat opens with.
+ *
+ * A chat Pi has never written has no row in the sidebar: its unsent text is
+ * reachable only through the project's `lastDraftKeys` pointer. Minting a fresh
+ * id moved that pointer and left the prompt behind, so New chat (and `Ctrl+N`)
+ * in a chat the reader was still composing discarded it without a word. A new
+ * chat therefore keeps the project's draft while it still holds unsent work,
+ * and mints a fresh id only when there is nothing to carry.
+ *
+ * New chat on the blank new chat that is already on screen is that same chat.
+ * Minting a second empty id for it used to be invisible — and then it was not:
+ * the app opens on a new chat and warms its Pi at once, so a New chat click in
+ * the first seconds threw away the very process that was warming the box, and
+ * the first prompt paid the whole start-up after all. A blank chat that failed
+ * is the exception: New chat is how the reader leaves it, so it mints.
+ */
+function newChatDraft(state: AppStore): string {
+  const remembered = readCachedLastDraftKeys()[draftWorkspaceKey(state.workspace)]
+  if (!remembered || isSideSessionKey(remembered) || threadKey(remembered) !== remembered) return mintDraft()
+  const thread = state.threads[remembered]
+  // A draft a run already owns is a conversation on its way to disk: it keeps
+  // its own text and its own key, and a new chat must not reopen it.
+  if (thread && hasThreadWork(thread)) return mintDraft()
+  if (state.draftId === remembered) {
+    // Keeping the blank new chat also keeps the Pi warming it — unless that
+    // chat is sitting on a failure the reader is asking to leave behind.
+    const failed = Boolean(thread?.error || thread?.retry) || thread?.status.phase === 'error'
+    if (!failed) return remembered
+    return mintDraft()
+  }
+  const candidate = state.drafts[remembered]
+  if (!composerDraftHasContent(candidate)) return mintDraft()
+  return remembered
 }
 
 export const useAppStore = create<AppStore>((rawSet, get) => {
@@ -2530,8 +2647,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         }
         applyRuntimeStatus(bindSet(set, get, owner), cold ? { ...nextStatus, phase: 'ready' } : nextStatus)
         if (status.phase === 'ready') {
-          void get().refreshState(owner)
-          void get().refreshCommands(owner)
+          // A warmed new chat is not read back: its state is still the app's
+          // own reading of the draft, and `refreshState` would take the empty
+          // session file Pi announced as this conversation's identity. The send
+          // binds it; a saved conversation's file exists, so it reads normally.
+          const speculativeDraft = prewarmOnlyRuntimes.has(owner) && owner.startsWith('draft:')
+          if (!speculativeDraft) {
+            void get().refreshState(owner)
+            void get().refreshCommands(owner)
+          }
           // Pi skips the wait when retry is off, so a 429 settles the turn at
           // once. Arm it on the live process; the settings file is raised at launch.
           if (!retryArmed.has(owner)) {
@@ -2855,6 +2979,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     if (shouldHydrate && effectiveSessionFile) void get().hydrateSession(effectiveSessionFile)
     if (get().sideChatOpen) void get().ensureSideChatForActiveMain()
     if (epoch !== workspaceEpoch) return
+    // The project is on screen; start its Pi while the reader is still reading
+    // the screen. A new chat is the case this is for: the app opens on one, and
+    // the first prompt otherwise paid the whole per-process start-up.
+    schedulePrewarm(activeKey, effectiveSessionFile ? thread.items.length : 0)
     const sessionsTask = get().refreshSessions()
     // Start the folder's Git read alongside the session index instead of serializing
     // the git subprocess behind disk scans.
@@ -2915,7 +3043,27 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
     const request = ++sessionListRequest
     const promise = (async () => {
-      const sessions = await window.pi.sessions.list()
+      let sessions: SessionMeta[]
+      try {
+        sessions = await withTimeout(
+          window.pi.sessions.list(),
+          SESSION_LIST_TIMEOUT_MS,
+          'Reading the conversation list took too long.'
+        )
+      } catch (error) {
+        // Boot awaits this read before it lets go of the startup screen, and
+        // the main process scans every session folder for it. A slow disk or a
+        // stalled network share used to leave the whole app inert behind the
+        // splash; keep the last list and let the next refresh try again.
+        console.warn('[pi-desktop] could not read the conversation list:', error)
+        if (epoch === projectEpoch && request === sessionListRequest) {
+          get().showToast(
+            'The conversation list could not be read in time. It will be refreshed again.',
+            'warning'
+          )
+        }
+        return
+      }
       // The list belongs to the project, not the conversation on screen, so a
       // view change must not invalidate it. The project epoch rejects reads
       // across project switches; the request sequence rejects older same-project
@@ -2947,7 +3095,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const changesProject = session.cwd
       ? !workspace || !samePath(session.cwd, workspace.path)
       : Boolean(workspace || get().settings.activeWorkspaceId !== null)
-    const epoch = changesProject ? beginProjectChange(session.cwd ?? null) : beginViewChange()
+    if (changesProject) beginProjectChange(session.cwd ?? null)
+    else beginViewChange()
+    // The project follows the conversation at once. Waiting for the settings
+    // write left the screen showing P2's transcript while `workspace` still
+    // named P1, and a New chat, a Git read or a runtime start in that window
+    // used the folder of the conversation the reader had just left.
+    const projectToken = projectEpoch
+    const targetWorkspace = workspaceOfSession(get(), session)
     // Paint anything still queued for the conversation being left. Those
     // reducers name their own owner, so they cannot land in the new view.
     drainPending()
@@ -3004,37 +3159,26 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       error: undefined,
       composerText: undefined,
       pendingJump: undefined,
-      ...(changesProject ? { git: undefined, pendingProject: undefined } : {}),
+      ...(changesProject ? { workspace: targetWorkspace, git: undefined, pendingProject: undefined } : {}),
       ...projectThread(thread)
     })
+    // A Git read belongs to the project, so it starts as soon as that moved
+    // rather than at the end of the settings round trip.
+    if (changesProject) void get().refreshGit()
     schedulePrewarm(targetFile, session.messageCount)
     if (get().sideChatOpen) void get().ensureSideChatForActiveMain()
     try {
-      const settingsPromise = !session.cwd && (workspace || get().settings.activeWorkspaceId !== null)
-        ? window.pi.settings.patch({ activeWorkspaceId: null }).then((settings) => {
-            if (epoch !== workspaceEpoch) return
-            set({ settings, workspace: undefined })
-          })
-        : session.cwd && (!workspace || !samePath(session.cwd, workspace.path))
-          ? (() => {
-              const workspaces = get().settings.workspaces
-              const known = workspaces.find((item) => samePath(item.path, session.cwd))
-              const target: Workspace = known ?? {
-                id: `session-${session.id.slice(0, 8)}`,
-                path: session.cwd,
-                name: session.cwd.split(/[\\/]/).filter(Boolean).pop() ?? session.cwd,
-                lastOpenedAt: Date.now()
-              }
-              return window.pi.settings.patch({
-                ...(known ? {} : { workspaces: [...workspaces, target] }),
-                activeWorkspaceId: target.id
-              }, known ? undefined : { workspaces }).then((settings) => {
-                if (epoch !== workspaceEpoch) return
-                set({ settings, workspace: target })
-                void get().refreshGit()
-              })
-            })()
-          : Promise.resolve()
+      const settingsPromise = (async () => {
+        const patch = projectSettingsPatch(get(), session, targetWorkspace)
+        if (!patch) return
+        const settings = await window.pi.settings.patch(patch.value, patch.baseline)
+        // The write is the project's, so only a newer *project* change may
+        // discard it. A view-only change (New chat, another conversation in
+        // the same folder) used to drop the answer and leave the store's
+        // `activeWorkspaceId` pointing at the project the reader had left.
+        if (projectToken !== projectEpoch) return
+        set({ settings })
+      })()
       // Start hydration in parallel with project settings persistence: reading
       // the JSONL does not depend on `activeWorkspaceId`.
       const hydratePromise = shouldHydrate ? get().hydrateSession(targetFile) : Promise.resolve()
@@ -3519,19 +3663,26 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   async newChat() {
-    const currentKey = viewKeyOf(get())
-    const currentSideKey = get().sideSessionKey
+    const state = get()
+    const currentKey = viewKeyOf(state)
+    const currentSideKey = state.sideSessionKey
+    const draftId = newChatDraft(state)
+    // New chat on the blank new chat that is already on screen keeps that
+    // chat — and with it the Pi that is warming the box it is about to be
+    // typed into. Every other case leaves the old conversation behind.
+    const keepsWarmChat = draftId === currentKey
     if (currentKey) touchSessionLru(currentKey)
     if (currentSideKey) touchSessionLru(currentSideKey)
-    stopPrewarmOnlyRuntime(currentKey)
-    stopPrewarmOnlyRuntime(currentSideKey)
-    cancelScheduledPrewarm()
-    cancelScheduledSidePrewarm()
+    if (!keepsWarmChat) {
+      stopPrewarmOnlyRuntime(currentKey)
+      stopPrewarmOnlyRuntime(currentSideKey)
+      cancelScheduledPrewarm()
+      cancelScheduledSidePrewarm()
+    }
     beginViewChange()
     drainPending()
-    const draftId = mintDraft()
-    const thread = emptyThread(get().workspace?.path, draftMode(get().settings), true)
-    const prunedThreads = pruneIdleDraftThreads(get().threads, draftId)
+    const thread = state.threads[draftId] ?? emptyThread(state.workspace?.path, draftMode(state.settings), true)
+    const prunedThreads = pruneIdleDraftThreads(state.threads, draftId)
     const threads = enforceSessionLru(
       { ...prunedThreads, [draftId]: thread },
       draftId
@@ -3552,6 +3703,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       status: { phase: 'ready', cwd: get().workspace?.path }
     })
     if (get().sideChatOpen) void get().ensureSideChatForActiveMain()
+    // A new chat is warmed at once: it is the box the reader is about to type
+    // into, so its Pi start is the whole latency of the first prompt.
+    schedulePrewarm(draftId, 0)
     // A new chat is a box to type in: once the branch has rendered, put the
     // caret in it. A dialog, a menu, the lightbox or a covering panel owns the
     // keyboard at that moment, and a desk page had no composer to focus.
@@ -5666,7 +5820,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       ])
       if (!isCurrentStateRefresh(key, request)) return
       if (state?.sessionFile) {
-        if (threadKey(key) !== state.sessionFile) rekeyThread(set, get, key, state.sessionFile)
+        // A speculative start of a new chat announces the file it would write
+        // but has not written it: promoting the draft now would move the
+        // transcript and the unsent prompt onto a path no row can reopen. The
+        // send itself returns a conversation that is already bound.
+        const speculativeDraft = prewarmOnlyRuntimes.has(threadKey(key)) && threadKey(key).startsWith('draft:')
+        if (threadKey(key) !== state.sessionFile && !speculativeDraft) {
+          rekeyThread(set, get, key, state.sessionFile)
+        }
         if (!isSideKeyInState(state.sessionFile, get()) && viewKeyOf(get()) === state.sessionFile) {
           void get().rememberSession(state.sessionFile)
         }
@@ -8468,7 +8629,7 @@ function handleEvent(
     case 'auto_retry_end': {
       scheduleItems(set, get, event, owner)
       const retryFailed =
-        !Boolean(event.success) && String(event.finalError ?? '') !== 'Retry cancelled'
+        !event.success && String(event.finalError ?? '') !== 'Retry cancelled'
       set((state) => ({
         retry: undefined,
         run: {

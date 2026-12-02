@@ -104,7 +104,7 @@ test('a revoked remote device cannot start a new asynchronous action', async () 
   assert.equal(called, false)
 })
 
-test('remote workspace metadata is not returned if another process revokes the device during listing', async (t) => {
+test('remote workspace metadata is not returned if another process revokes the device during listing', async () => {
   const userData = mkdtempSync(path.join(tmpdir(), 'pi-remote-workspace-list-revoke-'))
   const stateFile = path.join(userData, 'remote-access.json')
   const accessToken = 'a'.repeat(32)
@@ -544,7 +544,7 @@ test('remote session snapshot restores whether a desktop approval is still pendi
       tokenHash: createHash('sha256').update(accessToken).digest('hex')
     }
     writeFileSync(path.join(userData, 'remote-access.json'), JSON.stringify({ enabled: true, devices: [device] }))
-    let sessionState = { running: false, waitingForInput: false }
+    const sessionState = { running: false, waitingForInput: false }
     const supervisor = Object.assign(new EventEmitter(), {
       sessionInfo: () => ({ cwd: workspacePath, externalContext: false, ...sessionState })
     })

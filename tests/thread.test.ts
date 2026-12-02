@@ -495,7 +495,7 @@ test('a tool without Pi duration uses the locally observed start and end times',
   let items: ThreadItem[] = []
   try {
     Date.now = () => 1_000
-    items = applyEvent([], {
+    items = applyEvent(items, {
       type: 'tool_execution_start',
       toolCallId: 'call_timed',
       toolName: 'read',

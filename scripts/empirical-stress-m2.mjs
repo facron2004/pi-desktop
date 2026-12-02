@@ -14,7 +14,6 @@
  *    - Inactive immunity for protected states (streaming, queued, running, UI dialog, draft).
  *    - Non-linear and pseudo-random rapid switching.
  */
-import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'

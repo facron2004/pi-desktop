@@ -127,7 +127,7 @@ export class ProviderStore {
           try { undo() } catch (failure) { rollbackErrors.push(failure) }
         }
         if (rollbackErrors.length) {
-          throw new AggregateError([error, ...rollbackErrors], 'Could not fully restore the previous provider configuration.')
+          throw new AggregateError([error, ...rollbackErrors], 'Could not fully restore the previous provider configuration.', { cause: error })
         }
         throw error
       } finally {

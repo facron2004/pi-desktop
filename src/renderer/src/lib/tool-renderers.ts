@@ -119,8 +119,8 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
   const tone = TONES[tool.toolName] ?? 'generic'
   const kind = toolRendererOf(tool.toolName)
 
-  let label = tool.toolName
-  let detail = ''
+  let label: string
+  let detail: string
 
   switch (kind) {
     case 'file-read':

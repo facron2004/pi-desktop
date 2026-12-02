@@ -45,11 +45,11 @@ export const SideChatHeader = memo(function SideChatHeader({
 
   const handleRequestClear = () => {
     if (!canClear) return
-    if (sideItemCount > 0) {
-      setConfirmClearOpen(true)
-      return
-    }
-    onClear()
+    // A clear starts a fresh side slot and drops whatever this one holds: rows,
+    // a running answer, an unsent prompt, the attached references. It used to
+    // ask only when there were rows, so a side chat whose only content was a
+    // typed prompt was wiped without a word.
+    setConfirmClearOpen(true)
   }
 
   const clearLabel = t('Clear side chat')

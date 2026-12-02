@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type {
-  ExtensionUiRequest,
   ExtensionUiResponse,
   PiEvent,
   RuntimeStartOptions,
@@ -223,6 +222,10 @@ test('CHALLENGE 2.2: Dialog arriving while abort is in flight is immediately aut
   // listener to a fake client instead, so it asserted its own stand-in and
   // kept passing after the field it read (`pendingUiRequestId`) was replaced.
   const tempDir = mkdtempSync(path.join(tmpdir(), 'pi-runtime-late-dialog-'))
+  // Declared before the cleanup hook so it can skip the runtime when an early
+  // step throws: a `const` created below would be in its temporal dead zone
+  // there, and the ReferenceError would replace the real failure.
+  // eslint-disable-next-line prefer-const
   let runtime: PiRuntime | undefined
   // One hook, in one order: the child holds its working folder open, so the
   // process has to be gone before the folder can be removed.

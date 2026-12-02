@@ -1204,9 +1204,9 @@ async function searchGitHub(query: string): Promise<MarketplaceEntry[]> {
     body = await readResponseBody(response)
   } catch (error) {
     if (error instanceof MarketplaceResponseTooLargeError) {
-      throw new Error(`GitHub returned a marketplace response larger than ${MAX_MARKETPLACE_RESPONSE_BYTES / 1024 / 1024} MB.`)
+      throw new Error(`GitHub returned a marketplace response larger than ${MAX_MARKETPLACE_RESPONSE_BYTES / 1024 / 1024} MB.`, { cause: error })
     }
-    throw new Error('GitHub closed the connection while the marketplace was refreshing. Try again.')
+    throw new Error('GitHub closed the connection while the marketplace was refreshing. Try again.', { cause: error })
   }
   if (!response.ok) throw githubFailure(response, body)
 

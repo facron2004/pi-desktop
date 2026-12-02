@@ -282,6 +282,7 @@ export function runPiCli(
       stderr: cliOutput(stderr) || stderrFallback
     })
 
+    // eslint-disable-next-line prefer-const -- its single assignment is below; `cleanup` above clears it first.
     let timeout: NodeJS.Timeout
     let onAbort: (() => void) | undefined
     const cleanup = () => {

@@ -5,8 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { ExtensionUiResponse, PiEvent, RuntimeStartOptions, RuntimeStatus } from '@shared/types'
-import { SessionSupervisor, MAX_IDLE_RUNTIMES, type ManagedSessionRuntime } from '../src/main/pi/supervisor'
-import { CwdGate } from '../src/main/pi/cwd-gate'
+import { SessionSupervisor, type ManagedSessionRuntime } from '../src/main/pi/supervisor'
 
 interface RecordedCommand {
   command: string

@@ -10,22 +10,11 @@
  * 6. sanitizeUrl with edge cases (basic auth, query tokens, malformed URLs).
  * 7. runPiCli timeout enforcement.
  */
-import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import {
-  closeSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-  writeSync
-} from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)

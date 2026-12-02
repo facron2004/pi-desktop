@@ -13,6 +13,19 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const output = process.env.PI_DESKTOP_UI_OUTPUT
   ? path.resolve(process.env.PI_DESKTOP_UI_OUTPUT)
   : path.join(root, 'output', 'playwright', 'ui-regressions')
+
+/**
+ * The viewport these checks measure in.
+ *
+ * Several checks are geometry: the question card against the box it rests on, a
+ * chip against the bar it sits in. Those numbers are only stable if the window
+ * is, and a CI runner's desktop is smaller than a reader's — the app clamps its
+ * default size to the work area, so a run there measured a 456px question card
+ * where a reader's window gives it its 560px reading width. Pinning the size
+ * makes this suite measure one layout everywhere; `PI_DESKTOP_UI_SIZE`
+ * overrides it when a different window is what someone means to check.
+ */
+const UI_SIZE = process.env.PI_DESKTOP_UI_SIZE ?? '1480x940'
 mkdirSync(output, { recursive: true })
 const profile = mkdtempSync(path.join(output, 'profile-'))
 const markerFile = path.join(profile, 'terminal-requests.txt')
@@ -556,9 +569,18 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       check(cardBox.bottom <= composerBox.top + 1, `The question card is not above the input box (${cardBox.bottom} > ${composerBox.top})`)
       // The card is a compact sheet centred on the box, not a second column of
       // the same width: it narrows to its own reading width and stays on axis.
+      // What holds at every window size is that it fits inside the box; the
+      // inset below the reading width can only exist when the box is wider than
+      // that, which the pinned viewport above guarantees but a deliberately
+      // narrow run (`PI_DESKTOP_UI_SIZE=880x572`) must still pass.
       const cardWidth = choice.offsetWidth
-      check(cardWidth < composerEl.offsetWidth, `The question card is not narrower than the input box (${cardWidth})`)
+      check(cardWidth <= composerEl.offsetWidth,
+        `The question card overflows the input box (${cardWidth} > ${composerEl.offsetWidth})`)
       check(cardWidth <= 560, `The question card did not shrink (${cardWidth}px)`)
+      if (composerEl.offsetWidth > 560) {
+        check(cardWidth < composerEl.offsetWidth,
+          `The question card is not narrower than the input box (${cardWidth} of ${composerEl.offsetWidth})`)
+      }
       check(Math.abs((cardBox.left - composerBox.left) - (composerEl.offsetWidth - cardWidth) / 2) <= 2,
         'The question card is not centred on the input box')
       check(store.getState().run.phase === 'waiting_approval', 'Pi did not pause while waiting for an answer')
@@ -612,7 +634,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     await store.getState().setAgentMode('plan')
     await store.getState().send(planFixture.original, [])
     const planReview = () => document.querySelector('.modal--plan-review')
-    const review = await until(planReview, 'Pi did not open the plan review')
+    await until(planReview, 'Pi did not open the plan review')
     // Re-read on every poll, like the question dialog above: focus lands on the
     // node that is on screen, and a re-render can hand the review a new one.
     const planBody = await until(() => {
@@ -2308,9 +2330,6 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(!document.querySelector('.file-changes'), 'The file-change summary appeared while the run was still going')
   store.setState((state) => ({ run: { ...state.run, phase: 'idle', settled: true } }))
   await until(() => document.querySelector('.file-changes'), 'The file-change summary did not appear once the run settled')
-  const progress = [...document.querySelectorAll('.task-panel__section')].find((node) =>
-    node.querySelector('.task-panel__section-title')?.textContent === 'Progress'
-  )
   // State attributes land on a commit, not on a fixed delay: poll them so a
   // busy frame cannot fail a fold that did happen.
   const progressState = () => [...document.querySelectorAll('.task-panel__section')]
@@ -4381,12 +4400,14 @@ Object.assign(env, {
   PI_DESKTOP_WORKSPACE: workspace,
   PI_CODING_AGENT_DIR: agent,
   PI_CODING_AGENT_SESSION_DIR: path.join(agent, 'sessions'),
+  PI_DESKTOP_UI_SIZE: UI_SIZE,
   PI_DESKTOP_SCREENSHOT_DELAY: '1000',
   PI_DESKTOP_EVAL_DELAY: '100',
   PI_DESKTOP_RPC_TRACE: '0',
   PI_DESKTOP_EVAL: `(${checkRenderer.toString()})(${JSON.stringify(markerFile)}, ${JSON.stringify(nestedWorkspace)}, ${JSON.stringify(workspace)}, ${JSON.stringify(goalFixture)}, ${JSON.stringify(thinkingFixture)}, ${JSON.stringify(backgroundFixture)}, ${JSON.stringify(planFixture)}, ${JSON.stringify(questionFixture)})`
 })
 try {
+  console.log(`Measuring the renderer in a ${UI_SIZE} window.`)
   const { stdout, stderr } = await promisify(execFile)(require('electron'), [root], {
     cwd: root, env, windowsHide: true, timeout: 180000, maxBuffer: 2 * 1024 * 1024
   })

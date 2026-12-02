@@ -467,7 +467,16 @@ function imageOptionsFromItem(item: ToolItem): {
   }
 }
 
-function useGeneratedImageAsReference(
+/**
+ * Hand a generated picture to the composer as a reference image.
+ *
+ * It is an event rather than a call because the tool card is rendered from the
+ * transcript, which knows nothing about the composer on screen; whoever owns
+ * the composer for `target` answers `pi:enter-image-mode`. The name is a plain
+ * verb on purpose: a `use…` prefix makes it read as a hook that callers may not
+ * call from an event handler.
+ */
+function referenceGeneratedImage(
   src: string,
   path: string,
   item: ToolItem,
@@ -558,13 +567,13 @@ function GeneratedImageStrip({ item, target }: { item: ToolItem; target: 'main' 
               alt={name}
               title={name}
               filePath={path}
-              onUseAsReference={() => useGeneratedImageAsReference(src, path, item, target)}
+              onUseAsReference={() => referenceGeneratedImage(src, path, item, target)}
             />
             <div className="tool__image-actions">
               <button
                 type="button"
                 className="tool__image-action"
-                onClick={() => useGeneratedImageAsReference(src, path, item, target)}
+                onClick={() => referenceGeneratedImage(src, path, item, target)}
                 title={t('Use as reference')}
                 aria-label={t('Use as reference')}
               >

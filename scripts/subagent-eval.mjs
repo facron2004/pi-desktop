@@ -791,7 +791,6 @@ async function runScenario(scenario, options) {
         : []
       return results
     })
-    const compact = finalResults.map(compactResult)
     record.toolCalls = toolCalls.length
     record.statuses = finalResults.map((result) => result && result.status).filter(Boolean)
     record.aborted = settledAborted === true

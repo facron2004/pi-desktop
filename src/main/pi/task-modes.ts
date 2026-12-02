@@ -78,6 +78,10 @@ export default function (pi) {
   // The mode a conversation starts in when its own session entries say nothing.
   const startMode = ${JSON.stringify(seededMode)};
   let mode = startMode;
+  // True while the process runs a mode that no session entry has recorded yet.
+  // The entry is written with the first turn, never at start-up: a process
+  // warming a new chat must not create the conversation file.
+  let seedPending = false;
   let planReviewState = 'ready';
   let questionCallId;
   let questionDismissed = false;
@@ -255,6 +259,7 @@ export default function (pi) {
     const previousBase = originalTools;
     if (!fromTree && previousBase) pi.setActiveTools(previousBase);
     mode = startMode; goal = undefined; originalTools = undefined; imageRequest = undefined; imageRunActive = false;
+    seedPending = false;
     planReviewState = 'ready';
     questionCallId = undefined;
     questionDismissed = false;
@@ -268,6 +273,7 @@ export default function (pi) {
     const lastContextCheckIndex = currentContextCheckIndex(branch);
     let hasUserMessage = false;
     let hasSystemMessage = false;
+    let restoredMode = false;
     for (let index = 0; index < branch.length; index++) {
       const entry = branch[index];
       if (entry.type === 'custom' && entry.customType === externalContextEntry) {
@@ -308,6 +314,7 @@ export default function (pi) {
       }
       if (entry.type === 'custom' && entry.customType === stateType && entry.data) {
         mode = modes.includes(entry.data.mode) ? entry.data.mode : 'default';
+        restoredMode = true;
         goal = entry.data.goal;
         originalTools = Array.isArray(entry.data.originalTools)
           ? entry.data.originalTools.filter(name => name !== subagentTool)
@@ -324,9 +331,16 @@ export default function (pi) {
     if (originalTools) originalTools = selectedTools;
     applyTools(selectedTools);
     // A seeded default belongs to the process, not to the conversation. Writing it
-    // down is what keeps this one in Plan Mode after the setting is turned off.
-    if (!fromTree && mode !== 'default') persist(ctx);
-    else publish(ctx);
+    // down is what keeps this one in Plan Mode after the setting is turned off —
+    // but writing it at session start is also what creates the session file, and
+    // a process started only to warm a new chat must not leave an empty
+    // conversation on disk. The seed is written with the first turn instead
+    // (before_agent_start); a restored mode is already on disk.
+    if (!fromTree && mode !== 'default' && restoredMode) persist(ctx);
+    else {
+      seedPending = !fromTree && mode !== 'default';
+      publish(ctx);
+    }
   }
   pi.on('session_start', restoreBranchState);
   pi.on('session_tree', restoreBranchState);
@@ -542,7 +556,11 @@ export default function (pi) {
     if (changed) persist(ctx);
   });
 
-  pi.on('before_agent_start', (event) => {
+  pi.on('before_agent_start', (event, ctx) => {
+    // The first turn is where a seeded mode reaches the session. Doing it here
+    // rather than at session start keeps a warmed-but-unused new chat from
+    // leaving an empty conversation on disk.
+    if (seedPending) { seedPending = false; persist(ctx); }
     guideWorkspaceTools(event);
     const guidelines = event?.systemPromptOptions?.promptGuidelines;
     if (Array.isArray(guidelines) && !guidelines.includes(progressGuideline)) {

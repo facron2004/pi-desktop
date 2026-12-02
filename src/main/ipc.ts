@@ -1016,6 +1016,7 @@ function runNpmCommand(
     let stderr = ''
     let settled = false
     let timedOut = false
+    // eslint-disable-next-line prefer-const -- its single assignment is below; `finish` above reads it first.
     let timeout: NodeJS.Timeout | undefined
 
     const finish = (error?: Error, result?: NpmCommandOutput): void => {
@@ -1184,7 +1185,7 @@ async function installBundledPiCliOverlay(
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err)
         if (/ENOENT/.test(message) && /\bnpm\b/i.test(message)) {
-          throw new Error('Updating the built-in Pi CLI needs npm. Install Node.js, then try again.')
+          throw new Error('Updating the built-in Pi CLI needs npm. Install Node.js, then try again.', { cause: err })
         }
         throw err
       }

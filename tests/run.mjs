@@ -82,6 +82,8 @@ const suites = [
   'rpc-trace.test.ts',
   'cwd-gate.test.ts',
   'session-scope.test.ts',
+  'session-switch-lifecycle.test.ts',
+  'new-chat-prewarm.test.ts',
   'sessions-cache.test.ts',
   'session-remove.test.ts',
   'sessions-targeted.test.ts',

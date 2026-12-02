@@ -719,7 +719,7 @@ test('a result before the proposed call still ends with the arguments from toolc
 test('tool_execution_start without a tool name keeps the proposed name', () => {
   resetStreamState()
   const context = contextOf('thread-tool-name')
-  let items = applyEvents(
+  const items = applyEvents(
     [],
     [
       { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } },
@@ -742,7 +742,7 @@ test('tool_execution_start without a tool name keeps the proposed name', () => {
 test('tool_execution_update replaces the partial result instead of appending it', () => {
   resetStreamState()
   const context = contextOf('thread-progress')
-  let items = applyEvents(
+  const items = applyEvents(
     [],
     [
       { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } },

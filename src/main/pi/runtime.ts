@@ -24,6 +24,7 @@ import type {
 } from '@shared/types'
 import { resolvePiLaunch } from './locate'
 import { formatProcessExit, PiRpcClient } from './rpc-client'
+import { markBoot } from './boot-timing'
 import { buildRpcArgs } from './rpc-args'
 import { canAutoApprove, parseToolApproval, permissionExtension } from './permissions'
 import { ensurePatientRetrySettingsAsync } from './retry-policy'
@@ -135,6 +136,9 @@ export class PiRuntime extends EventEmitter {
   async start(options: RuntimeStartOptions): Promise<{ ok: boolean; error?: string }> {
     const generation = ++this.generation
     const trace = readTraceHint(options.trace)
+    const bootStartedAt = Date.now()
+    const bootKey = trace?.uiSessionId ?? options.sessionFile ?? 'draft'
+    markBoot('runtime-start', { key: bootKey, cwd: options.cwd })
     this.observed = {}
     this.pendingApprovalIds.clear()
     this.pendingUiRequestIds.clear()
@@ -289,6 +293,7 @@ export class PiRuntime extends EventEmitter {
       return { ok: false }
     }
 
+    markBoot('runtime-prepared', { key: bootKey, ms: Date.now() - bootStartedAt })
     const args = [
       ...launch.prefixArgs,
       ...buildRpcArgs(
@@ -509,6 +514,7 @@ export class PiRuntime extends EventEmitter {
 
     try {
       client.start()
+      markBoot('runtime-spawn', { key: bootKey, ms: Date.now() - bootStartedAt })
       if (generation !== this.generation) {
         void this.dispose(client)
         return { ok: false }
@@ -519,6 +525,7 @@ export class PiRuntime extends EventEmitter {
         30_000,
         this.outbound(trace?.sourceAction ?? 'runtime-start', trace)
       )
+      markBoot('runtime-state', { key: bootKey, ms: Date.now() - bootStartedAt })
       this.observe(state)
       // A newer start may have replaced this client while it was coming up.
       if (generation !== this.generation || this.client !== client) return { ok: false }
@@ -534,6 +541,7 @@ export class PiRuntime extends EventEmitter {
         sessionFile: state?.sessionFile,
         sessionId: state?.sessionId
       })
+      markBoot('runtime-ready', { key: bootKey, ms: Date.now() - bootStartedAt })
       return { ok: true }
     } catch (error) {
       // The client was replaced while it was starting: the newer one owns

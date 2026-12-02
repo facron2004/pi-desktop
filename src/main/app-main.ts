@@ -28,8 +28,8 @@ import { RemoteAccessService } from './remote-access'
 import { ImChannelService } from './channels/im-channel-service'
 import { createChannelAdapter } from './channels/adapters'
 import { applyTaskbarIcon, windowIconImage } from './app-icon'
-import { scheduleCapture, scheduleWindowClose } from './screenshot'
-import { didUserDataAclChange, secureUserDataDirectory, scheduleUserDataAclSweep, SettingsStore } from './settings'
+import { emulateHarnessMedia, scheduleCapture, scheduleWindowClose } from './screenshot'
+import { didUserDataAclChange, scheduleUserDataAclSweep, secureUserDataDirectoryAsync, SettingsStore } from './settings'
 import { configureExternalSessionRoots, encodeWorkspaceDir, resolveSessionRoot, resolveSessionRoots } from './sessions'
 import { TerminalManager } from './terminal'
 import {
@@ -42,6 +42,7 @@ import {
 } from './tray'
 import {
   fitBoundsToDisplay,
+  harnessWindowSize,
   initialBounds,
   wasMaximized,
   watchWindowState,
@@ -108,12 +109,16 @@ const primaryInstance = claimSingleInstance()
 
 // A process that lost the lock is about to quit: securing the data folder is
 // the first copy's job and the expensive checks would only delay that exit.
-if (primaryInstance && !secureUserDataDirectory(app.getPath('userData'))) {
-  const message = 'Pi Desktop could not restrict access to its private app data directory and will exit to protect saved data.'
-  console.error(`[pi-desktop] ${message}`)
-  dialog.showErrorBox('Pi Desktop could not start', message)
-  process.exit(1)
-}
+//
+// The check runs two Windows tools — `whoami` for the SID and `icacls` for
+// the folder's ACL — and it used to run synchronously here, so every launch
+// paid for it on top of Electron's own start-up (measured at 226 ms for the
+// two). It starts here and is awaited in `start()` before the window is
+// created: the window still never appears over an unsecured folder, but the
+// launch no longer waits for the tools on top of its own start-up.
+const userDataAclReady = primaryInstance
+  ? secureUserDataDirectoryAsync(app.getPath('userData'))
+  : Promise.resolve(true)
 
 let mainWindow: BrowserWindow | null = null
 let settings: SettingsStore | null = null
@@ -248,7 +253,9 @@ function disposeRemoteAccess(): void {
 }
 
 function createWindow(): BrowserWindow {
-  const bounds = fitBoundsToDisplay(initialBounds())
+  // A measurement harness pins the viewport it measures, so the geometry checks
+  // do not move with the runner's smaller desktop (see harnessWindowSize).
+  const bounds = harnessWindowSize() ?? fitBoundsToDisplay(initialBounds())
   const theme = startupTheme()
   const dark = theme === 'dark'
   const icon = windowIconImage()
@@ -328,8 +335,12 @@ function createWindow(): BrowserWindow {
         ...(process.env.PI_DESKTOP_OPEN_TERMINAL ? ['--pi-desktop-open-terminal'] : []),
         ...(process.env.PI_DESKTOP_COMMIT ? ['--pi-desktop-commit'] : []),
         // The screenshot harness wants the renderer to expose its store, so
-        // that a state that is hard to produce can be reached.
-        ...(process.env.PI_DESKTOP_SCREENSHOT ? ['--pi-desktop-dev'] : [])
+        // that a state that is hard to produce can be reached. A measurement
+        // harness asks for the same thing, without the capture that would
+        // take the app down with it.
+        ...(process.env.PI_DESKTOP_SCREENSHOT || process.env.PI_DESKTOP_DEV
+          ? ['--pi-desktop-dev']
+          : [])
       ]
     }
   })
@@ -379,6 +390,9 @@ function createWindow(): BrowserWindow {
   // The size and place the user left the window in are kept for the next run.
   if (wasMaximized()) window.maximize()
   watchWindowState(window)
+  // A harness that pinned the viewport also pins what the system reports about
+  // motion, so a runner's power plan cannot change a computed animation name.
+  emulateHarnessMedia(window)
 
   window.on('close', (event) => {
     // Hide only when the tray is up. A real quit sets the quitting flag first,
@@ -718,6 +732,14 @@ async function cleanupOrphanedScratchFiles(): Promise<void> {
 
 async function start(): Promise<void> {
   void cleanupOrphanedScratchFiles()
+  // The private data folder is restricted before anything is read from it.
+  // A folder that cannot be restricted is a folder this app must not use.
+  if (!(await userDataAclReady)) {
+    const message = 'Pi Desktop could not restrict access to its private app data directory and will exit to protect saved data.'
+    console.error(`[pi-desktop] ${message}`)
+    dialog.showErrorBox('Pi Desktop could not start', message)
+    process.exit(1)
+  }
   const settingsStore = new SettingsStore()
   settings = settingsStore
   configureExternalSessionRoots(() => {

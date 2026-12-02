@@ -31,7 +31,6 @@ import {
   type RuntimeStatus
 } from '@shared/types'
 import { SessionSupervisor, MAX_IDLE_RUNTIMES, type ManagedSessionRuntime } from '../src/main/pi/supervisor'
-import { isPreSendRpcError } from '../src/main/pi/rpc-client'
 import { buildRpcArgs } from '../src/main/pi/rpc-args'
 import { canAutoApprove, permissionExtension } from '../src/main/pi/permissions'
 import { sideChatExtension } from '../src/main/pi/side-chat'

@@ -72,7 +72,7 @@ test('F1 — shell:openPath allows exact Markdown & HTML exports outside workspa
     ;(dialog as unknown as { showSaveDialog: (...args: unknown[]) => Promise<{ canceled: boolean; filePath?: string }> }).showSaveDialog =
       async () => ({ canceled: false, filePath: nextSavePath })
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const anyIpc = ipcMain as any
     anyIpc._reset()
     registerIpc({
@@ -187,7 +187,7 @@ test('F2 — Remote Web UI pins shell height to 100dvh with internal scrollers a
   assert.match(css, /\.remote-pair\s*\{[^}]*overflow-y:\s*auto/)
 
   // openSession resets stickToBottom.current = true
-  const openSessionMatch = tsx.match(/const openSession\s*=\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n  \}/)
+  const openSessionMatch = tsx.match(/const openSession\s*=\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n {2}\}/)
   assert.ok(openSessionMatch, 'openSession must exist')
   assert.match(openSessionMatch[0], /stickToBottom\.current\s*=\s*true/)
 })
@@ -259,7 +259,7 @@ test('F3 & F4 — store checks hasRuntimeEnsure in stopSession/setThinkingLevel,
   const storeSource = readSource('src/renderer/src/store/useAppStore.ts')
 
   // F3: stopSession treats in-flight ensureRuntime as launching and records aborted in catch when !runId
-  const stopBlock = storeSource.match(/async stopSession\(sessionKey\)\s*\{[\s\S]*?\n  \},\n\n  async clearQueue/)
+  const stopBlock = storeSource.match(/async stopSession\(sessionKey\)\s*\{[\s\S]*?\n {2}\},\n\n {2}async clearQueue/)
   assert.ok(stopBlock, 'stopSession block must exist')
   assert.match(stopBlock[0], /const launching = ownGet\(\)\.status\.phase === 'starting' \|\| hasRuntimeEnsure\(key\)/)
   assert.match(stopBlock[0], /!state\.run\.runId && \(launching \|\| ensurePending\)/)
@@ -267,13 +267,13 @@ test('F3 & F4 — store checks hasRuntimeEnsure in stopSession/setThinkingLevel,
 
   // F4: setThinkingLevel returns Promise<boolean>, checks hasRuntimeEnsure, queues pendingThinkingSelections for Main, and gates cycleThinkingLevel toast
   assert.match(storeSource, /setThinkingLevel:\s*\([\s\S]*?\)\s*=>\s*Promise<boolean>/)
-  const thinkingBlock = storeSource.match(/async setThinkingLevel\(level, options\)\s*\{[\s\S]*?\n  \},\n\n  \/\*\*/)
+  const thinkingBlock = storeSource.match(/async setThinkingLevel\(level, options\)\s*\{[\s\S]*?\n {2}\},\n\n {2}\/\*\*/)
   assert.ok(thinkingBlock, 'setThinkingLevel block must exist')
   assert.match(thinkingBlock[0], /hasRuntimeEnsure\(threadKey\(key\)\)/)
   assert.match(thinkingBlock[0], /pendingThinkingSelections\.set\(liveTargetKey, level\)/)
   assert.match(thinkingBlock[0], /return \{ piState: undefined \}/)
 
-  const cycleBlock = storeSource.match(/async cycleThinkingLevel\([\s\S]*?\n  \},\n\n  async compact/)
+  const cycleBlock = storeSource.match(/async cycleThinkingLevel\([\s\S]*?\n {2}\},\n\n {2}async compact/)
   assert.ok(cycleBlock, 'cycleThinkingLevel block must exist')
   assert.match(cycleBlock[0], /const changed = await get\(\)\.setThinkingLevel\(/)
   assert.match(cycleBlock[0], /if \(changed\)\s*\{\s*get\(\)\.showToast\(/)
@@ -292,7 +292,9 @@ test('F7 — app-main clamps initial/restored window bounds via fitBoundsToDispl
   assert.deepEqual(clamped, { width: 1280, height: 672 })
 
   const appMain = readSource('src/main/app-main.ts')
-  assert.match(appMain, /const bounds = fitBoundsToDisplay\(initialBounds\(\)\)/)
+  // A measurement harness may pin the viewport on top of the remembered size
+  // (see harnessWindowSize); everything else is still clamped to the display.
+  assert.match(appMain, /const bounds = harnessWindowSize\(\) \?\? fitBoundsToDisplay\(initialBounds\(\)\)/)
   assert.match(appMain, /minWidth:\s*Math\.min\(WINDOW_MIN_WIDTH,\s*bounds\.width\)/)
   assert.match(appMain, /minHeight:\s*Math\.min\(WINDOW_MIN_HEIGHT,\s*bounds\.height\)/)
 })
@@ -301,7 +303,7 @@ test('F8 — app-main recovers from render-process-gone with logging, cooldown a
   const appMain = readSource('src/main/app-main.ts')
 
   // Must ignore clean-exit, log non-clean crashes unconditionally (not gated on !app.isPackaged), and guard isDestroyed()
-  const goneBlock = appMain.match(/window\.webContents\.on\('render-process-gone',[\s\S]*?\n  \}\)/)
+  const goneBlock = appMain.match(/window\.webContents\.on\('render-process-gone',[\s\S]*?\n {2}\}\)/)
   assert.ok(goneBlock, 'render-process-gone listener must exist')
   assert.match(goneBlock[0], /details\.reason === 'clean-exit'/)
   assert.match(goneBlock[0], /logRendererCrash\(details\.reason,\s*details\.exitCode\)/)
