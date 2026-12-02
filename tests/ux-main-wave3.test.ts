@@ -314,7 +314,6 @@ test('Item 8 — sessions:rename allows unflushed hot runtimes over RPC, blocks 
   await supervisor.ensure({ sessionKey: unflushed, cwd: dir })
   assert.equal(supervisor.hasHotSession(unflushed), true)
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const anyIpc = ipcMain as any
   anyIpc._reset()
   registerIpc({

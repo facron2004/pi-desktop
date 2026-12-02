@@ -451,8 +451,8 @@ export function extractPlan(items: ThreadItem[], toolsRevision?: number): Plan |
     return resolved
   }
 
-  let plan: Plan | null = null
-  let prefixPlan: Plan | null | undefined = undefined
+  let plan: Plan | null
+  let prefixPlan: Plan | null | undefined
   if (tailIndex >= 0 && items[tailIndex].kind === 'assistant') {
     const tailEntries = planEntries(items[tailIndex] as AssistantItem)
     if (tailEntries.length >= MIN_ENTRIES) {

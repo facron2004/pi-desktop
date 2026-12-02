@@ -13,7 +13,6 @@ import type {
 import { THEME_PRESETS, presetPalette } from '../src/shared/theme-presets'
 import { contrastRatio } from '../src/renderer/src/lib/accent-ink'
 import {
-  COMPOSER_DRAFTS_STORAGE_KEY,
   loadComposerDrafts,
   saveComposerDrafts
 } from '../src/renderer/src/lib/composer-drafts'
@@ -71,7 +70,7 @@ let emitTrayOpen: ((payload: { key: string }) => void | Promise<void>) | undefin
 
 let listedSessions: SessionMeta[] = []
 let removeSessionOk = true
-let settingsPatchBehavior: (patch: Partial<AppSettings>) => Promise<AppSettings> = async (patch) => ({
+const settingsPatchBehavior: (patch: Partial<AppSettings>) => Promise<AppSettings> = async (patch) => ({
   ...useAppStore.getState().settings,
   ...patch
 })
