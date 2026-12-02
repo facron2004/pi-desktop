@@ -1645,6 +1645,20 @@ the same children to the header.
 Up/Down walk them and Home/End jump to the ends, moving focus only — Enter opens
 the child conversation, and each branch's fold button stays a separate control.
 
+**A re-projected transcript keeps its ids, because its snapshot is re-parsed on
+every update.** A running child's task carries a freshly parsed `messages` array
+each time the main process reports one (`subagent.ts` rebuilds `result.messages`
+on every child `message_end`), so `SubagentConversation`'s projection runs again
+with equal content in a new array. With counter-minted ids every one of those
+projections looked like a different transcript: each turn's React key changed,
+the panel tore the conversation down and rebuilt it, and the child flickered for
+the whole run. `itemsFromMessages` therefore takes `{ idBase }`, which names an
+item by what it is about — a message's timestamp, a tool node's `toolCallId` —
+so equal content keeps equal ids and the transcript stays mounted. Only the
+subagent panel asks for it; everything else keeps the counter ids the live
+reducer uses. `tests/subagents.test.ts` pins the re-projection, a growing child
+and a truncated window.
+
 **The title bar must wear the same row the sidebar highlights.** The sidebar
 lists disk sessions *plus* live threads (`lib/live-sessions.ts`), because a chat
 Pi has not flushed to the session folder yet still has a first prompt. The

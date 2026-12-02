@@ -160,7 +160,14 @@ export function SubagentConversation({
 }) {
   const t = useT()
   const task = target.task
-  const items = useMemo(() => itemsFromMessages(task.messages ?? []), [task.messages])
+  // A live child's snapshot is re-parsed by every update, so `task.messages` is
+  // a new array each time even when its content is unchanged. The projection is
+  // therefore given a namespace: equal messages keep equal ids, and React keeps
+  // the transcript mounted instead of rebuilding it on every child event.
+  const items = useMemo(
+    () => itemsFromMessages(task.messages ?? [], { idBase: `subagent-${task.id}` }),
+    [task.id, task.messages]
+  )
   const turns = useMemo(() => buildTurns(items), [items])
   const hasUserMessage = items.some((item) => item.kind === 'user')
   const { copied, copy } = useCopy()
