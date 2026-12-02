@@ -80,6 +80,16 @@
   font-size: var(--text-small);
 }
 
+/* The run's clock, after the objective: a fixed-width reading, tabular so a
+   ticking second never nudges the controls or the words beside it. */
+.goal-bar__elapsed {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* A blocker's reason runs on after the objective in faint ink. It clips at a
    share of the line instead of pushing the controls out, and its whole text is
    one hover away in the tooltip. Nothing opens a panel: the bar is the report. */

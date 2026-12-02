@@ -870,6 +870,7 @@ const zhCN: Record<string, string> = {
   'Switch to Plugin Mode — build or modify a Pi extension': '切换到插件模式：构建或修改 Pi 扩展',
   'Generate an image — follow it with the prompt': '生成图片：在命令后输入提示词',
   Goal: '目标',
+  'Run duration': '运行时长',
   'Clear goal': '清除目标',
   'Continued automatically': '已自动继续',
   'Resumed goal': '已恢复目标',

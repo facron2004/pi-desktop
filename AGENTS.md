@@ -2844,10 +2844,15 @@ status and sends `/desktop-goal pause|resume|clear|edit` back through the store.
 
 **The bar carries three controls and opens nothing.** Edit, pause/resume and
 delete are the whole actions row; there is no details popover and no fourth
-icon. A blocker's reason is not tucked behind a door either — it runs on after
-the objective in the bar's own line (clipped, full text in its tooltip), because
-"blocked" with no reason is a dead end. The run duration is not the bar's
-business: the transcript's run summary already states how long the round took.
+icon. The two extra readings sit on the bar's own line as text, never as a
+control: the run's clock after the objective, and a blocker's reason after it
+(clipped, full text in its tooltip, because "blocked" with no reason is a dead
+end). The clock ticks while the round is live and holds the duration the store
+recorded once it settles, so a paused or blocked goal still says how long the
+round that stopped took; a goal restored from disk has no run behind it and
+shows no clock rather than one that started with the app. `goalElapsedMs` in
+`src/shared/goal-display.ts` is the rule, and `tests/goal-display.test.ts` pins
+it without a DOM.
 
 **Delete works while the goal is running, and it is not a stop.** The extension's
 `clear` no longer demands an idle run: the objective leaves the session at once

@@ -1,13 +1,46 @@
 import { useEffect, useState } from 'react'
 import { Pause, Play, SquarePen, Trash2 } from 'lucide-react'
-import { GOAL_STATUS_KEY } from '@shared/types'
+import { GOAL_STATUS_KEY, type AppLanguage } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
-import { goalBadge, goalBarVisible, goalCanToggleRun } from '@shared/goal-display'
+import { goalBadge, goalBarVisible, goalCanToggleRun, goalElapsedMs } from '@shared/goal-display'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
+import { formatElapsed } from './conversation/RunSummary'
 import { GoalTargetIcon } from './GoalTargetIcon'
 import '../styles/goal.css'
+
+/**
+ * The run's clock, on the bar's own line.
+ *
+ * It answers how long this round has been going: it ticks while the run is live
+ * and holds the settled duration afterwards, so a paused or blocked goal still
+ * says how long the round that stopped took. A goal restored from disk has no
+ * run behind it and shows nothing rather than a clock that started just now.
+ */
+function GoalRunElapsed() {
+  const view = useSessionViewSlice()
+  const language = useAppStore((state) => state.settings.language ?? 'en') as AppLanguage
+  const t = useT()
+  const { startedAt, settled } = view.run
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (settled || startedAt === undefined) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [startedAt, settled])
+
+  const elapsedMs = goalElapsedMs(view.run, now)
+  if (elapsedMs === undefined) return null
+
+  return (
+    <span className="goal-bar__elapsed" title={t('Run duration')}>
+      · {formatElapsed(elapsedMs, language)}
+    </span>
+  )
+}
 
 /**
  * Goal Mode's objective, as one line above the composer.
@@ -17,8 +50,9 @@ import '../styles/goal.css'
  * through `runTaskCommand`, so the extension stays the single owner.
  *
  * There are exactly three actions, and nothing opens a panel: a pencil for the
- * objective, the run control, and the bin. A blocker is the one extra reading
- * the line carries, because "blocked" without its reason is a dead end.
+ * objective, the run control, and the bin. The line itself carries two more
+ * readings — the run's clock, and a blocker's reason, because "blocked" without
+ * its reason is a dead end — and both are text, not controls.
  *
  * Deleting is allowed while the goal is running. The bar is gone at once; the
  * turn already in progress is left alone, and the settle boundary finds no
@@ -125,6 +159,7 @@ export function GoalBar() {
               <span className="goal-bar__objective" title={goal.text}>
                 {goal.text}
               </span>
+              <GoalRunElapsed />
               {summaryText ? (
                 <span className="goal-bar__summary" title={summaryText}>
                   · {summaryText}

@@ -719,6 +719,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       [...document.querySelectorAll('.goal-bar__actions button')].map((button) => button.getAttribute('title')).join('|') ===
         'Edit|Pause|Delete', 'A running goal does not offer exactly edit, pause and delete')
     check(!document.querySelector('.goal-bar__details-trigger, .goal-details'), 'The goal bar still opens a details panel')
+    // The run's clock lives on that line now, and it is a reading: it ticks
+    // while the round is going instead of hiding behind a popover.
+    const goalElapsed = await until(() => {
+      const reading = document.querySelector('.goal-bar__elapsed')
+      return reading && /\d/.test(reading.textContent) ? reading : null
+    }, 'A running goal has no run duration on its bar')
+    check(goalElapsed.getAttribute('title') === 'Run duration', 'The goal bar duration is unnamed')
     goalButton('Edit').click()
     const goalEditor = await until(() => document.querySelector('.goal-bar__input'), 'Goal editor did not open while running')
     check(document.activeElement === goalEditor, 'Opening the goal editor did not move focus into it')
@@ -728,6 +735,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     await until(() => goalReplyIncludes(goalFixture.automatic), 'The edited objective did not reach the automatic round', 15000)
     goalButton('Pause').click()
     await until(() => !store.getState().isStreaming && document.querySelector('.goal-bar[data-status="paused"]'), 'Pausing did not settle the goal')
+    // A settled round keeps its reading: the bar still says how long the round
+    // that stopped took, rather than blanking the clock with the run.
+    check(/\d/.test(document.querySelector('.goal-bar__elapsed')?.textContent ?? ''),
+      'The paused bar lost the duration of the round it stopped')
     await until(() => goalButton('Resume') && !goalButton('Resume').disabled, 'Resume stayed disabled after pause')
     goalButton('Resume').click()
     // A finished goal leaves the composer for the end of the transcript: the

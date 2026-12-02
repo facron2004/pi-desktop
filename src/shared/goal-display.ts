@@ -42,3 +42,22 @@ export function goalCanToggleRun(badge: GoalBadge): boolean {
 export function goalBarVisible(status: GoalState['status'] | undefined): boolean {
   return status !== undefined && status !== 'complete'
 }
+
+/**
+ * The goal bar's elapsed reading for the run in this conversation.
+ *
+ * The bar kept this reading in a details popover once; with the popover gone it
+ * runs on the bar's own line, so the rule lives here and is testable without a
+ * DOM. A live run ticks from its start, a settled run holds the duration the
+ * store recorded when it finished, and a run that never started (a goal
+ * restored from disk, or one that has not been picked up yet) has no reading at
+ * all rather than a made-up one.
+ */
+export function goalElapsedMs(
+  run: { startedAt?: number; settled?: boolean; durationMs?: number },
+  now: number
+): number | undefined {
+  if (run.startedAt === undefined) return undefined
+  if (run.settled) return run.durationMs
+  return Math.max(0, now - run.startedAt)
+}
