@@ -80,72 +80,17 @@
   font-size: var(--text-small);
 }
 
-.goal-details-popover.popover {
-  max-width: calc(100vw - 24px);
-  background: var(--surface-raised);
-  padding: 0;
-}
-
-.goal-details {
-  display: grid;
-  gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-5) var(--sp-4);
-  outline: none;
-}
-
-.goal-details__head,
-.goal-details__meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-}
-
-.goal-details__title {
-  color: var(--text);
-  font-weight: 650;
-}
-
-.goal-details__label {
+/* A blocker's reason runs on after the objective in faint ink. It clips at a
+   share of the line instead of pushing the controls out, and its whole text is
+   one hover away in the tooltip. Nothing opens a panel: the bar is the report. */
+.goal-bar__summary {
+  flex: 0 0 auto;
+  max-width: 26%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-faint);
   font-size: var(--text-small);
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.goal-details__text {
-  margin: 0;
-  color: var(--text);
-  line-height: var(--leading-body);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.goal-details__text + .goal-details__label,
-.goal-details__meta {
-  margin-top: var(--sp-2);
-  padding-top: var(--sp-3);
-  border-top: 1px solid var(--border-subtle);
-}
-
-.goal-details__meta {
-  color: var(--text-muted);
-  font-size: var(--text-small);
-}
-
-.goal-details__status {
-  font-weight: 600;
-}
-
-.goal-details__status[data-status='active'] {
-  color: var(--accent);
-}
-
-.goal-details__duration {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  font-variant-numeric: tabular-nums;
 }
 
 .goal-bar__actions {
@@ -182,8 +127,7 @@
   color: var(--text);
 }
 
-.goal-bar__action--icon:hover,
-.goal-bar__details-trigger[aria-expanded='true'] {
+.goal-bar__action--icon:hover {
   background: var(--bg-active);
   color: var(--text);
 }

@@ -767,8 +767,10 @@ transparent at rest, hover and press).
 conversation search surface is mounted only while it is open, so the button
 carries `aria-controls={searchOpen ? 'conversation-search-dialog' : undefined}`
 — a reference to an absent id is a dangling ARIA relation that a screen reader
-reports (and an accessibility audit flags). `GoalBar` and `MessageItem` already
-use the same conditional pattern for their disclosures. The main surface is
+reports (and an accessibility audit flags). `MessageItem` uses the same
+conditional pattern for its disclosure — the goal bar carries none any more,
+since a `role="dialog"` behind a fourth icon is exactly what it retired. The
+main surface is
 probed for that whole class of defect: controls with no accessible name, fields
 with no label, dangling `aria-*` id references and duplicate ids, plus the search
 dialog's reference in both states (`tests/ui-regressions.mjs`, and the same probe
@@ -2839,6 +2841,24 @@ loadout. The extension persists mode and goal in custom session entries, changes
 the active tool loadout and publishes the mode on `pi-desktop-mode` and the goal
 on `pi-desktop-goal` (JSON `{text,status,summary}`). `GoalBar` only projects that
 status and sends `/desktop-goal pause|resume|clear|edit` back through the store.
+
+**The bar carries three controls and opens nothing.** Edit, pause/resume and
+delete are the whole actions row; there is no details popover and no fourth
+icon. A blocker's reason is not tucked behind a door either — it runs on after
+the objective in the bar's own line (clipped, full text in its tooltip), because
+"blocked" with no reason is a dead end. The run duration is not the bar's
+business: the transcript's run summary already states how long the round took.
+
+**Delete works while the goal is running, and it is not a stop.** The extension's
+`clear` no longer demands an idle run: the objective leaves the session at once
+(the bar disappears, `desktop_goal_finish` leaves the loadout, and the next
+`context` request carries no goal), while the turn already in flight runs to its
+own end. The settle boundary then finds no active goal (`hasActiveGoal`) and
+continues nothing, so no further round starts — that is the whole of the stop
+the reader asked for. Interrupting the current turn stays the composer's Stop
+button. A late `desktop_goal_finish` from a model that already decided to report
+an outcome answers `terminate: true` with "there is no goal any more" instead of
+a tool error it would try to work around.
 
 **A finished goal leaves the composer.** The bar is a header for work in
 progress, so once the extension reports `complete` it stops rendering

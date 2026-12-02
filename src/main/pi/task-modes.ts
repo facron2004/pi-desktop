@@ -234,7 +234,11 @@ export default function (pi) {
       return;
     }
     if (action === 'clear') {
-      if (!ctx.isIdle()) throw new Error('Stop the current run before clearing the goal');
+      // Deleting is allowed while the goal is running. The objective leaves the
+      // session now — the bar is gone, no later request carries the goal context
+      // and the next settle boundary finds no active goal to continue toward, so
+      // the work stops there instead of opening another round. The turn already
+      // in flight is left alone: interrupting it is the Stop control's job.
       goal = undefined;
       resetGoalRounds();
       if (mode === 'goal') {
@@ -745,6 +749,12 @@ export default function (pi) {
     parameters: Type.Object({ status: Type.Union([Type.Literal('complete'), Type.Literal('blocked')]), summary: Type.String({ minLength: 1 }) }),
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     async execute(_id, input, _signal, _onUpdate, ctx) {
+      // A goal can be deleted mid-run. A late report then has nothing to report
+      // on, and stopping is the point of the deletion: end the batch here rather
+      // than handing the model a tool error it would try to work around.
+      if (!goal) {
+        return { content: [{ type: 'text', text: 'There is no goal any more. Stop working toward it and end this turn.' }], details: { status: 'cleared' }, terminate: true };
+      }
       if (!hasActiveGoal()) throw new Error('No active goal');
       if (goalTextForRequest !== undefined && goalTextForRequest !== goal.text) {
         throw new Error('The goal was edited during this request. Use the current goal before reporting an outcome.');

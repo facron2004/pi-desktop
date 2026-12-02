@@ -1,44 +1,13 @@
-import { useCallback, useEffect, useId, useState } from 'react'
-import { Clock3, Maximize2, Minimize2, Pause, Play, SquarePen, Trash2 } from 'lucide-react'
-import { GOAL_STATUS_KEY, type AppLanguage } from '@shared/types'
+import { useEffect, useState } from 'react'
+import { Pause, Play, SquarePen, Trash2 } from 'lucide-react'
+import { GOAL_STATUS_KEY } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
 import { goalBadge, goalBarVisible, goalCanToggleRun } from '@shared/goal-display'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
-import { formatElapsed } from './conversation/RunSummary'
-import { Popover } from './Popover'
 import { GoalTargetIcon } from './GoalTargetIcon'
 import '../styles/goal.css'
-
-function GoalRunDuration() {
-  const view = useSessionViewSlice()
-  const startedAt = view.run.startedAt
-  const settled = view.run.settled
-  const durationMs = view.run.durationMs
-  const language = useAppStore((state) => state.settings.language ?? 'en') as AppLanguage
-  const t = useT()
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    if (settled || startedAt === undefined) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [startedAt, settled])
-
-  const elapsedMs = startedAt === undefined
-    ? undefined
-    : settled ? durationMs : Math.max(0, now - startedAt)
-  if (elapsedMs === undefined) return null
-
-  return (
-    <span className="goal-details__duration" title={t('Run duration')}>
-      <Clock3 size={13} aria-hidden="true" />
-      {formatElapsed(elapsedMs, language)}
-    </span>
-  )
-}
 
 /**
  * Goal Mode's objective, as one line above the composer.
@@ -46,6 +15,16 @@ function GoalRunDuration() {
  * The goal itself belongs to the Pi extension and arrives as a status line;
  * this bar only projects it and sends the extension's own commands back
  * through `runTaskCommand`, so the extension stays the single owner.
+ *
+ * There are exactly three actions, and nothing opens a panel: a pencil for the
+ * objective, the run control, and the bin. A blocker is the one extra reading
+ * the line carries, because "blocked" without its reason is a dead end.
+ *
+ * Deleting is allowed while the goal is running. The bar is gone at once; the
+ * turn already in progress is left alone, and the settle boundary finds no
+ * active goal to continue toward, so the work stops there instead of starting
+ * another round. Interrupting the run is the Stop control's business, not this
+ * one's.
  */
 export function GoalBar() {
   const scope = useConversationScope()
@@ -54,10 +33,6 @@ export function GoalBar() {
   const isStreaming = view.isStreaming
   const agentMode = view.agentMode
   const t = useT()
-  const detailsId = useId()
-  const focusDetails = useCallback((panel: HTMLDivElement | null) => {
-    panel?.focus({ preventScroll: true })
-  }, [])
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState(false)
@@ -142,6 +117,11 @@ export function GoalBar() {
               <span className="goal-bar__objective" title={goal.text}>
                 {goal.text}
               </span>
+              {summaryText ? (
+                <span className="goal-bar__summary" title={summaryText}>
+                  · {summaryText}
+                </span>
+              ) : null}
               <div className="goal-bar__actions">
                 <button
                   type="button"
@@ -156,17 +136,6 @@ export function GoalBar() {
                 <button
                   type="button"
                   className="goal-bar__action goal-bar__action--icon"
-                  title={t('Delete')}
-                  aria-label={t('Delete')}
-                  data-tone="danger"
-                  disabled={isStreaming || pending}
-                  onClick={() => void runGoalAction('clear')}
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="goal-bar__action goal-bar__action--icon"
                   title={t(running ? 'Pause' : 'Resume')}
                   aria-label={t(running ? 'Pause' : 'Resume')}
                   disabled={!canToggleRun || pending || (!running && isStreaming)}
@@ -174,62 +143,17 @@ export function GoalBar() {
                 >
                   {running ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
                 </button>
-                <Popover
-                  key={goal.text}
-                  placement="top"
-                  align="right"
-                  width={420}
-                  className="goal-details-popover"
-                  renderTrigger={({ open, toggle }) => (
-                    <button
-                      type="button"
-                      className="goal-bar__action goal-bar__action--icon goal-bar__details-trigger"
-                      title={t('Goal details')}
-                      aria-label={t('Goal details')}
-                      aria-haspopup="dialog"
-                      aria-expanded={open}
-                      aria-controls={open ? detailsId : undefined}
-                      onClick={toggle}
-                    >
-                      {open ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
-                    </button>
-                  )}
+                <button
+                  type="button"
+                  className="goal-bar__action goal-bar__action--icon"
+                  title={t('Delete')}
+                  aria-label={t('Delete')}
+                  data-tone="danger"
+                  disabled={pending}
+                  onClick={() => void runGoalAction('clear')}
                 >
-                  {(close) => (
-                    <div
-                      id={detailsId}
-                      className="goal-details"
-                      role="dialog"
-                      aria-label={t('Goal details')}
-                      tabIndex={-1}
-                      ref={focusDetails}
-                    >
-                      <div className="goal-details__head">
-                        <span className="goal-details__title">{t('Goal details')}</span>
-                        <button type="button" className="goal-bar__action" onClick={() => {
-                          close()
-                          startEdit()
-                        }}>
-                          <SquarePen size={13} aria-hidden="true" />
-                          {t('Edit')}
-                        </button>
-                      </div>
-                      <p className="goal-details__text">{goal.text}</p>
-                      {summaryText ? (
-                        <>
-                          <div className="goal-details__label">
-                            {t(goal.status === 'blocked' ? 'Blocker' : 'Completion summary')}
-                          </div>
-                          <p className="goal-details__text">{summaryText}</p>
-                        </>
-                      ) : null}
-                      <div className="goal-details__meta">
-                        <span className="goal-details__status" data-status={displayStatus}>{t(badge.label)}</span>
-                        <GoalRunDuration />
-                      </div>
-                    </div>
-                  )}
-                </Popover>
+                  <Trash2 size={14} aria-hidden="true" />
+                </button>
               </div>
             </>
           )}
