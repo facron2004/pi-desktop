@@ -1620,7 +1620,8 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       const remainingImageBytes = Math.max(0, MAX_COMPOSER_IMAGE_BYTES - committedBytes - pendingBytes)
       const picked = await window.pi.dialog.pickFiles(
         workspace?.path || status.cwd || undefined,
-        remainingImageBytes
+        remainingImageBytes,
+        { imagesOnly }
       )
       const pickedImages: ComposerDraftImage[] = []
       const pickedFiles: ComposerDraftFile[] = []
