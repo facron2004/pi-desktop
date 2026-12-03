@@ -337,6 +337,26 @@ test('assistant Markdown keeps nested lists, tables and inline code compact', ()
   assert.match(inlineCode, /background:\s*var\(--surface-sunken\);/)
 })
 
+test('the project and conversation action menus run at the compact menu density', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  // These two menus hang beside the row they act on; at the generic popover's
+  // 32px row the seven project actions covered 255px of the sidebar. The
+  // compact row is the view menu's density, not a second scale: 26px, a 13px
+  // label and 2px above and below each group rule.
+  const items = extractBlock(globalCss, '.popover.project-actions-menu .popover__item,')
+  assert.match(items, /min-height:\s*26px;/)
+  assert.match(items, /padding:\s*0 var\(--sp-2\);/)
+  assert.match(items, /font-size:\s*var\(--text-xs\);/)
+  const dividers = extractBlock(globalCss, '.popover.project-actions-menu .popover__divider,')
+  assert.match(dividers, /margin:\s*2px 0;/)
+  // The generic row is untouched: one menu may not resize every popover. The
+  // selector is anchored at the line start, because `.view-option-menu
+  // .popover__item {` also ends in that substring and comes first in the file.
+  const generic = extractBlock(globalCss, '\n.popover__item {')
+  assert.match(generic, /min-height:\s*32px;/)
+  assert.match(generic, /font-size:\s*var\(--text-body\);/)
+})
+
 test('thread bottom clearance keeps response metadata clear of the floating scroll-jump button', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
   const innerBlock = extractBlock(globalCss, '.thread__inner {')

@@ -70,6 +70,7 @@ controls.css      primitives: .btn .btn--primary .icon-btn .pill .ghost-btn .inp
 - 界面正文行高 `--leading-body` 为 22.4px，即 14 × 1.6，对齐 StepCode 正文的 `line-height: 1.6`（MCode 原档的 21px 是 1.5）；除这一项外，其余角色仍按 MCode 的 standard preset 执行。
 - 代码字体为随包分发的 JetBrains Mono（`src/renderer/src/assets/fonts/jetbrains-mono/`），行内代码 `0.92em`。
 - 浮控高度只有 28 / 32 / 36 三档；行内小 chip 用 `--ctl-xs` 24。
+- 贴行打开的动作菜单（侧栏的项目与会话「更多操作」）比通用 popover 行更紧：行高 26、标签 `--text-xs`、分组分隔线上下 2px，与视图菜单的 25px 同档——通用 32px 行在七个动作上会盖住它旁边那列会话。
 - 过渡 120/180/240ms，统一 `--ease`；`prefers-reduced-motion` 下关闭位移与淡入。
 - 字面量 `font-size` 一律折算到 role token；新增代码用 role 名（`--text-body` 等），不要再写 `--text-2xs`。
 

@@ -1059,6 +1059,25 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   opacity: 1;
 }
 
+/* A project or conversation action menu is a short list of verbs hanging beside
+   the row it acts on, so it runs at the view menu's density instead of the
+   generic popover's 32px row: seven actions at 32px covered 255px of the
+   sidebar they were opened over. The rows stay one Tab stop each, the labels
+   only step down to the tool-row size, and the group rules come a hair closer
+   so the three groups still read as groups. */
+.popover.project-actions-menu .popover__item,
+.popover.session-actions-menu .popover__item {
+  min-height: 26px;
+  padding: 0 var(--sp-2);
+  font-size: var(--text-xs);
+  line-height: var(--leading-small);
+}
+
+.popover.project-actions-menu .popover__divider,
+.popover.session-actions-menu .popover__divider {
+  margin: 2px 0;
+}
+
 .session-item__input {
   flex: 1 1 auto;
   min-width: 0;
