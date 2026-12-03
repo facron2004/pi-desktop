@@ -25,6 +25,7 @@ nobody can run is not an instrument.
 | `search-index-launch.mjs` | a launch's content search over conversations that have an extracted-text sidecar, and the warm that builds them | the conversations it scans, the sidecars the next query opens, the first query after a warm, and whether its hits are the direct scan's |
 | `hydrate-payload.mjs` | a reopened conversation's bridge copy, and the full tool output a row can fetch back | every long result, screenshot and subagent transcript previewed, the payload ratio, and whether the fetched text is the recorded one |
 | `launch-ipc.mjs` | a launch's main-process handlers (`PI_DESKTOP_IPC_TRACE=1`) | the per-channel totals and the timeline, that no update check runs in the launch window, and the launch's own work under a loose ceiling | (needs `npm run build`) |
+| `turn-ipc.mjs` | one turn through the store on the built app (`PI_DESKTOP_IPC_TRACE=1`), marked with `app.traceMark` | the handlers each turn starts, and that a text-only repeat turn reads no git | (needs `npm run build`) |
 | `tool-output-batch.mjs` | rows that open together asking for their full output | one scan for the batch against one per row, and whether every text is the recorded one |
 | `change-graph.mjs` | what the change graph's read asks git, and what it costs against a topological read | the whole-history order flags it passes (none), the git commands in flight at once, and the ratio |
 | `remote-stream.mjs` | the phone's own markdown component over a growing answer | ms per answer size |

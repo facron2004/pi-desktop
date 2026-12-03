@@ -103,6 +103,12 @@ const bridge: PiDesktopBridge = {
   app: {
     info: (options?: { includePiVersion?: boolean }): Promise<AppInfo> =>
       ipcRenderer.invoke('app:info', options),
+    /**
+     * A measurement harness marks a point in the main process's trace
+     * (`PI_DESKTOP_IPC_TRACE=1`). Answers `null`, and traces nothing, when the
+     * trace is off.
+     */
+    traceMark: (): Promise<null> => ipcRenderer.invoke('dev:traceMark'),
     startupReady: (): void => ipcRenderer.send('app:startup-ready'),
     setTheme: (
       theme: 'dark' | 'light',

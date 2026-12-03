@@ -1421,6 +1421,15 @@ let gitStatusRequest = 0
 let gitMutationSeq = 0
 let gitRefreshInFlight: { epoch: number; mutation: number; counts: boolean; promise: Promise<void> } | null = null
 let gitLineCountsRequest = 0
+/**
+ * Conversations whose current run has touched the working tree.
+ *
+ * A turn that only talked changes no file, and a status read at its settle is a
+ * git process for an answer that did not change: 261–508 ms of main-process work
+ * the turn audit (`scripts/perf/turn-ipc.mjs`) reads per turn. A turn whose tools
+ * did write is refreshed at its settle, as before.
+ */
+const workingTreeTouched = new Set<string>()
 
 /** A project switch: the view and the project both move. */
 function beginProjectChange(target: string | null): number {
@@ -6871,6 +6880,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   async ensureGitLineCounts() {
     const git = get().git
     if (!git?.isRepo || git.countsPending !== true) return
+    // A status read already on its way answers this: a panel that opens asks for
+    // the counts as part of that read (`refreshGit()` defaults to them), and
+    // asking here as well bought a second process for the same tree.
+    if (gitRefreshInFlight) return
     const epoch = projectEpoch
     const request = ++gitLineCountsRequest
     try {
@@ -8763,9 +8776,15 @@ function handleEvent(
         // The turn changed one conversation, and it says which: the list is
         // answered from the one main already holds instead of walked again.
         void get().refreshSessions({ incremental: true, changed: settledKey ? [settledKey] : [] })
-        // The agent just edited files, so the branch chip and the review panel
-        // should hear about the new working tree.
-        if (gitBelongsToView(get, realGet, owner)) void get().refreshGit({ counts: false })
+        // Only a run whose tools wrote to the tree invalidates what the branch
+        // chip and the review panel show: a turn that only talked changes no
+        // file, and reading git for it is a process for nothing. A write is
+        // refreshed here (the per-edit read may have been debounced away or be
+        // too old), and a reading moments old answers the second request.
+        const touchedKey = settledKey || contextSessionKey || threadKey(viewKeyOf(get()) ?? '')
+        if (workingTreeTouched.delete(touchedKey) && gitBelongsToView(get, realGet, owner)) {
+          void get().refreshGit({ counts: false })
+        }
         // The prompt of this turn is a new branch point. Refreshing here as
         // well as on `message_start` covers the case where Pi had not recorded
         // the message yet when the event arrived.
@@ -9032,6 +9051,7 @@ function handleEvent(
           touchesWorkingTree(event.toolName) &&
           gitBelongsToView(get, realGet, owner)
         ) {
+          workingTreeTouched.add(threadKey(owner ?? viewKeyOf(get()) ?? ''))
           get().scheduleGitRefresh()
         }
         // A tool result is part of the next prompt, and the session totals Pi

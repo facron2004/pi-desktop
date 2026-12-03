@@ -1289,6 +1289,13 @@ function traceIpcHandlers(): void {
     })
   }
   ;(ipcMain as unknown as { handle: typeof traced }).handle = traced
+  // A measurement harness needs one point in this process's own clock that says
+  // where the action it drives starts: the renderer calls this, the line lands in
+  // the trace, and the handlers after its offset are the action's.
+  original('dev:traceMark', () => {
+    process.stderr.write(`[ipc] mark 0 ${Number(process.hrtime.bigint() / 1_000_000n)}\n`)
+    return null
+  })
 }
 
 export function registerIpc(context: IpcContext): void {

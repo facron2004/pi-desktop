@@ -1469,6 +1469,11 @@ export interface PiDesktopBridge {
   }
   app: {
     info(options?: { includePiVersion?: boolean }): Promise<AppInfo>
+    /**
+     * A measurement harness marks a point in the main process's IPC trace
+     * (`PI_DESKTOP_IPC_TRACE=1`); with the trace off it answers `null`.
+     */
+    traceMark(): Promise<null>
     /** Let the main process show the window after the initial UI is ready. */
     startupReady(): void
     /**

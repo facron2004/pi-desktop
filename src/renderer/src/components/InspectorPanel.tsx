@@ -23,6 +23,7 @@ import { basename, relativePath, resolveAgainst } from '../lib/path'
 import { languageOf } from '../lib/files'
 import { countLines, LOG_PAGE_LINES } from '../lib/log-output'
 import { useAppStore } from '../store/useAppStore'
+import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { diffStats } from '../lib/diff-fold'
 import { CodeSnippet } from './CodeSnippet'
 import { DiffView } from './DiffView'
@@ -102,12 +103,8 @@ export function InspectorPanel({
   const consumeCommitRequest = useAppStore((state) => state.consumeCommitRequest)
   const refreshGit = useAppStore((state) => state.refreshGit)
   // The Changes and Review lists show each file's ± line counts, which a
-  // background status read skips: ask for them while the panel is on screen.
-  const gitCountsPending = useAppStore((state) => state.git?.countsPending === true)
-  const ensureGitLineCounts = useAppStore((state) => state.ensureGitLineCounts)
-  useEffect(() => {
-    if (gitCountsPending) void ensureGitLineCounts()
-  }, [gitCountsPending, ensureGitLineCounts])
+  // background status read skips (the panel's own refresh carries them).
+  useGitLineCounts()
   const t = useT()
   const diffSplit = settings.diffSplit === true
   const changedFileCount = useMemo(

@@ -4,6 +4,7 @@ import type { InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
 import { useAppStore } from '../store/useAppStore'
+import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { changedFilePaths } from '../lib/changes'
 import { relativePath, resolveAgainst } from '../lib/path'
 import { isImageName } from '../lib/files'
@@ -249,11 +250,7 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
   const refreshGit = useAppStore((state) => state.refreshGit)
   // The rail's diff badge shows ± line counts, which a background status read
   // skips: ask for them while a badge is on screen.
-  const gitCountsPending = useAppStore((state) => state.git?.countsPending === true)
-  const ensureGitLineCounts = useAppStore((state) => state.ensureGitLineCounts)
-  useEffect(() => {
-    if (gitCountsPending) void ensureGitLineCounts()
-  }, [gitCountsPending, ensureGitLineCounts])
+  useGitLineCounts()
   const toolItems = useMemo(
     () => useAppStore.getState().items.filter((item) => item.kind === 'tool'),
     [activeToolsRevision]

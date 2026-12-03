@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import type { GitCommit as GitCommitEntry, GitFileStatus } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
+import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { BranchMark } from './BranchMark'
 import { formatRelativeTime } from '../lib/format'
@@ -151,11 +152,7 @@ export function CommitDialog({
   const pushGit = useAppStore((state) => state.pushGit)
   const refreshGit = useAppStore((state) => state.refreshGit)
   // The commit list shows ± line counts, which a background status read skips.
-  const gitCountsPending = useAppStore((state) => state.git?.countsPending === true)
-  const ensureGitLineCounts = useAppStore((state) => state.ensureGitLineCounts)
-  useEffect(() => {
-    if (gitCountsPending) void ensureGitLineCounts()
-  }, [gitCountsPending, ensureGitLineCounts])
+  useGitLineCounts()
   const showToast = useAppStore((state) => state.showToast)
   const language = useAppStore((state) => state.settings.language)
   const t = useT()

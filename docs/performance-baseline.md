@@ -101,6 +101,30 @@ Instrument: `scripts/perf/launch-ipc.mjs` (boots the built app on a synthetic
 library and reads the trace). It holds two invariants: no update check runs inside
 the launch window, and the launch's own handlers stay under a loose ceiling.
 
+### What a turn costs the main process
+
+A turn is the app's most repeated action, so what it keeps spending is what
+matters most. `scripts/perf/turn-ipc.mjs` boots the built app on a synthetic library
+and a stub provider, drives two prompts through the store, marks each turn in the
+IPC trace (the renderer's `app.traceMark` writes the marker), and reports the
+handlers each one started.
+
+The first reading found **750–960 ms of main-process work for one short turn**, in
+two git reads of the same working tree: the settle refreshed it even for a turn
+that only talked, and a panel's count request started a second process beside the
+status read that already carried the counts. Both are gone — a turn's settle reads
+git only when one of its tools wrote to the tree, and a panel asks for the line
+counts once, after any status read in flight has answered (`useGitLineCounts`).
+
+| one turn, main-process handlers | reading |
+| --- | --- |
+| a repeat turn of a conversation (nothing changed) | **254–300 ms**, and **no git process** |
+| the first turn of a conversation (its panels open with the message) | 400–577 ms: one status read (270–345 ms) plus the listing |
+| the handlers a text-only turn used to start twice | `git:status` + `git:lineCounts` — **both gone** |
+
+The gate holds the second turn: it starts **no** `git:*` handler, and its own work
+stays under a loose ceiling.
+
 **The worktree root is found on disk, not by git.** `readStatus` started
 `git rev-parse --show-toplevel` beside its status and numstat commands — three
 processes to answer one question, and on this machine a process start costs
