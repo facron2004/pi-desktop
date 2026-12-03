@@ -162,10 +162,12 @@ import {
   openSessionFile,
   pathsEqual,
   readSessionConversation,
+  readToolOutput,
   resolveSessionRoot,
   resolveSessionRoots,
   resolveSessionFilePath,
-  searchSessions
+  searchSessions,
+  truncateHydratedToolOutputs
 } from './sessions'
 import { querySystemFonts } from './fonts'
 import { launchEditor } from './editor-launch'
@@ -2197,10 +2199,15 @@ export function registerIpc(context: IpcContext): void {
             return true
           }
         })
+        // The transcript shows a tool's output only when the reader opens the
+        // row, and it is most of the bytes: the bridge carries a preview and the
+        // row fetches the rest (`sessions:toolOutput`).
+        const hydrated = truncateHydratedToolOutputs(result.messages)
         return {
-          messages: result.messages,
+          messages: hydrated.messages,
           historyTruncated: result.historyTruncated,
-          ...(result.taskMode ? { taskMode: result.taskMode } : {})
+          ...(result.taskMode ? { taskMode: result.taskMode } : {}),
+          ...(hydrated.truncated.length > 0 ? { toolOutputsTruncated: hydrated.truncated } : {})
         }
       } finally {
         if (inflightHydrations.get(cacheKey) === entry) {
@@ -2212,6 +2219,18 @@ export function registerIpc(context: IpcContext): void {
     inflightHydrations.set(cacheKey, entry)
     const result = await entry.promise
     return isSuperseded() ? empty() : result
+  })
+
+  // One tool row's full output, for a hydrated conversation whose bridge copy
+  // kept a preview. The path is the session file the renderer already holds; the
+  // read re-verifies it inside the store and returns the recorded text.
+  ipcMain.handle('sessions:toolOutput', async (_event, file: unknown, toolCallId: unknown) => {
+    if (typeof file !== 'string' || typeof toolCallId !== 'string') return null
+    return await readToolOutput(
+      file,
+      toolCallId,
+      resolveSessionRoots(settings.get().externalChatFolder)
+    )
   })
 
   ipcMain.handle('sessions:rename', async (_event, file: string, name: string) => {

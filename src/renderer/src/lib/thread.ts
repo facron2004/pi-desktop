@@ -118,6 +118,20 @@ export interface ToolItem {
   progress?: string
   /** Exit code of a shell command, when the tool reported one. */
   exitCode?: number
+  /**
+   * The hydrated copy of this result is a preview.
+   *
+   * A reopened conversation carries only the first bytes of a long tool
+   * output; `loadToolOutput` fetches the rest from the session file when the
+   * reader opens the row. A live run never sets this.
+   */
+  resultTruncated?: boolean
+  /** How many characters the full recorded result holds, when it is longer than the preview. */
+  resultChars?: number
+  /** The full output is being fetched. */
+  resultLoading?: boolean
+  /** The fetch failed; the row offers a retry instead of trying again forever. */
+  resultLoadFailed?: boolean
   /** Milliseconds since the epoch, from the monotonic-ish event timestamps. */
   startedAt?: number
   finishedAt?: number
@@ -579,7 +593,7 @@ function replaceItem(items: ThreadItem[], id: string, next: ThreadItem): ThreadI
  * what keeps `tool_execution_start` from downgrading a node that already
  * knows its arguments.
  */
-function patchTool(
+export function patchTool(
   items: ThreadItem[],
   toolCallId: string,
   patch: Partial<ToolItem>,
@@ -902,6 +916,31 @@ function mergeReplayedItem(saved: ThreadItem, live: ThreadItem): ThreadItem {
     return { ...live, ...saved, id: live.id }
   }
   return live
+}
+
+/**
+ * Mark the tool rows whose hydrated output is a preview.
+ *
+ * A reopened conversation carries only the first bytes of a long tool output;
+ * the row fetches the rest from the session file when the reader opens it. The
+ * marker travels on the item so the card can show a loading state and the store
+ * can patch the same node once the full text arrives.
+ */
+export function markTruncatedToolOutputs(
+  items: ThreadItem[],
+  truncated: ReadonlyArray<{ toolCallId: string; chars: number }> | undefined
+): ThreadItem[] {
+  if (!truncated || truncated.length === 0) return items
+  const byCall = new Map(truncated.map((entry) => [entry.toolCallId, entry.chars]))
+  let changed = false
+  const next = items.map((item) => {
+    if (item.kind !== 'tool' || !item.toolCallId) return item
+    const chars = byCall.get(item.toolCallId)
+    if (chars === undefined) return item
+    changed = true
+    return { ...item, resultTruncated: true, resultChars: chars }
+  })
+  return changed ? next : items
 }
 
 /** Fill missing history while keeping the identities and progress of live items. */

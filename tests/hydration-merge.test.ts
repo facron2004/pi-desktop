@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   applyStreamEvent,
   itemsFromMessages,
+  markTruncatedToolOutputs,
   mergeHydratedItems,
   type ThreadItem,
   type ToolItem,
@@ -143,4 +144,29 @@ test('a live streaming answer keeps its block text while taking the saved metada
   // delta still finds the same node.
   assert.equal(merged.id, liveAssistant.id)
   assert.deepEqual(merged.blocks, [{ type: 'text', text: 'half a sentence and the rest' }])
+})
+
+/**
+ * A hydrated tool result that is only a preview says so.
+ *
+ * The marker is what lets the card fetch the rest of the output when the reader
+ * opens it; a row whose result was short, and every other kind of row, keeps its
+ * identity untouched.
+ */
+test('a hydrated tool result carries the preview marker, and only that row', () => {
+  const items: ThreadItem[] = [
+    toolItem('call-long', 'ok', { result: 'preview…' }),
+    toolItem('call-short', 'ok', { result: 'small body' }),
+    userItem('after the tools', 70)
+  ]
+  const marked = markTruncatedToolOutputs(items, [{ toolCallId: 'call-long', chars: 50_000 }])
+  const long = marked[0]
+  if (long.kind !== 'tool') throw new Error('expected a tool node')
+  assert.equal(long.resultTruncated, true)
+  assert.equal(long.resultChars, 50_000)
+  assert.strictEqual(long.result, 'preview…', 'the preview text is not touched')
+  assert.strictEqual(marked[1], items[1], 'a short result is not marked')
+  assert.strictEqual(marked[2], items[2], 'other rows keep their identity')
+  assert.strictEqual(markTruncatedToolOutputs(items, undefined), items)
+  assert.strictEqual(markTruncatedToolOutputs(items, []), items)
 })

@@ -33,6 +33,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | 6 000 canonical paths resolved on the main thread | 8.2 s | **21 ms** | **390x** |
 | the Usage page on a launch, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | **20x** |
 | a launch's content search over a 40-file sidecar library | 617 ms (builds) | **110 ms** | **5.6x** |
+| reopening a conversation — the bridge copy, 56 MB source | 23.8 MB | **0.2 MB** | **112x** |
 | the change graph's read, 50 000 commits | 803–1 352 ms | **257–604 ms** | **2.2–3.1x** |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
@@ -376,6 +377,43 @@ The reader yields to the event loop every 256 records, so the cost is spread
 rather than one long stall, and it lands on the main process — the one the
 desktop's own window is waiting on. The gate holds the 8 MB reading under
 400 ms.
+
+### The bridge copy is not the stream
+
+A reopened conversation is sent to the renderer whole, and on the developer's
+library that copy was **23.8 MB for one conversation** — 98–99 % of it tool
+output, most of which is a `computer` screenshot stored twice (once as an image
+block the transcript never draws, once as `details.image` the row shows) and
+subagent results. The transcript only shows a tool's output when the reader
+opens that row, so the bridge now carries a **preview**: the first 16 KB of a
+tool result's text, no duplicated image block, and no screenshot over 16 KB.
+Expanding the row asks the main process for the rest (`sessions:toolOutput`),
+which reads the recorded result back through the verified gate and patches the
+same node.
+
+| real library, one conversation | source | bridge copy before | after |
+| --- | --- | --- | --- |
+| the largest | 56 MB | 23.8 MB | **0.2 MB** (112x) |
+| a subagent-heavy one | 29.6 MB | 23.3 MB | **4.6 MB** (5.1x) |
+| another | 26.6 MB | 21.7 MB | **0.4 MB** (54x) |
+| another | 18.4 MB | 18.3 MB | **0.45 MB** (41x) |
+
+The subagent-heavy conversation keeps its bytes in `details.results[].messages`
+— each child run's transcript — which the subagent tree and its transcript view
+read; clipping those needs its own fetch surface, so it is the next lead rather
+than part of this change.
+
+**Nothing here touches the live stream.** Events are the conversation's truth,
+and a running turn still delivers every byte Pi reports; only the copy a
+*reopened* conversation is hydrated with is shortened, and the session file
+still holds all of it. The fetch is bounded (8 MB of text, 8 MB of details), and
+a result over that bound keeps its mark so the panel can say it is showing the
+first part.
+
+Instrument: `scripts/perf/hydrate-payload.mjs` builds a 20-turn conversation
+with one screenshot and 20 long results: 9.4 MB of messages ship as 311 KB
+(31x), every long result is marked, and the fetched text and screenshot are
+exactly the recorded ones (40 ms / 36 ms). The gate holds the counts.
 
 ### The sidebar's content search
 
@@ -875,6 +913,7 @@ times the measured headroom where only a number can be measured:
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands | no order flag, every git command overlapping, and at least 1.5x cheaper than a topological read (2.2–3.1x) |
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
+| `hydrate-payload` | a reopened conversation carries a preview of every long tool output, and the full text is read back exactly | every long result previewed (20 of 20), at least 8x smaller (31x), and the fetched text is the recorded one |
 | `search-index-launch` | a launch's content search scans no conversation its sidecars already hold, and returns exactly the direct scan's hits | 0 conversations scanned (110 ms against 617 ms while building) |
 
 One more gate runs beside them, in the `ui` job that already builds the app:
@@ -920,6 +959,7 @@ node scripts/perf/remote-render.mjs    # the phone client's markdown cost
 node scripts/perf/change-graph.mjs     # what the change graph's read asks git, and what it costs
 node scripts/perf/usage-index.mjs      # the Usage page, and the index a launch reads back
 node scripts/perf/search-index-launch.mjs # a launch's content search over its sidecars
+node scripts/perf/hydrate-payload.mjs   # a reopened conversation's bridge copy, and the fetch back
 ```
 
 These need a build, a display, or a quiet machine, so they stay out of the

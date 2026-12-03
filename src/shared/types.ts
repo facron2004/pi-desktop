@@ -464,6 +464,15 @@ export interface SessionHydrationResult {
   /** True when messages are only the bounded tail of a larger session file. */
   historyTruncated: boolean
   taskMode?: SessionTaskMode
+  /**
+   * Tool outputs this hydration shortened, keyed by tool call id.
+   *
+   * A reopened conversation carries a preview of each long tool output; the
+   * reader fetches the full text through `sessions.toolOutput` when the row is
+   * opened. Live events are never shortened — the stream is the conversation's
+   * truth, and this is only the copy the disk hydration is given.
+   */
+  toolOutputsTruncated?: Array<{ toolCallId: string; chars: number; image?: boolean }>
 }
 
 export type SessionExportResult =
@@ -1621,6 +1630,18 @@ export interface PiDesktopBridge {
     remove(file: string): Promise<boolean>
     /** Active-branch messages and whether disk history was bounded. Does not start Pi. */
     hydrate(file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult>
+    /**
+     * One tool result's full text and details, for a row whose hydrated copy
+     * was a preview (or whose screenshot was left out).
+     *
+     * Both are bounded in the main process; `totalChars` says how long the
+     * recorded result actually is, so the panel can say when it is showing all
+     * of it.
+     */
+    toolOutput(
+      file: string,
+      toolCallId: string
+    ): Promise<{ text: string; totalChars: number; details?: unknown } | null>
     /** Name a conversation. A hot one is renamed in its own process. */
     rename(file: string, name: string): Promise<boolean>
     /** Search conversation text on disk within the sidebar's archive filter. */

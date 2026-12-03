@@ -39,8 +39,10 @@ import {
   readSessionConversation,
   readSessionHeadMessages,
   readSessionMessages,
+  readToolOutput,
   resolveSessionFilePath,
-  searchSessions
+  searchSessions,
+  truncateHydratedToolOutputs
 } from '../src/main/sessions'
 import { canonicalKnownPath, canonicalSessionFile } from '../src/main/pi/session-file'
 import {
@@ -661,6 +663,118 @@ test('the append point survives the index, so the first turn after a launch exte
   const refreshed = await listSessions(undefined, undefined, { changed: [file] })
   assert.equal(getSessionMetaCacheStats().scans, scansBefore, 'the append was extended, not parsed')
   assert.equal(refreshed.find((meta) => meta.file === file)?.messageCount, 5)
+})
+
+/**
+ * A reopened conversation carries a preview of a long tool output.
+ *
+ * The recorded text is most of a conversation's bytes and the transcript only
+ * shows it when the reader opens the row, so the bridge copy keeps its first
+ * bytes and the full text is read back from the file on demand.
+ */
+test('a hydration keeps a preview of a long tool output, and the file keeps the rest', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-hydrate-preview-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/hydrate-preview'))
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  const file = path.join(workspace, 'long.jsonl')
+  const text = 'y'.repeat(50_000)
+  const screenshot = 'png'.padEnd(40_000, 'z')
+  const records = [
+    { type: 'session', version: 3, id: 'preview', cwd: 'C:/hydrate-preview' },
+    { type: 'message', id: 'u1', parentId: null, timestamp: 1, message: { role: 'user', content: 'read it' } },
+    {
+      type: 'message',
+      id: 'a1',
+      parentId: 'u1',
+      timestamp: 2,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call-long', name: 'read', arguments: { path: 'x' } }]
+      }
+    },
+    {
+      type: 'message',
+      id: 'r1',
+      parentId: 'a1',
+      timestamp: 3,
+      message: {
+        role: 'toolResult',
+        toolCallId: 'call-long',
+        toolName: 'read',
+        content: [{ type: 'text', text }]
+      }
+    },
+    {
+      type: 'message',
+      id: 'a2',
+      parentId: 'r1',
+      timestamp: 4,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call-screen', name: 'computer', arguments: { action: 'screenshot' } }]
+      }
+    },
+    {
+      type: 'message',
+      id: 'r2',
+      parentId: 'a2',
+      timestamp: 5,
+      message: {
+        role: 'toolResult',
+        toolCallId: 'call-screen',
+        toolName: 'computer',
+        content: [
+          { type: 'text', text: 'screenshot taken' },
+          { type: 'image', data: screenshot, mimeType: 'image/png' }
+        ],
+        details: { action: 'screenshot', image: { data: screenshot, mimeType: 'image/png' } }
+      }
+    }
+  ]
+  writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n')
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  clearSessionCache()
+
+  const conversation = await readSessionConversation(file)
+  const hydrated = truncateHydratedToolOutputs(conversation.messages)
+  assert.equal(hydrated.truncated.length, 2, 'the long text and the screenshot were both previewed')
+  assert.equal(hydrated.truncated[0]?.toolCallId, 'call-long')
+  assert.equal(hydrated.truncated[0]?.chars, text.length)
+  const screen = hydrated.truncated.find((entry) => entry.toolCallId === 'call-screen')
+  assert.equal(screen?.image, true, 'the screenshot is marked as left out')
+  const result = hydrated.messages.find((message) => message.role === 'toolResult')
+  const blocks = result?.content as Array<{ type: string; text: string }>
+  assert.equal(blocks[0]?.text.length, 16 * 1024, 'the preview is the bridge copy, not the whole result')
+  assert.equal(hydrated.messages.find((message) => message.role === 'user')?.content, 'read it', 'other messages are untouched')
+  const clippedScreen = hydrated.messages.find(
+    (message) => (message as { toolCallId?: string }).toolCallId === 'call-screen'
+  ) as { content: Array<{ type: string }>; details: { image: { data: string } } }
+  assert.equal(
+    clippedScreen.content.some((block) => block.type === 'image'),
+    false,
+    'the duplicated image block is not on the bridge'
+  )
+  assert.equal(clippedScreen.details.image.data, '', 'the screenshot itself is left out')
+
+  const full = await readToolOutput(file, 'call-long', [root])
+  assert.equal(full?.text, text, 'the session file still holds every character')
+  assert.equal(full?.totalChars, text.length)
+  const fetchedScreen = await readToolOutput(file, 'call-screen', [root])
+  assert.equal(
+    (fetchedScreen?.details as { image?: { data?: string } })?.image?.data,
+    screenshot,
+    'the screenshot is read back'
+  )
+  assert.equal(await readToolOutput(path.join(parent, 'outside.jsonl'), 'call-long', [root]), null)
+  assert.equal(await readToolOutput(file, 'call-that-does-not-exist', [root]), null)
 })
 
 test('session search and usage ignore JSONL symlinks that escape their scan root', async (t) => {  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-scan-link-'))

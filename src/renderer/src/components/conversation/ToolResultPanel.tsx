@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useMemo } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo } from 'react'
 import { Check } from 'lucide-react'
 import type { ToolItem } from '../../lib/thread'
 import { askQuestionDetail } from '../../lib/ask-question'
@@ -12,6 +12,7 @@ import { Markdown } from '../Markdown'
 import { ImageButton } from '../Lightbox'
 import { LogOutput } from './LogOutput'
 import { useThreadEnv } from './ThreadEnvContext'
+import { useAppStore } from '../../store/useAppStore'
 
 /** Shared empty reading for a folded panel, so nothing is rebuilt while hidden. */
 const NO_DIFFS: DiffBlock[] = []
@@ -58,7 +59,8 @@ export const ToolResultPanel = memo(function ToolResultPanel({
   onOpenLine,
   hideImagePrompt = false
 }: ToolResultPanelProps) {
-  const { diffSplit } = useThreadEnv()
+  const { diffSplit, threadKey } = useThreadEnv()
+  const loadToolOutput = useAppStore((state) => state.loadToolOutput)
   const t = useT()
 
   // The card keeps this panel mounted while it is folded (that is what preserves
@@ -129,6 +131,19 @@ export const ToolResultPanel = memo(function ToolResultPanel({
   // would only repeat the marked option below it.
   const suppressResult =
     (item.toolName === 'generate_image' && item.status !== 'error') || question !== null
+  // A reopened conversation carries a preview of a long tool output. The card
+  // asks for the rest when the reader expands it; the same node is patched when
+  // the text arrives, so the row fills in where it stands.
+  const resultTruncated = item.resultTruncated === true
+  const fetchTruncatedResult = useCallback(() => {
+    if (!item.toolCallId) return
+    void loadToolOutput(threadKey, item.toolCallId)
+  }, [item.toolCallId, loadToolOutput, threadKey])
+  useEffect(() => {
+    if (!open || !full || !resultTruncated) return
+    if (item.resultLoading || item.resultLoadFailed) return
+    fetchTruncatedResult()
+  }, [open, full, resultTruncated, item.resultLoading, item.resultLoadFailed, fetchTruncatedResult])
 
   if (!open) return null
 
@@ -230,6 +245,30 @@ export const ToolResultPanel = memo(function ToolResultPanel({
         ) : (
           <LogOutput text={visibleResult} />
         )
+      ) : null}
+
+      {resultTruncated ? (
+        <div className="tool__output-note" role="status">
+          {item.resultLoading ? (
+            t('Loading the full output…')
+          ) : item.resultLoadFailed ? (
+            <>
+              {t('The full output could not be loaded.')}{' '}
+              <button
+                type="button"
+                className="tool__more"
+                onClick={() => {
+                  if (!item.toolCallId) return
+                  void loadToolOutput(threadKey, item.toolCallId, { retry: true })
+                }}
+              >
+                {t('Try again')}
+              </button>
+            </>
+          ) : full ? (
+            t('Showing the first part of the output.')
+          ) : null}
+        </div>
       ) : null}
 
       {truncated && !suppressResult ? (

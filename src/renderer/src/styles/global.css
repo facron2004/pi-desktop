@@ -3265,6 +3265,24 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--accent-text);
 }
 
+/* A hydrated tool row carries a preview of a long output; this says whether the
+   full text is on its way, could not be fetched, or is bounded. */
+.tool__output-note {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+}
+
+.tool__output-note > .tool__more {
+  width: auto;
+  padding: 0;
+  border-top: 0;
+  color: var(--accent-text);
+}
+
 /* diff view */
 
 .diff {

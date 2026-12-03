@@ -215,6 +215,19 @@ registry is `lib/tool-renderers.ts`; an unknown tool still gets a card,
 because an MCP server or a project extension is a normal outcome, not a
 reason to drop a call from the stream.
 
+**A reopened conversation's bridge copy is not the stream.** A tool result's
+recorded output is most of a conversation's bytes — on the real library 98–99 %
+of a 23 MB hydration payload, including a `computer` screenshot stored twice and
+subagent transcripts — and the transcript shows it only when the reader opens
+the row. Hydration therefore carries a preview: the first 16 KB of a tool
+result's text, no duplicated image block, and no screenshot over 16 KB.
+`ToolResultPanel` fetches the rest through `sessions:toolOutput` when the row is
+expanded and the store patches the same item (`result`, `details`), so the row
+fills in where it stands. **Live events are never shortened**: the stream is the
+conversation's truth, and this is only the copy a *reopened* conversation is
+given. `markTruncatedToolOutputs` in `lib/thread.ts` carries the mark and
+`scripts/perf/hydrate-payload.mjs` holds the counts in the gate.
+
 **A diff shows many lines, but its line links are one keyboard column.** When
 `onOpenLine` is set — an edit tool card, and the Inspector's change preview —
 every line number is a link to the file. A Tab stop on each of them made an

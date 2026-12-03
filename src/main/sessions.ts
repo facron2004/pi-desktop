@@ -2696,6 +2696,168 @@ export async function readSessionConversation(
   return { ...conversation, historyTruncated }
 }
 
+/**
+ * How much of one tool output a hydration carries.
+ *
+ * A conversation's recorded tool output is most of its bytes — on the real
+ * library it is 98–99 % of a 23 MB hydration payload — and the transcript only
+ * shows it when the reader opens that row. The bridge therefore carries a
+ * preview (enough for the first page) and the reader fetches the rest when the
+ * row is expanded; the session file is the source, `readToolOutput` reads it.
+ */
+const HYDRATED_TOOL_OUTPUT_CHARS = 16 * 1024
+/** A screenshot smaller than this is cheap enough to carry; a bigger one is fetched. */
+const HYDRATED_TOOL_IMAGE_CHARS = 16 * 1024
+/** One fetch of a tool output is bounded, so a runaway result cannot stall the bridge. */
+const MAX_TOOL_OUTPUT_CHARS = 8 * 1024 * 1024
+/** The details a fetch may carry back, in bytes of JSON. */
+const MAX_TOOL_DETAILS_BYTES = 8 * 1024 * 1024
+
+export interface TruncatedToolOutput {
+  toolCallId: string
+  /** How many characters the full result holds. */
+  chars: number
+  /** An image (a `computer` screenshot) was left out of the bridge copy. */
+  image?: boolean
+}
+
+/**
+ * Shorten one tool result for the bridge: the text becomes a preview and a
+ * screenshot is left out.
+ *
+ * A `computer` result stores one screenshot twice — once as an image block the
+ * transcript never draws, once as `details.image` the row shows — and that
+ * duplication is most of a large conversation's bytes. The image is fetched
+ * back with the text when the reader opens the row.
+ */
+function clippedToolOutput(
+  content: unknown,
+  details: unknown,
+  limit: number
+): { content: unknown; details: unknown; chars: number; image: boolean } | null {
+  const text = extractText(content)
+  let image = false
+  let nextContent: unknown = content
+  if (Array.isArray(content)) {
+    let remaining = limit
+    const blocks: unknown[] = []
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue
+      const typed = block as { type?: string; text?: string }
+      if (typed.type === 'image') {
+        // The transcript draws a tool image from `details`, never from here.
+        image = true
+        continue
+      }
+      if (typed.type !== 'text' || typeof typed.text !== 'string') {
+        blocks.push(block)
+        continue
+      }
+      if (remaining <= 0) continue
+      const clipped = typed.text.slice(0, remaining)
+      remaining -= clipped.length
+      blocks.push(clipped.length === typed.text.length ? block : { ...typed, text: clipped })
+    }
+    nextContent = blocks
+  } else if (typeof content === 'string' && content.length > limit) {
+    nextContent = content.slice(0, limit)
+  }
+
+  let nextDetails = details
+  if (details && typeof details === 'object') {
+    const carried = (details as { image?: { data?: unknown } }).image
+    if (carried && typeof carried.data === 'string' && carried.data.length > HYDRATED_TOOL_IMAGE_CHARS) {
+      nextDetails = { ...(details as object), image: { ...carried, data: '' } }
+      image = true
+    }
+  }
+
+  if (text.length <= limit && !image) return null
+  return { content: nextContent, details: nextDetails, chars: text.length, image }
+}
+
+/**
+ * Keep a preview of every long tool output in a hydration payload.
+ *
+ * The full text is not lost: it is still in the session file, and the renderer
+ * asks for it with `readToolOutput` when the reader expands the row. Nothing
+ * here touches the live event stream — that is the conversation's truth — only
+ * the copy a reopened conversation is hydrated with.
+ */
+export function truncateHydratedToolOutputs(
+  messages: AgentMessage[],
+  previewChars = HYDRATED_TOOL_OUTPUT_CHARS
+): { messages: AgentMessage[]; truncated: TruncatedToolOutput[] } {
+  const truncated: TruncatedToolOutput[] = []
+  const result = messages.map((message) => {
+    if (message.role !== 'toolResult') return message
+    const toolCallId = (message as { toolCallId?: unknown }).toolCallId
+    if (typeof toolCallId !== 'string' || !toolCallId) return message
+    const details = (message as { details?: unknown }).details
+    const clipped = clippedToolOutput(message.content, details, previewChars)
+    if (!clipped) return message
+    truncated.push({
+      toolCallId,
+      chars: clipped.chars,
+      ...(clipped.image ? { image: true } : {})
+    })
+    return { ...message, content: clipped.content, details: clipped.details } as AgentMessage
+  })
+  return { messages: result, truncated }
+}
+
+/**
+ * Read one tool result's full text (and its details, for a screenshot) back
+ * from a session file.
+ *
+ * Used when a reader opens a row whose hydrated copy was a preview. The path
+ * comes from the renderer, so it goes through the full gate; the scan skips
+ * records that cannot hold the id before it parses anything.
+ */
+export async function readToolOutput(
+  file: string,
+  toolCallId: string,
+  sessionRoots: readonly string[] = resolveSessionRoots()
+): Promise<{ text: string; totalChars: number; details?: unknown } | null> {
+  if (typeof toolCallId !== 'string' || !toolCallId || toolCallId.length > 200) return null
+  const opened = await openSessionFile(file, sessionRoots)
+  if (!opened) return null
+  try {
+    const stats = await opened.handle.stat()
+    let text: string | undefined
+    let details: unknown
+    for await (const raw of readJsonlLines(opened.target, stats.size, 0, false, opened.handle)) {
+      if (!raw.includes(toolCallId)) continue
+      try {
+        const record = JSON.parse(raw) as {
+          type?: string
+          message?: { role?: string; toolCallId?: string; content?: unknown; details?: unknown }
+        }
+        if (record?.type !== 'message' || record.message?.role !== 'toolResult') continue
+        if (record.message.toolCallId !== toolCallId) continue
+        text = extractText(record.message.content)
+        details = record.message.details
+      } catch {
+        /* a torn line is not the result */
+      }
+    }
+    if (text === undefined) return null
+    const carried =
+      details !== undefined && Buffer.byteLength(JSON.stringify(details), 'utf8') <= MAX_TOOL_DETAILS_BYTES
+        ? details
+        : undefined
+    return {
+      text: text.slice(0, MAX_TOOL_OUTPUT_CHARS),
+      totalChars: text.length,
+      ...(carried === undefined ? {} : { details: carried })
+    }
+  } catch {
+    return null
+  } finally {
+    await opened.handle.close().catch(() => {})
+  }
+}
+
 export async function readSessionMessages(
   file: string,
   handle?: FileHandle,

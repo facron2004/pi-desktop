@@ -162,6 +162,22 @@ const CHECKS = [
     }
   },
   {
+    name: 'hydrate-payload',
+    script: 'hydrate-payload.mjs',
+    budget: 'a reopened conversation carries a preview of every long tool output, and the full text is read back exactly',
+    baseline: '20 long results previewed, 9.5 MB of messages shipped as 327 KB (29.9x), the fetched text is the recorded one',
+    check: (data) => {
+      if (data.truncatedCount === undefined) return 'the hydrate case did not run'
+      // Counts first: every long result is a preview, and the file still holds
+      // every character of it.
+      if (data.truncatedCount !== data.turns) {
+        return `${data.truncatedCount} of ${data.turns} results were previewed`
+      }
+      if (data.fetchMatches !== true) return 'the fetched output is not the recorded one'
+      return data.payloadRatio >= 8 ? null : `${data.payloadRatio}x`
+    }
+  },
+  {
     name: 'mirror-stream',
     script: 'mirror-stream.mjs',
     budget: 'the live answer is joined when a reader asks, not on every delta',

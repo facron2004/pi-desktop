@@ -56,13 +56,16 @@ import {
   itemsFromMessages,
   lastAssistantText,
   markAborted,
+  markTruncatedToolOutputs,
   mergeHydratedItems,
   migrateStagedSideTurnRefs,
   nextId,
   nextOrder,
+  patchTool,
   stageSideTurnRefs,
   textOf,
   type ThreadItem,
+  type ToolItem,
   type UserItem
 } from '../lib/thread'
 import {
@@ -1073,6 +1076,15 @@ export interface AppStore {
   selectSession: (session: SessionMeta, sourceAction?: string) => Promise<void>
   /** Read a cold conversation from disk into its own thread. Does not start Pi. */
   hydrateSession: (file: string, scope?: 'branch' | 'side') => Promise<void>
+  /**
+   * Fetch a tool row's full output, for a hydrated conversation whose bridge
+   * copy kept a preview of it.
+   */
+  loadToolOutput: (
+    sessionKey: string,
+    toolCallId: string,
+    options?: { retry?: boolean }
+  ) => Promise<void>
   renameSession: (name: string) => Promise<boolean>
   /** Name a conversation from the list, active or not. */
   renameSessionFile: (file: string, name: string) => Promise<boolean>
@@ -1190,7 +1202,10 @@ export interface AppStore {
   refreshInfo: () => Promise<void>
   /** Remember the conversation that is open in the current project. */
   rememberSession: (file: string) => Promise<void>
-  reloadMessages: (sessionKey?: string, history?: Pick<SessionHydrationResult, 'messages' | 'historyTruncated'>) => Promise<void>
+  reloadMessages: (
+    sessionKey?: string,
+    history?: Pick<SessionHydrationResult, 'messages' | 'historyTruncated' | 'toolOutputsTruncated'>
+  ) => Promise<void>
   refreshCommands: (sessionKey?: string) => Promise<void>
   refreshSkillCommands: (sessionKey?: string) => Promise<void>
   /** Run one of the commands the app itself provides. */
@@ -1474,6 +1489,8 @@ export function getSessionAccessLru(): readonly string[] {
 }
 
 const hydrationInFlight = new Map<string, Promise<void>>()
+/** One fetch per tool row whose hydrated output was a preview, so it happens once. */
+const toolOutputRequests = new Map<string, Promise<void>>()
 let pendingRewind: { sessionKey: string; error?: string } | undefined
 /** The same watch, for the command that takes an edit back. */
 let pendingUndoRewind: { sessionKey: string; error?: string } | undefined
@@ -3282,7 +3299,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
               savedMode.goal ? JSON.stringify(savedMode.goal) : ''
             )
           } : {}),
-          items: mergeHydratedItems(itemsFromMessages(messages), current.items),
+          items: mergeHydratedItems(
+            markTruncatedToolOutputs(itemsFromMessages(messages), result.toolOutputsTruncated),
+            current.items
+          ),
           historyLoaded: true,
           historyTruncated,
           contextBreakdown: current.contextBreakdown?.source === 'request'
@@ -3316,6 +3336,64 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     })()
 
     hydrationInFlight.set(file, work)
+    return work
+  },
+
+  /**
+   * Fetch the full text of a tool result whose hydrated copy was a preview.
+   *
+   * The session file is the source; the main process re-verifies the path and
+   * reads the recorded result back. The fetched text patches the same node the
+   * transcript already shows, so the reader's row fills in where it stands.
+   */
+  async loadToolOutput(sessionKey, toolCallId, options = {}) {
+    const key = threadKey(sessionKey)
+    if (!key || !toolCallId) return
+    const thread = get().threads[key]
+    const item = thread?.items.find(
+      (entry): entry is ToolItem => entry.kind === 'tool' && entry.toolCallId === toolCallId
+    )
+    if (!item || !item.resultTruncated || item.resultLoading) return
+    if (item.resultLoadFailed && !options.retry) return
+    const requestKey = `${key}\0${toolCallId}`
+    const existing = toolOutputRequests.get(requestKey)
+    if (existing && !options.retry) return existing
+    const update = bindSet(set, get, key)
+    update((state) => ({
+      items: patchTool(state.items, toolCallId, { resultLoading: true, resultLoadFailed: false })
+    }))
+    const work = (async () => {
+      try {
+        const full = await window.pi.sessions.toolOutput(key, toolCallId)
+        if (!full) {
+          update((state) => ({
+            items: patchTool(state.items, toolCallId, { resultLoading: false, resultLoadFailed: true })
+          }))
+          return
+        }
+        update((state) => ({
+          items: patchTool(state.items, toolCallId, {
+            result: full.text,
+            resultLoading: false,
+            resultLoadFailed: false,
+            // The main process bounds one fetch; a longer result keeps the mark
+            // with the length it really has, so the row can say so.
+            resultTruncated: full.totalChars > full.text.length,
+            resultChars: full.totalChars,
+            // The details carry the screenshot a `computer` row draws; the
+            // hydrated copy left it out, so the row fills in here.
+            ...(full.details === undefined ? {} : { details: full.details })
+          })
+        }))
+      } catch {
+        update((state) => ({
+          items: patchTool(state.items, toolCallId, { resultLoading: false, resultLoadFailed: true })
+        }))
+      }
+    })().finally(() => {
+      if (toolOutputRequests.get(requestKey) === work) toolOutputRequests.delete(requestKey)
+    })
+    toolOutputRequests.set(requestKey, work)
     return work
   },
 
@@ -5962,7 +6040,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       const activeCanonical = viewKeyOf(get()) ? threadKey(viewKeyOf(get())) : ''
       const isViewed = !sessionKey || threadKey(sessionKey) === activeCanonical
       bindSet(set, get, sessionKey, { activeThreadHydrated: isViewed })({
-        items: itemsFromMessages(history?.messages ?? data?.messages ?? []),
+        items: markTruncatedToolOutputs(
+          itemsFromMessages(history?.messages ?? data?.messages ?? []),
+          history?.toolOutputsTruncated
+        ),
         ...(history || Array.isArray(data?.messages) ? { historyLoaded: true } : {}),
         ...(history ? { historyTruncated: history.historyTruncated } : {}),
         contextBreakdown: ownGet().contextBreakdown?.source === 'request'
@@ -6654,7 +6735,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // context: replay all of it so the messages the edit hid come back.
       const history = await window.pi.sessions.hydrate(owner, 'branch').catch(() => undefined)
       await get().reloadMessages(key, history
-        ? { messages: history.messages, historyTruncated: history.historyTruncated }
+        ? {
+            messages: history.messages,
+            historyTruncated: history.historyTruncated,
+            toolOutputsTruncated: history.toolOutputsTruncated
+          }
         : undefined)
       bindSet(set, get, key)({ rewindUndo: undefined })
       get().showToast('The messages the edit had removed are back')
