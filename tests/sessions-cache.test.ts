@@ -12,6 +12,7 @@ import {
   configureSessionIndexSnapshot,
   configureSessionMetaCache,
   configureSessionSearchIndex,
+  warmSessionSearchIndexes,
   configureUsageIndex,
   encodeWorkspaceDir,
   flushSessionIndexSnapshot,
@@ -2217,6 +2218,45 @@ test('searchSessions: a long session is searchable through its index', async () 
     clearSessionCache()
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('a launch warms the newest sidecars so its first query builds none', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-search-warm-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/warm'))
+  const indexDir = path.join(parent, 'index')
+  mkdirSync(workspace, { recursive: true })
+  const bulk = 'The loader keeps the parsed result in a cache. '.repeat(7000)
+  const write = (name: string, needle: string): string => {
+    const file = path.join(workspace, name)
+    const records = [
+      JSON.stringify({ type: 'session', version: 3, id: name, cwd: 'C:/warm' }),
+      JSON.stringify({ type: 'message', id: 'u-' + name, parentId: null, timestamp: 1,
+        message: { role: 'user', content: needle } }),
+      JSON.stringify({ type: 'message', id: 't-' + name, parentId: 'u-' + name, timestamp: 2,
+        message: { role: 'toolResult', toolCallId: 'call-' + name, toolName: 'read',
+          content: [{ type: 'text', text: bulk }] } })
+    ]
+    writeFileSync(file, records.join(String.fromCharCode(10)) + String.fromCharCode(10))
+    return file
+  }
+  const older = write('older.jsonl', 'older question about warm')
+  const newer = write('newer.jsonl', 'newer question about warm')
+  t.after(() => {
+    configureSessionSearchIndex(null)
+    clearSessionCache()
+    rmSync(parent, { recursive: true, force: true })
+  })
+  clearSessionCache()
+  configureSessionSearchIndex(indexDir)
+  // The listing the launch already has, newest first by its timestamps.
+  await warmSessionSearchIndexes([{ file: newer, updatedAt: 2000 }, { file: older, updatedAt: 1000 }], [root])
+  const sidecars = readdirSync(indexDir).filter((name) => name.endsWith('.json'))
+  assert.equal(sidecars.length, 2, 'the warm built both sidecars')
+  const readsBefore = getSessionSearchTextCacheStats().reads
+  const hits = await searchSessions('question about warm', 10, { sessionRoots: [root] })
+  assert.equal(getSessionSearchTextCacheStats().reads - readsBefore, 0, 'the warmed query parsed no conversation')
+  assert.equal(hits.length, 2)
 })
 
 test('an append that cannot be trusted is read again instead of believed', async () => {

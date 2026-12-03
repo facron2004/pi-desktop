@@ -41,7 +41,8 @@ const {
   clearSessionCache,
   configureSessionSearchIndex,
   getSessionSearchIndexCacheStats,
-  getSessionSearchTextCacheStats
+  getSessionSearchTextCacheStats,
+  warmSessionSearchIndexes
 } = require(bundle)
 
 const COUNT = Number(process.env.PI_DESKTOP_AUDIT_SEARCH_SESSIONS ?? 40)
@@ -52,13 +53,13 @@ const DIRS = 4
  */
 const BULK = 'The loader keeps the parsed result in a cache that the parser reads. '.repeat(12_000)
 
-function buildLibrary(dir) {
+function buildLibrary(dir, count = COUNT, dirs = DIRS) {
   const sessions = path.join(dir, 'sessions')
   mkdirSync(sessions, { recursive: true })
-  for (let index = 0; index < DIRS; index += 1) {
+  for (let index = 0; index < dirs; index += 1) {
     const folder = path.join(sessions, `--proj-${index}--`)
     mkdirSync(folder, { recursive: true })
-    for (let conversation = 0; conversation < COUNT / DIRS; conversation += 1) {
+    for (let conversation = 0; conversation < count / dirs; conversation += 1) {
       const id = `${index}-${conversation}`
       const records = [
         JSON.stringify({ type: 'session', version: 3, id: `search-${id}`, cwd: `C:/proj${index}` }),
@@ -134,6 +135,33 @@ const cachedSnapshots = getSessionSearchIndexCacheStats().entries
 const sameHits = JSON.stringify(allHits(cold.value)) === JSON.stringify(allHits(direct)) &&
   JSON.stringify(allHits(launch.value)) === JSON.stringify(allHits(direct)) &&
   JSON.stringify(allHits(repeated.value)) === JSON.stringify(allHits(direct))
+
+// A first launch with an empty sidecar folder: the warm builds the newest
+// conversations' sidecars after the listing, and the first query then reads no
+// conversation at all. Eight conversations, so the warm's own cap covers them.
+const warmLibrary = buildLibrary(path.join(out, 'warm'), 8, 2)
+const warmMetas = []
+for (const folder of readdirSync(warmLibrary)) {
+  const folderPath = path.join(warmLibrary, folder)
+  if (!statSync(folderPath).isDirectory()) continue
+  for (const name of readdirSync(folderPath)) {
+    const file = path.join(folderPath, name)
+    warmMetas.push({ file, updatedAt: statSync(file).mtimeMs })
+  }
+}
+const warmDir = path.join(out, 'search-index-warm')
+configureSessionSearchIndex(warmDir)
+const warm = await time(() => warmSessionSearchIndexes(warmMetas, [warmLibrary]))
+const warmSidecars = readdirSync(warmDir).length
+const warmScansBefore = getSessionSearchTextCacheStats().reads
+const warmedFirst = await time(() => searchSessions(needle, 30, { sessionRoots: [warmLibrary] }))
+const warmedFirstScans = getSessionSearchTextCacheStats().reads - warmScansBefore
+const warmedDirect = await (async () => {
+  configureSessionSearchIndex(null)
+  clearSessionCache()
+  return await searchSessions(needle, 30, { sessionRoots: [warmLibrary] })
+})()
+const warmedSame = JSON.stringify(allHits(warmedFirst.value)) === JSON.stringify(allHits(warmedDirect))
 configureSessionSearchIndex(null)
 
 console.log(
@@ -149,7 +177,12 @@ console.log(
       repeatedMs: Math.round(repeated.ms),
       repeatedSidecars,
       cachedSnapshots,
-      sameHits
+      sameHits,
+      warmMs: Math.round(warm.ms),
+      warmSidecars,
+      warmedFirstMs: Math.round(warmedFirst.ms),
+      warmedFirstScans,
+      warmedSame
     },
     null,
     2
@@ -159,13 +192,16 @@ clearSessionCache()
 rmSync(out, { recursive: true, force: true })
 
 /**
- * A launch's search does not scan a conversation the sidecar already holds, and
- * the query after it opens no sidecar at all.
+ * A launch's search does not scan a conversation the sidecar already holds, the
+ * query after it opens no sidecar at all, and a warmed library answers its first
+ * query without reading a conversation.
  *
  * The counts are the guard: `launchReads` is how many conversations were parsed
- * from JSONL on the launch (zero for an indexed one), and `repeatedSidecars` is
- * how many sidecar files the next query opened (zero once the snapshots are
- * kept). A direct scan of the same library is the reference the results match.
+ * from JSONL on the launch (zero for an indexed one), `repeatedSidecars` is how
+ * many sidecar files the next query opened (zero once the snapshots are kept), and
+ * `warmedFirstScans` is how many conversations the first query after a warm had to
+ * read (zero — the warm built the sidecars the listing had just enumerated). A
+ * direct scan of each library is the reference the results match.
  */
 assert.equal(sameHits, true, 'the indexed search and the direct scan returned different hits')
 assert.equal(launchReads, 0, `a launch scanned ${launchReads} conversations the sidecars already held`)
@@ -179,9 +215,14 @@ assert.equal(
   0,
   `the query after the launch opened ${repeatedSidecars} sidecars again`
 )
+assert.equal(warmSidecars, warmMetas.length, `the warm built ${warmSidecars} of ${warmMetas.length} sidecars`)
+assert.equal(warmedFirstScans, 0, `the warmed library's first query read ${warmedFirstScans} conversations`)
+assert.equal(warmedSame, true, 'the warmed query and the direct scan returned different hits')
 console.log(
   `[search-index-launch] PASS a launch's search scans no conversation the ${sidecars.files} sidecars already hold ` +
     `(${Math.round(launch.ms)} ms against ${Math.round(cold.ms)} ms while building), ` +
     `the next query opens no sidecar (${Math.round(repeated.ms)} ms, ${cachedSnapshots} kept), ` +
+    `the warm builds ${warmSidecars} sidecars in ${Math.round(warm.ms)} ms and its first query reads no ` +
+    `conversation (${Math.round(warmedFirst.ms)} ms), ` +
     `and every search returns exactly the direct scan's ${direct.length} hit(s)`
 )

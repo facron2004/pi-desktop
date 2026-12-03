@@ -635,6 +635,34 @@ with the runner's load. What it holds is the count — a later query reads no fi
 scans no conversation its sidecars already hold, and the query after it opens no
 sidecar at all.
 
+### A launch warms the newest sidecars
+
+The first content search after a launch builds the sidecar of every conversation
+it reaches, and on the developer's library that was **812 ms of reading** before
+the first row appeared — for conversations the launch had just listed. The global
+listing now hands its result to a warm three seconds later: the newest
+conversations' sidecars are built in the background, bounded to the newest twelve
+and 24 MB of source, yielding between conversations, and once per launch. A search
+typed before the warm finishes still builds what it needs; a search typed after it
+finds those snapshots in memory.
+
+| 8-conversation library, empty sidecar folder | |
+| --- | --- |
+| the warm | **8 sidecars in 85 ms**, in the background |
+| the first search after it | **5 ms, 0 conversations read** |
+| the same search without the warm | 200 ms of building (44 ms once built) |
+
+On the real library (156 conversations, 251 MB, an empty sidecar folder) the warm
+costs **232 ms** for 12 sidecars and the first query goes from **992 ms to
+700 ms** — not to nothing, because the query keeps walking past the warmed
+conversations until its hit ceiling and builds what it reaches. The warm is what
+makes the newest conversations' sidecars free; widening it would move more of that
+work into the launch window, which is the trade this cap draws.
+
+Instrument: `scripts/perf/search-index-launch.mjs` measures all of it — the cold
+build, the launch query, the query after it, and the warm with the first query
+that follows.
+
 ### Walking the whole library
 
 Two paths walk every conversation on disk: the sidebar's list (at start-up, and
@@ -1042,7 +1070,7 @@ times the measured headroom where only a number can be measured:
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
 | `hydrate-payload` | a reopened conversation carries a preview of every long tool output, and the full text is read back exactly | every long result previewed (20 of 20), at least 8x smaller (31x), and the fetched text is the recorded one |
 | `tool-output-batch` | the rows that open together read their conversation once, and every row is the recorded text | 1 scan for 12 rows against 12 (8x), every text exact, an unknown id absent |
-| `search-index-launch` | a launch's content search scans no conversation its sidecars already hold, and returns exactly the direct scan's hits | 0 conversations scanned (110 ms against 617 ms while building) |
+| `search-index-launch` | a launch's content search scans no conversation its sidecars already hold, the query after it opens no sidecar, and the warm makes the first query read none | 0 conversations scanned (44 ms against 200 ms while building), 0 sidecars opened by the next query (11 ms), a warm of 8 sidecars in 85 ms and a first query of 5 ms with 0 conversations read |
 
 One more gate runs beside them, in the `ui` job that already builds the app:
 `scripts/perf/long-session.mjs` holds the transcript's **node counts** — the

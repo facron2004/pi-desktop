@@ -869,7 +869,107 @@ export function configureSessionSearchIndex(dir: string | null): void {
   clearSearchIndexCache()
   for (const build of inFlightSearchIndexes.values()) build.cancellation.cancelled = true
   inFlightSearchIndexes.clear()
+  searchIndexWarmGeneration += 1
+  searchIndexWarmStarted = false
   if (searchIndexDir) void pruneSessionSearchIndexFiles()
+}
+
+/** How many conversations a launch warms, and how much source that may read. */
+const MAX_WARMED_SEARCH_INDEX_FILES = 12
+const MAX_WARMED_SEARCH_INDEX_SOURCE_BYTES = 24 * 1024 * 1024
+let searchIndexWarmGeneration = 0
+let searchIndexWarmStarted = false
+
+/**
+ * Build the sidecars of the conversations a launch's first search is likely to
+ * reach, in the background.
+ *
+ * A first content search used to build every sidecar it reached: on the
+ * developer's library that is 812 ms of reading before the first row appears, and
+ * the conversations had just been listed. The newest ones are warmed after the
+ * listing has answered, so a search typed a moment later finds their snapshots in
+ * memory and builds nothing. The warm is bounded (the newest handful, a source
+ * budget) and yields between conversations, so it cannot become a launch-long
+ * stall; a second call in the same launch does nothing.
+ */
+export async function warmSessionSearchIndexes(
+  metas: readonly { file?: unknown; updatedAt?: unknown }[],
+  sessionRoots: readonly string[] = resolveSessionRoots()
+): Promise<void> {
+  if (searchIndexWarmStarted || !searchIndexDir) return
+  searchIndexWarmStarted = true
+  const generation = searchIndexWarmGeneration
+  const candidates = metas
+    .map((meta) => ({
+      file: typeof meta.file === 'string' ? meta.file : '',
+      updatedAt: typeof meta.updatedAt === 'number' ? meta.updatedAt : 0
+    }))
+    .filter((entry) => entry.file.endsWith('.jsonl') && !isSideSessionKey(entry.file))
+    // Newest first: a search visits the newest conversations first and stops at
+    // its hit ceiling, so those are the sidecars it needs.
+    .sort((left, right) => right.updatedAt - left.updatedAt)
+  let budget = MAX_WARMED_SEARCH_INDEX_SOURCE_BYTES
+  let built = 0
+  for (const entry of candidates) {
+    if (generation !== searchIndexWarmGeneration || built >= MAX_WARMED_SEARCH_INDEX_FILES) return
+    try {
+      const stats = await stat(entry.file)
+      if (!stats.isFile() || stats.size <= SEARCH_INDEX_MIN_SOURCE_BYTES) continue
+      // A conversation larger than what is left of the budget is left to the
+      // query: warming one 40 MB session would spend the whole allowance.
+      if (stats.size > budget) continue
+      const indexPath = searchIndexPath(entry.file)
+      if (!indexPath) return
+      const identity = fileIdentity(stats)
+      const cached = searchIndexCache.get(indexPath)
+      if (
+        cached &&
+        cached.identity === identity &&
+        cached.sourceSize === stats.size &&
+        cached.mtime === stats.mtimeMs
+      ) {
+        continue
+      }
+      const opened = await openSessionFile(entry.file, sessionRoots)
+      if (!opened) continue
+      try {
+        if (generation !== searchIndexWarmGeneration) return
+        const openedStats = await opened.handle.stat()
+        const openedIdentity = fileIdentity(openedStats)
+        const target = opened.target
+        const sourceIsCurrent = async (): Promise<boolean> => {
+          try {
+            const named = await stat(target)
+            return (
+              named.isFile() &&
+              named.nlink === 1 &&
+              fileIdentity(named) === openedIdentity &&
+              named.size === openedStats.size &&
+              named.mtimeMs === openedStats.mtimeMs
+            )
+          } catch {
+            return false
+          }
+        }
+        await ensureSearchIndex(
+          entry.file,
+          openedIdentity,
+          openedStats.size,
+          openedStats.mtimeMs,
+          Math.max(openedStats.size, MAX_META_HEAD_BYTES) + MAX_SEARCH_INDEX_FILE_BYTES,
+          opened.handle,
+          sourceIsCurrent
+        )
+        built += 1
+        budget -= stats.size
+      } finally {
+        await opened.handle.close().catch(() => {})
+      }
+    } catch {
+      /* a sidecar that cannot be built is a query's problem, not the launch's */
+    }
+    await yieldToEventLoop()
+  }
 }
 
 /** Remove a session's index after any active writer has exited. */

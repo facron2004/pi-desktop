@@ -168,7 +168,8 @@ import {
   resolveSessionRoots,
   resolveSessionFilePath,
   searchSessions,
-  truncateHydratedToolOutputs
+  truncateHydratedToolOutputs,
+  warmSessionSearchIndexes
 } from './sessions'
 import { querySystemFonts } from './fonts'
 import { launchEditor } from './editor-launch'
@@ -2066,13 +2067,19 @@ export function registerIpc(context: IpcContext): void {
             (file): file is string => typeof file === 'string' && path.isAbsolute(file)
           ))
         : undefined
-    return (
-      await listSessions(
-        typeof cwd === 'string' ? cwd : undefined,
-        settings.get().externalChatFolder,
-        changed ? { changed } : {}
-      )
-    ).map(withoutProjectFolder)
+    const listed = await listSessions(
+      typeof cwd === 'string' ? cwd : undefined,
+      settings.get().externalChatFolder,
+      changed ? { changed } : {}
+    )
+    // A launch lists everything once; afterwards the newest conversations' search
+    // sidecars are warmed in the background, so the first content search finds
+    // them rather than building them. A project-scoped listing is not the launch,
+    // and the warm itself runs once per process.
+    if (typeof cwd !== 'string' || !cwd) {
+      setTimeout(() => void warmSessionSearchIndexes(listed), 3_000)
+    }
+    return listed.map(withoutProjectFolder)
   })
 
   ipcMain.handle('sessions:exportHtml', async (_event, sessionKey: unknown): Promise<SessionExportResult> => {

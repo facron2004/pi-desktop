@@ -148,20 +148,26 @@ const CHECKS = [
   {
     name: 'search-index-launch',
     script: 'search-index-launch.mjs',
-    budget: 'a launch\'s content search scans no conversation its sidecars already hold, the query after it opens no sidecar, and every search returns exactly the direct scan\'s hits',
-    baseline: '0 conversations scanned (47 ms against 196 ms while building), then 0 sidecars opened (12 ms, 40 snapshots kept), 40 sidecars',
+    budget: 'a launch\'s content search scans no conversation its sidecars already hold, the query after it opens no sidecar, the warm builds the newest sidecars so the first query reads no conversation, and every search returns exactly the direct scan\'s hits',
+    baseline: '0 conversations scanned (44 ms against 200 ms while building), then 0 sidecars opened (11 ms, 40 snapshots kept); a warm of 8 sidecars in 85 ms makes its first query 5 ms with 0 conversations read',
     check: (data) => {
       if (data.launchReads === undefined) return 'the launch search did not run'
       if (data.sameHits !== true) return 'the indexed search and the direct scan returned different hits'
       // Counts, not times: the conversations a launch parses again are the work
-      // the sidecars exist to remove, and the sidecar files the query after it
-      // opens are the work the kept snapshots exist to remove.
+      // the sidecars exist to remove, the sidecar files the query after it opens
+      // are the work the kept snapshots exist to remove, and the conversations a
+      // warmed first query reads are the work the warm exists to remove.
       if (data.launchReads !== 0) {
         return `a launch scanned ${data.launchReads} conversations the sidecars already held`
       }
       if (data.repeatedSidecars !== 0) {
         return `the query after the launch opened ${data.repeatedSidecars} sidecars again`
       }
+      if (data.warmSidecars === undefined) return 'the warm did not run'
+      if (data.warmedFirstScans !== 0) {
+        return `the warmed library's first query read ${data.warmedFirstScans} conversations`
+      }
+      if (data.warmedSame !== true) return 'the warmed query and the direct scan returned different hits'
       return null
     }
   },
