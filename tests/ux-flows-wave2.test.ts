@@ -157,13 +157,21 @@ test('Finding 10: CommitDetailDialog, CommitHistoryDialog, SessionTreeDialog, an
   assert.match(detail, /const refresh = useCallback\(async \(\) => \{\s*setDiffs\(\{\}\)/, 'CommitDetailDialog refresh must clear cached diffs')
   assert.match(detail, /onClick=\{\(\) => void refresh\(\)\}/, 'CommitDetailDialog header Refresh must call refresh()')
 
-  assert.match(history, /window\.pi\.git\.log\(HISTORY_LIMIT, expectedRoot\)/, 'CommitHistoryDialog must pass expectedRoot to git.log')
+  assert.match(history, /window\.pi\.git\.changeGraph\(HISTORY_LIMIT, expectedRoot\)/, 'CommitHistoryDialog must pass expectedRoot to git.changeGraph')
   assert.match(history, /The recent commits could not be read\.[\s\S]{0,180}?t\('Try again'\)/, 'CommitHistoryDialog must render inline Try again on error')
   assert.match(history, /showToast\(t\('The clipboard is not available'\), 'error'\)/, 'CommitHistoryDialog must toast clipboard errors')
-  assert.match(history, /copiedHash === commit\.hash \? <Check size=\{12\} \/> : <Copy size=\{12\} \/>/, 'CommitHistoryDialog must swap Copy icon to Check on copy')
-  assert.match(history, /data-commit-row=\{commit\.hash\}/, 'CommitHistoryDialog rows must carry data-commit-row')
+  assert.match(history, /copied === key \? <Check size=\{12\} \/> : <Copy size=\{12\} \/>/, 'CommitHistoryDialog must swap Copy icon to Check on copy')
+  assert.match(history, /data-commit-row=\{commit\.fullHash\}/, 'CommitHistoryDialog rows must carry data-commit-row')
   assert.match(history, /rowIndexAfterKey\(event\.key, rows\.indexOf\(target\), rows\.length\)/, 'CommitHistoryDialog must support arrow navigation')
   assert.doesNotMatch(history, /rows\[next\]\.click\(\)/, 'CommitHistoryDialog arrow navigation must move focus only')
+  // The change graph is a table with lanes and ref chips, not a one-line log
+  // list: the graph column is laid out from the commits, a chip names its kind,
+  // and the selected row answers on the strip below instead of a second dialog.
+  assert.match(history, /layoutCommitGraph\(commits \?\? \[\]\)/, 'CommitHistoryDialog must draw the lane layout')
+  assert.match(history, /data-kind=\{ref\.kind\}/, 'each ref chip must carry its kind')
+  assert.match(history, /setDetailHash\(selectedCommit\.hash\)/, 'the detail strip must open the commit its row names')
+  assert.match(history, /insertIntoComposer\(`commit \$\{selectedCommit\.hash\}/, 'Add to context must insert a commit reference into the composer')
+  assert.doesNotMatch(history, /commit-history-float/, 'the change graph no longer renders the old float list')
 
   assert.match(tree, /aria-expanded=\{row\.hasChildren \? row\.childrenOpen : undefined\}/, 'SessionTreeDialog branch chevrons must declare aria-expanded')
   assert.match(tree, /const busyForking = forking !== null/, 'SessionTreeDialog must track busyForking across all rows')

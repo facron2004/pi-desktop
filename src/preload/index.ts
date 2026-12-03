@@ -307,6 +307,8 @@ const bridge: PiDesktopBridge = {
   git: {
     status: (expectedRoot?: string): Promise<GitStatus> => ipcRenderer.invoke('git:status', expectedRoot),
     log: (limit?: number, expectedRoot?: string): Promise<GitCommit[]> => ipcRenderer.invoke('git:log', limit, expectedRoot),
+    changeGraph: (limit?: number, expectedRoot?: string): Promise<GitCommit[]> =>
+      ipcRenderer.invoke('git:changeGraph', limit, expectedRoot),
     commit: (message: string, includeUnstaged: boolean, expectedRoot: string): Promise<GitCommitResult> =>
       ipcRenderer.invoke('git:commit', message, includeUnstaged, expectedRoot),
     fileDiff: (file: string, expectedRoot?: string): Promise<GitFileDiff> => ipcRenderer.invoke('git:fileDiff', file, expectedRoot),

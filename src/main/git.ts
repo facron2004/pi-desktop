@@ -12,6 +12,7 @@ import type {
   GitCommitDetail,
   GitCommitFile,
   GitCommitFileDiff,
+  GitCommitRef,
   GitCommitResult,
   GitFileDiff,
   GitFileStatus,
@@ -345,23 +346,115 @@ export async function readStatus(root: string): Promise<GitStatus> {
 export async function readLog(root: string, limit = 20): Promise<GitCommit[]> {
   if (!root) return []
   const count = Math.min(Math.max(limit, 1), 100)
-  // Unit separators survive subjects that contain spaces or punctuation.
+  // NUL is the one byte a subject cannot contain, so it separates the fields
+  // without guessing. `%P` carries the parents the change graph draws lanes for.
   const result = await git(root, [
     'log',
     `-n${count}`,
-    '--pretty=format:%h%x1f%s%x1f%an%x1f%at'
+    '--pretty=format:%H%x00%h%x00%s%x00%an%x00%at%x00%P'
   ])
   if (result.code !== 0 || !result.stdout.trim()) return []
-  return result.stdout
+  return parseLog(result.stdout, new Map())
+}
+
+/** How a ref's kind sorts on the row: the branch, then HEAD, then remotes, then tags. */
+const REF_ORDER: Record<GitCommitRef['kind'], number> = { branch: 0, head: 1, remote: 2, tag: 3 }
+
+/**
+ * Every ref the change graph can label, keyed by the commit it points at.
+ *
+ * `git log` prints a decoration string, but it abbreviates ref names, so a
+ * local branch called `origin/feature` and a remote-tracking one read the same.
+ * Asking the ref namespaces directly keeps the two apart; a tag is peeled to
+ * its commit so an annotated tag labels the commit and not the tag object.
+ */
+async function readCommitRefs(root: string): Promise<Map<string, GitCommitRef[]>> {
+  const byCommit = new Map<string, GitCommitRef[]>()
+  const add = (commit: string, ref: GitCommitRef) => {
+    const refs = byCommit.get(commit)
+    if (refs) refs.push(ref)
+    else byCommit.set(commit, [ref])
+  }
+  const [listed, head] = await Promise.all([
+    git(root, [
+      'for-each-ref',
+      '--format=%(objectname)%00%(*objectname)%00%(refname)',
+      'refs/heads',
+      'refs/remotes',
+      'refs/tags'
+    ]),
+    git(root, ['rev-parse', '--verify', 'HEAD'])
+  ])
+  if (listed.code === 0 && listed.stdout) {
+    for (const line of listed.stdout.split('\n')) {
+      if (!line) continue
+      const [objectName = '', peeled = '', refname = ''] = line.split('\u0000')
+      const commit = (peeled || objectName).trim()
+      if (!/^[0-9a-f]{40,64}$/i.test(commit)) continue
+      if (refname.startsWith('refs/heads/')) {
+        add(commit, { name: refname.slice('refs/heads/'.length), kind: 'branch' })
+      } else if (refname.startsWith('refs/remotes/')) {
+        add(commit, { name: refname.slice('refs/remotes/'.length), kind: 'remote' })
+      } else if (refname.startsWith('refs/tags/')) {
+        add(commit, { name: refname.slice('refs/tags/'.length), kind: 'tag' })
+      }
+    }
+  }
+  const headHash = head.code === 0 ? head.stdout.trim() : ''
+  if (/^[0-9a-f]{40,64}$/i.test(headHash)) add(headHash, { name: 'HEAD', kind: 'head' })
+  for (const refs of byCommit.values()) {
+    refs.sort(
+      (left, right) => REF_ORDER[left.kind] - REF_ORDER[right.kind] || left.name.localeCompare(right.name)
+    )
+  }
+  return byCommit
+}
+
+/**
+ * The commits the change graph draws: every branch, remote and tag reachable
+ * from a ref (plus HEAD), not just the branch that happens to be checked out.
+ *
+ * `--topo-order` is what makes the lanes drawable: a parent is never listed
+ * before its child, so a lane opened for a parent's edge is always closed by a
+ * row below the commit that opened it. Without it an interleaved merge could
+ * demand a lane above the row that created it.
+ */
+export async function readChangeGraph(root: string, limit = 50): Promise<GitCommit[]> {
+  if (!root) return []
+  const count = Math.min(Math.max(limit, 1), 100)
+  const result = await git(root, [
+    'log',
+    `-n${count}`,
+    '--topo-order',
+    '--branches',
+    '--remotes',
+    '--tags',
+    'HEAD',
+    '--pretty=format:%H%x00%h%x00%s%x00%an%x00%at%x00%P'
+  ])
+  if (result.code !== 0 || !result.stdout.trim()) return []
+  const refs = await readCommitRefs(root)
+  return parseLog(result.stdout, refs)
+}
+
+/** One `--pretty` line per commit, newest first, with the fields readLog and the graph both need. */
+function parseLog(output: string, refsByCommit: Map<string, GitCommitRef[]>): GitCommit[] {
+  return output
     .split('\n')
-    .map((line) => line.split('\u001f'))
-    .filter((parts) => parts.length >= 4)
-    .map((parts) => ({
-      hash: parts[0] ?? '',
-      subject: parts[1] ?? '',
-      author: parts[2] ?? '',
-      date: Number(parts[3]) * 1000 || 0
-    }))
+    .map((line) => line.split('\u0000'))
+    .filter((parts) => parts.length >= 6)
+    .map((parts) => {
+      const fullHash = parts[0] ?? ''
+      return {
+        hash: parts[1] ?? '',
+        fullHash,
+        subject: parts[2] ?? '',
+        author: parts[3] ?? '',
+        date: Number(parts[4]) * 1000 || 0,
+        parents: (parts[5] ?? '').split(' ').filter(Boolean),
+        refs: refsByCommit.get(fullHash) ?? []
+      }
+    })
 }
 
 /** Build a compact subject from the staged paths when the user leaves it blank. */

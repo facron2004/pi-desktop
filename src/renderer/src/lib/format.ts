@@ -97,6 +97,22 @@ export function formatSessionTimestamp(timestamp: number | undefined): string {
   return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${hour}:${minute}`
 }
 
+/**
+ * A commit's own moment as `2026-12-03 14:52`.
+ *
+ * The commit strip answers "exactly when" for one commit, so it uses a fixed
+ * machine-sortable shape rather than the list's short clock: the row above it
+ * already says today's time, and the year is not optional when the history can
+ * be older than one.
+ */
+export function formatCommitMoment(timestamp: number | undefined): string {
+  if (!timestamp) return ''
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 export function formatRelativeTime(timestamp: number | undefined, language: AppLanguage = 'en'): string {
   if (!timestamp) return ''
   const delta = Date.now() - timestamp

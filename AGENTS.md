@@ -2901,6 +2901,31 @@ not a pick. `tests/row-nav.test.ts` pins the wiring (including that the handler
 never calls `click()`), and `output/audit/check-commit-history-nav.mjs` walks a
 three-commit repository and prints the focused index after each key.
 
+**The change graph is a table with lanes, not a list of hashes.** The rail's
+「变更图谱」row opens `CommitHistoryDialog`, which draws every ref's history —
+`git:changeGraph` reads `git log --topo-order --branches --remotes --tags HEAD`
+plus `for-each-ref` for the labels — newest first, in five columns: graph,
+subject, time, author, short hash. The lanes come from `layoutCommitGraph` in
+[`lib/commit-graph.ts`](src/renderer/src/lib/commit-graph.ts): every lane holds
+the hash it is waiting for, a commit some lane waits for lands in that lane, a
+commit nobody waits for is a tip and opens the next free column with the next
+colour, the first parent keeps the commit's lane, and any other parent either
+joins the lane already waiting for it or opens one. A colour belongs to a lane
+for its lifetime, not to a column, so a closed column reused later is a new
+branch and a new colour. The refs are chips before the subject, classified by
+kind — local branch, `HEAD`, remote-tracking, tag — because `%D` abbreviates
+names and cannot tell a local branch called `origin/feature` from the remote:
+`readCommitRefs` asks the namespaces directly and peels annotated tags to their
+commit. Selecting a row leaves the table where it is and answers on the strip
+below — author, hash, `formatCommitMoment`, first parent — and the strip's two
+controls open the commit's files (`CommitDetailDialog`) and put a
+`commit <short> — <subject>` reference in the composer (`insertIntoComposer`).
+The commit form's own recent list keeps reading `git:log`, HEAD only: the form
+is about the branch being committed, the graph is about the repository.
+`tests/commit-graph.test.ts` pins the lane rules, `tests/git-log.test.ts` the
+refs and parents, and `output/audit/check-change-graph.mjs` prints the painted
+table (columns, chips, lanes and the detail strip) from a fixture repository.
+
 **The commit detail's file list is the same column.** Every row expands that
 file's diff, so a review of ten files used to mean ten Tab presses.
 `data-commit-detail-row` marks each expander and Up/Down/Home/End move between

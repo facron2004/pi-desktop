@@ -214,7 +214,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   .commit__template,
   .commit__history-row,
   .commit__history-chevron,
-  .commit__history-copy {
+  .commit__history-copy,
+  .change-graph__row,
+  .change-graph__action,
+  .change-graph__copy {
     transition: none;
   }
 }
@@ -309,31 +312,39 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-faint);
 }
 
-/* Floating change-graph (commit log) card opened from the task rail. */
+/* The change graph: history as a table, drawn with branch lanes.
+ *
+ * The dialog is a master-detail: the table scrolls inside its frame, the
+ * selected commit's strip below it does not, so walking a long history never
+ * moves the answer. The header and the rows share one column template —
+ * `--change-graph-lanes` is the graph column, measured from the lanes the log
+ * actually needs — so a row's dot sits directly under the 图谱 label. */
 
-.modal.modal--commit-history {
-  width: min(720px, calc(100vw - 48px));
-  max-height: min(520px, calc(100vh - 96px));
-  display: flex;
-  flex-direction: column;
+.modal.modal--change-graph {
+  width: min(1040px, calc(100vw - 48px));
+  /* The dialog is as tall as the history it holds, up to the same ceiling the
+     settings pages use: a repository with six commits does not get 700px of
+     empty table, and one with fifty scrolls the rows under a fixed header. */
+  height: auto;
+  max-height: min(760px, calc(100vh - 96px));
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-card);
-  overflow: hidden;
 }
 
-.modal.modal--commit-history .modal__head {
+.modal.modal--change-graph .modal__head {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  flex: 0 0 auto;
+  padding: var(--sp-5) var(--sp-6) var(--sp-3);
+  border-bottom: none;
 }
 
-.modal.modal--commit-history .modal__title {
+.modal.modal--change-graph .modal__title {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.commit-history-float__actions {
+.change-graph__actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -341,72 +352,298 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   margin-left: auto;
 }
 
-.commit-history-float {
+.modal__body.change-graph {
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
-  padding-top: var(--sp-2);
-}
-
-.commit-history-float__list {
-  max-height: none;
-}
-
-
-/* Stable columns in the change-graph float (hash | subject | author | date | copy). */
-.commit-history-float__list .commit-history-float__row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 28px;
-  align-items: center;
-  column-gap: 2px;
-  min-width: 0;
-}
-
-.commit-history-float__list .commit-history-float__pick {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 88px 76px;
-  align-items: center;
-  column-gap: 8px;
-  width: 100%;
-  min-width: 0;
-  flex: initial;
-}
-
-.commit-history-float__list .commit__history-hash {
-  width: 52px;
-  flex: none;
-}
-
-.commit-history-float__list .commit__history-subject {
-  min-width: 0;
+  padding: 0 var(--sp-6) var(--sp-5);
+  gap: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.commit-history-float__author {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
-}
-
-.commit-history-float__date {
-  width: 76px;
-  justify-self: end;
-  text-align: right;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
-}
-
-.commit-history-float__list .commit-history-float__copy {
-  width: 28px;
-  height: 28px;
+.change-graph__state {
   margin: 0;
-  justify-self: center;
+  padding: var(--sp-4);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+  background: var(--bg-deep);
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+}
+
+.change-graph__table {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+  background: var(--surface-overlay);
+}
+
+/* One template for the header and every row: graph | subject | time | author | hash. */
+.change-graph__head,
+.change-graph__row {
+  display: grid;
+  grid-template-columns: var(--change-graph-lanes, 96px) minmax(0, 1fr) 76px 116px 76px;
+  align-items: center;
+  column-gap: var(--sp-4);
+  padding: 0 var(--sp-4) 0 var(--sp-2);
+}
+
+.change-graph__head {
+  flex: 0 0 auto;
+  height: 34px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+}
+
+.change-graph__rows {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  list-style: none;
+  outline: none;
+}
+
+.change-graph__row {
+  height: var(--change-graph-row, 42px);
+  cursor: pointer;
+  color: var(--text);
+  font-size: var(--text-sm);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.change-graph__row:hover {
+  background: var(--bg-hover);
+}
+
+.change-graph__row[data-selected='true'] {
+  background: var(--bg-active);
+}
+
+.change-graph__row:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: -2px;
+}
+
+/* The graph is decoration: a screen reader reads the row's commit columns, and
+   the lanes are the same shape as the parents the detail strip names. */
+.change-graph__lane {
+  display: block;
+  overflow: visible;
+}
+
+.change-graph__edge {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  /* A lane is a quiet line; the dot on it is the reading. */
+  stroke-opacity: 0.34;
+}
+
+.change-graph__dot {
+  fill: currentColor;
+}
+
+/* A merge is a ring: two lines meet here, so the dot is not filled. */
+.change-graph__ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+
+.change-graph__subject {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.change-graph__ref {
+  flex: 0 0 auto;
+  max-width: 180px;
+  height: 18px;
+  padding: 0 6px;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  background: var(--bg-hover);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The chip is neutral ink in a tinted pill; the kind is the colour, so a row
+   can carry a branch, a tag and a remote without three weights of grey. */
+.change-graph__ref[data-kind='branch'] {
+  color: var(--green);
+}
+
+.change-graph__ref[data-kind='head'] {
+  color: var(--graph-lane-0);
+}
+
+.change-graph__ref[data-kind='remote'] {
+  color: var(--text-faint);
+}
+
+.change-graph__ref[data-kind='tag'] {
+  color: var(--amber);
+}
+
+.change-graph__message {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.change-graph__time,
+.change-graph__author,
+.change-graph__hash {
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.change-graph__time {
+  font-variant-numeric: tabular-nums;
+}
+
+.change-graph__hash {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+}
+
+/* The selected commit's strip. It is the only fixed part of the dialog: the
+   list scrolls under it, so the commit being read is always on screen. */
+.change-graph__detail {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-1) 0;
+}
+
+.change-graph__detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+}
+
+.change-graph__detail-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.change-graph__detail-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.change-graph__action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--ctl-sm);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.change-graph__action:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.change-graph__action--primary {
+  color: var(--text);
+}
+
+.change-graph__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-6);
+}
+
+.change-graph__field {
+  display: grid;
+  /* Wide enough for the longest label in either language ("Parent commit");
+     a fixed column is what keeps the values under each other. */
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--text-xs);
+}
+
+.change-graph__label {
+  overflow: hidden;
+  color: var(--text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.change-graph__value {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.change-graph__value--mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+}
+
+.change-graph__copy {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-xs);
+  color: var(--text-faint);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.change-graph__copy:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.change-graph__copy[data-copied='true'] {
+  color: var(--green);
+}
+
+@media (max-width: 720px) {
+  /* Two columns of fields need a dialog wide enough for both; a phone-shaped
+     window reads one after the other instead of truncating each value. */
+  .change-graph__fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

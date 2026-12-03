@@ -686,12 +686,26 @@ export interface GitStatus {
   error?: string
 }
 
+/** One ref that points at a commit, as the change graph prints it. */
+export interface GitCommitRef {
+  /** The display name: `main`, `origin/main`, `v0.12.1` or `HEAD`. */
+  name: string
+  kind: 'branch' | 'head' | 'remote' | 'tag'
+}
+
 export interface GitCommit {
+  /** The abbreviated object name. */
   hash: string
+  /** The full object name; parents and refs are matched against it. */
+  fullHash: string
   subject: string
   author: string
   /** Unix milliseconds. */
   date: number
+  /** Parent object names, first parent first. */
+  parents: string[]
+  /** Refs pointing at this commit, in the order the graph draws them. */
+  refs: GitCommitRef[]
 }
 
 export interface GitCommitResult {
@@ -1690,6 +1704,11 @@ export interface PiDesktopBridge {
     /** Branch, ahead/behind and the working tree of the open workspace. */
     status(expectedRoot?: string): Promise<GitStatus>
     log(limit?: number, expectedRoot?: string): Promise<GitCommit[]>
+    /**
+     * Every ref's history, newest first, for the change graph: full hashes,
+     * parents and the refs pointing at each commit.
+     */
+    changeGraph(limit?: number, expectedRoot?: string): Promise<GitCommit[]>
     /**
      * Commit the staged files, or — with `includeUnstaged` — stage everything
      * first and commit the whole working tree.

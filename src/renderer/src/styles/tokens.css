@@ -412,6 +412,17 @@
   --yellow-soft: var(--status-warning-soft);
   --violet: #a78bfa;
   --violet-soft: rgba(167, 139, 250, 0.14);
+  /* Branch lanes in the change graph. A lane takes the next colour when it is
+   * opened, so the palette is a vocabulary, not a mapping: the same column may
+   * wear a different colour on a different branch. The hooks are tuned to stay
+   * apart from each other on this canvas and from the ref-chip inks (which
+   * borrow --green, --amber and --graph-lane-0). */
+  --graph-lane-0: #38a8ff;
+  --graph-lane-1: #22c55e;
+  --graph-lane-2: #a78bfa;
+  --graph-lane-3: #fbbf24;
+  --graph-lane-4: #f472b6;
+  --graph-lane-5: #22d3ee;
   --command-prompt: #38bdf8;
   --command-prompt-soft: rgba(56, 189, 248, 0.14);
   --image-mode: #4c9aff;
@@ -549,6 +560,14 @@
 
   --violet: #7c3aed;
   --violet-soft: rgba(124, 58, 237, 0.1);
+  /* The light theme needs deeper lane inks for the same reason it deepens the
+   * project tints: the dark set washes out on a white canvas. */
+  --graph-lane-0: #0094fc;
+  --graph-lane-1: #04b54b;
+  --graph-lane-2: #7c3aed;
+  --graph-lane-3: #d97706;
+  --graph-lane-4: #db2777;
+  --graph-lane-5: #0891b2;
   --command-prompt: #0284c7;
   --command-prompt-soft: rgba(2, 132, 199, 0.1);
   --image-mode: #1677ff;

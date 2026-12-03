@@ -127,6 +127,7 @@ import {
   commitWorkingTree,
   createBranch,
   readBranches,
+  readChangeGraph,
   readCommitDetail,
   readCommitFileDiff,
   readCommitWorktreeDiff,
@@ -2243,6 +2244,10 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle('git:log', (_event, limit?: number, expectedRoot?: unknown) =>
     readLog(gitWorkspaceRoot(context, expectedRoot), limit)
+  )
+
+  ipcMain.handle('git:changeGraph', (_event, limit?: number, expectedRoot?: unknown) =>
+    readChangeGraph(gitWorkspaceRoot(context, expectedRoot), limit)
   )
 
   ipcMain.handle('git:commit', (_event, message: string, includeUnstaged: boolean, expectedRoot: unknown) =>
