@@ -91,7 +91,7 @@ scale, not the tag number.
 ```css
 --text-assist: 12px;     --leading-assist: 16px;
 --text-small: 13px;      --leading-small: 18.57px;
---text-body: 14px;       --leading-body: 21px;
+--text-body: 14px;       --leading-body: 22.4px;
 --text-chat: 14px;       --leading-chat: 22.75px;
 --text-large: 16px;      --leading-large: 24.89px;
 --text-dialog-title: 20px; --leading-dialog: 28px;
@@ -104,6 +104,11 @@ The old numeric names (`--text-2xs`, `--text-xs`, `--text-sm`, `--text-md`,
 older stylesheets keep working. New code should use the role names. Every
 role scales with `--font-scale`, except the code roles, which use
 `--code-scale` so a UI size change cannot silently resize code.
+
+`--leading-body` is the one role that has since left the MCode figure: 22.4px
+is 14 × 1.6, matching the body leading StepCode renders. Its 21px (1.5) was the
+MCode standard preset's; nothing else moved. `docs/design-contract.md` §4 is the
+authority for the current numbers.
 
 ## The four text sizes
 

@@ -80,6 +80,7 @@ const FONT_DISPLAY_NAMES: Record<string, string> = {
   chinese: 'Chinese First',
   mono: 'Monospace Code',
   serif: 'Classic Serif',
+  stepcode: 'StepCode (Geist)',
   'Microsoft YaHei': 'Microsoft YaHei',
   'Microsoft YaHei UI': 'Microsoft YaHei UI',
   SimSun: 'SimSun',
@@ -302,6 +303,21 @@ export function AppearanceSettings({
     if (matches('system', systemLabel)) {
       choices.push({ value: 'system', label: systemLabel, group: '' })
     }
+    // The named presets are stored as ids (`stepcode`, `sans`, …), not as an
+    // installed family name, so the platform list below can never offer them.
+    // They used to be pushed only when the font probe failed, which left every
+    // one of them unreachable on a machine where the probe worked.
+    const presetGroup = t('Presets')
+    const presets = [
+      ['stepcode', t('StepCode (Geist)')],
+      ['sans', t('Modern Sans')],
+      ['chinese', t('Chinese First')],
+      ['mono', t('Monospace Code')],
+      ['serif', t('Classic Serif')]
+    ] as const
+    for (const [value, label] of presets) {
+      if (matches(value, label)) choices.push({ value, label, group: presetGroup })
+    }
     const recommended = t('Recommended')
     for (const font of popularOnSystem) {
       const label = labelOf(font)
@@ -312,17 +328,6 @@ export function AppearanceSettings({
       for (const font of otherSystemFonts) {
         const label = labelOf(font)
         if (matches(font, label)) choices.push({ value: font, label, group })
-      }
-    } else if (systemFonts.length === 0) {
-      const group = t('Presets')
-      const presets = [
-        ['sans', t('Modern Sans')],
-        ['chinese', t('Chinese First')],
-        ['mono', t('Monospace Code')],
-        ['serif', t('Classic Serif')]
-      ] as const
-      for (const [value, label] of presets) {
-        if (matches(value, label)) choices.push({ value, label, group })
       }
     }
     if (

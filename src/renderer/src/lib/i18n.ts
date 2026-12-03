@@ -247,6 +247,7 @@ const zhCN: Record<string, string> = {
   'Monospace Code': '等宽代码',
   Monospace: '等宽代码',
   'Classic Serif': '经典衬线',
+  'StepCode (Geist)': 'StepCode 字体（Geist）',
   Recommended: '常用推荐',
   'System Fonts': '系统字体',
   Presets: '字体预设',
@@ -651,6 +652,9 @@ const zhCN: Record<string, string> = {
   'Show how this is calculated': '查看这个数值怎么算',
   'Total cost': '总成本',
   'Cache hit rate': '缓存命中率',
+  // The composer's status line has ~120px for this reading; the panel keeps the
+  // full label and the bar prints the short one.
+  Cache: '缓存',
   Generation: '生成',
   'tok/s': 'tok/s',
   'Measured from the first to the last token of the newest answer.':

@@ -99,8 +99,24 @@ test('a family list from settings is passed through unchanged', () => {
   assert.ok(stack.endsWith('sans-serif'))
 })
 
+test('the stepcode preset puts Geist in front and PingFang behind it', () => {
+  // StepCode renders Latin from Geist and Chinese from the installed PingFang,
+  // because that family sits ahead of YaHei in its own fallback chain. The
+  // preset says so directly rather than inheriting whatever the chain reaches.
+  const stack = uiFontStack('stepcode')
+  assert.ok(stack)
+  const order = families(stack)
+  assert.equal(order[0], 'Geist')
+  assert.equal(order[1], 'Geist Variable')
+  assert.ok(order.indexOf('PingFang SC') > order.indexOf('Geist Variable'))
+  // Ahead of YaHei, so Chinese resolves to PingFang on a machine that has it.
+  assert.ok(order.indexOf('PingFang SC') < order.indexOf('Microsoft YaHei UI'))
+  assert.equal(stack.includes(CJK_FACE), false)
+  assert.match(stack, /sans-serif$/)
+})
+
 test('every stack ends in a generic family, so text never falls to the initial face', () => {
-  for (const chosen of ['sans', 'chinese', 'mono', 'serif', 'Inter', 'PingFang SC Bold', 'Arial']) {
+  for (const chosen of ['sans', 'chinese', 'mono', 'serif', 'stepcode', 'Inter', 'PingFang SC Bold', 'Arial']) {
     const stack = uiFontStack(chosen)
     assert.ok(stack, `${chosen} should produce a stack`)
     assert.match(
@@ -112,7 +128,7 @@ test('every stack ends in a generic family, so text never falls to the initial f
 })
 
 test('the emoji face rides along so a broken registry cannot bring back tofu', () => {
-  for (const chosen of ['sans', 'mono', 'Inter', 'PingFang SC']) {
+  for (const chosen of ['sans', 'mono', 'stepcode', 'Inter', 'PingFang SC']) {
     const stack = uiFontStack(chosen)
     assert.ok(stack?.includes(EMOJI_FACE), `${chosen} is missing the emoji face`)
   }

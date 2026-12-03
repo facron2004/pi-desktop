@@ -55,18 +55,19 @@ controls.css      primitives: .btn .btn--primary .icon-btn .pill .ghost-btn .inp
 | 角色 | Token | 字号 / 行高 | 字重 |
 |---|---|---|---|
 | 助手正文 / 用户消息 | `--text-chat` | 14 / 22.75 | 430 |
-| 界面正文（侧栏、菜单、设置导航） | `--text-body` | 14 / 21 | 430 |
+| 界面正文（侧栏、菜单、设置导航） | `--text-body` | 14 / 22.4 | 430 |
 | 工具行（名称+路径） | `--text-small` | 13 / 18.57 | 430 |
 | 工具行次信息（状态/耗时） | `--text-assist` | 12 / 16 | 430 |
 | 元信息（模型/token/时间） | `--text-assist` | 12 / 16 | 430 |
 | 组标题（项目/会话） | `--text-small` | 13 / 18.57 | 430 |
 | 设置行标题 / 说明 | `--text-small` / `--text-assist` | 13/18.57 · 12/16 | 430 |
 | 对话框标题 | `--text-dialog-title` | 20 / 28 · `letter-spacing: -0.36px` | 500 |
-| 品牌 / 页标题 | `--text-body` / `--text-large` | 14/21 · 16/24.89 | 600 / 500 |
+| 品牌 / 页标题 | `--text-body` / `--text-large` | 14/22.4 · 16/24.89 | 600 / 500 |
 | 欢迎页主标题 | `--text-hero` | 28 / 35 | 600 |
 | 代码 / diff / 终端 | `--text-code-block` 等 | 12/20 · 12/21.6 · 12/14.4 | 400 |
 
 - 界面字体为 MCode 的 system stack（`-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`）；中文由 generic `sans-serif` 落到 Noto Sans SC。
+- 界面正文行高 `--leading-body` 为 22.4px，即 14 × 1.6，对齐 StepCode 正文的 `line-height: 1.6`（MCode 原档的 21px 是 1.5）；除这一项外，其余角色仍按 MCode 的 standard preset 执行。
 - 代码字体为随包分发的 JetBrains Mono（`src/renderer/src/assets/fonts/jetbrains-mono/`），行内代码 `0.92em`。
 - 浮控高度只有 28 / 32 / 36 三档；行内小 chip 用 `--ctl-xs` 24。
 - 过渡 120/180/240ms，统一 `--ease`；`prefers-reduced-motion` 下关闭位移与淡入。

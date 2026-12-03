@@ -242,7 +242,8 @@
   /* Per-role line heights from MCode's type styles. */
   --leading-assist: calc(16px * var(--font-scale, 1));
   --leading-small: calc(18.57px * var(--font-scale, 1));
-  --leading-body: calc(21px * var(--font-scale, 1));
+  /* 14 × 1.6, the leading StepCode's body text carries; MCode's 21px was 1.5. */
+  --leading-body: calc(22.4px * var(--font-scale, 1));
   --leading-large: calc(24.89px * var(--font-scale, 1));
   --leading-chat: calc(22.75px * var(--font-scale, 1));
   --leading-dialog: calc(28px * var(--font-scale, 1));

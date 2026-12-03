@@ -53,7 +53,13 @@ const PRESETS: Record<string, string> = {
   chinese: `${PINGFANG_NET}, sans-serif`,
   // The one stack that must name a CJK face: generic monospace is serif-linked.
   mono: `'JetBrains Mono', 'SF Mono', 'Cascadia Code', Consolas, ${CJK_FACE}, ${EMOJI_FACE}, monospace`,
-  serif: `'Newsreader', 'Georgia', serif`
+  serif: `'Newsreader', 'Georgia', serif`,
+  // StepCode's pair, spelled out instead of left to a chain that differs per
+  // machine: Latin from Geist — the face StepCode bundles, installed locally as
+  // `Geist` or, from the fontsource build, `Geist Variable` — and Chinese from
+  // the installed PingFang, which StepCode's own fallback reaches only because
+  // that family happens to sit ahead of YaHei in its list.
+  stepcode: `'Geist', 'Geist Variable', ${PINGFANG_NET}, ${EMOJI_FACE}, sans-serif`
 }
 
 /**
