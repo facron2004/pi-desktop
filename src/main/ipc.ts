@@ -1259,7 +1259,38 @@ async function exportDestinationVersion(target: string): Promise<string | undefi
   }
 }
 
+/**
+ * Time every IPC handler when `PI_DESKTOP_IPC_TRACE=1`.
+ *
+ * A launch's own work is a handful of IPC calls whose cost is invisible from the
+ * renderer — the first conversation open waits on whichever handler is running.
+ * This prints every handler that took a millisecond or more, with the caller's
+ * channel, so a launch reads as a timeline instead of a guess. It costs one
+ * branch per call when the flag is absent.
+ */
+function traceIpcHandlers(): void {
+  if (process.env.PI_DESKTOP_IPC_TRACE !== '1') return
+  type Handler = (event: unknown, ...args: unknown[]) => unknown
+  const original = ipcMain.handle.bind(ipcMain)
+  const traced = (channel: string, listener: Handler): void => {
+    original(channel, async (event: unknown, ...args: unknown[]) => {
+      const started = process.hrtime.bigint()
+      try {
+        return await listener(event, ...args)
+      } finally {
+        const elapsed = process.hrtime.bigint() - started
+        const ms = Number(elapsed) / 1e6
+        // The start offset is monotonic since the process began, so the trace
+        // reads as a timeline as well as a per-channel total.
+        if (ms >= 1) process.stderr.write(`[ipc] ${channel} ${ms.toFixed(1)} ${Number(started / 1_000_000n)}\n`)
+      }
+    })
+  }
+  ;(ipcMain as unknown as { handle: typeof traced }).handle = traced
+}
+
 export function registerIpc(context: IpcContext): void {
+  traceIpcHandlers()
   const { supervisor, settings, getWindow, terminals } = context
   const openFile = async (target: string): Promise<string> => {
     const opener = settings.get().defaultFileOpener

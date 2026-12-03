@@ -80,6 +80,18 @@ import type { SubagentSelection } from './components/SubagentPanel'
 /** Matches the closing animation in global.css; the panel stays mounted that long. */
 const INSPECTOR_EXIT_MS = 200
 const AUTOMATIC_UPDATE_INTERVAL_MS = 12 * 60 * 60 * 1000
+/**
+ * How long a launch waits before its first update check.
+ *
+ * Both checks reach the network, and the CLI one spawns the bundled agent for its
+ * version. On the developer's machine a process start costs 150–200 ms and the
+ * registry answers in seconds, so a launch-time check overlaps Pi's own start-up
+ * and the first conversation open with work nothing on screen waits for — the
+ * `launch-ipc` instrument read it as a 5.3 s handler five seconds into the launch.
+ * The reader's own doors (Help → Check for updates, the About page) still answer
+ * immediately; this only moves the launch's automatic check out of the way.
+ */
+const LAUNCH_UPDATE_DELAY_MS = 20_000
 
 function hasAnyStreamingThread(threads: Record<string, { isStreaming: boolean }>): boolean {
   for (const key in threads) {
@@ -285,8 +297,9 @@ export default function App() {
     // `anySessionStreaming` is a dependency so the check never races a run in
     // progress, but a finished turn flipping it back must not fire a network
     // check of its own. The interval owns the schedule.
+    let launchCheck: number | undefined
     if (Date.now() - lastAutomaticUpdateCheck.current >= AUTOMATIC_UPDATE_INTERVAL_MS) {
-      void checkForUpdates()
+      launchCheck = window.setTimeout(() => void checkForUpdates(), LAUNCH_UPDATE_DELAY_MS)
     }
     const interval = window.setInterval(
       () => void checkForUpdates(),
@@ -294,6 +307,7 @@ export default function App() {
     )
     return () => {
       window.clearInterval(interval)
+      if (launchCheck !== undefined) window.clearTimeout(launchCheck)
     }
   }, [anySessionStreaming, automaticUpdates])
 
@@ -339,13 +353,15 @@ export default function App() {
       }
     }
 
+    let launchCheck: number | undefined
     if (Date.now() - lastPiCliCheck.current >= AUTOMATIC_UPDATE_INTERVAL_MS) {
-      void checkPiCli()
+      launchCheck = window.setTimeout(() => void checkPiCli(), LAUNCH_UPDATE_DELAY_MS)
     }
     const interval = window.setInterval(() => void checkPiCli(), AUTOMATIC_UPDATE_INTERVAL_MS)
     return () => {
       active = false
       window.clearInterval(interval)
+      if (launchCheck !== undefined) window.clearTimeout(launchCheck)
     }
   }, [anySessionStreaming, automaticUpdates, info?.pi.source, refreshInfo, showToast, t])
 

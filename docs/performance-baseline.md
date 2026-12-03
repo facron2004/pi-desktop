@@ -72,6 +72,34 @@ Instrument: `scripts/perf/boot-window.mjs` (launch, composer, warm
 request, ready, plus a store probe and the renderer counters) and
 `output/audit/check-cold-start.mjs` (the send → model leg, budget 500 ms).
 
+### The launch's own IPC handlers, measured
+
+The renderer cannot see the main process's work: an open that takes longer than it
+should is an IPC handler running. With `PI_DESKTOP_IPC_TRACE=1` every handler that
+takes a millisecond or more prints its channel, its duration and its start offset,
+so a launch reads as a timeline instead of a guess.
+
+**The first reading found a 5.3 s handler five seconds into the launch**: the
+bundled Pi CLI's update check — a registry fetch plus a spawn of the agent for
+its version. Nothing on screen waits for an update badge that early, and the
+reader's own doors (Help → Check for updates, the About page) answer at once, so
+both automatic checks now wait **20 s** before their first run. The launch's own
+handlers went from a 5 258 ms slowest to **687 ms of total work** (the same
+listing measured 213–832 ms on two launches of this machine, so the instrument's
+budget is deliberately loose — it catches a launch that turns into seconds, not a
+few hundred milliseconds of noise).
+
+| launch, 60 conversations | reading |
+| --- | --- |
+| the CLI update check, before | **5 258 ms** at launch |
+| update checks inside the launch window, after | **none** (deferred 20 s) |
+| the launch's own handlers, after | **687 ms**: `git:status` 395 ms, the listing 240 ms, everything else under 15 ms |
+| Pi's own start-up (`runtime:ensure`, separate) | 1 480–1 944 ms |
+
+Instrument: `scripts/perf/launch-ipc.mjs` (boots the built app on a synthetic
+library and reads the trace). It holds two invariants: no update check runs inside
+the launch window, and the launch's own handlers stay under a loose ceiling.
+
 **One launch is not a number.** The instrument starts the app three times and
 reads the median of the warm ones — the first launch is the cold one (a fresh
 profile, a fresh file cache, Defender looking at every file the app writes),
@@ -1035,6 +1063,7 @@ node scripts/perf/usage-index.mjs      # the Usage page, and the index a launch 
 node scripts/perf/search-index-launch.mjs # a launch's content search over its sidecars
 node scripts/perf/hydrate-payload.mjs   # a reopened conversation's bridge copy, and the fetch back
 node scripts/perf/tool-output-batch.mjs # expanded rows: one read of the conversation against one per row
+node scripts/perf/launch-ipc.mjs        # a launch's main-process handlers, as a timeline (needs npm run build)
 ```
 
 These need a build, a display, or a quiet machine, so they stay out of the
