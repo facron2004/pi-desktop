@@ -6,6 +6,7 @@ import { Composer } from '../components/Composer'
 import { DialogCard } from '../components/DialogCard'
 import { MessageItem, RoundBreakRow } from '../components/message/MessageItem'
 import { conversationKey, sessionTitle, useAppStore } from '../lib/store'
+import { toolIdKey, toolIdSet } from '../lib/tool-ids'
 import { useConversationStream } from '../lib/use-conversation'
 
 interface ConversationViewProps {
@@ -49,13 +50,10 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
   const workspace = workspaces.find((entry) => entry.id === workspaceId)
   const running = conversation?.running ?? run?.isRunning ?? false
 
-  const toolIds = useMemo(() => {
-    const ids = new Set<string>()
-    for (const item of items) {
-      if (item.kind === 'tool') ids.add(item.toolCallId)
-    }
-    return ids
-  }, [items])
+  // The rows memoize on this set: it must keep its identity while a text block
+  // grows, or every row re-renders on every frame of a streaming answer.
+  const toolIdList = useMemo(() => toolIdKey(items), [items])
+  const toolIds = useMemo(() => toolIdSet(toolIdList), [toolIdList])
 
   useEffect(() => {
     const element = scrollRef.current

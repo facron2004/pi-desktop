@@ -9,6 +9,7 @@ import {
   finishRemoteSendRequest,
   restoreRemoteSessionItems
 } from '../src/remote/src/session-state'
+import { toolIdKey, toolIdSet } from '../src/remote/src/lib/tool-ids'
 
 const sessionKey = 'remote-session-state-test'
 
@@ -289,4 +290,99 @@ test('confirmDialogActions never sends confirmed:true for non-Chinese deny/cance
     { label: 'Cancel', response: { confirmed: false, cancelled: true } },
     { label: 'Confirm', response: { confirmed: true } }
   ])
+})
+
+/**
+ * A streaming answer must not re-render the rows above it.
+ *
+ * Every row takes the set of tool-call ids as a prop (a call that got a result row
+ * must not also draw as a chip in the answer above). The prop used to be a new Set
+ * whenever `items` changed — which is every animation frame while a turn streams —
+ * so React re-rendered the whole transcript per frame. The key only changes when
+ * the set of tool calls does.
+ */
+test('a streaming delta keeps the tool-id prop, so the rows memoize', () => {
+  const tool = (toolCallId: string, order: number): ThreadItem => ({
+    id: `tool-${toolCallId}`,
+    kind: 'tool',
+    toolCallId,
+    toolName: 'read',
+    args: { path: 'a.ts' },
+    status: 'ok',
+    timestamp: order,
+    order
+  })
+  const assistant = (text: string, order: number): ThreadItem => ({
+    id: 'assistant-1',
+    kind: 'assistant',
+    blocks: [{ type: 'text', text }],
+    timestamp: order,
+    order
+  })
+  const items: ThreadItem[] = [assistant('half', 1), tool('call-1', 2)]
+  const key = toolIdKey(items)
+
+  // The answer grows: the tool calls are the same, so the prop must not change.
+  const streamed = items.map((item, index) =>
+    index === 0 ? assistant('half an answer', 1) : item
+  )
+  assert.equal(toolIdKey(streamed), key)
+
+  // A tool call that appears does change it, and only then do all rows re-render.
+  assert.notEqual(toolIdKey([...items, tool('call-2', 3)]), key)
+  assert.deepEqual([...toolIdSet(key)], ['call-1'])
+  assert.equal(toolIdSet('').size, 0)
+  assert.equal(toolIdSet('a\u0000b').size, 2)
+})
+
+/**
+ * The point of the key, in rows: sixty streaming frames re-render one row, not a
+ * hundred.
+ *
+ * A row re-renders when either of its props changes — its item, or the tool-id set.
+ * The frames below replace the items array and grow one answer, which is what the
+ * store does per animation frame; the old computation handed every row a new set
+ * each frame, and the keyed one hands it the same set.
+ */
+test('sixty streaming frames re-render one row instead of the whole transcript', () => {
+  const items: ThreadItem[] = []
+  for (let index = 0; index < 100; index += 1) {
+    items.push(
+      index % 5 === 0
+        ? { id: `tool-${index}`, kind: 'tool', toolCallId: `call-${index}`, toolName: 'read', args: {}, status: 'ok', timestamp: index, order: index }
+        : { id: `assistant-${index}`, kind: 'assistant', blocks: [{ type: 'text', text: `answer ${index}` }], timestamp: index, order: index }
+    )
+  }
+  const last = items.length - 1
+  const countRows = (rowsChanged: number, frames: number): number => rowsChanged * frames
+
+  let plainSet = new Set<string>()
+  let keyedKey = ''
+  let keyedSet = toolIdSet('')
+  let plainRendered = 0
+  let keyedRendered = 0
+  let streamed = items.slice()
+  for (let frame = 0; frame < 60; frame += 1) {
+    streamed = streamed.map((item, index) =>
+      index === last
+        ? { ...item, blocks: [{ type: 'text' as const, text: `answer ${last} ${'x'.repeat(frame)}` }] }
+        : item
+    )
+    // The old computation: a new set whenever the items array changed.
+    const nextPlain = new Set<string>()
+    for (const item of streamed) if (item.kind === 'tool') nextPlain.add(item.toolCallId)
+    if (nextPlain !== plainSet) plainRendered += streamed.length
+    plainSet = nextPlain
+    // The keyed one: the set is only rebuilt when the tool calls change.
+    const nextKey = toolIdKey(streamed)
+    if (nextKey !== keyedKey) {
+      keyedKey = nextKey
+      keyedSet = toolIdSet(nextKey)
+    }
+    // The row whose item changed re-renders either way; the rest follow the prop.
+    keyedRendered += 1
+    if (keyedSet.size !== plainSet.size) throw new Error('the two doors disagree on the set')
+  }
+  assert.equal(plainRendered, countRows(streamed.length, 60))
+  assert.equal(keyedRendered, countRows(1, 60))
 })

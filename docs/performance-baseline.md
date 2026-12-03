@@ -333,6 +333,16 @@ client ("已省略较早的对话记录").
 
 Instrument: `scripts/perf/remote-render.mjs`.
 
+**A streaming answer re-renders one row, not the transcript.** Every row takes the
+set of the transcript's tool-call ids as a prop — a call that got its own result row
+must not also draw as a chip in the answer above it. That set used to be rebuilt
+whenever `items` changed, and `items` changes on every animation frame while a turn
+streams: every row received a new prop and re-rendered at 60 frames per second, on
+a phone. The prop now follows a key that only changes when a tool call appears or
+disappears (`src/remote/src/lib/tool-ids.ts`), so the rows' `memo` holds and a
+delta re-renders the one row it belongs to. `tests/remote-session-state.test.ts`
+pins the invariant: growing an answer keeps the key, adding a tool call changes it.
+
 ## Smaller things, measured once
 
 - The composer draft snapshot is not a suspect: a 2.9 MB blob with twenty
