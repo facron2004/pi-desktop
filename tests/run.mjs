@@ -54,6 +54,7 @@ const suites = [
   'git-status.test.ts',
   'git-history-cache.test.ts',
   'git-diff-cache.test.ts',
+  'file-search.test.ts',
   'git-log.test.ts',
   'diff-fold.test.ts',
   'session-rail.test.ts',

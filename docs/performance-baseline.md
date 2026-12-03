@@ -71,6 +71,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | re-opening the commit history / the log (refs unchanged) | 185–320 ms | **2–19 ms, 0 git processes** | **40–100x** |
 | re-opening a commit in the history (immutable) | 336–857 ms, 3–4 processes | **0 ms, 0 processes** | **∞** |
 | re-opening a changed file's diff (nothing changed since) | 358 ms, 2 processes | **2 ms, 0 processes** | **∞** |
+| the `@` menu: five keystrokes after one walk (2 400 files) | ~110 ms each, a walk each | **3–4 ms each, no walk** | **~30x per keystroke** |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
 it is the path a reader feels first. The instrument that holds it is
@@ -1170,6 +1171,32 @@ on its own — which is exactly why the counts are what the gate holds. Measured
 50 000 commits: **2.2–3.1x** (803–1352 ms against 257–604 ms), with a 3–6 s
 fixture build.
 
+
+### The `@` menu's walk
+
+The composer asks the main process for the project's files once per keystroke
+(debounced): `@comp` was five walks of the workspace — one `opendir` per directory
+and one check per entry, 100–300 ms on a project of a few thousand files here. The
+walk now lives in `src/main/file-search.ts`, and a walk that reached the end of the
+tree is **kept for fifteen seconds**, so the letters typed after it are answered in
+memory:
+
+| 2 400 files | reading |
+| --- | --- |
+| the `@` list itself (the walk) | 154 ms |
+| each of the five keystrokes after it | **3–4 ms, no walk** |
+| the same five without the kept list | ~110 ms each |
+| after `invalidateFileSearchWalk` (a project switch, a rename) | 108 ms, walks again |
+
+The empty query is what fills the list on purpose: a narrowed query stops at its
+ceiling, which is the fast case for a project too large to enumerate, and such a
+project is never kept (its walk was cut short, so the list would be a part of the
+project, not the project). The list is names for a picker, never the truth: a file
+created in the last few seconds may be missing until the reading expires.
+
+Instrument: `scripts/perf/file-search.mjs` (2 400 files: the walk, five keystrokes,
+and a forgotten walk). `tests/file-search.test.ts` pins the same counts, the path
+matching, the skipped directories and the cancellation record.
 ## Closed leads
 
 Each of these looked like a problem and was measured to be one. They are
@@ -1233,6 +1260,7 @@ times the measured headroom where only a number can be measured:
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
 | `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (25 ms with the parallel candidate scan), and 0 files read by a later query (8 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
+| `file-search` | the `@` menu per keystroke | one walk answers the next queries (5 keystrokes: 0 walks, 3–4 ms each), and a forgotten list walks again |
 | `file-diff` | one changed file's diff | the first read starts git, a second read of an unchanged file starts none, and an edit or a stage reads again (2 processes / 358 ms once, 0 / 2 ms after) |
 | `commit-read` | opening a commit in the history | the first read starts the git processes it needs, re-opening it starts none, and the kept reading is identical (3 processes / 336 ms once, 0 / 0 ms after; a file inside it 4 then 0) |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |

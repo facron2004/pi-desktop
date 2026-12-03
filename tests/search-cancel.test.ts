@@ -22,7 +22,12 @@ test('file search drops stale results on query changes and cleared searches stop
   assert.match(composer, /\.search\(mention\.query, 12, 'composer-mention'\)/)
   assert.match(composer, /if \(requestStarted\) void window\.pi\.fs\.search\('', 0, 'composer-mention'\)/)
   assert.match(ipc, /senderSearches\.set\(searchScope, token\)/)
-  assert.match(ipc, /if \(!root \|\| limit === 0\) return \{ entries: \[\], truncated: false \}/)
+  // The walk itself lives in `src/main/file-search.ts`: the handler passes the
+  // limit and the supersession through, and a zero limit is a cancellation record
+  // that walks nothing (it only supersedes the walk already running).
+  const fileSearch = read('src/main/file-search.ts')
+  assert.match(ipc, /return searchWorkspaceFiles\(root, [\s\S]*?\{[\s\S]*?limit,[\s\S]*?superseded[\s\S]*?\}\)/)
+  assert.match(fileSearch, /if \(options\.limit === 0\) return \{ entries: \[\], truncated: false \}/)
   assert.match(ipc, /latestTextSearches\.set\(event\.sender, token\)/)
   assert.match(ipc, /if \(typeof query !== 'string' \|\| query\.length > MAX_SEARCH_QUERY_LENGTH\) \{\s*return \{ hits: \[\], truncated: false \}\s*\}[\s\S]*?const needle = query\.trim\(\)\.toLowerCase\(\)[\s\S]*?if \(!root \|\| !needle\) return \{ hits: \[\], truncated: false \}/)
   assert.match(ipc, /readBoundedHandle\(\s*opened\.handle,\s*Math\.min\(MAX_FILE_BYTES, remainingBytes\),\s*\(totalRead\) => \{\s*bytesRead = totalRead/)

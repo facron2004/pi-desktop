@@ -306,6 +306,26 @@ const CHECKS = [
     }
   },
   {
+    name: 'file-search',
+    script: 'file-search.mjs',
+    budget: 'one walk answers the keystrokes after it, and a forgotten walk walks again',
+    baseline: '2 400 files: one walk (154 ms), then five keystrokes at 3–4 ms with no walk; a forgotten list walks again in 108 ms',
+    check: (data) => {
+      if (!data.first) return 'the file search did not run'
+      if (data.walkTotal !== 1) {
+        return `the first query and five keystrokes walked the project ${data.walkTotal} times`
+      }
+      if (data.reusedTotal !== 5) {
+        return `${data.reusedTotal} of five keystrokes were answered from the kept walk`
+      }
+      if (data.afterForget?.walks !== 1) return 'a query after forgetting the kept walk did not walk'
+      if (!(data.afterForget?.entries > 0)) {
+        return 'a narrowed query after forgetting the walk returned nothing'
+      }
+      return null
+    }
+  },
+  {
     name: 'commit-read',
     script: 'commit-read.mjs',
     budget: 'opening a commit starts git processes the first time and none after, and the kept reading is identical',

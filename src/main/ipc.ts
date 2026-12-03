@@ -173,6 +173,7 @@ import {
   warmSessionSearchIndexes
 } from './sessions'
 import { querySystemFonts } from './fonts'
+import { searchWorkspaceFiles } from './file-search'
 import { launchEditor } from './editor-launch'
 import { registerProviderIpc } from './providers/ipc'
 import { TerminalManager } from './terminal'
@@ -364,8 +365,6 @@ const MAX_SESSION_MARKDOWN_BYTES = 16 * 1024 * 1024
 const MAX_DIRECTORY_LIST_ENTRIES = 1_000
 /** Bound directory iteration even when most names are intentionally hidden. */
 const MAX_DIRECTORY_SCAN_ENTRIES = 10_000
-/** Bound whole-project name searches when a query has few or no matches. */
-const MAX_PROJECT_SEARCH_ENTRIES = 50_000
 /** Bound the file count and bytes read by a whole-project text search. */
 const MAX_TEXT_SEARCH_SCAN_ENTRIES = 10_000
 const MAX_TEXT_SEARCH_SCAN_BYTES = 64 * 1024 * 1024
@@ -2567,91 +2566,14 @@ export function registerIpc(context: IpcContext): void {
       return { entries: [], truncated: false }
     }
     const root = workspaceRoot(context)
-    // The separators are normalised, so "src/renderer" finds the folder on
-    // Windows as well.
-    const needle = typeof query === 'string' ? query.trim().toLowerCase().replace(/\\/g, '/') : ''
-    // An empty query lists the files of the project, which is what the
-    // composer shows when the user types "@" and has not narrowed it down.
-    // A zero limit is a cheap cancellation record used when a search field is
-    // cleared or unmounted; setting the token above still supersedes its walk.
-    if (!root || limit === 0) return { entries: [], truncated: false }
-    const requestedLimit = Number.isFinite(limit) ? Math.trunc(limit as number) : MAX_SEARCH_RESULTS
-    const ceiling = Math.min(Math.max(requestedLimit, 1), MAX_SEARCH_RESULTS)
-    const matched: Array<{ name: string; full: string }> = []
-    const base = path.resolve(root)
-    let scannedEntries = 0
-    let truncated = false
-    let stopWalk = false
-    // The composer debounces its own input, but a walk that already started
-    // keeps reading. A newer query stops the older one at its next entry.
-
-    // The walk awaits the disk, so the event loop keeps serving Pi events and
-    // other IPC while a large project is being walked.
-    const walk = async (dir: string, depth: number): Promise<void> => {
-      if (matched.length >= ceiling) {
-        truncated = true
-        stopWalk = true
-        return
-      }
-      if (depth > MAX_SEARCH_DEPTH) {
-        truncated = true
-        return
-      }
-      if (superseded()) return
-      let directory
-      try {
-        directory = await opendir(dir)
-      } catch {
-        truncated = true
-        return
-      }
-      try {
-        for await (const entry of directory) {
-          if (superseded()) return
-          if (scannedEntries >= MAX_PROJECT_SEARCH_ENTRIES) {
-            truncated = true
-            stopWalk = true
-            return
-          }
-          scannedEntries += 1
-          const full = path.join(dir, entry.name)
-          if (entry.isDirectory()) {
-            if (SEARCH_SKIP_DIRS.has(entry.name)) continue
-            await walk(full, depth + 1)
-            if (stopWalk || superseded()) return
-            continue
-          }
-          if (!entry.isFile()) continue
-          // The path is searched, not only the name, so "renderer" finds the
-          // files of the renderer and "readme" finds the README in a folder.
-          const relative = path.relative(base, full)
-          if (!relative.replace(/\\/g, '/').toLowerCase().includes(needle)) continue
-          matched.push({ name: entry.name, full })
-          if (matched.length >= ceiling) {
-            truncated = true
-            stopWalk = true
-            return
-          }
-        }
-      } catch {
-        truncated = true
-      }
-    }
-
-    await walk(base, 0)
-    if (superseded()) return { entries: [], truncated: false }
-    const results = await mapWithConcurrency(matched, SEARCH_STAT_CONCURRENCY, async ({ name, full }): Promise<FileEntry> => {
-      let size: number | undefined
-      try {
-        size = (await stat(full)).size
-      } catch {
-        size = undefined
-      }
-      return { name, path: full, kind: 'file', size }
+    if (!root) return { entries: [], truncated: false }
+    // The walk itself lives in `file-search.ts`: an empty query keeps the tree it
+    // read, so the letters typed after `@` are answered in memory instead of
+    // walking the project again (see that file).
+    return searchWorkspaceFiles(root, typeof query === 'string' ? query : '', {
+      limit,
+      superseded
     })
-    // The walk follows the disk, which has no order of its own.
-    results.sort((a, b) => a.path.localeCompare(b.path))
-    return { entries: results, truncated }
   })
 
   // Search what is inside the files, not only their names. The walk is the
