@@ -386,3 +386,60 @@ test('sixty streaming frames re-render one row instead of the whole transcript',
   assert.equal(plainRendered, countRows(streamed.length, 60))
   assert.equal(keyedRendered, countRows(1, 60))
 })
+
+/**
+ * A snapshot refresh repaints what changed, and only that.
+ *
+ * The server sends the whole conversation on every settle and every reconnect, and
+ * the projection builds new item objects for all of it. A row's key is its id and
+ * its props are the item, so an unchanged row must keep the object it had — that
+ * is what keeps the DOM, the markdown parse and the scroll position still.
+ */
+test('a snapshot refresh reuses every unchanged row', () => {
+  const conversation: AgentMessage[] = [
+    { role: 'user', content: 'question', timestamp: 1 },
+    { role: 'assistant', content: [{ type: 'text', text: 'answer' }], timestamp: 2, stopReason: 'stop' },
+    {
+      role: 'toolResult',
+      toolCallId: 'call-1',
+      toolName: 'read',
+      content: [{ type: 'text', text: 'file body' }],
+      timestamp: 3
+    }
+  ]
+  // A fresh parse of the same record is what a reconnect delivers.
+  const reparsed = (): AgentMessage[] => JSON.parse(JSON.stringify(conversation)) as AgentMessage[]
+
+  const first = restoreRemoteSessionItems(conversation, [], sessionKey, [])
+  const second = restoreRemoteSessionItems(reparsed(), [], sessionKey, first)
+  assert.deepEqual(second.map((item) => item.id), first.map((item) => item.id), 'ids survive a re-projection')
+  assert.equal(second.length, first.length)
+  for (let index = 0; index < first.length; index += 1) {
+    assert.equal(second[index], first[index], `row ${index} was rebuilt although it did not change`)
+  }
+
+  // One more message: the earlier rows are the same objects, the new one is new.
+  const grown = [...reparsed(), { role: 'user', content: 'next question', timestamp: 4 } as AgentMessage]
+  const third = restoreRemoteSessionItems(grown, [], sessionKey, second)
+  assert.equal(third.length, second.length + 1)
+  for (let index = 0; index < second.length; index += 1) {
+    assert.equal(third[index], second[index], `row ${index} was rebuilt when a message was appended`)
+  }
+  assert.notEqual(third[third.length - 1], second[second.length - 1])
+
+  // An edited answer is the row that changes; the others still reuse.
+  const edited = reparsed()
+  edited[1] = { ...edited[1], content: [{ type: 'text', text: 'answer changed' }] } as AgentMessage
+  const fourth = restoreRemoteSessionItems(edited, [], sessionKey, third)
+  assert.notEqual(fourth[1], third[1], 'the changed answer kept its old object')
+  assert.equal(fourth[0], third[0])
+  assert.equal(fourth[2], third[2])
+
+  // A tool result whose details changed is a changed row too.
+  const detailed = reparsed()
+  detailed[2] = { ...detailed[2], details: { bytes: 12 } } as AgentMessage
+  const fifth = restoreRemoteSessionItems(detailed, [], sessionKey, third)
+  assert.notEqual(fifth[2], third[2], 'a tool row with new details kept its old object')
+  assert.equal(fifth[0], third[0])
+  assert.equal(fifth[1], third[1])
+})

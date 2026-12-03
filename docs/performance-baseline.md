@@ -343,6 +343,20 @@ disappears (`src/remote/src/lib/tool-ids.ts`), so the rows' `memo` holds and a
 delta re-renders the one row it belongs to. `tests/remote-session-state.test.ts`
 pins the invariant: growing an answer keeps the key, adding a tool call changes it.
 
+**A snapshot refresh repaints one row, not the transcript.** The server sends the
+whole conversation on every settle and every reconnect, and the projection builds
+new item objects for all of it — and a row's key is its id, which a counter mints
+afresh each time, so the whole transcript was torn down and rebuilt (markdown
+parses, image decodes, the scroll position with it). The phone's projection now
+names items by their content (`idBase`, the option the subagent transcript already
+used), and `reuseUnchangedItems` hands every unchanged row the object it had after
+comparing what the row draws: text, blocks, status, result, and small `args` /
+`details` (a row whose details are over 32 KB is repainted rather than compared).
+A refresh that changed one message repaints one row, and an appended message is the
+only new key. `tests/remote-session-state.test.ts` pins it: a re-parse of the same
+record returns the same objects, a grown record reuses the prefix, and an edited
+answer or a tool result with new details is the row that changes.
+
 ## Smaller things, measured once
 
 - The composer draft snapshot is not a suspect: a 2.9 MB blob with twenty

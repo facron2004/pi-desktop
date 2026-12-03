@@ -282,6 +282,30 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const visible = document.visibilityState
     throw new Error(`${message}: ${JSON.stringify({ error: state.error, phase: state.run.phase, focus, modals, visible, tools })}`)
   }
+  /**
+   * A box read once the element's entrance animation has stopped.
+   *
+   * The hover card pops in from a slightly smaller scale, so a measurement taken
+   * the frame it appears reads 244px where the card settles at 248px. The checks
+   * below are about the settled card; on a loaded runner the animation is still
+   * running when `until` returns, which is what made this measurement fail once in
+   * a while on nothing. Wait until two animation frames agree on the rounded size
+   * (and give up after a second: a card that never settles is a real failure, and
+   * the checks then report the number they read).
+   */
+  const settleBox = async (element, timeout = 1000) => {
+    const started = performance.now()
+    let previous = -1
+    while (performance.now() - started < timeout) {
+      const box = element.getBoundingClientRect()
+      const width = Math.round(box.width)
+      if (width === previous) return box
+      previous = width
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }
+    return element.getBoundingClientRect()
+  }
+
   const store = window.__piDesktopStore
   await store.getState().updateSettings({ language: 'en', terminalShell: 'cmd' })
   const passed = []
@@ -3193,7 +3217,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     sessionValues[1] && !/\.jsonl$/i.test(sessionValues[1]) && !/[\\/]\.pi[\\/]agent[\\/]sessions[\\/]/i.test(sessionValues[1]),
     `The conversation card points at the transcript file: ${sessionValues[1]}`
   )
-  const sessionTipBox = sessionTip.getBoundingClientRect()
+  const sessionTipBox = await settleBox(sessionTip)
   const hoveredBox = hoveredSession.getBoundingClientRect()
   check(sessionTipBox.width > 0 && sessionTipBox.height > 0, 'The conversation hover card has no size')
   // A fixed, compact card: it must not grow with the title or with whatever the
