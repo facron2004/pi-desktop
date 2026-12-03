@@ -579,6 +579,52 @@ Instrument: `scripts/perf/session-list.mjs` also lists a 6 000-conversation
 library twice and holds **counts**: the second listing reads no file and resolves
 no path. Both are counts, so they do not move with the runner's load.
 
+### The real library, measured
+
+Every number above was measured on a synthetic library, because an instrument
+has to be reproducible. The developer's own store is the other check: **156
+conversations, 251 MB**, seven of them between 18 and 56 MB. The listing against
+that store:
+
+| | |
+| --- | --- |
+| a cold listing (every conversation parsed) | 608 ms |
+| a launch with the saved index | **43 ms** |
+| the same listing again in the process | 32 ms |
+| conversations parsed by the indexed listing | 0 |
+
+So the index is worth **14x** on the listing a real library actually pays for,
+and the launch's conversation cost is now under a frame's worth of work.
+
+The same store shows where the remaining waits are, and they are not on the
+listing anymore:
+
+| path (156 conversations, 251 MB) | measured |
+| --- | --- |
+| the Usage page's totals, cold (and again after the in-memory cache was full) | **1.9 s / 2.7 s** |
+| a content search that misses (reads every conversation) | **1.8 s** |
+| a content search that hits | 0.56 s |
+| a repeated search of the same library | 1.0 s |
+| opening the largest conversation (56 MB, newest 24 MB window) | 85 ms, 168 messages, history truncated |
+| opening it again from the cache | 79 ms |
+
+The two that are seconds are the same shape the listing had: work that is
+redone because it was not kept.
+
+- **The Usage totals read the whole library on every open.** The usage cache is
+  in memory and bounded by 32 MB of source bytes, so a 251 MB library keeps
+  almost none of it. The per-file reading (tokens, models, periods) is keyed by
+  identity, mtime and size like the metadata, so it can be kept across launches
+  the same way the conversation index is. Instrument: none yet; this number is
+  a one-off measurement of the real store.
+- **The content search indexes only conversations over 8 MB.**
+  `session-search-index/` already keeps an extracted-text sidecar per large
+  conversation, and it is what makes the seven big files affordable. The 149
+  smaller ones (50 MB together) are parsed from JSONL on every launch, which is
+  the second of the two seconds above. Lowering the threshold would put their
+  extracted text on disk too; the sidecar already carries the identity, size and
+  mtime it is validated against.
+
 ### The conversation list after every turn
 
 When a turn settles, the renderer refreshes the conversation list, and that list
