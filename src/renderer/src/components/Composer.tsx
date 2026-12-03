@@ -90,6 +90,11 @@ interface MentionMatch {
 const EMPTY_IMAGES: ComposerDraftImage[] = []
 const EMPTY_FILES: ComposerDraftFile[] = []
 const EMPTY_HISTORY: string[] = []
+const REFERENCE_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i
+
+export function isReferenceImagePath(filePath: string): boolean {
+  return REFERENCE_IMAGE_EXT.test(filePath.trim())
+}
 
 /** What each task mode asks the user to type, so the box says what the mode does. */
 const MODE_COMPOSER_PROMPTS: Partial<Record<AgentMode, string>> = {
@@ -456,6 +461,18 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       return
     }
     const targetKey = draftKeyRef.current
+    const currentImages = readTargetDraft(targetKey).images
+    let referenceTooLarge = false
+    if (detail.referenceImage?.data && detail.referenceImage?.mimeType) {
+      const refData = detail.referenceImage.data
+      if (!currentImages.some((item) => item.data === refData)) {
+        const bytes = imageByteLength(refData)
+        const committed = sumImageBytes(currentImages)
+        if (bytes > 0 && (bytes > MAX_IMAGE_DATA_BYTES || committed + bytes > MAX_COMPOSER_IMAGE_BYTES)) {
+          referenceTooLarge = true
+        }
+      }
+    }
     patchDraft(targetKey, (prev) => {
       const baseOptions = prev.image ?? defaultImageOptions()
       const nextOptions: ComposerImageOptions = {
@@ -495,9 +512,12 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
         text: detail.prompt && detail.prompt.trim() ? detail.prompt : prev.text
       }
     })
+    if (referenceTooLarge) {
+      useAppStore.getState().showToast(t('Image is too large to attach'), 'warning')
+    }
     setHistoryIndex(-1)
     focusComposer()
-  }, [defaultImageOptions, exitImageMode, focusComposer, patchDraft, setHistoryIndex])
+  }, [defaultImageOptions, exitImageMode, focusComposer, patchDraft, readTargetDraft, setHistoryIndex, t])
 
   const setText = useCallback(
     (next: string | ((current: string) => string), targetKey = draftKeyRef.current) => {
@@ -1589,9 +1609,11 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     }
   }
 
-  const pickFiles = useCallback(async () => {
+  const pickFiles = useCallback(async (options?: { imagesOnly?: boolean }) => {
+    const imagesOnly = options?.imagesOnly === true
     const targetKey = draftKeyRef.current
     bumpPendingAdds(targetKey, 1)
+    let reservedBytes = 0
     try {
       const committedBytes = sumImageBytes(readTargetDraft(targetKey).images)
       const pendingBytes = pendingBytesByKeyRef.current.get(targetKey) ?? 0
@@ -1602,17 +1624,30 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       )
       const pickedImages: ComposerDraftImage[] = []
       const pickedFiles: ComposerDraftFile[] = []
+      let skippedNonImage = false
+      let skippedOversizedImage = false
       for (const item of picked) {
         if (item.kind === 'path') {
+          if (imagesOnly) {
+            if (isReferenceImagePath(item.path)) skippedOversizedImage = true
+            else skippedNonImage = true
+            continue
+          }
           pickedFiles.push(makeComposerFile(item.path))
           continue
         }
         const byteSize = imageByteLength(item.data)
-        if (!reserveImageBytes(byteSize, targetKey)) {
-          if (item.path) pickedFiles.push(makeComposerFile(item.path))
+        if (byteSize > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(byteSize, targetKey)) {
+          if (imagesOnly) {
+            skippedOversizedImage = true
+          } else if (item.path) {
+            pickedFiles.push(makeComposerFile(item.path))
+          } else {
+            skippedOversizedImage = true
+          }
           continue
         }
-        releaseReservedBytes(byteSize, targetKey)
+        reservedBytes += byteSize
         pickedImages.push(
           makeDraftImage(
             item.data,
@@ -1626,9 +1661,15 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       if (pickedFiles.length) {
         setFiles((current) => mergeComposerFiles(current, pickedFiles), targetKey)
       }
+      if (skippedOversizedImage) {
+        useAppStore.getState().showToast(t('Image is too large to attach'), 'warning')
+      } else if (skippedNonImage) {
+        useAppStore.getState().showToast(t('Only image files can be added as references'), 'warning')
+      }
     } catch {
-      useAppStore.getState().showToast('Could not add files', 'error')
+      useAppStore.getState().showToast(t('Could not add files'), 'error')
     } finally {
+      if (reservedBytes > 0) releaseReservedBytes(reservedBytes, targetKey)
       bumpPendingAdds(targetKey, -1)
     }
   }, [
@@ -1639,7 +1680,8 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     reserveImageBytes,
     releaseReservedBytes,
     setImages,
-    setFiles
+    setFiles,
+    t
   ])
 
   const insertMenuCommand = useCallback(
@@ -1932,7 +1974,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
                   <span className="composer__image-ref" key={attached.id}>
                     <ImageButton
                       src={`data:${attached.mimeType};base64,${attached.data}`}
-                      alt="reference"
+                      alt={t('Reference image')}
                       inline={{ data: attached.data, mimeType: attached.mimeType }}
                     />
                     <button
@@ -1949,7 +1991,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
                 <button
                   type="button"
                   className="composer__image-ref-add"
-                  onClick={() => void pickFiles()}
+                  onClick={() => void pickFiles({ imagesOnly: true })}
                   disabled={!canCompose || addingFiles}
                   aria-busy={addingFiles || undefined}
                   title={t('Reference')}
@@ -2328,22 +2370,24 @@ function ImageModelPicker({
           <button
             type="button"
             className="popover__item"
-            role="menuitem"
+            role="menuitemradio"
+            aria-checked={!value}
             onClick={() => { onChange({ model: '' }); close() }}
           >
             <span className="popover__item-text">{t('Gateway default')}</span>
-            {!value ? <Check size={14} /> : null}
+            {!value ? <Check size={14} aria-hidden="true" /> : null}
           </button>
           {IMAGE_MODELS.map((id) => (
             <button
               key={id}
               type="button"
               className="popover__item"
-              role="menuitem"
+              role="menuitemradio"
+              aria-checked={value === id}
               onClick={() => { onChange({ model: id }); close() }}
             >
               <span className="popover__item-text">{imageModelName(id)}</span>
-              {value === id ? <Check size={14} /> : null}
+              {value === id ? <Check size={14} aria-hidden="true" /> : null}
             </button>
           ))}
         </div>
@@ -2369,11 +2413,13 @@ function ImageParamsPicker({
       align="left"
       width={480}
       className="image-params-popover"
+      focusPanel
       renderTrigger={({ open, toggle }) => (
         <button
           type="button"
           className="model-chip composer__image-chip composer__image-chip--params"
           data-active={open || undefined}
+          aria-haspopup="dialog"
           aria-expanded={open}
           title={t('Image size and quality')}
           onClick={toggle}
@@ -2391,7 +2437,7 @@ function ImageParamsPicker({
       )}
     >
       {() => (
-        <div className="image-params">
+        <div className="image-params" role="dialog" aria-label={t('Image size and quality')}>
           <div className="image-params__section">
             <div className="image-params__label">{t('Ratio')}</div>
             <div className="image-params__ratios">

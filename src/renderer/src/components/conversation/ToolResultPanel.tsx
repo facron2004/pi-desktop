@@ -22,6 +22,29 @@ const DiffView = lazy(() => import('../DiffView').then((m) => ({ default: m.Diff
 /** Result characters shown before the "show more" control. */
 export const RESULT_PREVIEW = 1200
 
+const KNOWN_TOOL_ERROR_PREFIXES = [
+  'Image generation',
+  'Image gateway HTTP',
+  'Could not reach the image gateway',
+  'Image prompt ',
+  'Unsupported image type:',
+  'Output directory escapes the project',
+  'Refusing to write outside the project',
+  'The gateway returned no images',
+  'Extension error:',
+  'Retry failed:'
+]
+
+/** Translate app-owned tool errors while leaving raw command output untouched. */
+export function localizeToolError(text: string, t: (text: string) => string): string {
+  const trimmed = text.trim()
+  if (!trimmed) return text
+  if (KNOWN_TOOL_ERROR_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
+    return t(trimmed)
+  }
+  return text
+}
+
 export interface ToolResultPanelProps {
   item: ToolItem
   /** The card owns the caret; when false the panel renders nothing. */
@@ -135,7 +158,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
   return (
     <div className="tool__body">
       {item.status === 'error' && visibleResult ? (
-        <LogOutput text={visibleResult} className="tool__error" />
+        <LogOutput text={localizeToolError(visibleResult, t)} className="tool__error" />
       ) : null}
 
       {imagePrompt && !hideImagePrompt ? (

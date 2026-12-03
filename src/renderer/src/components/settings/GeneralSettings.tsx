@@ -91,6 +91,13 @@ interface GeneralSettingsProps {
   onResetPiPath?: () => void
 }
 
+function stripIpcError(raw: string): string {
+  return raw
+    .replace(/^Error invoking remote method '[^']*':\s*/i, '')
+    .replace(/^Error:\s*/i, '')
+    .trim()
+}
+
 export function GeneralSettings(_props: GeneralSettingsProps = {}) {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
@@ -117,8 +124,9 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
         await updateSettings({ externalChatFolder: selected })
         showToast(t('Settings saved'))
       }
-    } catch {
-      showToast(t('Could not pick directory'), 'error')
+    } catch (error) {
+      const message = error instanceof Error ? stripIpcError(error.message) : ''
+      showToast(t(message || 'Could not pick directory'), 'error')
     }
   }
 
@@ -237,7 +245,7 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           </div>
           <SettingsIconSelect
             label={t('Language')}
-            value={settings.language ?? 'zh-CN'}
+            value={settings.language ?? 'en'}
             icons={{}}
             className="settings-icon-select--language"
             onChange={(value) => void updateSettings({ language: value as 'zh-CN' | 'en' })}

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Ban,
   ChevronRight,
@@ -22,7 +22,7 @@ import { readToolFull, readToolOpen, writeToolFull, writeToolOpen } from '../lib
 import { useConversationValue } from '../hooks/useConversationValue'
 import { CopyButton } from './conversation/CopyButton'
 import { ImageButton, inlineOfDataUrl } from './Lightbox'
-import { ToolResultPanel } from './conversation/ToolResultPanel'
+import { localizeToolError, ToolResultPanel } from './conversation/ToolResultPanel'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { runInTerminal } from './conversation/tool-actions'
 import { useT } from '../lib/i18n'
@@ -294,7 +294,7 @@ export const ToolCard = memo(function ToolCard({
 
   if (presentation === 'link') {
     const failure = state === 'error' && result.length <= 180 ? result.trim() : ''
-    const failurePreview = /^[^\r\n]+$/.test(failure) ? failure : ''
+    const failurePreview = /^[^\r\n]+$/.test(failure) ? localizeToolError(failure, t) : ''
     const targetText = failurePreview || linkText
     return (
       <ErrorBoundary inline scope="tool card">
@@ -517,28 +517,66 @@ function GeneratedImageStrip({ item, target }: { item: ToolItem; target: 'main' 
       : []
   }, [details])
   const [previews, setPreviews] = useState<Record<string, string>>({})
+  const [failed, setFailed] = useState<Record<string, boolean>>({})
+  const [retrying, setRetrying] = useState<Record<string, boolean>>({})
+  const [retryToken, setRetryToken] = useState(0)
+  const previewsRef = useRef(previews)
+  previewsRef.current = previews
 
   useEffect(() => {
     let cancelled = false
-    const missing = paths.filter((path) => !previews[path])
+    const missing = paths.filter((path) => !previewsRef.current[path])
     if (!missing.length) return
     void Promise.all(
       missing.map(async (path) => {
         const data = await window.pi.fs.readImageDataUrl(path).catch(() => null)
-        return data ? ([path, data] as const) : null
+        return [path, data] as const
       })
     ).then((entries) => {
       if (cancelled) return
-      const found = entries.filter((entry): entry is readonly [string, string] => entry !== null)
+      const found: [string, string][] = []
+      const failedNow: string[] = []
+      for (const [path, data] of entries) {
+        if (data) found.push([path, data])
+        else failedNow.push(path)
+      }
       if (found.length) {
         setPreviews((current) => ({ ...current, ...Object.fromEntries(found) }))
       }
+      setFailed((current) => {
+        const next = { ...current }
+        let changed = false
+        for (const [path] of found) {
+          if (next[path]) {
+            delete next[path]
+            changed = true
+          }
+        }
+        for (const path of failedNow) {
+          if (!next[path]) {
+            next[path] = true
+            changed = true
+          }
+        }
+        return changed ? next : current
+      })
+      setRetrying((current) => {
+        if (!Object.keys(current).length) return current
+        const next = { ...current }
+        for (const [path] of entries) delete next[path]
+        return next
+      })
     })
     return () => { cancelled = true }
-  }, [paths])
+  }, [paths, retryToken])
 
-  const loaded = paths.filter((path) => previews[path])
-  if (!loaded.length) {
+  const retryPath = (path: string) => {
+    setRetrying((current) => ({ ...current, [path]: true }))
+    setRetryToken((token) => token + 1)
+  }
+
+  const visible = paths.filter((path) => Boolean(previews[path] || failed[path]))
+  if (!visible.length) {
     if (item.status === 'running') {
       const rawCount = Number(item.args?.n)
       const count = Number.isFinite(rawCount) ? Math.min(4, Math.max(1, Math.round(rawCount))) : 1
@@ -556,10 +594,33 @@ function GeneratedImageStrip({ item, target }: { item: ToolItem; target: 'main' 
     return null
   }
   return (
-    <div className="tool__images" data-count={loaded.length}>
-      {loaded.map((path) => {
+    <div className="tool__images" data-count={visible.length}>
+      {visible.map((path) => {
         const src = previews[path]
         const name = basename(path)
+        if (!src) {
+          const busy = Boolean(retrying[path])
+          return (
+            <div className="tool__image-placeholder tool__image-placeholder--error" key={path} role="alert">
+              <CircleAlert size={14} aria-hidden="true" />
+              <span>{t('This image could not be loaded.')}</span>
+              {name ? (
+                <span className="tool__image-placeholder-name" title={path}>
+                  {name}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={busy}
+                aria-busy={busy || undefined}
+                onClick={() => retryPath(path)}
+              >
+                {t('Try again')}
+              </button>
+            </div>
+          )
+        }
         return (
           <div className="tool__image-item" key={path}>
             <ImageButton

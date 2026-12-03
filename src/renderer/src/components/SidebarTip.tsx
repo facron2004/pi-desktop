@@ -247,9 +247,8 @@ export function useHoverTip<T>(): {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      // The card is the topmost thing while it is up, so it consumes the key:
-      // an unmarked Escape would reach the composer and stop a running agent.
-      event.preventDefault()
+      // Consume Escape only while the card is on screen, not during the hover delay.
+      if (tipRef.current) event.preventDefault()
       dismiss()
     }
 

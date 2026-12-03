@@ -23,6 +23,22 @@ function UsageHint({ text }: { text: string }) {
       y: rect.bottom + 8
     })
   }
+  useEffect(() => {
+    if (!tip) return
+    const dismiss = () => setTip(null)
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setTip(null)
+    }
+    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [tip])
   return (
     <>
       <span
@@ -83,11 +99,14 @@ export function UsageSettings() {
   const piState = useAppStore((state) => state.piState)
   const setAutoCompaction = useAppStore((state) => state.setAutoCompaction)
   const setAutoRetry = useAppStore((state) => state.setAutoRetry)
+  const showToast = useAppStore((state) => state.showToast)
   const t = useT()
 
   const [usageStats, setUsageStats] = useState<AggregatedUsageStats | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [savingAutoCompaction, setSavingAutoCompaction] = useState(false)
+  const [savingAutoRetry, setSavingAutoRetry] = useState(false)
   const [selectedPeriod, setSelectedPeriod] = useState<'today' | 'week' | 'month' | 'allTime'>('today')
   const [hoveredDay, setHoveredDay] = useState<{
     day: DailyUsageStat
@@ -104,6 +123,53 @@ export function UsageSettings() {
     x: number
     y: number
   } | null>(null)
+
+  const hasFloatingTip = hoveredDay !== null || hoveredModel !== null
+  useEffect(() => {
+    if (!hasFloatingTip) return
+    const dismiss = () => {
+      setHoveredDay(null)
+      setHoveredModel(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      dismiss()
+    }
+    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [hasFloatingTip])
+
+  const handleToggleAutoCompaction = async (value: boolean) => {
+    if (savingAutoCompaction) return
+    setSavingAutoCompaction(true)
+    try {
+      await setAutoCompaction(value)
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : 'Could not update setting'
+      showToast(t(message), 'error')
+    } finally {
+      setSavingAutoCompaction(false)
+    }
+  }
+
+  const handleToggleAutoRetry = async (value: boolean) => {
+    if (savingAutoRetry) return
+    setSavingAutoRetry(true)
+    try {
+      await setAutoRetry(value)
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : 'Could not update setting'
+      showToast(t(message), 'error')
+    } finally {
+      setSavingAutoRetry(false)
+    }
+  }
 
   const loadStats = useCallback(async () => {
     setLoading(true)
@@ -413,29 +479,40 @@ export function UsageSettings() {
                 <div className="usage-model-chart__columns">
                   {usageStats.byModel.map((m, index) => {
                     const share = Math.min(100, (m.totalTokens / modelTotal) * 100)
+                    const labelParts = [
+                      m.model,
+                      `${t('Total tokens')}: ${formatUsageTokens(m.totalTokens)}`,
+                      `${t('Share')}: ${share.toFixed(1)}%`,
+                      `${t('Turns')}: ${m.messageCount}`,
+                      ...(m.cost > 0 ? [`${t('Cost')}: ${formatCost(m.cost)}`] : [])
+                    ]
+                    const showModelTip = (target: HTMLElement) => {
+                      const bar = target.querySelector<HTMLElement>('.usage-model-chart__bar')
+                      const anchor = (bar ?? target).getBoundingClientRect()
+                      setHoveredModel({
+                        stat: m,
+                        share,
+                        series: index % 6,
+                        x: Math.min(
+                          Math.max(anchor.left + anchor.width / 2, 150),
+                          window.innerWidth - 150
+                        ),
+                        // The bubble hangs above the bar; the floor keeps a tall
+                        // bar from pushing it past the top of the window.
+                        y: Math.max(124, anchor.top - 10)
+                      })
+                    }
                     return (
                       <div
                         key={m.model}
                         className="usage-model-chart__column"
-                        onMouseEnter={(event) => {
-                          const bar = event.currentTarget.querySelector<HTMLElement>(
-                            '.usage-model-chart__bar'
-                          )
-                          const anchor = (bar ?? event.currentTarget).getBoundingClientRect()
-                          setHoveredModel({
-                            stat: m,
-                            share,
-                            series: index % 6,
-                            x: Math.min(
-                              Math.max(anchor.left + anchor.width / 2, 150),
-                              window.innerWidth - 150
-                            ),
-                            // The bubble hangs above the bar; the floor keeps a tall
-                            // bar from pushing it past the top of the window.
-                            y: Math.max(124, anchor.top - 10)
-                          })
-                        }}
+                        tabIndex={0}
+                        role="img"
+                        aria-label={labelParts.join(' · ')}
+                        onMouseEnter={(event) => showModelTip(event.currentTarget)}
                         onMouseLeave={() => setHoveredModel(null)}
+                        onFocus={(event) => showModelTip(event.currentTarget)}
+                        onBlur={() => setHoveredModel(null)}
                       >
                         <div className="usage-model-chart__bar-area">
                           <div
@@ -505,8 +582,9 @@ export function UsageSettings() {
           </div>
           <Switch
             checked={piState?.autoCompactionEnabled !== false}
-            onChange={(value) => void setAutoCompaction(value)}
+            onChange={(value) => void handleToggleAutoCompaction(value)}
             label={t('Compact automatically')}
+            disabled={savingAutoCompaction}
           />
         </div>
         <div className="settings-item-row">
@@ -516,8 +594,9 @@ export function UsageSettings() {
           </div>
           <Switch
             checked={piState?.autoRetryEnabled !== false}
-            onChange={(value) => void setAutoRetry(value)}
+            onChange={(value) => void handleToggleAutoRetry(value)}
             label={t('Retry automatically')}
+            disabled={savingAutoRetry}
           />
         </div>
       </SettingsGroup>
