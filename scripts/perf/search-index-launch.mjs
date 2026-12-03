@@ -42,6 +42,7 @@ const {
   configureSessionSearchIndex,
   getSessionSearchIndexCacheStats,
   getSessionSearchTextCacheStats,
+  warmRemainingSessionSearchIndexes,
   warmSessionSearchIndexes
 } = require(bundle)
 
@@ -164,6 +165,33 @@ const warmedDirect = await (async () => {
 const warmedSame = JSON.stringify(allHits(warmedFirst.value)) === JSON.stringify(allHits(warmedDirect))
 configureSessionSearchIndex(null)
 
+// The rest of the library, in the background: the launch's first page covers the
+// newest twelve conversations, and the background pages cover the ones after them.
+// A larger library otherwise builds every older sidecar inside the reader's first
+// query — on the real 156-conversation library that is 700 ms.
+const deepDir = path.join(out, 'search-index-deep')
+const deepMetas = []
+for (const folder of readdirSync(library)) {
+  const folderPath = path.join(library, folder)
+  if (!statSync(folderPath).isDirectory()) continue
+  for (const name of readdirSync(folderPath)) {
+    const file = path.join(folderPath, name)
+    deepMetas.push({ file, updatedAt: statSync(file).mtimeMs })
+  }
+}
+configureSessionSearchIndex(deepDir)
+// The pages wait on timers that do not hold a process open (that is the point for
+// the app), so this instrument keeps its own loop alive while it awaits them.
+const keepAlive = setInterval(() => {}, 1_000)
+const deep = await time(() => warmRemainingSessionSearchIndexes(deepMetas, [library]))
+clearInterval(keepAlive)
+const deepSidecars = readdirSync(deepDir).length
+clearSessionCache()
+const deepScansBefore = getSessionSearchTextCacheStats().reads
+const deepFirst = await time(() => searchSessions(needle, 30, { sessionRoots: [library] }))
+const deepFirstScans = getSessionSearchTextCacheStats().reads - deepScansBefore
+const deepSame = JSON.stringify(allHits(deepFirst.value)) === JSON.stringify(allHits(direct))
+configureSessionSearchIndex(null)
 console.log(
   JSON.stringify(
     {
@@ -182,7 +210,12 @@ console.log(
       warmSidecars,
       warmedFirstMs: Math.round(warmedFirst.ms),
       warmedFirstScans,
-      warmedSame
+      warmedSame,
+      deepMs: Math.round(deep.ms),
+      deepSidecars,
+      deepFirstMs: Math.round(deepFirst.ms),
+      deepFirstScans,
+      deepSame
     },
     null,
     2
@@ -224,5 +257,7 @@ console.log(
     `the next query opens no sidecar (${Math.round(repeated.ms)} ms, ${cachedSnapshots} kept), ` +
     `the warm builds ${warmSidecars} sidecars in ${Math.round(warm.ms)} ms and its first query reads no ` +
     `conversation (${Math.round(warmedFirst.ms)} ms), ` +
+    `the pages after it build the other ${deepSidecars - warmSidecars} sidecars in ${Math.round(deep.ms)} ms ` +
+    `so the first query reads no conversation either (${Math.round(deepFirst.ms)} ms), ` +
     `and every search returns exactly the direct scan's ${direct.length} hit(s)`
 )

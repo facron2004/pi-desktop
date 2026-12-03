@@ -877,6 +877,12 @@ export function configureSessionSearchIndex(dir: string | null): void {
 /** How many conversations a launch warms, and how much source that may read. */
 const MAX_WARMED_SEARCH_INDEX_FILES = 12
 const MAX_WARMED_SEARCH_INDEX_SOURCE_BYTES = 24 * 1024 * 1024
+/** Conversations one background page builds before it yields the process. */
+const SEARCH_WARM_PAGE_FILES = 3
+/** How long a background page waits before the next one (a gentle pace). */
+const SEARCH_WARM_PAGE_DELAY_MS = 120
+/** How many conversations the background pages cover after a launch. */
+const MAX_BACKGROUND_WARMED_SEARCH_INDEX_FILES = 240
 let searchIndexWarmGeneration = 0
 let searchIndexWarmStarted = false
 
@@ -892,6 +898,73 @@ let searchIndexWarmStarted = false
  * budget) and yields between conversations, so it cannot become a launch-long
  * stall; a second call in the same launch does nothing.
  */
+/**
+ * Build one conversation's sidecar if it is missing or stale.
+ *
+ * The launch's warm and the background pages share this: both open the session
+ * file through the verified gate, check the handle is still the named file, and
+ * ask `ensureSearchIndex` to write the sidecar. Returns whether it built one.
+ */
+async function warmOneSearchIndex(
+  file: string,
+  sessionRoots: readonly string[],
+  isCancelled: () => boolean
+): Promise<boolean> {
+  try {
+    const stats = await stat(file)
+    if (!stats.isFile() || stats.size <= SEARCH_INDEX_MIN_SOURCE_BYTES) return false
+    const indexPath = searchIndexPath(file)
+    if (!indexPath) return false
+    const identity = fileIdentity(stats)
+    const cached = searchIndexCache.get(indexPath)
+    if (
+      cached &&
+      cached.identity === identity &&
+      cached.sourceSize === stats.size &&
+      cached.mtime === stats.mtimeMs
+    ) {
+      return false
+    }
+    const opened = await openSessionFile(file, sessionRoots)
+    if (!opened) return false
+    try {
+      if (isCancelled()) return false
+      const openedStats = await opened.handle.stat()
+      const openedIdentity = fileIdentity(openedStats)
+      const target = opened.target
+      const sourceIsCurrent = async (): Promise<boolean> => {
+        try {
+          const named = await stat(target)
+          return (
+            named.isFile() &&
+            named.nlink === 1 &&
+            fileIdentity(named) === openedIdentity &&
+            named.size === openedStats.size &&
+            named.mtimeMs === openedStats.mtimeMs
+          )
+        } catch {
+          return false
+        }
+      }
+      await ensureSearchIndex(
+        file,
+        openedIdentity,
+        openedStats.size,
+        openedStats.mtimeMs,
+        Math.max(openedStats.size, MAX_META_HEAD_BYTES) + MAX_SEARCH_INDEX_FILE_BYTES,
+        opened.handle,
+        sourceIsCurrent
+      )
+      return true
+    } finally {
+      await opened.handle.close().catch(() => {})
+    }
+  } catch {
+    /* a sidecar that cannot be built is a query's problem, not the launch's */
+    return false
+  }
+}
+
 export async function warmSessionSearchIndexes(
   metas: readonly { file?: unknown; updatedAt?: unknown }[],
   sessionRoots: readonly string[] = resolveSessionRoots()
@@ -908,67 +981,72 @@ export async function warmSessionSearchIndexes(
     // Newest first: a search visits the newest conversations first and stops at
     // its hit ceiling, so those are the sidecars it needs.
     .sort((left, right) => right.updatedAt - left.updatedAt)
+  const cancelled = () => generation !== searchIndexWarmGeneration
   let budget = MAX_WARMED_SEARCH_INDEX_SOURCE_BYTES
   let built = 0
   for (const entry of candidates) {
-    if (generation !== searchIndexWarmGeneration || built >= MAX_WARMED_SEARCH_INDEX_FILES) return
+    if (cancelled() || built >= MAX_WARMED_SEARCH_INDEX_FILES) return
     try {
       const stats = await stat(entry.file)
-      if (!stats.isFile() || stats.size <= SEARCH_INDEX_MIN_SOURCE_BYTES) continue
       // A conversation larger than what is left of the budget is left to the
       // query: warming one 40 MB session would spend the whole allowance.
+      if (!stats.isFile() || stats.size <= SEARCH_INDEX_MIN_SOURCE_BYTES) continue
       if (stats.size > budget) continue
-      const indexPath = searchIndexPath(entry.file)
-      if (!indexPath) return
-      const identity = fileIdentity(stats)
-      const cached = searchIndexCache.get(indexPath)
-      if (
-        cached &&
-        cached.identity === identity &&
-        cached.sourceSize === stats.size &&
-        cached.mtime === stats.mtimeMs
-      ) {
-        continue
-      }
-      const opened = await openSessionFile(entry.file, sessionRoots)
-      if (!opened) continue
-      try {
-        if (generation !== searchIndexWarmGeneration) return
-        const openedStats = await opened.handle.stat()
-        const openedIdentity = fileIdentity(openedStats)
-        const target = opened.target
-        const sourceIsCurrent = async (): Promise<boolean> => {
-          try {
-            const named = await stat(target)
-            return (
-              named.isFile() &&
-              named.nlink === 1 &&
-              fileIdentity(named) === openedIdentity &&
-              named.size === openedStats.size &&
-              named.mtimeMs === openedStats.mtimeMs
-            )
-          } catch {
-            return false
-          }
-        }
-        await ensureSearchIndex(
-          entry.file,
-          openedIdentity,
-          openedStats.size,
-          openedStats.mtimeMs,
-          Math.max(openedStats.size, MAX_META_HEAD_BYTES) + MAX_SEARCH_INDEX_FILE_BYTES,
-          opened.handle,
-          sourceIsCurrent
-        )
+      if (await warmOneSearchIndex(entry.file, sessionRoots, cancelled)) {
         built += 1
         budget -= stats.size
-      } finally {
-        await opened.handle.close().catch(() => {})
       }
     } catch {
       /* a sidecar that cannot be built is a query's problem, not the launch's */
     }
     await yieldToEventLoop()
+  }
+}
+
+/**
+ * Build the sidecars the launch's first page left behind, in small pages.
+ *
+ * The launch warms the newest conversations because a search visits those first;
+ * a larger library still starts its first query paying a sidecar for every older
+ * conversation (700 ms on the real 156-conversation library, against 12 ms when the
+ * sidecars are there). This walks the rest while the app is idle — three
+ * conversations, a wait, three more — so the first query after it reads sidecars
+ * instead of sources. It stops when the list is done or the sidecar folder is
+ * reconfigured, and its timers do not keep the process alive.
+ */
+export async function warmRemainingSessionSearchIndexes(
+  metas: readonly { file?: unknown; updatedAt?: unknown }[],
+  sessionRoots: readonly string[] = resolveSessionRoots()
+): Promise<void> {
+  if (!searchIndexDir) return
+  const generation = searchIndexWarmGeneration
+  const cancelled = () => generation !== searchIndexWarmGeneration
+  const candidates = metas
+    .map((meta) => ({
+      file: typeof meta.file === 'string' ? meta.file : '',
+      updatedAt: typeof meta.updatedAt === 'number' ? meta.updatedAt : 0
+    }))
+    .filter((entry) => entry.file.endsWith('.jsonl') && !isSideSessionKey(entry.file))
+    .sort((left, right) => right.updatedAt - left.updatedAt)
+  let built = 0
+  let page: typeof candidates = []
+  for (const entry of candidates) {
+    if (cancelled() || built >= MAX_BACKGROUND_WARMED_SEARCH_INDEX_FILES) return
+    page.push(entry)
+    if (page.length < SEARCH_WARM_PAGE_FILES) continue
+    await warmPage(page)
+    page = []
+    if (built >= MAX_BACKGROUND_WARMED_SEARCH_INDEX_FILES) return
+    await pause(SEARCH_WARM_PAGE_DELAY_MS)
+  }
+  if (page.length > 0 && !cancelled()) await warmPage(page)
+
+  async function warmPage(entries: typeof candidates): Promise<void> {
+    for (const entry of entries) {
+      if (cancelled() || built >= MAX_BACKGROUND_WARMED_SEARCH_INDEX_FILES) return
+      if (await warmOneSearchIndex(entry.file, sessionRoots, cancelled)) built += 1
+      await yieldToEventLoop()
+    }
   }
 }
 
@@ -1965,6 +2043,14 @@ function recordInCache(key: string, entry: SessionCacheEntry): void {
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
+}
+
+/** Wait between background pages; the timer never holds the process open. */
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
 }
 
 /**

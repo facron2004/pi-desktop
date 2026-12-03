@@ -148,8 +148,8 @@ const CHECKS = [
   {
     name: 'search-index-launch',
     script: 'search-index-launch.mjs',
-    budget: 'a launch\'s content search scans no conversation its sidecars already hold, the query after it opens no sidecar, the warm builds the newest sidecars so the first query reads no conversation, and every search returns exactly the direct scan\'s hits',
-    baseline: '0 conversations scanned (44 ms against 200 ms while building), then 0 sidecars opened (11 ms, 40 snapshots kept); a warm of 8 sidecars in 85 ms makes its first query 5 ms with 0 conversations read',
+    budget: 'a launch\'s content search scans no conversation its sidecars already hold, the query after it opens no sidecar, the warm builds the newest sidecars so the first query reads no conversation, the rest of the library follows in background pages, and every search returns exactly the direct scan\'s hits',
+    baseline: '0 conversations scanned (44 ms against 200 ms while building), then 0 sidecars opened (11 ms, 40 snapshots kept); a warm of 8 sidecars in 85 ms makes its first query 5 ms with 0 conversations read, and background pages leave 40 of 40 sidecars so the first query reads 0 conversations',
     check: (data) => {
       if (data.launchReads === undefined) return 'the launch search did not run'
       if (data.sameHits !== true) return 'the indexed search and the direct scan returned different hits'
@@ -168,6 +168,17 @@ const CHECKS = [
         return `the warmed library's first query read ${data.warmedFirstScans} conversations`
       }
       if (data.warmedSame !== true) return 'the warmed query and the direct scan returned different hits'
+      // The rest of the library, in background pages: the first query after them
+      // reads no conversation either, so a large library's first search is not a
+      // sidecar build.
+      if (data.deepSidecars === undefined) return 'the background pages did not run'
+      if (data.deepSidecars < data.conversations) {
+        return `the background pages built ${data.deepSidecars} of ${data.conversations} sidecars`
+      }
+      if (data.deepFirstScans !== 0) {
+        return `the first query after the background pages read ${data.deepFirstScans} conversations`
+      }
+      if (data.deepSame !== true) return 'the deep-warmed query and the direct scan returned different hits'
       return null
     }
   },

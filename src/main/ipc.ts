@@ -169,6 +169,7 @@ import {
   resolveSessionFilePath,
   searchSessions,
   truncateHydratedToolOutputs,
+  warmRemainingSessionSearchIndexes,
   warmSessionSearchIndexes
 } from './sessions'
 import { querySystemFonts } from './fonts'
@@ -2082,9 +2083,17 @@ export function registerIpc(context: IpcContext): void {
     // A launch lists everything once; afterwards the newest conversations' search
     // sidecars are warmed in the background, so the first content search finds
     // them rather than building them. A project-scoped listing is not the launch,
-    // and the warm itself runs once per process.
+    // and the warm itself runs once per process. Once that first page is in, the
+    // rest of the library follows in small pages: a search visits the newest
+    // conversations first, and the older ones would otherwise build their sidecars
+    // inside the reader's first query.
     if (typeof cwd !== 'string' || !cwd) {
-      setTimeout(() => void warmSessionSearchIndexes(listed), 3_000)
+      setTimeout(() => {
+        const roots = resolveSessionRoots(settings.get().externalChatFolder)
+        void warmSessionSearchIndexes(listed, roots).then(() =>
+          warmRemainingSessionSearchIndexes(listed, roots)
+        )
+      }, 3_000)
     }
     return listed.map(withoutProjectFolder)
   })

@@ -31,6 +31,7 @@ under load, which is why the gate holds counts where a count exists.
 | the Usage page, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | 20x |
 | content search, first query after a launch (real library) | 992 ms | **700 ms** | 1.4x |
 | content search, first query with the warm sidecars (small library) | 200 ms | **5 ms** (0 reads) | 40x |
+| content search, first query after the background pages (40 conversations) | 302 ms of building | **69 ms, 0 conversations read** | 4.4x |
 | content search, the next query | 110 ms, 40 sidecars read | **12 ms**, 0 files | 9x |
 | the bridge copy of a reopened conversation (largest) | 23.8 MB | **0.2 MB** | 112x |
 | reopening a conversation with 16 expanded rows | 1.54 s | **0.19 s** | 8.1x |
@@ -744,13 +745,28 @@ finds those snapshots in memory.
 On the real library (156 conversations, 251 MB, an empty sidecar folder) the warm
 costs **232 ms** for 12 sidecars and the first query goes from **992 ms to
 700 ms** — not to nothing, because the query keeps walking past the warmed
-conversations until its hit ceiling and builds what it reaches. The warm is what
-makes the newest conversations' sidecars free; widening it would move more of that
-work into the launch window, which is the trade this cap draws.
+**The rest of the library follows in background pages.** The launch's warm covers
+the newest conversations because a search visits those first, but a larger library
+still starts its first query building a sidecar for every older conversation: on
+the real 156-conversation library that first search was **700 ms** of source
+reading. Once the launch's page is in, `warmRemainingSessionSearchIndexes` walks
+the rest — three conversations, a 120 ms wait, three more — bounded to 240
+conversations per launch, cancelled when the sidecar folder is reconfigured, and
+waiting on timers that do not hold the process open. The first search after those
+pages reads **no conversation at all**:
+
+| 40-conversation library | |
+| --- | --- |
+| the pages (32 more sidecars after the launch's 8) | 2.1 s in the background |
+| the first search after them | **69 ms, 0 conversations read** |
+| the same search with only the launch's page warmed | 302 ms of building |
+
+The gate holds the counts: every conversation has its sidecar after the pages, and
+the first query that follows reads none.
 
 Instrument: `scripts/perf/search-index-launch.mjs` measures all of it — the cold
-build, the launch query, the query after it, and the warm with the first query
-that follows.
+build, the launch query, the query after it, the warm with the first query that
+follows, and the background pages with theirs.
 
 ### Walking the whole library
 

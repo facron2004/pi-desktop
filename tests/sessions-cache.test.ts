@@ -13,6 +13,7 @@ import {
   configureSessionMetaCache,
   configureSessionSearchIndex,
   warmSessionSearchIndexes,
+  warmRemainingSessionSearchIndexes,
   configureUsageIndex,
   encodeWorkspaceDir,
   flushSessionIndexSnapshot,
@@ -2257,6 +2258,60 @@ test('a launch warms the newest sidecars so its first query builds none', async 
   const hits = await searchSessions('question about warm', 10, { sessionRoots: [root] })
   assert.equal(getSessionSearchTextCacheStats().reads - readsBefore, 0, 'the warmed query parsed no conversation')
   assert.equal(hits.length, 2)
+})
+
+test('the pages after a launch warm build the rest of the library, so its first query reads nothing', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-search-warm-pages-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/warm-pages'))
+  const indexDir = path.join(parent, 'index')
+  mkdirSync(workspace, { recursive: true })
+  const bulk = 'The loader keeps the parsed result in a cache. '.repeat(7000)
+  const write = (name: string): string => {
+    const file = path.join(workspace, name)
+    const records = [
+      JSON.stringify({ type: 'session', version: 3, id: name, cwd: 'C:/warm-pages' }),
+      JSON.stringify({ type: 'message', id: 'u-' + name, parentId: null, timestamp: 1,
+        message: { role: 'user', content: 'question about pages' } }),
+      JSON.stringify({ type: 'message', id: 't-' + name, parentId: 'u-' + name, timestamp: 2,
+        message: { role: 'toolResult', toolCallId: 'call-' + name, toolName: 'read',
+          content: [{ type: 'text', text: bulk }] } })
+    ]
+    writeFileSync(file, records.join(String.fromCharCode(10)) + String.fromCharCode(10))
+    return file
+  }
+  // Four conversations: one page of three, then the wait, then the last one.
+  const files = ['one', 'two', 'three', 'four'].map((name) => write(`${name}.jsonl`))
+  t.after(() => {
+    configureSessionSearchIndex(null)
+    clearSessionCache()
+    rmSync(parent, { recursive: true, force: true })
+  })
+  clearSessionCache()
+  configureSessionSearchIndex(indexDir)
+  // What the launch left for the pages: the listing it already had.
+  const metas = files.map((file, index) => ({ file, updatedAt: 4000 - index }))
+  await warmRemainingSessionSearchIndexes(metas, [root])
+  const sidecars = readdirSync(indexDir).filter((name) => name.endsWith('.json'))
+  assert.equal(sidecars.length, files.length, 'the pages built every sidecar')
+  const readsBefore = getSessionSearchTextCacheStats().reads
+  const hits = await searchSessions('question about pages', 10, { sessionRoots: [root] })
+  assert.equal(
+    getSessionSearchTextCacheStats().reads - readsBefore,
+    0,
+    'the first query after the pages parsed no conversation'
+  )
+  assert.equal(hits.length, files.length)
+
+  // A folder that is no longer the sidecar's own takes nothing from the pages.
+  clearSessionCache()
+  configureSessionSearchIndex(null)
+  await warmRemainingSessionSearchIndexes(metas, [root])
+  assert.equal(
+    readdirSync(indexDir).length,
+    sidecars.length,
+    'a reconfigured folder wrote a sidecar into the old one'
+  )
 })
 
 test('an append that cannot be trusted is read again instead of believed', async () => {
