@@ -86,6 +86,8 @@ controls.css      primitives: .btn .btn--primary .icon-btn .pill .ghost-btn .inp
 
 现状问题（见第 9 节 P1-1）：容器、气泡、模态共 4 个 14–16px 半径彼此不可区分；17–24px 的大圆角出现在 5 处。
 
+**唯一的浮层例外是项目菜单**（`.popover.project-menu-popover`）：它是一整张行列表，不是带标签的 chip，按 10px 画出来像给列表套了个圆角方框，所以面板取 `--r-lg`，行、动作按钮与搜索框的聚焦环各从 `--r-xs` 升到 `--r-sm` —— 14px 的面板压在 4px 的行上是两个互不相干的对象。新加浮层仍按 `--r-md`，不要跟着学这里。
+
 ## 6. 组件清单与状态机
 
 | 组件 | 必须覆盖的状态 |

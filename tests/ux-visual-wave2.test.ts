@@ -305,6 +305,27 @@ test('assistant Markdown keeps nested lists, tables and inline code compact', ()
   assert.match(table, /border-collapse:\s*separate;/)
   assert.match(table, /overflow-x:\s*auto;/)
 
+  // A table sizes to its data. `width: 100%` stretched a two-line table across
+  // the column and starved its short column down to one character per line.
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const mdTable = extractBlock(globalCss, '.md table {')
+  assert.match(mdTable, /width:\s*max-content;/)
+  assert.match(mdTable, /max-width:\s*100%;/)
+  assert.doesNotMatch(
+    mdTable,
+    /(^|\n)\s*width:\s*100%/,
+    'a table must not stretch to the reading column'
+  )
+  assert.doesNotMatch(
+    globalCss,
+    /\.md th:first-child,\s*\.md td:first-child \{\s*white-space:\s*nowrap;/,
+    'a prose first column must wrap like any other cell'
+  )
+  // The standalone `.md td` rule (the group selector above it only carries the
+  // border and padding), so a long identifier wraps instead of starving the
+  // column beside it.
+  assert.match(extractBlock(globalCss, '.md td {\n  line-height'), /overflow-wrap:\s*break-word;/)
+
   const cells = extractBlock(streamCss, '.assistant__text .md th,')
   assert.match(cells, /padding:\s*var\(--sp-2\) var\(--sp-3\);/)
   assert.match(cells, /border-right:\s*1px solid var\(--border-subtle\);/)

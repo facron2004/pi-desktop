@@ -5140,9 +5140,16 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   text-overflow: ellipsis;
 }
 
+/* The project menu is the one overlay that takes the shell's radius. It is a
+   sheet of rows rather than a chip with a label, and at `--r-md` its corners
+   read as a rounded rectangle drawn around a list; one step up lets the 4px
+   rows sit inside a corner that curves around them. The rows and their focus
+   ring follow one step from `--r-xs` for the same reason — a 14px panel over
+   4px rows is two unrelated objects — and `docs/design-contract.md` §5 records
+   the exception. */
 .popover.project-menu-popover {
   padding: var(--sp-1);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   background: var(--surface-overlay);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-md);
@@ -5184,7 +5191,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 /* The borderless input marks focus on the row that frames it. */
 .project-menu__search:focus-within {
-  border-radius: var(--r-xs);
+  border-radius: var(--r-sm);
   box-shadow: 0 0 0 1px var(--accent-line);
 }
 
@@ -5247,7 +5254,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   height: 24px;
   min-height: 24px;
   padding: 0 6px;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-sm);
   border: none;
   background: transparent;
   text-align: left;
@@ -5310,7 +5317,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   height: 24px;
   min-height: 24px;
   padding: 0 6px;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-sm);
   border: none;
   text-align: left;
   font-size: var(--text-xs);
@@ -6518,13 +6525,21 @@ transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--
   color: var(--text-muted);
 }
 
+/* A table is data, and it takes the width of its data — never the width of the
+   reading column. `width: 100%` made a two-line table stretch edge to edge and
+   hand the spare room to whichever column held the longest cell: in a change
+   list the sentence column claimed nearly everything and the short column
+   wrapped to one character per line. `max-content` in a `max-width: 100%` box
+   is the shrink-to-fit pair; the block box keeps a genuinely wider table
+   scrolling inside the message instead of pushing the app sideways. */
 .md table {
-  width: 100%;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 0 0 0.85em;
   font-size: var(--text-xs);
-  display: block;
-  overflow-x: auto;
 }
 
 .md th,
@@ -6536,23 +6551,23 @@ transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--
 }
 
 .md th {
+  background: var(--bg-panel);
+  font-weight: 600;
   white-space: nowrap;
   line-height: var(--leading-table-header);
 }
 
 .md td {
   line-height: var(--leading-reading);
+  /* A long identifier wraps inside its own cell; one unbreakable run used to
+     starve the columns beside it. */
+  overflow-wrap: break-word;
 }
 
-.md th:first-child,
-.md td:first-child {
-  white-space: nowrap;
-}
-
-.md th {
-  background: var(--bg-panel);
-  font-weight: 600;
-}
+/* The first column used to be pinned to one line. That is right for a table of
+   file names and wrong for a table whose first column is a sentence: the pinned
+   cell took the whole width and the rest of the row stacked. Cells wrap like any
+   other text now, and only the header keeps short labels on one line. */
 
 .md hr {
   border: none;

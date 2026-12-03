@@ -1661,6 +1661,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     '| --- | --- |',
     '| Markdown | Render the reply |',
     '',
+    // A prose first column is what exposed the old rule: `width: 100%` plus a
+    // pinned first column gave that sentence nearly the whole width and stacked
+    // the short column one character per line.
+    '| 改动 | 收益 |',
+    '| --- | --- |',
+    '| competitorDailyChangeUniqueIndex 收进已有的 runStoreMigrationOnce（唯一索引持久存在，去重纯属冗余） | 启动 1190ms → 1370ms |',
+    '',
     '```ts',
     "const answer = 'a deliberately long line that should scroll inside the code block instead of widening the conversation'",
     '```'
@@ -1686,6 +1693,24 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(tableStyle.borderRadius === '10px', 'The reply table lost its quiet rounded frame')
   check(tableStyle.borderCollapse === 'separate', 'The reply table returned to the heavy grid')
   check(getComputedStyle(table.querySelector('td')).paddingLeft === '8px', 'The reply table cells are not compact')
+  // A table takes the width of its data, not of the column, and its short column
+  // keeps enough room to read: the old pinned first column starved it.
+  const tableBox = table.getBoundingClientRect()
+  check(
+    tableBox.width < outputBox.width - 24,
+    `The reply table stretched across the column (${Math.round(tableBox.width)} of ${Math.round(outputBox.width)})`
+  )
+  const proseTable = [...outputText.querySelectorAll('table')].pop()
+  const proseColumns = [...proseTable.querySelectorAll('th')]
+    .map((cell) => Math.round(cell.getBoundingClientRect().width))
+  check(
+    proseColumns.length === 2 && proseColumns[1] >= 48,
+    `A prose table starved its second column (${proseColumns.join('/')}px)`
+  )
+  check(
+    proseTable.getBoundingClientRect().width <= outputBox.width + 1,
+    'A prose table overflowed the reading column'
+  )
   const inlineCode = outputText.querySelector('p code')
   check(inlineCode && getComputedStyle(inlineCode).paddingLeft === '4px', 'Inline code grew back into a wide badge')
   const codeBlock = outputText.querySelector('.code-block')
