@@ -21,6 +21,8 @@ nobody can run is not an instrument.
 | `search-index.mjs` | the sidebar's content search over a library | ms for a hit and for a miss, and the files a later query reads |
 | `mirror-stream.mjs` | the main process's live answer while it streams | the ratio against joining the answer on every delta |
 | `session-list.mjs` | the global conversation list the sidebar refreshes after every turn, what a cold listing asks the filesystem, the index a launch reads back, and a library larger than the caches' old bounds | the files a listing after a turn reads again, the opens and path resolutions of a cold listing, the conversations a launch parses with an index, and the files and paths a second listing of 6 000 conversations reads again |
+| `usage-index.mjs` | the Usage page's totals, and the per-file index a launch reads back | the conversations a launch opens, the paths it resolves, and whether its totals are the cold read's |
+| `search-index-launch.mjs` | a launch's content search over conversations that have an extracted-text sidecar | the conversations it scans, and whether its hits are the direct scan's |
 | `change-graph.mjs` | what the change graph's read asks git, and what it costs against a topological read | the whole-history order flags it passes (none), the git commands in flight at once, and the ratio |
 | `remote-stream.mjs` | the phone's own markdown component over a growing answer | ms per answer size |
 | `boot-window.mjs` | the launch, in four stages, over three launches | the hand-off, in ms and relative to the machine |

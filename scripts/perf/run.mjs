@@ -127,6 +127,41 @@ const CHECKS = [
     }
   },
   {
+    name: 'usage-index',
+    script: 'usage-index.mjs',
+    budget: 'a launch\'s Usage page reads no conversation the saved index holds, resolves no path, and reports exactly the cold totals',
+    baseline: '0 opens, 0 path resolutions, 61 ms against 181 ms cold for 200 conversations',
+    check: (data) => {
+      // Counts first: the page a launch opens must not read a conversation the
+      // index already holds, and the totals it reports are the cold read's.
+      if (data.indexedOpens === undefined) return 'the indexed page did not run'
+      if (data.indexedOpens !== 0) {
+        return `a launch opened ${data.indexedOpens} conversations the index already held`
+      }
+      if (data.indexedPathVerifications !== 0) {
+        return `a launch resolved ${data.indexedPathVerifications} paths the walk already proved`
+      }
+      if (data.sameTotals !== true) return 'the indexed totals differ from the cold read'
+      return null
+    }
+  },
+  {
+    name: 'search-index-launch',
+    script: 'search-index-launch.mjs',
+    budget: 'a launch\'s content search scans no conversation its sidecars already hold, and returns exactly the direct scan\'s hits',
+    baseline: '0 conversations scanned, 110 ms against 617 ms while building, 40 sidecars',
+    check: (data) => {
+      if (data.launchReads === undefined) return 'the launch search did not run'
+      if (data.sameHits !== true) return 'the indexed search and the direct scan returned different hits'
+      // A count, not a time: the conversations a launch parses again are the
+      // work the sidecars exist to remove.
+      if (data.launchReads !== 0) {
+        return `a launch scanned ${data.launchReads} conversations the sidecars already held`
+      }
+      return null
+    }
+  },
+  {
     name: 'mirror-stream',
     script: 'mirror-stream.mjs',
     budget: 'the live answer is joined when a reader asks, not on every delta',

@@ -12,8 +12,10 @@ import {
   configureSessionIndexSnapshot,
   configureSessionMetaCache,
   configureSessionSearchIndex,
+  configureUsageIndex,
   encodeWorkspaceDir,
   flushSessionIndexSnapshot,
+  flushUsageIndex,
   forgetSessionSearchIndex,
   getAggregatedUsage,
   getSessionConversationCacheStats,
@@ -21,6 +23,7 @@ import {
   getSessionSearchIndexCacheStats,
   getSessionSearchTextCacheStats,
   getUsageCacheStats,
+  getUsageIndexStats,
   getSessionCacheSize,
   getSessionMeta,
   getSessionPathCacheStats,
@@ -668,6 +671,205 @@ test('aggregated usage includes sessions larger than the cache budget', async ()
     clearSessionCache()
     rmSync(parent, { recursive: true, force: true })
   }
+})
+
+/**
+ * The Usage page answers from the index the last launch saved.
+ *
+ * The reading is kept per file, so a launch re-validates it with one `lstat`
+ * a conversation instead of reading the whole library again — which is what
+ * made the page cost seconds on a large store.
+ */
+test('a launch answers the Usage page from the index it saved', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-usage-index-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/usage-index'))
+  const snapshot = path.join(parent, 'usage-index.json')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    configureUsageIndex(null)
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  configureUsageIndex(null)
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const writeUsageSession = (name: string, id: string, input: number, output: number): string => {
+    const file = path.join(workspace, `${name}.jsonl`)
+    writeFileSync(file, [
+      JSON.stringify({ type: 'session', version: 3, id, cwd: 'C:/usage-index', timestamp: new Date().toISOString() }),
+      JSON.stringify({
+        type: 'message',
+        id: `${id}-user`,
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        message: { role: 'user', content: 'question' }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: `${id}-assistant`,
+        parentId: `${id}-user`,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: 'assistant',
+          model: 'test/model',
+          content: 'answer',
+          usage: { input, output, totalTokens: input + output }
+        }
+      })
+    ].join('\n') + '\n')
+    return file
+  }
+  for (let index = 0; index < 6; index += 1) {
+    writeUsageSession(`usage-${index}`, `usage-${index}`, index + 1, (index + 1) * 2)
+  }
+
+  // The app configures the index at start-up, before the page is ever opened.
+  configureUsageIndex(snapshot)
+  const cold = await getAggregatedUsage(root)
+  assert.equal(cold.allTime.tokens.totalTokens, 3 * 21)
+  assert.equal(cold.allTime.conversationsCount, 6)
+  assert.equal(cold.allTime.messageCount, 6)
+
+  await flushUsageIndex()
+  assert.ok(existsSync(snapshot), 'the usage index was written')
+  assert.ok(getUsageIndexStats().entries >= 6)
+
+  // Start over the way a new process does: nothing in memory, the index on disk.
+  clearSessionCache()
+  configureUsageIndex(snapshot)
+  const before = getSessionVerificationStats().fileOpens
+  const warm = await getAggregatedUsage(root)
+  assert.equal(
+    getSessionVerificationStats().fileOpens,
+    before,
+    'the indexed page opened no conversation'
+  )
+  assert.deepEqual(warm.allTime, cold.allTime, 'every total is the one the cold read produced')
+  assert.deepEqual(warm.byModel, cold.byModel)
+  assert.deepEqual(warm.recentDays, cold.recentDays)
+})
+
+/**
+ * The index is re-validated against the disk, not trusted.
+ *
+ * A conversation that changed is read again, one that was deleted is gone and a
+ * new one appears: the index only saves the read for files that did not move.
+ */
+test('the saved usage index re-reads only the conversations that changed', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-usage-index-stale-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/usage-stale'))
+  const snapshot = path.join(parent, 'usage-index.json')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    configureUsageIndex(null)
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  configureUsageIndex(null)
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const writeUsageSession = (name: string, tokens: number): string => {
+    const file = path.join(workspace, `${name}.jsonl`)
+    writeFileSync(file, [
+      JSON.stringify({ type: 'session', version: 3, id: name, cwd: 'C:/usage-stale' }),
+      JSON.stringify({
+        type: 'message',
+        id: `${name}-assistant`,
+        timestamp: new Date().toISOString(),
+        message: { role: 'assistant', model: 'test/model', usage: { input: tokens, totalTokens: tokens } }
+      })
+    ].join('\n') + '\n')
+    return file
+  }
+  const files = [1, 2, 3, 4].map((tokens) => writeUsageSession(`stale-${tokens}`, tokens))
+  configureUsageIndex(snapshot)
+  assert.equal((await getAggregatedUsage(root)).allTime.tokens.totalTokens, 10)
+  await flushUsageIndex()
+
+  // One conversation grows, one is deleted, one is new.
+  writeUsageSession('stale-1', 7)
+  rmSync(files[1]!)
+  writeUsageSession('fresh', 50)
+  writeUsageSession('fresh-2', 60)
+
+  clearSessionCache()
+  configureUsageIndex(snapshot)
+  const before = getSessionVerificationStats().fileOpens
+  const usage = await getAggregatedUsage(root)
+  assert.equal(
+    getSessionVerificationStats().fileOpens - before,
+    3,
+    'the changed file and the two new ones are read; the two untouched ones are not'
+  )
+  assert.equal(usage.allTime.tokens.totalTokens, 7 + 3 + 4 + 50 + 60)
+  assert.equal(usage.allTime.conversationsCount, 5)
+})
+
+/**
+ * A usage index is data from outside this process: every entry is validated.
+ *
+ * A malformed tuple, a key that is not a session path, a non-finite amount and
+ * a reading whose identity does not match the file are all refused, and the
+ * page simply does the reading again.
+ */
+test('a usage index from outside is refused entry by entry', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-usage-index-bad-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/usage-bad'))
+  const snapshot = path.join(parent, 'usage-index.json')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    configureUsageIndex(null)
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  configureUsageIndex(null)
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const file = path.join(workspace, 'honest.jsonl')
+  writeFileSync(file, [
+    JSON.stringify({ type: 'session', version: 3, id: 'honest', cwd: 'C:/usage-bad' }),
+    JSON.stringify({
+      type: 'message',
+      id: 'honest-assistant',
+      timestamp: new Date().toISOString(),
+      message: { role: 'assistant', model: 'test/model', usage: { input: 3, totalTokens: 3 } }
+    })
+  ].join('\n') + '\n')
+  const key = canonicalKnownPath(file)
+  writeFileSync(
+    snapshot,
+    JSON.stringify({
+      version: 1,
+      entries: [
+        // A real key with a reading that does not describe the file.
+        [key, '0:0', 1, 1, 'session:honest', undefined, [], [[1, 'test/model', 999, 0, 0, 0, 999, 0, 1]]],
+        // Malformed tuples.
+        ['not-an-array'],
+        [key, 'x', 'soon', 1, 'session:honest', undefined, [], []],
+        [key, 'x', 1, 1, 'session:honest', undefined, ['today'], []],
+        [key, 'x', 1, 1, 'session:honest', undefined, [], [['bad']]],
+        [path.join(parent, 'outside.jsonl'), 'x', 1, 1, 'session:x', undefined, [], []]
+      ]
+    })
+  )
+  clearSessionCache()
+  configureUsageIndex(snapshot)
+  const before = getSessionVerificationStats().fileOpens
+  const usage = await getAggregatedUsage(root)
+  assert.equal(usage.allTime.tokens.totalTokens, 3, 'the refused readings bought nothing')
+  assert.equal(getSessionVerificationStats().fileOpens - before, 1, 'the file was read from disk')
 })
 
 test('session hydration keeps its verified snapshot while rename refuses a replaced path', async () => {

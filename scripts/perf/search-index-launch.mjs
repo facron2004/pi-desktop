@@ -1,0 +1,168 @@
+/**
+ * The content search on a launch, with the per-conversation sidecars.
+ *
+ * Every conversation over the threshold is searched through an extracted-text
+ * sidecar under the app's data folder. The first query of a library pays one
+ * pass over each conversation to build them; every query after that — on this
+ * launch and the next — reads the sidecars instead of the JSONL.
+ *
+ * The gate holds **counts**: a launch's search scans no source file for a
+ * conversation the sidecar already covers, and returns exactly the hits the
+ * direct scan returns.
+ *
+ *   node scripts/perf/search-index-launch.mjs
+ */
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const esbuild = require('esbuild')
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const out = mkdtempSync(path.join(tmpdir(), 'search-launch-'))
+const bundle = path.join(out, 'sessions.cjs')
+const indexDir = path.join(out, 'search-index')
+
+await esbuild.build({
+  entryPoints: [path.join(root, 'src', 'main', 'sessions.ts')],
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  outfile: bundle,
+  logLevel: 'warning',
+  alias: { '@shared': path.join(root, 'src', 'shared') }
+})
+
+const {
+  searchSessions,
+  clearSessionCache,
+  configureSessionSearchIndex,
+  getSessionSearchTextCacheStats
+} = require(bundle)
+
+const COUNT = Number(process.env.PI_DESKTOP_AUDIT_SEARCH_SESSIONS ?? 40)
+const DIRS = 4
+/**
+ * A large tool result, which is what makes a real conversation big: the source
+ * is megabytes while the searchable text — what the sidecar holds — stays tiny.
+ */
+const BULK = 'The loader keeps the parsed result in a cache that the parser reads. '.repeat(12_000)
+
+function buildLibrary(dir) {
+  const sessions = path.join(dir, 'sessions')
+  mkdirSync(sessions, { recursive: true })
+  for (let index = 0; index < DIRS; index += 1) {
+    const folder = path.join(sessions, `--proj-${index}--`)
+    mkdirSync(folder, { recursive: true })
+    for (let conversation = 0; conversation < COUNT / DIRS; conversation += 1) {
+      const id = `${index}-${conversation}`
+      const records = [
+        JSON.stringify({ type: 'session', version: 3, id: `search-${id}`, cwd: `C:/proj${index}` }),
+        JSON.stringify({
+          type: 'message',
+          id: `u-${id}`,
+          parentId: null,
+          timestamp: 1,
+          message: { role: 'user', content: `needle-${id} question about the module` }
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: `a-${id}`,
+          parentId: `u-${id}`,
+          timestamp: 2,
+          message: { role: 'assistant', content: `answer ${id}: the module exports a loader` }
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: `t-${id}`,
+          parentId: `a-${id}`,
+          timestamp: 3,
+          message: { role: 'toolResult', content: `${id}: ${BULK}` }
+        })
+      ]
+      writeFileSync(path.join(folder, `conversation-${id}.jsonl`), records.join('\n') + '\n', 'utf8')
+    }
+  }
+  return sessions
+}
+
+const library = buildLibrary(out)
+const needle = 'needle-1-3'
+const allHits = (hits) =>
+  hits.map((hit) => ({ file: path.basename(hit.file), role: hit.role, snippet: hit.snippet, messageIndex: hit.messageIndex }))
+
+// What the direct scan says: the answer the sidecar has to reproduce.
+clearSessionCache()
+configureSessionSearchIndex(null)
+const direct = await searchSessions(needle, 30, { sessionRoots: [library] })
+
+const time = async (task) => {
+  const started = process.hrtime.bigint()
+  const value = await task()
+  return { ms: Number(process.hrtime.bigint() - started) / 1e6, value }
+}
+
+// The first query of a library builds the sidecars, the way the app's first
+// search after an upgrade does.
+configureSessionSearchIndex(indexDir)
+clearSessionCache()
+const cold = await time(() => searchSessions(needle, 30, { sessionRoots: [library] }))
+const sidecars = (() => {
+  try {
+    const names = readdirSync(indexDir)
+    return { files: names.length, kb: Math.round(names.reduce((sum, name) => sum + statSync(path.join(indexDir, name)).size, 0) / 1024) }
+  } catch {
+    return { files: 0, kb: 0 }
+  }
+})()
+
+// And on the next launch: nothing in memory, the sidecars on disk.
+clearSessionCache()
+const before = getSessionSearchTextCacheStats().reads
+const launch = await time(() => searchSessions(needle, 30, { sessionRoots: [library] }))
+const launchReads = getSessionSearchTextCacheStats().reads - before
+const sameHits = JSON.stringify(allHits(cold.value)) === JSON.stringify(allHits(direct)) &&
+  JSON.stringify(allHits(launch.value)) === JSON.stringify(allHits(direct))
+configureSessionSearchIndex(null)
+
+console.log(
+  JSON.stringify(
+    {
+      conversations: COUNT,
+      directHits: direct.length,
+      coldMs: Math.round(cold.ms),
+      sidecars,
+      launchMs: Math.round(launch.ms),
+      launchReads,
+      launchHits: launch.value.length,
+      sameHits
+    },
+    null,
+    2
+  )
+)
+clearSessionCache()
+rmSync(out, { recursive: true, force: true })
+
+/**
+ * A launch's search does not scan a conversation the sidecar already holds.
+ *
+ * The count is the guard: `launchReads` is how many conversations were parsed
+ * from JSONL on the launch, and an indexed conversation must be zero of them.
+ * A direct scan of the same library is the reference the results must match.
+ */
+assert.equal(sameHits, true, 'the indexed search and the direct scan returned different hits')
+assert.equal(launchReads, 0, `a launch scanned ${launchReads} conversations the sidecars already held`)
+assert.ok(sidecars.files > 0, 'no sidecars were written')
+assert.ok(
+  launch.ms <= Math.max(1, cold.ms) * 0.75,
+  `the launch search (${Math.round(launch.ms)} ms) must beat the building one (${Math.round(cold.ms)} ms)`
+)
+console.log(
+  `[search-index-launch] PASS a launch's search scans no conversation the ${sidecars.files} sidecars already hold ` +
+    `(${Math.round(launch.ms)} ms against ${Math.round(cold.ms)} ms while building), ` +
+    `and returns exactly the direct scan's ${direct.length} hit(s)`
+)

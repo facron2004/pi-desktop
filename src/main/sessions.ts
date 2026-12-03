@@ -68,6 +68,26 @@ const MAX_META_METADATA_SCAN_BYTES = 16 * 1024 * 1024
  */
 const MAX_SEARCH_FILE_BYTES = 8 * 1024 * 1024
 /**
+ * A conversation this large is worth an extracted-text sidecar.
+ *
+ * The sidecar costs one pass over the conversation to build and then answers
+ * every later query, on this launch and the next, from a fraction of the
+ * bytes. A conversation under this size is cheaper to scan than to keep: the
+ * parse is a few milliseconds, and a library of thousands of tiny chats would
+ * otherwise fill — and prune — the sidecar folder on every query.
+ *
+ * The threshold used to be `MAX_SEARCH_FILE_BYTES`, which meant every
+ * conversation between 256 KB and 8 MB was parsed from JSONL again on every
+ * launch: on a real 156-conversation library the 48 files over 256 KB alone put
+ * 243 MB back in front of every query.
+ *
+ * Lowering it further was measured and is not worth it: at 64 KB the library
+ * had 126 sidecars instead of 48 and a launch's query went *up* (about 900 ms
+ * against 700 ms), because one sidecar is five or six file operations and
+ * parsing a 100 KB conversation is cheaper than loading a sidecar for it.
+ */
+const SEARCH_INDEX_MIN_SOURCE_BYTES = 256 * 1024
+/**
  * Bytes of source and searchable text one full-text search may process.
  *
  * A cold build can read 64 MB of source; a cold reload can read one 64 MB
@@ -307,6 +327,12 @@ const usageCache = new Map<string, CachedFileUsage>()
 let usageCacheSourceBytes = 0
 
 function deleteCachedUsage(key: string): void {
+  deletePersistedUsage(key)
+  forgetMemoryUsage(key)
+}
+
+/** Drop the in-memory copy only: the bound of that map says nothing about the index. */
+function forgetMemoryUsage(key: string): void {
   const cached = usageCache.get(key)
   if (!cached) return
   usageCache.delete(key)
@@ -319,7 +345,9 @@ function cacheUsage(key: string, value: CachedFileUsage): void {
   while (usageCacheSourceBytes + value.size > MAX_USAGE_CACHE_SOURCE_BYTES) {
     const oldestKey = usageCache.keys().next().value
     if (oldestKey === undefined) break
-    deleteCachedUsage(oldestKey)
+    // Making room in memory must not throw away the reading the next launch
+    // would have answered from: the two bounds measure different things.
+    forgetMemoryUsage(oldestKey)
   }
   usageCache.set(key, value)
   usageCacheSourceBytes += value.size
@@ -327,6 +355,255 @@ function cacheUsage(key: string, value: CachedFileUsage): void {
 
 export function getUsageCacheStats(): { entries: number; sourceBytes: number } {
   return { entries: usageCache.size, sourceBytes: usageCacheSourceBytes }
+}
+
+/**
+ * The Usage page's per-file reading, remembered across launches.
+ *
+ * The totals read every conversation, and the in-memory cache is bounded by
+ * the **source** bytes it came from, so a library of hundreds of megabytes
+ * keeps almost none of it: the page cost about two seconds on a 251 MB library
+ * every time it opened. The per-file reading is small even when the file is
+ * large — one record per billed message, not per byte — and it is keyed by the
+ * same identity, mtime and size every other cache here trusts, so it is kept
+ * beside the app's data and re-validated against a single `lstat` a file.
+ *
+ * Entries are stored as tuples: the whole reading of the developer's real
+ * library is about 4 800 records, and the tuple form is what keeps that file
+ * under a megabyte instead of several.
+ */
+const MAX_USAGE_INDEX_BYTES = 32 * 1024 * 1024
+/** A pathological conversation must not turn one entry into the whole index. */
+const MAX_USAGE_INDEX_TIMESTAMPS_PER_FILE = 50_000
+const MAX_USAGE_INDEX_METRICS_PER_FILE = 20_000
+const USAGE_INDEX_SAVE_DELAY_MS = 2_000
+let usageIndexFile: string | null = null
+let usageIndexLoad: Promise<void> | null = null
+/** Which index is in force: a read that finishes late must not replace a newer one. */
+let usageIndexGeneration = 0
+/** What the last launch's index holds, until this run validates an entry. */
+let usageIndex = new Map<string, CachedFileUsage>()
+let usageIndexTimer: ReturnType<typeof setTimeout> | undefined
+let usageIndexRevision = 0
+let usageIndexSavedRevision = -1
+
+/** One persisted reading, as stored: [key, identity, mtime, size, sessionId, parent, timestamps, metrics]. */
+type StoredUsageEntry = [
+  string,
+  string,
+  number,
+  number,
+  string,
+  string | undefined,
+  number[],
+  Array<[number, string, number, number, number, number, number, number, 0 | 1, string?]>
+]
+
+/** Point the Usage page's index at the app's own data folder; null turns it off. */
+export function configureUsageIndex(file: string | null): void {
+  usageIndexFile = file && file.trim() ? path.resolve(file.trim()) : null
+  usageIndexLoad = null
+  usageIndex = new Map()
+  if (usageIndexTimer) {
+    clearTimeout(usageIndexTimer)
+    usageIndexTimer = undefined
+  }
+  usageIndexRevision += 1
+  usageIndexSavedRevision = -1
+  usageIndexGeneration += 1
+  if (usageIndexFile) {
+    usageIndexLoad = loadUsageIndex(usageIndexFile, usageIndexGeneration)
+  }
+}
+
+/** What the persisted index holds, for diagnostics and tests. */
+export function getUsageIndexStats(): { entries: number; bytes: number; loaded: boolean } {
+  return { entries: usageIndex.size, bytes: usageIndexBytes(), loaded: usageIndexLoad !== null }
+}
+
+function usageIndexBytes(): number {
+  return Buffer.byteLength(JSON.stringify(serializeUsageIndex()), 'utf8')
+}
+
+function serializeUsageIndex(): { version: 1; entries: StoredUsageEntry[] } {
+  const entries: StoredUsageEntry[] = []
+  for (const [key, value] of usageIndex) {
+    if (value.timestamps.length > MAX_USAGE_INDEX_TIMESTAMPS_PER_FILE) continue
+    if (value.metrics.length > MAX_USAGE_INDEX_METRICS_PER_FILE) continue
+    entries.push([
+      key,
+      value.identity,
+      value.mtime,
+      value.size,
+      value.sessionId,
+      value.parentSessionKey,
+      value.timestamps,
+      value.metrics.map((metric) => [
+        metric.ts,
+        metric.model,
+        metric.input,
+        metric.output,
+        metric.cacheRead,
+        metric.cacheWrite,
+        metric.total,
+        metric.cost,
+        metric.messageCount,
+        metric.entryKey
+      ])
+    ])
+  }
+  return { version: 1, entries }
+}
+
+const finiteNonNegative = (value: unknown): number | null => {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
+/** One stored reading, or null when the entry is not one this version reads. */
+function readStoredUsageEntry(value: unknown): [string, CachedFileUsage] | null {
+  if (!Array.isArray(value) || value.length !== 8) return null
+  const [key, identity, mtime, size, sessionId, parentSessionKey, timestamps, metrics] = value as unknown[]
+  if (typeof key !== 'string' || !path.isAbsolute(key) || !key.toLowerCase().endsWith('.jsonl')) return null
+  if (typeof identity !== 'string' || typeof sessionId !== 'string' || !sessionId) return null
+  const safeMtime = finiteNonNegative(mtime)
+  const safeSize = finiteNonNegative(size)
+  if (safeMtime === null || safeSize === null) return null
+  if (!Array.isArray(timestamps) || timestamps.length > MAX_USAGE_INDEX_TIMESTAMPS_PER_FILE) return null
+  if (!Array.isArray(metrics) || metrics.length > MAX_USAGE_INDEX_METRICS_PER_FILE) return null
+  const safeTimestamps: number[] = []
+  for (const timestamp of timestamps) {
+    const parsed = finiteNonNegative(timestamp)
+    if (parsed === null) return null
+    safeTimestamps.push(parsed)
+  }
+  const safeMetrics: CachedFileUsage['metrics'] = []
+  for (const entry of metrics) {
+    if (!Array.isArray(entry) || entry.length < 9 || entry.length > 10) return null
+    const [ts, model, input, output, cacheRead, cacheWrite, total, cost, messageCount, entryKey] = entry as unknown[]
+    const numbers = [ts, input, output, cacheRead, cacheWrite, total, cost].map(finiteNonNegative)
+    if (numbers.some((number) => number === null)) return null
+    if (typeof model !== 'string' || model.length > 200) return null
+    if (messageCount !== 0 && messageCount !== 1) return null
+    if (entryKey !== undefined && (typeof entryKey !== 'string' || entryKey.length > 600)) return null
+    safeMetrics.push({
+      ts: numbers[0]!,
+      model,
+      input: numbers[1]!,
+      output: numbers[2]!,
+      cacheRead: numbers[3]!,
+      cacheWrite: numbers[4]!,
+      total: numbers[5]!,
+      cost: numbers[6]!,
+      messageCount,
+      ...(entryKey === undefined ? {} : { entryKey })
+    })
+  }
+  const parent = typeof parentSessionKey === 'string' && parentSessionKey ? parentSessionKey : undefined
+  return [
+    key,
+    {
+      identity,
+      mtime: safeMtime,
+      size: safeSize,
+      sessionId,
+      ...(parent ? { parentSessionKey: parent } : {}),
+      timestamps: safeTimestamps,
+      metrics: safeMetrics
+    }
+  ]
+}
+
+async function loadUsageIndex(file: string, generation: number): Promise<void> {
+  let raw: string
+  try {
+    const stats = await stat(file)
+    if (!stats.isFile() || stats.size <= 0 || stats.size > MAX_USAGE_INDEX_BYTES) return
+    raw = await readFile(file, 'utf8')
+  } catch {
+    // No index yet, or it is not ours to read: the page does the work again.
+    return
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return
+  }
+  if (!parsed || typeof parsed !== 'object') return
+  const payload = parsed as { version?: unknown; entries?: unknown }
+  if (payload.version !== 1 || !Array.isArray(payload.entries)) return
+  const entries = new Map<string, CachedFileUsage>()
+  for (const value of payload.entries) {
+    const entry = readStoredUsageEntry(value)
+    if (entry) entries.set(entry[0], entry[1])
+  }
+  // A reconfigure while this read was in flight owns the map now.
+  if (generation !== usageIndexGeneration) return
+  usageIndex = entries
+}
+
+/** The reading the last launch left for this file, if any. */
+function persistedUsage(key: string): CachedFileUsage | undefined {
+  return usageIndex.get(key)
+}
+
+/** Keep a reading for the next launch. */
+function rememberPersistedUsage(key: string, value: CachedFileUsage): void {
+  usageIndex.delete(key)
+  usageIndex.set(key, value)
+  usageIndexRevision += 1
+}
+
+function deletePersistedUsage(key: string): void {
+  if (usageIndex.delete(key)) usageIndexRevision += 1
+}
+
+/** Wait for the configured index to be read before walking the library. */
+async function awaitUsageIndex(): Promise<void> {
+  if (usageIndexLoad) await usageIndexLoad
+}
+
+/** Schedule a write of the index; a burst of Usage opens writes once. */
+function scheduleUsageIndexSave(): void {
+  if (!usageIndexFile) return
+  if (usageIndexTimer) clearTimeout(usageIndexTimer)
+  const timer = setTimeout(() => {
+    usageIndexTimer = undefined
+    void saveUsageIndex()
+  }, USAGE_INDEX_SAVE_DELAY_MS)
+  // A pending write is not a reason for the process to stay alive.
+  timer.unref?.()
+  usageIndexTimer = timer
+}
+
+async function saveUsageIndex(): Promise<void> {
+  const file = usageIndexFile
+  if (!file) return
+  if (usageIndexRevision === usageIndexSavedRevision) return
+  const payload = JSON.stringify(serializeUsageIndex())
+  if (Buffer.byteLength(payload, 'utf8') > MAX_USAGE_INDEX_BYTES) return
+  const revision = usageIndexRevision
+  try {
+    await mkdir(path.dirname(file), { recursive: true })
+    const temp = `${file}.tmp`
+    await writeFile(temp, payload, 'utf8')
+    await rename(temp, file)
+    usageIndexSavedRevision = revision
+  } catch {
+    // A failed write costs the next launch its warm page, not this one.
+    usageIndexSavedRevision = -1
+  }
+}
+
+/** Write the index now instead of waiting out the debounce (tests and shutdown). */
+export async function flushUsageIndex(): Promise<void> {
+  if (usageIndexTimer) {
+    clearTimeout(usageIndexTimer)
+    usageIndexTimer = undefined
+  }
+  await usageIndexLoad
+  await saveUsageIndex()
 }
 
 /** One searchable message of a large session, with the lower-case copy kept for queries. */
@@ -744,12 +1021,15 @@ export async function openSessionFile(
  * single-link regular file and that it did not change between the look and the
  * open. `lstat` says the first, and the handle's own identity says the second:
  * a file swapped in after the `lstat` has a different inode and is refused.
+ *
+ * `linked` tells the caller its canonical key is not the one the walk computed:
+ * a link leaves the folder proof behind, so the resolved target names the file.
  */
 async function openVerifiedSessionFile(
   file: string,
   sessionRoot: string | readonly string[],
   preResolvedRoot?: string
-): Promise<{ handle: FileHandle } | null> {
+): Promise<{ handle: FileHandle; target: string; linked: boolean } | null> {
   if (path.extname(file).toLowerCase() !== '.jsonl') return null
   sessionFileOpens += 1
   let details
@@ -762,7 +1042,8 @@ async function openVerifiedSessionFile(
     // A link inside a session folder is a shape only a person creates, and what
     // it points at is not something the walk proved: it goes through the full
     // gate, which resolves it and checks it is still below the root.
-    return await openSessionFile(file, sessionRoot, false, preResolvedRoot)
+    const viaLink = await openSessionFile(file, sessionRoot, false, preResolvedRoot)
+    return viaLink ? { ...viaLink, linked: true } : null
   }
   if (!details.isFile() || details.nlink > 1n) return null
   let handle: FileHandle | undefined
@@ -771,7 +1052,7 @@ async function openVerifiedSessionFile(
     const opened = await handle.stat({ bigint: true })
     if (!opened.isFile() || opened.nlink > 1n) return null
     if (opened.dev !== details.dev || opened.ino !== details.ino) return null
-    const result = { handle }
+    const result = { handle, target: file, linked: false }
     handle = undefined
     return result
   } catch {
@@ -1146,6 +1427,7 @@ export function invalidateSessionCache(file?: string): void {
   // A conversation that was renamed or removed should not come back to the next
   // launch's index, even if its file is still readable.
   scheduleSessionIndexSnapshotSave()
+  scheduleUsageIndexSave()
 }
 
 function deleteCachedSessionMessages(key: string): void {
@@ -3248,6 +3530,14 @@ export async function searchSessions(
   const candidates = [...candidatesByFile.values()]
   if (shouldStop()) return []
   candidates.sort((a, b) => b.mtime - a.mtime)
+  // Building a sidecar costs a full parse, and the folder keeps a bounded
+  // number of them. A library with more indexable conversations than the
+  // folder holds would rebuild the same ones on every query — the scan is the
+  // cheaper answer for that library, and the same one it had before.
+  const indexedCandidates = searchIndexDir
+    ? candidates.filter((candidate) => candidate.size > SEARCH_INDEX_MIN_SOURCE_BYTES).length
+    : 0
+  const indexFits = indexedCandidates > 0 && indexedCandidates <= MAX_SEARCH_INDEX_FILES
   // The order the walk visits the conversations in, so the cache can give up
   // the entry the walk needs last instead of the next one it has not reached.
   const candidateOrder = new Map<string, number>()
@@ -3302,8 +3592,14 @@ export async function searchSessions(
       }
       continue
     }
-    const opened = await openSessionFile(candidate.file, candidate.root, false, candidate.realRoot)
+    // Every candidate came from a folder this walk resolved and checked below
+    // the root, so a regular file inside it takes the fast gate; a link leaves
+    // it and is resolved through the full one.
+    const opened = await openVerifiedSessionFile(candidate.file, candidate.root, candidate.realRoot)
     if (!opened) continue
+    // The walk already knows the real path of a file it enumerated: the fast
+    // gate's target is that path, and only a link has to be resolved.
+    const targetPath = opened.linked ? opened.target : candidate.target
     try {
       if (shouldStop()) continue
       const stats = await opened.handle.stat()
@@ -3312,18 +3608,20 @@ export async function searchSessions(
       const identity = fileIdentity(stats)
       const sourceIsCurrent = async (): Promise<boolean> => {
         try {
-          if (await realpath(candidate.file) !== opened.target) return false
-          const named = await stat(opened.target)
+          if (await realpath(candidate.file) !== targetPath) return false
+          const named = await stat(targetPath)
           return named.isFile() && named.nlink === 1 && fileIdentity(named) === identity
         } catch {
           return false
         }
       }
       let fileHits: SessionSearchHit[] | undefined
-      // A long session is searched through its index: the first query pays for
-      // one pass over the file, and later keystrokes scan only the extracted
-      // message text. Without an index folder (tests) the direct scan remains.
-      if (stats.size > MAX_SEARCH_FILE_BYTES && searchIndexDir) {
+      // A conversation worth a sidecar is searched through it: the first query
+      // pays for one pass over the file, and later queries — on this launch and
+      // the next — scan only the extracted message text. Without an index
+      // folder (tests) or when the folder cannot hold the library, the direct
+      // scan remains.
+      if (stats.size > SEARCH_INDEX_MIN_SOURCE_BYTES && indexFits) {
         const indexed = await searchIndexedSession(
           candidate.file,
           identity,
@@ -3374,7 +3672,7 @@ export async function searchSessions(
           cacheSearchText(candidate.key, {
             ...scanned.text,
             file: candidate.file,
-            target: opened.target,
+            target: targetPath,
             identity,
             mtime: stats.mtimeMs,
             size: stats.size,
@@ -4489,6 +4787,9 @@ function emptyPeriod(period: 'today' | 'week' | 'month' | 'allTime'): PeriodUsag
  * for Today, This Week, This Month, and All-Time.
  */
 export async function getAggregatedUsage(customRoot?: string): Promise<AggregatedUsageStats> {
+  // The index the last launch wrote is what keeps this page from reading the
+  // whole library again; it is awaited here so the walk below starts with it.
+  await awaitUsageIndex()
   const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   const day = now.getDay()
@@ -4642,7 +4943,17 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
   }
 
   const seenUsageFiles = new Set<string>()
-  const usageTasks: Array<{ fullPath: string; root: string; realRoot: string; dirVerified: boolean; key: string }> = []
+  /** Every key this walk produced or opened, so an index entry for a file that is gone is dropped. */
+  const visitedUsageKeys = new Set<string>()
+  /** The roots this walk actually read; an index entry outside them is not pruned. */
+  const walkedRootPrefixes: string[] = []
+  const usageTasks: Array<{
+    fullPath: string
+    root: string
+    realRoot: string
+    dirVerified: boolean
+    key: string
+  }> = []
 
   for (const root of resolveSessionRoots(customRoot)) {
     let realRoot: string
@@ -4653,26 +4964,45 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
     } catch {
       continue
     }
+    walkedRootPrefixes.push(`${canonicalKnownPath(realRoot)}/`)
 
     let workspaceDirs: string[] = []
-    let directFiles: string[]
+    let directFiles: Array<{ name: string; link: boolean }>
     try {
       const entries = await readdir(root, { withFileTypes: true })
       workspaceDirs = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)
       directFiles = entries
         .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.jsonl'))
-        .map((entry) => entry.name)
+        .map((entry) => ({ name: entry.name, link: entry.isSymbolicLink() }))
     } catch {
       workspaceDirs = []
       directFiles = []
     }
 
-    const pushUsageFile = (dirPath: string, file: string, dirVerified: boolean) => {
+    /**
+     * Queue one conversation.
+     *
+     * The folder was already resolved and checked below the root, so the key is
+     * its real path plus the name — the same spelling `canonicalSessionFile`
+     * would produce, without a synchronous `lstat`+`realpath` per file. A link
+     * (a file the walk does not vouch for) falls back to the resolving form.
+     */
+    const pushUsageFile = (
+      dirPath: string,
+      realDir: string | undefined,
+      file: string,
+      dirVerified: boolean,
+      link = false
+    ) => {
       if (!file.endsWith('.jsonl')) return
       const fullPath = path.join(dirPath, file)
-      const key = canonicalSessionFile(fullPath)
+      const key =
+        dirVerified && realDir !== undefined && !link
+          ? canonicalKnownPath(path.join(realDir, path.basename(file)))
+          : canonicalSessionFile(fullPath)
       if (seenUsageFiles.has(key)) return
       seenUsageFiles.add(key)
+      visitedUsageKeys.add(key)
       usageTasks.push({
         fullPath,
         root,
@@ -4682,7 +5012,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
       })
     }
 
-    for (const file of directFiles) pushUsageFile(root, file, true)
+    for (const file of directFiles) pushUsageFile(root, realRoot, file.name, true, file.link)
 
     let nextWorkspaceDir = 0
     const dirWorker = async () => {
@@ -4705,14 +5035,14 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
             try {
               const [subFiles, subReal] = await Promise.all([readdir(subPath), realpath(subPath)])
               const subVerified = isBelowDirectory(realRoot, subReal)
-              for (const file of subFiles) pushUsageFile(subPath, file, subVerified)
+              for (const file of subFiles) pushUsageFile(subPath, subReal, file, subVerified)
             } catch {
               continue
             }
           }
           continue
         }
-        for (const file of names) pushUsageFile(dirPath, file, dirVerified)
+        for (const file of names) pushUsageFile(dirPath, dirReal, file, dirVerified)
       }
     }
     const dirWorkers = Math.min(MAX_CONCURRENT_WORKSPACE_DIRECTORIES, workspaceDirs.length)
@@ -4755,26 +5085,39 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
       const task = usageTasks[nextTask++]!
       const { fullPath, root, realRoot, dirVerified, key } = task
 
-      const cached = usageCache.get(key)
+      // The reading this run kept, or the one the last launch left: either is
+      // admitted only when one `lstat` still matches the identity, mtime and
+      // size it was taken from.
+      const cached = usageCache.get(key) ?? persistedUsage(key)
       if (cached) {
         const fastStats = await statCachedSessionFile(fullPath, root, dirVerified)
         if (
           fastStats &&
-          fastStats.size <= MAX_USAGE_CACHE_SOURCE_BYTES &&
           cached.identity === fileIdentity(fastStats) &&
           cached.mtime === fastStats.mtimeMs &&
           cached.size === fastStats.size
         ) {
-          usageCache.delete(key)
-          usageCache.set(key, cached)
+          if (usageCache.has(key)) {
+            usageCache.delete(key)
+            usageCache.set(key, cached)
+          }
           applyUsageData(key, cached)
           continue
         }
       }
 
-      const opened = await openSessionFile(fullPath, root, false, realRoot)
+      // The walk proved the folder it read, so a regular file inside it takes
+      // the same fast gate the listing uses; a link still goes through the
+      // full one.
+      const opened = dirVerified
+        ? await openVerifiedSessionFile(fullPath, root, realRoot)
+        : await openSessionFile(fullPath, root, false, realRoot)
       if (!opened) continue
-      const targetKey = canonicalSessionFile(opened.target)
+      // The walk's own key is the canonical one for a regular file it
+      // enumerated; only a link has to be resolved to name its target.
+      const linked = 'linked' in opened && opened.linked === true
+      const targetKey = dirVerified && !linked ? key : canonicalSessionFile(opened.target)
+      visitedUsageKeys.add(targetKey)
       if (targetKey !== key) usageParents.set(key, targetKey)
       if (targetKey !== key && seenUsageFiles.has(targetKey)) {
         await opened.handle.close().catch(() => {})
@@ -4803,8 +5146,27 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
         } else {
           deleteCachedUsage(targetKey)
           usageData = undefined
-          const timestamps: number[] | undefined = cacheable ? [] : undefined
-          const metrics: CachedFileUsage['metrics'] | undefined = cacheable ? [] : undefined
+          // Collected for any size of file, because the reading is what is
+          // kept — but bounded, so a pathological conversation cannot turn one
+          // entry into the whole index. Past a cap the rest is aggregated in
+          // place and the file is simply not kept.
+          const timestamps: number[] = []
+          const metrics: CachedFileUsage['metrics'] = []
+          let complete = true
+          const collectTimestamp = (timestamp: number) => {
+            if (timestamps.length < MAX_USAGE_INDEX_TIMESTAMPS_PER_FILE) timestamps.push(timestamp)
+            else {
+              complete = false
+              recordActivity(sessionId, timestamp)
+            }
+          }
+          const collectUsageMetric = (metric: UsageMetric) => {
+            if (metrics.length < MAX_USAGE_INDEX_METRICS_PER_FILE) metrics.push(metric)
+            else {
+              complete = false
+              collectMetric(targetKey, sessionId, metric)
+            }
+          }
           let scannedLines = 0
           let parentSessionKey: string | undefined
           let sessionId = `file:${targetKey}`
@@ -4817,8 +5179,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
             if (!mayBeSessionHeader && mayBeMessage && raw.length > 2048 && !raw.includes('"usage"')) {
               const fastTs = tryExtractMessageTimestampFast(raw)
               if (fastTs !== undefined) {
-                if (timestamps) timestamps.push(fastTs)
-                else recordActivity(sessionId, fastTs)
+                collectTimestamp(fastTs)
                 continue
               }
             }
@@ -4867,10 +5228,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
                   : Date.parse(String(msg?.timestamp ?? ''))) ||
                 0
 
-              if (ts > 0) {
-                if (timestamps) timestamps.push(ts)
-                else recordActivity(sessionId, ts)
-              }
+              if (ts > 0) collectTimestamp(ts)
 
               if (u && typeof u === 'object' && !Array.isArray(u)) {
                 // A truncated or hand-edited record can carry a negative, a
@@ -4896,7 +5254,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
                   ? JSON.stringify([record.id, ts, record.type, msg?.role, model, input, output, cacheRead, cacheWrite, total, cost])
                   : undefined
 
-                const metric: UsageMetric = {
+                collectUsageMetric({
                   entryKey,
                   ts,
                   model,
@@ -4907,27 +5265,31 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
                   total,
                   cost,
                   messageCount: isAssistant ? 1 : 0
-                }
-                if (metrics) metrics.push(metric)
-                else collectMetric(targetKey, sessionId, metric)
+                })
               }
             } catch {
               // ignore malformed line
             }
           }
 
-          if (cacheable) {
-            usageData = {
+          if (complete) {
+            const reading: CachedFileUsage = {
               identity,
               mtime: s.mtimeMs,
               size: s.size,
               sessionId,
-              parentSessionKey,
-              timestamps: timestamps!,
-              metrics: metrics!
+              ...(parentSessionKey ? { parentSessionKey } : {}),
+              timestamps,
+              metrics
             }
-            cacheUsage(targetKey, usageData)
+            if (cacheable) cacheUsage(targetKey, reading)
+            rememberPersistedUsage(targetKey, reading)
+            usageData = reading
           } else {
+            // The reading is incomplete, so it must not be kept: what the cap
+            // cut off was aggregated as it was read.
+            for (const timestamp of timestamps) recordActivity(sessionId, timestamp)
+            for (const metric of metrics) collectMetric(targetKey, sessionId, metric)
             usageSessionIds.set(targetKey, sessionId)
             activeInAllTime.add(sessionId)
           }
@@ -4943,6 +5305,15 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
   }
   const usageWorkers = Math.min(MAX_CONCURRENT_SESSION_META_READS, usageTasks.length)
   await Promise.all(Array.from({ length: usageWorkers }, () => usageWorker()))
+
+  // The walk read every conversation under the roots it resolved, so an index
+  // entry for one that is gone (or unreadable) is dropped instead of being
+  // carried into a launch that will never ask for it.
+  for (const key of [...usageIndex.keys()]) {
+    if (visitedUsageKeys.has(key)) continue
+    if (walkedRootPrefixes.some((prefix) => key.startsWith(prefix))) deletePersistedUsage(key)
+  }
+  scheduleUsageIndexSave()
 
   if (repeatedUsage.length) {
     const representatives = new Map<string, string>()

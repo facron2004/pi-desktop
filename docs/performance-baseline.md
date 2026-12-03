@@ -30,6 +30,8 @@ of counts, and the index a listing builds is now remembered across launches.
 | a listing after a settled turn, 6 000 conversations | 13.9 s | **0.69 s** | **20x** |
 | a cold listing, 800 conversations | 1 692 ms | **348 ms** | **4.9x** |
 | 6 000 canonical paths resolved on the main thread | 8.2 s | **21 ms** | **390x** |
+| the Usage page on a launch, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | **20x** |
+| a launch's content search over a 40-file sidecar library | 617 ms (builds) | **110 ms** | **5.6x** |
 | the change graph's read, 50 000 commits | 803–1 352 ms | **257–604 ms** | **2.2–3.1x** |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
@@ -436,6 +438,37 @@ entries: 14.2 ms awaited, 5.5 ms synchronous). Removing the await would save
 about 6 % of a search. Whoever optimises this path should look at what the
 other ~6.5 µs per message are, not at the await.
 
+**A conversation worth a sidecar keeps its extracted text.** The per-file
+sidecar used to start at 8 MB, so every conversation between 256 KB and 8 MB was
+parsed from JSONL again on every launch — on a real 156-conversation library
+that band alone is 243 MB, and it was most of a 1.5 s query. The threshold is
+now **256 KB**: a conversation over it is searched through its sidecar (built
+once, then read on every later query and every later launch), and one under it
+is cheaper to parse than to keep.
+
+| 40 conversations of 1 MB source, 32 KB sidecars | |
+| --- | --- |
+| the first query (builds the sidecars) | 617 ms |
+| a launch's query (sidecars only) | **110 ms** |
+| conversations scanned from JSONL by that launch | **0** |
+| its hits, against the direct scan | **identical** |
+
+Lowering the threshold further was measured and is not worth it: at 64 KB the
+same library had 126 sidecars instead of 48 and a launch's query went *up*
+(about 900 ms against 700 ms) on a real library, because one sidecar is five or
+six file operations and parsing a 100 KB conversation is cheaper than loading a
+sidecar for it. The folder is also bounded (512 sidecars, 512 MB), so a library
+with more indexable conversations than the folder can hold is scanned directly
+instead of rebuilding the same sidecars on every query.
+
+The walk that feeds the search stopped re-proving paths too: every candidate
+came from a folder the search resolved and checked below the root, so a regular
+file inside it is opened through the same fast gate the listing uses.
+
+Instrument: `scripts/perf/search-index-launch.mjs`. The gate holds the count —
+a launch scans no conversation its sidecars already hold — and requires the hits
+to be the direct scan's.
+
 ### Walking the whole library
 
 Two paths walk every conversation on disk: the sidebar's list (at start-up, and
@@ -601,29 +634,60 @@ listing anymore:
 
 | path (156 conversations, 251 MB) | measured |
 | --- | --- |
-| the Usage page's totals, cold (and again after the in-memory cache was full) | **1.9 s / 2.7 s** |
-| a content search that misses (reads every conversation) | **1.8 s** |
-| a content search that hits | 0.56 s |
+| the Usage page's totals, cold (and again after the in-memory cache was full) | **1.9 s / 2.7 s** — **now 72–93 ms** with the index, below |
+| a content search that misses (reads every conversation) | **1.8 s** — now **0.35–0.5 s** on a launch whose sidecars exist, below |
+| a content search that hits | 0.56 s → 0.15–0.34 s |
 | a repeated search of the same library | 1.0 s |
 | opening the largest conversation (56 MB, newest 24 MB window) | 85 ms, 168 messages, history truncated |
 | opening it again from the cache | 79 ms |
 
-The two that are seconds are the same shape the listing had: work that is
+The two that were seconds are the same shape the listing had: work that is
 redone because it was not kept.
 
 - **The Usage totals read the whole library on every open.** The usage cache is
   in memory and bounded by 32 MB of source bytes, so a 251 MB library keeps
   almost none of it. The per-file reading (tokens, models, periods) is keyed by
-  identity, mtime and size like the metadata, so it can be kept across launches
-  the same way the conversation index is. Instrument: none yet; this number is
-  a one-off measurement of the real store.
-- **The content search indexes only conversations over 8 MB.**
-  `session-search-index/` already keeps an extracted-text sidecar per large
-  conversation, and it is what makes the seven big files affordable. The 149
-  smaller ones (50 MB together) are parsed from JSONL on every launch, which is
-  the second of the two seconds above. Lowering the threshold would put their
-  extracted text on disk too; the sidecar already carries the identity, size and
-  mtime it is validated against.
+  identity, mtime and size like the metadata, so it is kept across launches the
+  same way the conversation index is — see below.
+- **The content search keeps a sidecar per conversation over 256 KB.** The
+  remaining cost of a launch's query is the 108 conversations under that size
+  (21 MB): they are cheaper to parse than to keep, so they are still read. The
+  sidecar folder is bounded, so this is the floor the design chose, not a
+  missing step.
+
+### The Usage page keeps its reading
+
+The page reads every conversation to total its tokens, and the reading of one
+conversation is small even when the file is large: one record per **billed
+message**, not per byte. The developer's whole 251 MB library is 4 808 records —
+about a megabyte in the stored form. It is keyed by identity, mtime and size
+like the conversation index, so `userData/usage-index.json` holds it and a
+launch validates each entry with one `lstat` a conversation.
+
+The walk that builds it also stopped re-proving paths: it resolves each session
+folder once and checks it below the root, so a regular file inside it is opened
+through the same fast gate the listing uses (a link still goes through the full
+one). On the real library:
+
+| 156 conversations, 251 MB | before | now |
+| --- | --- | --- |
+| the Usage page on a launch that has the index | 1.9 s (cold) / 2.7 s (cache full) | **72–93 ms** |
+| conversations opened by that page | 156 | **0** |
+| the index file | — | 1.1 MB |
+| the totals it reports | — | **identical to the cold read** |
+
+That is about **20x** on the page a reader waits for. The reading is admitted
+under exactly the rule the in-memory cache is trusted under, so a conversation
+that changed while the app was closed is read again, one that was deleted is
+never asked for and is pruned from the next write, and a malformed or foreign
+entry buys nothing.
+
+Instrument: `scripts/perf/usage-index.mjs` builds a 200-conversation library,
+reads it once, writes the index, clears every cache and reads it again as a new
+process would. The gate holds the **counts** — a launch opens no conversation
+the index holds, resolves no path it already proved — and requires the indexed
+totals to equal the cold ones exactly.
+
 
 ### The conversation list after every turn
 
@@ -780,6 +844,8 @@ times the measured headroom where only a number can be measured:
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands | no order flag, every git command overlapping, and at least 1.5x cheaper than a topological read (2.2–3.1x) |
 | `session-list` | a listing after a turn extends the metadata, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
+| `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
+| `search-index-launch` | a launch's content search scans no conversation its sidecars already hold, and returns exactly the direct scan's hits | 0 conversations scanned (110 ms against 617 ms while building) |
 
 One more gate runs beside them, in the `ui` job that already builds the app:
 `scripts/perf/long-session.mjs` holds the transcript's **node counts** — the
@@ -822,6 +888,8 @@ node scripts/perf/extension-writes.mjs # the per-process extension files, before
 node scripts/perf/draft-parse.mjs      # the composer draft snapshot
 node scripts/perf/remote-render.mjs    # the phone client's markdown cost
 node scripts/perf/change-graph.mjs     # what the change graph's read asks git, and what it costs
+node scripts/perf/usage-index.mjs      # the Usage page, and the index a launch reads back
+node scripts/perf/search-index-launch.mjs # a launch's content search over its sidecars
 ```
 
 These need a build, a display, or a quiet machine, so they stay out of the

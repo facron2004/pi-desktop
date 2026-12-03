@@ -152,6 +152,7 @@ import { isPathWithin, openWorkspaceFile, resolveWorkspaceLocation, resolveWorks
 export { openWorkspaceFile, resolveWorkspacePath }
 import {
   configureSessionIndexSnapshot,
+  configureUsageIndex,
   configureSessionSearchIndex,
   forgetSessionSearchIndex,
   getAggregatedUsage,
@@ -1328,6 +1329,9 @@ export function registerIpc(context: IpcContext): void {
   // The conversation index survives a restart, so the first listing of a launch
   // reads one `lstat` a conversation instead of parsing the whole library.
   configureSessionIndexSnapshot(path.join(app.getPath('userData'), 'session-index.json'))
+  // The Usage page's per-file reading is small (a record per billed message, not
+  // per byte) and keyed like the index above, so it survives a restart too.
+  configureUsageIndex(path.join(app.getPath('userData'), 'usage-index.json'))
   // The catalog is server-rendered and slow when cold; its last pages survive
   // a restart so the desk page can paint before the network answers.
   configurePiCatalogCache(path.join(app.getPath('userData'), 'marketplace-catalog.json'))
