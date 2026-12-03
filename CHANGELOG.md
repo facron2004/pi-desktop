@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.12.1 · 2026-12-03
+
+- **外观新增 StepCode 字体预设，四个命名预设终于可以选**：`stepcode` 预设直接点名 Geist（西文）与苹方（中文），而不是像 StepCode 那样依赖一条「在装了苹方的 Windows 上碰巧命中」的回退链——装没装苹方、苹方排不排在雅黑之前，都不再改变结果；在构建产物里实测，该预设的栈与 StepCode 自己的栈渲染同一段文字逐像素相同（0 个像素不同）。顺带修掉一个可达性问题：`Modern Sans` / `Chinese First` / `Monospace Code` / `Classic Serif` 过去只在系统字体探测失败时才进选择器，也就是在能正常探测的机器上一个都选不到；现在它们固定渲染成 System default 与「常用推荐」之间的「字体预设」分组。
+- **界面正文行高对齐 StepCode**：`--leading-body` 由 21px（14 × 1.5）改为 22.4px（14 × 1.6），其余字阶仍按 MCode 的 standard preset（UI 14 / code 12）；`docs/design-contract.md` 与 `docs/mcode-typography-alignment.md` 记录了这一项离开 MCode 数值的原因。
+- **输入框底部信息条的图标与间距**：`Gauge` / `Database` 在 12px 下无法辨认（前者是缺口圆圈、后者三道棱），换成 `Activity`（轮/步计数）、`Zap`（tok/s）与 `Sigma`（Token 总量，`Hash` 读起来只是个井号）；每个控件的 mark 就是它打开卡片的标题 mark，触发器与面板同一套图示。两个读数之间统一用淡圆点分隔（此前右半边两个数字靠 `--sp-3` 留白，读成两列），「Cache hit rate」在条上缩为「Cache」而卡片保留完整标签，未测得的速率保留槽位并写上单位（`— tok/s`：既不让破折号读成分隔符，也不让居中行在首次测到速率时横向跳位），上下文环在条内按 1.9 单位重述线宽（20 单位画布缩到 12px 时原 2.4 单位会画成 1.44px，比旁边 1px 的图标重一半），与输入框的间距 4px → 6px。
+- **工程**：ESLint 忽略 `.agents/`——它被 git 忽略但会被 `eslint .` 扫到，兄弟 worktree 自带 tsconfig 会让整轮 lint 因「多个候选 rootDir」报解析错误（CI 看不到该目录，所以只有本机会红）；新增 `tests/ui-font.test.ts` 的预设用例与 `tests/usage-line.test.ts` 的三条信息条用例（三枚 mark、卡片标题一致、空速率、两个分隔符）。
+
 ## v0.12.0 · 2026-12-03
 
 - **手机端成为可安装的 App（PWA）**：`src/remote/` 重写为独立 App——hash 路由（刷新、主屏图标、Android 返回键都落在原处）、首页三段（正在运行 / 最近 / 项目）、跨项目后台运行状态（新增 `GET /api/activity`，仅前台轮询）、对话阅读（Markdown 只解析流式尾巴、代码块与长输出分页、工具行、思考折叠、错误行截断）、离线与断线（先注册事件流再读快照并合并并发帧、指数退避、回到前台立即重试、静默流判死重连、断网不清空转录、有界本地缓存）、安装与配对引导（iOS 独立窗口；Android 在 HTTP 下只能快捷方式，界面如实说明）、会话操作（重命名、停止、新对话）。主进程静态资源白名单按文件给 MIME 与缓存策略，修好写坏的 CSP，新增 `GET /api/status` 与 `POST /api/session/name`（与桌面侧边栏同一条落盘路径）。新增 `npm run remote:preview`（mock API 预览）、`npm run icon:remote`、契约 `docs/remote-mobile-app.md`、测试 `tests/remote-app.test.ts` 与扩充后的 `tests/remote-access.test.ts`。已知限制：局域网 HTTP 不是 secure context，没有 Service Worker、Android 无法独立安装；推送不在本版。
