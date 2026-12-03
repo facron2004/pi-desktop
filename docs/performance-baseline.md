@@ -16,6 +16,32 @@ with the app built from the current source (`npm run build`). A loaded machine
 moves them: the same cold-start gate that reads 293 ms idle read 1080 ms while
 a build was running. Treat a single reading as a baseline, not a promise.
 
+## What the conversation catalog costs now
+
+The listing is the one path that runs on every launch and after every settled
+turn, so it is where a "faster" claim has to be paid for in numbers. Two
+mechanisms were removed and one was added: the walk stopped re-proving paths it
+had enumerated itself (measured below), the caches were bounded by bytes instead
+of counts, and the index a listing builds is now remembered across launches.
+
+| path (same machine) | before | now | gain |
+| --- | --- | --- | --- |
+| a launch's first listing, 6 000 conversations | 13.9 s | **0.85 s** | **16x** |
+| a listing after a settled turn, 6 000 conversations | 13.9 s | **0.69 s** | **20x** |
+| a cold listing, 800 conversations | 1 692 ms | **348 ms** | **4.9x** |
+| 6 000 canonical paths resolved on the main thread | 8.2 s | **21 ms** | **390x** |
+| the change graph's read, 50 000 commits | 803–1 352 ms | **257–604 ms** | **2.2–3.1x** |
+
+The launch row is the one to watch: it is what the splash screen waits on, and
+it is the path a reader feels first. The instrument that holds it is
+`scripts/perf/session-list.mjs`, and its guard is a **count** — a launch parses
+none of the conversations the index holds, a cold listing opens each one exactly
+once — because a count does not move with the runner's load.
+
+What is left on this path is the warm listing's floor: one `lstat` a
+conversation (about 0.1 ms), which is what a refresh after a turn pays even when
+nothing changed. That is stated below and is the next lead, not a mistake.
+
 ## The launch, end to end
 
 The reader's first prompt is bounded by **Pi's start-up, not by the app**. The
@@ -426,9 +452,132 @@ library:
 
 The per-file check is the floor: opening a conversation's file costs **2.75
 ms** — two path resolutions, three stats and the open — and it is a security
-gate (a session path may not escape Pi's store), so it stays. The read beside
-it is the parse: about 20 ms per megabyte of conversation, which is why the
-appends now extend the metadata instead of reading the file again.
+gate (a session path may not escape Pi's store), so it stays for every path the
+renderer supplies. A path the walk enumerated itself is a different question —
+see below. The read beside it is the parse: about 20 ms per megabyte of
+conversation, which is why the appends now extend the metadata instead of
+reading the file again.
+
+### A cold listing asks the filesystem only what it does not know
+
+The 2.75 ms above was the price of treating a file the walk had *enumerated* as
+if the renderer had handed it over. The walk resolves each session folder itself
+(`realpath`, then a check that it is below the session root), and every name
+comes from that folder's own `readdir` — so containment is structural from there
+on. Re-resolving each file through the untrusted-path gate was paying for an
+answer the walk already had, and it cost two `realpath`s, two stats and a
+synchronous `canonicalPath` (`lstatSync` + `realpathSync.native`) per
+conversation.
+
+A file inside a folder the walk proved now costs one `lstat` (its identity,
+mtime and size) and one open. The handle's own identity is compared with the
+`lstat`'s, so a file swapped in between the look and the open is still refused;
+a *link* is not covered by the folder proof, so it leaves the fast path and
+goes through the full gate, which is the behaviour that existed before. The
+canonical key is the folder's real path plus the name — no disk work — and the
+same string `canonicalSessionFile` would produce for that file.
+
+| 800 conversations of 6 turns | before | now |
+| --- | --- | --- |
+| a cold listing | 1 692 ms (2.1 ms each) | **348 ms (0.44 ms each)** |
+| `realpath` calls per conversation | 2 | **0** |
+| blocking path resolutions per conversation | 1 | **0** |
+| opens per conversation | 1 | 1 |
+
+At library scale (`scripts/perf/session-list.mjs`, which now reports both): 300
+conversations list cold in **120–160 ms** (345 ms before) and 6 000 in **2.3–2.8
+s** (13.9 s before) — the second number is a **5–6x** where the parse alone used
+to be most of the cost. A warm listing is unchanged at one `lstat` a file.
+
+The instrument holds **counts**, because a count does not move with the runner's
+load: a cold listing opens each conversation exactly once, resolves no path, and
+blocks on no synchronous resolution; a warm listing opens nothing.
+
+### The index survives the launch
+
+A cold listing still parses every conversation, and that parse is the whole cost
+of opening a large library in a new process — every launch paid it again even
+though nothing about the conversations had changed. The metadata is keyed by the
+file's identity, mtime and size, and every listing re-checks those before it
+trusts an entry, so the index is kept on disk (`userData/session-index.json`)
+and read back at start-up.
+
+An entry is admitted under exactly the rule the in-memory cache is trusted
+under: the listing asks for a key it computed from a file it enumerated, and the
+file's `lstat` still matches the stored identity, mtime and size. A conversation
+that changed while the app was closed is parsed again; one that was deleted is
+never asked for and is dropped from the next write; one that was added was never
+in the index. A malformed entry, or an entry for a path the walk does not visit,
+buys nothing and costs nothing — it is never read. The file is written beside a
+temporary one and renamed over, so a crash mid-write leaves the previous index
+in place, and a write costs the next launch its warm start, not this run.
+
+| 6 000 conversations | |
+| --- | --- |
+| a cold listing (parse every conversation) | 2 662 ms |
+| the same launch, after a restart, with the index | **847 ms** |
+| conversations parsed by that listing | **0** |
+| the index file | 2.9 MB |
+
+That is the **last** factor on top of the ones above: the same library that cost
+13.9 s to list before the append path, the byte bounds and the walk's fast path
+now costs **0.85 s** on a launch that has an index — about **16x** — and the
+remaining 0.85 s is the one `lstat` a conversation the warm listing always paid.
+
+Instrument: `scripts/perf/session-list.mjs` writes the index, clears every cache
+and lists again as a new process would. The gate holds the **count** — a launch
+parses none of the conversations the index holds — and reports the time beside
+the cold listing it replaces.
+
+### A library larger than the caches' bounds
+
+The listing walks every conversation, so every cache on that path is walked in
+full — and three of them were bounded by a **count**, with plain LRU eviction:
+the metadata cache (2 000 entries), the canonical-path cache (5 000 paths) and
+the path-identity cache (2 000). A walk larger than the bound evicts the entries
+the same walk is about to need, so the next walk starts cold, evicts the rest as
+it goes, and ends cold as well: **above the bound, every listing read the whole
+library again**. Measured with a synthetic library of tiny conversations, three
+passes each:
+
+| conversations | first listing | second listing | files the second one read |
+| --- | --- | --- | --- |
+| 1 500 (under the bound) | 3.1 s | **190 ms** | **0** |
+| 3 000 | 5.4 s | 2.7 s | 3 000 |
+| 6 000 | 13.9 s | **13.9 s** | 6 000 |
+
+The canonical-path cache has the same shape and is worse in kind: a miss is
+**synchronous** disk work on the main thread (`lstatSync`, then
+`realpathSync.native`), so a second pass over 6 000 paths cost **8.2 s** of
+blocking main-process time — against 15 ms for 4 000 paths, under the bound.
+
+The sidebar lists the library after **every settled turn**, and a paired phone
+polls `/api/activity` every 8 s, which lists every registered workspace. A
+6 000-conversation library therefore paid 13.9 s of parsing plus 8.2 s of
+synchronous path resolution per turn — and no instrument could see it, because
+they all measure 300 conversations.
+
+**The bounds are byte budgets now**: 32 MB of metadata, 16 MB of canonical
+paths, 8 MB of path identities. One conversation's metadata costs about 970
+bytes with everything that keeps it (20 000 conversations raised the heap by
+19.4 MB), so 32 MB holds roughly 33 000. A library larger than the budget still
+lists cold — that is the bound's job, and it is stated in bytes now instead of
+hidden in a count.
+
+| conversations | second listing, before | second listing, now | files read again |
+| --- | --- | --- | --- |
+| 3 000 | 2.7 s | **0.53 s** | 0 |
+| 6 000 | 13.9 s | **0.69 s** | 0 |
+| 6 000 paths (canonical) | 8.2 s | **21 ms** | — |
+
+What is left is the per-file floor of a warm listing — one `lstat` a file, about
+0.12 ms each on this machine — so a 6 000-conversation library still costs
+0.7 s to list. That is the same cost the 1 500-conversation library always paid,
+and it is linear in the library, not in what changed.
+
+Instrument: `scripts/perf/session-list.mjs` also lists a 6 000-conversation
+library twice and holds **counts**: the second listing reads no file and resolves
+no path. Both are counts, so they do not move with the runner's load.
 
 ### The conversation list after every turn
 
@@ -471,6 +620,55 @@ quadratic, and the read it needs is cheap now.
 Instrument: `scripts/perf/session-list.mjs` — the gate holds that the listing
 after a turn reads **no file** again, which is a count and not a time.
 
+### The change graph's read
+
+「变更图谱」 reads the newest fifty commits across every ref, and the lanes need
+a parent never to be listed before its child. `git log --topo-order` promises
+exactly that, and it is also **the one read that cannot stop early**: git sorts
+every commit reachable from the refs before it prints the first line, so the
+dialog's first paint grew with the repository's whole history. Measured on a
+synthetic repository whose commits span five years — one main line with a side
+branch merged back every 500 commits, built with `git fast-import` and then
+`repack -adq` and `pack-refs --all`:
+
+| repository | `log -n50 HEAD` | all refs, default order | all refs, `--topo-order` | `--topo-order --since=<90 days>` |
+| --- | --- | --- | --- | --- |
+| 10 000 commits | 56 ms | 80 ms | 69 ms | 109 ms |
+| 50 000 commits | 18 ms | 16 ms | **311 ms** | 289 ms |
+| 200 000 commits | 7 ms | 7 ms | **836 ms** | 823 ms |
+
+Each figure is the median of seven rounds with a `git --version` process start
+subtracted — 150–200 ms on this machine, and the reason the gate holds a ratio
+against the refused shape rather than a time. The topological read costs about
+**4.2 µs per commit in the repository**, whatever the window asks for; the
+default order stops at the limit and stays flat.
+
+The read therefore asks for the default order and orders the window itself
+(`orderParentsAfterChildren` in `src/main/git.ts`): a commit is listed once
+every child it has *inside the window* is listed, and among the commits that
+are ready the newest goes first, so a plain history stays newest-first. The
+window is at most the read's limit of 100 commits, so the walk is a few thousand
+steps. The shape that needs it is real, not hypothetical: a parent another ref
+still points at, with a newer clock than its child (a rebase, an amend, a skewed
+machine), is printed above its child by the default order — `tests/git-log.test.ts`
+builds that repository and asserts the graph lists the child first.
+
+The three `git` commands of the read — the log, `for-each-ref`, `rev-parse HEAD`
+— also start **together** now, instead of the log first and the labels after it:
+on Windows a `git` process costs more to start than the work it does here, so the
+read's own git time adds up to 736–1572 ms while its wall clock is 315–604 ms.
+
+Instrument: `scripts/perf/change-graph.mjs` — the real `readChangeGraph` against
+the shape it refuses (the same window with `--topo-order`, then the labels, one
+after the other), in alternating rounds. It holds **counts** where counts are
+possible: no `git` the read starts passes a whole-history order flag, and every
+`git` it starts overlaps the others. The ratio measures both wins at once, so it
+is evidence with a low floor (1.5x) rather than the guard: putting `--topo-order`
+back still reads **2.2x**, because one batch of git commands is worth that much
+on its own — which is exactly why the counts are what the gate holds. Measured at
+50 000 commits: **2.2–3.1x** (803–1352 ms against 257–604 ms), with a 3–6 s
+fixture build.
+
 ## Closed leads
 
 Each of these looked like a problem and was measured to be one. They are
@@ -504,6 +702,17 @@ closed with a reason, so they do not have to be re-opened.
   content (6.1 MB → 8.9 MB for 650 turns across three conversations) and
   nothing accumulates on its own.
 
+- **Bounding the change graph's topological walk with `--since`** (the read
+  costs 4.2 µs per commit in the repository): it does not bound it. git still
+  sorts every commit it reached before printing the first line — 823 ms with a
+  90-day cutoff against 836 ms without, at 200 000 commits. The walk is bounded
+  by reading the default order and ordering the window instead.
+- **`--date-order` is a cheaper way to get the lanes' invariant**: it is not.
+  Both order flags make git sort the whole reachable history first (1011 ms and
+  1029 ms at 200 000 commits), and the default order does not promise the
+  invariant at all — a parent another ref points at can be printed above its
+  child. `orderParentsAfterChildren` is what guarantees it.
+
 ## The gate
 
 `npm run perf` runs the checks that are deterministic enough for a shared
@@ -523,6 +732,8 @@ times the measured headroom where only a number can be measured:
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
 | `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (290 ms), and 0 files read by a later query (12 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
+| `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands | no order flag, every git command overlapping, and at least 1.5x cheaper than a topological read (2.2–3.1x) |
+| `session-list` | a listing after a turn extends the metadata, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 
 One more gate runs beside them, in the `ui` job that already builds the app:
 `scripts/perf/long-session.mjs` holds the transcript's **node counts** — the
@@ -564,6 +775,7 @@ node scripts/perf/store-update.mjs     # one store update, by transcript length
 node scripts/perf/extension-writes.mjs # the per-process extension files, before Pi starts
 node scripts/perf/draft-parse.mjs      # the composer draft snapshot
 node scripts/perf/remote-render.mjs    # the phone client's markdown cost
+node scripts/perf/change-graph.mjs     # what the change graph's read asks git, and what it costs
 ```
 
 These need a build, a display, or a quiet machine, so they stay out of the

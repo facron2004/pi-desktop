@@ -37,7 +37,15 @@ over its RPC protocol. It does **not** reimplement the agent — it is a protoco
    resuming, renaming or removing a session, resolve it inside
    `resolveSessionRoot()` and reject traversal, symlink escapes, non-JSONL
    paths and non-files. Hydration and cold renames consume the same verified
-   `FileHandle` they opened with.
+   `FileHandle` they opened with. A path the **walk enumerated itself** is not
+   untrusted in that sense: `listSessions` resolves each session folder once and
+   checks it is below the root, so a file directly inside it only needs one
+   `lstat` and the handle's identity — not the full gate, which cost two
+   `realpath`s and a synchronous `canonicalPath` per conversation. A **link**
+   inside a folder stays on the full gate, because the folder proof is not a
+   proof about what the link points at. The fast path and the counts that hold
+   it are in `docs/performance-baseline.md` (a cold listing opens each
+   conversation once and resolves no path).
 9. **Read workspace files through the verified handle.** `fs:read`, text search
    and image previews use `openWorkspaceFile()` and consume its same
    `FileHandle`; never reopen a path after checking it resolves inside the workspace.
@@ -2903,9 +2911,21 @@ three-commit repository and prints the focused index after each key.
 
 **The change graph is a table with lanes, not a list of hashes.** The rail's
 「变更图谱」row opens `CommitHistoryDialog`, which draws every ref's history —
-`git:changeGraph` reads `git log --topo-order --branches --remotes --tags HEAD`
-plus `for-each-ref` for the labels — newest first, in five columns: graph,
-subject, time, author, short hash. The lanes come from `layoutCommitGraph` in
+`git:changeGraph` reads `git log --branches --remotes --tags HEAD` plus
+`for-each-ref` for the labels — newest first, in five columns: graph, subject,
+time, author, short hash. The read does **not** ask git for `--topo-order`: git
+sorts every commit reachable from the refs before it prints the first line, so
+the graph's first paint grew with the repository's whole history (836 ms for
+200 000 commits, against 7 ms for the same window in the default order). The
+window is read in the default order — which stops at the limit — and
+`orderParentsAfterChildren` in [`src/main/git.ts`](src/main/git.ts) lists no
+parent before its child, the one property the lanes need; a parent another ref
+still points at, with a newer clock than its child, is the shape that would
+otherwise break it. The log and the labels start together, because a `git`
+process costs more to start than this work takes. `scripts/perf/change-graph.mjs`
+holds both: the order flags the read passes (none), the git commands in
+flight at once (all of them), and the ratio against the topological read it
+refuses. The lanes come from `layoutCommitGraph` in
 [`lib/commit-graph.ts`](src/renderer/src/lib/commit-graph.ts): every lane holds
 the hash it is waiting for, a commit some lane waits for lands in that lane, a
 commit nobody waits for is a tip and opens the next free column with the next

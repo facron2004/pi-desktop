@@ -20,7 +20,8 @@ nobody can run is not an instrument.
 | `session-read.mjs` | reading a conversation off disk | ms for 1 / 8 / 24 MB |
 | `search-index.mjs` | the sidebar's content search over a library | ms for a hit and for a miss, and the files a later query reads |
 | `mirror-stream.mjs` | the main process's live answer while it streams | the ratio against joining the answer on every delta |
-| `session-list.mjs` | the global conversation list the sidebar refreshes after every turn | the files a listing after a turn reads again |
+| `session-list.mjs` | the global conversation list the sidebar refreshes after every turn, what a cold listing asks the filesystem, the index a launch reads back, and a library larger than the caches' old bounds | the files a listing after a turn reads again, the opens and path resolutions of a cold listing, the conversations a launch parses with an index, and the files and paths a second listing of 6 000 conversations reads again |
+| `change-graph.mjs` | what the change graph's read asks git, and what it costs against a topological read | the whole-history order flags it passes (none), the git commands in flight at once, and the ratio |
 | `remote-stream.mjs` | the phone's own markdown component over a growing answer | ms per answer size |
 | `boot-window.mjs` | the launch, in four stages, over three launches | the hand-off, in ms and relative to the machine |
 | `long-session.mjs` | a 400-turn conversation | **DOM node counts** (deterministic; runs in the `ui` CI job) |

@@ -4,14 +4,24 @@ import path from 'node:path'
 /**
  * Canonical paths, remembered for the life of the process.
  *
- * `listSessions` asks for the identity of every JSONL on every refresh, and
- * `realpathSync` is synchronous disk work: one call per file after every turn,
- * on the main thread. A session file does not move, so the answer is cached;
- * the bound keeps a long-lived process from growing the map without limit.
+ * `listSessions` asks for the identity of every JSONL on every refresh, and a
+ * miss is synchronous disk work — `lstatSync`, then `realpathSync.native` — on
+ * the main thread. A session file does not move, so the answer is kept.
+ *
+ * The bound is what the kept paths **cost**, not how many there are. A count
+ * bound below a real library is not a bound at all: a listing walks every
+ * conversation, so a walk larger than the bound evicts the entries the next
+ * walk needs first, and every listing after the first paid a full round of
+ * synchronous disk work — 8.2 s for a second pass over 6 000 paths, against
+ * 15 ms for the same pass under the old bound of 5 000.
  */
-const CANONICAL_CACHE_LIMIT = 5000
-const PATH_CACHE_LIMIT = 2000
-const canonicalCache = new Map<string, string>()
+const CANONICAL_CACHE_BYTES = 16 * 1024 * 1024
+const PATH_IDENTITY_CACHE_BYTES = 8 * 1024 * 1024
+
+/** How many times a path was not remembered and had to be resolved. */
+let canonicalMisses = 0
+/** How many resolutions blocked the main thread on `lstatSync`/`realpathSync`. */
+let syncResolutions = 0
 
 interface CachedPathIdentity {
   dev: bigint
@@ -20,15 +30,55 @@ interface CachedPathIdentity {
   mtimeNs: bigint
   canonical: string
 }
-const pathIdentityCache = new Map<string, CachedPathIdentity>()
 
-function rememberBounded<K, V>(cache: Map<K, V>, limit: number, key: K, value: V): void {
-  if (cache.has(key)) cache.delete(key)
-  else if (cache.size >= limit) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
+/** A map kept under a byte budget; the oldest entry is the first one dropped. */
+interface ByteBoundedCache<K, V> {
+  entries: Map<K, V>
+  bytes: number
+  limit: number
+  sizeOf: (key: K, value: V) => number
+}
+
+/** One byte a character for the strings V8 keeps as one-byte, plus the slot. */
+function pathBytes(key: string, value: string): number {
+  return 96 + key.length + value.length
+}
+
+function identityBytes(key: string, value: CachedPathIdentity): number {
+  return 160 + key.length + value.canonical.length
+}
+
+const canonicalCache: ByteBoundedCache<string, string> = {
+  entries: new Map(),
+  bytes: 0,
+  limit: CANONICAL_CACHE_BYTES,
+  sizeOf: pathBytes
+}
+
+const pathIdentityCache: ByteBoundedCache<string, CachedPathIdentity> = {
+  entries: new Map(),
+  bytes: 0,
+  limit: PATH_IDENTITY_CACHE_BYTES,
+  sizeOf: identityBytes
+}
+
+/** Keep an entry, and make room for it by dropping the oldest ones. */
+function rememberBounded<K, V>(cache: ByteBoundedCache<K, V>, key: K, value: V): void {
+  const previous = cache.entries.get(key)
+  if (previous !== undefined) {
+    cache.bytes -= cache.sizeOf(key, previous)
+    cache.entries.delete(key)
   }
-  cache.set(key, value)
+  const size = cache.sizeOf(key, value)
+  while (cache.bytes + size > cache.limit && cache.entries.size > 0) {
+    const oldestKey = cache.entries.keys().next().value
+    if (oldestKey === undefined) break
+    const oldest = cache.entries.get(oldestKey)
+    if (oldest !== undefined) cache.bytes -= cache.sizeOf(oldestKey, oldest)
+    cache.entries.delete(oldestKey)
+  }
+  cache.entries.set(key, value)
+  cache.bytes += size
 }
 
 /**
@@ -42,17 +92,59 @@ export function canonicalSessionFile(file: string): string {
   // A case-insensitive key merges two spellings of one file on Windows, where
   // both would resolve to the same canonical value anyway.
   const cacheKey = process.platform === 'win32' ? absolute.toLowerCase() : absolute
-  const cached = canonicalCache.get(cacheKey)
-  if (cached) {
+  const cached = canonicalCache.entries.get(cacheKey)
+  if (cached !== undefined) {
     // True LRU promotion so active conversations stay hot.
-    canonicalCache.delete(cacheKey)
-    canonicalCache.set(cacheKey, cached)
+    canonicalCache.entries.delete(cacheKey)
+    canonicalCache.entries.set(cacheKey, cached)
     return cached
   }
 
+  canonicalMisses += 1
   const canonical = canonicalPath(absolute)
-  rememberBounded(canonicalCache, CANONICAL_CACHE_LIMIT, cacheKey, canonical)
+  rememberBounded(canonicalCache, cacheKey, canonical)
   return canonical
+}
+
+/** What the path caches hold, how often a path had to be resolved, and how often that blocked. */
+export function getSessionPathCacheStats(): {
+  entries: number
+  bytes: number
+  misses: number
+  syncResolutions: number
+} {
+  return {
+    entries: canonicalCache.entries.size,
+    bytes: canonicalCache.bytes,
+    misses: canonicalMisses,
+    syncResolutions
+  }
+}
+
+/**
+ * The canonical spelling of a path that is already known to be real.
+ *
+ * `canonicalPath` answers the same question by asking the filesystem — one
+ * `lstatSync`, and a `realpathSync.native` when the answer is not remembered.
+ * A caller that enumerated the file through a directory it already resolved
+ * (`listSessions` verifies each folder below the session root before reading
+ * it) already knows the answer, so this is the formatting half of
+ * `canonicalPath` without the disk half: same separators, same root handling,
+ * same case folding. Every cache in this module is keyed by a path in this
+ * form, so the two spellings have to agree exactly.
+ */
+export function canonicalKnownPath(file: string): string {
+  const resolved = path.resolve(file)
+  const slashNormalized = resolved.replace(/\\/g, '/')
+  const normalizedRoot = path.parse(resolved).root.replace(/\\/g, '/')
+  // Preserve filesystem roots. Trimming the separator turns `/` into an empty
+  // key and `C:/` into drive-relative `C:`, so the root no longer overlaps its
+  // child directories in CwdGate.
+  const isRoot = process.platform === 'win32'
+    ? slashNormalized.toLowerCase() === normalizedRoot.toLowerCase()
+    : slashNormalized === normalizedRoot
+  const normalized = isRoot ? slashNormalized : slashNormalized.replace(/\/$/, '')
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
 /** Resolve a live filesystem path without caching a possibly stale symlink identity. */
@@ -60,6 +152,7 @@ export function canonicalPath(file: string): string {
   const absolute = path.resolve(file)
   const cacheKey = process.platform === 'win32' ? absolute.toLowerCase() : absolute
   let stat: ReturnType<typeof lstatSync> | undefined
+  syncResolutions += 1
   try {
     stat = lstatSync(absolute, { bigint: true, throwIfNoEntry: false })
   } catch {
@@ -69,7 +162,7 @@ export function canonicalPath(file: string): string {
   // so replaced symlinks/directories resolve immediately.
   const cacheable = Boolean(stat && !stat.isSymbolicLink() && (stat.isDirectory() || stat.nlink <= 1n))
   if (cacheable && stat) {
-    const hit = pathIdentityCache.get(cacheKey)
+    const hit = pathIdentityCache.entries.get(cacheKey)
     if (
       hit &&
       hit.dev === stat.dev &&
@@ -77,8 +170,8 @@ export function canonicalPath(file: string): string {
       hit.ctimeNs === stat.ctimeNs &&
       hit.mtimeNs === stat.mtimeNs
     ) {
-      pathIdentityCache.delete(cacheKey)
-      pathIdentityCache.set(cacheKey, hit)
+      pathIdentityCache.entries.delete(cacheKey)
+      pathIdentityCache.entries.set(cacheKey, hit)
       return hit.canonical
     }
   }
@@ -90,19 +183,10 @@ export function canonicalPath(file: string): string {
     // A draft's file may not exist yet, but its directory can be a junction.
     try { resolved = path.join(realpathSync.native(path.dirname(resolved)), path.basename(resolved)) } catch { /* use the resolved path */ }
   }
-  const slashNormalized = resolved.replace(/\\/g, '/')
-  const normalizedRoot = path.parse(resolved).root.replace(/\\/g, '/')
-  // Preserve filesystem roots. Trimming the separator turns `/` into an empty
-  // key and `C:/` into drive-relative `C:`, so the root no longer overlaps its
-  // child directories in CwdGate.
-  const isRoot = process.platform === 'win32'
-    ? slashNormalized.toLowerCase() === normalizedRoot.toLowerCase()
-    : slashNormalized === normalizedRoot
-  const normalized = isRoot ? slashNormalized : slashNormalized.replace(/\/$/, '')
-  const canonical = process.platform === 'win32' ? normalized.toLowerCase() : normalized
+  const canonical = canonicalKnownPath(resolved)
 
   if (cacheable && stat) {
-    rememberBounded(pathIdentityCache, PATH_CACHE_LIMIT, cacheKey, {
+    rememberBounded(pathIdentityCache, cacheKey, {
       dev: stat.dev,
       ino: stat.ino,
       ctimeNs: stat.ctimeNs,

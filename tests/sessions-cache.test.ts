@@ -9,8 +9,11 @@ import path from 'node:path'
 import {
   appendSessionName,
   clearSessionCache,
+  configureSessionIndexSnapshot,
+  configureSessionMetaCache,
   configureSessionSearchIndex,
   encodeWorkspaceDir,
+  flushSessionIndexSnapshot,
   forgetSessionSearchIndex,
   getAggregatedUsage,
   getSessionConversationCacheStats,
@@ -20,6 +23,8 @@ import {
   getUsageCacheStats,
   getSessionCacheSize,
   getSessionMeta,
+  getSessionPathCacheStats,
+  getSessionVerificationStats,
   invalidateSessionCache,
   listSessions,
   openSessionFile,
@@ -33,7 +38,7 @@ import {
   resolveSessionFilePath,
   searchSessions
 } from '../src/main/sessions'
-import { canonicalSessionFile } from '../src/main/pi/session-file'
+import { canonicalKnownPath, canonicalSessionFile } from '../src/main/pi/session-file'
 import {
   EXTERNAL_CONTEXT_CHECKED_ENTRY,
   EXTERNAL_CONTEXT_CLASSIFICATION_VERSION,
@@ -196,8 +201,319 @@ test('session listing ignores JSONL symlinks that escape the session root', asyn
   }
 })
 
-test('session search and usage ignore JSONL symlinks that escape their scan root', async (t) => {
-  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-scan-link-'))
+/**
+ * A listing of a folder it already resolved asks the filesystem for the least it can.
+ *
+ * The walk resolves each session folder once and checks it is below the root,
+ * so containment is structural from there on: a file needs one `lstat` (to know
+ * it is a single-link regular file) and one open. Those are counts, not times,
+ * so the assertion does not move with the machine's load.
+ */
+test('a session listing resolves no path it already walked, and opens each conversation once', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-list-fast-'))
+  const root = path.join(parent, 'sessions')
+  const project = path.join(parent, 'project')
+  const workspace = path.join(root, encodeWorkspaceDir(project))
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  const files: string[] = []
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(project)
+  for (let index = 0; index < 12; index += 1) {
+    const file = path.join(workspace, `fast-${index}.jsonl`)
+    writeCacheTestSession(file, project, [[`question ${index}`, `answer ${index}`]])
+    files.push(file)
+  }
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  clearSessionCache()
+
+  const beforeCold = {
+    verification: getSessionVerificationStats(),
+    paths: getSessionPathCacheStats()
+  }
+  const cold = await listSessions(project)
+  const afterCold = {
+    verification: getSessionVerificationStats(),
+    paths: getSessionPathCacheStats()
+  }
+  assert.equal(cold.length, files.length, 'every conversation is listed')
+  assert.equal(
+    afterCold.verification.fileOpens - beforeCold.verification.fileOpens,
+    files.length,
+    'a cold listing opens each conversation exactly once'
+  )
+  assert.equal(
+    afterCold.verification.pathVerifications - beforeCold.verification.pathVerifications,
+    0,
+    'a folder the walk resolved is not resolved again per file'
+  )
+  assert.equal(
+    afterCold.paths.syncResolutions - beforeCold.paths.syncResolutions,
+    0,
+    'and nothing blocks the main thread on a path resolution'
+  )
+
+  // The same walk again reads the same files' stats and opens none of them.
+  const beforeWarm = getSessionVerificationStats()
+  const warm = await listSessions(project)
+  assert.equal(getSessionVerificationStats().fileOpens, beforeWarm.fileOpens, 'a warm listing opens no file')
+  assert.equal(warm.length, cold.length)
+  assert.deepEqual(
+    warm.map((session) => session.id).sort(),
+    cold.map((session) => session.id).sort()
+  )
+})
+
+/**
+ * The key a verified listing files a conversation under is the canonical key.
+ *
+ * The rest of the app keys the same conversations by `canonicalSessionFile`,
+ * which resolves the path on disk. If the two spellings disagreed, every later
+ * `invalidateSessionCache` and cache hit would miss the entry the listing made.
+ */
+test('a verified listing key is the key the rest of the app uses', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-list-key-'))
+  const root = path.join(parent, 'sessions')
+  const project = path.join(parent, 'project')
+  const workspace = path.join(root, encodeWorkspaceDir(project))
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(project)
+  const file = path.join(workspace, 'key.jsonl')
+  writeCacheTestSession(file, project, [['prompt', 'answer']])
+  const realWorkspace = realpathSync(workspace)
+  assert.equal(
+    canonicalKnownPath(path.join(realWorkspace, path.basename(file))),
+    canonicalSessionFile(file)
+  )
+})
+
+/**
+ * A link a person placed inside a session folder still lists when it stays inside.
+ *
+ * The walk cannot vouch for what a link points at, so a link leaves the fast
+ * path and goes through the full gate — which is the same answer the app gave
+ * before the fast path existed.
+ */
+test('a session listing follows a link that stays inside the session root', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-list-link-inside-'))
+  const root = path.join(parent, 'sessions')
+  const project = path.join(parent, 'project')
+  const workspace = path.join(root, encodeWorkspaceDir(project))
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(project)
+  const target = path.join(workspace, 'target.jsonl')
+  writeCacheTestSession(target, project, [['visible prompt', 'answer']])
+  try {
+    symlinkSync(target, path.join(workspace, 'linked.jsonl'), 'file')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+      t.skip(`file links are unavailable (${code})`)
+      return
+    }
+    throw error
+  }
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  clearSessionCache()
+  const sessions = await listSessions(project)
+  assert.deepEqual(sessions.map((session) => session.id).sort(), ['linked', 'target'])
+})
+
+/**
+ * A launch answers its first listing from the index the last one saved.
+ *
+ * The index is only a warm start, but it is the difference between a launch
+ * that parses the whole library and one that reads a `lstat` a conversation —
+ * so the listing must answer from it and must re-read only what changed.
+ */
+test('a launch answers its first listing from the index it saved', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-index-'))
+  const root = path.join(parent, 'sessions')
+  const project = path.join(parent, 'project')
+  const workspace = path.join(root, encodeWorkspaceDir(project))
+  const snapshot = path.join(parent, 'session-index.json')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    configureSessionIndexSnapshot(null)
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(project)
+  const files: string[] = []
+  for (let index = 0; index < 12; index += 1) {
+    const file = path.join(workspace, `indexed-${index}.jsonl`)
+    writeCacheTestSession(file, project, [[`question ${index}`, `answer ${index}`]])
+    files.push(file)
+  }
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  clearSessionCache()
+
+  const first = await listSessions(project)
+  assert.equal(first.length, files.length)
+  const scansAfterFirst = getSessionMetaCacheStats().scans
+  assert.equal(scansAfterFirst, files.length, 'the cold walk parsed every conversation')
+
+  // Save the index, then start over the way a new process does: nothing in
+  // memory, an index file on disk.
+  configureSessionIndexSnapshot(snapshot)
+  await flushSessionIndexSnapshot()
+  assert.ok(existsSync(snapshot), 'the index was written')
+
+  clearSessionCache()
+  configureSessionIndexSnapshot(snapshot)
+  const beforeReload = getSessionMetaCacheStats().scans
+  const reloaded = await listSessions(project)
+  assert.deepEqual(
+    reloaded.map((session) => session.id).sort(),
+    first.map((session) => session.id).sort(),
+    'the same conversations come back'
+  )
+  assert.equal(
+    getSessionMetaCacheStats().scans,
+    beforeReload,
+    'and the index answered without parsing a file'
+  )
+  assert.equal(
+    reloaded.find((session) => session.id === path.basename(files[0], '.jsonl'))?.messageCount,
+    2
+  )
+})
+
+/**
+ * The index is re-validated against the disk, not trusted.
+ *
+ * A conversation that changed is parsed again, a deleted one is gone and a new
+ * one appears: the index only saves the parse for files that did not move.
+ */
+test('the saved index re-reads only the conversations that changed', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-index-stale-'))
+  const root = path.join(parent, 'sessions')
+  const project = path.join(parent, 'project')
+  const workspace = path.join(root, encodeWorkspaceDir(project))
+  const snapshot = path.join(parent, 'session-index.json')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    configureSessionIndexSnapshot(null)
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(project)
+  const files: string[] = []
+  for (let index = 0; index < 6; index += 1) {
+    const file = path.join(workspace, `stale-${index}.jsonl`)
+    writeCacheTestSession(file, project, [[`question ${index}`, `answer ${index}`]])
+    files.push(file)
+  }
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  clearSessionCache()
+  await listSessions(project)
+  configureSessionIndexSnapshot(snapshot)
+  await flushSessionIndexSnapshot()
+
+  // One conversation grows by a turn, one is deleted, one is new.
+  writeCacheTestSession(files[0], project, [
+    ['question 0', 'answer 0'],
+    ['question 0b', 'answer 0b']
+  ])
+  rmSync(files[1])
+  writeCacheTestSession(path.join(workspace, 'fresh.jsonl'), project, [['fresh', 'answer']])
+
+  clearSessionCache()
+  configureSessionIndexSnapshot(snapshot)
+  const before = getSessionMetaCacheStats().scans
+  const listed = await listSessions(project)
+  assert.equal(listed.length, 6, 'five survivors plus the new conversation')
+  assert.equal(getSessionMetaCacheStats().scans - before, 2, 'only the changed and the new file are parsed')
+  const changed = listed.find((session) => session.id === path.basename(files[0], '.jsonl'))
+  assert.equal(changed?.messageCount, 4, 'the changed conversation is read again')
+  assert.equal(listed.some((session) => session.id === path.basename(files[1], '.jsonl')), false, 'the deleted one is gone')
+  assert.equal(listed.some((session) => session.id === 'fresh'), true, 'the new one is listed')
+})
+
+/**
+ * An index file is data from outside this process.
+ *
+ * A malformed entry, a key that is not a session path under a root this
+ * process knows, and a foreign version are all dropped, and the walk simply
+ * does the work again.
+ */
+test('an index from outside is refused entry by entry', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-index-bad-'))
+  const root = path.join(parent, 'sessions')
+  const project = path.join(parent, 'project')
+  const workspace = path.join(root, encodeWorkspaceDir(project))
+  const snapshot = path.join(parent, 'session-index.json')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    configureSessionIndexSnapshot(null)
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(project)
+  const file = path.join(workspace, 'honest.jsonl')
+  writeCacheTestSession(file, project, [['prompt', 'answer']])
+  const outside = path.join(parent, 'outside.jsonl')
+  writeCacheTestSession(outside, project, [['secret', 'answer']])
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+
+  const outsideEntry = {
+    key: canonicalKnownPath(outside),
+    identity: '1:2',
+    mtime: 1,
+    size: 2,
+    meta: { id: 'outside', file: outside, cwd: project, preview: 'secret', updatedAt: 1, messageCount: 2 }
+  }
+  writeFileSync(
+    snapshot,
+    JSON.stringify({
+      version: 1,
+      entries: [
+        outsideEntry,
+        { key: 42 },
+        null,
+        { key: canonicalKnownPath(file), identity: 'x', mtime: 'soon', size: 1, meta: {} }
+      ]
+    })
+  )
+  clearSessionCache()
+  configureSessionIndexSnapshot(snapshot)
+  const before = getSessionMetaCacheStats().scans
+  const listed = await listSessions(project)
+  assert.deepEqual(listed.map((session) => session.id), ['honest'])
+  assert.equal(getSessionMetaCacheStats().scans - before, 1, 'the refused entries bought nothing; the walk read the file')
+
+  // A file with a foreign version is not read at all.
+  writeFileSync(snapshot, JSON.stringify({ version: 99, entries: [outsideEntry] }))
+  clearSessionCache()
+  configureSessionIndexSnapshot(snapshot)
+  const afterVersion = getSessionMetaCacheStats().scans
+  assert.deepEqual((await listSessions(project)).map((session) => session.id), ['honest'])
+  assert.equal(getSessionMetaCacheStats().scans - afterVersion, 1)
+})
+
+test('session search and usage ignore JSONL symlinks that escape their scan root', async (t) => {  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-scan-link-'))
   const root = path.join(parent, 'sessions')
   const project = path.join(parent, 'project')
   const workspace = path.join(root, encodeWorkspaceDir(project))
@@ -669,11 +985,15 @@ test('sessionMetaCache: in-flight Promise deduplication coalesces concurrent rea
   }
 })
 
-test('sessionMetaCache: cache size bounded at 2,000 entries with FIFO eviction', async () => {
+test('sessionMetaCache: a library larger than the old 2,000-entry bound stays warm', async () => {
   clearSessionCache()
   const dir = mkdtempSync(path.join(tmpdir(), 'pi-cache-bound-'))
   try {
-    const fileCount = 2005
+    // The cache used to be bounded by a count, so a library larger than the
+    // bound evicted the entries the next listing needed first, and every
+    // listing read the whole library again. It is bounded by what it costs
+    // now, so a library this size fits whole.
+    const fileCount = 2500
     const files: string[] = []
     const writeTasks: Promise<void>[] = []
 
@@ -694,21 +1014,24 @@ test('sessionMetaCache: cache size bounded at 2,000 entries with FIFO eviction',
     }
     await Promise.all(writeTasks)
 
-    // Sequentially populate cache for all 2,005 entries
+    const first: unknown[] = []
     for (let i = 0; i < fileCount; i++) {
       const meta = await getSessionMeta(files[i])
       assert.ok(meta)
+      first.push(meta)
     }
 
-    // Maximum cache size must remain strictly bounded at 2000
-    assert.equal(getSessionCacheSize(), 2000)
+    assert.equal(getSessionCacheSize(), fileCount, 'the whole library stays cached')
+    const stats = getSessionMetaCacheStats()
+    assert.ok(stats.bytes <= 32 * 1024 * 1024, 'and inside its byte budget')
+    const scansBefore = stats.scans
 
-    // Oldest entry (files[0]) was evicted
-    // Reading files[0] should succeed, re-parse and bring it back into cache
-    const reMeta0 = await getSessionMeta(files[0])
-    assert.ok(reMeta0)
-    assert.equal(reMeta0.id, 'bound-0')
-    assert.equal(getSessionCacheSize(), 2000)
+    // A second pass over the same library reads no file again, and hands back
+    // the very objects the first pass built.
+    for (let i = 0; i < fileCount; i++) {
+      assert.strictEqual(await getSessionMeta(files[i]), first[i])
+    }
+    assert.equal(getSessionMetaCacheStats().scans, scansBefore)
   } finally {
     clearSessionCache()
     rmSync(dir, { recursive: true, force: true })
@@ -2288,12 +2611,17 @@ test('parseSession does not evict entries in the 12-slot sessionMessagesCache', 
   )
 })
 
-test('getSessionMeta promotes cache hits in LRU order', async (t) => {
+test('getSessionMeta promotes cache hits in LRU order under its byte budget', async (t) => {
   clearSessionCache()
+  // The real budget takes tens of thousands of conversations to fill, so a
+  // small one lets a test watch a single eviction.
+  const budget = 8 * 1024
+  configureSessionMetaCache({ maxBytes: budget })
   const root = mkdtempSync(path.join(tmpdir(), 'pi-meta-lru-'))
   const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
   process.env.PI_CODING_AGENT_SESSION_DIR = root
   t.after(() => {
+    configureSessionMetaCache({ maxBytes: null })
     if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
     else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
     clearSessionCache()
@@ -2303,26 +2631,37 @@ test('getSessionMeta promotes cache hits in LRU order', async (t) => {
   const workspaceDir = path.join(root, encodeWorkspaceDir(root))
   mkdirSync(workspaceDir, { recursive: true })
   const files: string[] = []
-  for (let i = 0; i <= 2000; i += 1) {
+  for (let i = 0; i <= 40; i += 1) {
     const file = path.join(workspaceDir, `meta-${i}.jsonl`)
     writeCacheTestSession(file, root, [[`q ${i}`, `a ${i}`]])
     files.push(file)
   }
 
-  // Fill exact cache cap (2000 entries: index 0 .. 1999)
-  const meta0 = await getSessionMeta(files[0], [root])
-  const meta1 = await getSessionMeta(files[1], [root])
-  for (let i = 2; i < 2000; i += 1) {
-    await getSessionMeta(files[i], [root])
+  // Fill past the budget: what survives is the newest end of the walk.
+  const metas: unknown[] = []
+  for (let i = 0; i < 40; i += 1) {
+    metas.push(await getSessionMeta(files[i], [root]))
   }
+  const kept = getSessionCacheSize()
+  assert.ok(kept >= 2 && kept < 40, `the budget must evict (kept ${kept} of 40)`)
+  assert.ok(getSessionMetaCacheStats().bytes <= budget, 'and the cache stays inside it')
 
-  // Access index 0 so it moves to MRU, leaving index 1 as the true LRU
-  assert.strictEqual(await getSessionMeta(files[0], [root]), meta0)
-
-  // Insert entry 2000 -> must evict index 1, keeping index 0
-  await getSessionMeta(files[2000], [root])
-  assert.strictEqual(await getSessionMeta(files[0], [root]), meta0, 'LRU-promoted entry must survive eviction')
-  assert.notStrictEqual(await getSessionMeta(files[1], [root]), meta1, 'untouched oldest entry must be evicted')
+  // The oldest survivor is the one a listing would need first. Touching it
+  // moves it to the most-recently-used end, so the next insertion evicts the
+  // entry after it instead.
+  const oldest = 40 - kept
+  assert.strictEqual(await getSessionMeta(files[oldest], [root]), metas[oldest], 'the oldest survivor is cached')
+  await getSessionMeta(files[40], [root])
+  assert.strictEqual(
+    await getSessionMeta(files[oldest], [root]),
+    metas[oldest],
+    'LRU-promoted entry must survive eviction'
+  )
+  assert.notStrictEqual(
+    await getSessionMeta(files[oldest + 1], [root]),
+    metas[oldest + 1],
+    'untouched oldest entry must be evicted'
+  )
 })
 
 test('readSessionHeadMessages reads first exchange on large files and reuses warm sessionMessagesCache', async (t) => {

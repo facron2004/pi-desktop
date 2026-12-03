@@ -411,30 +411,91 @@ async function readCommitRefs(root: string): Promise<Map<string, GitCommitRef[]>
 }
 
 /**
+ * Order a window of commits so that no parent is listed before its child.
+ *
+ * The lanes need exactly this: an edge is opened by the row that names a
+ * parent and closed by the row that *is* that parent, so a parent above its
+ * child would ask for a lane above the row that created it.
+ *
+ * `git log --topo-order` promises it, and it is also the one read that cannot
+ * stop early: git sorts every commit reachable from the refs before it prints
+ * the first line, so the graph's first paint grew with the repository's whole
+ * history — 4.2 µs per commit, 836 ms for 200 000 of them, against 7 ms for
+ * the same window in the default order (`scripts/perf/change-graph.mjs`). The
+ * window is therefore read in the default order, which stops at the limit, and
+ * ordered here instead.
+ *
+ * A commit is listed once every child it has *inside the window* is listed; a
+ * parent outside the window constrains nothing, exactly as it does not
+ * constrain `git log`. Among the commits that are ready the newest goes
+ * first, so a plain history stays newest-first. The window is at most the
+ * read's limit of 100 commits, so the walk below is a few thousand steps.
+ */
+export function orderParentsAfterChildren(commits: readonly GitCommit[]): GitCommit[] {
+  const inWindow = new Set(commits.map((commit) => commit.fullHash))
+  const childrenLeft = new Map<string, number>()
+  for (const commit of commits) {
+    for (const parent of commit.parents) {
+      if (parent === commit.fullHash || !inWindow.has(parent)) continue
+      childrenLeft.set(parent, (childrenLeft.get(parent) ?? 0) + 1)
+    }
+  }
+  const pending = [...commits]
+  const ordered: GitCommit[] = []
+  while (pending.length > 0) {
+    let pick = -1
+    for (let index = 0; index < pending.length; index += 1) {
+      const candidate = pending[index]
+      if ((childrenLeft.get(candidate.fullHash) ?? 0) > 0) continue
+      // Strictly newer wins, so commits that share a timestamp keep the order
+      // git printed them in.
+      if (pick < 0 || candidate.date > pending[pick].date) pick = index
+    }
+    if (pick < 0) {
+      // A cycle cannot exist in a git history. A window that has one is listed
+      // as git printed it rather than losing rows.
+      ordered.push(...pending)
+      break
+    }
+    const [commit] = pending.splice(pick, 1)
+    ordered.push(commit)
+    for (const parent of commit.parents) {
+      if (parent === commit.fullHash || !inWindow.has(parent)) continue
+      const left = childrenLeft.get(parent) ?? 0
+      if (left > 0) childrenLeft.set(parent, left - 1)
+    }
+  }
+  return ordered
+}
+
+/**
  * The commits the change graph draws: every branch, remote and tag reachable
  * from a ref (plus HEAD), not just the branch that happens to be checked out.
  *
- * `--topo-order` is what makes the lanes drawable: a parent is never listed
- * before its child, so a lane opened for a parent's edge is always closed by a
- * row below the commit that opened it. Without it an interleaved merge could
- * demand a lane above the row that created it.
+ * The lanes need a parent never to be listed before its child, which
+ * `orderParentsAfterChildren` guarantees — see there for why the read does not
+ * ask git for `--topo-order`.
+ *
+ * The log and the labels are independent reads, so they start together: on
+ * Windows a `git` process costs more to start than the work it does here.
  */
 export async function readChangeGraph(root: string, limit = 50): Promise<GitCommit[]> {
   if (!root) return []
   const count = Math.min(Math.max(limit, 1), 100)
-  const result = await git(root, [
-    'log',
-    `-n${count}`,
-    '--topo-order',
-    '--branches',
-    '--remotes',
-    '--tags',
-    'HEAD',
-    '--pretty=format:%H%x00%h%x00%s%x00%an%x00%at%x00%P'
+  const [result, refs] = await Promise.all([
+    git(root, [
+      'log',
+      `-n${count}`,
+      '--branches',
+      '--remotes',
+      '--tags',
+      'HEAD',
+      '--pretty=format:%H%x00%h%x00%s%x00%an%x00%at%x00%P'
+    ]),
+    readCommitRefs(root)
   ])
   if (result.code !== 0 || !result.stdout.trim()) return []
-  const refs = await readCommitRefs(root)
-  return parseLog(result.stdout, refs)
+  return orderParentsAfterChildren(parseLog(result.stdout, refs))
 }
 
 /** One `--pretty` line per commit, newest first, with the fields readLog and the graph both need. */

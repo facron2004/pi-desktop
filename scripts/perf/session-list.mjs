@@ -10,11 +10,25 @@
  * their stats are read), and the listing after the active conversation grew
  * (the shape every turn pays: the stats, plus one file parsed again).
  *
+ * It then lists a library **larger than the caches' old bounds** twice. The
+ * metadata cache used to hold 2 000 entries and the canonical-path cache 5 000,
+ * both with plain LRU eviction, and a listing walks every conversation: a walk
+ * larger than the bound evicted the entries the same walk was about to need, so
+ * every listing after the first read the whole library again — 13.9 s for a
+ * second listing of 6 000 conversations, against 0.7 s now. The bounds are byte
+ * budgets, and that second listing must read no file and resolve no path.
+ *
+ * The cold listing is held to **what it asks the filesystem**, not to a time.
+ * The walk resolves each session folder once and checks it is below the root,
+ * so a file inside it needs one `lstat` and one open: the counts below say that
+ * the per-file `realpath`s (and the synchronous resolution each one paid) are
+ * gone, and a count does not move with the runner's load.
+ *
  *   node scripts/perf/session-list.mjs
  */
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,7 +49,15 @@ await esbuild.build({
   alias: { '@shared': path.join(root, 'src', 'shared') }
 })
 
-const { listSessions, getSessionMetaCacheStats } = require(bundle)
+const {
+  listSessions,
+  clearSessionCache,
+  configureSessionIndexSnapshot,
+  flushSessionIndexSnapshot,
+  getSessionMetaCacheStats,
+  getSessionPathCacheStats,
+  getSessionVerificationStats
+} = require(bundle)
 
 const COUNT = Number(process.env.PI_DESKTOP_AUDIT_SESSIONS ?? 300)
 const DIRS = 3
@@ -103,8 +125,12 @@ const time = async (task) => {
   return Number(process.hrtime.bigint() - started) / 1e6
 }
 
+const coldBefore = { verification: getSessionVerificationStats(), paths: getSessionPathCacheStats() }
 const cold = await time(() => listSessions(undefined, library))
+const coldAfter = { verification: getSessionVerificationStats(), paths: getSessionPathCacheStats() }
+const warmBefore = getSessionVerificationStats()
 const warm = await time(() => listSessions(undefined, library))
+const warmAfter = getSessionVerificationStats()
 const scansBefore = getSessionMetaCacheStats().scans
 // The turn that changes things: Pi appended to the active conversation. The
 // records continue the same branch, so the metadata is extended from them
@@ -126,6 +152,118 @@ const afterAppend = await time(() => listSessions(undefined, library))
 const warmAgain = await time(() => listSessions(undefined, library))
 const stats = getSessionMetaCacheStats()
 
+/* ------------------------------------- the next launch's first listing */
+
+/** What a launch pays for its first listing when the last launch left an index. */
+const snapshotFile = path.join(out, 'session-index.json')
+configureSessionIndexSnapshot(snapshotFile)
+await flushSessionIndexSnapshot()
+const snapshotBytes = statSync(snapshotFile).size
+clearSessionCache()
+configureSessionIndexSnapshot(snapshotFile)
+const snapshotBefore = {
+  meta: getSessionMetaCacheStats(),
+  verification: getSessionVerificationStats()
+}
+const snapshotListing = await time(() => listSessions(undefined, library))
+const snapshotAfter = {
+  meta: getSessionMetaCacheStats(),
+  verification: getSessionVerificationStats()
+}
+const snapshot = {
+  bytes: snapshotBytes,
+  listingMs: Math.round(snapshotListing),
+  perFileMs: Math.round((snapshotListing / Math.max(1, COUNT)) * 1000) / 1000,
+  scans: snapshotAfter.meta.scans - snapshotBefore.meta.scans,
+  opens: snapshotAfter.verification.fileOpens - snapshotBefore.verification.fileOpens,
+  pathVerifications:
+    snapshotAfter.verification.pathVerifications - snapshotBefore.verification.pathVerifications
+}
+configureSessionIndexSnapshot(null)
+
+/* ------------------------------ a library larger than the caches' old bounds */
+
+/** Bigger than the old 2 000-entry and 5 000-path bounds, so a count bound shows. */
+const LARGE_COUNT = Number(process.env.PI_DESKTOP_AUDIT_LARGE_SESSIONS ?? 6000)
+const LARGE_DIRS = 10
+
+function buildLargeLibrary(dir) {
+  const sessions = path.join(dir, 'sessions')
+  mkdirSync(sessions, { recursive: true })
+  for (let index = 0; index < LARGE_DIRS; index += 1) {
+    const folder = path.join(sessions, '--proj-' + index + '--')
+    mkdirSync(folder, { recursive: true })
+    for (let conversation = 0; conversation < LARGE_COUNT / LARGE_DIRS; conversation += 1) {
+      const records = [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'l-' + index + '-' + conversation,
+          cwd: 'C:/proj' + index,
+          timestamp: new Date().toISOString()
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'u-' + conversation,
+          parentId: null,
+          timestamp: Date.now(),
+          message: { role: 'user', content: 'Question about the module and its exports.' }
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'a-' + conversation,
+          parentId: 'u-' + conversation,
+          timestamp: Date.now(),
+          message: { role: 'assistant', content: 'Answer: the module exports a loader and a parser.' }
+        })
+      ]
+      writeFileSync(
+        path.join(folder, 'l-' + index + '-' + conversation + '.jsonl'),
+        records.join('\n') + '\n',
+        'utf8'
+      )
+    }
+  }
+  return sessions
+}
+
+const largeLibrary = buildLargeLibrary(path.join(out, 'large'))
+const largeCold = await time(() => listSessions(undefined, largeLibrary))
+const largeBefore = { meta: getSessionMetaCacheStats(), paths: getSessionPathCacheStats() }
+const largeWarm = await time(() => listSessions(undefined, largeLibrary))
+const largeAfter = { meta: getSessionMetaCacheStats(), paths: getSessionPathCacheStats() }
+
+// The same library on the next launch: the index the listing just kept, read
+// back after nothing is left in memory.
+configureSessionIndexSnapshot(snapshotFile)
+await flushSessionIndexSnapshot()
+const largeSnapshotBytes = statSync(snapshotFile).size
+clearSessionCache()
+configureSessionIndexSnapshot(snapshotFile)
+const largeSnapshotBefore = {
+  meta: getSessionMetaCacheStats(),
+  verification: getSessionVerificationStats()
+}
+const largeIndexed = await time(() => listSessions(undefined, largeLibrary))
+const largeSnapshotAfter = {
+  meta: getSessionMetaCacheStats(),
+  verification: getSessionVerificationStats()
+}
+configureSessionIndexSnapshot(null)
+
+const large = {
+  conversations: LARGE_COUNT,
+  coldMs: Math.round(largeCold),
+  warmMs: Math.round(largeWarm),
+  indexedMs: Math.round(largeIndexed),
+  indexedBytes: largeSnapshotBytes,
+  indexedScans: largeSnapshotAfter.meta.scans - largeSnapshotBefore.meta.scans,
+  scansOnWarm: largeAfter.meta.scans - largeBefore.meta.scans,
+  pathMissesOnWarm: largeAfter.paths.misses - largeBefore.paths.misses,
+  entries: largeAfter.meta.entries,
+  bytes: largeAfter.meta.bytes
+}
+
 console.log(
   JSON.stringify({
     sessions: COUNT,
@@ -135,12 +273,71 @@ console.log(
     afterAppendMs: Math.round(afterAppend),
     warmAgainMs: Math.round(warmAgain),
     perFileMs: Math.round((warm / Math.max(1, COUNT)) * 1000) / 1000,
+    /** What the cold listing asked the filesystem, per conversation. */
+    coldOpens: coldAfter.verification.fileOpens - coldBefore.verification.fileOpens,
+    coldPathVerifications:
+      coldAfter.verification.pathVerifications - coldBefore.verification.pathVerifications,
+    coldSyncResolutions: coldAfter.paths.syncResolutions - coldBefore.paths.syncResolutions,
+    warmOpens: warmAfter.fileOpens - warmBefore.fileOpens,
+    snapshot,
     scansBeforeAppend: scansBefore,
     scansAfterAppend: stats.scans,
-    appends: stats.appends
+    appends: stats.appends,
+    large
   }, null, 2)
 )
 rmSync(out, { recursive: true, force: true })
+
+/**
+ * A cold listing opens each conversation once, and resolves no path twice.
+ *
+ * These are counts: the walk already resolved the folder, so what is left per
+ * file is an `lstat` and an open. A `realpath` per file, or a synchronous one
+ * anywhere on the walk, is the shape the fast path replaced.
+ */
+assert.equal(
+  coldAfter.verification.fileOpens - coldBefore.verification.fileOpens,
+  COUNT,
+  'a cold listing must open each conversation exactly once'
+)
+assert.equal(
+  coldAfter.verification.pathVerifications - coldBefore.verification.pathVerifications,
+  0,
+  'a cold listing must not resolve a path the walk already proved'
+)
+assert.equal(
+  coldAfter.paths.syncResolutions - coldBefore.paths.syncResolutions,
+  0,
+  'a cold listing must not resolve a path synchronously on the main thread'
+)
+assert.equal(warmAfter.fileOpens - warmBefore.fileOpens, 0, 'a warm listing must open no file')
+
+/**
+ * A launch's first listing answers from the index the last one wrote.
+ *
+ * The count is the guard: no conversation is parsed again. The time is
+ * evidence, with a floor far below a re-parse — a loaded machine moves both
+ * sides of the comparison the same way.
+ */
+assert.equal(snapshot.scans, 0, 'a launch must not parse a conversation the index already holds')
+assert.ok(snapshot.listingMs <= Math.max(1, cold) * 0.75, `the indexed listing (${snapshot.listingMs} ms) must beat the cold one (${Math.round(cold)} ms)`)
+
+/**
+ * The index is what makes a *large* library's first listing affordable.
+ *
+ * Counts first: a launch parses none of the 6 000 conversations the index
+ * holds. The time is evidence next to the cold listing of the same library,
+ * measured on the same machine moments earlier.
+ */
+assert.equal(
+  large.indexedScans,
+  0,
+  `a launch parsed ${large.indexedScans} of ${LARGE_COUNT} conversations the index already held`
+)
+assert.ok(
+  large.indexedMs <= Math.max(1, large.coldMs) * 0.75,
+  `the indexed listing of ${LARGE_COUNT} conversations (${large.indexedMs} ms) must beat the cold one (${large.coldMs} ms)`
+)
 
 /**
  * The turn that appends to a conversation must not read the file again.
@@ -155,7 +352,31 @@ assert.equal(
   `the listing after the append read ${stats.scans - scansBefore} files again`
 )
 assert.ok(stats.appends >= 1, 'the appended records did not take the append path')
+
+/**
+ * A library larger than the caches' old bounds must stay warm.
+ *
+ * Counts, not times: a count bound below the library is exactly what this
+ * catches, and a count does not move with the runner's load.
+ */
+assert.equal(
+  large.scansOnWarm,
+  0,
+  `a second listing of ${LARGE_COUNT} conversations read ${large.scansOnWarm} files again`
+)
+assert.equal(
+  large.pathMissesOnWarm,
+  0,
+  `a second listing of ${LARGE_COUNT} conversations resolved ${large.pathMissesOnWarm} paths again`
+)
 console.log(
   `[session-list] PASS a listing after a turn extends the metadata instead of reading the file ` +
-    `(${stats.appends} appends, ${stats.scans} scans)`
+    `(${stats.appends} appends, ${stats.scans} scans), a cold listing opens each conversation once ` +
+    `and resolves no path again (${coldAfter.verification.fileOpens - coldBefore.verification.fileOpens} opens, ` +
+    `0 realpaths), a launch answers its first listing from the saved index ` +
+    `(${snapshot.scans} parsed, ${snapshot.listingMs} ms against ${Math.round(cold)} ms cold, ` +
+    `${Math.round((snapshot.bytes / 1024))} KB), a launch reads a ${LARGE_COUNT}-conversation library ` +
+    `from the saved index in ${large.indexedMs} ms against ${large.coldMs} ms cold ` +
+    `(${large.indexedScans} parsed), and a second listing of ${LARGE_COUNT} conversations ` +
+    `reads no file and resolves no path (${large.warmMs} ms warm, ${large.coldMs} ms cold)`
 )

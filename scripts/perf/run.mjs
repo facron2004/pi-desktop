@@ -139,12 +139,63 @@ const CHECKS = [
   {
     name: 'session-list',
     script: 'session-list.mjs',
-    budget: 'a listing after a turn extends the metadata instead of reading the file',
-    baseline: '0 files read again',
+    budget: 'a listing after a turn extends the metadata, a cold listing opens each conversation once without resolving a path, a launch answers its first listing from the saved index, and a library larger than the old cache bounds stays warm',
+    baseline: '0 files read again, 1 open and 0 realpaths per conversation, 0 files parsed on the launch after the index, and 0 files or paths again at 6 000 conversations',
     check: (data) => {
       if (data.scansAfterAppend === undefined) return 'the listing did not run'
       const read = data.scansAfterAppend - data.scansBeforeAppend
-      return read === 0 ? null : `${read} files read again`
+      if (read !== 0) return `${read} files read again`
+      // Counts per conversation: the walk resolved the folder, so what is left
+      // per file is one open. A per-file `realpath` — or a synchronous one —
+      // is the shape the fast path replaced, and neither moves with the load.
+      if (data.coldOpens !== data.sessions) {
+        return `a cold listing opened ${data.coldOpens} files for ${data.sessions} conversations`
+      }
+      if (data.coldPathVerifications !== 0) {
+        return `a cold listing resolved ${data.coldPathVerifications} paths it already walked`
+      }
+      if (data.coldSyncResolutions !== 0) {
+        return `a cold listing blocked on ${data.coldSyncResolutions} synchronous path resolutions`
+      }
+      if (data.warmOpens !== 0) return `a warm listing opened ${data.warmOpens} files`
+      // A count, not a time: the index written by the previous launch must
+      // answer the first listing of this one without parsing a conversation.
+      if (!data.snapshot) return 'the second-launch listing did not run'
+      if (data.snapshot.scans !== 0) {
+        return `a launch parsed ${data.snapshot.scans} conversations the index already held`
+      }
+      // A count bound below the library is what this catches, and a count does
+      // not move with the runner's load.
+      if (!data.large) return 'the large library did not run'
+      if (data.large.scansOnWarm !== 0) {
+        return `a second listing of ${data.large.conversations} conversations read ${data.large.scansOnWarm} files again`
+      }
+      if (data.large.pathMissesOnWarm !== 0) {
+        return `a second listing of ${data.large.conversations} conversations resolved ${data.large.pathMissesOnWarm} paths again`
+      }
+      if (data.large.indexedScans !== 0) {
+        return `a launch parsed ${data.large.indexedScans} of ${data.large.conversations} conversations the index already held`
+      }
+      return null
+    }
+  },
+  {
+    name: 'change-graph',
+    script: 'change-graph.mjs',
+    budget: 'the change graph\'s read asks git for no whole-history order, in one batch of git commands, and stays at least 1.5x cheaper than a topological read',
+    baseline: '2.2-3.1x at 50 000 commits',
+    check: (data) => {
+      // Counts first: they do not move with the runner's load, and each pins one
+      // mechanism — a read that asks git for the order again fails `orderFlags`,
+      // a read that runs its commands in turn fails `maxConcurrent`. The ratio
+      // is both wins together, so it is a floor and not the guard: with the
+      // flag back it still reads about 2.2x.
+      if (data.orderFlags !== 0) return `${data.orderFlags} git commands asked for a whole-history order`
+      if (data.maxConcurrent !== data.gitCalls) {
+        return `${data.gitCalls} git commands ran ${data.maxConcurrent} at a time`
+      }
+      if (data.rows !== data.limit) return `${data.rows} rows, not the limit of ${data.limit}`
+      return data.ratio >= 1.5 ? null : `${data.ratio}x`
     }
   },
   {

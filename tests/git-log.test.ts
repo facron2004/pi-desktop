@@ -13,7 +13,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { readChangeGraph, readLog } from '../src/main/git'
+import type { GitCommit } from '../src/shared/types'
+import { orderParentsAfterChildren, readChangeGraph, readLog } from '../src/main/git'
 
 function fixture(): {
   root: string
@@ -130,6 +131,104 @@ test('an empty folder and a folder without commits read as an empty graph', asyn
   } finally {
     cleanup()
   }
+})
+
+
+test('a parent another ref still points at is listed after its child', async () => {
+  const { root, git, write, cleanup } = fixture()
+  try {
+    const commitAt = (subject: string, when: string) => {
+      write(`${subject}.txt`, `${subject}\n`)
+      git('add', '.')
+      execFileSync('git', ['-C', root, 'commit', '-qm', subject], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when }
+      })
+      return git('rev-parse', 'HEAD').trim()
+    }
+    commitAt('base', '2020-01-01T00:00:00Z')
+    const parent = commitAt('parent', '2030-01-01T00:00:00Z')
+    const child = commitAt('child', '2020-06-01T00:00:00Z')
+    // Another ref still points at the parent, and its clock runs ahead of the
+    // child's — a rebase, an amend or a skewed machine. The walk starts from
+    // both tips and prints the newer one first, so the parent lands above its
+    // child: the one order a lane cannot draw.
+    git('branch', 'stale', parent)
+
+    const printed = git(
+      'log',
+      '-n50',
+      '--branches',
+      '--remotes',
+      '--tags',
+      'HEAD',
+      '--pretty=format:%H'
+    )
+      .split('\n')
+      .filter(Boolean)
+    assert.equal(printed[0], parent, 'the default order really does list the parent first')
+
+    const graph = await readChangeGraph(root, 50)
+    const order = graph.map((entry) => entry.fullHash)
+    assert.ok(
+      order.indexOf(child) < order.indexOf(parent),
+      'the graph lists the child before the parent it names'
+    )
+    assert.deepEqual(graph.find((entry) => entry.fullHash === child)?.parents, [parent])
+    assert.deepEqual(
+      graph.find((entry) => entry.fullHash === parent)?.refs.map((ref) => `${ref.kind}:${ref.name}`),
+      ['branch:stale'],
+      'the parent keeps the chip that points at it'
+    )
+  } finally {
+    cleanup()
+  }
+})
+
+test('ordering a window lists no parent before its child', () => {
+  const entry = (name: string, date: number, parents: string[] = []): GitCommit => ({
+    hash: name.slice(0, 7),
+    fullHash: name.repeat(40),
+    subject: name,
+    author: 'a',
+    date,
+    parents,
+    refs: []
+  })
+  const order = (commits: GitCommit[]) =>
+    orderParentsAfterChildren(commits).map((commit) => commit.subject)
+
+  // git printed the parent first: a skewed clock, not a broken history.
+  const parent = entry('p', 3_000)
+  const child = entry('c', 2_000, [parent.fullHash])
+  assert.deepEqual(order([parent, child]), ['c', 'p'])
+
+  // A merge: every parent waits for the child that names it.
+  const left = entry('l', 1_000)
+  const right = entry('r', 1_500)
+  const merge = entry('m', 2_000, [left.fullHash, right.fullHash])
+  assert.deepEqual(order([left, right, merge]), ['m', 'r', 'l'])
+
+  // A parent outside the window constrains nothing, exactly as it does not
+  // constrain `git log`: the window stays as it was printed.
+  const outside = entry('o', 9_000)
+  const tip = entry('t', 1_000, [outside.fullHash])
+  assert.deepEqual(order([tip]), ['t'])
+
+  // A plain history is already ordered, and stays newest first.
+  const plain = [entry('a', 3_000, ['b'.repeat(40)]), entry('b', 2_000, ['c'.repeat(40)]), entry('c', 1_000)]
+  assert.deepEqual(order(plain), ['a', 'b', 'c'])
+
+  // Commits that share a timestamp keep the order git printed them in.
+  const tied = [entry('x', 1_000), entry('y', 1_000)]
+  assert.deepEqual(order(tied), ['x', 'y'])
+
+  // A cycle cannot exist in a git history; a window that has one keeps every
+  // row rather than dropping one.
+  const loopA = entry('a', 1_000, ['b'.repeat(40)])
+  const loopB = entry('b', 2_000, ['a'.repeat(40)])
+  assert.deepEqual(order([loopA, loopB]).sort(), ['a', 'b'])
 })
 
 test('the graph honours its limit', async () => {

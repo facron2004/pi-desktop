@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
-import { chmod, lstat, mkdir, open, readdir, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises'
+import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import type { Stats } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { StringDecoder } from 'node:string_decoder'
@@ -31,7 +31,10 @@ import type {
   TokenUsageMetrics,
   Usage
 } from '@shared/types'
-import { canonicalSessionFile } from './pi/session-file'
+import { canonicalKnownPath, canonicalSessionFile } from './pi/session-file'
+
+/** What the canonical-path cache holds, for diagnostics and the perf gate. */
+export { getSessionPathCacheStats } from './pi/session-file'
 import {
   EXTERNAL_CONTEXT_ENTRY,
   EXTERNAL_CONTEXT_CHECKED_ENTRY,
@@ -101,11 +104,23 @@ const SEARCH_INDEX_SOURCE_HEADER_BYTES = 4 * 1024
 const LF = 0x0a
 const CR = 0x0d
 const CHUNK_SIZE = 64 * 1024
-const MAX_CACHE_ENTRIES = 2000
+/**
+ * What the kept conversation metadata may cost.
+ *
+ * The bound is bytes, not entries. A listing walks every conversation, so a
+ * count bound below a real library made every listing after the first read the
+ * whole library again — 13.9 s for a second listing of 6 000 conversations,
+ * against 190 ms for 1 500 under the old bound of 2 000 entries. One
+ * conversation's metadata costs about 970 bytes with everything that keeps it,
+ * so this holds a library of roughly 33 000.
+ */
+const MAX_SESSION_META_CACHE_BYTES = 32 * 1024 * 1024
+/** What the append states that extend that metadata may cost. */
+const MAX_SESSION_APPEND_STATE_BYTES = 8 * 1024 * 1024
 const MAX_CONCURRENT_SESSION_META_READS = 4
 /** Workspace folders listed at once; each folder still caps its own file reads. */
 const MAX_CONCURRENT_WORKSPACE_DIRECTORIES = 4
-/** The usage cache keeps per-message projections, so bound it by source bytes as well as count. */
+/** The usage cache keeps per-message projections, so it is bounded by source bytes. */
 const MAX_USAGE_CACHE_SOURCE_BYTES = 32 * 1024 * 1024
 const MAX_CACHED_SESSION_MESSAGE_FILES = 12
 const MAX_CACHED_SESSION_MESSAGE_BYTES = 16 * 1024 * 1024
@@ -163,9 +178,13 @@ interface SessionAppendState {
 
 /** The last scan of each conversation, kept so an append can extend it. */
 const sessionAppendStates = new Map<string, SessionAppendState>()
+let sessionAppendStateBytes = 0
 /** How many metadata reads took the append path, and how many read the file. */
 let sessionMetaAppends = 0
 let sessionMetaScans = 0
+/** How many session files the layer opened, and how many `realpath` calls it made doing so. */
+let sessionFileOpens = 0
+let sessionPathVerifications = 0
 
 interface SessionFileStats {
   size: number
@@ -174,6 +193,59 @@ interface SessionFileStats {
 }
 
 const sessionMetaCache = new Map<string, SessionCacheEntry>()
+let sessionMetaCacheBytes = 0
+/** Bumped whenever the kept metadata changes, so the index writes only real news. */
+let sessionMetaRevision = 0
+/** The budget in force; a test lowers it to watch an eviction happen. */
+let sessionMetaCacheLimit = MAX_SESSION_META_CACHE_BYTES
+
+/** What one kept conversation costs: its strings, a byte a character, and the slot. */
+function sessionMetaEntryBytes(key: string, entry: SessionCacheEntry): number {
+  const meta = entry.meta
+  let bytes = 256 + key.length + entry.identity.length
+  for (const value of [meta.id, meta.file, meta.cwd, meta.name, meta.preview, meta.model]) {
+    if (typeof value === 'string') bytes += 32 + value.length
+  }
+  return bytes
+}
+
+function appendStateBytes(key: string, state: SessionAppendState): number {
+  let bytes = 192 + key.length + state.identity.length + (state.leafId?.length ?? 0)
+  for (const value of [state.name, state.model, state.timestamp]) {
+    if (typeof value === 'string') bytes += 32 + value.length
+  }
+  return bytes
+}
+
+/** Drop one conversation's metadata, and what it cost. */
+function forgetSessionMeta(key: string): void {
+  const cached = sessionMetaCache.get(key)
+  if (cached) {
+    sessionMetaCacheBytes -= sessionMetaEntryBytes(key, cached)
+    sessionMetaRevision += 1
+  }
+  sessionMetaCache.delete(key)
+}
+
+/** Drop one conversation's append state, and what it cost. */
+function forgetAppendState(key: string): void {
+  const state = sessionAppendStates.get(key)
+  if (state) sessionAppendStateBytes -= appendStateBytes(key, state)
+  sessionAppendStates.delete(key)
+}
+
+/** Keep one append state, and make room for it by dropping the oldest ones. */
+function recordAppendState(key: string, state: SessionAppendState): void {
+  forgetAppendState(key)
+  const bytes = appendStateBytes(key, state)
+  while (sessionAppendStateBytes + bytes > MAX_SESSION_APPEND_STATE_BYTES && sessionAppendStates.size > 0) {
+    const oldestKey = sessionAppendStates.keys().next().value
+    if (oldestKey === undefined) break
+    forgetAppendState(oldestKey)
+  }
+  sessionAppendStates.set(key, state)
+  sessionAppendStateBytes += bytes
+}
 const inFlightReads = new Map<string, Promise<SessionMeta | null>>()
 // Reuse messages parsed for the sidebar, while keeping memory bounded.
 /**
@@ -244,10 +316,7 @@ function deleteCachedUsage(key: string): void {
 function cacheUsage(key: string, value: CachedFileUsage): void {
   deleteCachedUsage(key)
   if (value.size > MAX_USAGE_CACHE_SOURCE_BYTES) return
-  while (
-    usageCache.size >= MAX_CACHE_ENTRIES ||
-    usageCacheSourceBytes + value.size > MAX_USAGE_CACHE_SOURCE_BYTES
-  ) {
+  while (usageCacheSourceBytes + value.size > MAX_USAGE_CACHE_SOURCE_BYTES) {
     const oldestKey = usageCache.keys().next().value
     if (oldestKey === undefined) break
     deleteCachedUsage(oldestKey)
@@ -625,10 +694,12 @@ export async function openSessionFile(
   const target = path.resolve(file)
   if (!isBelowDirectory(root, target)) return null
   let handle: FileHandle | undefined
+  sessionFileOpens += 1
   try {
     const [realRoot, realTarget] = preResolvedRoot
       ? [preResolvedRoot, await realpath(target)]
       : await Promise.all([realpath(root), realpath(target)])
+    sessionPathVerifications += preResolvedRoot ? 1 : 2
     if (
       !isBelowDirectory(realRoot, realTarget) ||
       path.extname(realTarget).toLowerCase() !== '.jsonl'
@@ -640,7 +711,9 @@ export async function openSessionFile(
     const opened = await handle.stat({ bigint: true })
     if (!opened.isFile() || opened.nlink > 1n) return null
     const currentTarget = await realpath(target)
+    sessionPathVerifications += 1
     const currentRoot = preResolvedRoot ?? await realpath(root)
+    if (preResolvedRoot === undefined) sessionPathVerifications += 1
     if (
       currentRoot !== realRoot ||
       currentTarget !== realTarget ||
@@ -650,6 +723,55 @@ export async function openSessionFile(
     if (opened.dev !== named.dev || opened.ino !== named.ino || named.nlink > 1n) return null
 
     const result = { target: realTarget, handle }
+    handle = undefined
+    return result
+  } catch {
+    return null
+  } finally {
+    if (handle) await handle.close().catch(() => {})
+  }
+}
+
+/**
+ * Open a session file the listing itself enumerated inside an already-verified folder.
+ *
+ * `openSessionFile` is the gate for a path that came from the renderer: it
+ * resolves the root and the target twice and re-checks containment, and on a
+ * cold listing that was most of the per-file cost (two `realpath`s a file,
+ * measured). A listing has already resolved the folder it read and checked it
+ * is below the root, and every name came from that folder's own `readdir`, so
+ * containment is structural — what is left to prove is that the *entry* is a
+ * single-link regular file and that it did not change between the look and the
+ * open. `lstat` says the first, and the handle's own identity says the second:
+ * a file swapped in after the `lstat` has a different inode and is refused.
+ */
+async function openVerifiedSessionFile(
+  file: string,
+  sessionRoot: string | readonly string[],
+  preResolvedRoot?: string
+): Promise<{ handle: FileHandle } | null> {
+  if (path.extname(file).toLowerCase() !== '.jsonl') return null
+  sessionFileOpens += 1
+  let details
+  try {
+    details = await lstat(file, { bigint: true })
+  } catch {
+    return null
+  }
+  if (details.isSymbolicLink()) {
+    // A link inside a session folder is a shape only a person creates, and what
+    // it points at is not something the walk proved: it goes through the full
+    // gate, which resolves it and checks it is still below the root.
+    return await openSessionFile(file, sessionRoot, false, preResolvedRoot)
+  }
+  if (!details.isFile() || details.nlink > 1n) return null
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(file, SESSION_FILE_FLAGS)
+    const opened = await handle.stat({ bigint: true })
+    if (!opened.isFile() || opened.nlink > 1n) return null
+    if (opened.dev !== details.dev || opened.ino !== details.ino) return null
+    const result = { handle }
     handle = undefined
     return result
   } catch {
@@ -979,9 +1101,14 @@ async function findPreviousNewline(
 
 export function clearSessionCache(): void {
   sessionMetaCache.clear()
+  sessionMetaCacheBytes = 0
+  sessionMetaRevision += 1
   sessionAppendStates.clear()
+  sessionAppendStateBytes = 0
   sessionMetaAppends = 0
   sessionMetaScans = 0
+  sessionFileOpens = 0
+  sessionPathVerifications = 0
   sessionConversationAppends = 0
   sessionConversationReads = 0
   sessionMessagesCache.clear()
@@ -997,14 +1124,17 @@ export function clearSessionCache(): void {
 export function invalidateSessionCache(file?: string): void {
   if (file) {
     const key = canonicalSessionFile(file)
-    sessionMetaCache.delete(key)
-    sessionAppendStates.delete(key)
+    forgetSessionMeta(key)
+    forgetAppendState(key)
     deleteCachedSessionMessages(key)
     deleteCachedUsage(key)
     dropCachedSearchText(searchTextKey(file))
   } else {
     sessionMetaCache.clear()
+    sessionMetaCacheBytes = 0
+    sessionMetaRevision += 1
     sessionAppendStates.clear()
+    sessionAppendStateBytes = 0
     sessionMessagesCache.clear()
     sessionMessagesCacheBytes = 0
     usageCache.clear()
@@ -1013,6 +1143,9 @@ export function invalidateSessionCache(file?: string): void {
     searchTextCacheBytes = 0
     searchTextReads = 0
   }
+  // A conversation that was renamed or removed should not come back to the next
+  // launch's index, even if its file is still readable.
+  scheduleSessionIndexSnapshotSave()
 }
 
 function deleteCachedSessionMessages(key: string): void {
@@ -1059,8 +1192,248 @@ export function getSessionCacheSize(): number {
  * How the conversation metadata was read: extended from the records Pi
  * appended, or read from the file. For diagnostics and tests.
  */
-export function getSessionMetaCacheStats(): { entries: number; appends: number; scans: number } {
-  return { entries: sessionMetaCache.size, appends: sessionMetaAppends, scans: sessionMetaScans }
+export function getSessionMetaCacheStats(): {
+  entries: number
+  bytes: number
+  appends: number
+  scans: number
+} {
+  return {
+    entries: sessionMetaCache.size,
+    bytes: sessionMetaCacheBytes,
+    appends: sessionMetaAppends,
+    scans: sessionMetaScans
+  }
+}
+
+/**
+ * The metadata cache's byte budget, for tests and diagnostics.
+ *
+ * The real budget takes tens of thousands of conversations to fill, so a test
+ * that has to watch an eviction lowers it. `null` restores the default.
+ */
+export function configureSessionMetaCache(options: { maxBytes?: number | null } = {}): void {
+  if (options.maxBytes !== undefined) {
+    sessionMetaCacheLimit = options.maxBytes ?? MAX_SESSION_META_CACHE_BYTES
+  }
+}
+
+/**
+ * The conversation index, remembered across launches.
+ *
+ * A listing walks every conversation, and on a cold process the parse is the
+ * cost — 13.9 s for a library of 6 000 before the walk stopped re-resolving
+ * paths, 2.8 s after. None of that work depends on *this* launch: the metadata
+ * is keyed by the file's identity, mtime and size, and every listing re-checks
+ * those before it trusts an entry. Keeping the index on disk therefore turns
+ * the first listing of a launch into the warm shape — one `lstat` a
+ * conversation, and a parse only for a file that changed — while a file that
+ * moved, grew or vanished falls out through exactly the check that would have
+ * noticed it in memory.
+ *
+ * The file is the app's own (`userData/session-index.json`), written beside a
+ * temporary file and renamed over, so a crash mid-write leaves the previous
+ * index intact. Its entries are shape-checked on the way in, but an entry is
+ * only ever *used* when a listing asks for exactly its key — a key the walk
+ * computed from a file it enumerated itself — and the file's identity, mtime
+ * and size still match. An entry for anything else stays inert, and the parse
+ * it would have saved happens as it always did.
+ */
+const MAX_SESSION_INDEX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+/** How long after a listing the index is written. */
+const SESSION_INDEX_SAVE_DELAY_MS = 2_000
+let sessionIndexSnapshotFile: string | null = null
+let sessionIndexSnapshotLoad: Promise<void> | null = null
+/** Which index is in force: a read that finishes late must not replace a newer one. */
+let sessionIndexSnapshotGeneration = 0
+/** What the last launch's index holds, until a listing asks for an entry. */
+let sessionIndexSnapshot = new Map<string, SessionIndexEntry>()
+let sessionIndexSnapshotTimer: ReturnType<typeof setTimeout> | undefined
+let sessionIndexSnapshotSavedRevision = -1
+
+/** What a listing found, in the form the index keeps between launches. */
+interface SessionIndexEntry {
+  key: string
+  identity: string
+  mtime: number
+  size: number
+  meta: SessionMeta
+}
+
+/**
+ * Point the conversation index at the app's own data folder; null turns it off.
+ *
+ * Reading starts here rather than at the first listing so the walk below it
+ * begins with the index it is about to need.
+ */
+export function configureSessionIndexSnapshot(file: string | null): void {
+  sessionIndexSnapshotFile = file && file.trim() ? path.resolve(file.trim()) : null
+  sessionIndexSnapshotLoad = null
+  sessionIndexSnapshot = new Map()
+  if (sessionIndexSnapshotTimer) {
+    clearTimeout(sessionIndexSnapshotTimer)
+    sessionIndexSnapshotTimer = undefined
+  }
+  sessionIndexSnapshotSavedRevision = -1
+  sessionIndexSnapshotGeneration += 1
+  if (sessionIndexSnapshotFile) {
+    sessionIndexSnapshotLoad = loadSessionIndexSnapshot(
+      sessionIndexSnapshotFile,
+      sessionIndexSnapshotGeneration
+    )
+  }
+}
+
+/** One stored conversation, or null when the entry is not one this version reads. */
+function readSessionIndexEntry(value: unknown): SessionIndexEntry | null {
+  if (!value || typeof value !== 'object') return null
+  const entry = value as Record<string, unknown>
+  if (typeof entry.key !== 'string' || typeof entry.identity !== 'string') return null
+  if (!path.isAbsolute(entry.key) || !entry.key.toLowerCase().endsWith('.jsonl')) return null
+  const mtime = Number(entry.mtime)
+  const size = Number(entry.size)
+  if (!Number.isFinite(mtime) || !Number.isFinite(size) || size < 0) return null
+  const meta = readSessionIndexMeta(entry.meta)
+  if (!meta) return null
+  return { key: entry.key, identity: entry.identity, mtime, size, meta }
+}
+
+/** Validate one stored `SessionMeta`; a missing or foreign-shaped field drops it. */
+function readSessionIndexMeta(value: unknown): SessionMeta | null {
+  if (!value || typeof value !== 'object') return null
+  const meta = value as Record<string, unknown>
+  if (typeof meta.id !== 'string' || !meta.id) return null
+  if (typeof meta.file !== 'string' || !path.isAbsolute(meta.file)) return null
+  if (!meta.file.toLowerCase().endsWith('.jsonl')) return null
+  const updatedAt = Number(meta.updatedAt)
+  const messageCount = Number(meta.messageCount)
+  if (!Number.isFinite(updatedAt) || !Number.isFinite(messageCount) || messageCount < 0) return null
+  const createdAt = Number(meta.createdAt)
+  return {
+    id: meta.id,
+    file: meta.file,
+    cwd: typeof meta.cwd === 'string' ? meta.cwd : '',
+    ...(typeof meta.name === 'string' && meta.name ? { name: meta.name } : {}),
+    preview: typeof meta.preview === 'string' ? meta.preview : '',
+    createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+    updatedAt,
+    messageCount,
+    ...(typeof meta.model === 'string' && meta.model ? { model: meta.model } : {})
+  }
+}
+
+async function loadSessionIndexSnapshot(file: string, generation: number): Promise<void> {
+  let raw: string
+  try {
+    const stats = await stat(file)
+    if (!stats.isFile() || stats.size <= 0 || stats.size > MAX_SESSION_INDEX_SNAPSHOT_BYTES) return
+    raw = await readFile(file, 'utf8')
+  } catch {
+    // No index yet, or it is not ours to read: the walk starts cold.
+    return
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return
+  }
+  if (!parsed || typeof parsed !== 'object') return
+  const payload = parsed as { version?: unknown; entries?: unknown }
+  if (payload.version !== 1 || !Array.isArray(payload.entries)) return
+  const entries = new Map<string, SessionIndexEntry>()
+  for (const value of payload.entries) {
+    const entry = readSessionIndexEntry(value)
+    if (entry) entries.set(entry.key, entry)
+  }
+  // A reconfigure while this read was in flight owns the map now.
+  if (generation !== sessionIndexSnapshotGeneration) return
+  sessionIndexSnapshot = entries
+}
+
+/**
+ * Answer one conversation from the saved index, if it still describes the file.
+ *
+ * The key came from a path this process enumerated, and the identity, mtime and
+ * size come from the same `lstat` a cache hit uses: the index is admitted under
+ * exactly the rule the in-memory cache is trusted under, so a file that changed
+ * while the app was closed is read again and the entry bought nothing.
+ */
+async function admittedSessionIndexEntry(
+  key: string,
+  file: string,
+  sessionRoot?: string | readonly string[],
+  dirAlreadyVerified = false
+): Promise<SessionMeta | null> {
+  const entry = sessionIndexSnapshot.get(key)
+  if (!entry) return null
+  sessionIndexSnapshot.delete(key)
+  const stats = await statCachedSessionFile(file, sessionRoot, dirAlreadyVerified)
+  if (
+    stats === null ||
+    entry.identity !== fileIdentity(stats) ||
+    entry.mtime !== stats.mtimeMs ||
+    entry.size !== stats.size
+  ) {
+    return null
+  }
+  const meta: SessionMeta = { ...entry.meta, file }
+  recordInCache(key, { identity: entry.identity, mtime: entry.mtime, size: entry.size, meta })
+  return meta
+}
+
+/** Wait for the configured index to be read before walking the library. */
+async function awaitSessionIndexSnapshot(): Promise<void> {
+  if (sessionIndexSnapshotLoad) await sessionIndexSnapshotLoad
+}
+
+/** Schedule a write of the index; a run of listings writes once. */
+function scheduleSessionIndexSnapshotSave(): void {
+  if (!sessionIndexSnapshotFile) return
+  if (sessionIndexSnapshotTimer) clearTimeout(sessionIndexSnapshotTimer)
+  const timer = setTimeout(() => {
+    sessionIndexSnapshotTimer = undefined
+    void saveSessionIndexSnapshot()
+  }, SESSION_INDEX_SAVE_DELAY_MS)
+  // A pending write is not a reason for the process to stay alive.
+  timer.unref?.()
+  sessionIndexSnapshotTimer = timer
+}
+
+async function saveSessionIndexSnapshot(): Promise<void> {
+  const file = sessionIndexSnapshotFile
+  if (!file) return
+  const revision = sessionMetaRevision
+  if (revision === sessionIndexSnapshotSavedRevision) return
+  const entries: SessionIndexEntry[] = []
+  for (const [key, entry] of sessionMetaCache) {
+    entries.push({ key, identity: entry.identity, mtime: entry.mtime, size: entry.size, meta: entry.meta })
+  }
+  if (entries.length === 0) return
+  const payload = JSON.stringify({ version: 1, entries })
+  // The bound the load enforces is bytes; a title full of CJK is three a
+  // character, so the payload is measured the same way it will be read.
+  if (Buffer.byteLength(payload, 'utf8') > MAX_SESSION_INDEX_SNAPSHOT_BYTES) return
+  sessionIndexSnapshotSavedRevision = revision
+  try {
+    await mkdir(path.dirname(file), { recursive: true })
+    const temp = `${file}.tmp`
+    await writeFile(temp, payload, 'utf8')
+    await rename(temp, file)
+  } catch {
+    // A failed write costs the next launch its warm start, not this run.
+    sessionIndexSnapshotSavedRevision = -1
+  }
+}
+
+/** Write the index now instead of waiting out the debounce (tests and shutdown). */
+export async function flushSessionIndexSnapshot(): Promise<void> {
+  if (sessionIndexSnapshotTimer) {
+    clearTimeout(sessionIndexSnapshotTimer)
+    sessionIndexSnapshotTimer = undefined
+  }
+  await sessionIndexSnapshotLoad
+  await saveSessionIndexSnapshot()
 }
 
 /**
@@ -1075,19 +1448,33 @@ export function getSessionConversationCacheStats(): { entries: number; appends: 
   }
 }
 
+/**
+ * What the session layer asked the filesystem to prove, for diagnostics and
+ * the perf gate.
+ *
+ * A listing of a folder it has already resolved must not resolve a path again:
+ * containment is structural there, and the file itself only needs one `lstat`
+ * and the handle's own identity. These two counters make that a structural
+ * assertion instead of a stopwatch — a machine's load cannot move a count.
+ */
+export function getSessionVerificationStats(): { fileOpens: number; pathVerifications: number } {
+  return { fileOpens: sessionFileOpens, pathVerifications: sessionPathVerifications }
+}
+
 function recordInCache(key: string, entry: SessionCacheEntry): void {
-  if (sessionMetaCache.has(key)) {
-    sessionMetaCache.delete(key)
-  } else if (sessionMetaCache.size >= MAX_CACHE_ENTRIES) {
+  forgetSessionMeta(key)
+  const bytes = sessionMetaEntryBytes(key, entry)
+  while (sessionMetaCacheBytes + bytes > sessionMetaCacheLimit && sessionMetaCache.size > 0) {
     const oldestKey = sessionMetaCache.keys().next().value
-    if (oldestKey) {
-      sessionMetaCache.delete(oldestKey)
-      // The append state belongs to the conversation it was taken from, and it
-      // is only useful while that conversation is cached.
-      sessionAppendStates.delete(oldestKey)
-    }
+    if (oldestKey === undefined) break
+    forgetSessionMeta(oldestKey)
+    // The append state belongs to the conversation it was taken from, and it
+    // is only useful while that conversation is cached.
+    forgetAppendState(oldestKey)
   }
   sessionMetaCache.set(key, entry)
+  sessionMetaCacheBytes += bytes
+  sessionMetaRevision += 1
 }
 
 function yieldToEventLoop(): Promise<void> {
@@ -1152,7 +1539,7 @@ export async function getSessionMetaFromHandle(
       meta
     })
   } else {
-    sessionMetaCache.delete(key)
+    forgetSessionMeta(key)
   }
   return meta
 }
@@ -1196,14 +1583,23 @@ async function statCachedSessionFile(
 /**
  * Returns metadata for a session file, reusing the incremental (mtime, size) cache
  * when valid and coalescing in-flight concurrent reads.
+ *
+ * `verifiedKey` is the canonical key of a file the caller enumerated itself,
+ * inside a folder it already resolved and checked below the session root —
+ * `listSessions` is the caller. It turns the two questions this function would
+ * otherwise ask the filesystem — "what is this path's canonical spelling" and
+ * "did this path escape the store" — into facts the walk already knows, which
+ * is most of the per-file cost of a cold listing.
  */
 export async function getSessionMeta(
   file: string,
   sessionRoot?: string | readonly string[],
   preResolvedRoot?: string,
-  dirAlreadyVerified = false
+  dirAlreadyVerified = false,
+  verifiedKey?: string
 ): Promise<SessionMeta | null> {
-  const key = canonicalSessionFile(file)
+  const verified = dirAlreadyVerified
+  const key = verified ? verifiedKey ?? canonicalKnownPath(file) : canonicalSessionFile(file)
   const inFlightKey = sessionRoot ? `${key}\0${JSON.stringify(sessionRoot)}` : key
   const existing = inFlightReads.get(inFlightKey)
   if (existing) return existing
@@ -1224,11 +1620,33 @@ export async function getSessionMeta(
       }
     }
 
-    const opened = sessionRoot
-      ? await openSessionFile(file, sessionRoot, false, typeof sessionRoot === 'string' ? preResolvedRoot : undefined)
+    // Nothing in memory: the index written by the last launch is asked first.
+    // It is admitted under the same identity/mtime/size rule the cache is
+    // trusted under, so a conversation that changed while the app was closed is
+    // parsed again instead of coming back stale.
+    const admitted = await admittedSessionIndexEntry(key, file, sessionRoot, dirAlreadyVerified)
+    if (admitted) return admitted
+
+    const verifiedOpen = verified
+      ? await openVerifiedSessionFile(
+          file,
+          sessionRoot ?? resolveSessionRoots(),
+          typeof sessionRoot === 'string' ? preResolvedRoot : undefined
+        )
       : null
-    if (sessionRoot && !opened) {
-      sessionMetaCache.delete(key)
+    const opened = verified
+      ? verifiedOpen
+      : sessionRoot
+        ? await openSessionFile(file, sessionRoot, false, typeof sessionRoot === 'string' ? preResolvedRoot : undefined)
+        : null
+    if (!verified && sessionRoot && !opened) {
+      forgetSessionMeta(key)
+      return null
+    }
+    if (verified && !opened) {
+      // A listing file that stopped being a single-link regular file between
+      // the walk and the open is not this conversation any more.
+      forgetSessionMeta(key)
       return null
     }
     try {
@@ -1253,7 +1671,10 @@ export async function getSessionMeta(
 
       sessionMetaScans += 1
       const meta = await withMetaParseSlot(() =>
-        parseSession(file, { size: s.size, mtimeMs: s.mtimeMs, identity }, opened?.handle, { cacheMessages: false })
+        parseSession(file, { size: s.size, mtimeMs: s.mtimeMs, identity }, opened?.handle, {
+          cacheMessages: false,
+          key
+        })
       )
       if (meta) {
         recordInCache(key, {
@@ -1263,11 +1684,11 @@ export async function getSessionMeta(
           meta
         })
       } else {
-        sessionMetaCache.delete(key)
+        forgetSessionMeta(key)
       }
       return meta
     } catch {
-      sessionMetaCache.delete(key)
+      forgetSessionMeta(key)
       return null
     } finally {
       if (opened) await opened.handle.close().catch(() => {})
@@ -2227,8 +2648,12 @@ export async function parseSession(
   file: string,
   fileStats?: SessionFileStats,
   handle?: FileHandle,
-  options: { cacheMessages?: boolean } = {}
+  options: { cacheMessages?: boolean; key?: string } = {}
 ): Promise<SessionMeta | null> {
+  // A caller that verified this path already holds its canonical key; asking
+  // for it again is synchronous disk work (`canonicalSessionFile`), and a cold
+  // listing would pay it once per conversation.
+  const key = options.key ?? canonicalSessionFile(file)
   let stats = fileStats
   if (!stats) {
     try {
@@ -2347,7 +2772,7 @@ export async function parseSession(
         }
       )
     } else {
-      deleteCachedSessionMessages(canonicalSessionFile(file))
+      deleteCachedSessionMessages(key)
     }
   }
 
@@ -2399,12 +2824,7 @@ export async function parseSession(
 
   // Where the branch ended and what it counted: the next scan can extend this
   // with the records Pi appends instead of reading the file again.
-  const appendKey = canonicalSessionFile(file)
-  if (!sessionAppendStates.has(appendKey) && sessionAppendStates.size >= MAX_CACHE_ENTRIES) {
-    const oldestAppendKey = sessionAppendStates.keys().next().value
-    if (oldestAppendKey) sessionAppendStates.delete(oldestAppendKey)
-  }
-  sessionAppendStates.set(appendKey, {
+  recordAppendState(key, {
     identity: stats.identity ?? '',
     size: stats.size,
     leafId: branch[branch.length - 1]?.id,
@@ -2499,7 +2919,7 @@ async function appendSessionMeta(
 
   const entryTime = Date.parse(timestamp ?? '') || 0
   const updatedAt = Math.max(entryTime, stats.mtimeMs)
-  sessionAppendStates.set(key, {
+  recordAppendState(key, {
     identity: state.identity,
     size: stats.size,
     leafId: parent,
@@ -2517,23 +2937,53 @@ async function appendSessionMeta(
   }
 }
 
+/** One conversation a listing found, with the canonical key it was read under. */
+interface ListedSession {
+  meta: SessionMeta
+  key: string
+}
+
+/** A file the walk found, and whether the directory entry is a link. */
+interface ListedFile {
+  file: string
+  link: boolean
+}
+
+/** The part of a `Dirent` the walk reads: the name, and whether it is a link. */
+interface SessionDirectoryEntry {
+  name: string
+  isSymbolicLink(): boolean
+}
+
+/** Turn directory entries into the files a listing reads, keeping the link flag. */
+function listedFiles(dir: string, entries: readonly SessionDirectoryEntry[]): ListedFile[] {
+  return entries
+    .filter((entry) => entry.name.endsWith('.jsonl'))
+    .map((entry) => ({ file: path.join(dir, entry.name), link: entry.isSymbolicLink() }))
+}
+
 /**
  * List every session Pi has on disk, optionally restricted to one working
  * directory. Results are sorted by most recent activity first.
  */
 export async function listSessions(cwd?: string, customRoot?: string): Promise<SessionMeta[]> {
+  // The index written by an earlier launch is what makes the first listing of
+  // this one warm; it is awaited here rather than at start-up so a caller that
+  // never lists (a headless command) never pays for it.
+  await awaitSessionIndexSnapshot()
   const sessions = new Map<string, SessionMeta>()
   for (const root of resolveSessionRoots(customRoot)) {
     for (const session of await listSessionsInRoot(cwd, root)) {
-      sessions.set(canonicalSessionFile(session.file), session)
+      sessions.set(session.key, session.meta)
     }
   }
   const results = [...sessions.values()]
   results.sort((a, b) => b.updatedAt - a.updatedAt)
+  scheduleSessionIndexSnapshotSave()
   return results
 }
 
-async function listSessionsInRoot(cwd: string | undefined, root: string): Promise<SessionMeta[]> {
+async function listSessionsInRoot(cwd: string | undefined, root: string): Promise<ListedSession[]> {
   let realRoot: string
   try {
     const rootStat = await stat(root)
@@ -2543,27 +2993,40 @@ async function listSessionsInRoot(cwd: string | undefined, root: string): Promis
     return []
   }
 
-  const results: SessionMeta[] = []
+  const results: ListedSession[] = []
   const readMetas = async (
-    files: string[],
+    files: readonly ListedFile[],
     expectedCwd?: string,
-    dirVerified = false
-  ): Promise<SessionMeta[]> => {
-    const metas: (SessionMeta | null)[] = new Array(files.length).fill(null)
+    dirVerified = false,
+    realDir?: string
+  ): Promise<ListedSession[]> => {
+    const listed: (ListedSession | null)[] = new Array(files.length).fill(null)
     let next = 0
     const worker = async () => {
       while (next < files.length) {
         const index = next++
-        metas[index] = await getSessionMeta(files[index]!, root, realRoot, dirVerified)
+        const entry = files[index]!
+        // The folder was resolved and checked below the root, and every name
+        // came from its own `readdir`: the canonical key of `realDir/name` is
+        // the name, written the way `canonicalSessionFile` would write it. No
+        // `realpath` is needed to know that, and a cold listing is mostly
+        // `realpath`s. A link is the exception — the walk proved the folder,
+        // not what the link points at — so it keeps the full gate, and its key
+        // is resolved the slow way, exactly as it was before.
+        const fast = dirVerified && realDir !== undefined && !entry.link
+        const key = fast ? canonicalKnownPath(path.join(realDir, path.basename(entry.file))) : undefined
+        const meta = await getSessionMeta(entry.file, root, realRoot, fast, key)
+        if (
+          meta === null ||
+          isSideSessionKey(meta.file) ||
+          (expectedCwd && !pathsEqual(meta.cwd, expectedCwd))
+        ) continue
+        listed[index] = { meta, key: key ?? canonicalSessionFile(meta.file) }
       }
     }
     const workerCount = Math.min(MAX_CONCURRENT_SESSION_META_READS, files.length)
     await Promise.all(Array.from({ length: workerCount }, () => worker()))
-    return metas.filter((meta): meta is SessionMeta =>
-      meta !== null &&
-      !isSideSessionKey(meta.file) &&
-      (!expectedCwd || pathsEqual(meta.cwd, expectedCwd))
-    )
+    return listed.filter((entry): entry is ListedSession => entry !== null)
   }
 
   if (cwd && cwd.trim()) {
@@ -2571,73 +3034,78 @@ async function listSessionsInRoot(cwd: string | undefined, root: string): Promis
     // in `root` for flat custom session directories (`--session-dir`,
     // `PI_CODING_AGENT_SESSION_DIR`, or Pi's `settings.json:sessionDir`).
     const seen = new Set<string>()
-    const appendMetas = (metas: SessionMeta[]) => {
-      for (const meta of metas) {
-        const key = canonicalSessionFile(meta.file)
-        if (seen.has(key)) continue
-        seen.add(key)
-        results.push(meta)
+    const appendMetas = (metas: ListedSession[]) => {
+      for (const entry of metas) {
+        if (seen.has(entry.key)) continue
+        seen.add(entry.key)
+        results.push(entry)
       }
     }
 
     const targetDir = await findWorkspaceSessionDir(root, cwd)
     if (targetDir) {
-      let files: string[]
+      let files: ListedFile[]
       let dirVerified = false
+      let dirReal: string | undefined
       try {
-        const [names, dirReal] = await Promise.all([readdir(targetDir), realpath(targetDir)])
-        dirVerified = isBelowDirectory(realRoot, dirReal)
-        files = names.filter((f) => f.endsWith('.jsonl')).map((f) => path.join(targetDir, f))
+        const [entries, real] = await Promise.all([
+          readdir(targetDir, { withFileTypes: true }),
+          realpath(targetDir)
+        ])
+        dirVerified = isBelowDirectory(realRoot, real)
+        dirReal = dirVerified ? real : undefined
+        files = listedFiles(targetDir, entries)
       } catch {
         files = []
       }
-      if (files.length > 0) appendMetas(await readMetas(files, cwd, dirVerified))
+      if (files.length > 0) appendMetas(await readMetas(files, cwd, dirVerified, dirReal))
     }
 
-    let directFiles: string[]
+    let directFiles: ListedFile[]
     try {
       const entries = await readdir(root, { withFileTypes: true })
-      directFiles = entries
-        .filter((e) => (e.isFile() || e.isSymbolicLink()) && e.name.endsWith('.jsonl'))
-        .map((e) => path.join(root, e.name))
+      directFiles = listedFiles(root, entries.filter((e) => e.isFile() || e.isSymbolicLink()))
     } catch {
       directFiles = []
     }
-    if (directFiles.length > 0) appendMetas(await readMetas(directFiles, cwd, true))
+    if (directFiles.length > 0) appendMetas(await readMetas(directFiles, cwd, true, realRoot))
   } else {
     // Global listing across all workspaces. Directories are independent, so
     // they are read with a small worker pool instead of one after another: a
     // cold start pays this scan before the sidebar can paint, and a user with
     // many projects used to wait for the sum of every folder's reads.
     let workspaceDirs: string[]
-    let directFiles: string[]
+    let directFiles: ListedFile[]
     try {
       const entries = await readdir(root, { withFileTypes: true })
       workspaceDirs = entries
         .filter((e) => e.isDirectory() && e.name !== SIDE_CHAT_DIR_NAME)
         .map((e) => e.name)
-      directFiles = entries
-        .filter((e) => (e.isFile() || e.isSymbolicLink()) && e.name.endsWith('.jsonl'))
-        .map((e) => path.join(root, e.name))
+      directFiles = listedFiles(root, entries.filter((e) => e.isFile() || e.isSymbolicLink()))
     } catch {
       return []
     }
 
-    const readDirectory = async (dir: string): Promise<SessionMeta[]> => {
+    const readDirectory = async (dir: string): Promise<ListedSession[]> => {
       const dirPath = path.join(root, dir)
-      let files: string[]
+      let files: ListedFile[]
       let dirVerified: boolean
+      let dirReal: string | undefined
       try {
-        const [names, dirReal] = await Promise.all([readdir(dirPath), realpath(dirPath)])
-        dirVerified = isBelowDirectory(realRoot, dirReal)
-        files = names.filter((f) => f.endsWith('.jsonl')).map((f) => path.join(dirPath, f))
+        const [entries, real] = await Promise.all([
+          readdir(dirPath, { withFileTypes: true }),
+          realpath(dirPath)
+        ])
+        dirVerified = isBelowDirectory(realRoot, real)
+        dirReal = dirVerified ? real : undefined
+        files = listedFiles(dirPath, entries)
       } catch {
         return []
       }
-      return await readMetas(files, undefined, dirVerified)
+      return await readMetas(files, undefined, dirVerified, dirReal)
     }
 
-    const perDirectory: SessionMeta[][] = new Array(workspaceDirs.length)
+    const perDirectory: ListedSession[][] = new Array(workspaceDirs.length)
     let nextDirectory = 0
     const directoryWorker = async () => {
       while (nextDirectory < workspaceDirs.length) {
@@ -2649,7 +3117,7 @@ async function listSessionsInRoot(cwd: string | undefined, root: string): Promis
     await Promise.all([
       ...Array.from({ length: directoryWorkers }, () => directoryWorker()),
       directFiles.length > 0
-        ? readMetas(directFiles, undefined, true).then((metas) => {
+        ? readMetas(directFiles, undefined, true, realRoot).then((metas) => {
             results.push(...metas)
           })
         : Promise.resolve()
