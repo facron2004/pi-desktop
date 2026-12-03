@@ -287,6 +287,24 @@ const CHECKS = [
     }
   },
   {
+    name: 'commit-read',
+    script: 'commit-read.mjs',
+    budget: 'opening a commit starts git processes the first time and none after, and the kept reading is identical',
+    baseline: '3 processes (336 ms) the first time and 0 (0 ms) after; a file inside it 4 then 0',
+    check: (data) => {
+      if (!data.detail) return 'the commit detail did not run'
+      if (data.detailAgain?.spawns !== 0) {
+        return `re-opening the commit started ${data.detailAgain?.spawns} git processes`
+      }
+      if (data.fileAgain?.spawns !== 0) {
+        return `re-opening the file started ${data.fileAgain?.spawns} git processes`
+      }
+      if (data.same?.detail !== true) return 'the cached commit detail differs from the first reading'
+      if (data.same?.file !== true) return 'the cached file diff differs from the first reading'
+      return null
+    }
+  },
+  {
     name: 'change-graph',
     script: 'change-graph.mjs',
     budget: 'the change graph\'s read asks git for no whole-history order, in one batch of git commands, stays at least 1.5x cheaper than a topological read, and a re-opened graph starts no process',

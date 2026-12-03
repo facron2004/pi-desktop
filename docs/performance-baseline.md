@@ -69,6 +69,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | reopening it with 16 rows expanded — their full output | 1 536 ms (16 reads) | **191 ms** (1 read) | **8.1x** |
 | the change graph's read, 50 000 commits | 803–1 352 ms | **257–604 ms** | **2.2–3.1x** |
 | re-opening the commit history / the log (refs unchanged) | 185–320 ms | **2–19 ms, 0 git processes** | **40–100x** |
+| re-opening a commit in the history (immutable) | 336–857 ms, 3–4 processes | **0 ms, 0 processes** | **∞** |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
 it is the path a reader feels first. The instrument that holds it is
@@ -1114,6 +1115,25 @@ Surface: `tests/git-history-cache.test.ts` holds the counts — a second read st
 no process, a commit or a branch change starts one, and a staged file does not
 invalidate anything.
 
+**A commit is read once, because a hash names one tree forever.** The history
+dialog reads a commit when the reader picks it: metadata and the file list, the ±
+counts and the patch — two or three `git` processes for one click — and a file
+inside it costs two revisions. Opening the same commit again, or a file in it,
+started those processes again. They are now kept for the process, bounded to 48
+commits and 24 MB, and **no invalidation is needed**: an amend or a rebase writes
+new hashes, so a reading of a commit can never go stale.
+
+| opening a commit | reading |
+| --- | --- |
+| the first time | 3 processes, 336 ms |
+| again | **0 processes, 0 ms** |
+| a file inside it, the first time | 4 processes, 857 ms |
+| again | **0 processes, 0 ms** |
+
+Instrument: `scripts/perf/commit-read.mjs` (a fixture repository; the counts are
+the gate — the first read starts what it needs, the second starts nothing, and both
+answer the same rows). `tests/git-history-cache.test.ts` pins it.
+
 Instrument: `scripts/perf/change-graph.mjs` — the real `readChangeGraph` against
 the shape it refuses (the same window with `--topo-order`, then the labels, one
 after the other), in alternating rounds. It holds **counts** where counts are
@@ -1188,6 +1208,7 @@ times the measured headroom where only a number can be measured:
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
 | `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (25 ms with the parallel candidate scan), and 0 files read by a later query (8 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
+| `commit-read` | opening a commit in the history | the first read starts the git processes it needs, re-opening it starts none, and the kept reading is identical (3 processes / 336 ms once, 0 / 0 ms after; a file inside it 4 then 0) |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |

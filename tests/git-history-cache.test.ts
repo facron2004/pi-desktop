@@ -4,7 +4,15 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { commitWorkingTree, getGitStats, readChangeGraph, readLog, stageFile } from '../src/main/git'
+import {
+  commitWorkingTree,
+  getGitStats,
+  readChangeGraph,
+  readCommitDetail,
+  readCommitFileDiff,
+  readLog,
+  stageFile
+} from '../src/main/git'
 
 /**
  * The commit dialog and the history dialog read history, and a git process start
@@ -81,8 +89,7 @@ test('a log is kept while the refs are unchanged, and reread when a commit moves
   }
 })
 
-test('a change graph is kept while the refs are unchanged, and reread when a branch moves', async () => {
-  const { root, git, cleanup } = fixture()
+test('a change graph is kept while the refs are unchanged, and reread when a branch moves', async () => {  const { root, git, cleanup } = fixture()
   try {
     const first = await readCost(() => readChangeGraph(root, 50))
     assert.equal(first.value.length, 1)
@@ -106,6 +113,38 @@ test('a change graph is kept while the refs are unchanged, and reread when a bra
       'the new branch is labelled'
     )
     assert.ok(third.spawns > 0, 'the branch did not invalidate the graph')
+  } finally {
+    cleanup()
+  }
+})
+
+test('a commit is read once: the hash names one tree forever', async () => {
+  const { root, git, cleanup } = fixture()
+  try {
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo\nthree\n')
+    await commitWorkingTree(root, 'second', true)
+    const hash = git('rev-parse', 'HEAD').trim()
+
+    const first = await readCost(() => readCommitDetail(root, hash))
+    assert.ok(first.value, 'the commit detail was read')
+    assert.equal(first.value?.subject, 'second')
+    assert.ok(first.spawns > 0, 'the first read starts git')
+    const again = await readCost(() => readCommitDetail(root, hash))
+    assert.equal(again.spawns, 0, 're-opening the commit started a process')
+    assert.deepEqual(again.value, first.value)
+
+    // A file inside the commit: two revisions of one path, immutable as well.
+    const fileFirst = await readCost(() => readCommitFileDiff(root, hash, 'tracked.txt'))
+    assert.ok(fileFirst.value, 'the file diff was read')
+    assert.ok(fileFirst.spawns > 0, 'the first file read starts git')
+    const fileAgain = await readCost(() => readCommitFileDiff(root, hash, 'tracked.txt'))
+    assert.equal(fileAgain.spawns, 0, 're-opening the file started a process')
+    assert.deepEqual(fileAgain.value, fileFirst.value)
+
+    // A different commit is a different reading.
+    const missing = await readCost(() => readCommitDetail(root, '0123456789012345678901234567890123456789'))
+    assert.equal(missing.value, null)
+    assert.ok(missing.spawns > 0, 'a commit that does not exist is asked for')
   } finally {
     cleanup()
   }

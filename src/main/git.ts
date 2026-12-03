@@ -1360,12 +1360,62 @@ function parseNumstatZ(raw: string): GitCommitFile[] {
   return files
 }
 
+/* ------------------------------------------------- commits (immutable) */
+
+/**
+ * What one commit holds, kept for the process.
+ *
+ * A hash names one tree forever: an amend or a rebase writes new hashes, so a
+ * reading of a commit can never go stale. Clicking back and forth through the
+ * history therefore costs a git process only the first time — the read itself is
+ * two or three processes (`show --name-status`, `--numstat`, the patch).
+ */
+interface CommitCacheEntry {
+  bytes: number
+  value: unknown
+}
+const MAX_CACHED_COMMITS = 48
+const MAX_CACHED_COMMIT_BYTES = 24 * 1024 * 1024
+const commitCache = new Map<string, CommitCacheEntry>()
+let commitCacheBytes = 0
+
+function commitCacheKey(root: string, hash: string, suffix = ''): string {
+  return `${repoCacheKey(root)}\u0000${hash.toLowerCase()}\u0000${suffix}`
+}
+
+function readCommitCache<T>(key: string): T | undefined {
+  const entry = commitCache.get(key)
+  if (!entry) return undefined
+  // Re-inserted: Free the Map's order as the LRU order a reader's clicks follow.
+  commitCache.delete(key)
+  commitCache.set(key, entry)
+  gitCachedReads += 1
+  return entry.value as T
+}
+
+function writeCommitCache(key: string, value: unknown, bytes: number): void {
+  const size = Math.max(1, Math.round(bytes))
+  commitCache.delete(key)
+  commitCache.set(key, { bytes: size, value })
+  commitCacheBytes += size
+  while (commitCache.size > MAX_CACHED_COMMITS || commitCacheBytes > MAX_CACHED_COMMIT_BYTES) {
+    const oldest = commitCache.keys().next()
+    if (oldest.done) break
+    const entry = commitCache.get(oldest.value)
+    commitCache.delete(oldest.value)
+    commitCacheBytes -= entry?.bytes ?? 0
+  }
+}
+
 /** Metadata, file list and patch of one commit. */
 export async function readCommitDetail(
   root: string,
   hash: string
 ): Promise<GitCommitDetail | null> {
   if (!root || !isHash(hash)) return null
+  const key = commitCacheKey(root, hash)
+  const cached = readCommitCache<GitCommitDetail | null>(key)
+  if (cached !== undefined) return cached
 
   const [metaAndStatus, numstat, shown] = await Promise.all([
     git(
@@ -1415,7 +1465,7 @@ export async function readCommitDetail(
   const patch = cappedPatch.text
   const truncated = cappedPatch.truncated
 
-  return {
+  const detail: GitCommitDetail = {
     hash: fullHash,
     parentHash,
     subject,
@@ -1426,6 +1476,8 @@ export async function readCommitDetail(
     patch,
     truncated
   }
+  writeCommitCache(key, detail, patch.length + body.length + subject.length + files.length * 96)
+  return detail
 }
 
 /** Both sides of one file as they were in one commit. */
@@ -1487,7 +1539,14 @@ export function readCommitFileDiff(
   hash: string,
   filePath: string
 ): Promise<GitCommitFileDiff | null> {
-  return commitSides(root, hash, filePath, 'parent')
+  if (!root || !isHash(hash) || !filePath) return Promise.resolve(null)
+  const key = commitCacheKey(root, hash, filePath.replace(/\\/g, '/'))
+  const cached = readCommitCache<GitCommitFileDiff | null>(key)
+  if (cached !== undefined) return Promise.resolve(cached)
+  return commitSides(root, hash, filePath, 'parent').then((value) => {
+    if (value) writeCommitCache(key, value, value.oldText.length + value.newText.length)
+    return value
+  })
 }
 
 /** Both sides of one file between a commit and the file on disk. */
