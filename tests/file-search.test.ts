@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } from '../src/main/file-search'
+import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles, walkProjectFiles } from '../src/main/file-search'
 
 /**
  * One walk answers the keystrokes after it.
@@ -88,6 +88,34 @@ test('one walk answers the next queries in memory, and a forgotten walk walks ag
     const again = await query(root, 'README')
     assert.equal(again.walks, 1, 'a query after forgetting the walk did not walk')
     assert.deepEqual(again.value.entries.map((entry) => path.basename(entry.path)), ['README.md'])
+  } finally {
+    invalidateFileSearchWalk()
+    cleanup()
+  }
+})
+
+test('the text search reads the kept walk instead of the directories', async () => {
+  const { root, cleanup } = fixture()
+  try {
+    invalidateFileSearchWalk()
+    await query(root, '')
+    // `preferKept` is what `fs:searchText` passes: the files come from the list the
+    // `@` menu just walked, and each one is still opened through its own gate.
+    const before = getFileSearchStats()
+    const seen: string[] = []
+    const walked = await walkProjectFiles(
+      root,
+      (file) => {
+        seen.push(path.relative(root, file.full).replace(/\\/g, '/'))
+        return true
+      },
+      { preferKept: true, keep: true, maxEntries: 10_000 }
+    )
+    const after = getFileSearchStats()
+    assert.equal(after.walks - before.walks, 0, 'the text search walked the project again')
+    assert.equal(after.reused - before.reused, 1)
+    assert.deepEqual(seen.sort(), ['README.md', 'src/main.ts', 'src/renderer/App.tsx', 'src/renderer/store.ts'])
+    assert.equal(walked.complete, true)
   } finally {
     invalidateFileSearchWalk()
     cleanup()

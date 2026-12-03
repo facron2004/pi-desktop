@@ -72,6 +72,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | re-opening a commit in the history (immutable) | 336–857 ms, 3–4 processes | **0 ms, 0 processes** | **∞** |
 | re-opening a changed file's diff (nothing changed since) | 358 ms, 2 processes | **2 ms, 0 processes** | **∞** |
 | the `@` menu: five keystrokes after one walk (2 400 files) | ~110 ms each, a walk each | **3–4 ms each, no walk** | **~30x per keystroke** |
+| a text search after an `@` walk (2 400 files) | walked the project again | **no walk; only the files are read** | `file-search.mjs` |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
 it is the path a reader feels first. The instrument that holds it is
@@ -1193,6 +1194,13 @@ ceiling, which is the fast case for a project too large to enumerate, and such a
 project is never kept (its walk was cut short, so the list would be a part of the
 project, not the project). The list is names for a picker, never the truth: a file
 created in the last few seconds may be missing until the reading expires.
+
+The text search (`fs:searchText`, the file-content dialog) reads the same tree, and
+it now starts from that kept list instead of walking the directories again: it pays
+for the files' contents, not for finding them. Every file is still opened through
+the verified gate (`openWorkspaceFile`), so the list is only what to look at, never
+trust. On 2 400 files the instrument reads the text search's walk as **0 walks and
+2 400 files**.
 
 Instrument: `scripts/perf/file-search.mjs` (2 400 files: the walk, five keystrokes,
 and a forgotten walk). `tests/file-search.test.ts` pins the same counts, the path

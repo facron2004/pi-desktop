@@ -322,6 +322,12 @@ const CHECKS = [
       if (!(data.afterForget?.entries > 0)) {
         return 'a narrowed query after forgetting the walk returned nothing'
       }
+      // The text search reads the same tree: it takes the kept list instead of
+      // walking the directories again, and still opens each file through its gate.
+      if (data.textWalk?.walks !== 0) {
+        return `the text search walked the project ${data.textWalk?.walks} time(s) after the kept list`
+      }
+      if (!(data.textWalk?.files > 0)) return 'the text search saw no files from the kept list'
       return null
     }
   },

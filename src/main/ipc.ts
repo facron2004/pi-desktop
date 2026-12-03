@@ -173,7 +173,7 @@ import {
   warmSessionSearchIndexes
 } from './sessions'
 import { querySystemFonts } from './fonts'
-import { searchWorkspaceFiles } from './file-search'
+import { searchWorkspaceFiles, walkProjectFiles } from './file-search'
 import { launchEditor } from './editor-launch'
 import { registerProviderIpc } from './providers/ipc'
 import { TerminalManager } from './terminal'
@@ -2596,7 +2596,6 @@ export function registerIpc(context: IpcContext): void {
     const base = path.resolve(root)
     const realRoot = await realpath(root).catch(() => undefined)
     const hits: TextSearchHit[] = []
-    let scannedEntries = 0
     let scannedBytes = 0
     let truncated = false
     let stopWalk = false
@@ -2665,55 +2664,29 @@ export function registerIpc(context: IpcContext): void {
       }
     }
 
-    const walk = async (dir: string, depth: number): Promise<void> => {
-      if (hits.length >= ceiling) {
-        truncated = true
-        stopWalk = true
-        return
-      }
-      if (depth > MAX_SEARCH_DEPTH) {
-        truncated = true
-        return
-      }
-      if (superseded()) return
-      let directory
-      try {
-        directory = await opendir(dir)
-      } catch {
-        truncated = true
-        return
-      }
-      try {
-        for await (const entry of directory) {
-          if (superseded()) return
-          if (scannedEntries >= MAX_TEXT_SEARCH_SCAN_ENTRIES) {
-            await flushPending()
-            truncated = true
-            stopWalk = true
-            return
-          }
-          scannedEntries += 1
-          const full = path.join(dir, entry.name)
-          if (entry.isDirectory()) {
-            if (SEARCH_SKIP_DIRS.has(entry.name)) continue
-            await walk(full, depth + 1)
-            if (stopWalk || superseded()) return
-            continue
-          }
-          if (!entry.isFile()) continue
-          pendingFiles.push(full)
-          if (pendingFiles.length >= TEXT_SEARCH_CONCURRENCY) {
-            await flushPending()
-            if (stopWalk || superseded()) return
-          }
+    // The directories are read by the shared walk (`file-search.ts`), from the list
+    // the `@` menu just walked when one is young: a text search then pays for the
+    // files' contents, not for walking the project again. Every file is still
+    // opened through the verified gate by `searchFileText`.
+    const walked = await walkProjectFiles(
+      base,
+      async (file) => {
+        pendingFiles.push(file.full)
+        if (pendingFiles.length >= TEXT_SEARCH_CONCURRENCY) {
+          await flushPending()
+          if (stopWalk || superseded()) return false
         }
-      } catch {
-        truncated = true
+        return true
+      },
+      {
+        maxEntries: MAX_TEXT_SEARCH_SCAN_ENTRIES,
+        superseded,
+        preferKept: true,
+        keep: true
       }
-    }
-
-    await walk(base, 0)
+    )
     await flushPending()
+    if (walked.truncated) truncated = true
     hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
     return { hits: hits.slice(0, ceiling), truncated }
   })

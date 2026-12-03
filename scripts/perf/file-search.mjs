@@ -36,7 +36,7 @@ await esbuild.build({
   alias: { '@shared': path.join(root, 'src', 'shared') }
 })
 
-const { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } = require(bundle)
+const { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles, walkProjectFiles } = require(bundle)
 
 const DIRS = 20
 const FILES = 120
@@ -76,11 +76,28 @@ for (const query of ['m', 'mo', 'mod', 'modu', 'module-3']) {
 }
 const walkTotal = first.walks + typed.reduce((sum, entry) => sum + entry.walks, 0)
 const reusedTotal = typed.reduce((sum, entry) => sum + entry.reused, 0)
+// The text search reads the same tree: it takes the kept list instead of walking
+// the directories again, and still opens every file through its verified gate.
+const textFiles = []
+const beforeText = getFileSearchStats()
+const textWalk = await walkProjectFiles(
+  workspace,
+  (file) => {
+    textFiles.push(file.full)
+    return true
+  },
+  { preferKept: true, keep: true, maxEntries: 10_000 }
+)
+const afterText = getFileSearchStats()
+const textWalks = afterText.walks - beforeText.walks
+const textReused = afterText.reused - beforeText.reused
+
 // A narrowed query with no kept walk walks again, the way it always did.
 invalidateFileSearchWalk()
 const afterForget = await calls(() => searchWorkspaceFiles(workspace, 'module-7', { limit: 12 }))
 const fileCount = DIRS * FILES
 const found = afterForget.value.entries.length
+
 
 const readings = {
   workspace: { dirs: DIRS, files: fileCount },
@@ -95,6 +112,7 @@ const readings = {
   walkTotal,
   reusedTotal,
   afterForget: { ms: afterForget.ms, walks: afterForget.walks, entries: found },
+  textWalk: { walks: textWalks, reused: textReused, files: textFiles.length, complete: textWalk.complete },
   totalMsFirstAndTyped: first.ms + typed.reduce((sum, entry) => sum + entry.ms, 0)
 }
 console.log(JSON.stringify(readings, null, 2))
@@ -111,9 +129,13 @@ assert.ok(
   typed.every((entry) => entry.value.entries.length > 0),
   'a typed query returned no files'
 )
+assert.equal(textWalks, 0, `the text search walked the project ${textWalks} time(s) after the kept list`)
+assert.equal(textFiles.length, fileCount, `the text search saw ${textFiles.length} of ${fileCount} files`)
+assert.equal(textWalk.complete, true, 'the text search walk was not complete')
 console.log(
   `[file-search] PASS one walk answers ${fileCount} files and five keystrokes ` +
     `(${first.ms} ms first, ${typed.map((entry) => entry.ms).join('/')} ms after; ${walkTotal} walk(s), ` +
-    `${reusedTotal} answered from the kept list of ${first.cachedEntries} entries), and a forgotten walk walks again ` +
+    `${reusedTotal} answered from the kept list of ${first.cachedEntries} entries), the text search takes that list ` +
+    `(${textWalks} walks, ${textFiles.length} files), and a forgotten walk walks again ` +
     `(${afterForget.ms} ms, ${found} files)`
 )

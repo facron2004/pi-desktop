@@ -1,16 +1,20 @@
 /**
- * The project's file list, for the composer's `@` menu and the file tree.
+ * The project's files, for the `@` menu, the file tree and the text search.
  *
- * A query walks the workspace: one `opendir` per directory and one check per
- * entry, which the developer's machine pays about 100–300 ms for on a project of a
- * few thousand files. The composer asks once per keystroke (debounced), so typing
- * `@comp` used to walk the project five times.
+ * A query walks the workspace: one `opendir` per directory and one check per entry,
+ * which the developer's machine pays about 100–300 ms for on a project of a few
+ * thousand files. The composer asks once per keystroke (debounced), so typing
+ * `@comp` used to walk the project five times, and the text search walked it again
+ * for every query although it had just listed the same tree.
  *
- * A walk that reached the end of the tree is therefore kept for a few seconds and
- * the queries after it are answered in memory. Nothing here is authoritative — it
- * is a list of names for a picker — so a file that appeared in the last few
- * seconds may be missing until the reading expires; a project large enough to hit
- * the entry cap is never kept, and keeps walking the way it always did.
+ * One walk lives here (`walkProjectFiles`), and a walk that reached the end of the
+ * tree is kept for a few seconds: the queries after it are answered in memory, and
+ * the text search starts from the same list instead of reading the directories
+ * again. Nothing here is authoritative — it is a list of names for a picker, and
+ * the text search still opens every file through the verified gate — so a file that
+ * appeared in the last few seconds may be missing until the reading expires. A
+ * project large enough to hit the entry cap is never kept; it walks every time, the
+ * way it always did.
  */
 import { opendir, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -51,10 +55,32 @@ const SEARCH_SKIP_DIRS = new Set([
   '.pytest_cache'
 ])
 
-export interface FileSearchOptions {
-  limit?: number
+/** One file of the project, as a walk reports it. */
+export interface ProjectFile {
+  name: string
+  full: string
+  /** The path relative to the project, lowercased and with `/` separators. */
+  relative: string
+}
+
+export interface WalkOptions {
+  /** Stop after this many entries (the caller's own scan budget). */
+  maxEntries?: number
   /** True once a newer query (or a closed window) makes this walk moot. */
   superseded?: () => boolean
+  /** Answer from the kept list when it is young (a text search does). */
+  preferKept?: boolean
+  /** Keep a walk that reached the end of the tree for the queries after it. */
+  keep?: boolean
+}
+
+export interface WalkResult {
+  /** The walk stopped before the end of the tree (a cap, a stop, an error). */
+  truncated: boolean
+  /** The walk reached the end of the tree and was not stopped early. */
+  complete: boolean
+  /** Entries reported to the callback. */
+  entries: number
 }
 
 /** How the file search has spent its time, for the instruments and the gate. */
@@ -74,16 +100,10 @@ export function getFileSearchStats(): FileSearchStats {
   return { walks, reused, cachedEntries: walkCache?.entries.length ?? 0 }
 }
 
-interface WalkEntry {
-  name: string
-  full: string
-  relative: string
-}
-
 interface WalkCache {
   root: string
   at: number
-  entries: WalkEntry[]
+  entries: ProjectFile[]
 }
 
 let walkCache: WalkCache | null = null
@@ -91,6 +111,122 @@ let walkCache: WalkCache | null = null
 /** Forget the kept walk: a rename, a delete or a project switch changes the list. */
 export function invalidateFileSearchWalk(): void {
   walkCache = null
+}
+
+/** The entries of a walk that is still young, or null. */
+function keptEntries(root: string): ProjectFile[] | null {
+  const base = path.resolve(root)
+  if (!walkCache || walkCache.root !== base) return null
+  if (Date.now() - walkCache.at >= FILE_WALK_TTL_MS) return null
+  return walkCache.entries
+}
+
+/** Walk the project, one file at a time, from the kept list when one is young. */
+export async function walkProjectFiles(
+  root: string,
+  onFile: (file: ProjectFile) => Promise<boolean> | boolean,
+  options: WalkOptions = {}
+): Promise<WalkResult> {
+  if (!root) return { truncated: false, complete: false, entries: 0 }
+  const base = path.resolve(root)
+  const superseded = () => options.superseded?.() === true
+  const maxEntries = options.maxEntries ?? MAX_PROJECT_SEARCH_ENTRIES
+  let reported = 0
+
+  if (options.preferKept) {
+    const kept = keptEntries(base)
+    if (kept) {
+      reused += 1
+      const truncated = kept.length > maxEntries
+      for (const entry of kept.slice(0, maxEntries)) {
+        if (superseded()) return { truncated: false, complete: false, entries: reported }
+        reported += 1
+        if ((await onFile(entry)) === false) return { truncated: true, complete: false, entries: reported }
+      }
+      return { truncated, complete: !truncated, entries: reported }
+    }
+  }
+  if (superseded()) return { truncated: false, complete: false, entries: 0 }
+
+  walks += 1
+  const collected: ProjectFile[] = []
+  let stopped = false
+  let truncated = false
+  return await new Promise<WalkResult>((resolve) => {
+    const finish = (): void => {
+      const complete = !truncated && !stopped && collected.length === reported
+      if (options.keep && complete) walkCache = { root: base, at: Date.now(), entries: collected }
+      resolve({ truncated: truncated || stopped, complete, entries: reported })
+    }
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (stopped) return
+      if (reported >= maxEntries) {
+        truncated = true
+        stopped = true
+        return
+      }
+      if (depth > MAX_SEARCH_DEPTH) {
+        truncated = true
+        return
+      }
+      if (superseded()) {
+        stopped = true
+        return
+      }
+      let directory
+      try {
+        directory = await opendir(dir)
+      } catch {
+        truncated = true
+        return
+      }
+      try {
+        for await (const entry of directory) {
+          if (stopped) return
+          if (superseded()) {
+            stopped = true
+            return
+          }
+          if (reported >= maxEntries) {
+            truncated = true
+            stopped = true
+            return
+          }
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) {
+            if (SEARCH_SKIP_DIRS.has(entry.name)) continue
+            await walk(full, depth + 1)
+            if (stopped) return
+            continue
+          }
+          if (!entry.isFile()) continue
+          reported += 1
+          const file: ProjectFile = {
+            name: entry.name,
+            full,
+            relative: path.relative(base, full).replace(/\\/g, '/').toLowerCase()
+          }
+          if (options.keep) collected.push(file)
+          if ((await onFile(file)) === false) {
+            stopped = true
+            return
+          }
+        }
+      } catch {
+        truncated = true
+      }
+    }
+    void walk(base, 0).then(finish, () => {
+      truncated = true
+      finish()
+    })
+  })
+}
+
+export interface FileSearchOptions {
+  limit?: number
+  /** True once a newer query (or a closed window) makes this walk moot. */
+  superseded?: () => boolean
 }
 
 /** A directory listing for the picker: names under `root`, filtered by `query`. */
@@ -106,95 +242,34 @@ export async function searchWorkspaceFiles(
   if (options.limit === 0) return { entries: [], truncated: false }
   const requestedLimit = Number.isFinite(options.limit) ? Math.trunc(options.limit as number) : MAX_SEARCH_RESULTS
   const ceiling = Math.min(Math.max(requestedLimit, 1), MAX_SEARCH_RESULTS)
-  const base = path.resolve(root)
-  const superseded = () => options.superseded?.() === true
-
-  const kept = walkCache && walkCache.root === base && Date.now() - walkCache.at < FILE_WALK_TTL_MS
-    ? walkCache
-    : null
-  if (kept) {
-    reused += 1
-    const matched = kept.entries.filter((entry) => entry.relative.includes(needle))
-    return await toResult(matched, ceiling, matched.length > ceiling)
-  }
-  if (superseded()) return { entries: [], truncated: false }
-
-  walks += 1
-  const collected: WalkEntry[] = []
-  const matched: WalkEntry[] = []
-  let scannedEntries = 0
-  let truncated = false
-  let stopWalk = false
   // An empty query is the `@` list itself: it walks the whole tree so the walk can
   // be kept for the queries typed after it. A narrowed query stops at its ceiling,
   // which is the fast case for a project too large to enumerate.
   const keepWalk = needle === ''
-
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (matched.length >= ceiling && !keepWalk) {
-      truncated = true
-      stopWalk = true
-      return
+  const matched: ProjectFile[] = []
+  const walk = await walkProjectFiles(
+    root,
+    (file) => {
+      if (!file.relative.includes(needle)) return true
+      matched.push(file)
+      // Stopping at the ceiling is "truncated" for a narrowed query.
+      return keepWalk || matched.length < ceiling
+    },
+    {
+      superseded: options.superseded,
+      keep: keepWalk,
+      // A narrowed query that stops at the ceiling has not seen the tree, so the
+      // kept list must come from the walk that did.
+      preferKept: !keepWalk
     }
-    if (depth > MAX_SEARCH_DEPTH) {
-      truncated = true
-      return
-    }
-    if (superseded()) return
-    let directory
-    try {
-      directory = await opendir(dir)
-    } catch {
-      truncated = true
-      return
-    }
-    try {
-      for await (const entry of directory) {
-        if (superseded()) return
-        if (scannedEntries >= MAX_PROJECT_SEARCH_ENTRIES) {
-          truncated = true
-          stopWalk = true
-          return
-        }
-        scannedEntries += 1
-        const full = path.join(dir, entry.name)
-        if (entry.isDirectory()) {
-          if (SEARCH_SKIP_DIRS.has(entry.name)) continue
-          await walk(full, depth + 1)
-          if (stopWalk || superseded()) return
-          continue
-        }
-        if (!entry.isFile()) continue
-        // The path is searched, not only the name, so "renderer" finds the files
-        // of the renderer and "readme" finds the README in a folder.
-        const relative = path.relative(base, full).replace(/\\/g, '/').toLowerCase()
-        if (keepWalk) collected.push({ name: entry.name, full, relative })
-        if (!relative.includes(needle)) continue
-        matched.push({ name: entry.name, full, relative })
-        if (matched.length >= ceiling && !keepWalk) {
-          truncated = true
-          stopWalk = true
-          return
-        }
-      }
-    } catch {
-      truncated = true
-    }
-  }
-
-  await walk(base, 0)
-  if (superseded()) return { entries: [], truncated: false }
-  if (keepWalk) {
-    // The whole tree was read: keep it for the queries that follow, unless the cap
-    // stopped the walk short (that list is a part of a project, not the project).
-    if (!truncated) walkCache = { root: base, at: Date.now(), entries: collected }
-    return await toResult(matched, ceiling, truncated)
-  }
+  )
+  if (options.superseded?.() === true) return { entries: [], truncated: false }
+  const truncated = walk.truncated || matched.length > ceiling
   return await toResult(matched, ceiling, truncated)
 }
 
 /** The matches, with the size the picker shows, in path order. */
-async function toResult(matched: WalkEntry[], ceiling: number, truncated: boolean): Promise<FileSearchResult> {
+async function toResult(matched: ProjectFile[], ceiling: number, truncated: boolean): Promise<FileSearchResult> {
   const chosen = matched.slice(0, ceiling)
   const results: FileEntry[] = []
   for (let start = 0; start < chosen.length; start += SEARCH_STAT_CONCURRENCY) {
@@ -214,5 +289,5 @@ async function toResult(matched: WalkEntry[], ceiling: number, truncated: boolea
   }
   // The walk follows the disk, which has no order of its own.
   results.sort((left, right) => left.path.localeCompare(right.path))
-  return { entries: results, truncated: truncated || matched.length > ceiling }
+  return { entries: results, truncated }
 }
