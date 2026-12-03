@@ -164,16 +164,21 @@ const CHECKS = [
   {
     name: 'hydrate-payload',
     script: 'hydrate-payload.mjs',
-    budget: 'a reopened conversation carries a preview of every long tool output, and the full text is read back exactly',
-    baseline: '20 long results previewed, 9.5 MB of messages shipped as 327 KB (29.9x), the fetched text is the recorded one',
+    budget: 'a reopened conversation carries a preview of every long tool output, screenshot and subagent transcript, and the full text is read back exactly',
+    baseline: '20 long results, one screenshot and one child transcript previewed, 9.1 MB of messages shipped as 295 KB (31.6x), the fetched text, screenshot and child transcript are the recorded ones',
     check: (data) => {
       if (data.truncatedCount === undefined) return 'the hydrate case did not run'
       // Counts first: every long result is a preview, and the file still holds
-      // every character of it.
+      // every character of it — text, screenshot and child transcript.
       if (data.truncatedCount !== data.turns) {
         return `${data.truncatedCount} of ${data.turns} results were previewed`
       }
+      if (data.imagePreviews !== 1) return 'the screenshot was not left out of the copy'
+      if (data.detailsPreviews !== 1) return 'the child transcript was not left out of the copy'
+      if (data.childMessagesCarried !== 0) return 'the child transcript is still on the bridge'
       if (data.fetchMatches !== true) return 'the fetched output is not the recorded one'
+      if (data.imageFetched !== true) return 'the fetched details do not carry the recorded screenshot'
+      if (data.childFetched !== true) return 'the fetched details do not carry the child transcript'
       return data.payloadRatio >= 8 ? null : `${data.payloadRatio}x`
     }
   },

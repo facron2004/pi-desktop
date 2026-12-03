@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react'
+import { memo, useEffect, useMemo } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import { conversationRows } from '../lib/live-sessions'
 import { isDelegationTool, subagentCallOf, type SubagentTreeTask } from '../lib/subagents'
@@ -61,6 +61,20 @@ function findTaskInItems(
   return undefined
 }
 
+/** The delegation tool row whose task this is, when its detail was previewed. */
+function findParentTool(
+  items: readonly ThreadItem[] | undefined,
+  taskId: string
+): { toolCallId: string; detailsTruncated: boolean } | undefined {
+  if (!items) return undefined
+  for (const item of items) {
+    if (item.kind !== 'tool' || !item.toolCallId || !isDelegationTool(item.toolName)) continue
+    if (!subagentCallOf(item).tasks.some((task) => task.id === taskId)) continue
+    return { toolCallId: item.toolCallId, detailsTruncated: item.detailsTruncated === true }
+  }
+  return undefined
+}
+
 function SubagentDetail({
   selected,
   onSelectTask
@@ -92,6 +106,28 @@ function SubagentDetail({
     if (findTaskInItems(state.items, selected.taskId)) return activeKey
     return selected.sessionKey
   })
+  // A reopened conversation carries the delegation rows without their child
+  // transcripts. Opening the task asks for them, and the patched row makes the
+  // transcript appear where the reader is looking. The selector returns the
+  // items array itself (a stable reference) — a fresh object per store update
+  // would re-render this component forever.
+  const loadToolOutput = useAppStore((state) => state.loadToolOutput)
+  const threadItems = useAppStore((state) => {
+    const activeKey = state.activeSessionFile ?? state.draftId ?? ''
+    return selected.sessionKey === activeKey
+      ? state.items
+      : state.threads[selected.sessionKey]?.items
+  })
+  const parentTool = useMemo(
+    () => findParentTool(threadItems, selected.taskId),
+    [threadItems, selected.taskId]
+  )
+  const parentToolCallId = parentTool?.toolCallId
+  const parentTruncated = parentTool?.detailsTruncated === true
+  useEffect(() => {
+    if (!parentTruncated || !parentToolCallId) return
+    void loadToolOutput(resolvedSessionKey || selected.sessionKey, parentToolCallId)
+  }, [parentTruncated, parentToolCallId, resolvedSessionKey, selected.sessionKey, loadToolOutput])
 
   if (selectedTask) {
     const canStop =

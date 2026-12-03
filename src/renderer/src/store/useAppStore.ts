@@ -1491,6 +1491,8 @@ export function getSessionAccessLru(): readonly string[] {
 const hydrationInFlight = new Map<string, Promise<void>>()
 /** One fetch per tool row whose hydrated output was a preview, so it happens once. */
 const toolOutputRequests = new Map<string, Promise<void>>()
+/** Serializes the fetches of one conversation, so opening several rows reads one file scan at a time. */
+const toolOutputQueues = new Map<string, Promise<void>>()
 let pendingRewind: { sessionKey: string; error?: string } | undefined
 /** The same watch, for the command that takes an edit back. */
 let pendingUndoRewind: { sessionKey: string; error?: string } | undefined
@@ -3355,6 +3357,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     )
     if (!item || !item.resultTruncated || item.resultLoading) return
     if (item.resultLoadFailed && !options.retry) return
+    const hadTruncatedDetails = item.detailsTruncated === true
     const requestKey = `${key}\0${toolCallId}`
     const existing = toolOutputRequests.get(requestKey)
     if (existing && !options.retry) return existing
@@ -3362,7 +3365,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     update((state) => ({
       items: patchTool(state.items, toolCallId, { resultLoading: true, resultLoadFailed: false })
     }))
-    const work = (async () => {
+    const fetchFull = async (): Promise<void> => {
       try {
         const full = await window.pi.sessions.toolOutput(key, toolCallId)
         if (!full) {
@@ -3377,11 +3380,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
             resultLoading: false,
             resultLoadFailed: false,
             // The main process bounds one fetch; a longer result keeps the mark
-            // with the length it really has, so the row can say so.
-            resultTruncated: full.totalChars > full.text.length,
+            // with the length it really has, so the row can say so — and details
+            // it refused to carry keep their own mark so the page can retry.
+            resultTruncated:
+              full.totalChars > full.text.length || (hadTruncatedDetails && full.details === undefined),
             resultChars: full.totalChars,
-            // The details carry the screenshot a `computer` row draws; the
-            // hydrated copy left it out, so the row fills in here.
+            detailsTruncated: hadTruncatedDetails && full.details === undefined,
+            // The details carry the screenshot a `computer` row draws and the
+            // child transcripts a `subagent` task opens; the hydrated copy left
+            // them out, so the row fills in here.
             ...(full.details === undefined ? {} : { details: full.details })
           })
         }))
@@ -3390,8 +3397,20 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           items: patchTool(state.items, toolCallId, { resultLoading: false, resultLoadFailed: true })
         }))
       }
-    })().finally(() => {
-      if (toolOutputRequests.get(requestKey) === work) toolOutputRequests.delete(requestKey)
+    }
+    // One file scan at a time per conversation: opening several previewed rows
+    // must not read the same 56 MB file several times at once, so the fetch is
+    // chained behind the conversation's previous one rather than started here.
+    const previous = toolOutputQueues.get(key) ?? Promise.resolve()
+    const work: Promise<void> = previous
+      .catch(() => undefined)
+      .then(fetchFull)
+      .finally(() => {
+        if (toolOutputRequests.get(requestKey) === work) toolOutputRequests.delete(requestKey)
+      })
+    toolOutputQueues.set(key, work)
+    void work.finally(() => {
+      if (toolOutputQueues.get(key) === work) toolOutputQueues.delete(key)
     })
     toolOutputRequests.set(requestKey, work)
     return work

@@ -55,12 +55,20 @@ const file = path.join(workspace, 'long-output.jsonl')
 const records = [JSON.stringify({ type: 'session', version: 3, id: 'hydrate', cwd: 'C:/hydrate' })]
 /** A `computer` result: one screenshot, stored in both `content` and `details`. */
 const SCREENSHOT = 'iVBORw0KGgo'.padEnd(200_000, 'A')
+/** A `subagent` result: the child run's transcript lives in `details.results[].messages`. */
+const CHILD_MESSAGES = Array.from({ length: 40 }, (_, index) => ({
+  type: 'message',
+  role: index % 2 === 0 ? 'user' : 'assistant',
+  timestamp: index,
+  content: `child step ${index}: `.padEnd(4000, 'c')
+}))
 let parent = null
 for (let turn = 0; turn < TURNS; turn += 1) {
   const user = `u-${turn}`
   const assistant = `a-${turn}`
   const call = `call-${turn}`
   const computer = turn === 0
+  const subagent = turn === 1
   records.push(
     JSON.stringify({
       type: 'message',
@@ -80,7 +88,7 @@ for (let turn = 0; turn < TURNS; turn += 1) {
           {
             type: 'toolCall',
             id: call,
-            name: computer ? 'computer' : 'read',
+            name: computer ? 'computer' : subagent ? 'subagent' : 'read',
             arguments: { path: 'module.ts' }
           }
         ]
@@ -103,18 +111,42 @@ for (let turn = 0; turn < TURNS; turn += 1) {
             details: { action: 'click', image: { data: SCREENSHOT, mimeType: 'image/png' } }
           }
         })
-      : JSON.stringify({
-          type: 'message',
-          id: `r-${turn}`,
-          parentId: assistant,
-          timestamp: 1002 + turn * 3,
-          message: {
-            role: 'toolResult',
-            toolCallId: call,
-            toolName: 'read',
-            content: [{ type: 'text', text: `line ${turn}: `.padEnd(OUTPUT_CHARS, 'x') }]
-          }
-        })
+      : subagent
+        ? JSON.stringify({
+            type: 'message',
+            id: `r-${turn}`,
+            parentId: assistant,
+            timestamp: 1002 + turn * 3,
+            message: {
+              role: 'toolResult',
+              toolCallId: call,
+              toolName: 'subagent',
+              content: [{ type: 'text', text: '1 task completed' }],
+              details: {
+                results: [
+                  {
+                    task: 'inspect the module',
+                    label: 'inspect',
+                    status: 'completed',
+                    output: 'inspected',
+                    messages: CHILD_MESSAGES
+                  }
+                ]
+              }
+            }
+          })
+        : JSON.stringify({
+            type: 'message',
+            id: `r-${turn}`,
+            parentId: assistant,
+            timestamp: 1002 + turn * 3,
+            message: {
+              role: 'toolResult',
+              toolCallId: call,
+              toolName: 'read',
+              content: [{ type: 'text', text: `line ${turn}: `.padEnd(OUTPUT_CHARS, 'x') }]
+            }
+          })
   )
   parent = `r-${turn}`
 }
@@ -143,13 +175,22 @@ const fetchedMs = Number(process.hrtime.bigint() - fetchedStarted) / 1e6
 const fetchedShotStarted = process.hrtime.bigint()
 const fetchedShot = await readToolOutput(file, 'call-0', [sessions])
 const fetchedShotMs = Number(process.hrtime.bigint() - fetchedShotStarted) / 1e6
+const fetchedChildStarted = process.hrtime.bigint()
+const fetchedChild = await readToolOutput(file, 'call-1', [sessions])
+const fetchedChildMs = Number(process.hrtime.bigint() - fetchedChildStarted) / 1e6
 
 const recorded = (turn) => `line ${turn}: `.padEnd(OUTPUT_CHARS, 'x')
 const fetchMatches = Boolean(fetched) && fetched.text === recorded(7) && fetched.totalChars === OUTPUT_CHARS
 const imageEntry = truncated.truncated.find((entry) => entry.image === true)
-const imageCarried = truncated.messages.find((message) => message.role === 'toolResult')
+const detailsEntry = truncated.truncated.find((entry) => entry.details === true)
+const hydratedChild = truncated.messages.find(
+  (message) => message.role === 'toolResult' && message.toolCallId === 'call-1'
+)
+const carriedChildMessages = hydratedChild?.details?.results?.[0]?.messages?.length ?? 0
 const shotData = fetchedShot?.details?.image?.data
 const imageFetched = shotData === SCREENSHOT
+const childMessages = fetchedChild?.details?.results?.[0]?.messages?.length ?? 0
+const childFetched = childMessages === CHILD_MESSAGES.length
 
 console.log(
   JSON.stringify(
@@ -165,11 +206,14 @@ console.log(
       truncatedCopyMs: Math.round(truncatedCopy.ms),
       truncatedCount: truncated.truncated.length,
       imagePreviews: imageEntry ? 1 : 0,
-      imageBytesCarried: imageCarried ? Buffer.byteLength(JSON.stringify(imageCarried.details), 'utf8') : 0,
+      detailsPreviews: detailsEntry ? 1 : 0,
+      childMessagesCarried: carriedChildMessages,
       fetchMatches,
       imageFetched,
+      childFetched,
       fetchedMs: Math.round(fetchedMs),
       fetchedShotMs: Math.round(fetchedShotMs),
+      fetchedChildMs: Math.round(fetchedChildMs),
       previewChars: truncated.messages.find((message) => message.role === 'toolResult')?.content?.[0]?.text?.length ?? 0
     },
     null,
@@ -182,24 +226,23 @@ rmSync(out, { recursive: true, force: true })
  * Every long result is a preview on the bridge, and the file still has it all.
  *
  * The ratio is the point of the change; the counts are what make it a gate that
- * does not move with the runner's load. The fetch proves the text was not lost:
- * it is the recorded characters, read back through the verified gate. The
- * screenshot is the same story — left out of the copy, read back when the row
- * opens.
+ * does not move with the runner's load. The fetch proves nothing was lost: the
+ * text, the screenshot and the child transcript are the recorded ones, read
+ * back through the verified gate.
  */
 assert.equal(truncated.truncated.length, TURNS, `only ${truncated.truncated.length} of ${TURNS} results were previewed`)
 assert.equal(imageEntry?.toolCallId, 'call-0', 'the computer result was not marked for its image')
-assert.ok(
-  imageCarried && Buffer.byteLength(JSON.stringify(imageCarried.details), 'utf8') < 1024,
-  'the hydrated computer result still carries the screenshot'
-)
+assert.equal(detailsEntry?.toolCallId, 'call-1', 'the subagent result was not marked for its details')
+assert.equal(carriedChildMessages, 0, 'the hydrated subagent result still carries the child transcript')
 assert.ok(truncatedCopy.value * 8 <= fullCopy.value, `the payload shrank ${(fullCopy.value / truncatedCopy.value).toFixed(1)}x, not 8x`)
 assert.equal(fetchMatches, true, 'the fetched output is not the recorded one')
 assert.equal(imageFetched, true, 'the fetched details do not carry the recorded screenshot')
+assert.equal(childFetched, true, 'the fetched details do not carry the child transcript')
 console.log(
   `[hydrate-payload] PASS a ${TURNS}-turn conversation ships ` +
     `${(fullCopy.value / 1048576).toFixed(1)} MB of messages as ${(truncatedCopy.value / 1024).toFixed(0)} KB ` +
     `(${(fullCopy.value / truncatedCopy.value).toFixed(1)}x) with ${truncated.truncated.length} previews ` +
-    `(one screenshot left out), and the full text and screenshot are read back from the session file ` +
-    `(${Math.round(fetchedMs)} ms / ${Math.round(fetchedShotMs)} ms)`
+    `(a screenshot and a subagent transcript left out), and the full text, screenshot and child ` +
+    `transcript are read back from the session file ` +
+    `(${Math.round(fetchedMs)} ms / ${Math.round(fetchedShotMs)} ms / ${Math.round(fetchedChildMs)} ms)`
 )

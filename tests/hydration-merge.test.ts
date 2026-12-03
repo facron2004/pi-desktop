@@ -157,16 +157,23 @@ test('a hydrated tool result carries the preview marker, and only that row', () 
   const items: ThreadItem[] = [
     toolItem('call-long', 'ok', { result: 'preview…' }),
     toolItem('call-short', 'ok', { result: 'small body' }),
+    toolItem('call-child', 'ok', { toolName: 'subagent', result: '1 task completed' }),
     userItem('after the tools', 70)
   ]
-  const marked = markTruncatedToolOutputs(items, [{ toolCallId: 'call-long', chars: 50_000 }])
+  const marked = markTruncatedToolOutputs(items, [
+    { toolCallId: 'call-long', chars: 50_000 },
+    { toolCallId: 'call-child', chars: 17, details: true }
+  ])
   const long = marked[0]
   if (long.kind !== 'tool') throw new Error('expected a tool node')
   assert.equal(long.resultTruncated, true)
   assert.equal(long.resultChars, 50_000)
   assert.strictEqual(long.result, 'preview…', 'the preview text is not touched')
+  const child = marked[2]
+  if (child.kind !== 'tool') throw new Error('expected a tool node')
+  assert.equal(child.detailsTruncated, true, 'a shortened details block is marked too')
   assert.strictEqual(marked[1], items[1], 'a short result is not marked')
-  assert.strictEqual(marked[2], items[2], 'other rows keep their identity')
+  assert.strictEqual(marked[3], items[3], 'other rows keep their identity')
   assert.strictEqual(markTruncatedToolOutputs(items, undefined), items)
   assert.strictEqual(markTruncatedToolOutputs(items, []), items)
 })

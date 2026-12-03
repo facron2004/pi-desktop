@@ -737,6 +737,43 @@ test('a hydration keeps a preview of a long tool output, and the file keeps the 
         ],
         details: { action: 'screenshot', image: { data: screenshot, mimeType: 'image/png' } }
       }
+    },
+    {
+      type: 'message',
+      id: 'a3',
+      parentId: 'r2',
+      timestamp: 6,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call-child', name: 'subagent', arguments: { task: 'inspect' } }]
+      }
+    },
+    {
+      type: 'message',
+      id: 'r3',
+      parentId: 'a3',
+      timestamp: 7,
+      message: {
+        role: 'toolResult',
+        toolCallId: 'call-child',
+        toolName: 'subagent',
+        content: [{ type: 'text', text: '1 task completed' }],
+        details: {
+          results: [
+            {
+              task: 'inspect',
+              status: 'completed',
+              output: 'inspected',
+              messages: Array.from({ length: 20 }, (_, index) => ({
+                type: 'message',
+                role: index % 2 === 0 ? 'user' : 'assistant',
+                timestamp: index,
+                content: `child step ${index} `.repeat(100)
+              }))
+            }
+          ]
+        }
+      }
     }
   ]
   writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n')
@@ -745,11 +782,13 @@ test('a hydration keeps a preview of a long tool output, and the file keeps the 
 
   const conversation = await readSessionConversation(file)
   const hydrated = truncateHydratedToolOutputs(conversation.messages)
-  assert.equal(hydrated.truncated.length, 2, 'the long text and the screenshot were both previewed')
+  assert.equal(hydrated.truncated.length, 3, 'the long text, the screenshot and the child transcript were previewed')
   assert.equal(hydrated.truncated[0]?.toolCallId, 'call-long')
   assert.equal(hydrated.truncated[0]?.chars, text.length)
   const screen = hydrated.truncated.find((entry) => entry.toolCallId === 'call-screen')
   assert.equal(screen?.image, true, 'the screenshot is marked as left out')
+  const child = hydrated.truncated.find((entry) => entry.toolCallId === 'call-child')
+  assert.equal(child?.details, true, 'the child transcript is marked as left out')
   const result = hydrated.messages.find((message) => message.role === 'toolResult')
   const blocks = result?.content as Array<{ type: string; text: string }>
   assert.equal(blocks[0]?.text.length, 16 * 1024, 'the preview is the bridge copy, not the whole result')
@@ -763,6 +802,10 @@ test('a hydration keeps a preview of a long tool output, and the file keeps the 
     'the duplicated image block is not on the bridge'
   )
   assert.equal(clippedScreen.details.image.data, '', 'the screenshot itself is left out')
+  const clippedChild = hydrated.messages.find(
+    (message) => (message as { toolCallId?: string }).toolCallId === 'call-child'
+  ) as { details: { results: Array<{ messages: unknown[] }> } }
+  assert.equal(clippedChild.details.results[0]?.messages.length, 0, 'the child transcript is left out')
 
   const full = await readToolOutput(file, 'call-long', [root])
   assert.equal(full?.text, text, 'the session file still holds every character')
@@ -772,6 +815,12 @@ test('a hydration keeps a preview of a long tool output, and the file keeps the 
     (fetchedScreen?.details as { image?: { data?: string } })?.image?.data,
     screenshot,
     'the screenshot is read back'
+  )
+  const fetchedChild = await readToolOutput(file, 'call-child', [root])
+  assert.equal(
+    (fetchedChild?.details as { results?: Array<{ messages?: unknown[] }> })?.results?.[0]?.messages?.length,
+    20,
+    'the child transcript is read back'
   )
   assert.equal(await readToolOutput(path.join(parent, 'outside.jsonl'), 'call-long', [root]), null)
   assert.equal(await readToolOutput(file, 'call-that-does-not-exist', [root]), null)

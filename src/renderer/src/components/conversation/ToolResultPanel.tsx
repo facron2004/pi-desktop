@@ -140,10 +140,13 @@ export const ToolResultPanel = memo(function ToolResultPanel({
     void loadToolOutput(threadKey, item.toolCallId)
   }, [item.toolCallId, loadToolOutput, threadKey])
   useEffect(() => {
-    if (!open || !full || !resultTruncated) return
+    // Opening the row is the reader asking to see the result: the rest of a
+    // previewed output (or a left-out screenshot) is fetched then. A failure
+    // stops the retry until the row offers its own Try again.
+    if (!open || !resultTruncated) return
     if (item.resultLoading || item.resultLoadFailed) return
     fetchTruncatedResult()
-  }, [open, full, resultTruncated, item.resultLoading, item.resultLoadFailed, fetchTruncatedResult])
+  }, [open, resultTruncated, item.resultLoading, item.resultLoadFailed, fetchTruncatedResult])
 
   if (!open) return null
 

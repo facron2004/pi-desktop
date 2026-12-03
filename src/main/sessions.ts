@@ -2719,22 +2719,26 @@ export interface TruncatedToolOutput {
   chars: number
   /** An image (a `computer` screenshot) was left out of the bridge copy. */
   image?: boolean
+  /** The tool's details were shortened too — a subagent's child transcripts. */
+  details?: boolean
 }
 
 /**
- * Shorten one tool result for the bridge: the text becomes a preview and a
- * screenshot is left out.
+ * Shorten one tool result for the bridge: the text becomes a preview, a
+ * screenshot is left out, and a subagent's child transcripts are dropped.
  *
  * A `computer` result stores one screenshot twice — once as an image block the
- * transcript never draws, once as `details.image` the row shows — and that
- * duplication is most of a large conversation's bytes. The image is fetched
- * back with the text when the reader opens the row.
+ * transcript never draws, once as `details.image` the row shows — and a
+ * `subagent` result carries every child run's transcript in
+ * `details.results[].messages`; together that is most of a large conversation's
+ * bytes. All of it is fetched back when the reader opens the row (or the
+ * subagent task).
  */
 function clippedToolOutput(
   content: unknown,
   details: unknown,
   limit: number
-): { content: unknown; details: unknown; chars: number; image: boolean } | null {
+): { content: unknown; details: unknown; chars: number; image: boolean; detailsClipped: boolean } | null {
   const text = extractText(content)
   let image = false
   let nextContent: unknown = content
@@ -2764,16 +2768,32 @@ function clippedToolOutput(
   }
 
   let nextDetails = details
+  let detailsClipped = false
   if (details && typeof details === 'object') {
     const carried = (details as { image?: { data?: unknown } }).image
     if (carried && typeof carried.data === 'string' && carried.data.length > HYDRATED_TOOL_IMAGE_CHARS) {
       nextDetails = { ...(details as object), image: { ...carried, data: '' } }
       image = true
     }
+    const results = (nextDetails as { results?: unknown }).results
+    if (Array.isArray(results)) {
+      let dropped = false
+      const trimmed = results.map((result) => {
+        if (!result || typeof result !== 'object') return result
+        const child = result as { messages?: unknown }
+        if (!Array.isArray(child.messages) || child.messages.length === 0) return result
+        dropped = true
+        return { ...(result as object), messages: [] }
+      })
+      if (dropped) {
+        nextDetails = { ...(nextDetails as object), results: trimmed }
+        detailsClipped = true
+      }
+    }
   }
 
-  if (text.length <= limit && !image) return null
-  return { content: nextContent, details: nextDetails, chars: text.length, image }
+  if (text.length <= limit && !image && !detailsClipped) return null
+  return { content: nextContent, details: nextDetails, chars: text.length, image, detailsClipped }
 }
 
 /**
@@ -2799,7 +2819,8 @@ export function truncateHydratedToolOutputs(
     truncated.push({
       toolCallId,
       chars: clipped.chars,
-      ...(clipped.image ? { image: true } : {})
+      ...(clipped.image ? { image: true } : {}),
+      ...(clipped.detailsClipped ? { details: true } : {})
     })
     return { ...message, content: clipped.content, details: clipped.details } as AgentMessage
   })

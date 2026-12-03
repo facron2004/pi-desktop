@@ -383,25 +383,32 @@ desktop's own window is waiting on. The gate holds the 8 MB reading under
 A reopened conversation is sent to the renderer whole, and on the developer's
 library that copy was **23.8 MB for one conversation** — 98–99 % of it tool
 output, most of which is a `computer` screenshot stored twice (once as an image
-block the transcript never draws, once as `details.image` the row shows) and
-subagent results. The transcript only shows a tool's output when the reader
-opens that row, so the bridge now carries a **preview**: the first 16 KB of a
-tool result's text, no duplicated image block, and no screenshot over 16 KB.
-Expanding the row asks the main process for the rest (`sessions:toolOutput`),
-which reads the recorded result back through the verified gate and patches the
-same node.
+block the transcript never draws, once as `details.image` the row shows) and a
+subagent's child transcripts in `details.results[].messages`. The transcript
+only shows a tool's output when the reader opens that row, so the bridge now
+carries a **preview**: the first 16 KB of a tool result's text, no duplicated
+image block, no screenshot over 16 KB, and no child transcript. Opening the row
+asks the main process for the rest (`sessions:toolOutput`), which reads the
+recorded result back through the verified gate and patches the same node — text,
+details and screenshot. Opening a subagent task asks for the same row's details,
+so its transcript appears where the reader is looking. Fetches are queued one at
+a time per conversation, because opening several previewed rows must not read
+the same 56 MB file several times at once.
 
 | real library, one conversation | source | bridge copy before | after |
 | --- | --- | --- | --- |
 | the largest | 56 MB | 23.8 MB | **0.2 MB** (112x) |
-| a subagent-heavy one | 29.6 MB | 23.3 MB | **4.6 MB** (5.1x) |
+| a subagent-heavy one | 29.6 MB | 23.3 MB | **1.2 MB** (19.6x) |
 | another | 26.6 MB | 21.7 MB | **0.4 MB** (54x) |
 | another | 18.4 MB | 18.3 MB | **0.45 MB** (41x) |
 
-The subagent-heavy conversation keeps its bytes in `details.results[].messages`
-— each child run's transcript — which the subagent tree and its transcript view
-read; clipping those needs its own fetch surface, so it is the next lead rather
-than part of this change.
+The same library in the running app: `window.pi.sessions.hydrate` for the
+largest conversation is **113 ms** cold and warm, carrying 168 messages with 16
+previews. Almost all of that is the main process reading the newest 24 MB window
+(85–119 ms measured standalone, `scripts/perf/session-read.mjs` shape) — the
+bridge copy itself stopped being the cost of opening a conversation. What is
+left is the reading window, which is a history decision (a smaller window hides
+more of the conversation) rather than a transfer one.
 
 **Nothing here touches the live stream.** Events are the conversation's truth,
 and a running turn still delivers every byte Pi reports; only the copy a
@@ -411,9 +418,10 @@ a result over that bound keeps its mark so the panel can say it is showing the
 first part.
 
 Instrument: `scripts/perf/hydrate-payload.mjs` builds a 20-turn conversation
-with one screenshot and 20 long results: 9.4 MB of messages ship as 311 KB
-(31x), every long result is marked, and the fetched text and screenshot are
-exactly the recorded ones (40 ms / 36 ms). The gate holds the counts.
+with one screenshot, one subagent child transcript and 20 long results: 9.1 MB
+of messages ship as 295 KB (31.6x), every long result is marked, and the fetched
+text, screenshot and child transcript are exactly the recorded ones
+(37 / 40 / 55 ms). The gate holds the counts.
 
 ### The sidebar's content search
 

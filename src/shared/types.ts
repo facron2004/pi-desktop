@@ -472,7 +472,7 @@ export interface SessionHydrationResult {
    * opened. Live events are never shortened — the stream is the conversation's
    * truth, and this is only the copy the disk hydration is given.
    */
-  toolOutputsTruncated?: Array<{ toolCallId: string; chars: number; image?: boolean }>
+  toolOutputsTruncated?: Array<{ toolCallId: string; chars: number; image?: boolean; details?: boolean }>
 }
 
 export type SessionExportResult =

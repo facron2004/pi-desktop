@@ -132,6 +132,8 @@ export interface ToolItem {
   resultLoading?: boolean
   /** The fetch failed; the row offers a retry instead of trying again forever. */
   resultLoadFailed?: boolean
+  /** The item's details were shortened too (a subagent's child transcripts). */
+  detailsTruncated?: boolean
   /** Milliseconds since the epoch, from the monotonic-ish event timestamps. */
   startedAt?: number
   finishedAt?: number
@@ -928,17 +930,24 @@ function mergeReplayedItem(saved: ThreadItem, live: ThreadItem): ThreadItem {
  */
 export function markTruncatedToolOutputs(
   items: ThreadItem[],
-  truncated: ReadonlyArray<{ toolCallId: string; chars: number }> | undefined
+  truncated:
+    | ReadonlyArray<{ toolCallId: string; chars: number; image?: boolean; details?: boolean }>
+    | undefined
 ): ThreadItem[] {
   if (!truncated || truncated.length === 0) return items
-  const byCall = new Map(truncated.map((entry) => [entry.toolCallId, entry.chars]))
+  const byCall = new Map(truncated.map((entry) => [entry.toolCallId, entry]))
   let changed = false
   const next = items.map((item) => {
     if (item.kind !== 'tool' || !item.toolCallId) return item
-    const chars = byCall.get(item.toolCallId)
-    if (chars === undefined) return item
+    const mark = byCall.get(item.toolCallId)
+    if (mark === undefined) return item
     changed = true
-    return { ...item, resultTruncated: true, resultChars: chars }
+    return {
+      ...item,
+      resultTruncated: true,
+      resultChars: mark.chars,
+      ...(mark.details ? { detailsTruncated: true } : {})
+    }
   })
   return changed ? next : items
 }
