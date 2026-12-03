@@ -6,20 +6,9 @@ import type { RunState } from '../../store/useAppStore'
 import { useAppStore } from '../../store/useAppStore'
 import { useT } from '../../lib/i18n'
 import { monotonicNow } from '../../lib/session-timing'
-import type { AppLanguage } from '@shared/types'
+import { formatElapsed } from '../../lib/elapsed'
 
 const SLOW_MODEL_RESPONSE_MS = 10_000
-
-/** A duration in the run summary's compact form, e.g. "42s", "3m 12s" or "3分钟 12秒". */
-export function formatElapsed(ms: number, language: AppLanguage = 'en'): string {
-  const seconds = Math.max(1, Math.round(ms / 1000))
-  if (language === 'zh-CN') {
-    if (seconds < 60) return `${seconds}秒`
-    return `${Math.floor(seconds / 60)}分钟 ${seconds % 60}秒`
-  }
-  if (seconds < 60) return `${seconds}s`
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
-}
 
 /** Whether a run currently has a live summary line at the top of its turn. */
 export function isLiveRunSummary(run: RunState): boolean {

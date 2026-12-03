@@ -3174,6 +3174,16 @@ shows no clock rather than one that started with the app. `goalElapsedMs` in
 `src/shared/goal-display.ts` is the rule, and `tests/goal-display.test.ts` pins
 it without a DOM.
 
+**The clock names the unit it has been running in.** `formatElapsed`
+(`src/renderer/src/lib/elapsed.ts`) prints days, hours, minutes and seconds, and
+uses a unit only once the reading has one: `42秒`, `3分 12秒`, and
+`1小时 9分 21秒` for a 69-minute round rather than a two-digit minute count. A goal
+left going overnight reads `2天 3小时 5分 12秒` instead of `4012分钟 7秒`. A unit keeps
+its place at zero while a smaller one follows (`1小时 0分 5秒`), and a round reading
+drops its trailing zeros (`1小时`, never `1小时 0分 0秒`). The run summary's
+"Worked for" and this clock are the same formatter — do not add a second one —
+and `tests/elapsed-format.test.ts` pins every boundary in both languages.
+
 **Delete works while the goal is running, and it is not a stop.** The extension's
 `clear` no longer demands an idle run: the objective leaves the session at once
 (the bar disappears, `desktop_goal_finish` leaves the loadout, and the next

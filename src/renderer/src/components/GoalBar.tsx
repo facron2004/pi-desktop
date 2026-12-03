@@ -7,7 +7,7 @@ import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import { monotonicNow } from '../lib/session-timing'
-import { formatElapsed } from './conversation/RunSummary'
+import { formatElapsed } from '../lib/elapsed'
 import { GoalTargetIcon } from './GoalTargetIcon'
 import '../styles/goal.css'
 
