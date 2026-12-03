@@ -200,6 +200,16 @@ export const RunStatusRow = memo(function RunStatusRow({
     ? `Compacting context (${compacting.reason})…`
     : statusLabel(run, transport, Boolean(retry), Boolean(activity))
   const waiting = retry && label === 'Retrying'
+  // Only substitute tool activity for the primary status label during routine
+  // connected tool execution so blocking states ("Waiting for your answer",
+  // "Stopping…", "Lost connection to Pi") are never hidden behind a tool row.
+  const showActivity = Boolean(
+    !waiting &&
+      !compacting &&
+      activity &&
+      transport === 'connected' &&
+      run.phase === 'tool_running'
+  )
   const running = Boolean(compacting) || run.phase !== 'idle' || transport === 'disconnected'
   const elapsedSince = compacting?.startedMonotonicAt ?? run.startedMonotonicAt
   const elapsedSinceWall = compacting?.startedAt ?? run.startedAt
@@ -250,7 +260,7 @@ export const RunStatusRow = memo(function RunStatusRow({
           {/* While a tool is in flight its own label is the sentence: "Running a
               tool" followed by "Running a command" said the same thing twice and
               left the command squeezed into the leftover width. */}
-          {!waiting && activity && !compacting ? null : (
+          {showActivity ? null : (
             <span className="run-status__label" title={waiting ? retry.errorMessage : undefined}>
               <LabelWithEllipsis
                 text={t(waiting && isRateLimitError(retry.errorMessage) ? 'Rate limit reached' : label)}
@@ -266,7 +276,7 @@ export const RunStatusRow = memo(function RunStatusRow({
                 </button>
               ) : null}
             </>
-          ) : compacting ? null : activity ? (
+          ) : compacting ? null : showActivity && activity ? (
             <span className="run-status__activity">
               <span className="run-status__activity-label">{t(activity.label)}</span>
               {/* A shell line stays behind the tool row's caret: printing

@@ -16,10 +16,10 @@ test('an outcome keeps its own word instead of claiming to be paused', () => {
   assert.deepEqual(goalBadge('complete', false), { status: 'complete', label: 'Complete' })
 })
 
-test('only a live goal can be toggled by the run control', () => {
+test('active, paused, and blocked goals can be toggled by the run control, but complete cannot', () => {
   assert.equal(goalCanToggleRun(goalBadge('active', true)), true)
   assert.equal(goalCanToggleRun(goalBadge('paused', false)), true)
-  assert.equal(goalCanToggleRun(goalBadge('blocked', false)), false)
+  assert.equal(goalCanToggleRun(goalBadge('blocked', false)), true)
   assert.equal(goalCanToggleRun(goalBadge('complete', false)), false)
 })
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw, Search } from 'lucide-react'
 import type { ProjectIconColor } from '@shared/types'
 import {
+  DEFAULT_PROJECT_ICON_COLOR,
   PROJECT_ICON_COLORS,
   projectIconColor
 } from '../lib/project-icons'
@@ -73,8 +74,11 @@ export function ProjectIconPicker({
         <button
           type="button"
           className="project-icon-picker__reset"
-          disabled={!icon}
-          onClick={onReset}
+          disabled={!icon && color === DEFAULT_PROJECT_ICON_COLOR}
+          onClick={() => {
+            setTint(DEFAULT_PROJECT_ICON_COLOR)
+            onReset()
+          }}
         >
           <RotateCcw size={12} />
           <span>{t('Reset')}</span>

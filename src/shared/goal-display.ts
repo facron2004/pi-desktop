@@ -25,9 +25,9 @@ export function goalBadge(status: GoalState['status'], running: boolean): GoalBa
   return { status: 'paused', label: 'Paused' }
 }
 
-/** Only a live goal can be toggled: an outcome is not a run to start again. */
+/** Active, paused, and blocked goals can be paused or resumed; only a completed goal is finished. */
 export function goalCanToggleRun(badge: GoalBadge): boolean {
-  return badge.status === 'active' || badge.status === 'paused'
+  return badge.status === 'active' || badge.status === 'paused' || badge.status === 'blocked'
 }
 
 /**
