@@ -35,6 +35,7 @@ import type {
   ImChannelStatus,
   MemoryGenerateOptions,
   MemoryState,
+  PickFilesOptions,
   PickedFile,
   PiEvent,
   PiCatalogQuery,
@@ -802,6 +803,46 @@ export async function listProjectImages(
 }
 
 /**
+ * Map a lower-cased query match back to its UTF-16 start and length in `raw`.
+ *
+ * Common lines keep the cheap `indexOf` with zero extra allocations. When a
+ * Unicode case fold changes string length (e.g. `İ` -> `i\u0307`), walk code
+ * points once so highlights and offsets never shift or drop the hit.
+ */
+export function findTextMatchInLine(
+  raw: string,
+  needle: string
+): { start: number; length: number } | null {
+  if (!needle) return null
+  const folded = raw.toLowerCase()
+  const at = folded.indexOf(needle)
+  if (at === -1) return null
+  if (folded.length === raw.length) {
+    return { start: at, length: needle.length }
+  }
+  const foldedEnd = at + needle.length
+  let foldedPos = 0
+  let start = -1
+  let end = -1
+  for (let i = 0; i < raw.length; ) {
+    const codePoint = raw.codePointAt(i)!
+    const step = codePoint > 0xffff ? 2 : 1
+    const piece = raw.slice(i, i + step).toLowerCase()
+    const pieceStart = foldedPos
+    const pieceEnd = foldedPos + piece.length
+    if (start === -1 && pieceEnd > at) start = i
+    if (pieceStart < foldedEnd && pieceEnd >= foldedEnd) {
+      end = i + step
+      break
+    }
+    foldedPos = pieceEnd
+    i += step
+  }
+  if (start === -1 || end === -1 || end <= start) return null
+  return { start, length: end - start }
+}
+
+/**
  * Find up to three matches of `needle` in one text file.
  *
  * A session or a lock file can match almost every line, and past a handful of
@@ -883,19 +924,19 @@ async function searchFileText(
     // with a stray character.
     const line = content.slice(lineStart, lineEnd)
     const raw = line.endsWith('\r') ? line.slice(0, -1) : line
-    const at = raw.toLowerCase().indexOf(needle)
-    if (at !== -1) {
+    const match = findTextMatchInLine(raw, needle)
+    if (match) {
       // The preview drops the indentation of the line, so the match offset moves
       // with it. The offsets that go back to the renderer point into the preview.
       const trimmed = raw.trim()
       if (trimmed) {
-        const offset = at - (raw.length - raw.trimStart().length)
-        if (offset >= 0 && offset + needle.length <= trimmed.length) {
+        const offset = match.start - (raw.length - raw.trimStart().length)
+        if (offset >= 0 && offset + match.length <= trimmed.length) {
           const from = offset > TEXT_PREVIEW_LEAD ? offset - TEXT_PREVIEW_LEAD : 0
           let to = Math.min(trimmed.length, from + TEXT_PREVIEW_MAX)
           // A match longer than the window keeps its length; the row then shortens
           // the rest with an ellipsis of its own.
-          if (offset + needle.length > to) to = Math.min(trimmed.length, offset + needle.length)
+          if (offset + match.length > to) to = Math.min(trimmed.length, offset + match.length)
           const prefix = from > 0 ? '…' : ''
           const suffix = to < trimmed.length ? '…' : ''
           const body = trimmed.slice(from, to)
@@ -903,10 +944,10 @@ async function searchFileText(
           hits.push({
             path: file,
             line: lineNumber,
-            column: at + 1,
+            column: match.start + 1,
             preview: `${prefix}${body}${suffix}`,
             matchStart: prefix.length + (offset - from),
-            matchLength: needle.length
+            matchLength: match.length
           })
         }
       }
@@ -1255,6 +1296,9 @@ async function exportDestinationVersion(target: string): Promise<string | undefi
 export function registerIpc(context: IpcContext): void {
   const { supervisor, settings, getWindow, terminals } = context
   const openFile = async (target: string): Promise<string> => {
+    // Exported HTML conversations should open rendered in the system browser
+    // rather than as raw HTML source inside the configured code editor.
+    if (/\.html?$/i.test(target)) return shell.openPath(target)
     const opener = settings.get().defaultFileOpener
     if (
       (opener === 'vscode' || opener === 'cursor' || opener === 'windsurf') &&
@@ -1427,12 +1471,15 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('dialog:pickFiles', async (
     _event,
     defaultPath?: string,
-    requestedImageBudgetBytes?: number
+    requestedImageBudgetBytes?: number,
+    pickOptions?: PickFilesOptions
   ): Promise<PickedFile[]> => {
-    const options = {
-      title: 'Add files',
+    const imagesOnly = Boolean(pickOptions && typeof pickOptions === 'object' && pickOptions.imagesOnly === true)
+    const options: Electron.OpenDialogOptions = {
+      title: imagesOnly ? 'Add reference images' : 'Add files',
       defaultPath: defaultPath || undefined,
-      properties: ['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[]
+      properties: ['openFile', 'multiSelections'],
+      ...(imagesOnly ? { filters: [{ name: 'Images', extensions: [...IMAGE_EXTENSIONS] }] } : {})
     }
     let result: Electron.OpenDialogReturnValue
     try {
@@ -1452,7 +1499,7 @@ export function registerIpc(context: IpcContext): void {
     for (const file of result.filePaths) {
       const mimeType = IMAGE_MIME[path.extname(file).toLowerCase()]
       if (!mimeType) {
-        picked.push({ kind: 'path', path: file })
+        if (!imagesOnly) picked.push({ kind: 'path', path: file })
         continue
       }
       try {
@@ -1976,9 +2023,18 @@ export function registerIpc(context: IpcContext): void {
       if (!workspace) return next
       // Only stop a project after its removal is saved. stopCwd claims it
       // synchronously, and the settings response can return while it drains.
-      void stopWorkspaceProcesses(workspace.path).catch((error: unknown) => {
-        console.error('[pi-desktop] failed to stop a removed project:', error)
-      })
+      const uniqueFolders = new Map<string, string>()
+      for (const candidate of [...(workspace.folders ?? [workspace.path]), workspace.path]) {
+        const trimmed = candidate?.trim()
+        if (!trimmed) continue
+        const key = workspacePathKey(trimmed)
+        if (!uniqueFolders.has(key)) uniqueFolders.set(key, trimmed)
+      }
+      for (const folder of uniqueFolders.values()) {
+        void stopWorkspaceProcesses(folder).catch((error: unknown) => {
+          console.error('[pi-desktop] failed to stop a removed project:', error)
+        })
+      }
       return next
     })
   })
@@ -3201,17 +3257,40 @@ export function registerIpc(context: IpcContext): void {
    * has to be enumerated to be refused.
    */
   const OPEN_PATH_DOCUMENT_EXTENSIONS = new Set(['.md', '.markdown', '.html', '.htm'])
+  const OPEN_PATH_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.avif'])
 
   ipcMain.handle('shell:openPath', async (_event, target: unknown): Promise<string> => {
     if (typeof target !== 'string' || !target) return 'Invalid path.'
-    const resolved =
-      (await resolveWorkspacePath(workspaceRoot(context), target)) ??
-      (await resolveExportedDocumentPath(target))
-    if (!resolved) return 'Path is not available inside the open project.'
-    if (!OPEN_PATH_DOCUMENT_EXTENSIONS.has(path.extname(resolved).toLowerCase())) {
+    let workspaceResolved = await resolveWorkspacePath(workspaceRoot(context), target)
+    if (!workspaceResolved && path.isAbsolute(target)) {
+      for (const workspace of context.settings.get().workspaces ?? []) {
+        const candidates = workspace.folders?.length
+          ? [workspace.path, ...workspace.folders]
+          : [workspace.path]
+        for (const folder of candidates) {
+          if (!folder) continue
+          workspaceResolved = await resolveWorkspacePath(folder, target)
+          if (workspaceResolved) break
+        }
+        if (workspaceResolved) break
+      }
+    }
+    if (workspaceResolved) {
+      const ext = path.extname(workspaceResolved).toLowerCase()
+      if (OPEN_PATH_IMAGE_EXTENSIONS.has(ext)) {
+        return shell.openPath(workspaceResolved)
+      }
+      if (OPEN_PATH_DOCUMENT_EXTENSIONS.has(ext)) {
+        return openFile(workspaceResolved)
+      }
       return 'Only an exported document can be opened from here.'
     }
-    return openFile(resolved)
+    const exportedResolved = await resolveExportedDocumentPath(target)
+    if (!exportedResolved) return 'Path is not available inside the open project.'
+    if (!OPEN_PATH_DOCUMENT_EXTENSIONS.has(path.extname(exportedResolved).toLowerCase())) {
+      return 'Only an exported document can be opened from here.'
+    }
+    return openFile(exportedResolved)
   })
 
   ipcMain.handle('shell:openInExplorer', async (_event, target: unknown) => {

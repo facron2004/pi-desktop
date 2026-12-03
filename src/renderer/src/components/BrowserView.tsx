@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Copy,
+  ExternalLink,
+  Globe,
+  RotateCw,
+  X,
+  ZoomIn,
+  ZoomOut
+} from 'lucide-react'
+import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import '../styles/browser-and-images.css'
 
@@ -19,14 +31,91 @@ import '../styles/browser-and-images.css'
 interface WebviewElement extends HTMLElement {
   loadURL(url: string): Promise<void>
   reload(): void
+  stop(): void
   goBack(): void
   goForward(): void
   canGoBack(): boolean
   canGoForward(): boolean
   getURL(): string
+  setZoomFactor(factor: number): void
+  getZoomFactor(): number
 }
 
-const HOME = 'https://www.google.com/'
+export const BROWSER_ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2] as const
+const BROWSER_ZOOM_MIN = BROWSER_ZOOM_STEPS[0]
+const BROWSER_ZOOM_MAX = BROWSER_ZOOM_STEPS[BROWSER_ZOOM_STEPS.length - 1]
+
+/** Common source/config/media filename extensions that should search instead of DNS-fail when typed bare. */
+const NON_TLD_FILE_EXTENSIONS = new Set([
+  'json', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'css', 'scss', 'less',
+  'html', 'htm', 'md', 'markdown', 'txt', 'yml', 'yaml', 'toml', 'xml',
+  'csv', 'log', 'lock', 'env', 'ini', 'cfg', 'conf', 'bak', 'tmp', 'sql',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'pdf', 'zip',
+  'tar', 'gz', 'exe', 'dll', 'dmg', 'cpp', 'hpp', 'java', 'kt', 'swift', 'gradle'
+])
+
+/**
+ * Resolve what the reader typed in the browser address bar into an HTTP(S) URL
+ * or a web search query:
+ * - explicit `http://` / `https://` stays verbatim
+ * - bounded `localhost` / `127.0.0.1` / `[::1]` and valid IPv4 addresses default to `http://`
+ * - hostnames with a real alphabetic/punycode TLD (plus optional `:port`, `/path`, `?query`, `#hash`)
+ *   default to `https://`, while bare dotted filenames (`package.json`, `index.ts`) and version
+ *   strings (`v0.11.29`) fall back to search.
+ */
+export function resolveBrowserInput(raw: string): string {
+  const value = raw.trim()
+  if (!value) return ''
+  if (/^https?:\/\//i.test(value)) return value
+  if (/\s/.test(value)) {
+    return `https://www.google.com/search?q=${encodeURIComponent(value)}`
+  }
+
+  // Localhost / loopback with strict host boundary so `localhost-app.com` stays https.
+  if (/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:[/?#].*)?$/i.test(value)) {
+    return `http://${value}`
+  }
+
+  // Bare IPv4 addresses (e.g. `192.168.1.5:3000`, `0.0.0.0:8000`, `192.168.1.1`).
+  const ipv4Match = value.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?(?:[/?#].*)?$/)
+  if (ipv4Match) {
+    const octets = [ipv4Match[1], ipv4Match[2], ipv4Match[3], ipv4Match[4]].map(Number)
+    const port = ipv4Match[5] ? Number(ipv4Match[5]) : null
+    if (octets.every((n) => n >= 0 && n <= 255) && (port === null || (port >= 1 && port <= 65535))) {
+      return `http://${value}`
+    }
+  }
+
+  // Domain with real alphabetic or punycode TLD, optional `:port`, and optional path/query/hash.
+  const hostMatch = value.match(/^([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::(\d{1,5}))?([/?#].*)?$/i)
+  if (hostMatch) {
+    const host = hostMatch[1]
+    const port = hostMatch[2] ? Number(hostMatch[2]) : null
+    const tail = hostMatch[3] ?? ''
+    const labels = host.split('.')
+    const tld = labels[labels.length - 1].toLowerCase()
+    const validPort = port === null || (port >= 1 && port <= 65535)
+    const validTld = /^[a-z]{2,}$/.test(tld) || /^xn--[a-z0-9-]{2,}$/.test(tld)
+    const looksLikeBareFilename =
+      labels.length === 2 && port === null && !tail && NON_TLD_FILE_EXTENSIONS.has(tld)
+    if (validPort && validTld && !looksLikeBareFilename) {
+      return `https://${value}`
+    }
+  }
+
+  return `https://www.google.com/search?q=${encodeURIComponent(value)}`
+}
+
+export function stepBrowserZoomFactor(current: number, direction: 1 | -1): number {
+  if (direction > 0) {
+    const next = BROWSER_ZOOM_STEPS.find((step) => step > current + 0.001)
+    return next ?? BROWSER_ZOOM_MAX
+  }
+  for (let i = BROWSER_ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+    if (BROWSER_ZOOM_STEPS[i] < current - 0.001) return BROWSER_ZOOM_STEPS[i]
+  }
+  return BROWSER_ZOOM_MIN
+}
 
 /** A URL the app shell asked this page to load, with a counter so the same
  *  address requested twice still counts as two requests. */
@@ -38,13 +127,30 @@ export interface BrowserRequest {
 export function BrowserView({ request }: { request?: BrowserRequest | null } = {}) {
   const t = useT()
   const viewRef = useRef<WebviewElement | null>(null)
-  const [address, setAddress] = useState('')
+  const addressInputRef = useRef<HTMLInputElement | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+  const [address, setAddress] = useState(request?.url ?? '')
+  // Defer mounting `<webview>` until an explicit request or address submission
+  // arrives so opening an empty Browser tab shows the hint instead of hanging
+  // on a hardcoded external homepage.
+  const [activeSrc, setActiveSrc] = useState(request?.url ?? '')
+  const [mountSeq, setMountSeq] = useState(0)
   const [loaded, setLoaded] = useState('')
   const [canBack, setCanBack] = useState(false)
   const [canForward, setCanForward] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [zoomFactor, setZoomFactor] = useState(1)
+  const zoomFactorRef = useRef(1)
+  const [copiedUrl, setCopiedUrl] = useState(false)
   // A failure carries what the reader needs to judge it: the page and the reason.
   const [failure, setFailure] = useState<{ url: string; reason: string } | null>(null)
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    },
+    []
+  )
 
   // A link the reader opened inside the app lands here. The address box shows
   // it at once, and the view is remounted on `seq` so a repeated request for
@@ -53,6 +159,7 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
   useEffect(() => {
     if (!requestedUrl) return
     setAddress(requestedUrl)
+    setActiveSrc(requestedUrl)
     setFailure(null)
   }, [requestedUrl, request?.seq])
 
@@ -65,7 +172,25 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
     }
   }, [])
 
-  const requestSeq = request?.seq ?? 0
+  const applyZoomFactor = useCallback((factor: number) => {
+    const clamped = Math.max(BROWSER_ZOOM_MIN, Math.min(BROWSER_ZOOM_MAX, factor))
+    zoomFactorRef.current = clamped
+    setZoomFactor(clamped)
+    try {
+      viewRef.current?.setZoomFactor(clamped)
+    } catch {
+      /* webview may not be ready yet; dom-ready re-applies zoomFactorRef */
+    }
+  }, [])
+
+  const stepZoom = useCallback(
+    (direction: 1 | -1) => {
+      applyZoomFactor(stepBrowserZoomFactor(zoomFactorRef.current, direction))
+    },
+    [applyZoomFactor]
+  )
+
+  const requestSeq = (request?.seq ?? 0) + mountSeq
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
@@ -74,6 +199,7 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
       try {
         // The webview's own methods exist once its guest page is attached.
         syncNavigation(view)
+        if (zoomFactorRef.current !== 1) view.setZoomFactor(zoomFactorRef.current)
       } catch {
         /* ignore */
       }
@@ -129,33 +255,152 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
     }
   }, [syncNavigation, requestSeq])
 
-  /**
-   * What the reader meant by the text in the box: an address, a local page, or
-   * words to search for. A bare `localhost:3000` is the common case while
-   * building, so it becomes `http://localhost:3000`.
-   */
-  const resolve = (raw: string): string => {
-    const value = raw.trim()
-    if (!value) return ''
-    if (/^https?:\/\//i.test(value)) return value
-    if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?/i.test(value)) return `http://${value}`
-    if (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(value)) return `https://${value}`
-    return `https://www.google.com/search?q=${encodeURIComponent(value)}`
-  }
-
-  const navigate = (event: React.FormEvent) => {
-    event.preventDefault()
-    const url = resolve(address)
-    if (!url) return
+  const loadAddress = useCallback((url: string) => {
     setFailure(null)
-    void viewRef.current?.loadURL(url).catch(() => {
+    setAddress(url)
+    const view = viewRef.current
+    if (!view) {
+      setActiveSrc(url)
+      setMountSeq((seq) => seq + 1)
+      return
+    }
+    void view.loadURL(url).catch(() => {
       // The event carries Chromium's reason; keep it when it already arrived.
       setFailure((current) => current ?? { url, reason: '' })
     })
+  }, [])
+
+  const navigate = (event: React.FormEvent) => {
+    event.preventDefault()
+    const url = resolveBrowserInput(address)
+    if (!url) return
+    loadAddress(url)
   }
 
+  const retryLoad = useCallback(() => {
+    const targetUrl = failure?.url
+    setFailure(null)
+    if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
+      loadAddress(targetUrl)
+      return
+    }
+    viewRef.current?.reload()
+  }, [failure?.url, loadAddress])
+
+  const reloadOrStop = useCallback(() => {
+    const view = viewRef.current
+    if (!view) return
+    if (loading) {
+      view.stop()
+      setLoading(false)
+      return
+    }
+    if (failure?.url) {
+      retryLoad()
+      return
+    }
+    view.reload()
+  }, [failure?.url, loading, retryLoad])
+
+  const externalUrl = /^https?:\/\//i.test(loaded)
+    ? loaded
+    : /^https?:\/\//i.test(failure?.url ?? '')
+      ? (failure?.url ?? '')
+      : ''
+
+  const copyCurrentUrl = useCallback(() => {
+    if (!externalUrl) return
+    navigator.clipboard.writeText(externalUrl).then(
+      () => {
+        setCopiedUrl(true)
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null
+          setCopiedUrl(false)
+        }, 1500)
+        useAppStore.getState().showToast(t('URL copied'))
+      },
+      () => {
+        useAppStore.getState().showToast(t('Could not copy the address'), 'error')
+      }
+    )
+  }, [externalUrl, t])
+
+  // Forwarded shortcuts from the focused `<webview>` guest (main process `before-input-event`).
+  useEffect(() => {
+    const offShortcut = window.pi?.browser?.onShortcut?.((action) => {
+      if (action === 'focus-address') {
+        addressInputRef.current?.focus()
+        addressInputRef.current?.select()
+        return
+      }
+      if (action === 'reload') {
+        if (failure?.url) retryLoad()
+        else viewRef.current?.reload()
+        return
+      }
+      if (action === 'zoom-in') {
+        stepZoom(1)
+        return
+      }
+      if (action === 'zoom-out') {
+        stepZoom(-1)
+        return
+      }
+      if (action === 'zoom-reset') {
+        applyZoomFactor(1)
+      }
+    })
+    return () => offShortcut?.()
+  }, [applyZoomFactor, failure?.url, retryLoad, stepZoom])
+
   return (
-    <div className="browser-pane">
+    <div
+      className="browser-pane"
+      onKeyDown={(event) => {
+        const isMac = useAppStore.getState().info?.platform === 'darwin'
+        const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+        if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'F5') {
+          if (!activeSrc) return
+          event.preventDefault()
+          if (failure?.url) retryLoad()
+          else viewRef.current?.reload()
+          return
+        }
+        if (!mod || event.altKey) return
+        const key = event.key.toLowerCase()
+        if (!event.shiftKey && key === 'l') {
+          event.preventDefault()
+          addressInputRef.current?.focus()
+          addressInputRef.current?.select()
+          return
+        }
+        if (!event.shiftKey && key === 'r') {
+          if (!activeSrc) return
+          event.preventDefault()
+          if (failure?.url) retryLoad()
+          else viewRef.current?.reload()
+          return
+        }
+        if (key === '=' || key === '+') {
+          if (!activeSrc) return
+          event.preventDefault()
+          stepZoom(1)
+          return
+        }
+        if (key === '-' || key === '_') {
+          if (!activeSrc) return
+          event.preventDefault()
+          stepZoom(-1)
+          return
+        }
+        if (!event.shiftKey && key === '0') {
+          if (!activeSrc) return
+          event.preventDefault()
+          applyZoomFactor(1)
+        }
+      }}
+    >
       <form className="browser-bar" onSubmit={navigate}>
         <button
           type="button"
@@ -180,41 +425,95 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
         <button
           type="button"
           className="icon-btn"
-          aria-label={t('Reload')}
-          title={t('Reload')}
-          onClick={() => viewRef.current?.reload()}
+          aria-label={t(loading ? 'Stop loading' : 'Reload')}
+          title={t(loading ? 'Stop loading' : 'Reload')}
+          disabled={!activeSrc && !loading}
+          onClick={reloadOrStop}
         >
-          <RotateCw size={13} className={loading ? 'spin' : undefined} />
+          {loading ? <X size={13} /> : <RotateCw size={13} />}
         </button>
         <div className="browser-bar__address">
           <Globe size={12} />
           <input
+            ref={addressInputRef}
             value={address}
             placeholder={t('Search or enter an address')}
             aria-label={t('Search or enter an address')}
             spellCheck={false}
             onChange={(event) => setAddress(event.target.value)}
             onFocus={(event) => event.currentTarget.select()}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return
+              event.preventDefault()
+              setAddress(loaded)
+              event.currentTarget.blur()
+            }}
           />
         </div>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={t('Open in the system browser')}
-          title={t('Open in the system browser')}
-          disabled={!/^https?:\/\//i.test(loaded)}
-          onClick={() => void window.pi.shell.openExternal(loaded)}
-        >
-          <ExternalLink size={13} />
-        </button>
+        <div className="browser-bar__actions">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t('Zoom out')}
+            title={t('Zoom out')}
+            disabled={!activeSrc || zoomFactor <= BROWSER_ZOOM_MIN}
+            onClick={() => stepZoom(-1)}
+          >
+            <ZoomOut size={13} />
+          </button>
+          <button
+            type="button"
+            className="browser-bar__zoom"
+            aria-label={t('Reset zoom')}
+            title={t('Reset zoom')}
+            disabled={!activeSrc || zoomFactor === 1}
+            onClick={() => applyZoomFactor(1)}
+          >
+            {Math.round(zoomFactor * 100)}%
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t('Zoom in')}
+            title={t('Zoom in')}
+            disabled={!activeSrc || zoomFactor >= BROWSER_ZOOM_MAX}
+            onClick={() => stepZoom(1)}
+          >
+            <ZoomIn size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t('Copy URL')}
+            title={t('Copy URL')}
+            disabled={!externalUrl}
+            onClick={copyCurrentUrl}
+          >
+            {copiedUrl ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t('Open in the system browser')}
+            title={t('Open in the system browser')}
+            disabled={!externalUrl}
+            onClick={() => {
+              if (externalUrl) void window.pi.shell.openExternal(externalUrl)
+            }}
+          >
+            <ExternalLink size={13} />
+          </button>
+        </div>
       </form>
 
       <div className="browser-pane__view">
-        <webview
-          key={`browser-${request?.seq ?? 0}`}
-          ref={viewRef as never}
-          src={requestedUrl || HOME}
-        />
+        {activeSrc ? (
+          <webview
+            key={`browser-${requestSeq}`}
+            ref={viewRef as never}
+            src={activeSrc}
+          />
+        ) : null}
       </div>
 
       {failure ? (
@@ -231,10 +530,7 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
           <button
             type="button"
             className="btn btn--ghost"
-            onClick={() => {
-              setFailure(null)
-              viewRef.current?.reload()
-            }}
+            onClick={retryLoad}
           >
             {t('Try again')}
           </button>

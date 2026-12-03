@@ -29,7 +29,7 @@ import { AppToast } from './components/AppToast'
 import { UpdateResultDialog } from './components/UpdateResultDialog'
 import { HoverTip } from './components/HoverTip'
 import { Welcome } from './components/Welcome'
-import type { SettingsPage } from './components/SettingsDialog'
+import { SETTINGS_PAGE_IDS, type SettingsPage } from './lib/settings-pages'
 import { AppMenuBar } from './components/AppMenuBar'
 import { TaskPanel } from './components/TaskPanel'
 import { ToolPanel, type ToolPanelView } from './components/ToolPanel'
@@ -80,6 +80,16 @@ import type { SubagentSelection } from './components/SubagentPanel'
 /** Matches the closing animation in global.css; the panel stays mounted that long. */
 const INSPECTOR_EXIT_MS = 200
 const AUTOMATIC_UPDATE_INTERVAL_MS = 12 * 60 * 60 * 1000
+const SIDEBAR_MIN_WIDTH = 200
+const SIDEBAR_MAX_WIDTH = 460
+const SIDEBAR_DEFAULT_WIDTH = 240
+const PANEL_MIN_WIDTH = 360
+const PANEL_MAX_WIDTH = 760
+const PANEL_DEFAULT_WIDTH = 520
+
+function clampWidth(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(value)))
+}
 
 function hasAnyStreamingThread(threads: Record<string, { isStreaming: boolean }>): boolean {
   for (const key in threads) {
@@ -230,12 +240,22 @@ export default function App() {
   const [draft, setDraft] = useState('')
   const exportedRef = useRef(false)
   const devCommitOpenedRef = useRef(false)
-  // Null while the panel is being dragged; the stored width takes over again
-  // once the drag ends.
+  // Hold the committed drag width until `updateSettings` resolves so releasing
+  // a drag or stepping with the keyboard never snaps back for 1-3 frames.
   const [draggedWidth, setDraggedWidth] = useState<number | null>(null)
-  const drawerWidth = draggedWidth ?? savedDrawerWidth ?? 520
+  const panelResizeSeqRef = useRef(0)
+  const clampedSavedDrawerWidth =
+    typeof savedDrawerWidth === 'number' && Number.isFinite(savedDrawerWidth)
+      ? clampWidth(savedDrawerWidth, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)
+      : PANEL_DEFAULT_WIDTH
+  const drawerWidth = draggedWidth ?? clampedSavedDrawerWidth
   const [draggedSidebar, setDraggedSidebar] = useState<number | null>(null)
-  const sidebarWidth = draggedSidebar ?? savedSidebarWidth ?? 240
+  const sidebarResizeSeqRef = useRef(0)
+  const clampedSavedSidebarWidth =
+    typeof savedSidebarWidth === 'number' && Number.isFinite(savedSidebarWidth)
+      ? clampWidth(savedSidebarWidth, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+      : SIDEBAR_DEFAULT_WIDTH
+  const sidebarWidth = draggedSidebar ?? clampedSavedSidebarWidth
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1280
   )
@@ -625,19 +645,35 @@ export default function App() {
       setFilesTextSearchOpen(false)
     }
   }, [])
+  const handlePanelResize = useCallback((width: number) => {
+    panelResizeSeqRef.current += 1
+    setDraggedWidth(clampWidth(width, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH))
+  }, [])
   const handlePanelResizeEnd = useCallback(
     (width: number) => {
-      setDraggedWidth(null)
-      void updateSettings({ drawerWidth: width })
+      const clamped = clampWidth(width, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)
+      const seq = ++panelResizeSeqRef.current
+      setDraggedWidth(clamped)
+      void updateSettings({ drawerWidth: clamped }).finally(() => {
+        if (panelResizeSeqRef.current === seq) setDraggedWidth(null)
+      })
     },
     [updateSettings]
   )
   const toggleFileTree = useCallback(() => setFileTreeOpen((open) => !open), [])
   const toggleFilesTextSearch = useCallback(() => setFilesTextSearchOpen((open) => !open), [])
+  const handleSidebarResize = useCallback((nextWidth: number) => {
+    sidebarResizeSeqRef.current += 1
+    setDraggedSidebar(clampWidth(nextWidth, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH))
+  }, [])
   const handleSidebarResizeEnd = useCallback(
     (nextWidth: number) => {
-      setDraggedSidebar(null)
-      void updateSettings({ sidebarWidth: nextWidth })
+      const clamped = clampWidth(nextWidth, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+      const seq = ++sidebarResizeSeqRef.current
+      setDraggedSidebar(clamped)
+      void updateSettings({ sidebarWidth: clamped }).finally(() => {
+        if (sidebarResizeSeqRef.current === seq) setDraggedSidebar(null)
+      })
     },
     [updateSettings]
   )
@@ -1075,8 +1111,11 @@ export default function App() {
     window.addEventListener('pi:open-session-tree', onOpenSessionTree)
     const onOpenLauncher = () => setLauncherOpen(true)
     window.addEventListener('pi:open-launcher', onOpenLauncher)
-    // The composer's add menu leads to the app's settings, which the shell owns.
-    const onOpenSettingsEvent = () => openSettings()
+    // The composer's add menu, welcome banner, and model picker lead to settings.
+    const onOpenSettingsEvent = (event: Event) => {
+      const page = (event as CustomEvent<{ page?: SettingsPage } | undefined>).detail?.page
+      openSettings(page && SETTINGS_PAGE_IDS.includes(page) ? page : 'general')
+    }
     window.addEventListener('pi:open-settings', onOpenSettingsEvent)
     // The launcher and the `/mcp` command ask for the server list.
     const onOpenMcp = () => setMcpOpen(true)
@@ -1115,6 +1154,22 @@ export default function App() {
     closeSessionTree,
     closeSettings
   ])
+
+  // Forwarded app-level toggles from a focused `<webview>` guest.
+  useEffect(() => {
+    const offBrowserShortcut = window.pi?.browser?.onShortcut?.((action) => {
+      if (action === 'command-palette') {
+        setLauncherOpen((value) => !value)
+      } else if (action === 'toggle-terminal') {
+        toggleTerminal()
+      } else if (action === 'open-settings') {
+        openSettings()
+      } else if (action === 'toggle-sidebar') {
+        toggleSidebar()
+      }
+    })
+    return () => offBrowserShortcut?.()
+  }, [openSettings, toggleSidebar, toggleTerminal])
 
   // Dispatch actions from the native macOS application menu to the same shell
   // callbacks that `AppMenuBar` uses.
@@ -1270,7 +1325,7 @@ export default function App() {
           focusSearchSignal={sidebarSearchSignal}
           width={sidebarWidth}
           open={sidebarOpen}
-          onResize={setDraggedSidebar}
+          onResize={handleSidebarResize}
           onResizeEnd={handleSidebarResizeEnd}
         />
       </ErrorBoundary>
@@ -1499,7 +1554,7 @@ export default function App() {
             overlay={inspectorOverlay}
             width={drawerWidth}
             onClose={closeChanges}
-            onResize={setDraggedWidth}
+            onResize={handlePanelResize}
             onResizeEnd={handlePanelResizeEnd}
             actions={panelView === 'files' ? filesPanelAction : null}
           >

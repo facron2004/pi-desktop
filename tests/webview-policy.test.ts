@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  browserGuestShortcut,
   browserHistoryCommand,
   browserMouseDirection,
   claimBrowserHistoryNav,
@@ -68,4 +69,92 @@ test('webview attributes cannot install a preload or enable privileged features'
   assert.equal(preferences.webviewTag, false)
   assert.equal(preferences.webSecurity, true)
   assert.equal(preferences.allowRunningInsecureContent, false)
+})
+
+test('denyWebviewPopups loads allowed http(s) target="_blank" URLs in-place while denying popups and unsafe schemes', () => {
+  type WindowOpenHandler = Parameters<Electron.WebContents['setWindowOpenHandler']>[0]
+  let decide: WindowOpenHandler | undefined
+  const loaded: string[] = []
+  let destroyed = false
+  denyWebviewPopups({
+    setWindowOpenHandler: (handler) => {
+      decide = handler
+    },
+    loadURL: async (url) => {
+      loaded.push(url)
+    },
+    isDestroyed: () => destroyed
+  })
+
+  assert.deepEqual(
+    decide?.({ url: 'https://example.com/docs' } as Parameters<WindowOpenHandler>[0]),
+    { action: 'deny' }
+  )
+  assert.deepEqual(
+    decide?.({ url: 'http://localhost:3000/app' } as Parameters<WindowOpenHandler>[0]),
+    { action: 'deny' }
+  )
+  assert.deepEqual(
+    decide?.({ url: 'javascript:alert(1)' } as Parameters<WindowOpenHandler>[0]),
+    { action: 'deny' }
+  )
+  assert.deepEqual(
+    decide?.({ url: 'file:///C:/secret.txt' } as Parameters<WindowOpenHandler>[0]),
+    { action: 'deny' }
+  )
+  destroyed = true
+  assert.deepEqual(
+    decide?.({ url: 'https://after-destroy.example/' } as Parameters<WindowOpenHandler>[0]),
+    { action: 'deny' }
+  )
+  assert.deepEqual(loaded, ['https://example.com/docs', 'http://localhost:3000/app'])
+})
+
+test('browserGuestShortcut classifies browser-chrome and app-level chords across platforms', () => {
+  const winKey = (
+    key: string,
+    opts: Partial<{ type: string; code: string; control: boolean; meta: boolean; shift: boolean; alt: boolean }> = {}
+  ) =>
+    browserGuestShortcut(
+      {
+        type: opts.type ?? 'keyDown',
+        key,
+        code: opts.code,
+        control: opts.control ?? false,
+        meta: opts.meta ?? false,
+        shift: opts.shift ?? false,
+        alt: opts.alt ?? false
+      },
+      'win32'
+    )
+
+  assert.equal(winKey('l', { control: true }), 'focus-address')
+  assert.equal(winKey('r', { control: true }), 'reload')
+  assert.equal(winKey('F5'), 'reload')
+  assert.equal(winKey('=', { control: true }), 'zoom-in')
+  assert.equal(winKey('+', { control: true, shift: true }), 'zoom-in')
+  assert.equal(winKey('-', { control: true }), 'zoom-out')
+  assert.equal(winKey('0', { control: true }), 'zoom-reset')
+  assert.equal(winKey('P', { control: true, shift: true }), 'command-palette')
+  assert.equal(winKey('`', { control: true }), 'toggle-terminal')
+  assert.equal(winKey(',', { control: true }), 'open-settings')
+  assert.equal(winKey('b', { control: true }), 'toggle-sidebar')
+  assert.equal(winKey('l', { control: true, type: 'keyUp' }), null)
+  assert.equal(winKey('l', { control: true, alt: true }), null)
+  assert.equal(winKey('c', { control: true }), null)
+
+  assert.equal(
+    browserGuestShortcut(
+      { type: 'keyDown', key: 'l', control: false, meta: true, shift: false, alt: false },
+      'darwin'
+    ),
+    'focus-address'
+  )
+  assert.equal(
+    browserGuestShortcut(
+      { type: 'keyDown', key: 'l', control: true, meta: false, shift: false, alt: false },
+      'darwin'
+    ),
+    null
+  )
 })

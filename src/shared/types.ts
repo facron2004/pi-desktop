@@ -1226,6 +1226,23 @@ export type PickedFile =
   | { kind: 'image'; data: string; mimeType: string; path?: string }
   | { kind: 'path'; path: string }
 
+export interface PickFilesOptions {
+  /** Filter the native picker to image files (e.g. reference images in image mode). */
+  imagesOnly?: boolean
+}
+
+/** Keyboard chords intercepted in a `<webview>` guest and forwarded to the host renderer. */
+export type BrowserShortcutAction =
+  | 'focus-address'
+  | 'reload'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'zoom-reset'
+  | 'command-palette'
+  | 'toggle-terminal'
+  | 'open-settings'
+  | 'toggle-sidebar'
+
 export interface RemoteAccessDevice {
   id: string
   name: string
@@ -1484,7 +1501,7 @@ export interface PiDesktopBridge {
   dialog: {
     pickDirectory(defaultPath?: string): Promise<string | null>
     /** One dialog for every file. Pictures come back inline; other files as paths. */
-    pickFiles(defaultPath?: string, imageBudgetBytes?: number): Promise<PickedFile[]>
+    pickFiles(defaultPath?: string, imageBudgetBytes?: number, options?: PickFilesOptions): Promise<PickedFile[]>
   }
   settings: {
     get(): Promise<AppSettings>
@@ -1730,6 +1747,10 @@ export interface PiDesktopBridge {
     stagePrompt(input: SideChatStagePromptInput): Promise<void>
     clear(parentSessionKey: string, cwd: string): Promise<SideChatStateSnapshot>
     stopForParent(parentSessionKey: string): Promise<void>
+  }
+  browser: {
+    /** Chords forwarded from a focused `<webview>` guest by the main process. */
+    onShortcut(handler: (action: BrowserShortcutAction) => void): () => void
   }
 }
 

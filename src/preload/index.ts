@@ -21,6 +21,7 @@ import type {
   AppUpdateProgress,
   AppSettings,
   AuthStatus,
+  BrowserShortcutAction,
   DownloadedAppUpdate,
   ExtensionUiResponse,
   FileContent,
@@ -46,6 +47,7 @@ import type {
   McpConfig,
   MemoryGenerateOptions,
   MemoryState,
+  PickFilesOptions,
   PickedFile,
   PiCommand,
   PiCliUpgradeProgress,
@@ -149,8 +151,8 @@ const bridge: PiDesktopBridge = {
   dialog: {
     pickDirectory: (defaultPath?: string): Promise<string | null> =>
       ipcRenderer.invoke('dialog:pickDirectory', defaultPath),
-    pickFiles: (defaultPath?: string, imageBudgetBytes?: number): Promise<PickedFile[]> =>
-      ipcRenderer.invoke('dialog:pickFiles', defaultPath, imageBudgetBytes)
+    pickFiles: (defaultPath?: string, imageBudgetBytes?: number, options?: PickFilesOptions): Promise<PickedFile[]> =>
+      ipcRenderer.invoke('dialog:pickFiles', defaultPath, imageBudgetBytes, options)
   },
   settings: {
     get: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
@@ -390,6 +392,10 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('sideChat:clear', parentSessionKey, cwd),
     stopForParent: (parentSessionKey: string): Promise<void> =>
       ipcRenderer.invoke('sideChat:stopForParent', parentSessionKey)
+  },
+  browser: {
+    onShortcut: (handler: (action: BrowserShortcutAction) => void) =>
+      subscribe<BrowserShortcutAction>('browser:shortcut', handler)
   }
 }
 

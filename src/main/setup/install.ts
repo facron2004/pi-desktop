@@ -5,10 +5,52 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { copyFile, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { SetupProgress } from '@shared/setup'
+import type { SetupLocale, SetupProgress } from '@shared/setup'
 import { properLockfile } from '../proper-lockfile'
 import { cleanAppEnv } from './args'
 import { removeTree, statPayloadFile, verifyPayload, type SourceEntry } from './payload'
+
+/** Map an OS locale tag to the installer's supported languages (`zh*` -> zh-CN, else en). */
+export function resolveSetupLocale(raw?: string | null): SetupLocale {
+  return typeof raw === 'string' && /^zh(?:\b|[-_])/i.test(raw.trim()) ? 'zh-CN' : 'en'
+}
+
+function setupText(locale: SetupLocale, zh: string, en: string): string {
+  return locale === 'en' ? en : zh
+}
+
+/**
+ * Spawn a detached child process and await `'spawn'` / `'error'` so a missing
+ * or policy-blocked executable rejects cleanly instead of crashing the setup
+ * main process with an unhandled EventEmitter `'error'`.
+ */
+function spawnDetached(
+  file: string,
+  args: string[],
+  options: Parameters<typeof spawn>[2]
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(file, args, options)
+    } catch (error) {
+      reject(error)
+      return
+    }
+    child.on('error', (error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    })
+    child.once('spawn', () => {
+      if (settled) return
+      settled = true
+      child.unref()
+      resolve()
+    })
+  })
+}
 
 const execFileAsync = promisify(execFile)
 
@@ -40,6 +82,7 @@ interface Marker {
 export interface InstallOptions {
   targetDir: string
   launchAfterInstall: boolean
+  locale?: SetupLocale
   onProgress?: (progress: SetupProgress) => void
 }
 
@@ -105,22 +148,49 @@ export function isSamePath(left: string, right: string): boolean {
   return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
 }
 
-export function validateTarget(targetDir: string): string | null {
+export function validateTarget(targetDir: string, locale: SetupLocale = 'zh-CN'): string | null {
+  if (!targetDir || !targetDir.trim()) {
+    return setupText(locale, '请选择安装位置。', 'Please choose an install folder.')
+  }
   const target = path.resolve(targetDir)
   const source = path.resolve(sourceRoot())
-  if (!target) return '请选择安装位置。'
-  if (isSamePath(target, source)) return '安装位置不能是安装程序的临时目录。'
+  if (!target) return setupText(locale, '请选择安装位置。', 'Please choose an install folder.')
+  if (isSamePath(target, source)) {
+    return setupText(
+      locale,
+      '安装位置不能是安装程序的临时目录。',
+      'Install location cannot be the installer temporary folder.'
+    )
+  }
   if (target.toLowerCase().startsWith(`${source.toLowerCase()}${path.sep}`)) {
-    return '安装位置不能位于安装程序临时目录内。'
+    return setupText(
+      locale,
+      '安装位置不能位于安装程序临时目录内。',
+      'Install location cannot be inside the installer temporary folder.'
+    )
   }
   if (source.toLowerCase().startsWith(`${target.toLowerCase()}${path.sep}`)) {
-    return '安装位置不能包含安装程序的临时目录。'
+    return setupText(
+      locale,
+      '安装位置不能包含安装程序的临时目录。',
+      'Install location cannot contain the installer temporary folder.'
+    )
   }
-  if (path.parse(target).root === target) return '请不要直接安装到磁盘根目录。'
+  if (path.parse(target).root === target) {
+    return setupText(
+      locale,
+      '请不要直接安装到磁盘根目录。',
+      'Do not install directly to a drive root.'
+    )
+  }
   if (existsSync(target)) {
     const entries = readdirSyncSafe(target)
     if (entries.length > 0 && !existsSync(path.join(target, APP_EXE)) && !existsSync(path.join(target, MARKER))) {
-      return '该文件夹不是空的，请选择一个新文件夹。'
+      return setupText(
+        locale,
+        '该文件夹不是空的，请选择一个新文件夹。',
+        'That folder is not empty. Please choose a new folder.'
+      )
     }
   }
   return null
@@ -215,12 +285,13 @@ export async function copyPayload(options: {
   source: string
   target: string
   entries: readonly SourceEntry[]
+  locale?: SetupLocale
   onCopied: (files: number, detail: string) => void
 }): Promise<void> {
-  const { source, target, entries, onCopied } = options
+  const { source, target, entries, locale = 'zh-CN', onCopied } = options
   await mkdir(target, { recursive: true })
   if (process.platform === 'win32') {
-    await copyWithRobocopy(source, target, entries.length, onCopied)
+    await copyWithRobocopy(source, target, entries.length, onCopied, locale)
     return
   }
   let copied = 0
@@ -237,7 +308,8 @@ function copyWithRobocopy(
   source: string,
   target: string,
   files: number,
-  onCopied: (files: number, detail: string) => void
+  onCopied: (files: number, detail: string) => void,
+  locale: SetupLocale = 'zh-CN'
 ): Promise<void> {
   const { file, args } = payloadCopyCommand(source, target)
   return new Promise((resolve, reject) => {
@@ -266,7 +338,15 @@ function copyWithRobocopy(
       flush()
       // robocopy reports 0 (nothing to do) through 7 (several copies) as success.
       if (code === null || code >= 8) {
-        reject(new Error(`复制安装文件失败（robocopy 返回 ${code ?? 'unknown'}）。请关闭正在运行的 Pi Desktop 后重试。`))
+        reject(
+          new Error(
+            setupText(
+              locale,
+              `复制安装文件失败（robocopy 返回 ${code ?? 'unknown'}）。请关闭正在运行的 Pi Desktop 后重试。`,
+              `Could not copy installation files (robocopy exited ${code ?? 'unknown'}). Close any running Pi Desktop instance and try again.`
+            )
+          )
+        )
         return
       }
       resolve()
@@ -344,7 +424,7 @@ async function restorePreviousInstall(target: string): Promise<void> {
 }
 
 /** Put the verified staging copy in place, restoring the old version on failure. */
-async function swapIntoPlace(staging: string, target: string): Promise<void> {
+async function swapIntoPlace(staging: string, target: string, locale: SetupLocale = 'zh-CN'): Promise<void> {
   if (!existsSync(target)) {
     await retryRename(staging, target)
     return
@@ -357,7 +437,15 @@ async function swapIntoPlace(staging: string, target: string): Promise<void> {
     try {
       await retryRename(backup, target)
     } catch (restoreError) {
-      throw new AggregateError([error, restoreError], `无法恢复旧版本，备份保存在 ${backup}。`, { cause: restoreError })
+      throw new AggregateError(
+        [error, restoreError],
+        setupText(
+          locale,
+          `无法恢复旧版本，备份保存在 ${backup}。`,
+          `Could not restore the previous installation. A backup remains at ${backup}.`
+        ),
+        { cause: restoreError }
+      )
     }
     throw error
   }
@@ -365,10 +453,11 @@ async function swapIntoPlace(staging: string, target: string): Promise<void> {
 }
 
 export async function installApp(options: InstallOptions): Promise<void> {
+  const locale = options.locale ?? 'zh-CN'
+  const problem = validateTarget(options.targetDir, locale)
+  if (problem) throw new Error(problem)
   const target = path.resolve(options.targetDir)
   const source = path.resolve(sourceRoot())
-  const problem = validateTarget(target)
-  if (problem) throw new Error(problem)
   await mkdir(path.dirname(target), { recursive: true })
   // Recovery must distinguish an abandoned backup from another installer's
   // in-progress swap. Wait long enough for a killed installer's lease to expire.
@@ -378,22 +467,37 @@ export async function installApp(options: InstallOptions): Promise<void> {
     retries: { retries: 12, minTimeout: 1000, maxTimeout: 1000 }
   })
   try {
-    const currentProblem = validateTarget(target)
+    const currentProblem = validateTarget(target, locale)
     if (currentProblem) throw new Error(currentProblem)
     await restorePreviousInstall(target)
-    await installPayload(options, source, target)
+    await installPayload(options, source, target, locale)
   } finally {
     await release()
   }
 }
 
-async function installPayload(options: InstallOptions, source: string, target: string): Promise<void> {
+async function installPayload(
+  options: InstallOptions,
+  source: string,
+  target: string,
+  locale: SetupLocale
+): Promise<void> {
   const report = (progress: SetupProgress) => options.onProgress?.(progress)
   if (!existsSync(path.join(source, APP_EXE))) {
-    throw new Error('找不到要安装的应用程序文件，请重新下载安装程序。')
+    throw new Error(
+      setupText(
+        locale,
+        '找不到要安装的应用程序文件，请重新下载安装程序。',
+        'Could not find the application files to install. Please download the installer again.'
+      )
+    )
   }
 
-  report({ phase: 'copying', percent: 0, detail: '正在准备文件…' })
+  report({
+    phase: 'copying',
+    percent: 0,
+    detail: setupText(locale, '正在准备文件…', 'Preparing files…')
+  })
 
   const { entries, files } = await listSource(source)
   let lastPercent = -1
@@ -410,6 +514,7 @@ async function installPayload(options: InstallOptions, source: string, target: s
       source,
       target: staging,
       entries,
+      locale,
       onCopied: (copied, detail) => {
         const percent = files > 0 ? Math.min(99, Math.floor((copied / files) * 100)) : 50
         const now = Date.now()
@@ -423,40 +528,73 @@ async function installPayload(options: InstallOptions, source: string, target: s
     const mismatches = await verifyPayload(staging, entries)
     if (mismatches.length > 0) {
       const sample = mismatches.slice(0, 3).map((entry) => entry.relative).join(', ')
-      throw new Error(`复制安装文件不完整（${mismatches.length} 个文件缺失或大小不符：${sample}）。请检查磁盘空间后重试。`)
+      throw new Error(
+        setupText(
+          locale,
+          `复制安装文件不完整（${mismatches.length} 个文件缺失或大小不符：${sample}）。请检查磁盘空间后重试。`,
+          `Copied files are incomplete (${mismatches.length} missing or mismatched: ${sample}). Check free disk space and try again.`
+        )
+      )
     }
-    await swapIntoPlace(staging, target)
+    await swapIntoPlace(staging, target, locale)
   } finally {
     removeTree(staging)
   }
 
-  report({ phase: 'shortcuts', percent: 99, detail: '正在创建快捷方式…' })
+  report({
+    phase: 'shortcuts',
+    percent: 99,
+    detail: setupText(locale, '正在创建快捷方式…', 'Creating shortcuts…')
+  })
   await createShortcuts(target)
   await removeLegacyInstall(target)
 
-  report({ phase: 'registry', percent: 99, detail: '正在注册应用…' })
+  report({
+    phase: 'registry',
+    percent: 99,
+    detail: setupText(locale, '正在注册应用…', 'Registering application…')
+  })
   await writeRegistry(target)
 
   const marker: Marker = { version: app.getVersion(), installDir: target, installedAt: Date.now() }
   await writeFile(path.join(target, MARKER), `${JSON.stringify(marker, null, 2)}\n`, 'utf8')
 
-  report({ phase: 'finishing', percent: 100, detail: '安装完成' })
+  report({
+    phase: 'finishing',
+    percent: 100,
+    detail: setupText(locale, '安装完成', 'Installation complete')
+  })
   report({ phase: 'done', percent: 100 })
 }
 
-export async function uninstallApp(targetDir: string, removeUserData: boolean): Promise<void> {
+export async function uninstallApp(
+  targetDir: string,
+  removeUserData: boolean,
+  locale: SetupLocale = 'zh-CN'
+): Promise<void> {
   const target = path.resolve(targetDir)
   await removeShortcuts(target)
   await deleteRegistry()
   if (removeUserData) await removeAppData()
   const cleanup = uninstallCleanupSpec(target)
-  const child = spawn(cleanup.file, cleanup.args, {
-    env: cleanup.env,
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true
-  })
-  child.unref()
+  try {
+    await spawnDetached(cleanup.file, cleanup.args, {
+      env: cleanup.env,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    })
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      setupText(
+        locale,
+        `无法启动清理程序（${detail}）。请手动删除目录 ${target}。`,
+        `Could not start the cleanup process (${detail}). Remove ${target} manually.`
+      ),
+      { cause: error }
+    )
+  }
 }
 
 function shortcutPaths(): { desktop: string; startMenu: string; startMenuFolder: string } {
@@ -578,16 +716,31 @@ export function uninstallCleanupSpec(
   }
 }
 
-export function launchInstalled(targetDir: string, args: string[] = []): void {
+export async function launchInstalled(
+  targetDir: string,
+  args: string[] = [],
+  locale: SetupLocale = 'zh-CN'
+): Promise<void> {
   const exe = path.join(targetDir, APP_EXE)
-  const child = spawn(exe, args, {
-    cwd: targetDir,
-    env: cleanAppEnv(),
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: false
-  })
-  child.unref()
+  try {
+    await spawnDetached(exe, args, {
+      cwd: targetDir,
+      env: cleanAppEnv(),
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false
+    })
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      setupText(
+        locale,
+        `无法启动 Pi Desktop（${detail}）。请检查安全软件或从安装目录手动打开。`,
+        `Could not launch Pi Desktop (${detail}). Check your security software or open it from the install folder.`
+      ),
+      { cause: error }
+    )
+  }
 }
 
 export async function revealFolder(directory: string): Promise<void> {

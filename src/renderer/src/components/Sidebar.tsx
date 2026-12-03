@@ -101,6 +101,7 @@ import '../styles/sidebar-workspace.css'
 
 const MIN_WIDTH = 200
 const MAX_WIDTH = 460
+const DEFAULT_WIDTH = 240
 /** The update ring: radius 10 inside a 24-unit viewBox. */
 const UPDATE_RING_CIRCUMFERENCE = 2 * Math.PI * 10
 const SESSION_PREVIEW_LIMIT = 5
@@ -492,9 +493,10 @@ export const Sidebar = memo(function Sidebar({
 
   // Drag the right edge to make the sidebar wider or narrower.
   const widthRef = useRef(0)
+  const keyboardResizePendingRef = useRef(false)
   const startResize = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!onResize) return
+      if (!onResize || event.button !== 0) return
       event.preventDefault()
       const handle = event.currentTarget
       const panel = handle.parentElement
@@ -534,17 +536,24 @@ export const Sidebar = memo(function Sidebar({
     [onResize, onResizeEnd, width]
   )
 
+  const commitKeyboardResize = useCallback(() => {
+    if (!keyboardResizePendingRef.current || widthRef.current <= 0) return
+    keyboardResizePendingRef.current = false
+    onResizeEnd?.(widthRef.current)
+  }, [onResizeEnd])
+
   const resizeWithKeyboard = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (!onResize) return
+      if (!onResize || event.nativeEvent.isComposing) return
+      const step = event.shiftKey ? 48 : 16
 
       let nextWidth: number
       switch (event.key) {
         case 'ArrowLeft':
-          nextWidth = width - 16
+          nextWidth = width - step
           break
         case 'ArrowRight':
-          nextWidth = width + 16
+          nextWidth = width + step
           break
         case 'Home':
           nextWidth = MIN_WIDTH
@@ -557,7 +566,8 @@ export const Sidebar = memo(function Sidebar({
       }
 
       event.preventDefault()
-      widthRef.current = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, nextWidth))
+      widthRef.current = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(nextWidth)))
+      keyboardResizePendingRef.current = true
       onResize(widthRef.current)
     },
     [onResize, width]
@@ -565,15 +575,20 @@ export const Sidebar = memo(function Sidebar({
 
   const finishKeyboardResize = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (
-        widthRef.current > 0 &&
-        ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)
-      ) {
-        onResizeEnd?.(widthRef.current)
+      if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+        commitKeyboardResize()
       }
     },
-    [onResizeEnd]
+    [commitKeyboardResize]
   )
+
+  const resetWidth = useCallback(() => {
+    if (!onResize) return
+    keyboardResizePendingRef.current = false
+    widthRef.current = DEFAULT_WIDTH
+    onResize(DEFAULT_WIDTH)
+    onResizeEnd?.(DEFAULT_WIDTH)
+  }, [onResize, onResizeEnd])
 
   const trimmedQuery = query.trim()
   const searchNeedle = trimmedQuery.toLowerCase()
@@ -1355,14 +1370,17 @@ export const Sidebar = memo(function Sidebar({
         role="separator"
         aria-orientation="vertical"
         aria-label={t('Resize the sidebar')}
+        title={onResize ? t('Double-click to reset width') : undefined}
         aria-controls="sidebar-content"
         aria-valuemin={MIN_WIDTH}
         aria-valuemax={MAX_WIDTH}
         aria-valuenow={Math.round(width)}
         tabIndex={onResize ? 0 : -1}
         onPointerDown={startResize}
+        onDoubleClick={resetWidth}
         onKeyDown={resizeWithKeyboard}
         onKeyUp={finishKeyboardResize}
+        onBlur={commitKeyboardResize}
       />
       <div className="sidebar__head drag-region">
         <div className="sidebar__brand no-drag" title="Pi Desktop">

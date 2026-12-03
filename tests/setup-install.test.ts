@@ -6,10 +6,13 @@ import path from 'node:path'
 import {
   copyPayload,
   installApp,
+  launchInstalled,
   listSource,
   payloadCopyCommand,
+  resolveSetupLocale,
   ROBOCOPY_STDIO,
-  uninstallCleanupSpec
+  uninstallCleanupSpec,
+  validateTarget
 } from '../src/main/setup/install'
 
 /**
@@ -141,4 +144,24 @@ test('uninstallCleanupSpec passes target via env var with -LiteralPath and waits
   assert.match(decoded, /Wait-Process -Id 4242/)
   assert.match(decoded, /Remove-Item -LiteralPath \$target -Recurse -Force/)
   assert.equal(decoded.includes('if not exist'), false)
+})
+
+test('resolveSetupLocale maps zh* to zh-CN and non-Chinese locales to en, and validateTarget respects locale', () => {
+  assert.equal(resolveSetupLocale('zh-CN'), 'zh-CN')
+  assert.equal(resolveSetupLocale('zh-TW'), 'zh-CN')
+  assert.equal(resolveSetupLocale('zh'), 'zh-CN')
+  assert.equal(resolveSetupLocale('en-US'), 'en')
+  assert.equal(resolveSetupLocale('de-DE'), 'en')
+  assert.equal(resolveSetupLocale(''), 'en')
+
+  assert.equal(validateTarget('', 'zh-CN'), '请选择安装位置。')
+  assert.equal(validateTarget('   ', 'en'), 'Please choose an install folder.')
+})
+
+test('launchInstalled rejects cleanly instead of throwing an unhandled spawn error when exe is missing', async () => {
+  const missingDir = path.join(tmpdir(), `pi-setup-missing-${Date.now()}`)
+  await assert.rejects(
+    launchInstalled(missingDir, [], 'en'),
+    /Could not launch Pi Desktop/
+  )
 })
