@@ -577,7 +577,28 @@ export const ModelPicker = memo(function ModelPicker({
               >
                 {displayModels.length === 0 ? (
                   <div className="model-picker__empty">
-                    {t('No model matches')} “{modelQuery}”
+                    {models.length === 0 && !modelQuery.trim() ? (
+                      <>
+                        <div>{t('No models configured yet')}</div>
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          style={{ marginTop: 8 }}
+                          onClick={() => {
+                            close()
+                            window.dispatchEvent(
+                              new CustomEvent('pi:open-settings', { detail: { page: 'models' } })
+                            )
+                          }}
+                        >
+                          {t('Open Models settings')}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {t('No model matches')} “{modelQuery}”
+                      </>
+                    )}
                   </div>
                 ) : null}
                 {showRecents ? (

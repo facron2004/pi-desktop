@@ -7,6 +7,7 @@
  * ------------------------------------------------------------------ */
 
 .browser-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -44,6 +45,41 @@
   height: var(--ctl-sm);
   flex: 0 0 auto;
   border-radius: var(--r-sm);
+}
+
+.browser-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-hair);
+  flex: 0 0 auto;
+}
+
+.browser-bar__zoom {
+  min-width: 36px;
+  height: var(--ctl-sm);
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.browser-bar__zoom:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.browser-bar__zoom:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.browser-bar__zoom:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 .browser-bar__address {
@@ -159,6 +195,8 @@
   object-fit: contain;
   border-radius: var(--r-sm);
   box-shadow: var(--shadow-md);
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 /* A zoomed picture is laid out from the top-left so the scrollbars can reach
@@ -166,6 +204,12 @@
 .image-viewer__stage[data-zoom='custom'] {
   align-items: flex-start;
   justify-content: flex-start;
+  cursor: grab;
+}
+
+.image-viewer__stage[data-panning='true'] {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .image-viewer__zoom {
@@ -205,14 +249,31 @@
 
 .image-viewer__meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-3);
+  gap: var(--sp-1) var(--sp-2);
   flex: 0 0 auto;
   min-width: 0;
-  padding: var(--sp-2) var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--border-soft);
   color: var(--text-faint);
   font-size: var(--text-2xs);
+}
+
+.image-viewer__info {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.image-viewer__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-hair);
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .image-viewer__limit-note {

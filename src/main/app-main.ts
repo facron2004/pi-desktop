@@ -51,6 +51,7 @@ import {
 } from './window-state'
 import { isTrustedRendererNavigation, resolveRendererEntry } from './navigation-policy'
 import {
+  browserGuestShortcut,
   browserHistoryCommand,
   browserMouseDirection,
   claimBrowserHistoryNav,
@@ -222,6 +223,16 @@ app.on('web-contents-created', (_event, contents) => {
   }
   contents.on('will-navigate', guardNavigation)
   contents.on('will-redirect', guardNavigation)
+  contents.on('before-input-event', (event, input) => {
+    const action = browserGuestShortcut(input)
+    if (!action) return
+    const host = contents.hostWebContents
+    if (!host || host.isDestroyed()) return
+    const hostWindow = BrowserWindow.fromWebContents(host)
+    if (!hostWindow || hostWindow.isDestroyed()) return
+    event.preventDefault()
+    sendToWindow(hostWindow, 'browser:shortcut', action)
+  })
 })
 
 ipcMain.on('browser:mouse-history', (event, button: unknown) => {

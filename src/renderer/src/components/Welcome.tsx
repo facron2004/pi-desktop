@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CircleAlert, X } from 'lucide-react'
+import { modelsFromProfiles, selectableModels } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
 import { openingLabel, useT } from '../lib/i18n'
 import { ProjectSelector } from './ProjectSelector'
@@ -21,7 +22,46 @@ export function Welcome({ children }: { children?: ReactNode }) {
   const error = useAppStore((state) => state.error)
   const dismissError = useAppStore((state) => state.dismissError)
   const bootstrap = useAppStore((state) => state.bootstrap)
+  const mainModels = useAppStore((state) => state.models)
+  const catalogModels = useAppStore((state) => state.catalogModels)
+  const disabledModelSpecs = useAppStore((state) => state.disabledModelSpecs)
   const t = useT()
+
+  const models = useMemo(
+    () => selectableModels(mainModels, catalogModels, disabledModelSpecs),
+    [mainModels, catalogModels, disabledModelSpecs]
+  )
+  const [catalogLoaded, setCatalogLoaded] = useState(() => models.length > 0)
+  const [providerProbeHasModels, setProviderProbeHasModels] = useState(() => models.length > 0)
+
+  useEffect(() => {
+    if (models.length > 0) {
+      setCatalogLoaded(true)
+      setProviderProbeHasModels(true)
+      return
+    }
+    const list = window.pi?.providers?.list
+    if (typeof list !== 'function') {
+      setCatalogLoaded(true)
+      setProviderProbeHasModels(false)
+      return
+    }
+    let cancelled = false
+    void list()
+      .then((profiles) => {
+        if (cancelled) return
+        const configured = Array.isArray(profiles) ? modelsFromProfiles(profiles).length > 0 : false
+        setProviderProbeHasModels(configured)
+        setCatalogLoaded(true)
+      })
+      .catch(() => {
+        if (!cancelled) setCatalogLoaded(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [models.length, catalogModels, disabledModelSpecs])
+
   const greeting = workspace
     ? t('What would you like to do in {project} today?')
     : t('What would you like to do with Pi today?')
@@ -49,10 +89,16 @@ export function Welcome({ children }: { children?: ReactNode }) {
               <span className="thread-error-banner__text" title={t(error)}>{t(error)}</span>
             </div>
             <div className="thread-error-banner__actions">
-              <button type="button" className="btn btn--sm" onClick={() => void bootstrap()}>
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={status === 'starting'}
+                onClick={() => void bootstrap()}
+              >
                 {t('Try again')}
               </button>
               <button
+                type="button"
                 className="icon-btn thread-error-banner__dismiss"
                 onClick={dismissError}
                 aria-label={t('Dismiss')}
@@ -61,6 +107,41 @@ export function Welcome({ children }: { children?: ReactNode }) {
                 <X size={14} />
               </button>
             </div>
+          </div>
+        ) : null}
+
+        {!error && status !== 'starting' && catalogLoaded && !providerProbeHasModels && models.length === 0 ? (
+          <div
+            className="welcome__onboarding"
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 'var(--sp-3)',
+              width: '100%',
+              maxWidth: 'var(--composer-max, 768px)',
+              padding: 'var(--sp-2) var(--sp-4)',
+              marginBottom: 'var(--sp-3)',
+              borderRadius: 'var(--r-md)',
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--surface-raised)',
+              color: 'var(--text-secondary)',
+              fontSize: 'var(--text-xs)'
+            }}
+          >
+            <span>{t('Set up a model provider in Settings to start chatting.')}</span>
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('pi:open-settings', { detail: { page: 'models' } })
+                )
+              }
+            >
+              {t('Open Models settings')}
+            </button>
           </div>
         ) : null}
 

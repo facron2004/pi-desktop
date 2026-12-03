@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { appendFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { SetupInfo, SetupProgress, SetupResult } from '@shared/setup'
+import type { SetupInfo, SetupLocale, SetupProgress, SetupResult } from '@shared/setup'
 import { parseSetupArgs } from './args'
 import {
   defaultInstallDir,
@@ -12,6 +12,7 @@ import {
   installTargetFor,
   launchInstalled,
   readInstalledVersion,
+  resolveSetupLocale,
   revealFolder,
   uninstallApp,
   validateTarget
@@ -62,19 +63,29 @@ async function logSilentFailure(error: unknown): Promise<void> {
   }
 }
 
+function currentLocale(): SetupLocale {
+  return resolveSetupLocale(process.env.PI_SETUP_LOCALE || app.getLocale())
+}
+
+function setupText(locale: SetupLocale, zh: string, en: string): string {
+  return locale === 'en' ? en : zh
+}
+
 async function runSilent(): Promise<void> {
+  const locale = currentLocale()
   try {
     const target = await targetForMode()
     if (uninstallMode) {
-      await uninstallApp(target, false)
+      await uninstallApp(target, false, locale)
       app.exit(0)
       return
     }
     await installApp({
       targetDir: updated || forceRun ? target : installTargetFor(target),
-      launchAfterInstall: false
+      launchAfterInstall: false,
+      locale
     })
-    if (forceRun || updated) launchInstalled(target, updated ? ['--updated'] : [])
+    if (forceRun || updated) await launchInstalled(target, updated ? ['--updated'] : [], locale)
     app.exit(0)
   } catch (error) {
     await logSilentFailure(error)
@@ -85,7 +96,9 @@ async function runSilent(): Promise<void> {
     // the log for the next report.
     try {
       const fallback = installDirArg || (await existingInstallDir())
-      if (fallback && existsSync(path.join(fallback, 'Pi Desktop.exe'))) launchInstalled(fallback)
+      if (fallback && existsSync(path.join(fallback, 'Pi Desktop.exe'))) {
+        await launchInstalled(fallback, [], locale)
+      }
     } catch {
       /* nothing else can be done in a silent run */
     }
@@ -155,6 +168,7 @@ function registerIpc(): void {
     const existing = existsSync(path.join(targetDir, 'Pi Desktop.exe'))
     return {
       mode: uninstallMode ? 'uninstall' : 'install',
+      locale: currentLocale(),
       version: app.getVersion(),
       targetDir,
       existing,
@@ -163,8 +177,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('setup:browse', async (): Promise<string | null> => {
+    const locale = currentLocale()
     const options: Electron.OpenDialogOptions = {
-      title: '选择安装位置',
+      title: setupText(locale, '选择安装位置', 'Choose install location'),
       properties: ['openDirectory', 'createDirectory'],
       defaultPath: await targetForMode()
     }
@@ -175,16 +190,26 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('setup:install', async (_event, targetDir: string, launchAfterInstall: boolean): Promise<SetupResult> => {
-    if (installing) return { success: false, error: '安装正在进行中。' }
-    if (typeof targetDir !== 'string') return { success: false, error: '安装位置无效。' }
+    const locale = currentLocale()
+    if (installing) {
+      return { success: false, error: setupText(locale, '安装正在进行中。', 'Installation is already in progress.') }
+    }
+    if (typeof targetDir !== 'string' || !targetDir.trim()) {
+      return { success: false, error: setupText(locale, '请选择安装位置。', 'Please choose an install folder.') }
+    }
     const target = installTargetFor(targetDir)
-    const problem = validateTarget(target)
+    const problem = validateTarget(target, locale)
     if (problem) return { success: false, error: problem }
     installing = true
     try {
       // Launching happens once when the user confirms Finish so the finish-page
       // toggle is respected and the app is never started twice.
-      await installApp({ targetDir: target, launchAfterInstall: Boolean(launchAfterInstall), onProgress: sendProgress })
+      await installApp({
+        targetDir: target,
+        launchAfterInstall: Boolean(launchAfterInstall),
+        locale,
+        onProgress: sendProgress
+      })
       return { success: true, targetDir: target }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -194,11 +219,14 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('setup:uninstall', async (_event, removeUserData: boolean): Promise<SetupResult> => {
-    if (installing) return { success: false, error: '卸载正在进行中。' }
+    const locale = currentLocale()
+    if (installing) {
+      return { success: false, error: setupText(locale, '卸载正在进行中。', 'Uninstallation is already in progress.') }
+    }
     installing = true
     try {
       const target = await targetForMode()
-      await uninstallApp(target, Boolean(removeUserData))
+      await uninstallApp(target, Boolean(removeUserData), locale)
       return { success: true }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -207,12 +235,21 @@ function registerIpc(): void {
     }
   })
 
-  ipcMain.handle('setup:launch', async (_event, targetDir: string): Promise<void> => {
-    if (typeof targetDir === 'string') launchInstalled(targetDir)
+  ipcMain.handle('setup:launch', async (_event, targetDir: string): Promise<SetupResult> => {
+    const locale = currentLocale()
+    if (typeof targetDir !== 'string' || !targetDir.trim()) {
+      return { success: false, error: setupText(locale, '安装位置无效。', 'Invalid install folder.') }
+    }
+    try {
+      await launchInstalled(targetDir, [], locale)
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
   })
 
   ipcMain.handle('setup:reveal', async (_event, targetDir: string): Promise<void> => {
-    if (typeof targetDir === 'string') await revealFolder(targetDir)
+    if (typeof targetDir === 'string' && targetDir.trim()) await revealFolder(targetDir)
   })
 
   ipcMain.on('setup:minimize', () => {
