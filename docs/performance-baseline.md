@@ -357,6 +357,15 @@ only new key. `tests/remote-session-state.test.ts` pins it: a re-parse of the sa
 record returns the same objects, a grown record reuses the prefix, and an edited
 answer or a tool result with new details is the row that changes.
 
+**The phone mounts one page of turns.** The desktop folds its history at twenty
+turns; the phone now does the same at twelve (`src/remote/src/lib/transcript-window.ts`),
+with a `显示更早的 N 条` control that adds a page and keeps the reader's scroll
+position (the rows were inserted above them). The server still sends up to a
+hundred messages, and the fold saves the markdown parses the phone does not run: a
+hundred messages render in **149 ms** on this machine against **80 ms** for the
+twenty-five a page holds, and a phone is several times slower than this machine.
+The gate holds the page at least 1.5x cheaper than the whole transcript.
+
 ## Smaller things, measured once
 
 - The composer draft snapshot is not a suspect: a 2.9 MB blob with twenty

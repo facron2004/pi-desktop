@@ -35,10 +35,30 @@
   text-align: center;
 }
 
+/* The rows above the mounted page: one control, the way the desktop folds its
+   history. It says how many rows are waiting, because a fold with no count reads
+   as a missing answer. */
+.m-conv__older {
+  display: block;
+  width: 100%;
+  margin: 0 0 var(--m-sp-3);
+  padding: var(--m-sp-2) var(--m-sp-3);
+  border: 1px dashed var(--m-line);
+  border-radius: var(--m-r-2);
+  background: transparent;
+  color: var(--m-text-dim);
+  font: inherit;
+  font-size: var(--m-fs-caption);
+  text-align: center;
+}
+
+.m-conv__older:active {
+  color: var(--m-text);
+}
+
 .m-conv__empty {
   padding: 18dvh var(--m-sp-4) 0;
-  color: var(--m-text-dim);
-  text-align: center;
+  color: var(--m-text-dim);  text-align: center;
 }
 
 .m-conv__empty p { margin: 0 0 var(--m-sp-2); }

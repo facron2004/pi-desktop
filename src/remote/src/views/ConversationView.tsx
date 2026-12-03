@@ -7,6 +7,7 @@ import { DialogCard } from '../components/DialogCard'
 import { MessageItem, RoundBreakRow } from '../components/message/MessageItem'
 import { conversationKey, sessionTitle, useAppStore } from '../lib/store'
 import { toolIdKey, toolIdSet } from '../lib/tool-ids'
+import { REMOTE_PAGE_TURNS, visibleStart } from '../lib/transcript-window'
 import { useConversationStream } from '../lib/use-conversation'
 
 interface ConversationViewProps {
@@ -54,6 +55,33 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
   // grows, or every row re-renders on every frame of a streaming answer.
   const toolIdList = useMemo(() => toolIdKey(items), [items])
   const toolIds = useMemo(() => toolIdSet(toolIdList), [toolIdList])
+
+  // One page of turns is mounted at a time: a phone renders what it mounts, and a
+  // hundred-message conversation used to cost a markdown parse per message before
+  // the reader saw anything. The rows above the page wait behind one control.
+  const [olderPages, setOlderPages] = useState(0)
+  const windowStartRef = useRef<number | null>(null)
+  const computedStart = visibleStart(items, REMOTE_PAGE_TURNS * (olderPages + 1))
+  // While the reader is reading above the fold, arriving turns must not push the
+  // rows they are reading out of the window; at the bottom the window follows.
+  if (windowStartRef.current === null || atBottom || computedStart < windowStartRef.current) {
+    windowStartRef.current = computedStart
+  }
+  const windowStart = windowStartRef.current
+  const visibleItems = windowStart === 0 ? items : items.slice(windowStart)
+  const pendingOlderScroll = useRef<number | null>(null)
+  const showOlder = () => {
+    pendingOlderScroll.current = scrollRef.current?.scrollHeight ?? null
+    setOlderPages((pages) => pages + 1)
+  }
+  useEffect(() => {
+    const element = scrollRef.current
+    const before = pendingOlderScroll.current
+    if (!element || before === null) return
+    pendingOlderScroll.current = null
+    // The rows were inserted above the reader: keep what they were reading still.
+    element.scrollTop += element.scrollHeight - before
+  }, [windowStart])
 
   useEffect(() => {
     const element = scrollRef.current
@@ -134,7 +162,13 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
           </div>
         ) : null}
 
-        {items.map((item) =>
+        {windowStart > 0 ? (
+          <button type="button" className="m-conv__older" data-older onClick={showOlder}>
+            显示更早的 {windowStart} 条
+          </button>
+        ) : null}
+
+        {visibleItems.map((item) =>
           item.kind === 'roundBreak' ? (
             <RoundBreakRow key={item.id} />
           ) : (

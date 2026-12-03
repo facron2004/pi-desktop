@@ -10,6 +10,7 @@ import {
   restoreRemoteSessionItems
 } from '../src/remote/src/session-state'
 import { toolIdKey, toolIdSet } from '../src/remote/src/lib/tool-ids'
+import { countTurns, visibleStart } from '../src/remote/src/lib/transcript-window'
 
 const sessionKey = 'remote-session-state-test'
 
@@ -442,4 +443,55 @@ test('a snapshot refresh reuses every unchanged row', () => {
   assert.notEqual(fifth[2], third[2], 'a tool row with new details kept its old object')
   assert.equal(fifth[0], third[0])
   assert.equal(fifth[1], third[1])
+})
+
+/**
+ * A page starts at a turn, and asks for no more than it mounts.
+ *
+ * The phone mounts one page of the transcript at a time, so this decides what the
+ * reader sees on open: the newest `REMOTE_PAGE_TURNS` turns, cut at the user
+ * message that starts the page, with the round break that belongs to it.
+ */
+test('the phone window starts at a turn and keeps the newest page', () => {
+  const user = (text: string, order: number): ThreadItem => ({
+    id: `user-${order}`,
+    kind: 'user',
+    text,
+    images: [],
+    timestamp: order,
+    order
+  })
+  const assistant = (text: string, order: number): ThreadItem => ({
+    id: `assistant-${order}`,
+    kind: 'assistant',
+    blocks: [{ type: 'text', text }],
+    timestamp: order,
+    order
+  })
+  const roundBreak = (order: number): ThreadItem => ({
+    id: `round-${order}`,
+    kind: 'roundBreak',
+    timestamp: order,
+    order
+  })
+
+  const items: ThreadItem[] = []
+  for (let turn = 0; turn < 5; turn += 1) {
+    if (turn === 3) items.push(roundBreak(100 + turn))
+    items.push(user(`question ${turn}`, turn * 2), assistant(`answer ${turn}`, turn * 2 + 1))
+  }
+  // 5 turns: the whole transcript fits a 12-turn page.
+  assert.equal(countTurns(items), 5)
+  assert.equal(visibleStart(items, 12), 0)
+  assert.equal(visibleStart(items, 5), 0)
+
+  // The two newest turns start at the 4th user message (index 7), and the round
+  // break above it (index 6) comes along.
+  assert.equal(visibleStart(items, 2), 6)
+  // One turn: the newest question.
+  assert.equal(visibleStart(items, 1), 9)
+  // Three turns: the third question from the end (index 4).
+  assert.equal(visibleStart(items, 3), 4)
+  assert.equal(items[6]?.kind, 'roundBreak')
+  assert.equal(countTurns(items.slice(6)), 2)
 })

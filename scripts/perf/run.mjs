@@ -297,12 +297,19 @@ const CHECKS = [
   {
     name: 'remote-render',
     script: 'remote-render.mjs',
-    budget: '3000 ms for 400 messages',
-    baseline: '563 ms',
+    budget: '3000 ms for 400 messages, and a folded page at least 1.5x cheaper than the whole transcript',
+    baseline: '563 ms for 400; a 25-message page against the 100-message transcript',
     check: (data) => {
       const largest = data.find((reading) => reading.count === 400)
       if (!largest) return 'the 400-message case did not run'
-      return largest.ms <= 3000 ? null : `${largest.ms} ms`
+      if (largest.ms > 3000) return `${largest.ms} ms`
+      // The phone mounts one page of turns, not the whole transcript: what it
+      // saves is the renders it does not run, measured in the same process so the
+      // ratio does not move with the runner.
+      const page = data.find((reading) => reading.count === 25)
+      const full = data.find((reading) => reading.count === 100)
+      if (!page || !full) return 'the folded-page case did not run'
+      return page.ms * 1.5 <= full.ms ? null : `the page was only ${(full.ms / Math.max(1, page.ms)).toFixed(1)}x cheaper`
     }
   }
 ]
