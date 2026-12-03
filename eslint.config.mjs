@@ -53,7 +53,11 @@ export default tseslint.config(
       '.playwright-mcp/',
       '.pi-desktop-build/',
       // Working files from an investigation, ignored by git as well.
-      '.tmp*'
+      '.tmp*',
+      // Agent teamwork scratch (gitignored): a sibling worktree carries its own
+      // tsconfig, and two candidate roots make every config file inside it a
+      // parse error for the whole run.
+      '.agents/'
     ]
   },
   js.configs.recommended,
