@@ -15,6 +15,7 @@ import {
   readCommitFileDiff,
   readCommitWorktreeDiff,
   readFileDiff,
+  readLineCounts,
   readPatch,
   readStatus,
   revertFile,
@@ -413,6 +414,36 @@ test('the worktree root is found by walking up for .git', async () => {
         rmSync(worktree, { recursive: true, force: true })
       }
     }
+    cleanup()
+  }
+})
+
+test('a status read can skip the line counts, and a second read fills them', async () => {
+  const { root, git, cleanup } = fixture()
+  try {
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo\n')
+    git('add', '.')
+    git('commit', '-qm', 'baseline')
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo changed\nthree\n')
+
+    // The background read starts one git process fewer and says so.
+    const plain = await readStatus(root, { counts: false })
+    const changed = plain.files.find((file) => file.path === 'tracked.txt')
+    assert.equal(plain.countsPending, true)
+    assert.equal(changed?.added, undefined)
+    assert.equal(changed?.removed, undefined)
+
+    // The counts are one more read, and they land on the same paths.
+    const counts = await readLineCounts(root)
+    assert.deepEqual(counts['tracked.txt'], { added: 2, removed: 1 })
+
+    // A read that asks for them answers in one pass, as before.
+    const filled = await readStatus(root)
+    const withCounts = filled.files.find((file) => file.path === 'tracked.txt')
+    assert.equal(filled.countsPending, undefined)
+    assert.equal(withCounts?.added, 2)
+    assert.equal(withCounts?.removed, 1)
+  } finally {
     cleanup()
   }
 })

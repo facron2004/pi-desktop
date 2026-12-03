@@ -101,6 +101,13 @@ export function InspectorPanel({
   const commitRequest = useAppStore((state) => state.commitRequest)
   const consumeCommitRequest = useAppStore((state) => state.consumeCommitRequest)
   const refreshGit = useAppStore((state) => state.refreshGit)
+  // The Changes and Review lists show each file's ± line counts, which a
+  // background status read skips: ask for them while the panel is on screen.
+  const gitCountsPending = useAppStore((state) => state.git?.countsPending === true)
+  const ensureGitLineCounts = useAppStore((state) => state.ensureGitLineCounts)
+  useEffect(() => {
+    if (gitCountsPending) void ensureGitLineCounts()
+  }, [gitCountsPending, ensureGitLineCounts])
   const t = useT()
   const diffSplit = settings.diffSplit === true
   const changedFileCount = useMemo(

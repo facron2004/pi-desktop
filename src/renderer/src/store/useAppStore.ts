@@ -1244,7 +1244,15 @@ export interface AppStore {
     images?: { data: string; mimeType: string }[]
   ) => Promise<void>
   /** Read the branch and the working tree of the open project. */
-  refreshGit: () => Promise<void>
+  /**
+   * Read the project's Git status.
+   *
+   * A background refresh passes `counts: false` and skips the second git process;
+   * `ensureGitLineCounts` fills them in for the surfaces that show them.
+   */
+  refreshGit: (options?: { counts?: boolean }) => Promise<void>
+  /** Fill the ± line counts of a status that was read without them. */
+  ensureGitLineCounts: () => Promise<void>
   /**
    * Ask for a git read at most once per `delayMs`.
    *
@@ -1411,7 +1419,8 @@ let gitRefreshTimer: number | null = null
 const HIDDEN_EVENT_FLUSH_MS = 100
 let gitStatusRequest = 0
 let gitMutationSeq = 0
-let gitRefreshInFlight: { epoch: number; mutation: number; promise: Promise<void> } | null = null
+let gitRefreshInFlight: { epoch: number; mutation: number; counts: boolean; promise: Promise<void> } | null = null
+let gitLineCountsRequest = 0
 
 /** A project switch: the view and the project both move. */
 function beginProjectChange(target: string | null): number {
@@ -2935,7 +2944,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         if (epoch !== workspaceEpoch) return
         set({ workspace, settings: next })
         applyAppearance(next, get().info?.forcedTheme)
-        await Promise.all([get().refreshSessions(), get().refreshGit()])
+        await Promise.all([get().refreshSessions(), get().refreshGit({ counts: false })])
       }
       return epoch === workspaceEpoch ? viewKeyOf(get()) || undefined : undefined
     }
@@ -3103,7 +3112,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const sessionsTask = get().refreshSessions()
     // Start the folder's Git read alongside the session index instead of serializing
     // the git subprocess behind disk scans.
-    void get().refreshGit()
+    // A background refresh skips the line counts; a panel that shows them asks.
+    void get().refreshGit({ counts: false })
     await sessionsTask
     return epoch === workspaceEpoch ? activeKey : undefined
   },
@@ -3288,7 +3298,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     })
     // A Git read belongs to the project, so it starts as soon as that moved
     // rather than at the end of the settings round trip.
-    if (changesProject) void get().refreshGit()
+    if (changesProject) void get().refreshGit({ counts: false })
     schedulePrewarm(targetFile, session.messageCount)
     if (get().sideChatOpen) void get().ensureSideChatForActiveMain()
     try {
@@ -5140,7 +5150,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         }
       })
       void get().refreshState(threadKey(owner))
-      if (gitBelongsToView(ownGet, get, threadKey(owner))) void get().refreshGit()
+      if (gitBelongsToView(ownGet, get, threadKey(owner))) void get().refreshGit({ counts: false })
       return result?.cancelled !== true
     } catch (error) {
       const message = messageOf(error)
@@ -6818,21 +6828,23 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
   },
 
-  async refreshGit() {
+  async refreshGit(options: { counts?: boolean } = {}) {
     // Git describes the open folder, not the conversation on screen.
+    const counts = options.counts !== false
     const epoch = projectEpoch
     const mutation = gitMutationSeq
     if (
       gitRefreshInFlight &&
       gitRefreshInFlight.epoch === epoch &&
-      gitRefreshInFlight.mutation === mutation
+      gitRefreshInFlight.mutation === mutation &&
+      gitRefreshInFlight.counts === counts
     ) {
       return gitRefreshInFlight.promise
     }
     const request = ++gitStatusRequest
     const promise = (async () => {
       try {
-        const git = await window.pi.git.status(get().workspace?.path ?? '')
+        const git = await window.pi.git.status(get().workspace?.path ?? '', { counts })
         if (epoch !== projectEpoch || request !== gitStatusRequest) return
         set({ git })
       } catch {
@@ -6843,8 +6855,42 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     })().finally(() => {
       if (gitRefreshInFlight?.promise === promise) gitRefreshInFlight = null
     })
-    gitRefreshInFlight = { epoch, mutation, promise }
+    gitRefreshInFlight = { epoch, mutation, counts, promise }
     return promise
+  },
+
+  /**
+   * Fill the ± line counts a background status read skipped.
+   *
+   * The counts are a second git process, and only the surfaces that show them
+   * need it: the Changes and Review panels, the task rail's diff badge and the
+   * commit dialog ask for them when they mount, and a background refresh after
+   * a tool call does not. Reading them once per status is what keeps the
+   * per-edit refresh to a single process.
+   */
+  async ensureGitLineCounts() {
+    const git = get().git
+    if (!git?.isRepo || git.countsPending !== true) return
+    const epoch = projectEpoch
+    const request = ++gitLineCountsRequest
+    try {
+      const counts = await window.pi.git.lineCounts(get().workspace?.path ?? '')
+      if (epoch !== projectEpoch || request !== gitLineCountsRequest) return
+      const current = get().git
+      if (!current?.countsPending) return
+      set({
+        git: {
+          ...current,
+          countsPending: false,
+          files: current.files.map((file) => {
+            const known = counts[file.path]
+            return known ? { ...file, added: known.added, removed: known.removed } : file
+          })
+        }
+      })
+    } catch {
+      // The counts are an enhancement: a failure leaves the list without them.
+    }
   },
 
   scheduleGitRefresh(delayMs = GIT_REFRESH_DEBOUNCE_MS) {
@@ -6855,7 +6901,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     gitRefreshTimer = window.setTimeout(() => {
       gitRefreshTimer = null
       gitMutationSeq += 1
-      void get().refreshGit()
+      void get().refreshGit({ counts: false })
     }, delayMs)
   },
 
@@ -8719,7 +8765,7 @@ function handleEvent(
         void get().refreshSessions({ incremental: true, changed: settledKey ? [settledKey] : [] })
         // The agent just edited files, so the branch chip and the review panel
         // should hear about the new working tree.
-        if (gitBelongsToView(get, realGet, owner)) void get().refreshGit()
+        if (gitBelongsToView(get, realGet, owner)) void get().refreshGit({ counts: false })
         // The prompt of this turn is a new branch point. Refreshing here as
         // well as on `message_start` covers the case where Pi had not recorded
         // the message yet when the event arrived.

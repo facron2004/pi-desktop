@@ -311,7 +311,10 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('marketplace:installGitRepository', repository, runId)
   },
   git: {
-    status: (expectedRoot?: string): Promise<GitStatus> => ipcRenderer.invoke('git:status', expectedRoot),
+    status: (expectedRoot?: string, options?: { counts?: boolean }): Promise<GitStatus> =>
+      ipcRenderer.invoke('git:status', expectedRoot, options),
+    lineCounts: (expectedRoot?: string): Promise<Record<string, { added: number; removed: number }>> =>
+      ipcRenderer.invoke('git:lineCounts', expectedRoot),
     log: (limit?: number, expectedRoot?: string): Promise<GitCommit[]> => ipcRenderer.invoke('git:log', limit, expectedRoot),
     changeGraph: (limit?: number, expectedRoot?: string): Promise<GitCommit[]> =>
       ipcRenderer.invoke('git:changeGraph', limit, expectedRoot),

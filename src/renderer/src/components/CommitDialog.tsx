@@ -150,6 +150,12 @@ export function CommitDialog({
   const commitChanges = useAppStore((state) => state.commitChanges)
   const pushGit = useAppStore((state) => state.pushGit)
   const refreshGit = useAppStore((state) => state.refreshGit)
+  // The commit list shows ± line counts, which a background status read skips.
+  const gitCountsPending = useAppStore((state) => state.git?.countsPending === true)
+  const ensureGitLineCounts = useAppStore((state) => state.ensureGitLineCounts)
+  useEffect(() => {
+    if (gitCountsPending) void ensureGitLineCounts()
+  }, [gitCountsPending, ensureGitLineCounts])
   const showToast = useAppStore((state) => state.showToast)
   const language = useAppStore((state) => state.settings.language)
   const t = useT()

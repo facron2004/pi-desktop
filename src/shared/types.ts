@@ -691,6 +691,8 @@ export interface GitStatus {
   unstaged: number
   /** No changes in the working tree and nothing untracked. */
   clean: boolean
+  /** The read skipped the ± line counts; `git.lineCounts` fills them in. */
+  countsPending?: boolean
   /** Operational error when git failed (timeout, ownership, missing binary). Absent for a plain non-repo folder. */
   error?: string
 }
@@ -1732,8 +1734,16 @@ export interface PiDesktopBridge {
     installGitRepository(repository: string, runId?: string): Promise<MarketplaceInstallResult>
   }
   git: {
-    /** Branch, ahead/behind and the working tree of the open workspace. */
-    status(expectedRoot?: string): Promise<GitStatus>
+    /**
+     * Branch, ahead/behind and the working tree of the open workspace.
+     *
+     * `counts: false` skips the second git process that fills each file's ±
+     * line counts and answers `countsPending`; `lineCounts` fills them in when a
+     * panel shows them.
+     */
+    status(expectedRoot?: string, options?: { counts?: boolean }): Promise<GitStatus>
+    /** The ± line counts of the working tree, keyed by repo-relative path. */
+    lineCounts(expectedRoot?: string): Promise<Record<string, { added: number; removed: number }>>
     log(limit?: number, expectedRoot?: string): Promise<GitCommit[]>
     /**
      * Every ref's history, newest first, for the change graph: full hashes,

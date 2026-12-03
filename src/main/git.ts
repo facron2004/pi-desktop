@@ -178,7 +178,12 @@ const NO_REPOSITORY: GitStatus = {
   clean: true
 }
 
-const inFlightStatus = new Map<string, Promise<GitStatus>>()
+interface InFlightStatus {
+  /** Whether this read fills the ± line counts; a plain read cannot answer a counts read. */
+  counts: boolean
+  task: Promise<GitStatus>
+}
+const inFlightStatus = new Map<string, InFlightStatus>()
 const inFlightBranches = new Map<string, Promise<GitBranches>>()
 const gitWriteGenerations = new Map<string, number>()
 
@@ -303,12 +308,61 @@ function parsePorcelainV2(raw: string): {
   return { files, branch, head, unborn, ahead, behind }
 }
 
+export interface ReadStatusOptions {
+  /**
+   * Fill every file's added/removed line counts.
+   *
+   * The counts are a second git process (`diff --numstat`), and only the panels
+   * that show them need it: a status read that skips them answers `countsPending`
+   * and `readLineCounts` fills them in when a surface asks. On a machine where a
+   * process start is 150–200 ms, that is half of a background refresh.
+   */
+  counts?: boolean
+}
+
+/** The ± line counts of a working tree, or an empty map when git cannot say. */
+async function readWorkingTreeStats(
+  root: string,
+  unborn: boolean
+): Promise<Map<string, { added: number; removed: number }>> {
+  const diff = await git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--'])
+  if (!unborn && diff.code === 0) {
+    const stats = new Map<string, { added: number; removed: number }>()
+    for (const file of parseNumstatZ(diff.stdout)) {
+      stats.set(file.path, { added: file.added, removed: file.removed })
+    }
+    return stats
+  }
+  // Unborn repository (or missing HEAD): compare the staged index against the
+  // empty tree, whose hash follows the repository's object format.
+  const objectFormat = await git(root, ['rev-parse', '--show-object-format'])
+  const emptyTree = createHash(objectFormat.stdout.trim() === 'sha256' ? 'sha256' : 'sha1')
+    .update('tree 0\0')
+    .digest('hex')
+  return await lineCounts(root, ['diff', '--numstat', '-z', '-M', emptyTree, '--'])
+}
+
+/**
+ * The ± line counts of the working tree, for a status that was read without them.
+ *
+ * One `git diff --numstat` process, keyed by the same repo-relative paths the
+ * status reports.
+ */
+export async function readLineCounts(root: string): Promise<Record<string, { added: number; removed: number }>> {
+  if (!root) return {}
+  const stats = await readWorkingTreeStats(root, false)
+  const counts: Record<string, { added: number; removed: number }> = {}
+  for (const [path, value] of stats) counts[path] = value
+  return counts
+}
+
 /** Read the working tree of `root` the way the review panel needs it. */
-export async function readStatus(root: string): Promise<GitStatus> {
+export async function readStatus(root: string, options: ReadStatusOptions = {}): Promise<GitStatus> {
+  const counts = options.counts !== false
   if (!root) return { ...NO_REPOSITORY }
   const key = repoCacheKey(root)
   const existing = inFlightStatus.get(key)
-  if (existing) return existing
+  if (existing && existing.counts === counts) return existing.task
 
   const startGeneration = gitWriteGenerations.get(key) ?? 0
   const task = (async (): Promise<GitStatus> => {
@@ -316,9 +370,10 @@ export async function readStatus(root: string): Promise<GitStatus> {
       git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
       // The status read does not start git for the root: `git status` above says
       // whether the folder is a repository at all, and the root only fills the
-      // answer's `root` field. Two processes start here instead of three.
+      // answer's `root` field.
       findGitWorktreeRoot(root),
-      git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--'])
+      // The counts are a second process; a read that skips them starts one.
+      counts ? git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--']) : Promise.resolve(undefined)
     ])
     if (porcelain.code !== 0) {
       if (isNotGitRepositoryError(porcelain.stderr)) return { ...NO_REPOSITORY }
@@ -335,18 +390,15 @@ export async function readStatus(root: string): Promise<GitStatus> {
     let stats: Map<string, { added: number; removed: number }>
     if (!hasTrackedChanges) {
       stats = new Map()
-    } else if (!parsed.unborn && diffHead.code === 0) {
+    } else if (!counts) {
+      stats = new Map()
+    } else if (!parsed.unborn && diffHead && diffHead.code === 0) {
       stats = new Map()
       for (const file of parseNumstatZ(diffHead.stdout)) {
         stats.set(file.path, { added: file.added, removed: file.removed })
       }
     } else {
-      // Unborn repository (or missing HEAD): compare staged index against the empty tree.
-      const objectFormat = await git(root, ['rev-parse', '--show-object-format'])
-      const emptyTree = createHash(objectFormat.stdout.trim() === 'sha256' ? 'sha256' : 'sha1')
-        .update('tree 0\0')
-        .digest('hex')
-      stats = await lineCounts(root, ['diff', '--numstat', '-z', '-M', emptyTree, '--'])
+      stats = await readWorkingTreeStats(root, parsed.unborn)
     }
 
     for (const file of files) {
@@ -369,20 +421,21 @@ export async function readStatus(root: string): Promise<GitStatus> {
       files,
       staged: files.filter((file) => file.staged).length,
       unstaged: files.filter((file) => !file.staged).length,
-      clean: files.length === 0
+      clean: files.length === 0,
+      ...(hasTrackedChanges && !counts ? { countsPending: true } : {})
     }
   })()
 
-  inFlightStatus.set(key, task)
+  inFlightStatus.set(key, { counts, task })
   try {
     const result = await task
     if ((gitWriteGenerations.get(key) ?? 0) !== startGeneration) {
-      if (inFlightStatus.get(key) === task) inFlightStatus.delete(key)
-      return await readStatus(root)
+      if (inFlightStatus.get(key)?.task === task) inFlightStatus.delete(key)
+      return await readStatus(root, options)
     }
     return result
   } finally {
-    if (inFlightStatus.get(key) === task) inFlightStatus.delete(key)
+    if (inFlightStatus.get(key)?.task === task) inFlightStatus.delete(key)
   }
 }
 

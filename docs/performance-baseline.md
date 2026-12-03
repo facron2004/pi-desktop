@@ -114,6 +114,18 @@ fallback, because a repository reached through `GIT_DIR` is not on disk to find.
 down, a linked worktree (whose `.git` is a file), and a folder outside any
 repository — which also answers `isRepo: false` without a process.
 
+**The ± line counts are a second process, so they are asked for.** A status read
+that filled them started two git processes; only the surfaces that show the counts
+need the second one — the Changes and Review lists, the task rail's diff badge and
+the commit dialog. A background refresh (a project switch, the debounced read after
+a tool call) now asks for the status alone, answers `countsPending: true`, and those
+panels call `git:lineCounts` once while they are on screen. Measured on a quiet
+repo the wall time saves 20–40 ms — the two commands ran in parallel, so the second
+one was never the whole cost — but a background refresh is now **one process
+instead of two**, and that is what the launch's contention was made of: the
+launch's own work measures **424–433 ms** (from 468–687 ms), with `git:status`
+steady at **288 ms**.
+
 **One launch is not a number.** The instrument starts the app three times and
 reads the median of the warm ones — the first launch is the cold one (a fresh
 profile, a fresh file cache, Defender looking at every file the app writes),

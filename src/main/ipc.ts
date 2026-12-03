@@ -133,6 +133,7 @@ import {
   readCommitWorktreeDiff,
   readFileDiff,
   readLog,
+  readLineCounts,
   readPatch,
   readStatus,
   removeWorktree,
@@ -2315,8 +2316,15 @@ export function registerIpc(context: IpcContext): void {
 
   // Git is read from the folder Pi runs in: the review panel and the branch
   // chip describe the work tree the agent is actually editing.
-  ipcMain.handle('git:status', (_event, expectedRoot?: unknown) =>
-    readStatus(expectedRoot === '' ? '' : gitWorkspaceRoot(context, expectedRoot))
+  ipcMain.handle('git:status', (_event, expectedRoot?: unknown, options?: unknown) => {
+    // A background refresh says `counts: false` and saves a whole git process;
+    // a caller that shows the ± line counts gets them in the same read.
+    const counts = !(options && typeof options === 'object' && (options as { counts?: unknown }).counts === false)
+    return readStatus(expectedRoot === '' ? '' : gitWorkspaceRoot(context, expectedRoot), { counts })
+  })
+  // The ± line counts a status read skipped, for the panels that show them.
+  ipcMain.handle('git:lineCounts', (_event, expectedRoot?: unknown) =>
+    readLineCounts(expectedRoot === '' ? '' : gitWorkspaceRoot(context, expectedRoot))
   )
 
   ipcMain.handle('git:log', (_event, limit?: number, expectedRoot?: unknown) =>

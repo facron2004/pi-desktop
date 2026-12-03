@@ -247,6 +247,13 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
   const git = useAppStore((state) => state.git)
   const workspacePath = useAppStore((state) => state.workspace?.path)
   const refreshGit = useAppStore((state) => state.refreshGit)
+  // The rail's diff badge shows ± line counts, which a background status read
+  // skips: ask for them while a badge is on screen.
+  const gitCountsPending = useAppStore((state) => state.git?.countsPending === true)
+  const ensureGitLineCounts = useAppStore((state) => state.ensureGitLineCounts)
+  useEffect(() => {
+    if (gitCountsPending) void ensureGitLineCounts()
+  }, [gitCountsPending, ensureGitLineCounts])
   const toolItems = useMemo(
     () => useAppStore.getState().items.filter((item) => item.kind === 'tool'),
     [activeToolsRevision]
