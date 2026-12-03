@@ -1006,6 +1006,14 @@ export interface AppStore {
   toast?: { id: number; text: string; level: 'info' | 'warning' | 'error'; sessionKey?: string; openPath?: string }
   /** Branch and working tree of the open project, when it is a git repo. */
   git?: GitStatus
+  /**
+   * When `git` was last read, in `Date.now()` milliseconds.
+   *
+   * A panel that mounts right after another surface read the same tree does not
+   * need a second process for it: the Inspector asks on mount, and at launch the
+   * project's own read has just landed.
+   */
+  gitReadAt: number
   /** 1 while the app has asked the review panel to open its commit dialog. */
   commitRequest: number
   /** Monotonic counter bumped when a user prompt or inline command is submitted in this conversation. */
@@ -2345,6 +2353,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   settings: DEFAULT_SETTINGS,
   sessions: [],
   status: { phase: 'stopped' },
+  gitReadAt: 0,
   agentMode: 'default',
   isStreaming: false,
   models: [],
@@ -6855,11 +6864,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       try {
         const git = await window.pi.git.status(get().workspace?.path ?? '', { counts })
         if (epoch !== projectEpoch || request !== gitStatusRequest) return
-        set({ git })
+        set({ git, gitReadAt: Date.now() })
       } catch {
         if (epoch !== projectEpoch || request !== gitStatusRequest) return
         // A folder that is not a repository is a normal state, not an error.
-        set({ git: undefined })
+        set({ git: undefined, gitReadAt: Date.now() })
       }
     })().finally(() => {
       if (gitRefreshInFlight?.promise === promise) gitRefreshInFlight = null

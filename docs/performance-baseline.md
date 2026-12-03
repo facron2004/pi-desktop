@@ -16,6 +16,37 @@ with the app built from the current source (`npm run build`). A loaded machine
 moves them: the same cold-start gate that reads 293 ms idle read 1080 ms while
 a build was running. Treat a single reading as a baseline, not a promise.
 
+## Where the app stands
+
+Every row is a measured path, its reading before this work and after it, and the
+instrument or count that holds it. Times are from this developer's machine (a
+Windows box whose process starts cost 150–200 ms); the shared machine swings 2–4x
+under load, which is why the gate holds counts where a count exists.
+
+| path | before | now | |
+| --- | --- | --- | --- |
+| the first listing, 6 000 conversations | 13.9 s | **0.85 s** | 16x |
+| the listing after a turn, 6 000 conversations | 13.9 s | **0.13 s** | 105x |
+| the first listing, a mature 12-conversation library | — | **2.7 ms** (1 conversation read, 11 reused) | `session-list.mjs` |
+| the Usage page, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | 20x |
+| content search, first query after a launch (real library) | 992 ms | **700 ms** | 1.4x |
+| content search, first query with the warm sidecars (small library) | 200 ms | **5 ms** (0 reads) | 40x |
+| content search, the next query | 110 ms, 40 sidecars read | **12 ms**, 0 files | 9x |
+| the bridge copy of a reopened conversation (largest) | 23.8 MB | **0.2 MB** | 112x |
+| reopening a conversation with 16 expanded rows | 1.54 s | **0.19 s** | 8.1x |
+| the launch's own IPC handlers (incl. a 5.3 s update check) | ≈6 s | **424–562 ms** | ≈14x |
+| one turn's own IPC handlers (a repeat, text-only turn) | 750–960 ms, 2 git reads | **254–300 ms, 0 git processes** | ≈3x |
+| reopening the commit log / the change graph (refs unchanged) | 185–320 ms, 1–3 processes | **2–19 ms, 0 processes** | 40–100x |
+| the change graph's cold read, 50 000 commits | 3 processes | **2 processes** (2.2–3.1x against a topological read) | `change-graph.mjs` |
+| `git status` in a folder that is not a repository | 239–256 ms, 4 processes | **168–199 ms, 2** | ≈1.4x |
+| the phone's streaming frames, 60 frames of one answer | 6 000 row re-renders | **60** | 100x |
+| the phone's snapshot refresh | the whole transcript rebuilt | **only the rows that changed** | `session-state.ts` |
+| the phone's first render, a 100-message conversation | 149 ms | **80 ms** (one page of turns) | 1.9x |
+| resolving 6 000 paths on the renderer's thread | 8.2 s | **21 ms** | 390x |
+
+The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
+the sections below say what each one protects and why it was built.
+
 ## What the conversation catalog costs now
 
 The listing is the one path that runs on every launch and after every settled

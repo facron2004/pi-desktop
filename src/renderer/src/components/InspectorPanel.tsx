@@ -46,6 +46,8 @@ type Tab = 'changes' | 'files' | 'review'
 const MIN_WIDTH = 300
 const MAX_WIDTH = 920
 const EMPTY_CHANGES: FileChange[] = []
+/** A reading younger than this answers the panel's own mount. */
+const PROJECT_READ_FRESH_MS = 1_500
 
 export function InspectorPanel({
   onClose,
@@ -124,8 +126,12 @@ export function InspectorPanel({
   const [commitHash, setCommitHash] = useState<string | null>(null)
 
   // The panel is the place the review happens, so it asks git for a fresh
-  // working tree every time it is opened.
+  // working tree when it opens — unless the same tree was just read: at launch the
+  // project's own read has already landed, and a second process for the same
+  // answer is 300–600 ms of main-process work in the first seconds.
   useEffect(() => {
+    const state = useAppStore.getState()
+    if (state.git && Date.now() - state.gitReadAt < PROJECT_READ_FRESH_MS) return
     void refreshGit()
   }, [refreshGit])
 
