@@ -43,6 +43,7 @@ under load, which is why the gate holds counts where a count exists.
 | the phone's streaming frames, 60 frames of one answer | 6 000 row re-renders | **60** | 100x |
 | the phone's snapshot refresh | the whole transcript rebuilt | **only the rows that changed** | `session-state.ts` |
 | the phone's first render, a 100-message conversation | 149 ms | **80 ms** (one page of turns) | 1.9x |
+| the phone's activity poll when nothing changed | a few KB and 24 project listings | **a `304`, no body, no listing** | `remote-access.test.ts` |
 | resolving 6 000 paths on the renderer's thread | 8.2 s | **21 ms** | 390x |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
@@ -426,6 +427,19 @@ hundred messages, and the fold saves the markdown parses the phone does not run:
 hundred messages render in **149 ms** on this machine against **80 ms** for the
 twenty-five a page holds, and a phone is several times slower than this machine.
 The gate holds the page at least 1.5x cheaper than the whole transcript.
+
+**An unchanged activity poll costs a `304` and lists no project.** The home screen
+polls `/api/activity` every eight seconds, and one answer lists every project
+(twenty-four at the cap) to count its conversations and find the runs. The answer
+is now kept for ten seconds under a cheap signature — the session index's revision,
+the projects on offer, the runs in flight and the dialogs waiting, none of which
+needs a listing — and a poll that finds the same signature is answered from it: the
+whole body for a client that has not seen it, a bare `304` with the tag for the
+client that has, which is what an idle poll is. A run starting or stopping moves the
+signature at once, so the phone's real question — *is anything moving?* — is never
+delayed; a conversation that merely appeared on disk is reported by the poll after
+the ten seconds expire. `tests/remote-access.test.ts` holds it: the second poll is a
+`304` with an empty body and **no conversation metadata checks at all**.
 
 ## Smaller things, measured once
 

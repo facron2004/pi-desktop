@@ -232,6 +232,16 @@ const sessionMetaCache = new Map<string, SessionCacheEntry>()
 let sessionMetaCacheBytes = 0
 /** Bumped whenever the kept metadata changes, so the index writes only real news. */
 let sessionMetaRevision = 0
+
+/**
+ * A counter that moves whenever a conversation's metadata does.
+ *
+ * The phone's activity poll uses it as the cheap half of its cache signature: an
+ * unchanged revision means the listing would answer what it answered last time.
+ */
+export function getSessionRevision(): number {
+  return sessionMetaRevision
+}
 /** The budget in force; a test lowers it to watch an eviction happen. */
 let sessionMetaCacheLimit = MAX_SESSION_META_CACHE_BYTES
 

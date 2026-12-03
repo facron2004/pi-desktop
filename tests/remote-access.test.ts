@@ -19,7 +19,7 @@ import {
   RemoteAccessService,
   safeRemoteValue
 } from '../src/main/remote-access'
-import { encodeWorkspaceDir } from '../src/main/sessions'
+import { encodeWorkspaceDir, getSessionListStats } from '../src/main/sessions'
 import { MAX_REMOTE_MESSAGE_CHARS, MAX_REMOTE_SESSION_NAME_CHARS } from '../src/shared/types'
 
 function attachOpenTestStream(
@@ -1365,6 +1365,7 @@ interface RemoteTestRequest {
   token?: string
   body?: unknown
   origin?: string
+  headers?: Record<string, string>
 }
 
 function remoteTestResponse(): RemoteTestResponse {
@@ -1392,6 +1393,7 @@ function remoteTestRequest(init: RemoteTestRequest) {
   if (init.token) headers.authorization = `Bearer ${init.token}`
   if (init.origin) headers.origin = init.origin
   if (init.body !== undefined) headers['content-type'] = 'application/json'
+  for (const [name, value] of Object.entries(init.headers ?? {})) headers[name.toLowerCase()] = value
   const payload = init.body === undefined ? undefined : JSON.stringify(init.body)
   return Object.assign(Readable.from(payload === undefined ? [] : [payload]), {
     method: init.method ?? 'GET',
@@ -1687,6 +1689,66 @@ test('GET /api/activity lists what is moving and keeps a broken project from fai
   assert.equal(byId.get('missing')?.sessions, 0)
   assert.equal(byId.get('missing')?.running, 0)
   assert.equal(byId.get('missing')?.updatedAt, null)
+})
+
+test('an unchanged activity poll answers 304 and lists no project', async (t) => {
+  const runningFiles = new Set<string>()
+  const supervisor = Object.assign(new EventEmitter(), {
+    runningKeys: () => [...runningFiles],
+    sessionInfo: (file: string) => (
+      runningFiles.has(pathKeyOf(file))
+        ? { cwd: '', externalContext: false, running: true, waitingForInput: false }
+        : undefined
+    )
+  })
+  const h = remoteHarness(t, { supervisor })
+  const busyPath = path.join(h.userData, 'etag-busy')
+  const quietPath = path.join(h.userData, 'etag-quiet')
+  mkdirSync(busyPath, { recursive: true })
+  mkdirSync(quietPath, { recursive: true })
+  h.settings.workspaces = [
+    { id: 'etag-busy', path: busyPath },
+    { id: 'etag-quiet', path: quietPath }
+  ]
+  const runningFile = writeRemoteSessionFile(h.sessionRoot, busyPath, 'etag-run')
+  writeRemoteSessionFile(h.sessionRoot, quietPath, 'etag-idle')
+  runningFiles.add(pathKeyOf(runningFile))
+
+  const first = await h.request({ url: '/api/activity', token: h.token })
+  assert.equal(first.status, 200)
+  const etag = first.headers.etag
+  assert.equal(typeof etag, 'string')
+  assert.ok(etag.length > 2, 'the answer carries a tag')
+
+  // The poll the phone makes eight seconds later, holding that answer: no body,
+  // and — this is the point — no project listed to find out.
+  const before = getSessionListStats()
+  const unchanged = await h.request({
+    url: '/api/activity',
+    token: h.token,
+    headers: { 'if-none-match': etag }
+  })
+  const after = getSessionListStats()
+  assert.equal(unchanged.status, 304)
+  assert.equal(unchanged.body, '')
+  assert.equal(unchanged.headers.etag, etag)
+  assert.equal(after.metaChecks - before.metaChecks, 0, 'an unchanged poll read conversations')
+
+  // A conversation appears. The answer is kept for ten seconds, so a change on
+  // disk that no listing has looked at is reported by the poll after that answer
+  // expires; a run starting or stopping moves the signal at once, which is the
+  // question the phone's home screen asks. The expiry is what is simulated here.
+  writeRemoteSessionFile(h.sessionRoot, quietPath, 'etag-new')
+  ;(h.service as unknown as { activityCache: unknown }).activityCache = null
+  const changed = await h.request({
+    url: '/api/activity',
+    token: h.token,
+    headers: { 'if-none-match': etag }
+  })
+  assert.equal(changed.status, 200)
+  assert.notEqual(changed.headers.etag, etag)
+  const body = JSON.parse(changed.body) as { workspaces: { id: string; sessions: number }[] }
+  assert.equal(body.workspaces.find((workspace) => workspace.id === 'etag-quiet')?.sessions, 2)
 })
 
 test('POST /api/session/name renames through the verified session file', async (t) => {

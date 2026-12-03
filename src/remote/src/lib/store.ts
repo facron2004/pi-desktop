@@ -115,6 +115,8 @@ export interface AppStore {
   activity: RemoteActivity | null
   activityLoading: boolean
   activityError: string
+  /** The `ETag` of the activity answer on screen, so an unchanged poll costs a 304. */
+  activityEtag: string
   seenAt: Record<string, number>
 
   conversations: Record<string, ConversationState>
@@ -223,6 +225,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     activity: null,
     activityLoading: false,
     activityError: '',
+    activityEtag: '',
     seenAt: {},
 
     conversations: {},
@@ -323,6 +326,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         activity: null,
         activityError: '',
         activityLoading: false,
+        activityEtag: '',
         conversations: {},
         drafts: {},
         sheet: null,
@@ -459,9 +463,16 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (!token) return
       set({ activityLoading: true })
       try {
-        const activity = await api.activity(token)
+        // The desktop answers 304 when nothing it reports has changed: the poll then
+        // keeps the answer on screen instead of parsing the same body every 8 s.
+        const answer = await api.activity(token, get().activityEtag)
         if (get().token !== token) return
-        set({ activity, activityLoading: false, activityError: '', connection: 'online' })
+        if (answer.notModified) {
+          set({ activityLoading: false, activityError: '', connection: 'online' })
+          return
+        }
+        const activity = answer.value
+        set({ activity, activityEtag: answer.etag, activityLoading: false, activityError: '', connection: 'online' })
         seedSeen(activity.runs.map((run) => ({ workspaceId: run.workspaceId, sessionId: run.sessionId, updatedAt: run.updatedAt })))
       } catch (cause) {
         if (get().token !== token) return

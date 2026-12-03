@@ -95,8 +95,33 @@ export const api = {
     return request<SessionDetail>(`/api/session?${conversationQuery(workspaceId, sessionId)}`, token, { signal })
   },
 
-  activity(token: string): Promise<RemoteActivity> {
-    return request<RemoteActivity>('/api/activity', token)
+  /**
+   * The activity poll, conditional on the answer already on screen.
+   *
+   * The desktop returns a `304` when nothing it reports has changed, which is the
+   * common case for a poll every eight seconds: the phone then keeps what it holds
+   * instead of parsing the same body. `etag` is the last answer's tag.
+   */
+  async activity(
+    token: string,
+    etag?: string
+  ): Promise<{ notModified: true; etag: string } | { notModified: false; value: RemoteActivity; etag: string }> {
+    const headers = new Headers()
+    headers.set('Authorization', `Bearer ${token}`)
+    if (etag) headers.set('If-None-Match', etag)
+    let response: Response
+    try {
+      response = await fetch('/api/activity', { headers, cache: 'no-store' })
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
+      throw new ApiError('无法连接到工作电脑，请确认它在同一 Wi-Fi 网络并已开启远程访问。', 0)
+    }
+    if (response.status === 304) return { notModified: true, etag: etag ?? '' }
+    const value = (await response.json().catch(() => ({}))) as RemoteActivity & { error?: string }
+    if (!response.ok) {
+      throw new ApiError(value.error || `请求失败（${response.status}）`, response.status)
+    }
+    return { notModified: false, value, etag: response.headers.get('ETag') ?? '' }
   },
 
   /** A prompt into an existing conversation. */

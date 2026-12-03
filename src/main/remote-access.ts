@@ -20,7 +20,7 @@ import type {
   SessionMeta
 } from '@shared/types'
 import { isSideSessionKey, MAX_REMOTE_MESSAGE_CHARS, MAX_REMOTE_SESSION_NAME_CHARS } from '@shared/types'
-import { listSessions, openSessionFile, readSessionConversation } from './sessions'
+import { getSessionRevision, listSessions, openSessionFile, readSessionConversation } from './sessions'
 import type { SessionSupervisor } from './pi/supervisor'
 import type { SettingsStore } from './settings'
 import { properLockfile } from './proper-lockfile'
@@ -60,6 +60,15 @@ const REMOTE_REKEY_WAIT_MS = 15_000
 const MAX_REMOTE_ACTIVITY_WORKSPACES = 24
 /** Runs one `/api/activity` poll returns, newest first. */
 const MAX_REMOTE_ACTIVITY_RUNS = 20
+/**
+ * How long one computed activity answer answers the polls that follow it.
+ *
+ * The phone polls every eight seconds, and the answer costs one `listSessions` per
+ * project (twenty-four of them at the cap). A poll inside this window is answered
+ * from the last answer — the whole body when the client is new, a bare `304` when
+ * it already holds it, which is what an unchanged idle poll is.
+ */
+const ACTIVITY_ANSWER_TTL_MS = 10_000
 /** Cache-Control per file group of the built phone shell (doc §5.1). */
 const REMOTE_UI_NO_STORE = 'no-store'
 const REMOTE_UI_IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
@@ -435,6 +444,8 @@ export class RemoteAccessService {
    * run settles.
    */
   private readonly pendingDialogs = new Map<string, RemoteDialogRequest>()
+  /** The last activity answer, for the polls inside `ACTIVITY_ANSWER_TTL_MS`. */
+  private activityCache: { at: number; signature: string; body: string; etag: string } | null = null
   private readonly activeRekeys = new Set<() => void>()
   private streamBatchTimer: ReturnType<typeof setTimeout> | undefined
   private stateSyncTimer: ReturnType<typeof setTimeout> | undefined
@@ -1103,7 +1114,7 @@ export class RemoteAccessService {
     }
 
     if (request.method === 'GET' && url.pathname === '/api/activity') {
-      await this.sendActivity(response, device.id)
+      await this.sendActivity(request, response, device.id)
       return
     }
 
@@ -1254,6 +1265,15 @@ export class RemoteAccessService {
   private sendJson(response: ServerResponse, status: number, value: unknown): void {
     response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
     response.end(JSON.stringify(value))
+  }
+
+  /** An answer body written as it was cached, with the tag that names it. */
+  private sendJsonBody(response: ServerResponse, status: number, body: string, etag?: string): void {
+    response.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...(etag ? { ETag: etag } : {})
+    })
+    response.end(body)
   }
 
   private requireSameOrigin(request: IncomingMessage): void {
@@ -1442,8 +1462,36 @@ export class RemoteAccessService {
    * sessions cannot be listed is reported empty instead of failing the poll:
    * one unreadable folder is not a reason to hide every other project.
    */
-  private async sendActivity(response: ServerResponse, deviceId: string): Promise<void> {
-    const checkedAt = Date.now()
+  private async sendActivity(
+    request: IncomingMessage,
+    response: ServerResponse,
+    deviceId: string
+  ): Promise<void> {
+    // What the answer depends on, read without listing a project: the session
+    // index's revision, the projects on offer, the runs in flight and the dialogs
+    // waiting. An unchanged signature answers the last answer (or a 304). The tag
+    // kept below is the signature *after* the listing, because the listing is what
+    // fills the index: the poll after it sees that revision and matches.
+    const lookupSignature = this.activitySignature()
+    const now = Date.now()
+    const cached =
+      this.activityCache &&
+      this.activityCache.signature === lookupSignature &&
+      now - this.activityCache.at < ACTIVITY_ANSWER_TTL_MS
+        ? this.activityCache
+        : null
+    if (cached) {
+      this.requireActiveDevice(deviceId)
+      const incoming = typeof request.headers['if-none-match'] === 'string' ? request.headers['if-none-match'] : ''
+      if (incoming && incoming === cached.etag) {
+        response.writeHead(304, { ETag: cached.etag })
+        response.end()
+        return
+      }
+      this.sendJsonBody(response, 200, cached.body, cached.etag)
+      return
+    }
+    const checkedAt = now
     const runs: RemoteActivityRun[] = []
     const workspaces: RemoteWorkspaceActivity[] = []
     const registered = this.registeredWorkspaces().slice(0, MAX_REMOTE_ACTIVITY_WORKSPACES)
@@ -1482,8 +1530,24 @@ export class RemoteAccessService {
       runs: runs.slice(0, MAX_REMOTE_ACTIVITY_RUNS),
       workspaces
     }
+    const signature = this.activitySignature()
+    const body = JSON.stringify(activity)
+    const etag = `"${createHash('sha1').update(signature).update(body).digest('hex').slice(0, 20)}"`
+    this.activityCache = { at: now, signature, body, etag }
     this.requireActiveDevice(deviceId)
-    this.sendJson(response, 200, activity)
+    this.sendJsonBody(response, 200, body, etag)
+  }
+
+  /** What an activity answer depends on, read without listing a project. */
+  private activitySignature(): string {
+    const workspaces = this.registeredWorkspaces().slice(0, MAX_REMOTE_ACTIVITY_WORKSPACES)
+    const running = this.options.supervisor.runningKeys?.() ?? []
+    return [
+      getSessionRevision(),
+      workspaces.map((workspace) => workspace.id).join(','),
+      [...running].sort().join(','),
+      this.pendingDialogs.size
+    ].join('|')
   }
 
   private openEventStream(
