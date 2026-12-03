@@ -442,6 +442,27 @@ above), settled returns to quiet ink, error and aborted keep `CircleAlert` and
 `Ban`. Keep the vocabulary in that one file — no component keeps a second icon
 table. `tests/tool-icons.test.ts` pins the mapping and the wiring.
 
+**The caption under the composer wears one glyph per reading, and only glyphs a
+12px box can carry.** The usage line (`UsageBar`) has no space for a dial: at
+12px `Gauge` reads as a circle with a chip out of it, `Database` as three ridges,
+`Coins` as one blob and `Hash` as a hashtag that names nothing — all of them were
+tried at 12px before being refused. The three marks are `Activity` (turn/step
+counts), `Zap` (the rate) and `Sigma` (the token total). A control's mark is also
+the title glyph of the card it opens (`GenerationPanel`, `UsagePanel`), because a
+trigger and its panel are one vocabulary, exactly as a tool row and its question
+card are; a reading of a different kind from its sibling keeps its own glyph
+inside the control, which is why the rate wears `Zap` and not the control's
+`Activity`. Glyphs take the label ink (`--text-faint`) and the values take
+`--text-secondary`: the mark is a label, the number is the reading. A reading
+with no value keeps its slot and prints its unit (`— tok/s`) rather than
+vanishing — dropping it would shift the centred line the moment a run reported
+its first rate. The context ring draws in a 20-unit box scaled to 12px here, so
+the bar restates its stroke at 1.9 units; at the default 2.4 it painted 1.44px
+and was the heaviest mark on a line of 1px hairlines. `tests/usage-line.test.ts`
+holds the glyph set, the card-title match and the empty-rate treatment, and
+`output/audit/check-usage-bar.mjs` prints the painted result (one row, one
+centre line, equal heights, and the mark each card repeats).
+
 **The question card is the ask-user call's other half, and it wears the same
 drawing.** A docked question (`select` on the composer) carries
 `MessageCircleQuestion` — the same glyph the `desktop_ask_user` tool row wears
@@ -3436,6 +3457,22 @@ sidebar — a conversation that is not mounted has nothing to scroll.
   `sans-serif` already links Chinese to a sans face. Build chosen stacks with
   `uiFontStack()` in `src/renderer/src/lib/ui-font.ts`, never as an inline CSS
   string, and keep `output/audit/ui-font-sweep.mjs` passing.
+- **`stepcode` is StepCode's own pair, and it is spelled out rather than
+  inherited.** StepCode bundles Geist for Latin and lets Chinese fall to whatever
+  PingFang its fallback chain reaches — which only works on a machine where
+  PingFang SC happens to sit ahead of YaHei. The preset names both faces
+  (`'Geist', 'Geist Variable'` then the PingFang family chain) so the same line
+  renders on a machine that has neither. It is the only preset whose Latin face
+  is not installed by the app itself; `Geist` comes from the system, and a
+  machine without it falls through to the CJK/sans net, which is the documented
+  behaviour of every other family in the picker too. `tests/ui-font.test.ts`
+  holds Geist first, PingFang ahead of YaHei, and the generic tail.
+- **The named presets are offered even when the platform font list works.** They
+  are stored as ids (`stepcode`, `sans`, `chinese`, `mono`, `serif`), not as
+  installed family names, so the "System Fonts" list can never contain them; the
+  picker used to push them only when `getSystemFonts()` came back empty, which
+  left all of them unreachable on a machine where it did not. They now render as
+  their own `Presets` group between System default and Recommended.
 - The four text sizes live in `src/shared/font-scale.ts` (12/14/15/16 against
   the 14px body). Stored legacy multipliers are normalized there; use that
   module instead of re-deriving the ratios in a component.
