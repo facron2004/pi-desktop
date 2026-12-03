@@ -3794,6 +3794,8 @@ let sessionListSnapshot: SessionListSnapshot | null = null
 /** How many conversations a listing read, and how many it answered from the snapshot. */
 let sessionListMetaChecks = 0
 let sessionListReused = 0
+/** Folder enumerations a listing ran, for the instruments and the gate. */
+let sessionListScans = 0
 
 /** What the kept listing holds, for diagnostics and the perf gate. */
 export function getSessionListStats(): {
@@ -3801,12 +3803,14 @@ export function getSessionListStats(): {
   sweptAt: number
   metaChecks: number
   reused: number
+  scans: number
 } {
   return {
     entries: sessionListSnapshot?.entries.size ?? 0,
     sweptAt: sessionListSnapshot?.sweptAt ?? 0,
     metaChecks: sessionListMetaChecks,
-    reused: sessionListReused
+    reused: sessionListReused,
+    scans: sessionListScans
   }
 }
 
@@ -3860,6 +3864,7 @@ export async function listSessions(
     : undefined
 
   const sessions = new Map<string, SessionMeta>()
+  sessionListScans += 1
   for (const root of roots) {
     for (const session of await listSessionsInRoot(cwd, root, reuse)) {
       sessions.set(session.key, session.meta)

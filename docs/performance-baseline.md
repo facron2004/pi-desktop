@@ -1051,6 +1051,19 @@ count, and a fork ends the fast path and the file is read whole again. The
 listing after a turn therefore costs what a warm listing costs, and reads no
 file.
 
+**The one enumeration a refresh pays is the contract, not a cost to shave.** A
+refresh that says which file changed still enumerates the project folders (a
+`readdir` each): that is what finds a conversation *another* Pi process created or
+deleted, and `tests/sessions-cache.test.ts` holds it twice ("notices conversations
+added and removed"). Skipping the enumeration for eight seconds was measured as the
+biggest remaining win on this path — 6 000 conversations pay 93–134 ms per refresh
+and most of it is the enumeration — and it was **refused**: both tests failed,
+because a new conversation file would stay invisible until the window expired. The
+instrument now prints the enumeration beside the refresh (`1 folder enumeration`) so
+the cost is named where it is paid, and the gate holds the count. The lever that is
+left for a very large library is the *answer*: the refresh returns every row again
+(≈1.8 MB at 6 000 conversations) where a delta would return the one that changed.
+
 The **conversation** reader grew one too, for the same reason: its
 projection needs the branch's records, not the metadata's count, and the
 appended records carry their own parents — so the chain says whether they

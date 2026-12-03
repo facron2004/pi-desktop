@@ -316,6 +316,8 @@ const large = {
   incrementalReused: largeIncrementalAfter.list.reused - largeIncrementalBefore.list.reused,
   incrementalScans: largeIncrementalAfter.meta.scans - largeIncrementalBefore.meta.scans,
   incrementalListed: largeIncrementalList.length,
+  incrementalFolderScans:
+    largeIncrementalAfter.list.scans - largeIncrementalBefore.list.scans,
   indexedMs: Math.round(largeIndexed),
   indexedBytes: largeSnapshotBytes,
   indexedScans: largeSnapshotAfter.meta.scans - largeSnapshotBefore.meta.scans,
@@ -452,6 +454,14 @@ assert.equal(
   `a refresh read ${large.incrementalMetaChecks} of ${LARGE_COUNT} conversations for one changed file`
 )
 assert.equal(large.incrementalScans, 0, 'the changed conversation must be extended, not parsed again')
+// One enumeration is the contract, not a cost to remove: it is what finds a
+// conversation another Pi process added or deleted. Skipping it for a few seconds
+// was tried and refused by two tests: a refresh must notice both.
+assert.equal(
+  large.incrementalFolderScans,
+  1,
+  `a refresh enumerated the project folders ${large.incrementalFolderScans} times`
+)
 console.log(
   `[session-list] PASS a listing after a turn extends the metadata instead of reading the file ` +
     `(${stats.appends} appends, ${stats.scans} scans), a refresh for one changed file reads ` +
@@ -464,7 +474,8 @@ console.log(
     `${Math.round((snapshot.bytes / 1024))} KB), a launch reads a ${LARGE_COUNT}-conversation library ` +
     `from the saved index in ${large.indexedMs} ms against ${large.coldMs} ms cold ` +
     `(${large.indexedScans} parsed), a refresh of that library for one changed conversation reads ` +
-    `${large.incrementalMetaChecks} in ${large.incrementalMs} ms (warm walk ${large.warmMs} ms), ` +
+    `${large.incrementalMetaChecks} in ${large.incrementalMs} ms (warm walk ${large.warmMs} ms, ` +
+    `${large.incrementalFolderScans} folder enumeration), ` +
     `and a second listing of ${LARGE_COUNT} conversations ` +
     `reads no file and resolves no path (${large.warmMs} ms warm, ${large.coldMs} ms cold)`
 )
