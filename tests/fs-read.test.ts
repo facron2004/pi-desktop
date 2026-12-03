@@ -15,6 +15,7 @@ import {
   resolveWorkspacePath
 } from '../src/main/ipc'
 import type { IpcContext } from '../src/main/ipc'
+import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } from '../src/main/file-search'
 
 test('readBoundedFile reads entire small file without truncation', async () => {
   const temp = realpathSync(os.tmpdir())
@@ -464,5 +465,42 @@ test('openWorkspaceFile with preResolvedRoot keeps containment and rejects escap
     }
   } finally {
     rmSync(parent, { recursive: true, force: true })
+  }
+})
+
+test('listProjectImages takes the walk the file menu already made', async () => {
+  const temp = realpathSync(os.tmpdir())
+  const dir = mkdtempSync(path.join(temp, 'pi-desktop-images-walk-'))
+  try {
+    mkdirSync(path.join(dir, 'pictures', 'deep'), { recursive: true })
+    writeFileSync(path.join(dir, 'pictures', 'one.png'), 'png')
+    writeFileSync(path.join(dir, 'pictures', 'deep', 'two.jpg'), 'jpg')
+    writeFileSync(path.join(dir, 'notes.md'), '# notes\n')
+    invalidateFileSearchWalk()
+
+    // The `@` menu walks the project; the picture page then lists it from that list
+    // instead of reading the directories again.
+    const listed = await searchWorkspaceFiles(dir, '')
+    assert.ok(listed.entries.length >= 3, 'the name walk listed the project')
+    const before = getFileSearchStats()
+    const images = await listProjectImages(dir)
+    const after = getFileSearchStats()
+    assert.equal(after.walks - before.walks, 0, 'the picture listing walked the project again')
+    assert.deepEqual(
+      images.entries.map((entry) => path.basename(entry.path)).sort(),
+      ['one.png', 'two.jpg']
+    )
+    assert.equal(images.truncated, false)
+
+    // Forgetting the list (a project switch) makes it walk, as it always did.
+    invalidateFileSearchWalk()
+    const beforeAlone = getFileSearchStats()
+    const again = await listProjectImages(dir)
+    const afterAlone = getFileSearchStats()
+    assert.equal(afterAlone.walks - beforeAlone.walks, 1, 'a forgotten list did not walk')
+    assert.equal(again.entries.length, 2)
+  } finally {
+    invalidateFileSearchWalk()
+    rmSync(dir, { recursive: true, force: true })
   }
 })

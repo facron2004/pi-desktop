@@ -358,7 +358,6 @@ export async function readBoundedHandle(
   }
 }
 const MAX_SEARCH_RESULTS = 200
-const MAX_SEARCH_DEPTH = 12
 /** The Markdown transcript comes from the renderer; cap what it can write. */
 const MAX_SESSION_MARKDOWN_BYTES = 16 * 1024 * 1024
 /** Bound one directory page so a single folder cannot render an unbounded tree. */
@@ -396,26 +395,6 @@ const latestTextSearches = new WeakMap<object, number>()
 /** The newest image-list walk per window; a workspace change supersedes it. */
 let imageListSequence = 0
 const latestImageLists = new WeakMap<object, number>()
-/** Directories that are never worth walking when searching a project. */
-const SEARCH_SKIP_DIRS = new Set([
-  'node_modules',
-  '.git',
-  '.hg',
-  '.svn',
-  'dist',
-  'build',
-  'out',
-  'coverage',
-  '.next',
-  '.nuxt',
-  '.cache',
-  '.venv',
-  'venv',
-  '__pycache__',
-  '.idea',
-  '.vscode',
-  'target'
-])
 /**
  * Directories the file tree does not walk into.
  *
@@ -706,13 +685,6 @@ const MAX_IMAGE_SCAN_ENTRIES = 100_000
 /** The picture types the viewer can list, taken from the types it can draw. */
 const IMAGE_EXTENSIONS = new Set(Object.keys(IMAGE_MIME).map((extension) => extension.slice(1)))
 
-/**
- * Every picture of one project, in a single walk.
- *
- * The image page used to ask `fs:search` once per extension, which walked the
- * whole project nine times for the same answer. The skip list and the depth
- * cap are the ones the file search uses, so both see the same project.
- */
 const SEARCH_STAT_CONCURRENCY = 16
 const TEXT_SEARCH_CONCURRENCY = 12
 
@@ -736,63 +708,41 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
+/**
+ * Every picture of one project.
+ *
+ * The image page used to ask `fs:search` once per extension, which walked the
+ * whole project nine times for the same answer; it now reads the shared walk
+ * (`file-search.ts`), and takes the list the `@` menu already walked when one is
+ * young — opening the page then pays for the pictures' sizes, not for finding them.
+ * The skip list and the depth cap are the ones the file search uses, so both see
+ * the same project.
+ */
 export async function listProjectImages(
   root: string,
   limit = MAX_IMAGE_RESULTS,
   shouldStop: () => boolean = () => false
 ): Promise<ImageListResult> {
   if (!root) return { entries: [], truncated: false }
-  const base = path.resolve(root)
   const candidates: Array<{ name: string; full: string }> = []
-  let scannedEntries = 0
-  let truncated = false
-
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (shouldStop()) return
-    if (candidates.length >= limit || scannedEntries >= MAX_IMAGE_SCAN_ENTRIES || depth > MAX_SEARCH_DEPTH) {
-      truncated = true
-      return
+  const walked = await walkProjectFiles(
+    root,
+    (file) => {
+      const extension = path.extname(file.name).slice(1).toLowerCase()
+      if (!IMAGE_EXTENSIONS.has(extension)) return true
+      candidates.push({ name: file.name, full: file.full })
+      // The viewer pages through `limit` pictures; more is not worth the walk.
+      return candidates.length < limit
+    },
+    {
+      maxEntries: MAX_IMAGE_SCAN_ENTRIES,
+      superseded: shouldStop,
+      preferKept: true,
+      keep: true
     }
-    let directory
-    try {
-      directory = await opendir(dir)
-    } catch {
-      truncated = true
-      return
-    }
-    try {
-      for await (const entry of directory) {
-        if (shouldStop()) return
-        if (candidates.length >= limit || scannedEntries >= MAX_IMAGE_SCAN_ENTRIES) {
-          truncated = true
-          return
-        }
-        scannedEntries += 1
-        const full = path.join(dir, entry.name)
-        if (entry.isDirectory()) {
-          if (SEARCH_SKIP_DIRS.has(entry.name)) continue
-          if (depth >= MAX_SEARCH_DEPTH) {
-            truncated = true
-            continue
-          }
-          await walk(full, depth + 1)
-          continue
-        }
-        if (!entry.isFile()) continue
-        const extension = path.extname(entry.name).slice(1).toLowerCase()
-        if (!IMAGE_EXTENSIONS.has(extension)) continue
-        candidates.push({ name: entry.name, full })
-        if (candidates.length >= limit) truncated = true
-      }
-    } catch {
-      truncated = true
-    }
-  }
-
-  await walk(base, 0)
-  if (shouldStop()) {
-    return { entries: [], truncated }
-  }
+  )
+  if (shouldStop()) return { entries: [], truncated: walked.truncated }
+  const truncated = walked.truncated || candidates.length >= limit
   const results = await mapWithConcurrency(candidates, SEARCH_STAT_CONCURRENCY, async ({ name, full }): Promise<FileEntry> => {
     let size: number | undefined
     try {

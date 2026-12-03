@@ -76,6 +76,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | re-opening a changed file's diff (nothing changed since) | 358 ms, 2 processes | **2 ms, 0 processes** | **∞** |
 | the `@` menu: five keystrokes after one walk (2 400 files) | ~110 ms each, a walk each | **3–4 ms each, no walk** | **~30x per keystroke** |
 | a text search after an `@` walk (2 400 files) | walked the project again | **no walk; only the files are read** | `file-search.mjs` |
+| the picture page after an `@` walk | walked the project again | **no walk; only the pictures are sized** | `tests/fs-read.test.ts` |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
 it is the path a reader feels first. The instrument that holds it is
@@ -1234,6 +1235,12 @@ for the files' contents, not for finding them. Every file is still opened throug
 the verified gate (`openWorkspaceFile`), so the list is only what to look at, never
 trust. On 2 400 files the instrument reads the text search's walk as **0 walks and
 2 400 files**.
+
+The picture page (`fs:listImages`) is the third reader: it is a filter over the same
+files (by extension), so opening it after an `@` walk pays for the pictures' sizes,
+not for finding them. `tests/fs-read.test.ts` pins that: a name walk, then the
+picture listing with **no walk of its own**; a forgotten list walks again.
+
 
 Instrument: `scripts/perf/file-search.mjs` (2 400 files: the walk, five keystrokes,
 and a forgotten walk). `tests/file-search.test.ts` pins the same counts, the path
