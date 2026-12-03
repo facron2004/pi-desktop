@@ -403,6 +403,14 @@ export function sessionMetrics(
     : null
   // Pair every completed response with its own duration. Session totals can
   // include other branches, a truncated prefix or newer live usage.
+  //
+  // Pi's `durationMs` runs from the request to the end of the response, so this
+  // average is end-to-end: it pays the queue, the prefill and the wait for the
+  // first token again on every answer. On an agentic turn (mostly tool-call
+  // answers of a few hundred tokens) that wait dominates — measured at 29 t/s
+  // for answers under 300 tokens against 115-250 t/s for long ones — which is
+  // why it is the last resort and not the reading. The generation window below
+  // is the answer's own decode time.
   let speedOutput = timedOutput
   let speedMs = timedOutputMs
   for (const [timestamp, duration] of journalSpeedDurations) {
@@ -472,7 +480,12 @@ export function sessionMetrics(
     contextTokens,
     contextWindow,
     contextPercent,
-    tps: averageTps ?? turnTps ?? heldTps,
+    // The answer's own window comes first: it starts at the first streamed
+    // token and ends when the block does, so it measures decoding rather than
+    // the wait in front of it. The end-to-end average is the last resort — a
+    // transcript this app never ran has no window to divide by, and Pi's own
+    // duration is then the only time on record.
+    tps: turnTps ?? heldTps ?? averageTps,
     ttftMs,
     subagentTokens: subagents.tokens,
     subagentCost: subagents.cost ?? null,

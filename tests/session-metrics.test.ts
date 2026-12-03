@@ -530,3 +530,27 @@ test('reopened conversations leave TPS unmeasured when assistant durations are m
   const metrics = sessionMetrics(items, undefined, {})
   assert.equal(metrics.tps, null, 'message timestamps span tool time and cannot prove generation speed')
 })
+
+test('TPS is the answer\'s own window, not the wait in front of it', () => {
+  // One answer that Pi timed at 5s end to end — the queue, the prefill and the
+  // wait for the first token are inside that number — but which streamed its
+  // 200 tokens in 1s once the first one arrived.
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('a1', 200), timestamp: 1_500, durationMs: 5_000 }
+  ]
+  assert.equal(
+    sessionMetrics(items, undefined, { generationMs: 1_000 }).tps,
+    200,
+    'the reading divides by the stream window, not by the request it waited in'
+  )
+  // Dividing by Pi's end-to-end duration instead reads 40 t/s. That is the
+  // number that made an agentic session look three times slower than the same
+  // model run natively: most of its answers are short tool calls, so the wait
+  // in front of each one dominated the average.
+  assert.equal(
+    sessionMetrics(items, undefined, {}).tps,
+    40,
+    'a transcript with no window on record still falls back to Pi\'s duration'
+  )
+})

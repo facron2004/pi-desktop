@@ -1659,12 +1659,24 @@ block of any kind — text, thinking or a tool call — summing the window into
 `toolcall_end`, `message_update:done` or `message_end`). A tool gap between
 answers is not model time. `session-timing.ts` stores per-conversation model
 time, TTFT, generation windows and fallback tool durations.
-`session-metrics.ts` averages output speed by pairing completed assistant usage
-with the corresponding model duration. A locally recorded duration is used
+**Output speed is the answer's own generation window, not the request it waited
+in.** `session-metrics.ts` divides a turn's output tokens by the windows `run`
+summed while that turn streamed (`turnTps`), holds the previous turn's reading
+while the next answer is still arriving (`heldTps`), and only then falls back to
+pairing completed assistant usage with Pi's recorded model duration. Pi's
+`durationMs` runs from the request to the end of the response — the queue, the
+prefill and the wait for the first token are all inside it — so on an agentic
+turn, whose answers are mostly short tool calls, that average reads **29 t/s for
+answers under 300 tokens** where the same model decodes at **115 t/s for long
+answers and 190+ on the longest** (measured over a real 50-answer session). It is
+the fallback for a transcript this app never ran, which has no window to divide
+by. A locally recorded duration is used
 only when its assistant timestamp identifies one unambiguous sample. Older
 records can fall back to the matching turn's generation window. Session token
 totals can cover more history than the timed answers, so the speed calculation
 uses only output from the timed samples.
+`tests/session-metrics.test.ts` pins both readings: the window wins when it
+exists, and Pi's duration is the fallback.
 
 ## The session bar
 
