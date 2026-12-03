@@ -109,9 +109,50 @@ async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS):
   }
 }
 
+/**
+ * The worktree root that contains this directory, found without starting git.
+ *
+ * A directory is in a worktree when it, or one of its parents, holds a `.git`
+ * entry — a directory for an ordinary checkout, a file for a linked worktree or a
+ * submodule. Starting `git rev-parse --show-toplevel` for that answer costs a whole
+ * process (150–200 ms on the developer's machine, measured), and the status read
+ * asked for it on every project switch; a few `stat` calls answer it instead.
+ *
+ * Only the filesystem is consulted: a repository reached through `GIT_DIR` or
+ * `GIT_WORK_TREE` is not found here. Reads use this (`git status` itself says
+ * whether the folder is a repository); writes keep the spawning door below, which
+ * falls back to `rev-parse` for exactly those setups.
+ */
+export async function findGitWorktreeRoot(directory: string): Promise<string | undefined> {
+  if (!directory) return undefined
+  let current: string
+  try {
+    current = await realpath(directory)
+  } catch {
+    current = path.resolve(directory)
+  }
+  // A path's depth is bounded in practice; the loop's own guard is the root.
+  for (let depth = 0; depth < 64; depth += 1) {
+    try {
+      const marker = await stat(path.join(current, '.git'))
+      if (marker.isDirectory() || marker.isFile()) return current
+    } catch {
+      /* not a repository here; look one level up */
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return undefined
+    current = parent
+  }
+  return undefined
+}
+
 /** Porcelain paths are relative to this directory, even when Git ran below it. */
 export async function resolveGitWorktreeRoot(directory: string): Promise<string | undefined> {
   if (!directory) return undefined
+  const found = await findGitWorktreeRoot(directory)
+  if (found) return found
+  // Nothing on disk says this folder is a worktree. Git may still know, through
+  // `GIT_DIR` or a checkout the walk cannot see, so the write path asks it.
   const top = await git(directory, ['rev-parse', '--show-toplevel'])
   const root = top.stdout.replace(/\r?\n$/, '')
   return top.code === 0 && path.isAbsolute(root) ? path.normalize(root) : undefined
@@ -273,7 +314,10 @@ export async function readStatus(root: string): Promise<GitStatus> {
   const task = (async (): Promise<GitStatus> => {
     const [porcelain, worktreeRoot, diffHead] = await Promise.all([
       git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
-      resolveGitWorktreeRoot(root),
+      // The status read does not start git for the root: `git status` above says
+      // whether the folder is a repository at all, and the root only fills the
+      // answer's `root` field. Two processes start here instead of three.
+      findGitWorktreeRoot(root),
       git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--'])
     ])
     if (porcelain.code !== 0) {

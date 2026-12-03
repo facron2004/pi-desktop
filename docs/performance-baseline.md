@@ -100,6 +100,20 @@ Instrument: `scripts/perf/launch-ipc.mjs` (boots the built app on a synthetic
 library and reads the trace). It holds two invariants: no update check runs inside
 the launch window, and the launch's own handlers stay under a loose ceiling.
 
+**The worktree root is found on disk, not by git.** `readStatus` started
+`git rev-parse --show-toplevel` beside its status and numstat commands — three
+processes to answer one question, and on this machine a process start costs
+150–200 ms by itself (`git --version` alone: 134–199 ms). The root is the nearest
+ancestor holding a `.git` entry, so a few `stat` calls answer it: a directory for
+an ordinary checkout, a file for a linked worktree or a submodule. The status read
+now starts **two** processes, and a folder that is not a repository reads
+**168–199 ms against 239–256 ms**. The write path keeps the spawning door as a
+fallback, because a repository reached through `GIT_DIR` is not on disk to find.
+
+`tests/git-status.test.ts` pins the walk: a root, a directory nested three levels
+down, a linked worktree (whose `.git` is a file), and a folder outside any
+repository — which also answers `isRepo: false` without a process.
+
 **One launch is not a number.** The instrument starts the app three times and
 reads the median of the warm ones — the first launch is the cold one (a fresh
 profile, a fresh file cache, Defender looking at every file the app writes),

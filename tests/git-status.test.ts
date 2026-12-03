@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import {
   applyPatch,
   commitWorkingTree,
+  findGitWorktreeRoot,
   formatGitFailure,
   isMissingInHeadError,
   isNotGitRepositoryError,
@@ -363,6 +364,55 @@ test('git error classification distinguishes non-repo folders from operational f
     const brokenDiff = await readFileDiff(root, 'unborn-staged.txt')
     assert.ok(brokenDiff.error, 'failed git show HEAD must surface diff.error instead of an all-added diff')
   } finally {
+    cleanup()
+  }
+})
+
+/**
+ * The worktree root is found on disk, not by starting git.
+ *
+ * A status read used to spawn git rev-parse --show-toplevel for it, which is a
+ * whole process (150-200 ms on the developer machine, measured) on every project
+ * switch. The walk answers it from a few stat calls: a .git directory for an
+ * ordinary checkout, a .git file for a linked worktree, nothing for a folder
+ * that is not in one.
+ */
+test('the worktree root is found by walking up for .git', async () => {
+  const { root, git, cleanup } = fixture()
+  let worktree = ''
+  try {
+    const nested = path.join(root, 'a', 'b', 'c')
+    mkdirSync(nested, { recursive: true })
+    writeFileSync(path.join(root, 'tracked.txt'), 'hello\n')
+    git('add', '.')
+    git('commit', '-qm', 'baseline')
+
+    // The root, its real path, and a directory nested three levels down all
+    // name the same worktree.
+    assert.equal(await findGitWorktreeRoot(root), realpathSync(root))
+    assert.equal(await findGitWorktreeRoot(nested), realpathSync(root))
+
+    // A linked worktree records its git directory in a .git file.
+    worktree = path.join(path.dirname(root), 'pi-desktop-git-wt-' + path.basename(root))
+    git('worktree', 'add', worktree)
+    assert.equal(await findGitWorktreeRoot(worktree), realpathSync(worktree))
+
+    // A folder outside any repository has no root, and the status read says so
+    // without starting a process for it.
+    const outside = path.join(path.dirname(root), 'pi-desktop-git-outside-' + path.basename(root))
+    mkdirSync(outside, { recursive: true })
+    assert.equal(await findGitWorktreeRoot(outside), undefined)
+    const status = await readStatus(outside)
+    assert.equal(status.isRepo, false)
+    rmSync(outside, { recursive: true, force: true })
+  } finally {
+    if (worktree) {
+      try {
+        git('worktree', 'remove', '--force', worktree)
+      } catch {
+        rmSync(worktree, { recursive: true, force: true })
+      }
+    }
     cleanup()
   }
 })
