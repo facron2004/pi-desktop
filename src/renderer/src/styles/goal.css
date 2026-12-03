@@ -333,3 +333,42 @@
     opacity: 1;
   }
 }
+
+/* A running goal is a line that breathes.
+ *
+ * The bar already names its state and ticks the round's clock; what it lacked
+ * was the signal every other live surface in the stream wears — motion that
+ * means the work is still going. The edge itself breathes between the resting
+ * hairline and the accent line, with a soft accent ring lifting on the beat,
+ * on the live dot's own rhythm (1.6s). One motion, on the bar's own edge, and
+ * no word of the objective moves: text that pulses reads as a blinking error.
+ *
+ * A paused or blocked bar holds still — those are states, not work — and an
+ * open editor holds still too, so the field keeps its own surface without a
+ * pulse under the reader's typing. Under `prefers-reduced-motion` the edge
+ * keeps the accent without the pulse, the way the live dot and its halo rest.
+ */
+@keyframes goal-bar-run-breathe {
+  0%,
+  100% {
+    border-color: var(--border);
+    box-shadow: 0 0 0 0 var(--accent-soft);
+  }
+
+  50% {
+    border-color: var(--accent-line);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+}
+
+.goal-bar[data-status='active'] .goal-bar__inner:not([data-editing='true']) {
+  animation: goal-bar-run-breathe 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goal-bar[data-status='active'] .goal-bar__inner:not([data-editing='true']) {
+    animation: none;
+    border-color: var(--accent-line);
+    box-shadow: 0 0 0 1px var(--accent-soft);
+  }
+}
