@@ -26,15 +26,23 @@ export function projectIconColor(color: string | undefined): ProjectIconColor {
     : DEFAULT_PROJECT_ICON_COLOR
 }
 
+const graphemeSegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
 /**
  * The emoji a project wears, or undefined when it wears the folder icon.
  *
- * An emoji that is not a single character cannot be rendered in the badge, so
- * it is treated as no icon at all.
+ * A valid emoji is a single visual grapheme cluster (including variation
+ * selectors, ZWJ sequences, keycaps, and regional-indicator flags), never
+ * plain ASCII, control characters, or multi-grapheme text.
  */
 export function projectIconEmoji(icon: string | undefined): string | undefined {
   if (!icon) return undefined
   const trimmed = icon.trim()
-  if (!trimmed) return undefined
-  return [...trimmed].length === 1 ? trimmed : undefined
+  if (!trimmed || trimmed.length > 32) return undefined
+  if (/[\p{Cc}\p{Cs}]/u.test(trimmed)) return undefined
+  if (/^[\u0020-\u007e]+$/.test(trimmed)) return undefined
+  const iterator = graphemeSegmenter.segment(trimmed)[Symbol.iterator]()
+  const first = iterator.next()
+  if (first.done) return undefined
+  return iterator.next().done ? trimmed : undefined
 }

@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from 'react'
-import { ChevronRight, CircleAlert } from 'lucide-react'
+import { Ban, ChevronRight, CircleAlert } from 'lucide-react'
 import type { ToolItem } from '../lib/thread'
 import { describeTool } from '../lib/tools'
 import { toneIconOf } from '../lib/tool-icons'
@@ -56,7 +56,12 @@ export const ProcessTrail = memo(function ProcessTrail({
   // The head wears the glyph of the work the batch is mostly made of: a pen
   // for edits, a prompt for commands, a page for reads, a magnifier for
   // searches — the group is findable by shape before its label is read.
-  const Icon = status === 'error' ? CircleAlert : toneIconOf(activity.tone)
+  const Icon =
+    status === 'error'
+      ? CircleAlert
+      : status === 'aborted'
+        ? Ban
+        : toneIconOf(activity.tone)
   const label = status !== activity.status ? t('Working…') : activity.label
   const stateLabel = status === 'aborted' ? t('Stopped') : status === 'proposed' ? t('Not run') : ''
 
