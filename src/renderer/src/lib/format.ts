@@ -87,6 +87,16 @@ export function formatDateTime(timestamp: number | undefined, language: AppLangu
   })
 }
 
+/** The compact numeric timestamp used by a conversation hover card: `2026-12-2 19:56`. */
+export function formatSessionTimestamp(timestamp: number | undefined): string {
+  if (!timestamp) return ''
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return ''
+  const hour = String(date.getHours()).padStart(2, '0')
+  const minute = String(date.getMinutes()).padStart(2, '0')
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${hour}:${minute}`
+}
+
 export function formatRelativeTime(timestamp: number | undefined, language: AppLanguage = 'en'): string {
   if (!timestamp) return ''
   const delta = Date.now() - timestamp

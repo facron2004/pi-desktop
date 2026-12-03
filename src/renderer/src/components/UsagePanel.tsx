@@ -34,7 +34,12 @@ export function UsagePanel({
             <Database size={14} aria-hidden="true" />
             {t('Token usage')}
           </span>
-          <span title={t(hasLiveStats ? 'From the live session' : 'Estimated from the transcript')}>
+          <span
+            title={[
+              t(hasLiveStats ? 'From the live session' : 'Estimated from the transcript'),
+              metrics.subagentTaskCount > 0 ? t('Includes subagents') : ''
+            ].filter(Boolean).join(' · ')}
+          >
             <strong>{metrics.totalTokens.toLocaleString()}</strong> tok
           </span>
         </div>
@@ -58,20 +63,6 @@ export function UsagePanel({
           <span>{t('Output')}</span>
           <span>{formatExactTokens(metrics.outputTokens)}</span>
         </div>
-        {/* A child is its own Pi process, so this reading is not part of the
-            token totals above; mixing them would distort the cache hit rate. */}
-        {metrics.subagentTaskCount > 0 && (
-          <div
-            className="usage-panel__row"
-            title={t('Tokens spent by subagents, separate from this conversation')}
-          >
-            <span>{t('Subagents')}</span>
-            <span>
-              {formatExactTokens(metrics.subagentTokens)}
-              {metrics.subagentCost !== null ? ` · $${metrics.subagentCost.toFixed(4)}` : ''}
-            </span>
-          </div>
-        )}
       </div>
     </div>
   )

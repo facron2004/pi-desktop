@@ -45,6 +45,33 @@ jobs:
       - name: 单元测试
         run: npm test
 
+  # The performance gate. The measurements behind it are in
+  # docs/performance-baseline.md; each check is a structural assertion where one
+  # is possible, and a generous budget where only a number can be measured, so
+  # a busy runner does not fail the build. It catches a regression that no unit
+  # test can see: a library that drifted back into the first screen's wait, a
+  # transcript walk that grew past linear, a snapshot that stopped parsing
+  # cheaply.
+  perf:
+    name: 性能闸门
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 准备 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 性能闸门
+        run: npm run perf
+
   # The unit suites cannot see the DOM, CSS or geometry rules AGENTS.md leans
   # on; tests/ui-regressions.mjs drives the real renderer with an isolated
   # profile. It found a regression in the image preview and a byte-order mark
@@ -73,3 +100,9 @@ jobs:
       # renderer; PI_DESKTOP_USER_DATA points the run at a throwaway profile.
       - name: 真实渲染器验收
         run: npm run test:ui
+
+      # The same build, measured: a long conversation may not render the whole
+      # transcript on its first paint, and a turn may not get heavier. Both
+      # are node counts, so they do not move with the runner's load.
+      - name: 长会话渲染闸门
+        run: node scripts/perf/long-session.mjs

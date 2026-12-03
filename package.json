@@ -1,6 +1,6 @@
 {
   "name": "pi-desktop",
-  "version": "0.11.29",
+  "version": "0.12.0",
   "description": "Pi Desktop — a native GUI for the Pi coding agent",
   "main": "./out/main/index.js",
   "author": "Facron",
@@ -39,10 +39,14 @@
     "lint:repo": "node scripts/lint.mjs",
     "lint:eslint": "eslint .",
     "icon": "node scripts/run-electron.mjs scripts/make-icon.mjs",
+    "icon:remote": "node scripts/run-electron.mjs scripts/make-remote-icons.mjs",
+    "remote:preview": "node scripts/remote-preview.mjs",
     "installer-art": "node scripts/make-installer-art.mjs",
     "dist": "node scripts/build-lock.mjs dist",
     "dist:dir": "node scripts/build-lock.mjs dist:dir",
     "test": "node tests/run.mjs",
+    "perf": "node scripts/perf/run.mjs",
+    "perf:launch": "node scripts/perf/boot-window.mjs && node scripts/perf/session-scan.mjs",
     "test:e2e": "node scripts/build-lock.mjs test:e2e",
     "test:ui": "node scripts/build-lock.mjs test:ui"
   },

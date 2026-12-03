@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import fsPromises, { open, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -13,7 +13,10 @@ import {
   encodeWorkspaceDir,
   forgetSessionSearchIndex,
   getAggregatedUsage,
+  getSessionConversationCacheStats,
+  getSessionMetaCacheStats,
   getSessionSearchIndexCacheStats,
+  getSessionSearchTextCacheStats,
   getUsageCacheStats,
   getSessionCacheSize,
   getSessionMeta,
@@ -1363,6 +1366,316 @@ test('searchSessions: a long session is searchable through its index', async () 
       else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
     }
   } finally {
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('an append that cannot be trusted is read again instead of believed', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-append-untrusted-'))
+  const file = path.join(root, 'untrusted.jsonl')
+  const message = (id: string, parentId: string | null, role: string, content: string): string =>
+    JSON.stringify({
+      type: 'message',
+      id,
+      parentId,
+      timestamp: new Date().toISOString(),
+      message: { role, content }
+    })
+  const write = (extra: string): void => {
+    writeFileSync(
+      file,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: 'untrusted', cwd: 'C:/proj' }),
+        message('u-1', null, 'user', 'the first question'),
+        message('a-1', 'u-1', 'assistant', 'the first answer')
+      ].join('\n') + '\n' + extra,
+      'utf8'
+    )
+  }
+
+  try {
+    clearSessionCache()
+    write('')
+    assert.equal((await getSessionMeta(file, root, root, true))?.messageCount, 2)
+    assert.equal((await readSessionConversation(file)).messages.length, 2)
+    const before = getSessionMetaCacheStats()
+
+    // A record that is not JSON cannot be read, so the file is read again
+    // rather than believed.
+    write('{ this is not a record\n' + message('u-2', 'a-1', 'user', 'the second question') + '\n')
+    const afterCorrupt = await getSessionMeta(file, root, root, true)
+    assert.equal(afterCorrupt?.messageCount, 3, 'the unreadable record is skipped, the rest is counted')
+    assert.ok(
+      getSessionMetaCacheStats().scans > before.scans,
+      'a record that cannot be read ends the fast path'
+    )
+    const projected = await readSessionConversation(file)
+    assert.equal(projected.messages.length, 3, 'the unreadable record is not in the projection')
+
+    // A file that was replaced by another one is a different conversation,
+    // whatever its name.
+    clearSessionCache()
+    write(message('u-9', null, 'user', 'a different conversation') + '\n')
+    const replaced = await getSessionMeta(file, root, root, true)
+    assert.equal(replaced?.messageCount, 1, 'the replaced file is read as it is')
+    assert.equal(replaced?.id, 'untrusted')
+  } finally {
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a conversation read extends with the records Pi appended', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-conversation-append-'))
+  const file = path.join(root, 'appended.jsonl')
+  const message = (id: string, parentId: string | null, role: string, content: string): string =>
+    JSON.stringify({
+      type: 'message',
+      id,
+      parentId,
+      timestamp: new Date().toISOString(),
+      message: { role, content }
+    })
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'appended', cwd: 'C:/proj' }),
+      message('u-1', null, 'user', 'the first question'),
+      message('a-1', 'u-1', 'assistant', 'the first answer')
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  try {
+    clearSessionCache()
+    const first = await readSessionConversation(file)
+    assert.equal(first.messages.length, 2, 'the first read projects the branch')
+    const afterFirst = getSessionConversationCacheStats()
+    assert.equal(afterFirst.reads, 1, 'the first read read the file')
+
+    // Pi appends a turn: the same branch, one more message.
+    appendFileSync(file, message('u-2', 'a-1', 'user', 'the second question') + '\n', 'utf8')
+    const second = await readSessionConversation(file)
+    assert.equal(second.messages.length, 3, 'the appended message extends the projection')
+    assert.equal(second.messages[2]?.content, 'the second question')
+    const afterAppend = getSessionConversationCacheStats()
+    assert.equal(afterAppend.appends, afterFirst.appends + 1, 'the appended record took the append path')
+    assert.equal(afterAppend.reads, afterFirst.reads, 'the file was not read again')
+
+    // A fork hangs its first record on an older entry: the branch changes,
+    // so the projection has to come from the file again.
+    appendFileSync(file, message('u-3', 'u-1', 'user', 'a forked question') + '\n', 'utf8')
+    const forked = await readSessionConversation(file)
+    assert.equal(forked.messages.length, 2, 'the fork is the branch now')
+    assert.equal(forked.messages[1]?.content, 'a forked question')
+    const afterFork = getSessionConversationCacheStats()
+    assert.equal(afterFork.reads, afterAppend.reads + 1, 'a fork reads the file again')
+  } finally {
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('session metadata extends with the records Pi appended, and a fork falls back to a full scan', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-session-append-'))
+  const folder = path.join(root, '--C--proj--')
+  mkdirSync(folder)
+  const file = path.join(folder, 'appended.jsonl')
+  const message = (id: string, parentId: string | null, role: string, content: string): string =>
+    JSON.stringify({
+      type: 'message',
+      id,
+      parentId,
+      timestamp: new Date().toISOString(),
+      message: { role, content }
+    })
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'appended', cwd: 'C:/proj' }),
+      message('u-1', null, 'user', 'the first question'),
+      message('a-1', 'u-1', 'assistant', 'the first answer')
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  try {
+    clearSessionCache()
+    const first = await getSessionMeta(file, root, root, true)
+    assert.equal(first?.messageCount, 2, 'the first scan counts the branch')
+    const afterFirst = getSessionMetaCacheStats()
+    assert.equal(afterFirst.scans, 1, 'the first read scanned the file')
+
+    // Pi appends a turn: the same branch, two more records.
+    appendFileSync(
+      file,
+      message('u-2', 'a-1', 'user', 'the second question') + '\n' +
+        message('a-2', 'u-2', 'assistant', 'the second answer') + '\n',
+      'utf8'
+    )
+    const second = await getSessionMeta(file, root, root, true)
+    assert.equal(second?.messageCount, 4, 'the appended records extend the count')
+    assert.equal(second?.preview, 'the first question', 'the first prompt is still the preview')
+    assert.equal(second?.id, 'appended')
+    const afterAppend = getSessionMetaCacheStats()
+    assert.equal(afterAppend.appends, afterFirst.appends + 1, 'the appended records took the append path')
+    assert.equal(afterAppend.scans, afterFirst.scans, 'the file was not read again')
+
+    // A fork hangs its first record on an older entry: the branch changes,
+    // so the count has to come from the file again.
+    appendFileSync(
+      file,
+      message('u-3', 'u-1', 'user', 'a forked question') + '\n' +
+        message('a-3', 'u-3', 'assistant', 'a forked answer') + '\n',
+      'utf8'
+    )
+    const forked = await getSessionMeta(file, root, root, true)
+    assert.equal(forked?.messageCount, 3, 'the fork is the branch now')
+    const afterFork = getSessionMetaCacheStats()
+    assert.equal(afterFork.scans, afterAppend.scans + 1, 'a fork reads the file again')
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('searchSessions: the kept text answers the next query without reading the file again', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-search-kept-text-'))
+  const folder = path.join(root, '--C--proj--')
+  mkdirSync(folder)
+  const file = path.join(folder, 'kept.jsonl')
+  const message = (id: string, text: string): string =>
+    JSON.stringify({
+      type: 'message',
+      id,
+      parentId: null,
+      message: { role: 'user', content: text, timestamp: 100 }
+    })
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'kept', cwd: 'C:/proj' }),
+      message('kept-1', 'the cachemark sits in this prompt')
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  try {
+    const first = await searchSessions('cachemark', 10)
+    assert.equal(first.length, 1, 'the first query finds the message')
+    assert.equal(first[0]?.sessionId, 'kept')
+    assert.equal(first[0]?.messageIndex, 1)
+    const afterFirst = getSessionSearchTextCacheStats()
+    assert.equal(afterFirst.entries, 1, 'the conversation is kept for the next query')
+    assert.ok(afterFirst.estimatedBytes > 0, 'the kept text is counted')
+
+    const second = await searchSessions('cachemark', 10)
+    assert.equal(second.length, 1, 'the second query finds the same message')
+    assert.equal(second[0]?.snippet, first[0]?.snippet)
+    assert.equal(second[0]?.messageIndex, first[0]?.messageIndex)
+    assert.equal(
+      getSessionSearchTextCacheStats().reads,
+      afterFirst.reads,
+      'the second query answered from the kept text instead of reading the file'
+    )
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('searchSessions: a conversation that changed is read again', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-search-kept-changed-'))
+  const folder = path.join(root, '--C--proj--')
+  mkdirSync(folder)
+  const file = path.join(folder, 'grew.jsonl')
+  const message = (id: string, text: string): string =>
+    JSON.stringify({
+      type: 'message',
+      id,
+      parentId: null,
+      message: { role: 'user', content: text, timestamp: 100 }
+    })
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'grew', cwd: 'C:/proj' }),
+      message('grew-1', 'the first prompt')
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  try {
+    assert.equal((await searchSessions('first prompt', 10)).length, 1)
+    const reads = getSessionSearchTextCacheStats().reads
+
+    // The conversation grew: the kept text belongs to the file as it was, so
+    // the file is read again and the new message is found.
+    writeFileSync(
+      file,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: 'grew', cwd: 'C:/proj' }),
+        message('grew-1', 'the first prompt'),
+        message('grew-2', 'a second prompt with another mark')
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    const grown = await searchSessions('another mark', 10)
+    assert.equal(grown.length, 1, 'the message appended after the kept text is found')
+    assert.equal(grown[0]?.messageIndex, 2)
+    assert.equal(getSessionSearchTextCacheStats().reads, reads + 1, 'the changed conversation was read again')
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('searchSessions: clearing the session cache drops the kept text', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-search-kept-cleared-'))
+  const folder = path.join(root, '--C--proj--')
+  mkdirSync(folder)
+  const file = path.join(folder, 'cleared.jsonl')
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'cleared', cwd: 'C:/proj' }),
+      JSON.stringify({
+        type: 'message',
+        id: 'cleared-1',
+        parentId: null,
+        message: { role: 'user', content: 'a mark to keep', timestamp: 100 }
+      })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  try {
+    assert.equal((await searchSessions('mark to keep', 10)).length, 1)
+    assert.equal(getSessionSearchTextCacheStats().entries, 1)
+    // A removed conversation must not leave its text behind.
+    invalidateSessionCache(file)
+    assert.equal(getSessionSearchTextCacheStats().entries, 0, 'the removed conversation left no text behind')
+    clearSessionCache()
+    assert.equal(getSessionSearchTextCacheStats().entries, 0, 'the kept text goes with the cache')
+    assert.equal(getSessionSearchTextCacheStats().reads, 0)
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
     clearSessionCache()
     rmSync(root, { recursive: true, force: true })
   }

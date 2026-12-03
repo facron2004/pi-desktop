@@ -1,0 +1,339 @@
+/*
+ * What the three bottom sheets put inside their body.
+ *
+ * `.m-sheet`, `.m-sheet__card`, `__head` and `__body` belong to shell.css — the
+ * card is the scroller and it already pads for the home indicator. Everything
+ * here is content: a connection summary, a row of actions, an inline
+ * confirmation, numbered install steps and the rename field. Every colour,
+ * radius and space is a token from tokens.css.
+ */
+
+/* --------------------------------------------------------- device sheet -- */
+
+.m-sheet__stat {
+  display: flex;
+  align-items: center;
+  gap: var(--m-sp-3);
+  padding: var(--m-sp-3);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-r-2);
+  background: var(--m-bg-sunken);
+}
+
+.m-sheet__stat .m-dot {
+  flex: 0 0 auto;
+}
+
+.m-sheet__stat-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.m-sheet__stat-title {
+  color: var(--m-text);
+  font-size: var(--m-fs-title);
+  font-weight: 600;
+}
+
+.m-sheet__stat-sub {
+  overflow: hidden;
+  color: var(--m-text-dim);
+  font-size: var(--m-fs-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-sheet__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--m-sp-2);
+  margin: var(--m-sp-4) 0 0;
+  padding: 0;
+}
+
+.m-sheet__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--m-sp-3);
+  min-height: 24px;
+}
+
+.m-sheet__row dt {
+  flex: 0 0 auto;
+  color: var(--m-text-dim);
+  font-size: var(--m-fs-caption);
+}
+
+.m-sheet__row dd {
+  overflow: hidden;
+  min-width: 0;
+  margin: 0;
+  color: var(--m-text);
+  font-size: var(--m-fs-body);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-sheet__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--m-sp-2);
+  margin-top: var(--m-sp-4);
+}
+
+/* ------------------------------------------------------------- buttons -- */
+
+.m-sheet__action {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--m-sp-2);
+  min-height: var(--m-tap);
+  padding: 0 var(--m-sp-3);
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-r-2);
+  background: var(--m-bg-elev);
+  color: var(--m-text);
+  font: inherit;
+  font-size: var(--m-fs-body);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.m-sheet__action:active:not(:disabled) {
+  background: var(--m-bg-sunken);
+}
+
+.m-sheet__action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.m-sheet__action svg {
+  flex: 0 0 auto;
+}
+
+.m-sheet__action--primary {
+  border-color: transparent;
+  background: var(--m-accent);
+  color: var(--m-accent-ink);
+  font-weight: 600;
+}
+
+.m-sheet__action--primary:active:not(:disabled) {
+  background: var(--m-accent);
+  opacity: 0.86;
+}
+
+.m-sheet__action--danger {
+  border-color: var(--m-danger);
+  background: transparent;
+  color: var(--m-danger);
+}
+
+/* The second tap of the two-step unpair, on the confirm block's own surface. */
+.m-sheet__confirm-danger {
+  border-color: var(--m-danger);
+  background: var(--m-danger);
+  color: var(--m-bg);
+  font-weight: 600;
+}
+
+.m-sheet__confirm-danger:active:not(:disabled) {
+  background: var(--m-danger);
+  opacity: 0.86;
+}
+
+/* ------------------------------------------------- inline confirmation -- */
+
+.m-sheet__confirm {
+  margin-top: var(--m-sp-3);
+  padding: var(--m-sp-3);
+  border: 1px solid var(--m-danger);
+  border-radius: var(--m-r-2);
+  background: var(--m-bg-sunken);
+}
+
+.m-sheet__confirm p {
+  margin: 0 0 var(--m-sp-3);
+  color: var(--m-text);
+  font-size: var(--m-fs-body);
+  line-height: 1.5;
+}
+
+.m-sheet__confirm-actions {
+  display: flex;
+  gap: var(--m-sp-2);
+}
+
+.m-sheet__confirm-actions > * {
+  flex: 1 1 0;
+}
+
+/* ------------------------------------------------------- warning / note -- */
+
+.m-sheet__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--m-sp-2);
+  margin: var(--m-sp-4) 0 0;
+  color: var(--m-text-dim);
+  font-size: var(--m-fs-caption);
+  line-height: 1.5;
+}
+
+.m-sheet__warn svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--m-warn);
+}
+
+.m-sheet__note {
+  margin: var(--m-sp-3) 0 0;
+  color: var(--m-text-dim);
+  font-size: var(--m-fs-caption);
+  line-height: 1.6;
+}
+
+.m-sheet__note--center {
+  text-align: center;
+}
+
+/* -------------------------------------------------------- install sheet -- */
+
+.m-sheet__install {
+  display: flex;
+  flex-direction: column;
+  gap: var(--m-sp-3);
+}
+
+.m-sheet__badge {
+  display: grid;
+  place-items: center;
+  width: var(--m-tap);
+  height: var(--m-tap);
+  margin: var(--m-sp-2) auto 0;
+  border-radius: var(--m-r-full);
+  background: var(--m-bg-sunken);
+  color: var(--m-ok);
+}
+
+.m-sheet__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--m-sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: m-step;
+}
+
+.m-sheet__step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--m-sp-3);
+  color: var(--m-text);
+  font-size: var(--m-fs-body);
+  line-height: 1.5;
+  counter-increment: m-step;
+}
+
+.m-sheet__step::before {
+  content: counter(m-step);
+  display: grid;
+  flex: 0 0 22px;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: var(--m-r-full);
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+  font-size: var(--m-fs-caption);
+  font-weight: 600;
+}
+
+/* -------------------------------------------------- session-actions sheet -- */
+
+.m-sheet__menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--m-sp-1);
+}
+
+.m-sheet__menu-button {
+  display: flex;
+  align-items: center;
+  gap: var(--m-sp-3);
+  width: 100%;
+  min-height: var(--m-tap);
+  padding: 0 var(--m-sp-2);
+  border: 0;
+  border-radius: var(--m-r-1);
+  background: transparent;
+  color: var(--m-text);
+  font: inherit;
+  font-size: var(--m-fs-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.m-sheet__menu-button:active {
+  background: var(--m-bg-sunken);
+}
+
+.m-sheet__menu-button svg {
+  flex: 0 0 auto;
+  color: var(--m-text-dim);
+}
+
+.m-sheet__menu-button--danger {
+  color: var(--m-danger);
+}
+
+.m-sheet__menu-button--danger svg {
+  color: var(--m-danger);
+}
+
+.m-sheet__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--m-sp-2);
+}
+
+.m-sheet__label {
+  color: var(--m-text-dim);
+  font-size: var(--m-fs-caption);
+}
+
+.m-sheet__input {
+  width: 100%;
+  min-height: var(--m-tap);
+  padding: 0 var(--m-sp-3);
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-r-2);
+  outline: none;
+  background: var(--m-bg-sunken);
+  color: var(--m-text);
+  font: inherit;
+  /* 16px keeps iOS from zooming the sheet into the field. */
+  font-size: 16px;
+}
+
+.m-sheet__input:focus {
+  border-color: var(--m-accent);
+}
+
+/* ---------------------------------------------------------- reduced motion -- */
+
+@media (prefers-reduced-motion: reduce) {
+  .m-sheet__action {
+    transition: none;
+  }
+}

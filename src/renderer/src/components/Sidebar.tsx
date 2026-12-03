@@ -30,8 +30,8 @@ import { useAppStore } from '../store/useAppStore'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { archiveSessionKey } from '@shared/session-archive'
 import { isSideSessionKey, MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
-import type { AppLanguage, ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
-import { formatBytes, formatDateTime, formatRelativeTime } from '../lib/format'
+import type { ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
+import { formatBytes, formatDateTime, formatRelativeTime, formatSessionTimestamp } from '../lib/format'
 import { normalisePathKey, samePath } from '../lib/path'
 import { collectProjects, sortProjects, type Project } from '../lib/projects'
 import { filterByArchive, flatSessions, groupArchivedByProject, projectDepths, sortByMode } from '../lib/sidebar-view'
@@ -1213,7 +1213,6 @@ export const Sidebar = memo(function Sidebar({
         renaming={renaming === session.file}
         draft={renaming === session.file ? draft : ''}
         project={showProject && session.cwd ? basename(session.cwd) : undefined}
-        language={language}
         onSelect={handleSelectSession}
         onStartRename={handleStartRename}
         onRenameDraft={setDraft}
@@ -2536,7 +2535,6 @@ interface SessionRowProps {
   draft: string
   /** The project the conversation belongs to, when it is pinned. */
   project?: string
-  language: AppLanguage
   onSelect: (session: ConversationRow) => void
   onStartRename: (session: ConversationRow) => void
   onRenameDraft: (value: string) => void
@@ -2558,7 +2556,6 @@ const SessionRow = memo(function SessionRow({
   renaming,
   draft,
   project,
-  language,
   onSelect,
   onStartRename,
   onRenameDraft,
@@ -2579,31 +2576,20 @@ const SessionRow = memo(function SessionRow({
     })
   }, [])
   const title = session.name || session.preview || t('Untitled session')
-  // What the row cannot say in one line: when the conversation was started,
-  // which project folder it belongs to, and how it is doing right now.
-  const tipRows = useCallback((): SidebarTipRow[] => {
-    const status =
-      indicator === 'needs-input'
-        ? t('Waiting for your answer')
-        : indicator === 'error'
-          ? t('The last run failed')
-          : indicator === 'unread'
-            ? t('Unread')
-            : running
-              ? t('Running')
-              : t('Idle')
-    return [
-      { label: t('Created'), value: formatDateTime(session.createdAt, language) || '—' },
-      // The folder the agent runs in, never the JSONL file Pi keeps under its
-      // own session storage: the path answers "where does this work live", not
-      // "where is the transcript cached".
-      { label: t('Path'), value: session.cwd || t('No project'), path: true },
-      { label: t('Status'), value: status },
-      // A conversation pinned out of its project is the only row whose project
-      // is not obvious from its surroundings, so only that one names it.
-      ...(project ? [{ label: t('Project'), value: project }] : [])
-    ]
-  }, [indicator, language, project, running, session.createdAt, session.cwd, t])
+  // The hover card mirrors the conversation card: when it started and the
+  // project it belongs to. The row itself already carries the live status.
+  const tipRows = useCallback((): SidebarTipRow[] => [
+    {
+      label: t('Created'),
+      value: formatSessionTimestamp(session.createdAt ?? session.updatedAt) || '—',
+      icon: 'clock'
+    },
+    {
+      label: t('Project'),
+      value: project || (session.cwd ? basename(session.cwd) : t('No project')),
+      icon: 'folder'
+    }
+  ], [project, session.createdAt, session.cwd, session.updatedAt, t])
   return (
     <div
       className="session-item"
@@ -2619,6 +2605,7 @@ const SessionRow = memo(function SessionRow({
           anchor={tip.tip.anchor}
           title={title}
           rows={tip.tip.payload}
+          variant="conversation"
           onDismiss={tip.dismiss}
         />
       ) : null}
@@ -2815,7 +2802,6 @@ const SessionRowItem = memo(function SessionRowItem({
   renaming,
   draft,
   project,
-  language,
   onSelect,
   onStartRename,
   onRenameDraft,
@@ -2863,7 +2849,6 @@ const SessionRowItem = memo(function SessionRowItem({
       renaming={renaming}
       draft={draft}
       project={project}
-      language={language}
       onSelect={onSelect}
       onStartRename={onStartRename}
       onRenameDraft={onRenameDraft}

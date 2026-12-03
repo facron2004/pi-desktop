@@ -6,12 +6,25 @@ import type {
 } from '@shared/types'
 import type { ThreadItem, ToolItem } from './thread'
 
+/** The four token kinds a child reports, kept apart so a parent can total them. */
+export interface SubagentTokenUsage {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+}
+
 export interface SubagentTreeTask extends Omit<SubagentTaskProgress, 'status'> {
   id: string
   status: SubagentTaskStatus | 'proposed' | 'dispatched'
   source?: 'swarm'
   /** Token usage the child reported, for the compact row metrics. */
   tokens?: number
+  /**
+   * The same reading split by kind. The conversation's usage card folds these
+   * into its own rows, so a subagent is not a second, unaddable number.
+   */
+  tokenUsage?: SubagentTokenUsage
   cost?: number
 }
 
@@ -135,6 +148,17 @@ export function subagentCallOf(item: ToolItem): SubagentCall {
         finishedAt: time(result.finishedAt) ?? (status === 'aborted' ? item.finishedAt : undefined),
         tokens: usage.input !== undefined || usage.output !== undefined
           ? numberOf(usage.input) + numberOf(usage.output) + numberOf(usage.cacheRead) + numberOf(usage.cacheWrite)
+          : undefined,
+        tokenUsage: usage.input !== undefined ||
+          usage.output !== undefined ||
+          usage.cacheRead !== undefined ||
+          usage.cacheWrite !== undefined
+          ? {
+              input: numberOf(usage.input),
+              output: numberOf(usage.output),
+              cacheRead: numberOf(usage.cacheRead),
+              cacheWrite: numberOf(usage.cacheWrite)
+            }
           : undefined,
         cost: typeof usage.cost === 'number' ? usage.cost : undefined,
         messages: Array.isArray(result.messages) ? result.messages as AgentMessage[] : undefined,

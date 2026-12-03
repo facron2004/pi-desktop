@@ -1,0 +1,385 @@
+/**
+ * One live conversation at a time, and it has to survive a phone.
+ *
+ * A mobile browser stops running a backgrounded page: it throttles timers, then
+ * freezes the tab, then drops the socket without telling anyone. So the stream
+ * here is written the way a phone behaves rather than the way a desktop does:
+ *
+ * - The stream registers before the snapshot is read, and frames that arrive
+ *   meanwhile are buffered and replayed over it. A delta can therefore never be
+ *   lost between the two, and the snapshot can never overwrite a frame the phone
+ *   already drew.
+ * - A failed connection keeps the transcript on screen. Losing the network is
+ *   not a failed run and must not blank the conversation.
+ * - The retry delay backs off to ten seconds and is skipped when the tab becomes
+ *   visible again, because a reader who just unlocked their phone should not
+ *   wait out a backoff timer they never saw.
+ * - A stream that went quiet while the tab was hidden is abandoned on resume: a
+ *   frozen socket does not error, it simply stops, and the watchdog below is the
+ *   only thing that notices.
+ */
+import { useEffect } from 'react'
+import type { PiEvent, RemoteDialogRequest } from '@shared/types'
+import { applyEventBatch } from '@renderer/lib/thread'
+import { beginStream } from '@renderer/lib/stream-events'
+import { api, ApiError, openEventStream, type SessionDetail } from './api'
+import { conversationKey, useAppStore, type ConversationState } from './store'
+import { restoreRemoteSessionItems } from '../session-state'
+
+const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000]
+const MAX_RETRY_DELAY_MS = 10_000
+/** How long a live stream may stay silent before a resume forces a reconnect. */
+const STALE_STREAM_MS = 45_000
+const SNAPSHOT_REFRESH_MS = 250
+
+interface PendingEvent {
+  event: PiEvent
+  context: { sessionKey: string }
+}
+
+function parseFrame(frame: string): PiEvent | null {
+  const data = frame
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trimStart())
+    .join('\n')
+  if (!data) return null
+  try {
+    return JSON.parse(data) as PiEvent
+  } catch {
+    return null
+  }
+}
+
+export function useConversationStream(workspaceId: string | null, sessionId: string | null): void {
+  const token = useAppStore((state) => state.token)
+
+  useEffect(() => {
+    if (!token || !workspaceId || !sessionId) return
+    const key = conversationKey(workspaceId, sessionId)
+    const workspace = workspaceId
+    const session = sessionId
+    const initial = useAppStore.getState()
+    initial.ensureConversation(key)
+    initial.markConversationRead(workspace, session)
+
+    const controller = new AbortController()
+    const pending: PendingEvent[] = []
+    let frameHandle: number | null = null
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let retryDelay = 0
+    let lastActivityAt = Date.now()
+    let live = false
+    let waking: (() => void) | null = null
+    const streamContext = { sessionKey: session }
+
+    beginStream(session)
+
+    const isActive = () => !controller.signal.aborted && useAppStore.getState().token === token
+    const patch = (next: Partial<ConversationState>) => {
+      if (isActive()) useAppStore.getState().patchConversation(key, next)
+    }
+
+    const cancelFrame = () => {
+      if (frameHandle !== null) {
+        window.cancelAnimationFrame(frameHandle)
+        frameHandle = null
+      }
+    }
+
+    const flush = () => {
+      cancelFrame()
+      if (pending.length === 0 || !isActive()) {
+        pending.length = 0
+        return
+      }
+      const batch = pending.splice(0)
+      useAppStore.getState().setConversationItems(key, (items) => applyEventBatch(items, batch))
+    }
+
+    const scheduleFlush = () => {
+      if (frameHandle !== null) return
+      frameHandle = window.requestAnimationFrame(() => {
+        frameHandle = null
+        flush()
+      })
+    }
+
+    /** Coalesce text/thinking deltas so a fast provider paints one frame. */
+    const queueEvent = (event: PiEvent) => {
+      lastActivityAt = Date.now()
+      if (event.type === 'message_update' && pending.length > 0) {
+        const previous = pending[pending.length - 1].event
+        if (previous.type === 'message_update') {
+          const left = previous.assistantMessageEvent as { type?: string; contentIndex?: number; delta?: string } | undefined
+          const right = event.assistantMessageEvent as { type?: string; contentIndex?: number; delta?: string } | undefined
+          if (
+            left &&
+            right &&
+            left.type === right.type &&
+            (left.type === 'text_delta' || left.type === 'thinking_delta') &&
+            left.contentIndex !== undefined &&
+            left.contentIndex === right.contentIndex
+          ) {
+            pending[pending.length - 1] = {
+              event: {
+                ...previous,
+                assistantMessageEvent: { ...left, delta: (left.delta ?? '') + (right.delta ?? '') }
+              },
+              context: streamContext
+            }
+            scheduleFlush()
+            return
+          }
+        }
+      }
+      pending.push({ event, context: streamContext })
+      scheduleFlush()
+    }
+
+    /** Runtime state that rides on an event, applied before its projection. */
+    const applyRuntimeState = (event: PiEvent) => {
+      if (!isActive()) return
+      if (event.type === 'agent_start') patch({ running: true })
+      if (event.type === 'remote_dialog_request') {
+        patch({ dialog: event as unknown as RemoteDialogRequest })
+      }
+      if (event.type === 'remote_dialog_closed') {
+        const current = useAppStore.getState().conversations[key]?.dialog
+        if (current && current.id === (event as { id?: string }).id) patch({ dialog: null })
+      }
+      if (event.type === 'agent_settled') {
+        patch({ running: false, dialog: null })
+        scheduleRefresh()
+      }
+    }
+
+    const applyNow = (event: PiEvent) => {
+      lastActivityAt = Date.now()
+      if (!isActive()) return
+      applyRuntimeState(event)
+      if (pending.length > 0) {
+        pending.push({ event, context: streamContext })
+        flush()
+        return
+      }
+      cancelFrame()
+      useAppStore.getState().setConversationItems(key, (items) =>
+        applyEventBatch(items, [{ event, context: streamContext }])
+      )
+    }
+
+    const scheduleRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer)
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined
+        if (!isActive()) return
+        void readSnapshot()
+        void useAppStore.getState().loadSessions(workspace)
+        void useAppStore.getState().refreshActivity()
+      }, SNAPSHOT_REFRESH_MS)
+    }
+
+    /** Replace the transcript with the disk snapshot plus the events that raced it. */
+    const applySnapshot = (snapshot: SessionDetail, events: PiEvent[]) => {
+      cancelFrame()
+      pending.length = 0
+      useAppStore.getState().setConversationItems(key, (items) =>
+        restoreRemoteSessionItems(snapshot.messages, events, session, items)
+      )
+      patch({
+        truncated: snapshot.truncated,
+        running: snapshot.isRunning,
+        dialog: snapshot.pendingDialog,
+        loading: false,
+        error: ''
+      })
+      for (const event of events) applyRuntimeState(event)
+    }
+
+    /** Read the transcript over HTTP without touching the buffered frame path. */
+    async function readSnapshot(): Promise<void> {
+      try {
+        const snapshot = await api.session(token, workspace, session, controller.signal)
+        if (!isActive()) return
+        applySnapshot(snapshot, [])
+      } catch (cause) {
+        if (controller.signal.aborted) return
+        if (cause instanceof ApiError && cause.status === 401) {
+          useAppStore.getState().unpair()
+          return
+        }
+        patch({ loading: false, error: cause instanceof Error ? cause.message : '无法加载对话。' })
+      }
+    }
+
+    const waitBeforeRetry = () =>
+      new Promise<void>((resolve) => {
+        const delay = Math.min(
+          RETRY_DELAYS_MS[Math.min(retryDelay, RETRY_DELAYS_MS.length - 1)] ?? MAX_RETRY_DELAY_MS,
+          MAX_RETRY_DELAY_MS
+        )
+        retryDelay += 1
+        const done = () => {
+          if (retryTimer) clearTimeout(retryTimer)
+          retryTimer = undefined
+          waking = null
+          controller.signal.removeEventListener('abort', done)
+          resolve()
+        }
+        waking = done
+        retryTimer = setTimeout(done, delay)
+        controller.signal.addEventListener('abort', done, { once: true })
+      })
+
+    const consume = async () => {
+      let connectedBefore = false
+      const carryOver: PiEvent[] = []
+      while (!controller.signal.aborted) {
+        let buffered: PiEvent[] | null = null
+        let snapshotHandled = false
+        try {
+          const handle = await openEventStream(token, workspace, session, controller.signal)
+          if (!isActive()) {
+            void handle.reader.cancel().catch(() => {})
+            return
+          }
+          live = true
+          retryDelay = 0
+          lastActivityAt = Date.now()
+          patch({ stream: 'live', loading: !connectedBefore })
+          useAppStore.getState().setConnection('online')
+          buffered = connectedBefore ? carryOver.splice(0) : []
+          connectedBefore = true
+
+          const reading = (async () => {
+            const decoder = new TextDecoder()
+            let buffer = ''
+            for (;;) {
+              const { value, done } = await handle.reader.read()
+              if (!isActive() || done) return
+              buffer += decoder.decode(value, { stream: true })
+              let split = buffer.indexOf('\n\n')
+              while (split >= 0) {
+                const frame = buffer.slice(0, split)
+                buffer = buffer.slice(split + 2)
+                split = buffer.indexOf('\n\n')
+                const event = parseFrame(frame)
+                if (!event) continue
+                lastActivityAt = Date.now()
+                if (buffered) {
+                  buffered.push(event)
+                  continue
+                }
+                if (
+                  event.type === 'agent_settled' ||
+                  event.type === 'message_end' ||
+                  event.type === 'remote_dialog_request' ||
+                  event.type === 'remote_dialog_closed'
+                ) {
+                  applyNow(event)
+                } else {
+                  queueEvent(event)
+                }
+              }
+            }
+          })()
+
+          const snapshotTask = api
+            .session(token, workspace, session, controller.signal)
+            .then((snapshot) => {
+              if (!isActive()) return
+              const events = buffered ?? []
+              buffered = null
+              snapshotHandled = true
+              applySnapshot(snapshot, events)
+            })
+            .catch((cause: unknown) => {
+              if (!isActive()) return
+              snapshotHandled = true
+              if (cause instanceof ApiError && cause.status === 401) {
+                useAppStore.getState().unpair()
+                return
+              }
+              patch({
+                loading: false,
+                error: cause instanceof Error ? cause.message : '无法恢复对话。'
+              })
+              // Keep whatever frames arrived; they are all the phone has.
+              const events = buffered ?? []
+              buffered = null
+              if (events.length > 0) {
+                cancelFrame()
+                pending.length = 0
+                useAppStore.getState().setConversationItems(key, (items) =>
+                  applyEventBatch(items, events.map((event) => ({ event, context: streamContext })))
+                )
+              }
+            })
+
+          await Promise.all([reading, snapshotTask])
+        } catch (cause) {
+          if (!isActive()) return
+          if (cause instanceof ApiError && cause.status === 401) {
+            useAppStore.getState().unpair()
+            return
+          }
+          if (buffered) {
+            carryOver.push(...buffered)
+            buffered = null
+          }
+          const offline = !navigator.onLine || (cause instanceof ApiError && cause.status === 0)
+          patch({ stream: offline ? 'offline' : 'retrying', loading: false })
+          useAppStore.getState().setConnection(offline ? 'offline' : 'reconnecting')
+          if (!connectedBefore && !snapshotHandled) {
+            // The stream could not be established at all; the transcript is
+            // still readable over plain HTTP, so read it once instead of
+            // showing an empty conversation.
+            void readSnapshot()
+          }
+        } finally {
+          live = false
+        }
+        if (controller.signal.aborted) return
+        patch({ stream: navigator.onLine ? 'retrying' : 'offline' })
+        await waitBeforeRetry()
+      }
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible' || !isActive()) return
+      const silent = Date.now() - lastActivityAt
+      if (live && silent < STALE_STREAM_MS) return
+      retryDelay = 0
+      waking?.()
+    }
+    const onOnline = () => {
+      retryDelay = 0
+      waking?.()
+    }
+    const onOffline = () => {
+      patch({ stream: 'offline' })
+      useAppStore.getState().setConnection('offline')
+    }
+
+    void consume()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+
+    return () => {
+      controller.abort()
+      cancelFrame()
+      pending.length = 0
+      if (refreshTimer) clearTimeout(refreshTimer)
+      if (retryTimer) clearTimeout(retryTimer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+      useAppStore.getState().patchConversation(key, { stream: 'idle' })
+    }
+    // The pair is the identity of this effect; `workspaceId`/`sessionId` are
+    // copied into locals above so the dependencies stay primitive.
+  }, [token, workspaceId, sessionId])
+}

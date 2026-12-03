@@ -4,14 +4,24 @@ import { subagentCallOf, type SubagentCall } from './subagents'
 /**
  * The tokens and cost the subagents of one conversation reported.
  *
- * This is an independent reading: a child runs as its own Pi process, so its
- * usage never appears in the parent's `get_session_stats` or in the parent
- * transcript's usage. Adding it into `totalTokens` would also change the
- * parent's cache hit rate, so the numbers stay separate.
+ * A child runs as its own Pi process, so its usage never appears in the
+ * parent's `get_session_stats` or in the parent transcript's usage. The reader
+ * still asks one question — "what did this conversation cost?" — so the
+ * conversation's usage card folds every kind of child token into the matching
+ * parent row (`sessionMetrics` does the addition) and prints one total. The
+ * split by kind is kept here so that fold stays exact instead of pouring a
+ * single opaque number into the input row.
+ *
+ * The cost only counts what a child reported; a child that reported none leaves
+ * the sum unchanged rather than guessing a price.
  */
 export interface SubagentUsage {
   /** Sum of input + output + cache read + cache write across every task. */
   tokens: number
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
   /** Sum of the costs tasks reported, or undefined when none reported one. */
   cost?: number
   /** Tasks that took part in the reading. */
@@ -23,10 +33,20 @@ export interface SubagentUsage {
 /** A task status that means the child stopped reporting progress. */
 const SETTLED: ReadonlySet<string> = new Set(['completed', 'failed', 'aborted', 'timed_out'])
 
+export function createSubagentUsage(): SubagentUsage {
+  return { tokens: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tasks: 0, settled: 0 }
+}
+
 export function accumulateSubagentCall(usage: SubagentUsage, call: SubagentCall): void {
   for (const task of call.tasks) {
     usage.tasks += 1
     usage.tokens += task.tokens ?? 0
+    if (task.tokenUsage) {
+      usage.input += task.tokenUsage.input
+      usage.output += task.tokenUsage.output
+      usage.cacheRead += task.tokenUsage.cacheRead
+      usage.cacheWrite += task.tokenUsage.cacheWrite
+    }
     // `subagentCalls` only sets a cost when the child reported a number;
     // a non-finite report is not a cost and must not poison the sum.
     if (typeof task.cost === 'number' && Number.isFinite(task.cost)) {
@@ -42,7 +62,7 @@ export function accumulateSubagentCall(usage: SubagentUsage, call: SubagentCall)
  * `details.results[].usage` and applies the token arithmetic.
  */
 export function subagentUsage(items: readonly ThreadItem[]): SubagentUsage {
-  const usage: SubagentUsage = { tokens: 0, cost: undefined, tasks: 0, settled: 0 }
+  const usage = createSubagentUsage()
 
   for (const item of items) {
     if (item.kind !== 'tool' || item.toolName !== 'subagent') continue

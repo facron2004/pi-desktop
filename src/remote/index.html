@@ -3,8 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#15171b" />
+    <meta name="description" content="在手机上查看 Pi Desktop 的项目对话、发送消息并回答提问。" />
+    <meta name="format-detection" content="telephone=no" />
     <title>Pi Desktop</title>
+
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <!-- iOS installs any page to the home screen and runs it in a standalone
+         window even over plain HTTP, which is why these tags are here and the
+         service worker is not required. -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Pi" />
+
+    <meta name="theme-color" content="#14161a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f7f7f9" media="(prefers-color-scheme: light)" />
+
+    <!-- The first frame, painted before the bundle arrives: a phone on a LAN
+         should not watch a white page for the length of a parse. It is a file
+         rather than an inline style block because the page is served under a
+         strict `style-src 'self'` policy. -->
+    <link rel="stylesheet" href="/boot.css" />
   </head>
   <body>
     <div id="root"></div>

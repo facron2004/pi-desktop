@@ -8,6 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent
 } from 'react'
 import { createPortal } from 'react-dom'
+import { Clock, Folder } from 'lucide-react'
 import { windowShellBottom } from '../lib/hover-tip'
 import {
   decidePointerMoveDismiss,
@@ -37,6 +38,8 @@ export interface SidebarTipRow {
   value: string
   /** A path: it wraps onto a second line instead of being clipped. */
   path?: boolean
+  /** Compact metadata rows use a glyph instead of a visible label column. */
+  icon?: 'clock' | 'folder'
 }
 
 /**
@@ -374,6 +377,8 @@ interface SidebarTipProps {
   /** What the row is: the conversation's or the project's name. */
   title: string
   rows: SidebarTipRow[]
+  /** Conversation cards use compact icon rows; other cards keep label/value rows. */
+  variant?: 'default' | 'conversation'
   /** Called if the anchor disappears or scrolls out of view while mounted. */
   onDismiss?: () => void
 }
@@ -385,7 +390,7 @@ interface SidebarTipProps {
  */
 export const SIDEBAR_TIP_ID = 'sidebar-tip'
 
-export function SidebarTip({ anchor, title, rows, onDismiss }: SidebarTipProps) {
+export function SidebarTip({ anchor, title, rows, variant = 'default', onDismiss }: SidebarTipProps) {
   const panelRef = useRef<HTMLDivElement>(null)
   const onDismissRef = useRef(onDismiss)
   onDismissRef.current = onDismiss
@@ -437,7 +442,7 @@ export function SidebarTip({ anchor, title, rows, onDismiss }: SidebarTipProps) 
     <div
       ref={panelRef}
       id={SIDEBAR_TIP_ID}
-      className="sidebar-tip"
+      className={`sidebar-tip${variant === 'conversation' ? ' sidebar-tip--conversation' : ''}`}
       role="tooltip"
       style={{
         left: position?.left ?? 0,
@@ -448,8 +453,12 @@ export function SidebarTip({ anchor, title, rows, onDismiss }: SidebarTipProps) 
       <div className="sidebar-tip__title">{title}</div>
       <dl className="sidebar-tip__rows">
         {rows.map((row) => (
-          <div className="sidebar-tip__row" key={row.label}>
-            <dt className="sidebar-tip__label">{row.label}</dt>
+          <div className="sidebar-tip__row" data-icon={row.icon} key={row.label}>
+            <dt className="sidebar-tip__label">
+              {row.icon === 'clock' ? <Clock size={13} strokeWidth={1.5} aria-hidden="true" /> : null}
+              {row.icon === 'folder' ? <Folder size={13} strokeWidth={1.5} aria-hidden="true" /> : null}
+              {row.icon ? <span className="sr-only">{row.label}</span> : row.label}
+            </dt>
             <dd className="sidebar-tip__value" data-path={row.path ? 'true' : undefined}>
               {row.value}
             </dd>

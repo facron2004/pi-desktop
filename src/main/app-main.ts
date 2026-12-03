@@ -850,6 +850,7 @@ async function start(): Promise<void> {
   remoteAccess = new RemoteAccessService({
     userData: app.getPath('userData'),
     uiDirectory: path.join(app.getAppPath(), 'out', 'remote'),
+    version: app.getVersion(),
     settings: settingsStore,
     supervisor,
     customInstructions: (cwd) => {

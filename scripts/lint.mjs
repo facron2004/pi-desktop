@@ -130,6 +130,25 @@ const rules = [
     }
   },
   {
+    name: 'AGENTS.md: the phone parses the tail of a streamed answer, not the whole answer',
+    owns: (rel) => rel === 'src/remote/src/lib/markdown.tsx',
+    check(file, text) {
+      // A streamed answer grows, and parsing all of it again on every frame is
+      // quadratic in its length: measured at 112 ms for a 5.6 KB answer on this
+      // machine, against 17 ms when only the live tail is parsed. The split is
+      // the parser, not the renderer — the phone keeps its own markdown.
+      // The call, not the name: an unused import would be a different
+      // mistake, and the renderer has to actually split.
+      if (!text.includes('splitStreamingMarkdown(')) {
+        report(
+          file,
+          0,
+          'renders the whole answer on every frame — split it so only the live tail is parsed'
+        )
+      }
+    }
+  },
+  {
     name: 'AGENTS.md: stdout is protocol, stderr is diagnostics',
     owns: (rel) => /^src\/main\/pi\/.*\.ts$/.test(rel),
     check(file, text) {

@@ -82,13 +82,22 @@
   background: var(--border-subtle);
 }
 
+/* The panel is the scroller, so a back header inside it scrolls away with the
+   rows — the one control that leaves the page, gone after the first wheel
+   turn. It sticks to the panel's edge instead: the negative box reaches past
+   the popover's own inset so no row shows above or beside it, and the padding
+   puts the label back on the column it had before it stuck. */
 .composer__add-head {
+  position: sticky;
+  top: calc(var(--sp-2) * -1);
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  padding: var(--sp-1) var(--sp-2) var(--sp-2);
-  margin-bottom: var(--sp-1);
+  padding: calc(var(--sp-1) + var(--sp-2)) var(--sp-4) var(--sp-2);
+  margin: calc(var(--sp-2) * -1) calc(var(--sp-2) * -1) var(--sp-1);
   border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-overlay);
 }
 
 .composer__add-head .popover__label {

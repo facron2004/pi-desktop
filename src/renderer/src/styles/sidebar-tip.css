@@ -79,3 +79,50 @@
   word-break: break-all;
   color: var(--text-secondary);
 }
+
+/* Conversation cards read like the reference: a title, then two compact
+   metadata lines. The glyph carries the label so the value has room to breathe.
+
+   The width is fixed and narrower than the 280px sidebar it sits beside: a
+   card that grew with its title (or with whatever the row happened to say)
+   would cover the conversation it points at. It follows the reader's UI scale,
+   and a window narrow enough to clip it still caps it. */
+.sidebar-tip--conversation {
+  width: calc(248px * var(--font-scale, 1));
+  max-width: calc(100vw - 24px);
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  border-color: var(--border-subtle);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-card);
+}
+
+.sidebar-tip--conversation .sidebar-tip__title {
+  padding-bottom: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-small);
+}
+
+.sidebar-tip--conversation .sidebar-tip__rows {
+  gap: var(--sp-1);
+}
+
+.sidebar-tip--conversation .sidebar-tip__row {
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.sidebar-tip--conversation .sidebar-tip__label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+
+.sidebar-tip--conversation .sidebar-tip__value {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

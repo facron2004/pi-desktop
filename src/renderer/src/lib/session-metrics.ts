@@ -1,7 +1,7 @@
 import type { SessionStats } from '@shared/types'
 import type { ThreadItem } from './thread'
 import { subagentCallOf } from './subagents'
-import { accumulateSubagentCall, type SubagentUsage } from './subagent-usage'
+import { accumulateSubagentCall, createSubagentUsage, type SubagentUsage } from './subagent-usage'
 import {
   monotonicNow,
   type SessionTimingRecord,
@@ -68,10 +68,12 @@ export interface SessionMetrics {
   /** Pi's run-start to first-text timing sample. */
   ttftMs: number | null
   /**
-   * Tokens the subagents reported, kept apart from `totalTokens`.
+   * Tokens the subagents reported.
    *
-   * A child process has its own Pi statistics, so those tokens are not part of
-   * the parent's prompt and adding them would distort the cache hit rate.
+   * They are already part of the totals above: a child is a separate Pi
+   * process, but its consumption is the same budget the reader is asking about,
+   * so the card prints one figure and this field only says how much of it came
+   * from children (the task rail shows the same split per task).
    */
   subagentTokens: number
   /** Summed subagent cost, or null when no task reported one. */
@@ -159,7 +161,7 @@ function summarizeItems(
   const untimedOutputByTimestamp = new Map<number, number | null>()
   let completedAssistantCount = 0
   let completedAssistantDurationCount = 0
-  const subagents: SubagentUsage = { tokens: 0, cost: undefined, tasks: 0, settled: 0 }
+  const subagents: SubagentUsage = createSubagentUsage()
 
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
@@ -300,11 +302,22 @@ export function sessionMetrics(
   // only the current branch and may be behind by one event.
   const statsTokens = stats?.tokens
   const hasStatsTokens = Boolean(statsTokens && statsTokens.total > 0)
-  const totalTokens = hasStatsTokens ? statsTokens!.total : total
-  const inputTokens = hasStatsTokens ? statsTokens!.input : input
-  const outputTokens = hasStatsTokens ? statsTokens!.output : output
-  const cacheReadTokens = hasStatsTokens ? statsTokens!.cacheRead : cacheRead
-  const cacheWriteTokens = hasStatsTokens ? statsTokens!.cacheWrite : cacheWrite
+  const parentTotal = hasStatsTokens ? statsTokens!.total : total
+  const parentInput = hasStatsTokens ? statsTokens!.input : input
+  const parentOutput = hasStatsTokens ? statsTokens!.output : output
+  const parentCacheRead = hasStatsTokens ? statsTokens!.cacheRead : cacheRead
+  const parentCacheWrite = hasStatsTokens ? statsTokens!.cacheWrite : cacheWrite
+  // A subagent is its own Pi process, so none of its usage reaches the parent's
+  // statistics or transcript. The reader is still asking one question — what did
+  // this conversation cost? — so each kind is folded into the matching row and
+  // the cache rate is measured over the combined prompt. The context window is
+  // deliberately untouched: that reading describes this conversation's own
+  // process, and a child's window is not part of it.
+  const totalTokens = parentTotal + subagents.tokens
+  const inputTokens = parentInput + subagents.input
+  const outputTokens = parentOutput + subagents.output
+  const cacheReadTokens = parentCacheRead + subagents.cacheRead
+  const cacheWriteTokens = parentCacheWrite + subagents.cacheWrite
   // Every prompt token is either fresh input, a cache read or a cache write;
   // leaving writes out of the base inflated the rate on a growing context.
   const hitBase = cacheReadTokens + inputTokens + cacheWriteTokens

@@ -46,6 +46,12 @@ test('one subagent call sums the usage of its single task', () => {
     }
   })])
   assert.equal(usage.tokens, 200)
+  // The split by kind is what lets the conversation's usage card fold a child
+  // into its own rows instead of printing a second, unaddable total.
+  assert.equal(usage.input, 120)
+  assert.equal(usage.output, 30)
+  assert.equal(usage.cacheRead, 40)
+  assert.equal(usage.cacheWrite, 10)
   assert.equal(usage.cost, 0.0123)
   assert.equal(usage.tasks, 1)
   assert.equal(usage.settled, 1)
@@ -119,22 +125,39 @@ test('a replayed session reports the usage its tool result recorded', () => {
   assert.equal(usage.settled, 1)
 })
 
-test('subagent tokens stay out of the parent conversation totals', () => {
+test('subagent tokens are folded into the conversation totals and its cache rate', () => {
   const metrics = sessionMetrics(
     [assistant(), tool({ order: 3, timestamp: 3, details: {
       results: [{
         task: 'Inspect',
         status: 'completed',
-        usage: { input: 120, output: 80, cacheRead: 0, cacheWrite: 0, cost: 0.0123 }
+        usage: { input: 120, output: 80, cacheRead: 40, cacheWrite: 10, cost: 0.0123 }
       }]
     } })],
     undefined,
     {}
   )
-  assert.equal(metrics.totalTokens, 130)
-  assert.equal(metrics.inputTokens, 100)
-  assert.equal(metrics.outputTokens, 20)
-  assert.equal(metrics.subagentTokens, 200)
+  // Parent: 100 in / 20 out / 10 cache read / 0 cache write.
+  // Child:  120 in / 80 out / 40 cache read / 10 cache write.
+  // The card prints one usage figure, so every kind lands in its own row and the
+  // rate is measured over the combined prompt: 50 / (50 + 220 + 10).
+  assert.equal(metrics.totalTokens, 380)
+  assert.equal(metrics.inputTokens, 220)
+  assert.equal(metrics.outputTokens, 100)
+  assert.equal(metrics.cacheReadTokens, 50)
+  assert.equal(metrics.cacheWriteTokens, 10)
+  assert.equal(metrics.cacheHitPercent, 17.9)
+  // The split stays available: the rail and the tooltip say how much came from
+  // children even though the card no longer gives it a row.
+  assert.equal(metrics.subagentTokens, 250)
   assert.equal(metrics.subagentCost, 0.0123)
   assert.equal(metrics.subagentTaskCount, 1)
+})
+
+test('a conversation without subagents keeps its totals untouched', () => {
+  const metrics = sessionMetrics([assistant()], undefined, {})
+  assert.equal(metrics.totalTokens, 130)
+  assert.equal(metrics.cacheHitPercent, 9.1)
+  assert.equal(metrics.subagentTokens, 0)
+  assert.equal(metrics.subagentTaskCount, 0)
 })

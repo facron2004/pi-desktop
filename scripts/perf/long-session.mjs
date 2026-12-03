@@ -1,0 +1,222 @@
+/**
+ * Scratch: how long does a 400-turn conversation take to open, and what does
+ * revealing the whole history cost?
+ *
+ * The fixture is synthetic: four records per turn (user, assistant + toolCall,
+ * toolResult, final answer). It is written into the workspace's session folder
+ * so the sidebar lists it exactly as it lists a real one.
+ */
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+
+const require = createRequire(import.meta.url)
+const here = path.dirname(fileURLToPath(import.meta.url))
+const realRoot = path.resolve(here, '..', '..')
+const out = path.join(realRoot, 'output', 'audit')
+const electron = require(path.join(realRoot, 'node_modules', 'electron'))
+
+const profile = mkdtempSync(path.join(out, 'long-session-'))
+const workspace = path.join(profile, 'workspace')
+const agent = path.join(profile, 'home', '.pi', 'agent')
+const sessions = path.join(agent, 'sessions')
+const encoded = `--${workspace.replace(/^[\\/]+/, '').replace(/[\\/:]/g, '-')}--`
+mkdirSync(workspace, { recursive: true })
+mkdirSync(path.join(sessions, encoded), { recursive: true })
+const sessionFile = path.join(sessions, encoded, 'long-session.jsonl')
+
+const TURNS = Number(process.env.PI_DESKTOP_AUDIT_TURNS ?? 400)
+const records = [{ type: 'session', version: 3, id: 'long-session', cwd: workspace, timestamp: new Date().toISOString() }]
+let parentId = null
+for (let index = 0; index < TURNS; index += 1) {
+  const stamp = Date.now() - (TURNS - index) * 60_000
+  const user = `user-${index}`
+  const assistant = `assistant-${index}`
+  const result = `result-${index}`
+  const final = `final-${index}`
+  records.push({
+    type: 'message', id: user, parentId, timestamp: stamp,
+    message: { role: 'user', content: `Question ${index}: review module ${index} and report the shape of its exports.`, timestamp: stamp }
+  })
+  records.push({
+    type: 'message', id: assistant, parentId: user, timestamp: stamp + 1000,
+    message: {
+      role: 'assistant', model: 'fixture/model', timestamp: stamp + 1000, stopReason: 'toolUse',
+      content: [
+        { type: 'text', text: `Looking at module ${index} first.` },
+        { type: 'toolCall', id: `call-${index}`, name: 'read', arguments: { path: `src/module-${index}.ts` } }
+      ]
+    }
+  })
+  records.push({
+    type: 'message', id: result, parentId: assistant, timestamp: stamp + 2000,
+    message: {
+      role: 'toolResult', toolCallId: `call-${index}`, toolName: 'read', isError: false, timestamp: stamp + 2000,
+      content: [{ type: 'text', text: `export const name = 'module-${index}'\nexport function run() { return ${index} }` }]
+    }
+  })
+  records.push({
+    type: 'message', id: final, parentId: result, timestamp: stamp + 3000,
+    message: {
+      role: 'assistant', model: 'fixture/model', timestamp: stamp + 3000, stopReason: 'stop',
+      usage: { input: 120, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 160 },
+      content: [{ type: 'text', text: `Answer ${index}: module ${index} exports \`name\` and \`run\`, and the file is small enough to read whole.` }]
+    }
+  })
+  parentId = final
+}
+writeFileSync(sessionFile, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`)
+
+const evalScript = `(async () => {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const until = async (fn, ms = 30000) => {
+    const end = Date.now() + ms
+    while (Date.now() < end) {
+      const value = fn()
+      if (value) return value
+      await wait(60)
+    }
+    return undefined
+  }
+  const store = window.__piDesktopStore
+  if (!store) return { error: 'no store' }
+  const meta = await until(() => store.getState().sessions.find(
+    (row) => typeof row.file === 'string' && row.file.toLowerCase().endsWith('long-session.jsonl')
+  ), 30000)
+  if (!meta) return { error: 'fixture session was not listed', listed: store.getState().sessions.length }
+
+  // 1. A cold open through the same door the sidebar uses.
+  const openStart = performance.now()
+  await store.getState().selectSession(meta, 'long-session-audit')
+  await until(() => document.querySelector('.thread')?.textContent?.includes('Answer ${TURNS - 1}'), 30000)
+  const openMs = Math.round(performance.now() - openStart)
+  await wait(80)
+  const thread = document.querySelector('.thread')
+  const initial = {
+    openMs,
+    items: store.getState().items.length,
+    turns: document.querySelectorAll('.turn').length,
+    domNodes: thread ? thread.querySelectorAll('*').length : 0,
+    scrollHeight: thread?.scrollHeight ?? 0,
+    clientHeight: thread?.clientHeight ?? 0,
+    historyLabel: document.querySelector('.thread__history button')?.textContent ?? null
+  }
+
+  // 2. One warm hydrate over the bridge, for the parse/project split.
+  const hydrateStart = performance.now()
+  const hydration = await window.pi.sessions.hydrate(meta.file)
+  const hydrateMs = Math.round(performance.now() - hydrateStart)
+
+  // 3. Reveal the whole history, one page per click, and measure the wall
+  //    time and the DOM that results.
+  const revealStart = performance.now()
+  let clicks = 0
+  while (clicks < 40) {
+    const button = document.querySelector('.thread__history button')
+    if (!button) break
+    button.click()
+    clicks += 1
+    await wait(120)
+  }
+  await until(() => document.querySelector('.thread')?.textContent?.includes('Question 0:'), 30000)
+  const revealMs = Math.round(performance.now() - revealStart)
+  const expandedThread = document.querySelector('.thread')
+  const expanded = {
+    clicks,
+    revealMs,
+    turns: document.querySelectorAll('.turn').length,
+    domNodes: expandedThread ? expandedThread.querySelectorAll('*').length : 0,
+    scrollHeight: expandedThread?.scrollHeight ?? 0
+  }
+
+  // 4. A viewport jump through the whole document.
+  const scrollStart = performance.now()
+  if (expandedThread) expandedThread.scrollTop = 0
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  const scrollMs = Math.round(performance.now() - scrollStart)
+
+  // 5. Leave the conversation and come back. The reveal state is per process
+  //    (view-state.ts), so a reader who expanded once pays the mount again.
+  await store.getState().newChat()
+  await wait(120)
+  const remountStart = performance.now()
+  await store.getState().selectSession(meta, 'long-session-remount')
+  await until(() => document.querySelector('.thread')?.textContent?.includes('Question 0:'), 60000)
+  const remountMs = Math.round(performance.now() - remountStart)
+  const remountThread = document.querySelector('.thread')
+  const remount = {
+    remountMs,
+    turns: document.querySelectorAll('.turn').length,
+    domNodes: remountThread ? remountThread.querySelectorAll('*').length : 0
+  }
+
+  return {
+    initial,
+    hydrate: { messages: hydration.messages.length, truncated: hydration.historyTruncated, ms: hydrateMs },
+    expanded,
+    remount,
+    scrollMs,
+    heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1024 / 1024) : null
+  }
+})()`
+
+const shot = path.join(out, 'long-session.png')
+try {
+  const run = await promisify(execFile)(electron, [realRoot], {
+    cwd: realRoot,
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: undefined,
+      NODE_OPTIONS: undefined,
+      PI_DESKTOP_USER_DATA: profile,
+      PI_DESKTOP_WORKSPACE: workspace,
+      PI_CODING_AGENT_DIR: agent,
+      PI_CODING_AGENT_SESSION_DIR: sessions,
+      PI_DESKTOP_RPC_TRACE: '0',
+      PI_DESKTOP_SCREENSHOT: shot,
+      PI_DESKTOP_SCREENSHOT_DELAY: '3000',
+      PI_DESKTOP_EVAL: evalScript,
+      PI_DESKTOP_EVAL_DELAY: '800'
+    },
+    windowsHide: true,
+    timeout: 240000,
+    maxBuffer: 16 * 1024 * 1024
+  })
+  const output = run.stdout + run.stderr
+  const marker = '[pi-desktop] eval result: '
+  const at = output.indexOf(marker)
+  let readings = null
+  if (at >= 0) {
+    // The result is one line; the lines after it are the app's own logs.
+    const line = output.slice(at + marker.length).split('\n')[0]
+    try {
+      readings = JSON.parse(line)
+    } catch {
+      readings = null
+    }
+  }
+  console.log(readings ? JSON.stringify(readings, null, 2) : 'no eval result:\n' + output.slice(-2000))
+  assert.ok(readings, 'the measurement did not run')
+  // The first view folds the history, so it may not render the whole
+  // conversation: that fold is what keeps opening a long conversation cheap.
+  assert.ok(
+    readings.initial.domNodes <= 600,
+    `the first view rendered ${readings.initial.domNodes} DOM nodes (budget 600)`
+  )
+  // And a turn may not get heavier: the remount cost follows the node count.
+  const nodesPerTurn = Math.round(readings.expanded.domNodes / Math.max(1, readings.expanded.turns))
+  assert.ok(
+    nodesPerTurn <= 60,
+    `a turn cost ${nodesPerTurn} DOM nodes (budget 60)`
+  )
+  console.log(
+    `[long-session] PASS the first view renders ${readings.initial.domNodes} DOM nodes, ` +
+      `a turn costs ${nodesPerTurn}, and the remount takes ${readings.remount.remountMs} ms`
+  )
+} finally {
+  if (process.env.PI_DESKTOP_VERIFY_KEEP !== '1') rmSync(profile, { recursive: true, force: true })
+}

@@ -91,15 +91,20 @@ export function ArchivedSessionsSettings() {
                     aria-expanded={open}
                     onClick={() => toggle(group.key)}
                   >
-                    <span className="archived-group__name" title={group.key ? group.name : undefined}>
-                      {group.name}
-                    </span>
                     <ChevronDown
                       className="archived-group__caret"
                       data-open={open ? 'true' : undefined}
                       size={14}
                       aria-hidden="true"
                     />
+                    <span className="archived-group__name" title={group.key ? group.name : undefined}>
+                      {group.name}
+                    </span>
+                    <span className="archived-group__count">
+                      {group.sessions.length === 1
+                        ? t('1 conversation')
+                        : t('{count} conversations').replace('{count}', String(group.sessions.length))}
+                    </span>
                   </button>
 
                   {open ? (

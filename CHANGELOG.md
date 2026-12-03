@@ -1,5 +1,14 @@
 # 更新日志
 
+## v0.12.0 · 2026-12-03
+
+- **手机端成为可安装的 App（PWA）**：`src/remote/` 重写为独立 App——hash 路由（刷新、主屏图标、Android 返回键都落在原处）、首页三段（正在运行 / 最近 / 项目）、跨项目后台运行状态（新增 `GET /api/activity`，仅前台轮询）、对话阅读（Markdown 只解析流式尾巴、代码块与长输出分页、工具行、思考折叠、错误行截断）、离线与断线（先注册事件流再读快照并合并并发帧、指数退避、回到前台立即重试、静默流判死重连、断网不清空转录、有界本地缓存）、安装与配对引导（iOS 独立窗口；Android 在 HTTP 下只能快捷方式，界面如实说明）、会话操作（重命名、停止、新对话）。主进程静态资源白名单按文件给 MIME 与缓存策略，修好写坏的 CSP，新增 `GET /api/status` 与 `POST /api/session/name`（与桌面侧边栏同一条落盘路径）。新增 `npm run remote:preview`（mock API 预览）、`npm run icon:remote`、契约 `docs/remote-mobile-app.md`、测试 `tests/remote-app.test.ts` 与扩充后的 `tests/remote-access.test.ts`。已知限制：局域网 HTTP 不是 secure context，没有 Service Worker、Android 无法独立安装；推送不在本版。
+- **目标栏按反馈收窄**：去掉灰底气泡（整条 bar 无填充无阴影，按钮悬停也只提亮墨色），保留 1px 描边；「受阻」的恢复键可点（`goalCanToggleRun` 允许 blocked，complete 仍不可重开）；运行时长三层读数——运行中逐秒（优先单调时钟）、结束后用记录的时长（不再要求起始时间戳）、重开应用后从转录量出最后一轮，无可量的一轮则不显示；运行中边缘按 live dot 的节奏呼吸，reduced motion 下静止。
+- **用量卡片一个总数**：子智能体的输入/输出/缓存读/缓存写按种类并入对应行，总数与明细自洽、命中率按合并后的 prompt 重算；删除独立「子智能体」行，不再显示价格，悬停提示「含子智能体」。三张用量卡片统一为 250px 紧凑卡。
+- **性能：会话读写走增量并成为门禁**：会话元数据与对话投影在追加时只解析新增尾部（分叉回落全量，不可信的追加直接重读），搜索保留文本不再重复读文件，`MainConversationMirror` 改为读者请求时拼接流式块；启动不再等同步子进程（用户目录 ACL 检查转异步，ESLint 禁止主进程/预加载的 `execFileSync`/`execSync`/`spawnSync`，仅豁免两处有理由的调用）。新增 `npm run perf`（12 项预算）与 `docs/performance-baseline.md`，CI 增加 `perf` job 与长会话 DOM 节点闸门。
+- **界面细节**：会话悬停卡片固定 248px / 90px 以内的紧凑尺寸，日期紧凑数字；归档设置、分支菜单、添加菜单与侧边对话同步的空态/错误态修正。
+- **验证**：lint 0 error / 32 warning、typecheck 通过、2,101 项单元测试（2,095 通过、6 跳过）、89 项真实渲染器回归（Windows）、`npm run perf` 12 项全在预算内、`npm run build` 通过。
+
 ## v0.11.29 · 2026-12-02
 
 - **目标栏只剩三个控件，运行时长与受阻原因回到同一条线**：条上原本四个图标动作，第四个展开「目标详情」浮层；现在只有编辑、暂停/恢复、删除，什么都不再打开面板。浮层里那两样没有丢：受阻原因接在目标后面同一行（超出省略、全文在 tooltip——「受阻」不写原因就是死路），运行时长成为同一行的只读读数（`goalElapsedMs` 落在 `src/shared/goal-display.ts`，无 DOM 可测）：运行中逐秒走，结束后停在这一轮记录的用时，从磁盘恢复、没有对应回合的目标不显示时钟，而不是从应用启动算起。删除在目标运行中也可以点——扩展的 `clear` 不再要求空闲：目标立刻离开会话（条消失、`desktop_goal_finish` 退出装载、下一次请求不再带目标上下文），正在跑的回合自己跑完，结算边界找不到活动目标就不再开下一轮（中断这一回合仍是输入框的停止按钮）；模型已经决定汇报时，晚到的 `desktop_goal_finish` 回 terminate 而不是它想绕开的工具错误；编辑没被 Pi 接受时给一条 toast 而不是静默失败。`tests/goal-display.test.ts`（运行中 / 已结束 / 从未启动 / 时钟倒退）、`tests/task-modes.test.ts`（运行中删除、晚到汇报）与 `tests/ui-regressions.mjs`（三个控件、冷目标的内联受阻原因、运行中删除）固定，`docs/user-guide.md` 的目标模式一节同步改写。

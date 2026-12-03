@@ -39,6 +39,9 @@ export const MAX_COMPOSER_IMAGE_BYTES = 30 * 1024 * 1024
 /** Maximum prompt length accepted by the remote phone companion. */
 export const MAX_REMOTE_MESSAGE_CHARS = 100_000
 
+/** Maximum conversation name length accepted by the remote phone companion. */
+export const MAX_REMOTE_SESSION_NAME_CHARS = 120
+
 /** Maximum query length accepted by search inputs and main-process search handlers. */
 export const MAX_SEARCH_QUERY_LENGTH = 512
 
@@ -1256,6 +1259,51 @@ export interface RemoteSession {
   messageCount: number
   model?: string
   isRunning: boolean
+}
+
+/**
+ * What the paired phone is told about the desktop, minus the pairing secret.
+ *
+ * The phone asks after pairing to show the app version and its own device row;
+ * a reply that carried `RemoteAccessStatus` would hand it every pairing URL.
+ */
+export interface RemoteServerInfo {
+  name: string
+  version: string
+  /** The phone that asked, not the registry: each pairing sees its own row. */
+  device: RemoteAccessDevice
+  /** Every paired phone, this one included. */
+  pairedDevices: number
+  capabilities: { activity: true; rename: true }
+}
+
+/** One conversation the phone's home screen should surface as active. */
+export interface RemoteActivityRun {
+  workspaceId: string
+  sessionId: string
+  name?: string
+  preview: string
+  isRunning: boolean
+  waitingForDesktop: boolean
+  updatedAt: number
+}
+
+/**
+ * One registered project as `/api/activity` sees it. A project whose sessions
+ * could not be listed is reported as empty rather than failing the whole poll.
+ */
+export interface RemoteWorkspaceActivity {
+  id: string
+  sessions: number
+  running: number
+  updatedAt: number | null
+}
+
+/** One poll of `/api/activity`: the runs in flight and the projects behind them. */
+export interface RemoteActivity {
+  checkedAt: number
+  runs: RemoteActivityRun[]
+  workspaces: RemoteWorkspaceActivity[]
 }
 
 /** The blocking extension dialog methods a paired phone can answer. */

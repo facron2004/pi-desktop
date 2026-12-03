@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { Pause, Play, SquarePen, Trash2 } from 'lucide-react'
 import { GOAL_STATUS_KEY, type AppLanguage } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
-import { goalBadge, goalBarVisible, goalCanToggleRun, goalElapsedMs } from '@shared/goal-display'
+import { goalBadge, goalBarVisible, goalCanToggleRun, goalElapsedMs, goalLastRoundMs } from '@shared/goal-display'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
+import { monotonicNow } from '../lib/session-timing'
 import { formatElapsed } from './conversation/RunSummary'
 import { GoalTargetIcon } from './GoalTargetIcon'
 import '../styles/goal.css'
@@ -22,17 +23,23 @@ function GoalRunElapsed() {
   const view = useSessionViewSlice()
   const language = useAppStore((state) => state.settings.language ?? 'en') as AppLanguage
   const t = useT()
-  const { startedAt, settled } = view.run
+  const { startedAt, startedMonotonicAt, settled } = view.run
+  const live = !settled && (startedMonotonicAt !== undefined || startedAt !== undefined)
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    if (settled || startedAt === undefined) return
+    if (!live) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [startedAt, settled])
+  }, [live])
 
-  const elapsedMs = goalElapsedMs(view.run, now)
+  const runMs = goalElapsedMs(view.run, now, monotonicNow())
+  // A settled — or restored — goal keeps a reading on its bar: the live clock
+  // dies with the process, the transcript does not, so the last round is
+  // measured from the items themselves. A live run never borrows that: its own
+  // clock is the truth while it runs.
+  const elapsedMs = settled ? runMs ?? goalLastRoundMs(view.items) : runMs
   if (elapsedMs === undefined) return null
 
   return (

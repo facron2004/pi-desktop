@@ -1,0 +1,687 @@
+/**
+ * The phone's one state container.
+ *
+ * Views read it and call its actions; nothing else holds app state. The rules
+ * that matter:
+ *
+ * - A conversation's key is `workspaceId/sessionId`, and every map in here is
+ *   keyed by it, so switching conversations can never mix two transcripts.
+ * - Background runs are *observed*, not streamed: `/api/activity` is the only
+ *   source for "that other conversation is still working", which keeps one SSE
+ *   connection alive at a time on a battery-powered device.
+ * - The total number of cached conversations and the transcript sizes are
+ *   bounded, because an offline launch must not depend on an unbounded cache.
+ * - A 401 anywhere means the pairing is gone: the app returns to the pairing
+ *   screen instead of retrying a dead token.
+ */
+import { create } from 'zustand'
+import type {
+  RemoteActivity,
+  RemoteDialogRequest,
+  RemoteServerInfo,
+  RemoteSession,
+  RemoteWorkspace
+} from '@shared/types'
+import type { ThreadItem } from '@renderer/lib/thread'
+import { api, ApiError, type DialogResponse } from './api'
+import { shouldClearSubmittedMessage } from './format'
+import { deviceName } from './mobile'
+import { formatRoute, HOME_ROUTE, parseRoute, routeEquals, type Route } from './route'
+import * as storage from './storage'
+
+export type ConnectionPhase = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline' | 'unauthorized'
+export type SheetKind = null | 'device' | 'install' | 'session-actions'
+export type StreamPhase = 'idle' | 'connecting' | 'live' | 'retrying' | 'offline'
+
+export interface ConversationState {
+  items: ThreadItem[]
+  running: boolean
+  dialog: RemoteDialogRequest | null
+  truncated: boolean
+  loading: boolean
+  stream: StreamPhase
+  unread: boolean
+  error: string
+  sending: boolean
+  stopping: boolean
+  updatedAt: number
+}
+
+export function conversationKey(workspaceId: string, sessionId: string): string {
+  return `${workspaceId}/${sessionId}`
+}
+
+export function splitConversationKey(key: string): { workspaceId: string; sessionId: string } {
+  const index = key.indexOf('/')
+  return { workspaceId: key.slice(0, index), sessionId: key.slice(index + 1) }
+}
+
+export function sessionTitle(session: Pick<RemoteSession, 'name' | 'preview'>): string {
+  return session.name?.trim() || session.preview?.trim() || '新对话'
+}
+
+/** An answer that arrived while the reader was somewhere else is unread. */
+export function isSessionUnread(session: RemoteSession, seenAt: Record<string, number>, workspaceId: string): boolean {
+  const seen = seenAt[conversationKey(workspaceId, session.id)] ?? 0
+  return session.updatedAt > seen + 1_000
+}
+
+const MAX_CACHED_CONVERSATIONS = 6
+const MAX_RECENT_ROWS = 8
+
+function emptyConversation(): ConversationState {
+  return {
+    items: [],
+    running: false,
+    dialog: null,
+    truncated: false,
+    loading: false,
+    stream: 'idle',
+    unread: false,
+    error: '',
+    sending: false,
+    stopping: false,
+    updatedAt: 0
+  }
+}
+
+/** Keep the conversations the reader touched last; the rest can be re-read. */
+function trimConversations(map: Record<string, ConversationState>): Record<string, ConversationState> {
+  const keys = Object.keys(map)
+  if (keys.length <= MAX_CACHED_CONVERSATIONS) return map
+  const keep = keys
+    .sort((left, right) => map[right].updatedAt - map[left].updatedAt)
+    .slice(0, MAX_CACHED_CONVERSATIONS)
+  const next: Record<string, ConversationState> = {}
+  for (const key of keep) next[key] = map[key]
+  return next
+}
+
+export interface AppStore {
+  booted: boolean
+  token: string
+  serverInfo: RemoteServerInfo | null
+  connection: ConnectionPhase
+  route: Route
+  pairing: boolean
+  pairError: string
+
+  workspaces: RemoteWorkspace[]
+  workspacesLoading: boolean
+  workspacesError: string
+  sessions: Record<string, RemoteSession[]>
+  sessionsLoading: Record<string, boolean>
+  sessionsError: Record<string, string>
+  activity: RemoteActivity | null
+  activityLoading: boolean
+  activityError: string
+  seenAt: Record<string, number>
+
+  conversations: Record<string, ConversationState>
+  drafts: Record<string, string>
+
+  toast: string
+  sheet: SheetKind
+  installHintDismissed: boolean
+  canPromptInstall: boolean
+
+  // lifecycle
+  boot: () => Promise<void>
+  syncRouteFromLocation: () => void
+  connectPairing: (secret: string) => Promise<void>
+  unpair: () => void
+  // navigation
+  navigate: (route: Route, options?: { replace?: boolean }) => void
+  openProject: (workspaceId: string) => void
+  openConversation: (workspaceId: string, sessionId: string) => void
+  goBack: () => void
+  // data
+  loadAccount: () => Promise<void>
+  refreshWorkspaces: () => Promise<void>
+  refreshAllSessions: () => Promise<void>
+  loadSessions: (workspaceId: string) => Promise<void>
+  refreshActivity: () => Promise<void>
+  refreshHome: () => Promise<void>
+  refreshProject: (workspaceId: string) => Promise<void>
+  // conversation
+  ensureConversation: (key: string) => void
+  patchConversation: (key: string, patch: Partial<ConversationState>) => void
+  setConversationItems: (key: string, update: (items: ThreadItem[]) => ThreadItem[]) => void
+  markConversationRead: (workspaceId: string, sessionId: string) => void
+  setDraft: (key: string, text: string) => void
+  sendMessage: (workspaceId: string, sessionId: string, text: string) => Promise<void>
+  startConversation: (workspaceId: string, text: string) => Promise<string | null>
+  stopRun: (workspaceId: string, sessionId: string) => Promise<void>
+  answerDialog: (workspaceId: string, sessionId: string, response: DialogResponse) => Promise<void>
+  renameSession: (workspaceId: string, sessionId: string, name: string) => Promise<boolean>
+  // ui
+  showToast: (text: string) => void
+  clearToast: () => void
+  openSheet: (sheet: SheetKind) => void
+  dismissInstallHint: () => void
+  setCanPromptInstall: (available: boolean) => void
+  setConnection: (phase: ConnectionPhase) => void
+}
+
+let draftTimer: ReturnType<typeof setTimeout> | undefined
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+
+export const useAppStore = create<AppStore>((set, get) => {
+  /** Report a failure; a 401 drops the pairing instead of retrying it. */
+  const report = (cause: unknown, fallback = '请求失败。'): string => {
+    if (cause instanceof ApiError && cause.status === 401) {
+      get().unpair()
+      return '配对已失效，请重新连接。'
+    }
+    return cause instanceof Error && cause.message ? cause.message : fallback
+  }
+
+  const patchSessionList = (workspaceId: string, update: (list: RemoteSession[]) => RemoteSession[]): void => {
+    const current = get().sessions[workspaceId]
+    if (!current) return
+    set((state) => ({ sessions: { ...state.sessions, [workspaceId]: update(current) } }))
+  }
+
+  /**
+   * First sight of a conversation is not "unread".
+   *
+   * The desktop's `updatedAt` is when the session file last changed, which on a
+   * phone that has never seen it is every row — a column of dots that mean
+   * nothing. So the first observation of a conversation records what was seen,
+   * and only a later change to it leaves the mark.
+   */
+  const seedSeen = (rows: { workspaceId: string; sessionId: string; updatedAt: number }[]): void => {
+    if (rows.length === 0) return
+    const seenAt = { ...get().seenAt }
+    let changed = false
+    for (const row of rows) {
+      const key = conversationKey(row.workspaceId, row.sessionId)
+      if (seenAt[key] !== undefined) continue
+      seenAt[key] = row.updatedAt
+      changed = true
+    }
+    if (!changed) return
+    set({ seenAt })
+    storage.saveSeen(seenAt)
+  }
+
+  return {
+    booted: false,
+    token: '',
+    serverInfo: null,
+    connection: 'idle',
+    route: HOME_ROUTE,
+    pairing: false,
+    pairError: '',
+
+    workspaces: [],
+    workspacesLoading: false,
+    workspacesError: '',
+    sessions: {},
+    sessionsLoading: {},
+    sessionsError: {},
+    activity: null,
+    activityLoading: false,
+    activityError: '',
+    seenAt: {},
+
+    conversations: {},
+    drafts: {},
+
+    toast: '',
+    sheet: null,
+    installHintDismissed: storage.readInstallHintDismissed(),
+    canPromptInstall: false,
+
+    async boot() {
+      if (get().booted) return
+      set({ booted: true })
+      const drafts = storage.loadDrafts()
+      const seenAt = storage.loadSeen()
+      const token = storage.readToken()
+      const fromHash = parseRoute(window.location.hash)
+      const launchRoute = window.location.hash && window.location.hash !== '#/' && fromHash.view !== 'pair'
+        ? fromHash
+        : storage.readLastRoute() ?? HOME_ROUTE
+      if (!token) {
+        set({
+          drafts,
+          seenAt,
+          token: '',
+          connection: 'idle',
+          route: fromHash.view === 'pair' ? fromHash : { view: 'pair', secret: '' }
+        })
+        return
+      }
+      // Scanning a QR while already paired is not a place to stay: the token is
+      // what the scan would have produced, so the launch continues home.
+      const startRoute = fromHash.view === 'pair' ? HOME_ROUTE : launchRoute
+      set({ drafts, seenAt, token, connection: 'connecting', route: startRoute })
+      get().navigate(startRoute, { replace: true })
+      await get().loadAccount()
+      if (startRoute.view === 'project' || startRoute.view === 'conversation') {
+        await get().loadSessions(startRoute.workspaceId)
+      }
+    },
+
+    syncRouteFromLocation() {
+      const route = parseRoute(window.location.hash)
+      if (route.view === 'pair') {
+        if (get().token) {
+          get().navigate(HOME_ROUTE, { replace: true })
+          return
+        }
+        set({ route })
+        return
+      }
+      if (routeEquals(route, get().route)) return
+      set({ route })
+      if (route.view === 'project') void get().loadSessions(route.workspaceId)
+      if (route.view === 'conversation') {
+        void get().loadSessions(route.workspaceId)
+        get().markConversationRead(route.workspaceId, route.sessionId)
+      }
+      storage.writeLastRoute(route)
+    },
+
+    async connectPairing(secret) {
+      if (!secret || get().pairing) return
+      set({ pairing: true, pairError: '', connection: 'connecting' })
+      try {
+        const name = storage.readDeviceName() || deviceName()
+        const result = await api.pair(secret, name)
+        storage.writeToken(result.accessToken)
+        storage.writeDeviceName(name)
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+        set({ token: result.accessToken, pairing: false, pairError: '', route: HOME_ROUTE })
+        get().navigate(HOME_ROUTE, { replace: true })
+        await get().loadAccount()
+        if (get().route.view === 'home') await get().refreshHome()
+        get().showToast('已连接到 Pi Desktop')
+      } catch (cause) {
+        set({ pairing: false, pairError: cause instanceof Error ? cause.message : '配对失败。' })
+      } finally {
+        set({ pairing: false })
+      }
+    },
+
+    unpair() {
+      storage.clearToken()
+      set({
+        token: '',
+        serverInfo: null,
+        connection: 'idle',
+        route: { view: 'pair', secret: '' },
+        pairError: '',
+        pairing: false,
+        workspaces: [],
+        sessions: {},
+        sessionsLoading: {},
+        sessionsError: {},
+        workspacesError: '',
+        workspacesLoading: false,
+        activity: null,
+        activityError: '',
+        activityLoading: false,
+        conversations: {},
+        drafts: {},
+        sheet: null,
+        toast: ''
+      })
+      try {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+      } catch {
+        /* an about:blank history is not worth failing a sign-out over */
+      }
+    },
+
+    navigate(route, options = {}) {
+      // The pairing screen is where an unpaired app lives; with a token, a hash
+      // that names it is a stale link and home is the honest answer.
+      const next = route.view === 'pair' && get().token ? HOME_ROUTE : route
+      const hash = formatRoute(next)
+      if (window.location.hash !== hash) {
+        if (options.replace) window.history.replaceState(null, '', hash)
+        else window.location.hash = hash
+      }
+      set({ route: next, sheet: null, pairError: '' })
+      storage.writeLastRoute(next)
+      if (next.view === 'project') void get().loadSessions(next.workspaceId)
+      if (next.view === 'conversation') {
+        void get().loadSessions(next.workspaceId)
+        get().markConversationRead(next.workspaceId, next.sessionId)
+      }
+    },
+
+    openProject(workspaceId) {
+      get().navigate({ view: 'project', workspaceId })
+    },
+
+    openConversation(workspaceId, sessionId) {
+      get().navigate({ view: 'conversation', workspaceId, sessionId })
+    },
+
+    goBack() {
+      const route = get().route
+      if (route.view === 'conversation') {
+        get().navigate({ view: 'project', workspaceId: route.workspaceId })
+        return
+      }
+      if (route.view === 'project') get().navigate(HOME_ROUTE)
+    },
+
+    async loadAccount() {
+      const token = get().token
+      if (!token) return
+      set({ workspacesLoading: true, workspacesError: '' })
+      const [info, list] = await Promise.allSettled([api.status(token), api.workspaces(token)])
+      if (get().token !== token) return
+      if (info.status === 'fulfilled') set({ serverInfo: info.value })
+      if (list.status === 'fulfilled') {
+        set({
+          workspaces: list.value.workspaces,
+          workspacesError: '',
+          workspacesLoading: false,
+          connection: 'online'
+        })
+        void get().refreshActivity()
+        void get().refreshAllSessions()
+      } else {
+        const message = report(list.reason, '无法加载项目。')
+        set({
+          workspacesLoading: false,
+          workspacesError: get().token ? message : '',
+          connection: get().token ? (get().connection === 'connecting' ? 'offline' : get().connection) : 'unauthorized'
+        })
+      }
+      if (info.status === 'rejected' && list.status === 'fulfilled') {
+        // `/api/status` is the newer endpoint; an older desktop answers 404 but
+        // the rest of the app still works, so only remember that we lack it.
+        set({ serverInfo: null })
+      }
+    },
+
+    async refreshWorkspaces() {
+      const token = get().token
+      if (!token) return
+      set({ workspacesLoading: true, workspacesError: '' })
+      try {
+        const result = await api.workspaces(token)
+        if (get().token !== token) return
+        set({ workspaces: result.workspaces, workspacesLoading: false, workspacesError: '', connection: 'online' })
+      } catch (cause) {
+        if (get().token !== token) return
+        set({ workspacesLoading: false, workspacesError: report(cause, '无法加载项目。') })
+      }
+    },
+
+    /** Sessions of every registered project, for the combined home list. */
+    async refreshAllSessions() {
+      const token = get().token
+      const workspaces = get().workspaces
+      await Promise.all(workspaces.map((workspace) => get().loadSessions(workspace.id)))
+      if (get().token !== token) return
+    },
+
+    async loadSessions(workspaceId) {
+      const token = get().token
+      if (!token) return
+      set((state) => ({
+        sessionsLoading: { ...state.sessionsLoading, [workspaceId]: true },
+        sessionsError: { ...state.sessionsError, [workspaceId]: '' }
+      }))
+      try {
+        const result = await api.sessions(token, workspaceId)
+        if (get().token !== token) return
+        set((state) => ({
+          sessions: { ...state.sessions, [workspaceId]: result.sessions },
+          sessionsLoading: { ...state.sessionsLoading, [workspaceId]: false },
+          sessionsError: { ...state.sessionsError, [workspaceId]: '' }
+        }))
+        seedSeen(
+          result.sessions.map((session) => ({
+            workspaceId,
+            sessionId: session.id,
+            updatedAt: session.updatedAt
+          }))
+        )
+      } catch (cause) {
+        if (get().token !== token) return
+        set((state) => ({
+          sessionsLoading: { ...state.sessionsLoading, [workspaceId]: false },
+          sessionsError: { ...state.sessionsError, [workspaceId]: report(cause, '无法加载对话列表。') }
+        }))
+      }
+    },
+
+    async refreshActivity() {
+      const token = get().token
+      if (!token) return
+      set({ activityLoading: true })
+      try {
+        const activity = await api.activity(token)
+        if (get().token !== token) return
+        set({ activity, activityLoading: false, activityError: '', connection: 'online' })
+        seedSeen(activity.runs.map((run) => ({ workspaceId: run.workspaceId, sessionId: run.sessionId, updatedAt: run.updatedAt })))
+      } catch (cause) {
+        if (get().token !== token) return
+        const message = report(cause, '无法读取运行状态。')
+        set({ activityLoading: false, activityError: get().token ? message : '' })
+      }
+    },
+
+    async refreshHome() {
+      await get().refreshWorkspaces()
+      if (!get().token) return
+      await get().refreshAllSessions()
+      await get().refreshActivity()
+    },
+
+    async refreshProject(workspaceId) {
+      await Promise.all([get().loadSessions(workspaceId), get().refreshActivity()])
+    },
+
+    ensureConversation(key) {
+      const existing = get().conversations[key]
+      if (existing) return
+      const cached = storage.loadCachedTranscript(key)
+      const conversation = emptyConversation()
+      if (cached) {
+        conversation.items = cached
+        conversation.loading = true
+      }
+      set((state) => ({
+        conversations: trimConversations({ ...state.conversations, [key]: conversation })
+      }))
+    },
+
+    patchConversation(key, patch) {
+      const current = get().conversations[key]
+      if (!current) return
+      set((state) => ({
+        conversations: { ...state.conversations, [key]: { ...current, ...patch } }
+      }))
+    },
+
+    setConversationItems(key, update) {
+      const current = get().conversations[key]
+      if (!current) return
+      const items = update(current.items)
+      if (items === current.items) return
+      set((state) => ({
+        conversations: {
+          ...state.conversations,
+          [key]: { ...current, items, updatedAt: Date.now() }
+        }
+      }))
+      storage.cacheTranscript(key, items)
+    },
+
+    markConversationRead(workspaceId, sessionId) {
+      const key = conversationKey(workspaceId, sessionId)
+      const conversation = get().conversations[key]
+      if (conversation?.unread) {
+        set((state) => ({
+          conversations: { ...state.conversations, [key]: { ...conversation, unread: false } }
+        }))
+      }
+      const seenAt = { ...get().seenAt, [key]: Date.now() }
+      set({ seenAt })
+      storage.saveSeen(seenAt)
+    },
+
+    setDraft(key, text) {
+      const drafts = { ...get().drafts }
+      if (text) drafts[key] = text
+      else delete drafts[key]
+      set({ drafts })
+      if (draftTimer) clearTimeout(draftTimer)
+      draftTimer = setTimeout(() => {
+        draftTimer = undefined
+        storage.saveDrafts(useAppStore.getState().drafts)
+      }, 300)
+    },
+
+    async sendMessage(workspaceId, sessionId, text) {
+      const token = get().token
+      const trimmed = text.trim()
+      if (!token || !trimmed) return
+      const key = conversationKey(workspaceId, sessionId)
+      get().ensureConversation(key)
+      get().patchConversation(key, { sending: true, error: '' })
+      try {
+        await api.message(token, workspaceId, sessionId, trimmed)
+        const draft = get().drafts[key] ?? ''
+        if (shouldClearSubmittedMessage(draft, text, trimmed)) get().setDraft(key, '')
+      } catch (cause) {
+        const message = report(cause, '无法发送消息。')
+        get().patchConversation(key, { error: message })
+      } finally {
+        get().patchConversation(key, { sending: false })
+      }
+    },
+
+    async startConversation(workspaceId, text) {
+      const token = get().token
+      const trimmed = text.trim()
+      if (!token || !trimmed) return null
+      const draftKey = `new/${workspaceId}`
+      try {
+        const result = await api.startMessage(token, workspaceId, trimmed)
+        get().setDraft(draftKey, '')
+        await get().loadSessions(workspaceId)
+        if (result.sessionId) {
+          get().openConversation(workspaceId, result.sessionId)
+          return result.sessionId
+        }
+        get().showToast('已发送，对话还在创建中')
+        return null
+      } catch (cause) {
+        get().showToast(report(cause, '无法开始新对话。'))
+        return null
+      }
+    },
+
+    async stopRun(workspaceId, sessionId) {
+      const token = get().token
+      if (!token) return
+      const key = conversationKey(workspaceId, sessionId)
+      get().patchConversation(key, { stopping: true })
+      try {
+        await api.stop(token, workspaceId, sessionId)
+      } catch (cause) {
+        get().patchConversation(key, { error: report(cause, '无法停止该对话。') })
+      } finally {
+        get().patchConversation(key, { stopping: false })
+      }
+    },
+
+    async answerDialog(workspaceId, sessionId, response) {
+      const token = get().token
+      const key = conversationKey(workspaceId, sessionId)
+      const dialog = get().conversations[key]?.dialog
+      if (!token || !dialog) return
+      try {
+        await api.dialog(token, workspaceId, sessionId, dialog.id, response)
+        get().patchConversation(key, { dialog: null })
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.status === 409) {
+          get().patchConversation(key, { dialog: null })
+          get().showToast('这个问题已经结束了')
+          return
+        }
+        get().patchConversation(key, { error: report(cause, '无法发送回答。') })
+      }
+    },
+
+    async renameSession(workspaceId, sessionId, name) {
+      const token = get().token
+      const trimmed = name.trim()
+      if (!token || !trimmed) return false
+      try {
+        const result = await api.rename(token, workspaceId, sessionId, trimmed)
+        patchSessionList(workspaceId, (list) =>
+          list.map((session) => (session.id === sessionId ? { ...session, name: result.name } : session))
+        )
+        get().showToast('已重命名')
+        return true
+      } catch (cause) {
+        get().showToast(report(cause, '无法重命名。'))
+        return false
+      }
+    },
+
+    showToast(text) {
+      if (toastTimer) clearTimeout(toastTimer)
+      set({ toast: text })
+      toastTimer = setTimeout(() => {
+        toastTimer = undefined
+        set({ toast: '' })
+      }, 3_200)
+    },
+
+    clearToast() {
+      if (toastTimer) clearTimeout(toastTimer)
+      toastTimer = undefined
+      set({ toast: '' })
+    },
+
+    openSheet(sheet) {
+      set({ sheet })
+    },
+
+    dismissInstallHint() {
+      storage.dismissInstallHint()
+      set({ installHintDismissed: true })
+    },
+
+    setCanPromptInstall(available) {
+      set({ canPromptInstall: available })
+    },
+
+    setConnection(phase) {
+      set({ connection: phase })
+    }
+  }
+})
+
+/** The rows the home list shows above the projects. */
+export function recentSessions(
+  workspaces: RemoteWorkspace[],
+  sessions: Record<string, RemoteSession[]>
+): { workspace: RemoteWorkspace; session: RemoteSession }[] {
+  const rows: { workspace: RemoteWorkspace; session: RemoteSession }[] = []
+  for (const workspace of workspaces) {
+    for (const session of sessions[workspace.id] ?? []) {
+      rows.push({ workspace, session })
+    }
+  }
+  rows.sort((left, right) => right.session.updatedAt - left.session.updatedAt)
+  return rows.slice(0, MAX_RECENT_ROWS)
+}
+
+/** The busy conversations, newest activity first. */
+export function runningRows(activity: RemoteActivity | null): RemoteActivity['runs'] {
+  if (!activity) return []
+  return [...activity.runs].sort((left, right) => right.updatedAt - left.updatedAt)
+}

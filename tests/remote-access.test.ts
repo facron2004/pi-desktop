@@ -20,7 +20,7 @@ import {
   safeRemoteValue
 } from '../src/main/remote-access'
 import { encodeWorkspaceDir } from '../src/main/sessions'
-import { MAX_REMOTE_MESSAGE_CHARS } from '../src/shared/types'
+import { MAX_REMOTE_MESSAGE_CHARS, MAX_REMOTE_SESSION_NAME_CHARS } from '../src/shared/types'
 
 function attachOpenTestStream(
   service: RemoteAccessService,
@@ -1342,4 +1342,448 @@ test('offline startup keeps remote-access.json enabled=true so future online lau
     await service.dispose().catch(() => {})
     rmSync(userData, { recursive: true, force: true })
   }
+})
+
+/* ------------------------------------------------------------------ *
+ * The phone shell and the endpoints the mobile app added
+ *
+ * These drive `handleRequest` against fake request/response objects, the
+ * way the rest of this suite does: no TCP port is opened, so a test can
+ * assert on the status, the headers and the body of one request.
+ * ------------------------------------------------------------------ */
+
+interface RemoteTestResponse {
+  status: number
+  headers: Record<string, string>
+  body: string
+  headersSent: boolean
+}
+
+interface RemoteTestRequest {
+  url: string
+  method?: string
+  token?: string
+  body?: unknown
+  origin?: string
+}
+
+function remoteTestResponse(): RemoteTestResponse {
+  const response: RemoteTestResponse = { status: 0, headers: {}, body: '', headersSent: false }
+  return Object.assign(response, {
+    setHeader: (name: string, value: string) => {
+      response.headers[name.toLowerCase()] = value
+    },
+    writeHead: (status: number, headers?: Record<string, string>) => {
+      response.status = status
+      response.headersSent = true
+      for (const [name, value] of Object.entries(headers ?? {})) {
+        response.headers[name.toLowerCase()] = value
+      }
+      return response
+    },
+    end: (value?: string | Buffer) => {
+      response.body = value === undefined ? '' : String(value)
+    }
+  })
+}
+
+function remoteTestRequest(init: RemoteTestRequest) {
+  const headers: Record<string, string> = { host: '127.0.0.1' }
+  if (init.token) headers.authorization = `Bearer ${init.token}`
+  if (init.origin) headers.origin = init.origin
+  if (init.body !== undefined) headers['content-type'] = 'application/json'
+  const payload = init.body === undefined ? undefined : JSON.stringify(init.body)
+  return Object.assign(Readable.from(payload === undefined ? [] : [payload]), {
+    method: init.method ?? 'GET',
+    url: init.url,
+    headers,
+    socket: { remoteAddress: '127.0.0.1' }
+  })
+}
+
+function writeRemoteSessionFile(
+  sessionRoot: string,
+  workspacePath: string,
+  sessionId: string,
+  timestamp = 1_700_000_000_000
+): string {
+  const dir = path.join(sessionRoot, encodeWorkspaceDir(workspacePath))
+  mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, `${sessionId}.jsonl`)
+  writeFileSync(file, JSON.stringify({
+    type: 'session',
+    version: 3,
+    id: sessionId,
+    cwd: workspacePath,
+    timestamp: new Date(timestamp).toISOString()
+  }) + '\n')
+  return file
+}
+
+interface RemoteHarnessOptions {
+  workspaces?: { id: string; path: string }[]
+  version?: string
+  supervisor?: EventEmitter & Record<string, unknown>
+  devices?: { id: string; name: string; pairedAt: number; token: string }[]
+}
+
+/**
+ * A service wired to fakes, with a UI directory and a session root of its own.
+ * The settings object is returned so a test can register a workspace once the
+ * folders it needs exist — the service reads it on every request.
+ */
+function remoteHarness(
+  t: { after: (fn: () => Promise<void> | void) => void },
+  options: RemoteHarnessOptions = {}
+) {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-remote-api-'))
+  const uiDirectory = path.join(userData, 'ui')
+  const sessionRoot = path.join(userData, 'sessions')
+  mkdirSync(uiDirectory, { recursive: true })
+  mkdirSync(sessionRoot, { recursive: true })
+  const priorSessionRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = sessionRoot
+
+  const devices = options.devices ?? [{ id: 'phone-1', name: 'Phone', pairedAt: 1, token: 'a'.repeat(32) }]
+  const stored = devices.map((device) => ({
+    id: device.id,
+    name: device.name,
+    pairedAt: device.pairedAt,
+    tokenHash: createHash('sha256').update(device.token).digest('hex')
+  }))
+  writeFileSync(path.join(userData, 'remote-access.json'), JSON.stringify({ enabled: true, devices: stored }))
+
+  const settings = { workspaces: options.workspaces ?? [] }
+  const supervisor = options.supervisor ?? Object.assign(new EventEmitter(), { sessionInfo: () => undefined })
+  const service = new RemoteAccessService({
+    userData,
+    uiDirectory,
+    version: options.version,
+    settings: { get: () => settings } as never,
+    supervisor: supervisor as never,
+    customInstructions: () => undefined
+  })
+  const internals = service as unknown as {
+    server: object | null
+    enabled: boolean
+    devices: typeof stored
+    pendingDialogs: Map<string, unknown>
+    handleRequest: (request: unknown, response: unknown) => Promise<void>
+    serveUi: (pathname: string, response: unknown) => Promise<boolean>
+    renameOnDisk: (
+      ref: { workspaceId: string; sessionId: string; cwd: string; file: string },
+      name: string
+    ) => Promise<boolean>
+  }
+  internals.server = {}
+  internals.enabled = true
+  internals.devices = stored
+
+  const request = async (init: RemoteTestRequest): Promise<RemoteTestResponse> => {
+    const response = remoteTestResponse()
+    try {
+      await internals.handleRequest(remoteTestRequest(init), response)
+    } catch (error) {
+      const status = (error as { status?: number }).status
+      response.status = typeof status === 'number' ? status : 500
+      if (!response.body) response.body = (error as Error).message
+    }
+    return response
+  }
+
+  t.after(async () => {
+    internals.server = null
+    await service.dispose()
+    if (priorSessionRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = priorSessionRoot
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  return {
+    service,
+    internals,
+    settings,
+    supervisor,
+    token: devices[0]!.token,
+    userData,
+    uiDirectory,
+    sessionRoot,
+    request,
+    serveUi: (pathname: string) => internals.serveUi(pathname, remoteTestResponse())
+  }
+}
+
+test('the phone shell serves the PWA files with the MIME and cache rules the contract names', async (t) => {
+  const h = remoteHarness(t)
+  const files: Record<string, string> = {
+    'index.html': '<!doctype html><title>Pi Desktop</title>',
+    'manifest.webmanifest': '{"name":"Pi Desktop","short_name":"Pi"}',
+    'sw.js': 'self.addEventListener("install", () => {})',
+    'favicon.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    'apple-touch-icon.png': 'apple-touch-icon bytes',
+    'icons/icon-192.png': 'icon bytes',
+    'assets/x-abc.css': 'body { color: red }'
+  }
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(h.uiDirectory, name)), { recursive: true })
+    writeFileSync(path.join(h.uiDirectory, name), content)
+  }
+
+  const expectations: [string, string, string, string][] = [
+    ['/', 'index.html', 'text/html; charset=utf-8', 'no-store'],
+    ['/index.html', 'index.html', 'text/html; charset=utf-8', 'no-store'],
+    ['/manifest.webmanifest', 'manifest.webmanifest', 'application/manifest+json; charset=utf-8', 'no-store'],
+    ['/sw.js', 'sw.js', 'text/javascript; charset=utf-8', 'no-store'],
+    ['/favicon.svg', 'favicon.svg', 'image/svg+xml', 'public, max-age=86400'],
+    ['/icons/icon-192.png', 'icons/icon-192.png', 'image/png', 'public, max-age=86400'],
+    ['/apple-touch-icon.png', 'apple-touch-icon.png', 'image/png', 'public, max-age=86400'],
+    ['/assets/x-abc.css', 'assets/x-abc.css', 'text/css; charset=utf-8', 'public, max-age=31536000, immutable']
+  ]
+  for (const [url, name, type, cache] of expectations) {
+    const answer = await h.request({ url })
+    assert.equal(answer.status, 200, `${url} was not served`)
+    assert.equal(answer.headers['content-type'], type, `${url} content type`)
+    assert.equal(answer.headers['cache-control'], cache, `${url} cache control`)
+    assert.equal(answer.body, files[name], `${url} body`)
+  }
+
+  // The worker and the manifest are only allowed to load because these two
+  // directives name them; a browser refuses both under `default-src` alone.
+  const shell = await h.request({ url: '/' })
+  assert.equal(
+    shell.headers['content-security-policy'],
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+  )
+  assert.equal(shell.headers['x-content-type-options'], 'nosniff')
+})
+
+test('the phone shell refuses every path the contract does not name', async (t) => {
+  const h = remoteHarness(t)
+  mkdirSync(path.join(h.uiDirectory, 'icons'), { recursive: true })
+  writeFileSync(path.join(h.uiDirectory, 'index.html'), '<!doctype html>')
+  writeFileSync(path.join(h.uiDirectory, 'sw.js'), 'self')
+  writeFileSync(path.join(h.uiDirectory, 'icons', 'icon-192.png'), 'icon bytes')
+  // A file that exists in the build output but is not part of the shell: the
+  // allowlist is what keeps `uiDirectory` from being browsable.
+  writeFileSync(path.join(h.uiDirectory, 'extra.txt'), 'not part of the app')
+
+  // `new URL()` resolves `../` before `serveUi` sees a pathname, so the raw
+  // shapes are pinned on the method itself; the encoded ones go through the
+  // whole request and must land on 404 instead of a file read.
+  for (const pathname of [
+    '/../index.html',
+    '/sw.js/../index.html',
+    '/icons/../index.html',
+    '/assets/../index.html',
+    '/icons/sub/dir.png',
+    '/assets/..',
+    '/manifest.webmanifest.bak',
+    ''
+  ]) {
+    assert.equal(await h.serveUi(pathname), false, `${pathname} was served`)
+  }
+
+  for (const url of [
+    '/icons/sub/dir.png',
+    '/assets/..%2F..%2Fpackage.json',
+    '/assets/',
+    '/extra.txt',
+    '/package.json',
+    '/unknown.txt'
+  ]) {
+    const answer = await h.request({ url, token: h.token })
+    assert.equal(answer.status, 404, `${url} answered ${answer.status}`)
+  }
+})
+
+test('GET /api/status answers the calling device and the app version, never the pairing secret', async (t) => {
+  const h = remoteHarness(t, {
+    version: '0.11.29',
+    devices: [
+      { id: 'phone-1', name: 'Phone', pairedAt: 1, token: 'a'.repeat(32) },
+      { id: 'phone-2', name: 'Tablet', pairedAt: 2, token: 'b'.repeat(32) }
+    ]
+  })
+
+  const anonymous = await h.request({ url: '/api/status' })
+  assert.equal(anonymous.status, 401)
+
+  const answer = await h.request({ url: '/api/status', token: 'b'.repeat(32) })
+  assert.equal(answer.status, 200)
+  const info = JSON.parse(answer.body) as Record<string, unknown>
+  assert.equal(info.name, 'Pi Desktop')
+  assert.equal(info.version, '0.11.29')
+  assert.deepEqual(info.device, { id: 'phone-2', name: 'Tablet', pairedAt: 2 })
+  assert.equal(info.pairedDevices, 2)
+  assert.deepEqual(info.capabilities, { activity: true, rename: true })
+  // The key list is the whole contract: `status()` carries the pairing URL.
+  assert.deepEqual(Object.keys(info).sort(), ['capabilities', 'device', 'name', 'pairedDevices', 'version'])
+  assert.equal(answer.body.includes('pairingUrl'), false)
+
+  // A harness that omits the option still constructs, and says so plainly.
+  const unnamed = remoteHarness(t)
+  const fallback = await unnamed.request({ url: '/api/status', token: unnamed.token })
+  assert.equal(JSON.parse(fallback.body).version, 'unknown')
+})
+
+test('GET /api/activity lists what is moving and keeps a broken project from failing the poll', async (t) => {
+  const runningFiles = new Set<string>()
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: (file: string) => (
+      runningFiles.has(pathKeyOf(file))
+        ? { cwd: '', externalContext: false, running: true, waitingForInput: false }
+        : undefined
+    )
+  })
+  const h = remoteHarness(t, { supervisor })
+  const busyPath = path.join(h.userData, 'busy-project')
+  const waitingPath = path.join(h.userData, 'waiting-project')
+  const missingPath = path.join(h.userData, 'missing-project')
+  mkdirSync(busyPath, { recursive: true })
+  mkdirSync(waitingPath, { recursive: true })
+  h.settings.workspaces = [
+    { id: 'busy', path: busyPath },
+    { id: 'waiting', path: waitingPath },
+    { id: 'missing', path: missingPath }
+  ]
+
+  const runningFile = writeRemoteSessionFile(h.sessionRoot, busyPath, 'busy-run')
+  writeRemoteSessionFile(h.sessionRoot, busyPath, 'busy-quiet')
+  const waitingFile = writeRemoteSessionFile(h.sessionRoot, waitingPath, 'waiting-run')
+  runningFiles.add(pathKeyOf(runningFile))
+  h.internals.pendingDialogs.set(pathKeyOf(waitingFile), { type: 'remote_dialog_request', id: 'dlg-1' })
+
+  const anonymous = await h.request({ url: '/api/activity' })
+  assert.equal(anonymous.status, 401)
+
+  const answer = await h.request({ url: '/api/activity', token: h.token })
+  assert.equal(answer.status, 200)
+  const activity = JSON.parse(answer.body) as {
+    checkedAt: number
+    runs: { workspaceId: string; sessionId: string; isRunning: boolean; waitingForDesktop: boolean; updatedAt: number }[]
+    workspaces: { id: string; sessions: number; running: number; updatedAt: number | null }[]
+  }
+  assert.equal(typeof activity.checkedAt, 'number')
+  assert.deepEqual(activity.runs.map((run) => run.sessionId).sort(), ['busy-run', 'waiting-run'])
+  assert.equal(activity.runs.some((run) => run.sessionId === 'busy-quiet'), false, 'an idle conversation is not a run')
+
+  const runningRun = activity.runs.find((run) => run.sessionId === 'busy-run')
+  assert.equal(runningRun?.workspaceId, 'busy')
+  assert.equal(runningRun?.isRunning, true)
+  assert.equal(runningRun?.waitingForDesktop, false)
+  const waitingRun = activity.runs.find((run) => run.sessionId === 'waiting-run')
+  assert.equal(waitingRun?.workspaceId, 'waiting')
+  assert.equal(waitingRun?.isRunning, false)
+  assert.equal(waitingRun?.waitingForDesktop, true)
+  for (const run of activity.runs) assert.equal(typeof run.updatedAt, 'number')
+
+  const byId = new Map(activity.workspaces.map((workspace) => [workspace.id, workspace]))
+  assert.equal(byId.get('busy')?.sessions, 2)
+  assert.equal(byId.get('busy')?.running, 1)
+  assert.equal(typeof byId.get('busy')?.updatedAt, 'number')
+  assert.equal(byId.get('waiting')?.sessions, 1)
+  assert.equal(byId.get('waiting')?.running, 0)
+  // A folder that cannot be read is reported empty, not left out and not fatal.
+  assert.equal(byId.get('missing')?.sessions, 0)
+  assert.equal(byId.get('missing')?.running, 0)
+  assert.equal(byId.get('missing')?.updatedAt, null)
+})
+
+test('POST /api/session/name renames through the verified session file', async (t) => {
+  interface RenameCall {
+    file: string
+    name: string
+    handle?: { stat: () => Promise<unknown> }
+  }
+  const renames: RenameCall[] = []
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    rename: async (file: string, name: string, handle?: RenameCall['handle']) => {
+      renames.push({ file, name, handle })
+      return true
+    }
+  })
+  const h = remoteHarness(t, { supervisor })
+  const workspacePath = path.join(h.userData, 'workspace')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'workspace-1', path: workspacePath }]
+  const sessionId = 'session-1'
+  const sessionFile = writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionId)
+  const post = (body: unknown) => h.request({
+    method: 'POST',
+    url: '/api/session/name',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body
+  })
+
+  const anonymous = await h.request({
+    method: 'POST',
+    url: '/api/session/name',
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'workspace-1', sessionId, name: 'Renamed' }
+  })
+  assert.equal(anonymous.status, 401)
+
+  const empty = await post({ workspaceId: 'workspace-1', sessionId, name: '   ' })
+  assert.equal(empty.status, 400)
+  assert.match(empty.body, /Enter a name for this conversation/)
+
+  const tooLong = await post({
+    workspaceId: 'workspace-1',
+    sessionId,
+    name: 'n'.repeat(MAX_REMOTE_SESSION_NAME_CHARS + 1)
+  })
+  assert.equal(tooLong.status, 400)
+  assert.match(tooLong.body, /That name is too long/)
+
+  const unknown = await post({ workspaceId: 'workspace-1', sessionId: 'nope', name: 'Renamed' })
+  assert.equal(unknown.status, 404)
+
+  const answer = await post({ workspaceId: 'workspace-1', sessionId, name: '  Refactor the parser  ' })
+  assert.equal(answer.status, 200, answer.body)
+  assert.deepEqual(JSON.parse(answer.body), { ok: true, name: 'Refactor the parser' })
+  assert.equal(renames.length, 1)
+  assert.equal(pathKeyOf(renames[0]!.file), pathKeyOf(sessionFile), 'the verified file was renamed')
+  assert.equal(renames[0]!.name, 'Refactor the parser')
+  assert.ok(renames[0]!.handle, 'the rename consumed the verified writable handle')
+  // The handle is closed in `finally`, so the phone never leaves a descriptor open.
+  await assert.rejects(renames[0]!.handle!.stat())
+
+  // A supervisor that cannot rename is a 503, not a silent success.
+  ;(h.supervisor as unknown as { rename: () => Promise<boolean> }).rename = async () => false
+  const refused = await post({ workspaceId: 'workspace-1', sessionId, name: 'Nope' })
+  assert.equal(refused.status, 503)
+  assert.match(refused.body, /could not rename this conversation/)
+})
+
+test('a rename for a conversation Pi has not written falls back to its hot runtime', async (t) => {
+  const calls: { file: string; name: string; handle: unknown; hotOnly: unknown }[] = []
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    rename: async (
+      file: string,
+      name: string,
+      handle: unknown,
+      _onlyIfUnnamed: boolean,
+      options?: { hotOnly?: boolean }
+    ) => {
+      calls.push({ file, name, handle, hotOnly: options?.hotOnly })
+      return true
+    }
+  })
+  const h = remoteHarness(t, { supervisor })
+  const file = path.join(h.sessionRoot, 'draft-session.jsonl')
+
+  assert.equal(await h.internals.renameOnDisk({
+    workspaceId: 'workspace-1',
+    sessionId: 'draft-session',
+    cwd: path.join(h.userData, 'workspace'),
+    file
+  }, 'Named later'), true)
+  assert.equal(calls.length, 1)
+  assert.equal(pathKeyOf(calls[0]!.file), pathKeyOf(file))
+  assert.equal(calls[0]!.name, 'Named later')
+  assert.equal(calls[0]!.handle, undefined)
+  assert.equal(calls[0]!.hotOnly, true)
 })

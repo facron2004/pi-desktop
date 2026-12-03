@@ -1,0 +1,35 @@
+/*
+ * The first frame.
+ *
+ * This is linked before the bundle and before the compiled stylesheet because
+ * it is the one thing that must be true while the app is still downloading: a
+ * phone launched from the home screen at night must not flash white. It is a
+ * file rather than an inline <style> because the page is served under a strict
+ * `style-src 'self'` policy, and a first-paint colour is not worth an
+ * `'unsafe-inline'` exception for every other style in the app.
+ */
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: #14161a;
+  color: #e8e9ec;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: light) {
+  body {
+    background: #f7f7f9;
+    color: #1b1d21;
+  }
+}
+
+#root {
+  min-height: 100dvh;
+}

@@ -1,0 +1,388 @@
+# 移动端 App（PWA）设计与实现契约
+
+状态：**已实现**。本文是 `src/remote/` 与主进程 `/api/*` 扩展的契约；
+实现与本文冲突时，先改本文再改代码。
+
+> 落地结果（2026-12）：`src/remote/` 已按 §3 的文件图重写，`/api/status`、
+> `/api/activity`、`/api/session/name` 与 §5.1 的静态资源白名单已经上线；
+> PWA 资源（manifest / sw.js / 图标 / boot.css）由 `remoteUiFile` 白名单服务；
+> `npm run remote:preview` + `node output/audit/check-remote-app.mjs` 是移动端
+> 的本地预览与真浏览器审计（19 项全绿，390×844 DPR3）；
+> `tests/remote-app.test.ts` 钉住路由、存储、清单/图标与 16px/44px/100dvh 声明；
+> `tests/remote-access.test.ts` 覆盖新端点与静态资源。
+
+## 1. 目标
+
+把「扫二维码得到一个网页」补齐成**可安装的移动端 App**（PWA），并补齐
+移动端真正缺的功能。优先级按产品决定排列：
+
+1. **多项目 / 多会话与后台运行状态**：手机上能一眼看到「哪些对话正在跑、哪些在等我回答」。
+2. **对话阅读体验**：Markdown、代码块、工具调用、长输出、思考块在手机上可读。
+3. **离线与断线体验**：锁屏/切后台回来不丢草稿、不炸页面，重连自动补齐。
+4. **安装与首次配对**：扫码即连，连上后引导「添加到主屏幕」，之后从图标启动。
+5. **会话操作**：重命名、继续、停止、新建对话。
+
+不在本轮范围：推送通知（需要 HTTPS/APNs/FCM）、原生壳（Capacitor）、
+切换模型/用量等 provider 相关操作（AGENTS.md 的封闭 API 列表）。
+
+## 2. 现状（改造前）
+
+- `src/remote/` 是一个 3 视图的单文件 React 页面（`RemoteApp.tsx` 1128 行）：
+  项目 → 会话 → 对话，靠 `useState` 切换视图，无 URL 路由、无本地缓存、
+  无安装能力；断线后只有一个 1.5s 重连循环。
+- `src/main/remote-access.ts` 的 `serveUi` 只允许 `/` 与 `/assets/<name>`，
+  MIME 表只有 html/js/css/svg，`Cache-Control: no-store` 全局生效。
+- 手机 API 是封闭列表：`/api/workspaces`、`/api/workspaces/:id/sessions`、
+  `/api/session`、`/api/events`(SSE)、`/api/message`、`/api/stop`、`/api/dialog`。
+- 通知/离线/安装都无从谈起：局域网 HTTP 不是 secure context，
+  Service Worker 与 Android 的「安装」都要求 HTTPS。
+
+### 2.1 关于 HTTP 与 secure context 的事实（决定第 6 节的做法）
+
+- Service Worker 只在 secure context（HTTPS / localhost）可用。
+- Android Chrome 的「安装应用」(WebAPK) 同样要求 HTTPS；HTTP 站点只能
+  「添加到主屏幕」得到普通快捷方式。
+- iOS Safari 的「添加到主屏幕」**不要求** HTTPS：加了
+  `apple-mobile-web-app-capable` 后就是一个独立窗口的 App。
+
+因此：**iOS 得到真正的独立 App；Android 得到桌面图标 + 页面内全屏 UI**，
+Service Worker 作为渐进增强（secure context 下自动启用，包括后续上 HTTPS）。
+按钮与文案必须如实说明，不能承诺 Android 上不存在的安装形态。
+
+## 3. 目录与文件契约
+
+```
+src/remote/
+  index.html                      # PWA meta / manifest 链接 / 启动画面
+  public/
+    manifest.webmanifest
+    sw.js                         # 只缓存 app shell，绝不缓存 /api/*
+    favicon.svg
+    icons/icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png
+  src/
+    main.tsx                      # 挂载 + 注册 SW（secure context 才注册）
+    RemoteApp.tsx                 # 外壳：路由、连接状态、Toast、Sheet 宿主
+    session-state.ts              # 既有快照合并逻辑（保留，勿重写）
+    lib/
+      api.ts                      # 类型化 fetch 客户端 + 端点
+      route.ts                    # hash 路由解析/生成
+      storage.ts                  # localStorage：token、草稿、缓存、偏好
+      store.ts                    # zustand store（唯一状态源）
+      use-conversation.ts         # SSE + 快照 + 重连 + visibility
+      use-activity.ts             # 后台运行状态轮询
+      format.ts                   # 时间、时长、工具名/状态文案
+      mobile.ts                   # 平台识别、设备名、震动、安装提示捕获
+      markdown.tsx                # Markdown 渲染（代码块/表格/链接）
+    components/                   # 叶子组件（见 §7）
+    views/                        # PairView / HomeView / ProjectView / ConversationView
+    styles/
+      tokens.css  shell.css  lists.css  conversation.css  sheets.css
+docs/remote-mobile-app.md         # 本文
+scripts/remote-preview.mjs        # 预览/审计用的 mock 服务（见 §9）
+output/audit/check-remote-app.mjs # 真浏览器审计（见 §9）
+tests/remote-app.test.ts          # 纯逻辑 + 资源一致性
+```
+
+约束：
+
+- `src/remote/**` 已被 `tsconfig.web.json` 与 ESLint 的 browser 组覆盖；
+  `verbatimModuleSyntax` 开启，`import type` 必须显式。不得引入 Node 内置模块。
+- 可以复用 `@renderer/lib/thread`、`@renderer/lib/stream-events`
+  （既有先例：`session-state.ts`）。**不得**引入桌面渲染器的组件或样式。
+- 不得新增运行时依赖。图标用 `lucide-react`，Markdown 用 `react-markdown` + `remark-gfm`。
+
+## 4. 路由契约（`lib/route.ts`）
+
+hash 路由，刷新/深链/Android 返回键都走它：
+
+| hash | 视图 |
+|---|---|
+| `#/` | 首页（运行中 + 最近 + 项目列表） |
+| `#/p/<workspaceId>` | 项目详情（该项目的对话列表 + 新建对话） |
+| `#/p/<workspaceId>/s/<sessionId>` | 对话 |
+| `#pair=<secret>` | 配对（首次扫码；配对成功后 `history.replaceState` 抹掉） |
+
+- `parseRoute(hash): Route`，`formatRoute(route): string`，`ROUTE_HOME` 常量。
+- 所有 id 走 `encodeURIComponent`；解析失败回落到首页，不抛错。
+- 返回键：`popstate` 驱动；对话页返回 → 项目页，项目页返回 → 首页，首页返回 → 不动（由系统处理）。
+- 启动时优先恢复上次离开的路由（`storage.lastRoute`），但只在配对有效时。
+
+## 5. 服务端契约（`src/main/remote-access.ts` + `src/shared/types.ts`）
+
+### 5.1 静态资源（`serveUi`）
+
+允许并只允许这些形状（其余一律 `return false`，落到 404/401）：
+
+| 路径 | 文件 | Content-Type | Cache-Control |
+|---|---|---|---|
+| `/`、`/index.html` | `index.html` | `text/html; charset=utf-8` | `no-store` |
+| `/assets/<[\w.-]+>` | `assets/<name>` | 按扩展名 | `public, max-age=31536000, immutable` |
+| `/manifest.webmanifest` | 同名 | `application/manifest+json; charset=utf-8` | `no-store` |
+| `/sw.js` | 同名 | `text/javascript; charset=utf-8` | `no-store` |
+| `/favicon.svg` | 同名 | `image/svg+xml` | `public, max-age=86400` |
+| `/icons/<[\w.-]+>` | `icons/<name>` | `image/png` | `public, max-age=86400` |
+| `/apple-touch-icon.png` | 同名 | `image/png` | `public, max-age=86400` |
+
+- 仍然只读 `uiDirectory` 内部（`path.resolve` + 前缀校验），不递归。
+- CSP 修正为：
+  `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。
+- `X-Content-Type-Options: nosniff` 保留，所以 MIME 必须准。
+
+### 5.2 `GET /api/status`（bearer）
+
+```ts
+interface RemoteServerInfo {
+  name: string            // 'Pi Desktop'
+  version: string         // app.getVersion()
+  device: RemoteAccessDevice          // 本次请求的这台手机
+  pairedDevices: number               // 含自己在内
+  capabilities: { activity: true; rename: true }
+}
+```
+
+- `version` 通过构造函数新选项 `version?: string` 注入（`app-main.ts` 传 `app.getVersion()`），
+  缺省 `'unknown'`，保持既有测试构造可编译。
+- 不得回显 `pairingUrl`（含配对密钥）。
+
+### 5.3 `GET /api/activity`（bearer）
+
+```ts
+interface RemoteActivityRun {
+  workspaceId: string
+  sessionId: string
+  name?: string
+  preview: string
+  isRunning: boolean
+  waitingForDesktop: boolean
+  updatedAt: number
+}
+interface RemoteWorkspaceActivity {
+  id: string
+  sessions: number
+  running: number
+  updatedAt: number | null
+}
+interface RemoteActivity {
+  checkedAt: number
+  runs: RemoteActivityRun[]      // isRunning || waitingForDesktop，按 updatedAt 倒序，最多 20 条
+  workspaces: RemoteWorkspaceActivity[]
+}
+```
+
+- 对每个已登记 workspace 调 `listSessions(workspace.path)`（有缓存），
+  用 `supervisor.sessionInfo(file)?.running` 与 `pendingDialogs` 判定；
+  失败的项目跳过但保留 `sessions: 0`，不整体 500。
+- 每个 await 之后重新 `requireActiveDevice`；workspace 数量上限 24。
+- 只读投影，不触发 `ensure`，不启动 Pi 进程。
+
+### 5.4 `POST /api/session/name`（same-origin + bearer）
+
+body `{ workspaceId, sessionId, name }`，`name` trim 后 1..`MAX_REMOTE_SESSION_NAME_CHARS`(120)：
+
+- 200：`{ ok: true, name }`（返回落盘后的名字）
+- 400：`'Enter a name for this conversation.'` / `'That name is too long.'`
+- 401/404/503 与既有写端点一致（404 走 `resolveSession`）。
+
+实现：解析会话 → `openSessionFile(ref.file, undefined, true)` 拿可写验证句柄 →
+`supervisor.rename(opened.target, name, opened.handle)`（未落盘时回退
+`{ hotOnly: true }`）→ `finally` 关闭句柄 → 再 `requireActiveSession`。
+与 `ipc.ts` 的 `sessions:rename` 同一条路径，桌面因此会自动看到改名。
+
+### 5.5 不改动的部分
+
+`/api/workspaces`、`/api/workspaces/:id/sessions`、`/api/session`、`/api/events`、
+`/api/message`、`/api/stop`、`/api/dialog`、配对、撤销、限流、状态文件全部保持原样。
+`tests/remote-access.test.ts` 现有 30 条断言不得回退。
+
+## 6. PWA 契约
+
+### 6.1 `manifest.webmanifest`
+
+```json
+{
+  "name": "Pi Desktop",
+  "short_name": "Pi",
+  "description": "在手机上查看 Pi Desktop 的项目对话、发送消息、回答提问。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#14161a",
+  "theme_color": "#14161a",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
+```
+
+图标由 `scripts/make-remote-icons.mjs` 从 `build/icon-geometric.png` 生成
+（Electron `nativeImage`，与 `scripts/make-icon.mjs` 同一手法）；脚本产物提交进仓库，
+`npm run icon:remote` 可重跑。maskable 版四周留 10% 安全区底色。
+
+### 6.2 `sw.js`
+
+- 只做 app shell：安装时 `cache.addAll(['/', '/manifest.webmanifest', ...])` 不预缓存
+  带 hash 的资源（它们由 `assets` 请求的 cache-first 规则顺带缓存）。
+- `fetch` 策略：`/api/` 一律 `network-only`（不缓存、不拦截）；导航请求
+  network-first，失败回落缓存 `/`；`/assets/` cache-first；其余 network-first。
+- 不注册 push、不同步后台（本轮无通知）。
+- 注册条件：`location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1'`
+  且 `'serviceWorker' in navigator`。HTTP 局域网下不注册，也不报错。
+
+### 6.3 `index.html`
+
+- `viewport`: `width=device-width, initial-scale=1, viewport-fit=cover`。
+- `theme-color` 两条（`prefers-color-scheme` 各一）。
+- `apple-mobile-web-app-capable=yes`、`apple-mobile-web-app-status-bar-style=black-translucent`、
+  `apple-mobile-web-app-title=Pi`、`apple-touch-icon=/apple-touch-icon.png`。
+- 首帧背景色内联在 `<style>`（启动瞬间不闪白），与 `tokens.css` 的暗色背景一致。
+- `format-detection` 关掉电话号码自动识别。
+
+### 6.4 安装引导
+
+`mobile.ts` 捕获 `beforeinstallprompt`（Android/桌面 Chrome）暴露 `canPromptInstall`；
+iOS 判 `navigator.standalone === false && /iP(hone|ad|od)/` 给出手动步骤文案。
+首次配对成功后在首页顶部给一张可关闭的「安装到主屏幕」卡片（`storage.installHintDismissed`），
+设备 Sheet 里始终保留入口。
+
+## 7. 客户端契约
+
+### 7.1 store（`lib/store.ts`，zustand）
+
+```ts
+type ConnectionPhase = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline' | 'unauthorized'
+
+interface ConversationState {
+  items: ThreadItem[]
+  running: boolean
+  dialog: RemoteDialogRequest | null
+  truncated: boolean
+  loading: boolean
+  stream: 'connecting' | 'live' | 'retrying' | 'offline'
+  unread: boolean
+  error: string
+  updatedAt: number
+}
+
+interface AppState {
+  token: string
+  device: RemoteServerInfo | null
+  connection: ConnectionPhase
+  workspaces: RemoteWorkspace[]
+  workspacesLoading: boolean
+  workspacesError: string
+  sessions: Record<string, RemoteSession[]>      // workspaceId → 列表
+  sessionsLoading: Record<string, boolean>
+  activity: RemoteActivity | null
+  conversations: Record<string, ConversationState>  // key = `${workspaceId}/${sessionId}`
+  drafts: Record<string, string>                 // 持久化
+  route: Route
+  toast: string
+  sheet: null | 'device' | 'install' | 'session-actions'
+  // actions…
+}
+```
+
+- `conversationKey(workspaceId, sessionId)` 是唯一 key 格式。
+- 所有网络 action 自己处理 401 → `unpair()`（清 token、回配对页）。
+- 草稿写 `storage.drafts`（防抖 300ms），离开/重进对话恢复。
+- 未读：对话在后台时收到 `agent_settled` 或 `remote_dialog_request` → 该 key `unread = true`；
+  打开对话清除。
+
+### 7.2 连接（`lib/use-conversation.ts`）
+
+- 打开对话：先注册 SSE 再读快照（顺序不可反），快照帧期间的事件缓冲后
+  `restoreRemoteSessionItems` 合并（沿用 `session-state.ts`）。
+- 断线：指数退避 1s→2s→4s→8s（上限 10s），`visibilitychange` 变可见立刻重试并清零退避。
+- `online`/`offline` 事件同步 `connection` 相位。
+- 页面隐藏 30s 后暂停重连（省电），恢复可见即重连。
+- 错误优先级：401 > 服务器错误 > 网络错误；网络错误时保留页面已有内容并显示「离线」条，
+  **不得**清空 transcript。
+
+### 7.3 阅读（`ConversationView` + `components/message/*`）
+
+- 用户消息：文本 + 图片占位（服务端已用 `[Image omitted on mobile]` 替换，照实显示）。
+- 助手消息：按 `AssistantBlock` 顺序渲染；`text` 走 Markdown；`thinking` 折叠成一行
+  「思考过程」；`toolCall` 由同 `toolCallId` 的 `ToolItem` 渲染成行，不重复出块。
+- 工具行：图标 + 名称 + 状态 + 时长，点击展开参数/输出；输出超过 40 行分页
+  （每页 40 行），不是一次性渲染整段日志。
+- 未知工具名也有行（扩展/MCP 是正常情况）。
+- Markdown：代码块带语言标签 + 复制；表格横向滚动；外链 `target=_blank rel=noopener`。
+- 滚动：贴底时自动跟随；上滑后显示「回到最新」，不得强制拉回。
+- 空对话/加载中/被截断各有明确文案。
+
+### 7.4 首页与多会话（`HomeView`）
+
+三段：
+
+1. **正在运行**（来自 `/api/activity`，有内容才出现）：行 = 项目名 · 会话名 · 运行中/等待回答 + 实时点。
+2. **最近**：所有项目合并且按 `updatedAt` 倒序的前 8 条（同一份 sessions 数据）。
+3. **项目**：项目行 → 项目详情。
+
+- 顶部 AppBar：标题「Pi Desktop」+ 连接状态点 + 设备/设置按钮。
+- 断线/重连时显示顶部条（`连接已断开，正在重连…` / `离线 · 显示的是上次内容`）。
+- 下拉刷新：`overscroll` + 手势阈值 64px，调用 `refreshActivity()` + 重新拉列表。
+- 搜索：首页输入框过滤项目与会话（本地过滤，不发请求）。
+
+### 7.5 会话操作
+
+- 对话页 AppBar 菜单（`Sheet`）：重命名（`/api/session/name`）、停止运行（`/api/stop`）、复制最后回答、重新加载。
+- 项目页：新建对话（第一条消息走 `POST /api/message` 无 `sessionId`，返回 `sessionId` 后跳转）。
+- 长按/更多不实现；操作只从 AppBar 菜单与行内按钮进入，避免与滚动冲突。
+
+### 7.6 对话框（`DialogCard`）
+
+沿用 `session-state.ts` 的 `confirmDialogActions`，select/confirm/input/editor 四类；
+`answerDialog` 409 时清卡片并重读快照；卡片固定在 composer 上方，不遮挡输入。
+
+## 8. 视觉与 class 约定
+
+- 所有选择器以 `.m-` 前缀（mobile）：`.m-shell`、`.m-bar`、`.m-list`、`.m-row`、
+  `.m-conv`、`.m-composer`、`.m-sheet`、`.m-banner`、`.m-dialog-card`。
+- 设计 token（`styles/tokens.css`）：暗色为默认，`@media (prefers-color-scheme: light)` 覆盖；
+  圆角 `--m-r-1/2/3`、间距 `--m-sp-1..5`、字号 `--m-fs-caption/body/title`。
+- 触控目标 ≥ 44px；输入框 `font-size: 16px`（iOS 防缩放）；`env(safe-area-inset-*)` 全部处理；
+  `height: 100dvh` 有界外壳 + 内部独立滚动（沿用现有约束，见 `tests/ux-runtime-wave2.test.ts`）。
+- 只有 `prefers-reduced-motion` 之外才做过渡；运行中的指示是**呼吸点**，不是 spinner。
+
+### 8.1 结构钩子（审计与测试依赖，不得改名）
+
+| 选择器 | 位置 |
+|---|---|
+| `[data-app="remote"]` | 外壳根节点 |
+| `[data-view="pair"|"home"|"project"|"conversation"]` | 当前视图容器 |
+| `[data-connection="idle|connecting|online|reconnecting|offline|unauthorized"]` | 外壳根节点上 |
+| `[data-banner="reconnect"]` | 断线/重连条 |
+| `[data-install-card]`、`[data-install-action]` | 安装引导卡片与按钮 |
+| `[data-device-button]`、`[data-sheet="device"|"install"|"session-actions"]` | 设备 Sheet |
+| `[data-activity-run]`、`[data-recent-row]`、`[data-project-row]`、`[data-session-row]` | 首页/项目页的行 |
+| `[data-composer]`、`[data-send]`、`[data-stop]` | 输入区 |
+| `[data-md]`、`[data-code-block]`、`[data-tool-row]`、`[data-thinking-row]`、`[data-user-message]`、`[data-assistant-message]` | 对话内容 |
+| `[data-dialog-card]`、`[data-dialog-option]` | 阻塞对话框 |
+| `[data-dialog]`（原生 dialog 元素上） | Sheet 根节点 |
+| `[data-toast]` | Toast |
+
+## 9. 验证
+
+1. `npm run typecheck`、`npm run lint`、`npm test` 全绿。
+2. `npm run remote:preview`：本地 mock 服务（`scripts/remote-preview.mjs`）用假数据
+   （3 个项目、若干运行/等待/已结束对话、Markdown/代码/工具/长输出的对话）服务
+   `out/remote`，用于设计与审计，不需要启动 Electron。
+3. `node output/audit/check-remote-app.mjs`：Electron 以 390×844（DPR 3、移动 UA）打开预览服务，
+   断言：外壳 100dvh 内滚、安装入口存在、首页三段、对话渲染 Markdown/代码/工具行、
+   发送与停止打到 mock、断线条出现、返回键路由、无横向溢出、控制台无错误；截图落 `output/audit/shots/`。
+4. `tests/remote-app.test.ts`：路由解析、草稿持久化、退避策略、activity 归并、
+   manifest/sw/icons 一致性（manifest 引用的文件必须存在、图标尺寸正确）、
+   `index.html` 的 PWA meta、CSS 触控目标/16px 输入（结构断言）。
+5. 主进程侧：`tests/remote-access.test.ts` 增补 `serveUi` 白名单/MIME/Cache-Control、
+   `/api/status`、`/api/activity`、`/api/session/name`（含 401/400/404 分支）。
+
+## 10. 已知限制（要写进界面与文档）
+
+- 局域网 HTTP 不加密：设置页的既有警告保留；手机端设备 Sheet 也说明。
+- Android 上 HTTP 站点无法得到独立窗口，只能「添加到主屏幕」；secure context 下自动升级。
+- 图片在手机端以占位文本出现（`safeRemoteValue` 的既有预算策略，避免流量）。
+- 消息/历史有服务端上限（100 条、16k 字符/条），超出的部分如实标注「已省略」。

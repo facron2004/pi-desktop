@@ -1,0 +1,183 @@
+/*
+ * Tokens, and the page defaults they rest on.
+ *
+ * Dark is the default because the phone companion is read at night and beside
+ * a dark desktop window; light follows the system preference rather than a
+ * setting, because a phone already has that switch and a second one in the app
+ * would be a setting that disagrees with the rest of the device.
+ *
+ * Every rule in this folder uses these names. A literal colour anywhere else is
+ * a bug: the light theme here is the only place a hue is decided.
+ */
+
+:root {
+  color-scheme: dark light;
+
+  --m-bg: #14161a;
+  --m-bg-elev: #1c1f25;
+  --m-bg-sunken: #0f1114;
+  --m-line: #2a2e36;
+  --m-line-strong: #3a3f49;
+
+  --m-text: #e8e9ec;
+  --m-text-dim: #9a9ea8;
+  --m-text-faint: #6d727c;
+
+  --m-accent: #ff735d;
+  --m-accent-ink: #1a0f0c;
+  --m-accent-soft: #3a2320;
+  --m-ok: #5fd08a;
+  --m-warn: #e6b455;
+  --m-danger: #ff6b6b;
+
+  --m-r-1: 10px;
+  --m-r-2: 14px;
+  --m-r-3: 20px;
+  --m-r-full: 999px;
+
+  --m-sp-1: 4px;
+  --m-sp-2: 8px;
+  --m-sp-3: 12px;
+  --m-sp-4: 16px;
+  --m-sp-5: 24px;
+
+  --m-fs-caption: 12px;
+  --m-fs-body: 15px;
+  --m-fs-title: 17px;
+
+  /* One tap target, quoted everywhere instead of a bare 44. */
+  --m-tap: 44px;
+
+  --m-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", system-ui, sans-serif;
+  --m-font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --m-bg: #f7f7f9;
+    --m-bg-elev: #ffffff;
+    --m-bg-sunken: #efeff2;
+    --m-line: #e2e3e8;
+    --m-line-strong: #cdcfd6;
+
+    --m-text: #1b1d21;
+    --m-text-dim: #5e626b;
+    --m-text-faint: #8b8f98;
+
+    --m-accent: #e2553c;
+    --m-accent-ink: #ffffff;
+    --m-accent-soft: #fdece8;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  height: 100%;
+  margin: 0;
+  background: var(--m-bg);
+  color: var(--m-text);
+  font-family: var(--m-font);
+  font-size: var(--m-fs-body);
+  line-height: 1.5;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+#root {
+  height: 100%;
+}
+
+h1, h2, h3, h4, p, ul, ol, figure {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--m-accent);
+}
+
+::selection {
+  background: var(--m-accent-soft);
+  color: var(--m-text);
+}
+
+/* A live dot, not a spinner: the phone says "still going" by breathing. */
+.m-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--m-r-full);
+  background: var(--m-text-faint);
+}
+
+.m-dot--live {
+  background: var(--m-accent);
+  animation: m-dot-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes m-dot-breathe {
+  0%, 100% { opacity: 0.45; transform: scale(0.86); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+/* A busy glyph is allowed only where something is actually transmitting. */
+.m-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid color-mix(in srgb, var(--m-accent) 35%, transparent);
+  border-top-color: var(--m-accent);
+  border-radius: var(--m-r-full);
+  animation: m-spin 720ms linear infinite;
+}
+
+.m-spinner--light {
+  border-color: color-mix(in srgb, var(--m-accent-ink) 30%, transparent);
+  border-top-color: var(--m-accent-ink);
+}
+
+@keyframes m-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.001ms !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+
+  .m-dot--live {
+    opacity: 1;
+    transform: none;
+  }
+}

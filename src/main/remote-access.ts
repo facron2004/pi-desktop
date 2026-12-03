@@ -10,11 +10,16 @@ import type {
   PiEvent,
   RemoteAccessDevice,
   RemoteAccessStatus,
+  RemoteActivity,
+  RemoteActivityRun,
   RemoteDialogRequest,
+  RemoteServerInfo,
   RemoteSession,
-  RemoteWorkspace
+  RemoteWorkspace,
+  RemoteWorkspaceActivity,
+  SessionMeta
 } from '@shared/types'
-import { isSideSessionKey, MAX_REMOTE_MESSAGE_CHARS } from '@shared/types'
+import { isSideSessionKey, MAX_REMOTE_MESSAGE_CHARS, MAX_REMOTE_SESSION_NAME_CHARS } from '@shared/types'
 import { listSessions, openSessionFile, readSessionConversation } from './sessions'
 import type { SessionSupervisor } from './pi/supervisor'
 import type { SettingsStore } from './settings'
@@ -51,6 +56,29 @@ const REMOTE_STREAM_IDLE_MS = 60_000
 const MAX_DIALOG_ANSWER_CHARS = 32_000
 /** A phone-created conversation waits this long for Pi to write its JSONL. */
 const REMOTE_REKEY_WAIT_MS = 15_000
+/** Projects one `/api/activity` poll looks at; the home screen shows far fewer. */
+const MAX_REMOTE_ACTIVITY_WORKSPACES = 24
+/** Runs one `/api/activity` poll returns, newest first. */
+const MAX_REMOTE_ACTIVITY_RUNS = 20
+/** Cache-Control per file group of the built phone shell (doc §5.1). */
+const REMOTE_UI_NO_STORE = 'no-store'
+const REMOTE_UI_IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
+const REMOTE_UI_DAILY_CACHE = 'public, max-age=86400'
+/**
+ * MIME by extension. `X-Content-Type-Options: nosniff` makes a wrong entry
+ * load-block instead of being sniffed, so this table is load-bearing.
+ */
+const REMOTE_UI_MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.ico': 'image/x-icon'
+}
+const REMOTE_UI_DEFAULT_MIME = 'application/octet-stream'
 
 function remoteStateFingerprint(file: string): string {
   try {
@@ -348,6 +376,43 @@ export function formatRemoteBindError(error: unknown): Error {
   return err
 }
 
+/**
+ * The only files the phone shell is served from `uiDirectory`, as a path
+ * relative to it, or `null` for anything else.
+ *
+ * This is an allowlist, not a traversal filter: a probe for the source tree, a
+ * build artefact that happens to sit in `uiDirectory`, or an encoded `../` is
+ * not the app, and letting it fall through makes 401/404 the answer.
+ */
+function remoteUiFile(pathname: string): string | null {
+  if (pathname === '/' || pathname === '/index.html') return 'index.html'
+  if (pathname === '/manifest.webmanifest') return 'manifest.webmanifest'
+  if (pathname === '/sw.js') return 'sw.js'
+  if (pathname === '/favicon.svg') return 'favicon.svg'
+  if (pathname === '/boot.css') return 'boot.css'
+  if (pathname === '/apple-touch-icon.png') return 'apple-touch-icon.png'
+  const asset = /^\/assets\/([\w.-]+)$/.exec(pathname)
+  if (asset) return `assets/${asset[1]}`
+  const icon = /^\/icons\/([\w.-]+)$/.exec(pathname)
+  if (icon) return `icons/${icon[1]}`
+  return null
+}
+
+/**
+ * How long each part of the shell may be cached.
+ *
+ * `index.html`, the manifest and the worker carry no hash, so they must be
+ * revalidated or a phone keeps launching the previous build. Hashed assets are
+ * immutable forever; the icons keep a day so a changed mark still lands.
+ */
+function remoteUiCacheControl(relative: string): string {
+  if (relative === 'index.html' || relative === 'manifest.webmanifest' || relative === 'sw.js') {
+    return REMOTE_UI_NO_STORE
+  }
+  if (relative.startsWith('assets/')) return REMOTE_UI_IMMUTABLE_CACHE
+  return REMOTE_UI_DAILY_CACHE
+}
+
 export class RemoteAccessService {
   private readonly stateFile: string
   private stateFingerprint: string | undefined
@@ -383,6 +448,8 @@ export class RemoteAccessService {
       settings: SettingsStore
       supervisor: SessionSupervisor
       customInstructions: (cwd: string) => string | undefined
+      /** App version `/api/status` reports. Optional so tests may omit it. */
+      version?: string
     }
   ) {
     this.stateFile = path.join(options.userData, 'remote-access.json')
@@ -1021,6 +1088,25 @@ export class RemoteAccessService {
     }
 
     const device = this.authenticate(request)
+    if (request.method === 'GET' && url.pathname === '/api/status') {
+      // Deliberately answers from the device row the token resolved to, never
+      // `this.status()`: that carries the pairing URL and its one-time secret.
+      const info: RemoteServerInfo = {
+        name: 'Pi Desktop',
+        version: this.options.version ?? 'unknown',
+        device,
+        pairedDevices: this.devices.length,
+        capabilities: { activity: true, rename: true }
+      }
+      this.sendJson(response, 200, info)
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/activity') {
+      await this.sendActivity(response, device.id)
+      return
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/workspaces') {
       const workspaces: RemoteWorkspace[] = this.registeredWorkspaces().map(
         ({ id, name, icon, iconColor }) => ({ id, name, icon, iconColor })
@@ -1124,12 +1210,18 @@ export class RemoteAccessService {
       return
     }
 
+    if (request.method === 'POST' && url.pathname === '/api/session/name') {
+      this.requireSameOrigin(request)
+      await this.renameSession(request, response, device.id)
+      return
+    }
+
     throw new HttpError(404, 'Remote endpoint not found.')
   }
 
   private async serveUi(pathname: string, response: ServerResponse): Promise<boolean> {
-    const relative = pathname === '/' ? 'index.html' : pathname.slice(1)
-    if (relative !== 'index.html' && !/^assets\/[\w.-]+$/.test(relative)) return false
+    const relative = remoteUiFile(pathname)
+    if (!relative) return false
     const root = path.resolve(this.options.uiDirectory)
     const file = path.resolve(root, relative)
     if (!file.startsWith(`${root}${path.sep}`)) return false
@@ -1137,16 +1229,10 @@ export class RemoteAccessService {
     try {
       const content = await readFile(file)
       const extension = path.extname(file).toLowerCase()
-      const mime = extension === '.html'
-        ? 'text/html; charset=utf-8'
-        : extension === '.js'
-          ? 'text/javascript; charset=utf-8'
-          : extension === '.css'
-            ? 'text/css; charset=utf-8'
-            : extension === '.svg'
-              ? 'image/svg+xml'
-              : 'application/octet-stream'
-      response.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' })
+      response.writeHead(200, {
+        'Content-Type': REMOTE_UI_MIME[extension] ?? REMOTE_UI_DEFAULT_MIME,
+        'Cache-Control': remoteUiCacheControl(relative)
+      })
       response.end(content)
       return true
     } catch {
@@ -1161,7 +1247,7 @@ export class RemoteAccessService {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     )
   }
 
@@ -1347,6 +1433,59 @@ export class RemoteAccessService {
     return this.options.supervisor.sessionInfo(file)?.running ?? false
   }
 
+  /**
+   * GET /api/activity: what is moving, for the phone's home screen.
+   *
+   * A read-only projection over the session index and the supervisor's own
+   * state. It never calls `ensure`, because glancing at the home screen must not
+   * start Pi for a conversation whose JSONL merely exists. A project whose
+   * sessions cannot be listed is reported empty instead of failing the poll:
+   * one unreadable folder is not a reason to hide every other project.
+   */
+  private async sendActivity(response: ServerResponse, deviceId: string): Promise<void> {
+    const checkedAt = Date.now()
+    const runs: RemoteActivityRun[] = []
+    const workspaces: RemoteWorkspaceActivity[] = []
+    const registered = this.registeredWorkspaces().slice(0, MAX_REMOTE_ACTIVITY_WORKSPACES)
+    for (const workspace of registered) {
+      this.requireActiveDevice(deviceId)
+      let sessions: SessionMeta[]
+      try {
+        sessions = await listSessions(workspace.path)
+      } catch {
+        sessions = []
+      }
+      let running = 0
+      let updatedAt: number | null = null
+      for (const session of sessions) {
+        const isRunning = this.isSessionRunning(session.file)
+        const waitingForDesktop = this.pendingDialogs.has(pathKey(session.file))
+        if (isRunning) running += 1
+        if (updatedAt === null || session.updatedAt > updatedAt) updatedAt = session.updatedAt
+        if (!isRunning && !waitingForDesktop) continue
+        runs.push({
+          workspaceId: workspace.id,
+          sessionId: session.id,
+          name: session.name,
+          preview: session.preview,
+          isRunning,
+          waitingForDesktop,
+          updatedAt: session.updatedAt
+        })
+      }
+      workspaces.push({ id: workspace.id, sessions: sessions.length, running, updatedAt })
+    }
+    // The phone lists what is moving right now; the rest is the project page's job.
+    runs.sort((left, right) => right.updatedAt - left.updatedAt)
+    const activity: RemoteActivity = {
+      checkedAt,
+      runs: runs.slice(0, MAX_REMOTE_ACTIVITY_RUNS),
+      workspaces
+    }
+    this.requireActiveDevice(deviceId)
+    this.sendJson(response, 200, activity)
+  }
+
   private openEventStream(
     deviceId: string,
     ref: SessionRef,
@@ -1469,6 +1608,61 @@ export class RemoteAccessService {
       throw this.sessionActionError(error, 'Pi could not stop this conversation.')
     }
     this.sendJson(response, 200, { ok: true })
+  }
+
+  /**
+   * POST /api/session/name: the same rename the sidebar performs.
+   *
+   * Most of the work is Pi's: a hot conversation is renamed over its own
+   * process, a cold one gets one `session_info` line appended. The body checks
+   * here are what keeps a phone from turning a rename into a path operation.
+   */
+  private async renameSession(
+    request: IncomingMessage,
+    response: ServerResponse,
+    deviceId: string
+  ): Promise<void> {
+    const body = await this.awaitDeviceAction(deviceId, () =>
+      this.readJson(request, MAX_PAIR_BODY_BYTES)
+    )
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    const raw = typeof body.name === 'string' ? body.name : ''
+    const name = raw.trim()
+    if (!name) throw new HttpError(400, 'Enter a name for this conversation.')
+    if (name.length > MAX_REMOTE_SESSION_NAME_CHARS) {
+      throw new HttpError(400, 'That name is too long.')
+    }
+
+    const workspace = this.getWorkspace(workspaceId)
+    const ref = await this.awaitWorkspaceAction(deviceId, workspace, () => this.resolveSession(workspaceId, sessionId))
+    let renamed: boolean
+    try {
+      renamed = await this.awaitSessionAction(deviceId, ref, () => this.renameOnDisk(ref, name))
+    } catch (error) {
+      throw this.sessionActionError(error, 'Pi could not rename this conversation.')
+    }
+    if (!renamed) throw new HttpError(503, 'Pi could not rename this conversation.')
+    this.requireActiveSession(deviceId, ref)
+    this.sendJson(response, 200, { ok: true, name })
+  }
+
+  /**
+   * Rename through the verified handle, exactly as `sessions:rename` does, so
+   * the phone cannot reach a file the desktop would refuse to open. A
+   * conversation Pi has not written yet is not on disk to open; it is renamed
+   * over its live runtime instead, and a run that is not hot still fails.
+   */
+  private async renameOnDisk(ref: SessionRef, name: string): Promise<boolean> {
+    const opened = await openSessionFile(ref.file, undefined, true)
+    if (!opened) {
+      return this.options.supervisor.rename(ref.file, name, undefined, false, { hotOnly: true })
+    }
+    try {
+      return await this.options.supervisor.rename(opened.target, name, opened.handle)
+    } finally {
+      await opened.handle.close().catch(() => {})
+    }
   }
 
   /** POST /api/dialog: answer one forwarded blocking dialog from a paired phone. */

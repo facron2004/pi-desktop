@@ -705,9 +705,9 @@ typing, and a prompt cannot leave before they send it. Moving the request
 ahead of that paint was tried and reverted — it overlaps the warm with the
 start-up's own state transitions, and it broke four store invariants
 (the no-project choice, a send that outlives the view, a held prompt, and a
-stop that captured its target). `output/audit/check-boot-window.mjs`
+stop that captured its target). `scripts/perf/boot-window.mjs`
 measures the whole road — launch, composer, warm request, ready — and fails
-above 1000 ms (`node output/audit/check-boot-window.mjs`, needs `npm run
+above 1000 ms (`node scripts/perf/boot-window.mjs`, needs `npm run
 build`); it reads the store through `PI_DESKTOP_DEV=1`, which exposes the
 renderer store the way the screenshot harness does, without taking the app
 down with it. A saved conversation keeps its 1 s delay: the reader is reading
@@ -903,6 +903,21 @@ card that popped up on every click would stay over the list. Do not test
 programmatic focus. One card exists at a time, so it has one fixed id
 (`SIDEBAR_TIP_ID`) and the described row carries `aria-describedby` only while
 the card is up.
+
+**The conversation card is a fixed, compact size; the project card sizes to its
+content.** A conversation row's card is a glance — a title, then a clock row and
+a folder row — so it holds a fixed **248px** (`calc(248px * var(--font-scale,
+1))`, capped by `calc(100vw - 24px)` for a window narrow enough to clip it)
+instead of growing with a long session name: a card wider than the 280px sidebar
+it sits beside covers the conversation it points at. It is also the compact
+variant — `--text-small` title, `--sp-3` padding, `--r-md` radius, `--sp-1` row
+gap, `--sp-2` title margins, glyph in the label column — which holds the whole
+card under 90px tall. The project card keeps `width: max-content` up to 320px
+because it carries label/value rows. `tests/sidebar-tip.test.ts` holds the
+declarations; `tests/ui-regressions.mjs` measures the painted card (a fixed
+248px, at most 90px tall, measured after the pop animation settles) and
+`output/audit/check-tip-size.mjs` prints both a 17-character Chinese title and a
+short one at 248 × 84.6.
 
 The card answers "when" and "where": `Created` is the moment the row joined the
 list, `Conversations` its count, `Path` the project folder. The conversation
@@ -2088,7 +2103,7 @@ screen never falls back to a dead "open project folder" state.
 
 Every millisecond of a launch belongs to one of four owners, and only two of
 them are the app's. Measured on a quiet machine with
-`output/audit/check-boot-window.mjs` (the reader's own loadout decides the
+`scripts/perf/boot-window.mjs` (the reader's own loadout decides the
 last one):
 
 | stage | measured | owner |
@@ -2097,6 +2112,32 @@ last one):
 | document start → the composer is on screen | ~0.68 s | Chromium's first paint (122 ms of script) |
 | composer → Pi is asked to start | ~0.23 s | the renderer's first paint (see the prewarm rule) |
 | Pi asked → Pi answers its first state read | 2.1–9.7 s | Pi, its extensions and the reader's MCP servers |
+
+**One launch is not a number.** `scripts/perf/boot-window.mjs` starts the app
+three times and judges the median of the warm ones; the first launch is the
+cold one (a fresh profile, a fresh file cache, Defender looking at every file
+the app writes). The spread matters more than the reading: over three launches
+on an idle machine Chromium's first paint swung 387 → 559 → 766 ms while the
+app's own hand-off (the box on screen → Pi asked to start) held at 214 → 160 →
+215 ms. So a launch gate could only ever watch the hand-off, never the paint.
+The instrument judges that hand-off twice: against a ceiling in milliseconds
+(1000 ms) and **relative to the machine** — at most 6× the renderer's own
+script time during the start-up, which is the one number here that does not
+swing with the load (95–98 ms across launches). A budget in milliseconds alone
+would fail on a slow runner and pass on a fast one for the same code.
+
+The app's own share of Pi's start-up is measurable: the **ten** extensions a
+conversation's process loads (the app writes twelve, but two of them — the
+subagent's permissions and the workspace tools — only go to the child process
+the subagent spawns) add **187 ms** to a bare Pi, measured 614 ms → 801 ms
+(`scripts/perf/extension-cost.mjs`). About 10 ms of each file is Pi's
+*per-file* loading overhead — twelve trivial extensions cost 120 ms — so
+folding the ten into one would save roughly 90 ms of the first prompt. It is
+blocked, though: Pi attributes a tool to the extension that registered it (the
+permission extension points at the task-modes and swarm files by path), the
+subagent's child process loads a *narrower* permission set, and the sources
+share top-level imports that would collide in one module. So the ten files stay
+ten files.
 
 The app's own share is the second and third rows, and the first row used to
 carry the ACL check on top of it (see below). Two things follow from this
@@ -2107,8 +2148,172 @@ The renderer's counters are worth reading before touching anything:
 `Performance.enable` *resets* them, so the audit turns them on before the
 app paints and reads them after — a reading taken between the two calls
 measures nothing at all (it reported 10 ms of script for a 600 ms start-up).
-The composer draft snapshot is not a suspect either: a 2.9 MB blob with
-twenty images parses in 2 ms (`output/audit/check-draft-parse.mjs`).
+
+### What the measurements already closed
+
+The launch was not the only thing measured, and the obvious suspects are not
+the slow ones. Each of these has an instrument and a reading, so the next pass
+does not have to rediscover them:
+
+- **The composer draft snapshot is not a suspect.** A 2.9 MB blob with twenty
+  images parses in 2 ms (`scripts/perf/draft-parse.mjs`).
+- **The store's per-update cost is not a suspect.** Every update decides
+  whether the tool list changed, and that decision walks the transcript — but
+  the walk costs about 8 ns per item: 34 µs for 200 items, 107 µs for 12 800,
+  which is 0.6 % of one core at 60 fps (`scripts/perf/store-update.mjs`).
+- **The heavy dependencies are already split.** Mermaid, shiki and elk are
+  separate chunks; what the entry bundle holds is the app's own code and
+  react-markdown.
+- **Off-screen turns do not cost layout.** `.turn` already carries
+  `content-visibility: auto`, so a long transcript's cost is React's node
+  creation, not the browser's layout. It is not the Markdown either:
+  react-markdown parses the 400 settled answers of that transcript in 149 ms
+  of the 730 ms the return costs, so keeping the parsed answers would buy a
+  fifth of it. What is left is React's own nodes, and moving those means a
+  windowed transcript — the transcript is a projection of the events, and the
+  fold already keeps the first view at 121 nodes.
+- **The diff has a budget.** `buildDiff` gives up after a second and says so,
+  and a tool's diff is only computed while its panel is open. The review page
+  aligns **one** file at a time, so the freeze is one second, not one per
+  changed file. Moving that alignment off the main thread would need a Web
+  Worker, and the packaged renderer is loaded over `file://` with
+  `script-src 'self'`: Chromium refuses a worker from a `file://` origin, so
+  the alignment would have to become the main process's `worker_threads` —
+  where it would block the IPC instead of the picture.
+- **The remote stream is already batched.** Deltas are coalesced, flushed on a
+  timer, and the saved state is read through a fingerprint. The phone client
+  needs no windowing of its own: the server sends at most
+  `MAX_REMOTE_MESSAGES` (100) messages and says so on screen.
+- **The sidebar's content search should not scan the whole library on every
+  keystroke**: it does not, once a scan has read the library. The searchable
+  text of a conversation that was read whole is kept in memory, so the next
+  query of the same library is answered from that text: over an 8 MB library a
+  query with no hits went from 190 ms to 8 ms, and it read no file at all. The
+  first scan still costs about 30 ms per megabyte of conversations, and the
+  price is per *message* (~7 µs each), not per byte; it is not the await — an
+  isolated benchmark puts that at 0.44 µs per entry. The scan yields between
+  chunks, so the app stays responsive; the answer is simply late. The cache
+  gives up the entry the walk needs **last**: a plain LRU evicts the next
+  conversation the walk has not reached, so every file misses in turn and the
+  library is read again, one conversation at a time. `scripts/perf/search-index.mjs`
+  holds the number of files a later query reads, which is a count and not a
+  time. What a query still spends is the per-file check rather than the
+  parse: opening a conversation's file costs 2.75 ms (two path resolutions,
+  three stats and the open), and a query that hits opens about fifteen of
+  them. The kept text is the conversations' searchable text, once as written
+  and once lower-cased, so the cache is about 2.4× the size of the
+  conversations it holds and is bounded at its own 64 MB.
+- **The live answer is joined when a reader asks, not on every delta.**
+  The main conversation mirror keeps the streaming answer so the Side Chat
+  can read the main conversation while it runs, and it used to join the
+  answer's blocks on every delta — which rebuilds the whole answer per delta,
+  quadratic in the answer's length. An answer written in one block hid the
+  cost (joining a single string copies nothing); an answer with a tool call in
+  the middle did not: a 400 KB answer written in 4000 deltas cost the main
+  process 580 ms of copying while the reader watched the text arrive, and it
+  now costs the delta itself. The join belongs to the reader — the digest,
+  the merged view and the inspector ask for the text.
+  `scripts/perf/mirror-stream.mjs` holds the ratio against the shape it
+  refuses.
+- **The renderer's per-frame cost is not a suspect.** The reducer, the turn
+  builder, the plan extractor, the usage inspection and the session-turn
+  cache each have a deliberate fast path: the reducer replaces one item at a
+  time, `buildTurns` reuses the untouched turn prefix and re-seeds its
+  metadata, the plan extractor keeps a WeakMap per item and skips the
+  transcript when only the trailing assistant changed, the usage inspection
+  answers a streaming tail in O(1), and the session-turn cache keeps its
+  value while the change is in the last turn. A sweep of the renderer for
+  growth-shaped work found what is left to be per-keystroke (the sidebar's
+  filter) or per-notification (the model picker's two scans of the session
+  list): **0.066 ms per second of streaming** with 300 conversations, 7.2 ms
+  with 30 000 — not worth a change.
+- **The conversation list is refreshed globally after every turn.** It is:
+  the list holds every conversation of every project, so a turn walks the
+  whole library — one stat per file — and the file that changed used to be
+  read again, whole, because its metadata wants the message count and the
+  branch shape. Now the appended records **extend** the metadata: they carry
+  their own parents, so the chain says whether they continue the branch the
+  count was taken from or fork away from it, and a fork falls back to the
+  full read. A listing after a turn costs what a warm listing costs (20 ms
+  with 300 conversations) and reads no file; the gate holds that count.
+  The **conversation** reader grew one too, for the same reason: its
+  projection needs the branch's records, and the appended records carry their
+  own parents, so the chain says whether they continue the branch or fork
+  away from it. The phone's snapshot, the mirror's merged view and the name a
+  desktop notification carries all stopped re-reading the file. What is left
+  is the memory extraction's **frequency**: it asks a model to read the
+  conversation after every settled turn. Its prompt is bounded — the
+  transcript is clipped to 26 000 characters, the opening request and the
+  newest turns — so that cost is linear in the turns, not quadratic.
+- **A streamed answer is parsed once, not per frame on the phone either.**
+  The phone keeps its own markdown renderer, but it splits the text with the
+  shared parser and renders the finished blocks once and the live tail again:
+  112 ms of parsing became 17 ms for a 5.6 KB answer, and the answer looks
+  exactly as it did (react-markdown renders no wrapper, so the blocks stay
+  direct children of `.m-md`). `scripts/lint.mjs` refuses a phone markdown
+  module that does not split, so the cost cannot come back.
+- **The phone's snapshot should not read the whole conversation**: it does not
+  any more, once the file has been read once. The reader's window is 24 MB and
+  the cache is keyed by the file's identity, mtime and size — so a run that
+  writes to the file used to make the next snapshot read it all again (40 ms for
+  a 1 MB conversation, 141 ms for 8 MB). Now the appended records **extend**
+  the projection: they carry their own parents, so the chain says whether they
+  continue the branch or fork away from it, and a fork reads the file again
+  (19 ms for an 8 MB conversation, against 141 ms). A file over the reader's
+  window cannot be extended: the window moves, so the head falls out of it. The
+  reader still yields every 256 records, so a full read is spread rather than
+  one stall, and it lands on the main process that the desktop's own window is
+  waiting on.
+- **The conversation index scan delays Pi's start**: it does not. The scan is
+  asynchronous, so the warm request interleaves with it — 300 sessions in the
+  profile measured the same as none.
+- **The thread LRU needs a byte bound**: it does not. The renderer's heap
+  follows the content (6.1 MB → 8.9 MB for 650 turns across three
+  conversations) and nothing accumulates on its own.
+- **The main process needs the same rule for its file reads**: it does not
+  need one. Every synchronous read there is behind a size cap and most happen
+  once — the MCP config, the marketplace cache, the pi.dev catalog cache and
+  the IM channel's event-id file (256 ids per channel, read on the first
+  inbound event). A rule that banned them would only push work around.
+- **A new Side Chat should be prewarmed like a new Main chat**: it should not
+  be. The Main chat's new chat exists from the moment the app opens, so its
+  warm runs while the reader reads the screen; a Side Chat's draft is created
+  when the drawer opens, so warming it would start at the same moment the
+  reader starts typing and buy nothing. A Side Chat that *already has
+  messages* is warmed (after a second) — that is the case with time to spare.
+
+The measurements behind all of this, with the instrument that produced each
+number, are in [`docs/performance-baseline.md`](docs/performance-baseline.md),
+and the instruments are indexed in
+[`scripts/perf/README.md`](scripts/perf/README.md). Read them before opening a
+new performance thread: they also list the leads that are already closed, and
+why.
+
+**The measurements are a gate.** `npm run perf` runs the checks that are
+deterministic enough for a shared machine, and CI runs it on every push:
+the heavy libraries stay out of the first screen's wait — in **both** the
+desktop and the phone renderer (a structural assertion, not a number), the
+store's per-update transcript walk stays linear, the per-process extension
+files stay cheap to write before Pi starts, the composer snapshot stays cheap
+to parse, a later query of a searched library reads no file again, and the
+phone client's markdown cost stays bounded. The
+budgets are ceilings with three to five times the measured headroom, so a
+busy runner does not fail the build — but a reintroduced quadratic does. An
+instrument nobody can run is not a gate, which is why these live in
+`scripts/perf/` and in version control, while the measurements that need a
+built app, a display or a quiet machine stay in `output/audit/`.
+**A gate that cannot fail is worth nothing**, so both kinds of check were
+made to fail on purpose: a static `import 'mermaid'` in the renderer's entry
+turns `entry-graph` red, and a budget tightened to zero turns
+`store-update` red. The same applies to a streamed answer: the desktop parses
+the finished blocks once and the live tail again, and the gate holds that
+split at **2.5x cheaper than re-parsing the whole answer** (it was 4.75x) — a
+lost checkpoint would make the cost quadratic again, and the reader would
+watch the answer stutter. The long-conversation gate is the one that watches
+**node counts** — the first view may not render more than 600 DOM nodes (it
+folds the history, so it renders 121) and a turn may not cost more than 60 (it
+costs 38). Counts do not move with the runner's load, which is what makes them
+watchable in CI; the gate runs in the `ui` job, which already builds the app.
 
 ### Windows user-data ACLs
 
@@ -2127,7 +2332,7 @@ for the SID and `icacls <dir> /L` for the ACL — plus three more `icacls`
 writes on a folder that is not restricted yet, and it used to run
 synchronously at module scope, so every launch paid for the whole of it on
 top of Electron's own start-up (measured at 331 ms median for the serial
-shape, `output/audit/check-acl-cost.mjs`).
+shape, `scripts/perf/acl-cost.mjs`).
 `secureUserDataDirectoryAsync` runs the two reads together and is *started*
 at module scope while Electron boots; `start()` awaits it **before the window
 is created**, so the guarantee is unchanged — the window never appears over an
@@ -2136,7 +2341,26 @@ unsecured folder, and a folder that cannot be restricted still ends the launch
 The read parallelism is inside the measurement noise on this machine (the
 audit reports both shapes); the overlap is the part that pays. The synchronous
 `secureUserDataDirectory` is kept for the callers that need a plain answer
-(the tests, and any path that is not a launch).
+(the tests, and any path that is not a launch). The asynchronous pass is pinned
+by `tests/settings.test.ts`: it has to decide exactly like the synchronous one
+(a directory is restricted, a file and a filesystem root are refused) and on
+Windows it has to repair an unsafe root ACL the same way — the launch awaits
+it before the window exists, so a different decision would leave the folder
+open while it is read. The synchronous variant may not be imported by the main
+process at all: `eslint.config.mjs` refuses it by name, so the launch cannot
+quietly go back to blocking the process before the window.
+
+**The main process is the app's server, so it does not run child processes
+synchronously.** A synchronous child process blocks the whole process, and
+every IPC the window is waiting for waits with it — a `git status` turned
+synchronous would freeze the conversation the reader is looking at.
+`eslint.config.mjs` refuses `execFileSync`, `execSync` and `spawnSync` in
+`src/main/` and `src/preload/`, with two files exempted for a stated reason:
+`settings.ts` keeps the synchronous folder check because the tests call it
+directly, and `editor-launch.ts` runs `where.exe` on a click, long after the
+window is up. The preload is covered for the same reason from the other side:
+it runs before the page's scripts, so a synchronous child process there delays
+the first paint.
 
 ### One-shot Pi CLI processes
 
@@ -2777,6 +3001,50 @@ network.
   never pass raw values through. Never put a bearer token in a URL.
 - `npm run dev` watches the separate mobile bundle alongside Electron;
   `npm run build` includes it in the packaged output.
+
+### The phone is an app, and that is a set of separate rules
+
+`src/remote/` is no longer a page with three views: it is an installable app with
+hash routing, a bounded offline cache and a service worker that may not exist.
+`docs/remote-mobile-app.md` holds the contract; these are the rules that outlive
+it.
+
+- **A file the page needs must be in two allowlists.** `remoteUiFile` in
+  `src/main/remote-access.ts` and the preview server's copy in
+  `scripts/remote-preview.mjs` are the same closed list, and a new file type
+  (`boot.css`, a manifest, an icon directory) is served only after both are
+  edited. The real server and the preview drifting apart is how a page works in
+  development and 404s on the phone.
+- **Over LAN HTTP there is no secure context, so the service worker is an
+  upgrade.** `lib/pwa.ts` registers it only when `window.isSecureContext`, and
+  nothing in the app may depend on it. Likewise iOS installs any page to the
+  home screen and runs it standalone even over HTTP, while Android can only
+  make a shortcut — the install sheet must say which one the reader has, never
+  promise the other.
+- **One live conversation at a time.** Only the conversation on screen holds an
+  SSE stream; background runs are observed through `GET /api/activity` every
+  eight seconds and only while the page is visible. Opening a conversation runs
+  the same snapshot-then-events merge as the desktop
+  (`restoreRemoteSessionItems`), so a phone that was asleep catches up instead
+  of replaying.
+- **A disconnected phone keeps reading.** `lib/use-conversation.ts` backs off to
+  ten seconds, drops the wait when the tab becomes visible, and abandons a
+  stream that went silent while hidden. A network failure never clears the
+  transcript; the last one lives in `lib/storage.ts` under a bounded cache.
+- **Everything the phone remembers is capped.** Drafts, seen marks and cached
+  transcripts live in `localStorage` behind `lib/storage.ts`, which trims entries
+  and refuses oversized transcripts. A phone with a full store must degrade to
+  "works but forgets", never to a blank page.
+- **The mobile API stays closed.** `/api/status`, `/api/activity` and
+  `/api/session/name` are the only additions: the version a reader sees, what is
+  moving, and the same rename the sidebar performs. No provider, settings,
+  terminal, filesystem or Git operation crosses the phone boundary.
+- **The phone's own measurements run against a mock.** `npm run remote:preview`
+  serves the built bundle with a fixture API (including a scripted live run and
+  a blocking dialog), `node output/audit/check-remote-app.mjs` drives it in a
+  real mobile-sized browser, and `tests/remote-app.test.ts` holds the routing,
+  storage, manifest/icon and 16px/44px/100dvh declarations. A change to the
+  mobile surface is verified there, not by loading the page by hand.
 
 ## IM channels
 

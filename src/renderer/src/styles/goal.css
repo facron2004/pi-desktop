@@ -14,6 +14,15 @@
   box-shadow: var(--border-specular);
 }
 
+/* The bar keeps its edge but not its fill: a single hairline outline frames the
+   line above the composer without stacking a second gray surface on top of it.
+   The editor keeps the composer's own surface — a text field floating on
+   nothing would not read as editable. */
+.goal-bar .goal-bar__inner:not([data-editing='true']) {
+  background: transparent;
+  box-shadow: none;
+}
+
 .goal-bar__head {
   display: flex;
   align-items: center;
@@ -132,14 +141,17 @@
   border-radius: var(--r-sm);
 }
 
+/* The bar is a line, so its controls answer in ink, not in a bubble. A gray
+   square under the pointer turned one control back into a card sitting on the
+   composer — the same surface the bar itself no longer paints. The icon steps
+   up to primary ink and the keyboard ring is the only chrome left. */
 .goal-bar__action:hover {
-  background: var(--bg-hover);
-  color: var(--text);
+  color: var(--text-primary);
 }
 
 .goal-bar__action--icon:hover {
-  background: var(--bg-active);
-  color: var(--text);
+  background: none;
+  color: var(--text-primary);
 }
 
 .goal-bar__action:focus-visible {
@@ -148,7 +160,7 @@
 }
 
 .goal-bar__action[data-tone='danger']:hover:not(:disabled) {
-  background: var(--status-danger-soft);
+  background: none;
   color: var(--status-danger);
 }
 

@@ -1,0 +1,94 @@
+/*
+ * The app shell cache — an upgrade, never a requirement.
+ *
+ * A LAN page served over plain HTTP is not a secure context, so this worker is
+ * only ever registered when the desktop is reached over HTTPS (or over
+ * localhost while developing). On the usual `http://192.168.x.y:port/` origin
+ * the page simply runs without it, and nothing about the app changes.
+ *
+ * It caches the shell and nothing else: the API is live state served by a
+ * desktop process, and a stale answer, a stale transcript or a stale run state
+ * served from a cache would be worse than no answer at all.
+ */
+
+const CACHE = 'pi-remote-v1'
+const SHELL = ['/', '/manifest.webmanifest', '/favicon.svg', '/icons/icon-192.png']
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((cache) => cache.addAll(SHELL))
+      .catch(() => undefined)
+      .then(() => self.skipWaiting())
+  )
+})
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim())
+  )
+})
+
+self.addEventListener('fetch', (event) => {
+  const request = event.request
+  if (request.method !== 'GET') return
+
+  const url = new URL(request.url)
+  if (url.origin !== self.location.origin) return
+
+  // Live state, transcripts and dialogs: never cached, never intercepted.
+  if (url.pathname.startsWith('/api/')) return
+
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          const copy = response.clone()
+          caches.open(CACHE).then((cache) => cache.put('/', copy)).catch(() => undefined)
+          return response
+        })
+        .catch(async () => {
+          const cached = await caches.match('/')
+          if (cached) return cached
+          throw new Error('offline')
+        })
+    )
+    return
+  }
+
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached
+        return fetch(request).then((response) => {
+          if (response.ok) {
+            const copy = response.clone()
+            caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined)
+          }
+          return response
+        })
+      })
+    )
+    return
+  }
+
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response.ok) {
+          const copy = response.clone()
+          caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined)
+        }
+        return response
+      })
+      .catch(async () => {
+        const cached = await caches.match(request)
+        if (cached) return cached
+        throw new Error('offline')
+      })
+  )
+})

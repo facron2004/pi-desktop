@@ -129,6 +129,7 @@ const suites = [
   'remote-access.test.ts',
   'remote-control.test.ts',
   'remote-session-state.test.ts',
+  'remote-app.test.ts',
   'im-channels.test.ts',
   'fs-read.test.ts',
   'ipc-window.test.ts',

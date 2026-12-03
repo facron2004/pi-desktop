@@ -1,0 +1,18 @@
+/*
+ * One stylesheet, four files, in the order a surface is assembled:
+ *
+ *   tokens  — the palette, spacing, radii and the page defaults
+ *   shell   — the frame (the shell, the bar, the floating surfaces)
+ *   lists   — the home screen and a project's conversations
+ *   conversation — the transcript, code blocks, tool rows and the composer
+ *   sheets  — what the three bottom sheets put in their body
+ *
+ * `main.tsx` imports this file and nothing else. Keeping the split means a
+ * change to the transcript cannot reflow the list, and the phone bundle stays
+ * one stylesheet after Vite inlines these imports.
+ */
+@import './tokens.css';
+@import './shell.css';
+@import './lists.css';
+@import './conversation.css';
+@import './sheets.css';

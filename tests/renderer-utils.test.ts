@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import { countChangedFiles } from '../src/renderer/src/lib/changes'
 import { diffableEdits } from '../src/renderer/src/lib/tool-renderers'
 import { filterModels, normalizeModelSearchText } from '../src/renderer/src/lib/model-search'
-import { formatClock, formatExactTokens, formatTokens, formatUsageTokens } from '../src/renderer/src/lib/format'
+import {
+  formatClock,
+  formatExactTokens,
+  formatSessionTimestamp,
+  formatTokens,
+  formatUsageTokens
+} from '../src/renderer/src/lib/format'
 import { sortModelsByRecency } from '../src/renderer/src/lib/model-recency'
 import type { ModelInfo } from '../src/shared/types'
 import {
@@ -330,6 +336,14 @@ test('exact token counts keep their separators for a usage breakdown', () => {
   assert.equal(formatExactTokens(0), '0 tok')
   assert.equal(formatExactTokens(undefined), '—')
   assert.equal(formatExactTokens(null), '—')
+})
+
+test('formatSessionTimestamp keeps the hover card date compact and numeric', () => {
+  const at = new Date(2026, 11, 2, 19, 56).getTime()
+  assert.equal(formatSessionTimestamp(at), '2026-12-2 19:56')
+  assert.equal(formatSessionTimestamp(new Date(2026, 0, 9, 4, 5).getTime()), '2026-1-9 04:05')
+  assert.equal(formatSessionTimestamp(undefined), '')
+  assert.equal(formatSessionTimestamp(Number.NaN), '')
 })
 
 test('formatClock keeps today short and dates older messages', () => {

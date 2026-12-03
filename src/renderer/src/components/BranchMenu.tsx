@@ -4,6 +4,7 @@ import type { GitBranches, GitWorktree } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { basename } from '../lib/path'
 import { useT } from '../lib/i18n'
+import { summariseDiff } from '../lib/task-panel'
 import { Popover } from './Popover'
 import { ConfirmDialog } from './ConfirmDialog'
 import { BranchMark } from './BranchMark'
@@ -109,6 +110,12 @@ export const BranchMenu = memo(function BranchMenu({
   }, [data?.worktrees, searchQuery])
 
   if (!git?.isRepo) return null
+
+  // The badge reads the diff, not the file count: how many lines the working
+  // tree added and removed. A tree of only untracked files has no line counts,
+  // so it falls back to the file count.
+  const diff = summariseDiff(git)
+  const diffLabel = diff?.hasLineStats ? ` · +${diff.added} -${diff.removed}` : ''
 
   const chooseBranch = async (name: string, close: () => void) => {
     if (busy) return
@@ -342,15 +349,22 @@ export const BranchMenu = memo(function BranchMenu({
                     <button
                       type="button"
                       className="branch-menu__changes-badge"
-                      aria-label={`${git.files.length} ${t('uncommitted files')} · ${t('Review changes')}`}
-                      title={`${git.files.length} ${t('uncommitted files')} · ${t('Review changes')}`}
+                      aria-label={`${git.files.length} ${t('uncommitted files')}${diffLabel} · ${t('Review changes')}`}
+                      title={`${git.files.length} ${t('uncommitted files')}${diffLabel} · ${t('Review changes')}`}
                       onClick={() => {
                         close()
                         onOpenChanges()
                       }}
                     >
                       <FileDiff size={11} />
-                      <span>{git.files.length}</span>
+                      {diff?.hasLineStats ? (
+                        <>
+                          <span className="branch-menu__badge-add">+{diff.added}</span>
+                          <span className="branch-menu__badge-del">-{diff.removed}</span>
+                        </>
+                      ) : (
+                        <span>{git.files.length}</span>
+                      )}
                     </button>
                   ) : null}
                 </div>

@@ -135,6 +135,38 @@ export interface SessionCacheEntry {
   meta: SessionMeta
 }
 
+/**
+ * What an append needs to extend a conversation's metadata.
+ *
+ * The metadata scan reads the whole file because it wants the message count
+ * and the branch shape. Pi appends a turn at a time, so the file is nearly
+ * always the same conversation with a few records at the end — and those
+ * records carry their own parents, so the chain says whether they continue the
+ * branch the count was taken from or fork away from it.
+ */
+interface SessionAppendState {
+  /** The file this state was taken from, by identity. */
+  identity: string
+  /** How many bytes the scan had read. */
+  size: number
+  /** The id of the branch's last entry: the one the next record hangs on. */
+  leafId: string | undefined
+  /** How many messages the branch holds. */
+  messageCount: number
+  /** The name the branch carries, if any. */
+  name?: string
+  /** The model the branch carries, if any. */
+  model?: string
+  /** The timestamp of the branch's last entry. */
+  timestamp?: string
+}
+
+/** The last scan of each conversation, kept so an append can extend it. */
+const sessionAppendStates = new Map<string, SessionAppendState>()
+/** How many metadata reads took the append path, and how many read the file. */
+let sessionMetaAppends = 0
+let sessionMetaScans = 0
+
 interface SessionFileStats {
   size: number
   mtimeMs: number
@@ -144,15 +176,37 @@ interface SessionFileStats {
 const sessionMetaCache = new Map<string, SessionCacheEntry>()
 const inFlightReads = new Map<string, Promise<SessionMeta | null>>()
 // Reuse messages parsed for the sidebar, while keeping memory bounded.
+/**
+ * What an append needs to extend a conversation's projection.
+ *
+ * The projection reads the whole file because it wants the active branch:
+ * the records' parents say which of them the conversation is on. Pi appends a
+ * turn at a time, so the file is nearly always the same conversation with a
+ * few records at the end — and those records carry their own parents, so the
+ * chain says whether they continue the branch or fork away from it.
+ */
+interface ConversationAppendState {
+  /** The branch's last entry: the one the next record hangs on. */
+  leafId: string | undefined
+  /** Side-chat references waiting for the next user message. */
+  pendingSideRefs: SideChatReference[] | undefined
+  /** The index of the last user message without an assistant reply. */
+  unansweredUserIndex: number
+}
+
 const sessionMessagesCache = new Map<
   string,
   SessionConversationRead & {
     identity: string
     mtime: number
     size: number
+    append?: ConversationAppendState
   }
 >()
 let sessionMessagesCacheBytes = 0
+/** How many conversation reads took the append path, and how many read the file. */
+let sessionConversationAppends = 0
+let sessionConversationReads = 0
 
 type RecordedUsage = Partial<Omit<Usage, 'cost'>> & { cost?: number | { total?: number } }
 
@@ -925,25 +979,39 @@ async function findPreviousNewline(
 
 export function clearSessionCache(): void {
   sessionMetaCache.clear()
+  sessionAppendStates.clear()
+  sessionMetaAppends = 0
+  sessionMetaScans = 0
+  sessionConversationAppends = 0
+  sessionConversationReads = 0
   sessionMessagesCache.clear()
   sessionMessagesCacheBytes = 0
   usageCache.clear()
   usageCacheSourceBytes = 0
   clearSearchIndexCache()
+  searchTextCache.clear()
+  searchTextCacheBytes = 0
+  searchTextReads = 0
 }
 
 export function invalidateSessionCache(file?: string): void {
   if (file) {
     const key = canonicalSessionFile(file)
     sessionMetaCache.delete(key)
+    sessionAppendStates.delete(key)
     deleteCachedSessionMessages(key)
     deleteCachedUsage(key)
+    dropCachedSearchText(searchTextKey(file))
   } else {
     sessionMetaCache.clear()
+    sessionAppendStates.clear()
     sessionMessagesCache.clear()
     sessionMessagesCacheBytes = 0
     usageCache.clear()
     usageCacheSourceBytes = 0
+    searchTextCache.clear()
+    searchTextCacheBytes = 0
+    searchTextReads = 0
   }
 }
 
@@ -957,7 +1025,8 @@ function deleteCachedSessionMessages(key: string): void {
 function cacheSessionMessages(
   file: string,
   fileStats: SessionFileStats,
-  conversation: SessionConversationRead
+  conversation: SessionConversationRead,
+  append?: ConversationAppendState
 ): void {
   const key = canonicalSessionFile(file)
   deleteCachedSessionMessages(key)
@@ -976,7 +1045,8 @@ function cacheSessionMessages(
     ...conversation,
     identity: fileStats.identity,
     mtime: fileStats.mtimeMs,
-    size: fileStats.size
+    size: fileStats.size,
+    ...(append ? { append } : {})
   })
   sessionMessagesCacheBytes += fileStats.size
 }
@@ -985,12 +1055,37 @@ export function getSessionCacheSize(): number {
   return sessionMetaCache.size
 }
 
+/**
+ * How the conversation metadata was read: extended from the records Pi
+ * appended, or read from the file. For diagnostics and tests.
+ */
+export function getSessionMetaCacheStats(): { entries: number; appends: number; scans: number } {
+  return { entries: sessionMetaCache.size, appends: sessionMetaAppends, scans: sessionMetaScans }
+}
+
+/**
+ * How the conversation itself was read: extended from the records Pi appended,
+ * or read from the file. For diagnostics and tests.
+ */
+export function getSessionConversationCacheStats(): { entries: number; appends: number; reads: number } {
+  return {
+    entries: sessionMessagesCache.size,
+    appends: sessionConversationAppends,
+    reads: sessionConversationReads
+  }
+}
+
 function recordInCache(key: string, entry: SessionCacheEntry): void {
   if (sessionMetaCache.has(key)) {
     sessionMetaCache.delete(key)
   } else if (sessionMetaCache.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = sessionMetaCache.keys().next().value
-    if (oldestKey) sessionMetaCache.delete(oldestKey)
+    if (oldestKey) {
+      sessionMetaCache.delete(oldestKey)
+      // The append state belongs to the conversation it was taken from, and it
+      // is only useful while that conversation is cached.
+      sessionAppendStates.delete(oldestKey)
+    }
   }
   sessionMetaCache.set(key, entry)
 }
@@ -1145,7 +1240,18 @@ export async function getSessionMeta(
         sessionMetaCache.set(key, latestCached)
         return latestCached.meta
       }
+      // The file grew: Pi appended a turn. When the appended records continue
+      // the same branch, the metadata is extended instead of read again.
+      if (latestCached && latestCached.identity === identity && s.size > latestCached.size) {
+        const appended = await appendSessionMeta(key, file, latestCached, s, opened?.handle)
+        if (appended) {
+          sessionMetaAppends += 1
+          recordInCache(key, { identity, mtime: s.mtimeMs, size: s.size, meta: appended })
+          return appended
+        }
+      }
 
+      sessionMetaScans += 1
       const meta = await withMetaParseSlot(() =>
         parseSession(file, { size: s.size, mtimeMs: s.mtimeMs, identity }, opened?.handle, { cacheMessages: false })
       )
@@ -1430,10 +1536,27 @@ function hasUpcomingUserMessageBeforeAssistant(entries: BaseEntry[], fromIndex: 
   return false
 }
 
-function messagesFromBranch(entries: BaseEntry[]): AgentMessage[] {
-  const messages: AgentMessage[] = []
-  let pendingSideRefs: SideChatReference[] | undefined
-  let unansweredUserIndex = -1
+/**
+ * A branch projected into messages, with the state a later record needs.
+ *
+ * The side-chat references of a turn are written before the turn's prompt, so
+ * they wait for the next user message; the index of the last user message
+ * without an assistant reply says where a reference belongs when the turn
+ * never asks anything. An append continues the projection, so it carries both.
+ */
+interface BranchProjection {
+  messages: AgentMessage[]
+  pendingSideRefs: SideChatReference[] | undefined
+  unansweredUserIndex: number
+}
+
+function messagesFromBranch(
+  entries: BaseEntry[],
+  carry?: { messages?: AgentMessage[]; pendingSideRefs?: SideChatReference[]; unansweredUserIndex?: number }
+): BranchProjection {
+  const messages: AgentMessage[] = carry?.messages ? [...carry.messages] : []
+  let pendingSideRefs: SideChatReference[] | undefined = carry?.pendingSideRefs
+  let unansweredUserIndex = carry?.unansweredUserIndex ?? -1
 
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index]!
@@ -1496,7 +1619,7 @@ function messagesFromBranch(entries: BaseEntry[]): AgentMessage[] {
       unansweredUserIndex = -1
     }
   }
-  return messages
+  return { messages, pendingSideRefs, unansweredUserIndex }
 }
 
 function hasExternalContext(entries: BaseEntry[]): boolean {
@@ -1584,6 +1707,75 @@ function taskModeFromBranch(branch: BaseEntry[]): SessionTaskMode | undefined {
   return { mode: isAgentMode(mode) ? mode : 'default', ...(goal ? { goal } : {}) }
 }
 
+/**
+ * Extend a conversation's projection with the records Pi appended.
+ *
+ * Only the records the projection understands are extended this way: a record
+ * that carries a classification, a task-mode status or a side-chat reference
+ * has its own rules about what it means for the whole conversation, so a file
+ * that grew by one is read again.
+ */
+async function appendConversation(
+  file: string,
+  cached: SessionConversationRead & {
+    identity: string
+    mtime: number
+    size: number
+    append?: ConversationAppendState
+  },
+  stats: Stats,
+  handle?: FileHandle,
+  shouldStop?: () => boolean
+): Promise<{ conversation: SessionConversationRead; append: ConversationAppendState } | null> {
+  const state = cached.append
+  if (!state) return null
+  if (cached.identity !== fileIdentity(stats)) return null
+  const deltaBytes = stats.size - cached.size
+  if (deltaBytes <= 0) return null
+
+  const entries: BaseEntry[] = []
+  let parent = state.leafId
+  for await (const record of readJsonlRecords(file, deltaBytes, cached.size, false, handle)) {
+    if (shouldStop?.()) return null
+    const entry = parseSessionTreeEntry(record.line)
+    // A record the projection could not read, or one whose rules reach the
+    // whole conversation, ends the fast path.
+    if (!entry) return null
+    if (entry.type !== 'message') return null
+    // The chain has to continue the branch the projection was taken from: a
+    // fork hangs its first record on an older entry, and the branch changes
+    // with it.
+    if ((entry.parentId ?? undefined) !== parent) return null
+    if (!entry.id) return null
+    parent = entry.id
+    entries.push(entry)
+  }
+  if (!entries.length) return null
+
+  const projection = messagesFromBranch(entries, {
+    messages: cached.messages,
+    pendingSideRefs: state.pendingSideRefs,
+    unansweredUserIndex: state.unansweredUserIndex
+  })
+  const conversation: SessionConversationRead = {
+    messages: projection.messages,
+    externalContext: cached.externalContext,
+    // The classification the old projection carried stays true unless the
+    // appended records hold a local tool call, which is what it was about.
+    contextChecked: cached.contextChecked && !hasLocalToolCall(entries),
+    ...(cached.taskMode ? { taskMode: cached.taskMode } : {}),
+    ...(cached.historyTruncated ? { historyTruncated: true } : {})
+  }
+  return {
+    conversation,
+    append: {
+      leafId: parent,
+      pendingSideRefs: projection.pendingSideRefs,
+      unansweredUserIndex: projection.unansweredUserIndex
+    }
+  }
+}
+
 /** Active-branch messages plus Pi Desktop's persisted tool-source classification. */
 export async function readSessionConversation(
   file: string,
@@ -1618,8 +1810,35 @@ export async function readSessionConversation(
       historyTruncated: Boolean(cached.historyTruncated) || fileStats.size > MAX_SESSION_BYTES
     }
   }
-  if (cached) deleteCachedSessionMessages(key)
+  if (cached) {
+    // The file grew: Pi appended a turn. When the appended records continue the
+    // same branch, the projection is extended instead of read again. A file
+    // over the reader's window cannot be extended: the window moves, and the
+    // head of the conversation falls out of it.
+    if (
+      cached.identity === identity &&
+      fileStats.size > cached.size &&
+      fileStats.size <= MAX_SESSION_BYTES
+    ) {
+      const appended = await appendConversation(file, cached, fileStats, handle, options?.shouldStop)
+      if (appended) {
+        sessionConversationAppends += 1
+        cacheSessionMessages(
+          file,
+          { size: fileStats.size, mtimeMs: fileStats.mtimeMs, identity },
+          appended.conversation,
+          appended.append
+        )
+        return {
+          ...appended.conversation,
+          historyTruncated: Boolean(appended.conversation.historyTruncated) || fileStats.size > MAX_SESSION_BYTES
+        }
+      }
+    }
+    deleteCachedSessionMessages(key)
+  }
 
+  sessionConversationReads += 1
   const lines: string[] = []
   // A conversation too long to hold at once still opens: the newest window of
   // the file carries the recent branch. The branch walk stops where the
@@ -1681,13 +1900,15 @@ export async function readSessionConversation(
   }
   const resolved = activeBranchWithDiagnostics(lines, undefined, windowStart === 0)
   let branch = resolved.branch
-  let messages = messagesFromBranch(branch)
+  let projection = messagesFromBranch(branch)
+  let messages = projection.messages
   const missingParent = branch[0]?.parentId
   if (!messages.length && windowStart > 0 && missingParent) {
     lines.length = 0
     const earlier = await readEarlierBranch(file, missingParent, firstRecordStart, handle, options?.shouldStop)
     branch = [...earlier, ...branch]
-    messages = messagesFromBranch(branch)
+    projection = messagesFromBranch(branch)
+    messages = projection.messages
   }
   const externalContext = hasExternalContext(branch)
   const contextChecked = !hasExternalContextUnknown(branch) && (
@@ -1702,7 +1923,16 @@ export async function readSessionConversation(
     ...(taskMode ? { taskMode } : {}),
     ...(resolved.historyTruncated ? { historyTruncated: true } : {})
   }
-  cacheSessionMessages(file, { size: fileStats.size, mtimeMs: fileStats.mtimeMs, identity }, conversation)
+  cacheSessionMessages(
+    file,
+    { size: fileStats.size, mtimeMs: fileStats.mtimeMs, identity },
+    conversation,
+    {
+      leafId: branch[branch.length - 1]?.id,
+      pendingSideRefs: projection.pendingSideRefs,
+      unansweredUserIndex: projection.unansweredUserIndex
+    }
+  )
   return { ...conversation, historyTruncated }
 }
 
@@ -1758,7 +1988,7 @@ export async function readSessionHeadMessages(file: string, handle?: FileHandle)
   }
   if (!lines.length) return []
   const branch = activeBranch(lines)
-  const messages = messagesFromBranch(branch)
+  const messages = messagesFromBranch(branch).messages
   if (messages.length > 0) return messages
   // If head lines didn't form a single connected leaf branch (e.g. truncated fork),
   // extract linear message records cleanly.
@@ -2099,13 +2329,23 @@ export async function parseSession(
         hasExternalContextChecked(branch) || !hasLocalToolCall(branch)
       )
       const taskMode = taskModeFromBranch(branch)
-      cacheSessionMessages(file, stats, {
-        messages: messagesFromBranch(branch),
-        externalContext,
-        contextChecked,
-        ...(taskMode ? { taskMode } : {}),
-        ...(truncatedByCorruption ? { historyTruncated: true } : {})
-      })
+      const projection = messagesFromBranch(branch)
+      cacheSessionMessages(
+        file,
+        stats,
+        {
+          messages: projection.messages,
+          externalContext,
+          contextChecked,
+          ...(taskMode ? { taskMode } : {}),
+          ...(truncatedByCorruption ? { historyTruncated: true } : {})
+        },
+        {
+          leafId: branch[branch.length - 1]?.id,
+          pendingSideRefs: projection.pendingSideRefs,
+          unansweredUserIndex: projection.unansweredUserIndex
+        }
+      )
     } else {
       deleteCachedSessionMessages(canonicalSessionFile(file))
     }
@@ -2157,6 +2397,23 @@ export async function parseSession(
   const entryTime = Date.parse(lastEntryTimestamp ?? entries[entries.length - 1]?.timestamp ?? header.timestamp ?? '') || 0
   const updatedAt = Math.max(entryTime, stats.mtimeMs)
 
+  // Where the branch ended and what it counted: the next scan can extend this
+  // with the records Pi appends instead of reading the file again.
+  const appendKey = canonicalSessionFile(file)
+  if (!sessionAppendStates.has(appendKey) && sessionAppendStates.size >= MAX_CACHE_ENTRIES) {
+    const oldestAppendKey = sessionAppendStates.keys().next().value
+    if (oldestAppendKey) sessionAppendStates.delete(oldestAppendKey)
+  }
+  sessionAppendStates.set(appendKey, {
+    identity: stats.identity ?? '',
+    size: stats.size,
+    leafId: branch[branch.length - 1]?.id,
+    messageCount,
+    name,
+    model,
+    timestamp: lastEntryTimestamp
+  })
+
   return {
     id: header.id,
     file,
@@ -2167,6 +2424,96 @@ export async function parseSession(
     updatedAt,
     messageCount,
     model
+  }
+}
+
+/**
+ * Extend a conversation's metadata with the records Pi appended.
+ *
+ * The metadata scan reads the whole file because it wants the message count
+ * and the branch shape. Pi appends a turn at a time, so the file is nearly
+ * always the same conversation with a few records at the end — and those
+ * records carry their own parents, so the chain says whether they continue the
+ * branch the count was taken from or fork away from it. A fork, a rewritten
+ * file or a record that cannot be read ends the fast path, and the file is
+ * read whole again.
+ */
+async function appendSessionMeta(
+  key: string,
+  file: string,
+  cached: SessionCacheEntry,
+  stats: Stats,
+  handle?: FileHandle
+): Promise<SessionMeta | null> {
+  const state = sessionAppendStates.get(key)
+  if (!state) return null
+  if (state.identity !== cached.identity || state.size !== cached.size) return null
+  const deltaBytes = stats.size - state.size
+  if (deltaBytes <= 0) return null
+
+  let parent = state.leafId
+  let messageCount = state.messageCount
+  let name = state.name
+  let model = state.model
+  let timestamp = state.timestamp
+
+  for await (const raw of readJsonlLines(file, deltaBytes, state.size, false, handle)) {
+    const line = raw.replace(/^\uFEFF/, '').trim()
+    if (!line) continue
+    let record: (BaseEntry & {
+      name?: string
+      provider?: string
+      modelId?: string
+      message?: { role?: string; content?: unknown; model?: string }
+    }) | null
+    try {
+      record = JSON.parse(line) as NonNullable<typeof record>
+    } catch {
+      // A record the scan could not read ends the fast path.
+      return null
+    }
+    if (!record || typeof record !== 'object') continue
+    if (record.type !== 'message' && record.type !== 'session_info' && record.type !== 'model_change') continue
+    // The chain has to continue the branch the count was taken from: a fork
+    // hangs its first record on an older entry, and the branch changes with it.
+    if ((record.parentId ?? undefined) !== parent) return null
+    if (!record.id) return null
+    parent = record.id
+    if (record.timestamp) timestamp = record.timestamp
+    if (record.type === 'session_info') {
+      if (record.name) name = record.name
+      continue
+    }
+    if (record.type === 'model_change') {
+      if (record.modelId) model = record.provider ? `${record.provider}/${record.modelId}` : record.modelId
+      continue
+    }
+    const message = record.message
+    if (!message) continue
+    const role = message.role
+    if (role === 'user' || role === 'assistant' || role === 'toolResult' || role === 'bashExecution') {
+      messageCount += 1
+    }
+    if (role === 'assistant' && !model && message.model) model = message.model
+  }
+
+  const entryTime = Date.parse(timestamp ?? '') || 0
+  const updatedAt = Math.max(entryTime, stats.mtimeMs)
+  sessionAppendStates.set(key, {
+    identity: state.identity,
+    size: stats.size,
+    leafId: parent,
+    messageCount,
+    name,
+    model,
+    timestamp
+  })
+  return {
+    ...cached.meta,
+    name,
+    model,
+    updatedAt,
+    messageCount
   }
 }
 
@@ -2339,7 +2686,7 @@ export async function searchSessions(
   const budget = Math.max(0, options.budgetBytes ?? MAX_SEARCH_TOTAL_BYTES)
   const shouldStop = () => options.shouldStop?.() === true
   if (shouldStop()) return []
-  const candidatesByFile = new Map<string, { file: string; mtime: number; size: number; root: string; realRoot: string }>()
+  const candidatesByFile = new Map<string, { file: string; key: string; mtime: number; size: number; identity: string; target: string; root: string; realRoot: string }>()
   for (const root of options.sessionRoots ?? resolveSessionRoots()) {
     if (shouldStop()) return []
     let realRoot: string
@@ -2375,7 +2722,7 @@ export async function searchSessions(
           const file = path.join(folder, name)
           if (isSideSessionKey(file)) continue
           if (options.includeFile && !options.includeFile(file)) continue
-          let metadata: { mtime: number; size: number } | undefined
+          let metadata: { mtime: number; size: number; identity: string } | undefined
           let target = path.join(realFolder, name)
           try {
             // Ranking needs metadata only. The selected file is reopened and
@@ -2389,14 +2736,17 @@ export async function searchSessions(
               details = await stat(resolvedTarget)
             }
             if (!details.isFile() || details.nlink > 1 || details.size === 0) continue
-            metadata = { mtime: details.mtimeMs, size: details.size }
+            // The identity is what tells the kept text apart from another file
+            // that took its place, so it is read here rather than after the
+            // open that the cache may make unnecessary.
+            metadata = { mtime: details.mtimeMs, size: details.size, identity: fileIdentity(details) }
           } catch {
             /* a file that vanished is not a search result */
             continue
           }
           if (!metadata) continue
-          const canonical = process.platform === 'win32' ? path.resolve(target).toLowerCase() : path.resolve(target)
-          candidatesByFile.set(canonical, { file, ...metadata, root, realRoot })
+          const canonical = searchTextKey(target)
+          candidatesByFile.set(canonical, { file, key: canonical, ...metadata, root, realRoot, target })
         }
       }
       const workers = Math.min(MAX_CONCURRENT_SEARCH_CANDIDATE_READS, names.length)
@@ -2430,6 +2780,10 @@ export async function searchSessions(
   const candidates = [...candidatesByFile.values()]
   if (shouldStop()) return []
   candidates.sort((a, b) => b.mtime - a.mtime)
+  // The order the walk visits the conversations in, so the cache can give up
+  // the entry the walk needs last instead of the next one it has not reached.
+  const candidateOrder = new Map<string, number>()
+  candidates.forEach((candidate, index) => candidateOrder.set(candidate.key, index))
 
   let matches: { hits: SessionSearchHit[]; sourceIsCurrent: () => Promise<boolean> }[] = []
   let hitCount = 0
@@ -2456,6 +2810,29 @@ export async function searchSessions(
     if (hitCount >= ceiling) {
       const hits = await confirmedHits()
       if (hits.length >= ceiling || shouldStop()) return hits
+    }
+    // The kept text of a conversation that has not changed answers the query
+    // without opening the file: the open is six file operations, and a search
+    // of a whole library pays them once per conversation.
+    const cached = cachedSearchText(candidate.key, candidate.identity, candidate.mtime, candidate.size)
+    if (cached) {
+      const fileHits = matchCachedSearchText(cached, needle, needleLower, needle.length, ceiling - hitCount)
+      if (fileHits.length > 0) {
+        matches.push({
+          hits: fileHits,
+          sourceIsCurrent: async (): Promise<boolean> => {
+            try {
+              if (await realpath(candidate.file) !== cached.target) return false
+              const named = await stat(cached.target)
+              return named.isFile() && named.nlink === 1 && fileIdentity(named) === cached.identity
+            } catch {
+              return false
+            }
+          }
+        })
+        hitCount += fileHits.length
+      }
+      continue
     }
     const opened = await openSessionFile(candidate.file, candidate.root, false, candidate.realRoot)
     if (!opened) continue
@@ -2509,7 +2886,8 @@ export async function searchSessions(
         // said most recently: reading the first few percent of a 40 MB session
         // can never find yesterday's words.
         const startOffset = stats.size > readLimit ? stats.size - readLimit : 0
-        fileHits = await searchSessionFile(
+        searchTextReads += 1
+        const scanned = await searchSessionFile(
           candidate.file,
           stats.mtimeMs,
           needle,
@@ -2521,6 +2899,20 @@ export async function searchSessions(
           shouldStop,
           startOffset
         )
+        fileHits = scanned.hits
+        // The text of a conversation read whole is kept, so the next search of
+        // the same library matches against it instead of reading the file again.
+        if (scanned.text && startOffset === 0 && readLimit >= stats.size) {
+          cacheSearchText(candidate.key, {
+            ...scanned.text,
+            file: candidate.file,
+            target: opened.target,
+            identity,
+            mtime: stats.mtimeMs,
+            size: stats.size,
+            bytes: searchTextBytes(scanned.text)
+          }, candidateOrder)
+        }
         if (shouldStop()) return []
       }
       if (fileHits.length > 0) {
@@ -2567,7 +2959,213 @@ function indexOfOriginal(text: string, needle: string, needleLower: string): num
   return match?.index ?? -1
 }
 
-/** Read one session file and collect the matching messages of any branch. */
+/** One message the search can look at, with the lower-case copy it matches against. */
+interface SearchableMessage {
+  /** The message's place in the conversation, counting user and assistant messages. */
+  index: number
+  role: 'user' | 'assistant'
+  text: string
+  lower: string
+}
+
+/** What a search keeps of a conversation. */
+interface SearchText {
+  sessionId: string
+  name?: string
+  preview: string
+  cwd: string
+  messages: SearchableMessage[]
+}
+
+/** A conversation's kept text, with the file it was read from. */
+interface CachedSearchText extends SearchText {
+  file: string
+  target: string
+  identity: string
+  mtime: number
+  size: number
+  bytes: number
+}
+
+/**
+ * The searchable text of the conversations a search has read.
+ *
+ * A query that matches nothing walks the whole library, and every walk used
+ * to read and parse every file again. The text is kept here instead, bounded
+ * by its own size, so the next search of the same library matches against
+ * what is already in memory. An entry belongs to the file it was read from: a
+ * file that grew, moved or was replaced is read again.
+ */
+const searchTextCache = new Map<string, CachedSearchText>()
+let searchTextCacheBytes = 0
+/** How many conversations the search has read from disk since the cache was cleared. */
+let searchTextReads = 0
+/** How many conversations the search keeps the text of. */
+const MAX_CACHED_SEARCH_TEXT_FILES = 64
+/** How much searchable text the search keeps, counting the text and its lower-case copy. */
+const MAX_CACHED_SEARCH_TEXT_BYTES = 64 * 1024 * 1024
+
+/**
+ * The key a conversation's kept text is filed under.
+ *
+ * It is the resolved path, not the canonical one: `canonicalSessionFile`
+ * resolves the path on disk, and the search must not pay for that on every
+ * file it walks.
+ */
+function searchTextKey(file: string): string {
+  const absolute = path.resolve(file)
+  return process.platform === 'win32' ? absolute.toLowerCase() : absolute
+}
+
+function searchTextBytes(text: SearchText): number {
+  let bytes = 256
+  for (const message of text.messages) bytes += 64 + (message.text.length + message.lower.length) * 2
+  return bytes
+}
+
+function dropCachedSearchText(key: string): void {
+  const cached = searchTextCache.get(key)
+  if (!cached) return
+  searchTextCacheBytes = Math.max(0, searchTextCacheBytes - cached.bytes)
+  searchTextCache.delete(key)
+}
+
+/** The kept text of a file that has not changed since it was read. */
+function cachedSearchText(
+  key: string,
+  identity: string,
+  mtime: number,
+  size: number
+): CachedSearchText | undefined {
+  const cached = searchTextCache.get(key)
+  if (!cached) return undefined
+  if (cached.identity !== identity || cached.mtime !== mtime || cached.size !== size) {
+    dropCachedSearchText(key)
+    return undefined
+  }
+  // An entry this walk has reached moves behind the ones it has not: the
+  // walk gives up what it does not need first, so the entries it still has to
+  // reach are the last ones it loses.
+  searchTextCache.delete(key)
+  searchTextCache.set(key, cached)
+  return cached
+}
+
+/**
+ * Keep the text of a conversation, and make room for it.
+ *
+ * A search walks the library in the same order every time, so the entry that
+ * is evicted has to be the one the walk will need last. Evicting the oldest
+ * entry instead would evict the next file the walk has not reached yet, and
+ * every file would miss in turn: the search would read the whole library
+ * again, one conversation at a time.
+ */
+function cacheSearchText(key: string, entry: CachedSearchText, order: Map<string, number>): void {
+  dropCachedSearchText(key)
+  if (entry.bytes > MAX_CACHED_SEARCH_TEXT_BYTES) return
+  while (
+    searchTextCache.size >= MAX_CACHED_SEARCH_TEXT_FILES ||
+    searchTextCacheBytes + entry.bytes > MAX_CACHED_SEARCH_TEXT_BYTES
+  ) {
+    const victim = searchTextVictim(order)
+    if (victim === undefined) break
+    dropCachedSearchText(victim)
+  }
+  searchTextCache.set(key, entry)
+  searchTextCacheBytes += entry.bytes
+}
+
+/** The entry to make room for: one this walk will not need, else the one it needs last. */
+function searchTextVictim(order: Map<string, number>): string | undefined {
+  let victim: string | undefined
+  let victimOrder = -1
+  for (const candidate of searchTextCache.keys()) {
+    const index = order.get(candidate)
+    if (index === undefined) return candidate
+    if (index > victimOrder) {
+      victim = candidate
+      victimOrder = index
+    }
+  }
+  return victim
+}
+
+/**
+ * Cache footprint of the search's kept text, and how many conversations the
+ * search has read from disk, for diagnostics and tests.
+ */
+export function getSessionSearchTextCacheStats(): { entries: number; estimatedBytes: number; reads: number } {
+  return { entries: searchTextCache.size, estimatedBytes: searchTextCacheBytes, reads: searchTextReads }
+}
+
+/**
+ * Where the needle sits in a message, and the snippet around it.
+ *
+ * The match runs against the lower-cased copy, and folding can change a
+ * string's length — `İ` becomes `i` plus U+0307 — so an offset taken from the
+ * copy can point one character early in the original. The common fold keeps
+ * the cheap `indexOf`; only a length-changing one pays for a regex on the
+ * original, and a hit whose offset the regex cannot recover is not a hit:
+ * the snippet would highlight the wrong characters, and the jump that matches
+ * the snippet against the message would not find the message.
+ */
+function matchSearchMessage(
+  message: SearchableMessage,
+  needle: string,
+  needleLower: string,
+  needleLength: number
+): { snippet: string; matchStart: number; matchLength: number } | undefined {
+  let at = message.lower.indexOf(needleLower)
+  if (at === -1) return undefined
+  if (message.lower.length !== message.text.length) {
+    const original = indexOfOriginal(message.text, needle, needleLower)
+    if (original < 0) return undefined
+    at = original
+  }
+  return snippetAround(message.text, at, needleLength)
+}
+
+/** Match a query against a conversation's kept text, without reading the file. */
+function matchCachedSearchText(
+  cached: CachedSearchText,
+  needle: string,
+  needleLower: string,
+  needleLength: number,
+  remaining: number
+): SessionSearchHit[] {
+  const hits: SessionSearchHit[] = []
+  const seenSnippets = new Set<string>()
+  for (const message of cached.messages) {
+    const match = matchSearchMessage(message, needle, needleLower, needleLength)
+    if (!match) continue
+    if (seenSnippets.has(match.snippet)) continue
+    seenSnippets.add(match.snippet)
+    hits.push({
+      file: cached.file,
+      sessionId: cached.sessionId,
+      name: cached.name,
+      preview: cached.preview,
+      cwd: cached.cwd,
+      updatedAt: cached.mtime,
+      role: message.role,
+      snippet: match.snippet,
+      matchStart: match.matchStart,
+      matchLength: match.matchLength,
+      messageIndex: message.index
+    })
+    // Two rows from one conversation say enough about why it matched.
+    if (hits.length >= Math.min(remaining, 2)) break
+  }
+  return hits
+}
+
+/**
+ * Read one session file and collect the matching messages of any branch.
+ *
+ * The searchable text of the messages comes back when the file was read whole,
+ * so the caller can keep it: the next search of the same library matches
+ * against that instead of reading and parsing the file again.
+ */
 async function searchSessionFile(
   file: string,
   mtime: number,
@@ -2579,7 +3177,7 @@ async function searchSessionFile(
   handle?: FileHandle,
   shouldStop: () => boolean = () => false,
   startOffset = 0
-): Promise<SessionSearchHit[]> {
+): Promise<{ hits: SessionSearchHit[]; text: SearchText | null }> {
   let sessionId = path.basename(file, '.jsonl')
   let cwd = ''
   let name: string | undefined
@@ -2591,9 +3189,17 @@ async function searchSessionFile(
   // recognise it, so identical snippets are dropped and the list stays short.
   const seenSnippets = new Set<string>()
   let messageIndex = 0
+  const messages: SearchableMessage[] = []
+  // The text is only worth keeping when the whole file was read: a scan that
+  // stopped early holds a part of the conversation, and a later search must
+  // not mistake that for all of it.
+  let readWholeFile = startOffset === 0
 
   for await (const raw of readJsonlLines(file, maxBytes, startOffset, startOffset > 0, handle)) {
-    if (shouldStop()) break
+    if (shouldStop()) {
+      readWholeFile = false
+      break
+    }
     const line = raw.trim()
     if (!line) continue
     // Skip toolResult, bashExecution, custom, compaction, etc. before JSON.parse.
@@ -2631,11 +3237,17 @@ async function searchSessionFile(
     if (!text) continue
     if (!preview && message.role === 'user') preview = text.replace(/\s+/g, ' ').slice(0, 120)
 
-    const at = indexOfOriginal(text, needle, needleLower)
-    if (at === -1) continue
-    const snippet = snippetAround(text, at, needleLength)
-    if (seenSnippets.has(snippet.snippet)) continue
-    seenSnippets.add(snippet.snippet)
+    const searchable: SearchableMessage = {
+      index: messageIndex,
+      role: message.role,
+      text,
+      lower: text.toLowerCase()
+    }
+    messages.push(searchable)
+    const match = matchSearchMessage(searchable, needle, needleLower, needleLength)
+    if (!match) continue
+    if (seenSnippets.has(match.snippet)) continue
+    seenSnippets.add(match.snippet)
     hits.push({
       file,
       sessionId,
@@ -2644,25 +3256,31 @@ async function searchSessionFile(
       cwd,
       updatedAt: mtime,
       role: message.role,
-      snippet: snippet.snippet,
-      matchStart: snippet.matchStart,
-      matchLength: snippet.matchLength,
+      snippet: match.snippet,
+      matchStart: match.matchStart,
+      matchLength: match.matchLength,
       messageIndex
     })
     // Two rows from one conversation say enough about why it matched.
-    if (hits.length >= Math.min(remaining, 2)) break
+    if (hits.length >= Math.min(remaining, 2)) {
+      readWholeFile = false
+      break
+    }
   }
   // The loop usually breaks before the file's last record, and Pi writes a
   // rename as that last record, so a hit captured a name that had not been read
   // yet: the search list showed the first prompt while the sidebar showed the
   // title. Session-wide fields come from the finished scan.
-  return hits.map((hit) => ({
-    ...hit,
-    sessionId,
-    name: name ?? hit.name,
-    preview: hit.preview || preview,
-    cwd: cwd || hit.cwd
-  }))
+  return {
+    hits: hits.map((hit) => ({
+      ...hit,
+      sessionId,
+      name: name ?? hit.name,
+      preview: hit.preview || preview,
+      cwd: cwd || hit.cwd
+    })),
+    text: readWholeFile && messages.length ? { sessionId, name, preview, cwd, messages } : null
+  }
 }
 
 interface SearchIndexScan {

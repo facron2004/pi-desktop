@@ -568,6 +568,8 @@ const zhCN: Record<string, string> = {
   'Archived conversations leave the sidebar and stay on disk. Restore one to bring it back.':
     '归档后的对话会从侧边栏隐藏，文件仍保留在磁盘上。恢复后即可重新显示。',
   'No archived conversations.': '暂无已归档的对话。',
+  '1 conversation': '1 个会话',
+  '{count} conversations': '{count} 个会话',
   Restore: '恢复',
   'Stop this conversation': '停止这个对话',
   'Unpin conversation': '取消固定对话',
@@ -634,8 +636,7 @@ const zhCN: Record<string, string> = {
   Output: '输出',
   'Cache read': '缓存读取',
   'Cache write': '缓存写入',
-  'Tokens spent by subagents, separate from this conversation':
-    '子智能体自己消耗的 Token，不计入本对话的用量',
+  'Includes subagents': '含子智能体',
   Total: '总计',
   Cost: '费用',
   Requests: '请求数',

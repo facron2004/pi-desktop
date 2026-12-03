@@ -7,10 +7,9 @@
    height inline, so a second cap only makes the panel scroll over content
    that already fits (and paints a permanent scrollbar on Windows). */
 .popover.branch-menu--docked {
-  /* The label "Create and checkout branch" plus the pull/push/refresh trio
-     need about 260px of content; BranchMenu's inline width stays a
-     preference and this floor only keeps the footer on one line. */
-  min-width: min(280px, calc(100vw - 24px));
+  /* The footer's "Create and checkout branch" label sets the floor; the
+     menu itself hugs the branch chip instead of stretching across the row. */
+  min-width: min(232px, calc(100vw - 24px));
   padding: var(--sp-1);
   border-radius: var(--r-md);
   background: var(--surface-overlay);
@@ -30,8 +29,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 4px 4px;
-  height: 26px;
+  padding: 1px 4px 3px;
+  height: 24px;
   box-sizing: border-box;
 }
 
@@ -85,7 +84,7 @@
 .branch-menu__divider {
   height: 1px;
   background: var(--border-soft);
-  margin: 2px 0;
+  margin: 1px 0;
   flex: 0 0 auto;
 }
 
@@ -94,7 +93,7 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  max-height: 220px;
+  max-height: 200px;
   overflow-y: auto;
   padding-right: 1px;
 }
@@ -129,8 +128,8 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 32px;
-  min-height: 32px;
+  height: 26px;
+  min-height: 26px;
   padding: 0 8px;
   border-radius: var(--r-xs);
   border: none;
@@ -186,10 +185,20 @@
   color: var(--accent);
   font-size: var(--text-2xs);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   flex: 0 0 auto;
   cursor: pointer;
   transition: opacity var(--dur-fast) var(--ease);
   margin-left: 2px;
+}
+
+/* The two numbers read as a diff: added and removed, not one count. */
+.branch-menu__badge-add {
+  color: var(--status-success);
+}
+
+.branch-menu__badge-del {
+  color: var(--status-danger);
 }
 
 .branch-menu__changes-badge:hover {
@@ -216,7 +225,7 @@
 }
 
 .branch-menu__section-title {
-  padding: 3px 6px 1px;
+  padding: 2px 6px 1px;
   font-size: var(--text-2xs);
   font-weight: 500;
   color: var(--text-faint);
@@ -225,7 +234,7 @@
 }
 
 .branch-menu__empty {
-  padding: 12px 6px;
+  padding: 8px 6px;
   font-size: var(--text-xs);
   color: var(--text-faint);
   text-align: center;
@@ -285,8 +294,8 @@
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  height: 24px;
-  min-height: 24px;
+  height: 22px;
+  min-height: 22px;
   padding: 0 var(--sp-2);
   border-radius: var(--r-xs);
   border: none;

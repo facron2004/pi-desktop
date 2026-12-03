@@ -6,7 +6,7 @@ import path from 'node:path'
 import { app, dialog, ipcMain, shell } from 'electron'
 import { registerIpc } from '../src/main/ipc'
 import { fitBoundsToDisplay } from '../src/main/window-state'
-import { remoteToolStatusLabel, shouldClearSubmittedMessage } from '../src/remote/src/RemoteApp'
+import { remoteToolStatusLabel, shouldClearSubmittedMessage } from '../src/remote/src/lib/format'
 import {
   clearAllRevealedOffsets,
   clearRevealedOffset,
@@ -170,26 +170,26 @@ test('F1 — shell:openPath allows exact Markdown & HTML exports outside workspa
  * WCAG contrast, and tool status labels
  * ------------------------------------------------------------------ */
 
-test('F2 — Remote Web UI pins shell height to 100dvh with internal scrollers and resets stickToBottom on session switch', () => {
-  const css = readSource('src/remote/src/styles.css')
-  const tsx = readSource('src/remote/src/RemoteApp.tsx')
+test('F2 — Remote Web UI pins shell height to 100dvh with internal scrollers and starts a conversation at its bottom', () => {
+  const shell = readSource('src/remote/src/styles/shell.css')
+  const conversation = readSource('src/remote/src/styles/conversation.css')
+  const view = readSource('src/remote/src/views/ConversationView.tsx')
 
-  // .remote-shell must use bounded height: 100dvh; overflow: hidden (not unbounded min-height)
-  const shellMatch = css.match(/\.remote-shell\s*\{[^}]*\}/)
-  assert.ok(shellMatch, '.remote-shell rule must exist')
+  // The phone shell is exactly one viewport tall and hides its overflow, so the
+  // composer can never be pushed behind the keyboard by a long transcript.
+  const shellMatch = shell.match(/\.m-shell\s*\{[^}]*\}/)
+  assert.ok(shellMatch, '.m-shell rule must exist')
   assert.match(shellMatch[0], /\bheight:\s*100dvh\b/)
   assert.match(shellMatch[0], /\boverflow:\s*hidden\b/)
   assert.doesNotMatch(shellMatch[0], /\bmin-height:\s*100dvh\b/)
 
-  // Desktop >=700px breakpoint keeps bounded height
-  assert.match(css, /@media\s*\(min-width:\s*700px\)[\s\S]*?\.remote-shell\s*\{[^}]*\bheight:\s*calc\(100dvh - 48px\)/)
-  assert.match(css, /\.remote-list-view\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/)
-  assert.match(css, /\.remote-pair\s*\{[^}]*overflow-y:\s*auto/)
+  // Every scroller inside it is bounded and owns its own overflow.
+  assert.match(shell, /\.m-scroll\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/)
+  assert.match(conversation, /\.m-conv__scroll\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/)
 
-  // openSession resets stickToBottom.current = true
-  const openSessionMatch = tsx.match(/const openSession\s*=\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n {2}\}/)
-  assert.ok(openSessionMatch, 'openSession must exist')
-  assert.match(openSessionMatch[0], /stickToBottom\.current\s*=\s*true/)
+  // Opening a conversation starts at its bottom, whatever the previous one left.
+  assert.match(view, /useEffect\(\(\) => \{[\s\S]{0,200}stick\.current = true/)
+  assert.match(view, /element\.scrollTop = element\.scrollHeight/)
 })
 
 test('F5 — Remote composer clears trailing whitespace, scopes drafts per chat/workspace, auto-grows, and uses >=16px inputs', () => {
@@ -199,22 +199,26 @@ test('F5 — Remote composer clears trailing whitespace, scopes drafts per chat/
   assert.equal(shouldClearSubmittedMessage('  hello world  ', 'hello world ', 'hello world'), true)
   assert.equal(shouldClearSubmittedMessage('typed something new', 'hello world ', 'hello world'), false)
 
-  const css = readSource('src/remote/src/styles.css')
-  const tsx = readSource('src/remote/src/RemoteApp.tsx')
+  const conversation = readSource('src/remote/src/styles/conversation.css')
+  const composer = readSource('src/remote/src/components/Composer.tsx')
+  const store = readSource('src/remote/src/lib/store.ts')
 
   // iOS Safari auto-zoom prevention: composer textarea & dialog inputs/textareas must be >= 16px
-  const composerTextarea = css.match(/\.remote-composer textarea\s*\{[^}]*\}/)
+  const composerTextarea = conversation.match(/\.m-composer textarea\s*\{[^}]*\}/)
   assert.ok(composerTextarea)
   assert.match(composerTextarea[0], /font-size:\s*16px/)
-  const dialogInputs = css.match(/\.remote-dialog__form input,\s*\.remote-dialog__form textarea\s*\{[^}]*\}/)
+  const dialogInputs = conversation.match(/\.m-dialog-card__form input,\s*\n?\s*\.m-dialog-card__form textarea\s*\{[^}]*\}/)
   assert.ok(dialogInputs)
   assert.match(dialogInputs[0], /font-size:\s*16px/)
 
-  // Draft scoping & clearing across views/workspaces
-  assert.match(tsx, /draftsByConversation/)
-  assert.match(tsx, /setNewChat\(false\)/)
-  assert.match(tsx, /setNewChatMessage\(''\)/)
-  assert.match(tsx, /resizeTextarea/)
+  // Drafts are scoped per conversation and survive a relaunch; the composer
+  // grows to a bounded height instead of pushing the transcript away.
+  assert.match(store, /setDraft: \(key: string, text: string\) => void/)
+  assert.match(store, /drafts\[key\] = text/)
+  assert.match(store, /storage\.saveDrafts/)
+  assert.match(composer, /const MAX_HEIGHT_PX = \d+/)
+  assert.match(composer, /Math\.min\(element\.scrollHeight, MAX_HEIGHT_PX\)/)
+  assert.match(composer, /nativeEvent\.isComposing/)
 })
 
 test('F6 — Remote UI confirms unpair, allows dismissing errors + retrying projects, cancels select dialogs, meets WCAG AA, and labels aborted tools', () => {
@@ -224,30 +228,35 @@ test('F6 — Remote UI confirms unpair, allows dismissing errors + retrying proj
   assert.equal(remoteToolStatusLabel('running'), '运行中')
   assert.equal(remoteToolStatusLabel('proposed'), '等待')
 
-  const css = readSource('src/remote/src/styles.css')
-  const tsx = readSource('src/remote/src/RemoteApp.tsx')
+  const tokens = readSource('src/remote/src/styles/tokens.css')
+  const deviceSheet = readSource('src/remote/src/components/DeviceSheet.tsx')
+  const home = readSource('src/remote/src/views/HomeView.tsx')
+  const dialogCard = readSource('src/remote/src/components/DialogCard.tsx')
 
-  // Unpair uses two-step confirmation rather than invoking clearPairing directly on MoreHorizontal
-  assert.doesNotMatch(tsx, /className="remote-menu"[^>]*onClick=\{clearPairing\}/)
-  assert.match(tsx, /confirmUnpair/)
-  assert.match(tsx, /className="remote-unpair-bar"/)
+  // Unpairing is two-step: the first press only reveals the confirmation, and
+  // only the confirmation calls unpair(). A native confirm() would block the page.
+  assert.match(deviceSheet, /const \[confirming, setConfirming\] = useState\(false\)/)
+  assert.match(deviceSheet, /onClick=\{\(\) => setConfirming\(true\)\}/)
+  assert.match(deviceSheet, /m-sheet__confirm/)
+  assert.match(deviceSheet, /unpair\(\)/)
+  assert.doesNotMatch(deviceSheet, /window\.confirm\(/)
 
-  // Floating error banner has a dismiss button, and Projects failure shows Retry
-  assert.match(tsx, /remote-error__dismiss/)
-  assert.match(tsx, /workspacesError/)
-  assert.match(tsx, /onClick=\{\(\) => void loadWorkspaces\(token\)\}/)
+  // A failed project list says so and offers a retry instead of a blank column.
+  assert.match(home, /workspacesError/)
+  assert.match(home, /m-list__retry/)
+  assert.match(home, /refreshHome\(\)/)
 
-  // Forwarded select dialog includes Cancel button sending { cancelled: true } (AGENTS.md #7)
-  const selectBlock = tsx.match(/dialog\.method === 'select' && dialog\.options \? \([\s\S]*?\) : null/)
+  // A forwarded select dialog always offers Cancel with { cancelled: true } (AGENTS.md #7)
+  const selectBlock = dialogCard.match(/dialog\.method === 'select' && dialog\.options \? \([\s\S]*?\) : null/)
   assert.ok(selectBlock, 'select dialog block must exist')
-  assert.match(selectBlock[0], /answerDialog\(\{\s*cancelled:\s*true\s*\}\)/)
+  assert.match(selectBlock[0], /onAnswer\(\{ cancelled: true \}\)/)
 
-  // Primary dialog option passes WCAG AA (>= 4.5:1)
-  const accentMatch = css.match(/--remote-accent:\s*(#[0-9a-fA-F]{3,6})/)
-  const primaryOptionMatch = css.match(/\.remote-dialog__option--primary\s*\{[^}]*\bcolor:\s*(#[0-9a-fA-F]{3,6})/)
-  assert.ok(accentMatch && primaryOptionMatch, 'accent and primary option colors must exist')
-  const ratio = contrastRatio(primaryOptionMatch[1], accentMatch[1])
-  assert.ok(ratio >= 4.5, `Expected .remote-dialog__option--primary contrast >= 4.5:1, got ${ratio.toFixed(2)}:1`)
+  // The primary button's ink clears WCAG AA against the accent it sits on.
+  const accentMatch = tokens.match(/--m-accent:\s*(#[0-9a-fA-F]{3,6})/)
+  const inkMatch = tokens.match(/--m-accent-ink:\s*(#[0-9a-fA-F]{3,6})/)
+  assert.ok(accentMatch && inkMatch, 'accent and its ink must exist')
+  const ratio = contrastRatio(inkMatch[1], accentMatch[1])
+  assert.ok(ratio >= 4.5, `Expected --m-accent-ink on --m-accent contrast >= 4.5:1, got ${ratio.toFixed(2)}:1`)
 })
 
 /* ------------------------------------------------------------------ *

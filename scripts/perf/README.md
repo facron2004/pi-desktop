@@ -1,0 +1,43 @@
+# The performance instruments
+
+Every number in [`docs/performance-baseline.md`](../../docs/performance-baseline.md)
+was measured by one of these. They live in the repository because an instrument
+nobody can run is not an instrument.
+
+    npm run perf            # the gate: the checks that are deterministic enough
+                            # for a shared machine (CI runs this on every push)
+    npm run perf:launch     # the launch measurements (needs `npm run build` first)
+
+| instrument | what it measures | how it is judged |
+| --- | --- | --- |
+| `run.mjs` | the gate: runs the checks below and fails when one goes past its budget | the exit code |
+| `entry-graph.mjs` | the renderers' **static** import graph — what the first screen waits for | the heavy libraries must be reached dynamically |
+| `store-update.mjs` | one store update, by transcript length | ns per item, at the longest transcript |
+| `extension-writes.mjs` | writing the six per-process extension files before Pi starts | ms for 168 KB |
+| `draft-parse.mjs` | parsing the composer draft snapshot | ms for 2.9 MB |
+| `remote-render.mjs` | the phone client's markdown cost | ms for 400 messages |
+| `streaming-markdown.mjs` | a streamed answer: the split shape against a whole-answer re-parse | the ratio between the two |
+| `session-read.mjs` | reading a conversation off disk | ms for 1 / 8 / 24 MB |
+| `search-index.mjs` | the sidebar's content search over a library | ms for a hit and for a miss, and the files a later query reads |
+| `mirror-stream.mjs` | the main process's live answer while it streams | the ratio against joining the answer on every delta |
+| `session-list.mjs` | the global conversation list the sidebar refreshes after every turn | the files a listing after a turn reads again |
+| `remote-stream.mjs` | the phone's own markdown component over a growing answer | ms per answer size |
+| `boot-window.mjs` | the launch, in four stages, over three launches | the hand-off, in ms and relative to the machine |
+| `long-session.mjs` | a 400-turn conversation | **DOM node counts** (deterministic; runs in the `ui` CI job) |
+| `session-scan.mjs` | whether the conversation index scan delays the warm | reported; a gap is a regression |
+| `memory-curve.mjs` | the renderer's heap across several conversations | reported |
+| `extension-cost.mjs` | Pi's start-up with and without the app's extensions | reported; the share is too noisy to gate |
+| `acl-cost.mjs` | the private-data-folder check | reported |
+
+Two rules the instruments follow:
+
+- **One launch is not a number.** The launch measurements start the app
+  several times and read the median of the warm ones; the first launch is the
+  cold one (a fresh profile, a fresh file cache, Defender looking at every file
+  the app writes).
+- **A budget is a ceiling, not a target.** Each one sits three to five times
+  above the measured baseline, so a busy runner does not fail the build, but a
+  real regression does. A check that cannot fail is worth nothing, so the gate
+  was made to fail on purpose: a static `import 'mermaid'` in the renderer's
+  entry turns `entry-graph` red, and a budget tightened to zero turns the
+  others red.

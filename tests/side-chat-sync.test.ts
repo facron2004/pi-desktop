@@ -202,6 +202,74 @@ test('MainConversationMirror tracks live mid-stream events, bounds digest <= 320
   await supervisor.stop()
 })
 
+test('MainConversationMirror joins the live blocks of a streaming answer when a reader asks', async () => {
+  const supervisor = new SessionSupervisor(() => new FakeRuntime())
+  const mirror = new MainConversationMirror({ supervisor })
+  const mainKey = 'draft:live-main-blocks'
+
+  mirror.applyEvent(mainKey, { type: 'agent_start' })
+  mirror.applyEvent(mainKey, {
+    type: 'message_start',
+    message: { role: 'user', content: 'Write the answer in parts', timestamp: Date.now() }
+  })
+  // An answer written in more than one block: text, a tool call, more text.
+  // The blocks are joined where someone reads the turn, not on every delta.
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'First part. ' }
+  })
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'Second part. ' }
+  })
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Still the first part.' }
+  })
+
+  const { digestXml } = await mirror.buildDigest(mainKey)
+  assert.match(digestXml, /First part\./)
+  assert.match(digestXml, /Second part\./)
+  assert.match(digestXml, /Still the first part\./)
+  assert.ok(
+    digestXml.indexOf('First part.') < digestXml.indexOf('Second part.'),
+    'the blocks keep the order they were written in'
+  )
+
+  mirror.dispose()
+  await supervisor.stop()
+})
+
+test('MainConversationMirror keeps the text a stopped turn did write', async () => {
+  const supervisor = new SessionSupervisor(() => new FakeRuntime())
+  const mirror = new MainConversationMirror({ supervisor })
+  const mainKey = 'draft:live-main-stopped'
+
+  mirror.applyEvent(mainKey, { type: 'agent_start' })
+  mirror.applyEvent(mainKey, {
+    type: 'message_start',
+    message: { role: 'user', content: 'Start writing', timestamp: Date.now() }
+  })
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Half an answer. ' }
+  })
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'And its other half.' }
+  })
+  // A stopped turn never sends a message_end: the text it did write is the
+  // only trace of it, so the mirror has to keep it.
+  mirror.applyEvent(mainKey, { type: 'agent_settled', aborted: true })
+
+  const { digestXml } = await mirror.buildDigest(mainKey)
+  assert.match(digestXml, /Half an answer\./)
+  assert.match(digestXml, /And its other half\./)
+
+  mirror.dispose()
+  await supervisor.stop()
+})
+
 test('SideChatBridgeServer enforces bearer auth, tracks live rekey, enforces openWorkspaceFile security, and preserves KV-cache prefix in sideChatExtension', async () => {
   const temp = mkdtempSync(path.join(tmpdir(), 'pi-side-bridge-'))
   const userData = path.join(temp, 'userData')

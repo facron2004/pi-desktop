@@ -10,6 +10,7 @@ import {
   parseWindowsUserSid,
   parseWindowsUserName,
   secureUserDataDirectory,
+  secureUserDataDirectoryAsync,
   SettingsStore,
   windowsUserDataAclCommands,
   windowsUserDataAclSecure,
@@ -151,6 +152,59 @@ test('Windows user-data ACL repair removes an extra Everyone full-control ACE', 
     assert.equal(windowsUserDataAclSecure(before, account, sid, directory), false)
 
     assert.equal(secureUserDataDirectory(directory), true, 'the unsafe root ACL should be repaired')
+    const after = execFileSync(icacls, [directory, '/L'], { encoding: 'utf8' })
+    assert.equal(windowsUserDataAclSecure(after, account, sid, directory), true, `unexpected repaired ACL:\n${after}`)
+    assert.doesNotMatch(after, /Everyone:\(OI\)\(CI\)\(F\)/i)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('the asynchronous user-data check decides like the synchronous one', { skip: process.platform === 'win32' ? 'POSIX permissions only' : false }, async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'pi-user-data-async-'))
+  const file = path.join(directory, 'not-a-directory')
+  try {
+    chmodSync(directory, 0o755)
+    assert.equal(await secureUserDataDirectoryAsync(directory), true)
+    assert.equal(statSync(directory).mode & 0o777, 0o700)
+    writeFileSync(file, 'data')
+    assert.equal(await secureUserDataDirectoryAsync(file), false)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('the asynchronous user-data security refuses a filesystem root', async () => {
+  assert.equal(await secureUserDataDirectoryAsync(path.parse(path.resolve('/')).root), false)
+})
+
+test('the asynchronous Windows user-data check repairs an unsafe root ACL', async () => {
+  if (process.platform !== 'win32') return
+  const directory = mkdtempSync(path.join(tmpdir(), 'pi-user-data-acl-async-'))
+  try {
+    const identity = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
+    const account = parseWindowsUserName(identity)
+    const sid = parseWindowsUserSid(identity)
+    assert.ok(account)
+    assert.ok(sid)
+    execFileSync(icacls, [directory, '/inheritance:r', '/Q', '/L'])
+    execFileSync(icacls, [
+      directory,
+      '/grant:r',
+      `*${sid}:(OI)(CI)F`,
+      '*S-1-5-18:(OI)(CI)F',
+      '*S-1-5-32-544:(OI)(CI)F',
+      '*S-1-1-0:(OI)(CI)(F)',
+      '/Q',
+      '/L'
+    ])
+    const before = execFileSync(icacls, [directory, '/L'], { encoding: 'utf8' })
+    assert.equal(windowsUserDataAclSecure(before, account, sid, directory), false)
+
+    // The launch awaits this before the window is created: it has to make the
+    // same decision the synchronous pass made, or the folder would be read
+    // while it was still open to everyone.
+    assert.equal(await secureUserDataDirectoryAsync(directory), true, 'the unsafe root ACL should be repaired')
     const after = execFileSync(icacls, [directory, '/L'], { encoding: 'utf8' })
     assert.equal(windowsUserDataAclSecure(after, account, sid, directory), true, `unexpected repaired ACL:\n${after}`)
     assert.doesNotMatch(after, /Everyone:\(OI\)\(CI\)\(F\)/i)

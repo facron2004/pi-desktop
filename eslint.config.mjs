@@ -114,6 +114,18 @@ export default tseslint.config(
     }
   },
   {
+    // The phone companion's service worker: a classic worker the page registers
+    // only when the origin is secure, so it runs against worker globals rather
+    // than window's (and has no DOM at all).
+    files: ['src/remote/public/sw.js'],
+    languageOptions: {
+      globals: {
+        ...globals.serviceworker,
+        ...globals.browser
+      }
+    }
+  },
+  {
     // Tests build fixtures out of partial stand-ins for the bridge, the window
     // and Pi's records; writing the cast out in full would drown the case.
     files: ['tests/**'],
@@ -131,6 +143,37 @@ export default tseslint.config(
       'react-hooks/rules-of-hooks': 'error',
       'react-hooks/exhaustive-deps': 'warn'
     }
+  },
+  {
+    // AGENTS.md: the main process is the app's server.
+    //
+    // A synchronous child process blocks the whole process, so every IPC the
+    // window is waiting for waits with it. The private-data-folder check used
+    // to run that way at module scope and held the process for about 330 ms
+    // before the window could exist. Two files keep a synchronous call, each
+    // with a reason, and the block after this one exempts them.
+    files: ['src/main/**/*.ts', 'src/preload/**/*.ts'],
+    ignores: ['src/main/settings.ts', 'src/main/editor-launch.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'CallExpression[callee.name=/^(execFileSync|execSync|spawnSync)$/]',
+          message:
+            "The main process is the app's server, and the preload runs before the page's scripts: a synchronous child process blocks every IPC the window is waiting for, and in the preload it delays the first paint. Use the asynchronous form."
+        }
+      ]
+    }
+  },
+  {
+    // The two synchronous calls that stay, and why.
+    //
+    // `settings.ts` keeps the synchronous folder check because the tests call
+    // it directly; the launch awaits the asynchronous pass instead, and the
+    // rule above refuses that import in the main process. The editor launch
+    // runs `where.exe` on a click, long after the window is up.
+    files: ['src/main/settings.ts', 'src/main/editor-launch.ts'],
+    rules: { 'no-restricted-syntax': 'off' }
   },
   {
     // AGENTS.md, non-negotiable 1: Pi's JSONL is split on bytes in rpc-client.ts.
@@ -153,6 +196,21 @@ export default tseslint.config(
             {
               name: 'node:readline/promises',
               message: 'The Pi protocol is split on bytes in rpc-client.ts; readline corrupts JSON strings.'
+            }
+          ],
+          patterns: [
+            {
+              // The launch must not block on a child process. The
+              // private-data-folder check used to run synchronously at module
+              // scope, which held the main process for about 330 ms before
+              // the window could exist. The launch now awaits the
+              // asynchronous pass, so the check overlaps Electron's own
+              // start-up; importing the synchronous one would put that wait
+              // back in front of the window.
+              group: ['**/settings'],
+              importNames: ['secureUserDataDirectory'],
+              message:
+                'The launch awaits secureUserDataDirectoryAsync so the check overlaps Electron\'s start-up; the synchronous pass holds the main process before the window exists.'
             }
           ]
         }

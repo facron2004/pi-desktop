@@ -153,9 +153,19 @@ test('RemoteAccessSettings, UpdateResultDialog, CommitDetailDialog, ModelList, a
   const modelList = read('src/renderer/src/components/models/ModelList.tsx')
   assert.match(modelList, /aria-controls=\{expanded \? detailsId : undefined\}/)
 
+  const archived = read('src/renderer/src/components/ArchivedSessionsSettings.tsx')
+  assert.match(archived, /className="archived-group__head"[\s\S]*?aria-expanded=\{open\}[\s\S]*?onClick=\{\(\) => toggle\(group\.key\)\}/)
+  assert.match(archived, /<ChevronDown[\s\S]*?className="archived-group__caret"[\s\S]*?\/>[\s\S]*?<span className="archived-group__name"/)
+  assert.match(archived, /<span className="archived-group__name"[\s\S]*?<\/span>[\s\S]*?<span className="archived-group__count">[\s\S]*?group\.sessions\.length/)
+
   const archivedCss = read('src/renderer/src/styles/archived-settings.css')
-  assert.doesNotMatch(archivedCss, /--surface-hover/)
-  assert.match(archivedCss, /background:\s*var\(--bg-hover\)/)
+  const archivedHead = archivedCss.match(/\.archived-group__head \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const archivedHover = archivedCss.match(/\.archived-group__head:hover \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const archivedCaret = archivedCss.match(/\.archived-group__caret \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  assert.match(archivedHead, /background:\s*none/)
+  assert.doesNotMatch(archivedHover, /background\s*:/)
+  assert.doesNotMatch(archivedCaret, /margin-left\s*:/)
+  assert.match(archivedCss, /\.archived-group__count \{[\s\S]*?margin-left:\s*auto/)
 })
 
 test('Wave 1 i18n keys resolve to Chinese readings without missing placeholders', () => {
@@ -173,6 +183,8 @@ test('Wave 1 i18n keys resolve to Chinese readings without missing placeholders'
     'Clear',
     'Rename project',
     'No matching conversations',
+    '1 conversation',
+    '{count} conversations',
     'Try again',
     'Copy',
     'Edit',

@@ -1,0 +1,594 @@
+# Performance baseline
+
+What this file is for: it records **what was measured, on which machine, with
+which instrument**, so that a later change can be compared against a number
+instead of an impression — and so that a lead which has already been closed is
+not walked again.
+
+The measuring scripts live in two places. The deterministic ones are
+**tracked** in `scripts/perf/` and run as a gate (`npm run perf`); the ones
+that need a built app, a display or a quiet machine live in `output/audit/`,
+which is outside version control, so **this file is their record**. Every
+number below names the script that produced it.
+
+All readings are from one Windows machine, taken while it was otherwise idle,
+with the app built from the current source (`npm run build`). A loaded machine
+moves them: the same cold-start gate that reads 293 ms idle read 1080 ms while
+a build was running. Treat a single reading as a baseline, not a promise.
+
+## The launch, end to end
+
+The reader's first prompt is bounded by **Pi's start-up, not by the app**. The
+app's own share of the road is under a second.
+
+| stage | measured | owner |
+| --- | --- | --- |
+| launch → the renderer's document starts | 1221–1300 ms | Electron |
+| document start → the composer is on screen | 678–793 ms | Chromium's first paint |
+| composer → Pi is asked to start | 233–334 ms | the renderer's first paint |
+| Pi asked → Pi answers its first state read | 2108–4151 ms | Pi, its extensions, the reader's MCP servers |
+| warm send → the model request arrives | 293 ms idle / 440 ms busy | Pi's turn |
+
+The renderer's own counters, taken over the whole start-up: 122 ms of script,
+49 ms of layout, 59 ms of style. The rest of the first paint is Chromium's.
+
+> `Performance.enable` **resets** the counters. Turning it on before the app
+> paints and reading it afterwards is the only way to see the start-up; a
+> reading taken between the two calls reported 10 ms of script for a 600 ms
+> start-up.
+
+Instrument: `scripts/perf/boot-window.mjs` (launch, composer, warm
+request, ready, plus a store probe and the renderer counters) and
+`output/audit/check-cold-start.mjs` (the send → model leg, budget 500 ms).
+
+**One launch is not a number.** The instrument starts the app three times and
+reads the median of the warm ones — the first launch is the cold one (a fresh
+profile, a fresh file cache, Defender looking at every file the app writes),
+and it is reported but not judged. Three launches on an idle machine:
+
+| | cold | warm | warm |
+| --- | --- | --- | --- |
+| first paint | 387 ms | 559 ms | 766 ms |
+| the box on screen → Pi asked to start | 214 ms | 160 ms | 215 ms |
+| Pi's own boot | 2440 ms | 2052 ms | 2622 ms |
+
+The two rows behave differently, and the difference decides what a launch gate
+could ever measure: **Chromium's first paint swings by a factor of two** on the
+same machine, while **the app's own hand-off holds at 160–215 ms**. So a gate
+on the launch would have to watch the hand-off, never the paint.
+
+The instrument therefore judges the hand-off twice: once against a ceiling in
+milliseconds (1000 ms) and once **relative to the machine** — the hand-off may
+not cost more than 6× the renderer's own script time during the start-up,
+which is the one number here that does not swing with the load (95–98 ms
+across launches). A budget in milliseconds alone would fail on a slow runner
+and pass on a fast one for the same code; the ratio does not.
+
+The instrument also waits for each app to actually exit before starting the
+next one: a second launch beside a copy that is still running would be handed
+to that copy by the single-instance lock, and the measurement would watch
+nothing.
+
+A large conversation library does **not** delay the warm. Opening a project
+asks for the index and the warm process together, and the index request goes
+out first — but the scan is asynchronous and yields between records, so the
+request interleaves with it: with 300 synthetic sessions in the profile, Pi was
+asked to start in the same time as with none (1987 ms against 1673 ms, inside
+the run-to-run spread of 1444–2571 ms).
+
+Those sessions carry a real conversation's worth of turns. The first version
+of that instrument wrote one short exchange per session, and it read the
+index's head only — a library of one-line conversations makes the scan look
+far cheaper than it is, because the index reads a conversation **whole**: it
+wants the message count and the branch shape.
+
+Instrument: `scripts/perf/session-scan.mjs`.
+
+## Pi's start-up, and the app's share of it
+
+Pi's bare start-up on this machine — same CLI, no extensions, no MCP servers —
+is **614 ms**. The app hands a conversation's process **ten** extension files
+(it writes twelve, but the subagent's permissions and the workspace tools only
+go to the child process the subagent spawns):
+
+| Pi loads | time to the first state read |
+| --- | --- |
+| nothing | 614 ms |
+| twelve trivial extensions (~150 B each) | 734 ms |
+| **the app's ten** | **801 ms** |
+| all twelve | 815 ms |
+
+So the app's extensions cost **187 ms**, and about **10 ms of each file** is
+Pi's per-file loading overhead rather than the bytes: twelve trivial files cost
+the same as the real ones. Folding the ten into one would save roughly 90 ms
+of the first prompt, and it is blocked — see "Closed leads".
+
+Instrument: `scripts/perf/extension-cost.mjs` (uses the app's real
+generated extension files).
+
+## The store's hot path
+
+Every store update decides whether the tool list changed, and that decision
+walks the transcript. The walk is cheap, because the constant is tiny:
+
+| transcript | one update |
+| --- | --- |
+| 200 items | 28–34 µs |
+| 800 items | 33–72 µs |
+| 3200 items | 46–53 µs |
+| 12 800 items | 107–148 µs |
+
+That is about **8 ns per item** — 0.6 % of one core at 60 frames per second
+even with 12 800 items. It is linear, not quadratic, and it is not worth
+changing.
+
+Instrument: `scripts/perf/store-update.mjs` (ascending and descending
+order, 200 samples each, median).
+
+### The live answer in the main process
+
+The main conversation mirror keeps the streaming answer so the Side Chat can
+read the main conversation while it runs. It used to join the answer's blocks
+on **every delta**, which rebuilds the whole answer per delta — quadratic in
+the answer's length. An answer written in one block hid the cost (joining a
+single string copies nothing), and an answer with a tool call in the middle
+did not:
+
+| answer | deltas | joined per delta | now |
+| --- | --- | --- | --- |
+| 50 KB | 500 | 5 ms | 1 ms |
+| 100 KB | 1000 | 19 ms | 1 ms |
+| 200 KB | 2000 | 123 ms | 1 ms |
+| 400 KB | 4000 | 580 ms | 1 ms |
+
+The join belongs to the reader: the mirror keeps the blocks, and the digest,
+the merged view and the inspector join them when they ask. A 400 KB answer
+cost the main process 580 ms of copying while the reader watched the text
+arrive; it now costs the delta itself.
+
+Instrument: `scripts/perf/mirror-stream.mjs` — the real mirror against the
+shape it refuses, on the same machine, so the ratio survives a busy runner.
+
+### The renderer's per-frame cost
+
+A sweep of the renderer for growth-shaped work — work that grows with the
+transcript, the session library or a growing collection, on a path that runs per
+event or per frame — came back with three candidates, and all three turned out
+to have fast paths already:
+
+- The usage inspection asks whether the transcript has an assistant message and
+  which one finished last. While an answer streams, the tail is one item, and
+  the answer is cached against the item before it — O(1), not a walk.
+- The turn builder rebuilds only the turn that changed and re-seeds the user
+  and round metadata for the new turn list, so the metadata helpers hit their
+  cache.
+- The session-turn cache keeps its value while the change is in the last turn,
+  which is what a streamed delta is.
+
+What is left runs per keystroke (the sidebar's filter lowercases three strings
+per session) or per store notification (the model picker scans the session
+list twice). The second one is the only one on a frame path: **0.066 ms per
+second of streaming** with 300 conversations, 0.6 ms with 3 000, 7.2 ms with
+30 000 — not worth a change.
+
+## Long conversations
+
+A synthetic 400-turn conversation (1600 items) in the real app:
+
+| | |
+| --- | --- |
+| cold open | 216 ms |
+| hydrate over the bridge | 62 ms |
+| reveal the whole history (20 clicks) | 2756 ms |
+| leave and come back | 730–743 ms |
+| DOM nodes with the history open | 15 201 |
+| jump to the top of the document | 9–12 ms |
+| JS heap | 43–58 MB |
+
+The cost of the return is React creating the nodes, not layout: `.turn` already
+carries `content-visibility: auto`. It is not the Markdown either: parsing the
+400 settled answers through react-markdown costs **149 ms** of the 730 (0.37 ms
+each), so keeping the parsed answers would buy a fifth of the mount and leave
+the rest — React's own node creation — where it is. Moving that would mean a
+windowed transcript, and the transcript is a projection of the events (the
+fold already keeps the first view at 121 nodes).
+
+**The node counts are the gate.** A remount that takes 730 ms is a consequence
+of 15 201 DOM nodes, and node counts do not move with the runner's load — so
+this is the one part of the long-conversation path that can be watched in CI.
+Two numbers are held: the *first* view may not render more than 600 nodes (it
+folds the history, so it renders 121), and a turn may not cost more than 60
+nodes (it costs 38). The first catches a broken fold, the second a turn that
+got heavier. The gate runs in the `ui` CI job, which already builds the app.
+
+Instrument: `scripts/perf/long-session.mjs`.
+
+### Memory across several conversations
+
+The store keeps a thread per conversation, and the LRU is bounded by *count*
+(`MAX_CACHED_INACTIVE_THREADS`, ten) rather than by bytes — a count bound
+with unbounded items is a weak bound, so it is worth watching. Opening three
+conversations of growing size and then returning to the first:
+
+| stage | renderer's JS heap |
+| --- | --- |
+| idle | 6.1 MB |
+| opened a 50-turn conversation | 6.9 MB |
+| opened a 200-turn conversation | 8.6 MB |
+| opened a 400-turn conversation | 8.9 MB |
+| back to the first | 11.1 MB |
+
+The growth tracks the content — 650 turns across three conversations cost
+2.8 MB — and the return to the first conversation adds the DOM of what is on
+screen. Nothing accumulates on its own, so the count bound is enough.
+
+Instrument: `scripts/perf/memory-curve.mjs`.
+
+## The diff
+
+`buildDiff` aligns two texts with a **one-second budget** and says so when it
+gives up; a tool's diff is only computed while its panel is open, and the review
+page aligns **one** file at a time. So the freeze is one second, not one per
+changed file.
+
+## The phone client
+
+The remote server sends at most `MAX_REMOTE_MESSAGES` (100) messages, and the
+client renders every assistant text block through react-markdown:
+
+| messages | render |
+| --- | --- |
+| 25 | 72 ms |
+| 100 | 195 ms |
+| 400 | 563 ms |
+
+A phone is several times slower than this machine, so a long conversation costs
+the reader most of a second before it appears — bounded, and stated in the
+client ("已省略较早的对话记录").
+
+Instrument: `scripts/perf/remote-render.mjs`.
+
+## Smaller things, measured once
+
+- The composer draft snapshot is not a suspect: a 2.9 MB blob with twenty
+  images parses in **2 ms** (`scripts/perf/draft-parse.mjs`).
+- The renderer entry bundle is 913 kB, and the libraries that would dominate
+  it — mermaid, the shiki languages, elk, cytoscape, katex, xterm — are all
+  reached **dynamically**. The static graph is 5860 KB of source, and the
+  gate checks that none of them drifts back into it
+  (`scripts/perf/entry-graph.mjs`, which walks both the desktop and the phone
+  entry). An entry that does not bundle is skipped with a note rather than
+  failing the gate: a broken page fails the build anyway, and a gate that
+  refused to run would hide the other entries' numbers too. The Markdown stack
+  (micromark and the rest) is about 275 KB of that source — perhaps a fifth of
+  the bundle — and the start-up's own script time is 122 ms of a 700 ms first
+  paint, so reaching it lazily would buy a few tens of milliseconds. The paint
+  is Chromium's, not the bundle's.
+- The private-data-folder check used to cost **331 ms** of serial Windows
+  tooling on the main thread, in front of the window. It now runs while
+  Electron boots (`scripts/perf/acl-cost.mjs`).
+- The six per-process extension files (168 KB) are written before Pi starts, and
+  that costs **14 ms** — cheap enough to leave alone
+  (`scripts/perf/extension-writes.mjs`). The CLI itself is found through a
+  cache with a ten-second lifetime, so a second conversation in a row does not
+  search for it again.
+- The main process's **synchronous file reads** are bounded too, which is why
+  the rule above stops at child processes: the MCP config, the marketplace
+  cache and the pi.dev catalog cache each refuse a file over a size cap, the
+  catalog is read once per run, and the IM channel's event-id file is read
+  once, on the first inbound event, with 256 ids kept per channel.
+
+### A streamed answer, parsed twice
+
+The desktop renders a streamed answer by parsing the **finished blocks once**
+and the **live tail** again. A client that renders the whole text through
+react-markdown on every frame instead pays for the answer so far, again and
+again — quadratic in the answer's length. The same answer, fed frame by frame:
+
+| answer | frames | whole answer re-parsed | the split shape | ratio |
+| --- | --- | --- | --- | --- |
+| 1 477 chars | 7 | 32 ms | 10 ms | 3.2x |
+| 2 847 chars | 12 | 47 ms | 14 ms | 3.5x |
+| 5 587 chars | 24 | 103 ms | 22 ms | **4.75x** |
+
+The ratio *grows* with the answer's length, because only the plain shape is
+quadratic. That is the whole reason the desktop has `streaming-markdown.ts`,
+and it is what the gate holds: the split has to stay at least 2.5x cheaper
+than a whole-answer re-parse, so a lost checkpoint (a tail that grows with
+the answer) turns the gate red instead of making the reader watch the answer
+stutter.
+
+**The phone client parses the tail, not the whole answer.** The phone
+renders a growing answer through its own markdown component, which memoizes on
+the text — so the memo missed on every frame and the whole answer was parsed
+again, quadratic in its length. Measured with the phone's **own** component:
+
+| answer | frames | the whole answer parsed again | the split | ratio |
+| --- | --- | --- | --- | --- |
+| 1 477 chars | 7 | 33 ms | 10 ms | 3.2x |
+| 2 847 chars | 12 | 56 ms | 11 ms | 5.2x |
+| 5 587 chars | 24 | **112 ms** | **17 ms** | **6.8x** |
+
+The component now splits the text with the shared parser and renders the
+finished blocks once and the live tail again — the phone keeps its own
+renderer, because a phone reply is different work. react-markdown renders no
+wrapper of its own, so the blocks stay direct children of `.m-md` and the
+answer looks exactly as it did; `scripts/lint.mjs` refuses a phone markdown
+module that does not split, so the cost cannot come back.
+
+### Reading a conversation off disk
+
+The phone's snapshot reads the session file through the same reader the
+desktop hydrates with, and a file under the reader's window (24 MB) is read
+whole the first time. The reading is cached, and it is now **extended** rather
+than repeated: the records Pi appends carry their own parents, so the reader
+can tell that they continue the same branch and add them to the projection it
+already holds. A file over the window still loses the cache altogether — the
+window moves as the file grows, so its head falls out of it.
+
+| conversation | turns | messages | read | cached read | read after a turn |
+| --- | --- | --- | --- | --- | --- |
+| 1 MB | 2 065 | 4 130 | **40 ms** | 2 ms | 16 ms |
+| 8 MB | 16 355 | 32 710 | **141 ms** | 0 ms | **19 ms** |
+| 24 MB | 48 806 | 97 223 | **284 ms** | 262 ms | 334 ms (over the reader's window) |
+
+**The read after a turn extends the projection.** Pi appends a turn at a time,
+so the file is nearly always the same conversation with a few records at the
+end — and those records carry their own parents, so the chain says whether
+they continue the branch the projection was taken from or fork away from it. A
+continuation adds its messages (19 ms for an 8 MB conversation, against 141 ms
+for the whole file); a fork, a record the projection cannot read, or a record
+whose rules reach the whole conversation (a classification, a task-mode
+status, a side-chat reference) ends the fast path and the file is read again.
+A file over the reader's window cannot be extended either: the window moves as
+the file grows, so the head of the conversation falls out of it.
+
+The reader yields to the event loop every 256 records, so the cost is spread
+rather than one long stall, and it lands on the main process — the one the
+desktop's own window is waiting on. The gate holds the 8 MB reading under
+400 ms.
+
+### The sidebar's content search
+
+The sidebar can only filter the conversations it has loaded, so a content
+search walks the session folder and reads the conversations it has not kept
+yet. A scan that finds nothing reads every conversation whole, and the
+searchable text of those conversations is **kept**: the next query of the same
+library is answered from that text, without reading a file.
+
+| 8 MB library, 40 conversations | many small messages | few large messages |
+| --- | --- | --- |
+| the first search (the files are not in the file cache yet) | 287 ms | 174 ms |
+| the same search again | 93 ms | 31 ms |
+| a search with no hits | 87 ms | 49 ms |
+| **a later query, answered from the kept text** | **12 ms** | **11 ms** |
+| **files that later query read** | **0** | **0** |
+
+So a query of a library that has been read once costs **12 ms** instead of
+190 ms, and the number of files it reads does not move with the machine's
+load — which is why the gate holds that count and not a time.
+
+**The speed costs memory.** The kept text is the conversations' searchable text,
+once as written and once lower-cased, so the cache is about **2.4× the size** of
+the conversations it holds: 38 MB of heap for the 16 MB of conversations the
+instrument reads. The cache is bounded at 64 MB of its own estimate — about
+27 MB of conversation text — and the conversations that do not fit are read
+again, which is the floor the search cannot go below.
+
+The first scan still costs about **30 ms per megabyte** of conversation
+library, and a query that finds nothing pays all of it: the reader waits for the
+answer "no conversation says that". The scan yields between chunks, so the app
+stays responsive — the result is simply late. The gate holds an 8 MB search
+under 800 ms.
+
+**What the cache gives up is the conversation the walk needs last.** A plain
+LRU evicts the oldest entry, which is the next conversation the walk has not
+reached yet: the search then misses every file in turn and reads the whole
+library again, one conversation at a time. The walk's order is known, so the
+entry that makes room is the one the walk will need last — the number of files
+a later query read went from 40 to 0.
+
+**A query that matches early still reads the file.** The scan stops after two
+hits in one conversation, so a conversation that matched is never read whole
+and never kept: a query that hits keeps costing what it costs today (93 ms
+over the same library). Filling it anyway would mean reading the whole
+library for every query that matches — the search stops at 30 hits on
+purpose — and an entry that keeps only the part it read would have to be
+resumed from the byte it stopped at, which is the index's own job. That is
+the lead this leaves open, not a cost the change added. What the query spends
+is mostly the per-file check rather than the parse: opening a conversation's
+file costs **2.75 ms** (two path resolutions, three stats and the open), and a
+query that hits opens about fifteen of them. A cache that could only skip the
+parse would save about half of the 93 ms, which is not worth the resume.
+
+**The cost is per message, not per byte.** The same 8 MB built as 32 000 small
+messages costs 229 ms to search, and as 800 large ones 131 ms — so the price is
+mostly in the *number* of messages (~7 µs each), not their size. But the
+obvious suspect is not the price: the scan awaits once per message, and an
+isolated benchmark of that loop puts the await at **0.44 µs per entry** (32 000
+entries: 14.2 ms awaited, 5.5 ms synchronous). Removing the await would save
+about 6 % of a search. Whoever optimises this path should look at what the
+other ~6.5 µs per message are, not at the await.
+
+### Walking the whole library
+
+Two paths walk every conversation on disk: the sidebar's list (at start-up, and
+after every turn) and the Usage page's totals (when it is opened). Both are
+bounded and both are cached, but the first pass over a library is the whole
+library:
+
+| 100 conversations of 200 turns | |
+| --- | --- |
+| the list, cold (every conversation read) | 211 ms (2.1 ms each) |
+| the list, warm (the metadata is cached) | 14 ms |
+| the Usage totals, cold (300 conversations) | 414 ms |
+| the Usage totals, warm | 35 ms |
+
+The per-file check is the floor: opening a conversation's file costs **2.75
+ms** — two path resolutions, three stats and the open — and it is a security
+gate (a session path may not escape Pi's store), so it stays. The read beside
+it is the parse: about 20 ms per megabyte of conversation, which is why the
+appends now extend the metadata instead of reading the file again.
+
+### The conversation list after every turn
+
+When a turn settles, the renderer refreshes the conversation list, and that list
+is **global** — every conversation of every project. So every turn walks the
+whole library: one stat per file, and the file that changed read again.
+
+| 300 conversations, one of them 8 MB | |
+| --- | --- |
+| the first listing (cold: every file read) | 345 ms |
+| the next listing (the files are unchanged) | 18 ms |
+| **the listing after the active conversation grew** | **20 ms** (111 ms before the append path) |
+
+The file that changed used to be read whole: its metadata wants the message
+count and the branch shape, and the caches are keyed by the file's identity,
+mtime and size — so Pi's append invalidated the entry and the next read started
+again at the first byte (141 ms for an 8 MB conversation,
+`scripts/perf/session-read.mjs`).
+
+**The appended records extend the metadata now.** They carry their own
+parents, so the chain says whether they continue the branch the count was
+taken from or fork away from it: a continuation adds its messages to the
+count, and a fork ends the fast path and the file is read whole again. The
+listing after a turn therefore costs what a warm listing costs, and reads no
+file.
+
+The **conversation** reader grew one too, for the same reason: its
+projection needs the branch's records, not the metadata's count, and the
+appended records carry their own parents — so the chain says whether they
+continue the branch or fork away from it. The phone's snapshot, the mirror's
+merged view and the name a desktop notification carries all stopped
+re-reading the file.
+
+What is left is the memory extraction's **frequency**: it asks a model to
+read the conversation after every settled turn. Its prompt is bounded — the
+transcript is clipped to 26 000 characters (the opening request and the newest
+turns), about 6 500 tokens — so that cost is linear in the turns, not
+quadratic, and the read it needs is cheap now.
+
+Instrument: `scripts/perf/session-list.mjs` — the gate holds that the listing
+after a turn reads **no file** again, which is a count and not a time.
+
+## Closed leads
+
+Each of these looked like a problem and was measured to be one. They are
+closed with a reason, so they do not have to be re-opened.
+
+- **Folding the app's extensions into one file** (~90 ms of Pi's start-up):
+  Pi attributes a tool to the extension that registered it, and the permission
+  extension points at the task-modes and swarm files by path; the subagent's
+  child process loads a *narrower* permission set; and the sources share
+  top-level imports that would collide in one module.
+- **Moving the diff alignment into a Web Worker** (the one-second freeze): the
+  packaged renderer is loaded over `file://` with `script-src 'self'`, and
+  Chromium refuses a worker from a `file://` origin. The alignment would have
+  to become the main process's `worker_threads`, where it would block the IPC
+  instead of the picture.
+- **Sending the warm request in the same task as the store update** (~230 ms
+  before the first paint): it overlaps the warm with the start-up's own state
+  transitions and breaks four store invariants — the no-project choice, a send
+  that outlives the view, a held prompt, and a stop that captures its target.
+- **The phone client needs its own windowing**: the server already caps the
+  history at 100 messages, and it replaces the transcript with that snapshot on
+  every refresh, so the phone's own list cannot grow without bound.
+- **A new Side Chat should be prewarmed like a new Main chat**: it should not
+  be. The Main chat's new chat exists from the moment the app opens; a Side
+  Chat's draft is created when the drawer opens, so warming it would begin at
+  the same moment the reader starts typing.
+- **The conversation index scan delays Pi's start**: it does not. The scan is
+  asynchronous and the warm request interleaves with it (2259 ms with 300
+  sessions against 2462 ms with none).
+- **The thread LRU needs a byte bound**: it does not. The heap follows the
+  content (6.1 MB → 8.9 MB for 650 turns across three conversations) and
+  nothing accumulates on its own.
+
+## The gate
+
+`npm run perf` runs the checks that are deterministic enough for a shared
+machine, and CI runs it on every push. Each one is a structural assertion
+where a structural assertion is possible, and a budget with three to five
+times the measured headroom where only a number can be measured:
+
+| check | what it protects | budget (baseline) |
+| --- | --- | --- |
+| `entry-graph` | no heavy library back in the first screen's wait, in **either** renderer | none may be static (all are dynamic) |
+| `store-update` | the per-update transcript walk stays linear | 120 ns/item at the longest transcript (8 ns) |
+| `extension-writes` | the six per-process extension files stay cheap to write before Pi starts | 60 ms for 168 KB (15 ms) |
+| `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
+| `remote-render` | the phone client's markdown cost stays bounded | 3000 ms for 400 messages (563 ms) |
+| `streaming-markdown` | the split shape of a streamed answer stays incremental | at least 2.5x cheaper than a whole-answer re-parse (4.75x) |
+| `session-read` | reading a conversation off disk stays bounded, and a read after a turn extends the projection | 400 ms for 8 MB (141 ms), and 0 files read again by a later read (19 ms) |
+| `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
+| `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (290 ms), and 0 files read by a later query (12 ms) |
+| `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
+
+One more gate runs beside them, in the `ui` job that already builds the app:
+`scripts/perf/long-session.mjs` holds the transcript's **node counts** — the
+first view may not render more than 600 nodes (it folds the history, so it
+renders 121) and a turn may not cost more than 60 (it costs 38). Node counts
+do not move with the runner's load, which is what makes them watchable in CI.
+
+The budgets are ceilings, not targets: the point is to catch a regression, not
+to make the numbers pretty. A budget that a busy runner trips is a budget
+that gets ignored.
+
+The instruments themselves are indexed in
+[`scripts/perf/README.md`](../../scripts/perf/README.md), with what each one
+measures and how it is judged.
+
+**The gate is not vacuous.** A gate that cannot fail is worth nothing, so
+both kinds of check were made to fail on purpose: a static `import 'mermaid'`
+in the renderer's entry turns `entry-graph` red (`a library is in a first
+screen's wait`), and a budget tightened to zero turns `store-update` red
+(`10 ns per item at 12800 items`). The renderer entry was restored and the
+gate green again.
+
+A fifth check is not a number at all: `eslint.config.mjs` refuses the
+synchronous folder check by name in the main process, and refuses
+`execFileSync` / `execSync` / `spawnSync` in `src/main/` altogether (two
+files are exempted with a stated reason). That is the one shipped fix in this
+file, and it is a *structural* rule — the launch must not block on a child
+process — so it does not depend on a machine being quiet.
+
+## Re-measuring
+
+The gate, and the checks it runs:
+
+```bash
+npm run perf
+npm run perf:launch                    # the launch instruments, one command
+node scripts/perf/entry-graph.mjs      # the renderer's static import graph
+node scripts/perf/store-update.mjs     # one store update, by transcript length
+node scripts/perf/extension-writes.mjs # the per-process extension files, before Pi starts
+node scripts/perf/draft-parse.mjs      # the composer draft snapshot
+node scripts/perf/remote-render.mjs    # the phone client's markdown cost
+```
+
+These need a build, a display, or a quiet machine, so they stay out of the
+gate — but they are tracked, so anybody can reproduce the numbers:
+
+```bash
+npm run build
+node scripts/perf/boot-window.mjs      # the launch, in four stages, over three launches
+node scripts/perf/session-scan.mjs     # does the index scan delay the warm?
+node scripts/perf/memory-curve.mjs     # the heap across several conversations
+node scripts/perf/long-session.mjs     # a 400-turn conversation, and its node counts
+node scripts/perf/extension-cost.mjs   # Pi's start-up, with and without the app's extensions
+node scripts/perf/acl-cost.mjs         # the private-folder check
+node output/audit/check-cold-start.mjs       # send → model, budget 500 ms
+node output/audit/check-long-session.mjs     # a 400-turn conversation
+```
+
+**Why the extension cost is not a gate.** The app's ten extensions cost Pi
+about 190 ms on top of a 614 ms bare start-up — a share of **1.3×**. That share
+is the number worth watching, and it is a *ratio*, so it should survive a slow
+machine. It does not: two consecutive runs on an idle machine read **1.24** and
+**1.92**, because the extension cost is mostly fixed work per file while the
+bare start-up grows with the load. A budget that a quiet machine can miss is a
+budget that gets ignored, so this one stays an instrument. The per-file
+overhead is steadier — 14–31 ms — and it is only meaningful because the cases
+run in **alternating order**: with a fixed order, a machine that got busier
+during a round made the later cases look worse and the overhead read 142 ms
+instead of 14.

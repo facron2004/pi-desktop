@@ -551,8 +551,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       // A question is answered from the box it is about, so it docks on the
       // composer instead of covering the window: the transcript above it stays
       // readable, and nothing dims the app behind it. The card's own entry
-      // animation scales it, so let that finish before the box is measured.
-      await pause(320)
+      // animation scales it, so wait for those animations rather than for a
+      // guessed pause — a scaled rectangle is not centred on anything, and a
+      // busy machine (this suite runs beside other Electron instances) used to
+      // be measured halfway through the dock.
+      await until(() => {
+        const animations = choice.getAnimations?.({ subtree: true }) ?? []
+        return animations.every((animation) =>
+          animation.playState === 'finished' || animation.playState === 'idle'
+        )
+      }, 4000)
+      await pause(40)
       const composerEl = document.querySelector('.composer')
       const composerBox = composerEl.getBoundingClientRect()
       const cardBox = choice.getBoundingClientRect()
@@ -581,8 +590,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
         check(cardWidth < composerEl.offsetWidth,
           `The question card is not narrower than the input box (${cardWidth} of ${composerEl.offsetWidth})`)
       }
-      check(Math.abs((cardBox.left - composerBox.left) - (composerEl.offsetWidth - cardWidth) / 2) <= 2,
-        'The question card is not centred on the input box')
+      const centredOffset = (cardBox.left - composerBox.left) - (composerEl.offsetWidth - cardWidth) / 2
+      check(Math.abs(centredOffset) <= 2,
+        `The question card is not centred on the input box (${centredOffset.toFixed(1)}px off, ${cardWidth} of ${composerEl.offsetWidth})`)
       check(store.getState().run.phase === 'waiting_approval', 'Pi did not pause while waiting for an answer')
       if (round === 'cancel') {
         const cancel = [...choice.querySelectorAll('.modal__foot button')].find((button) => button.textContent.trim() === 'Cancel')
@@ -719,6 +729,27 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       [...document.querySelectorAll('.goal-bar__actions button')].map((button) => button.getAttribute('title')).join('|') ===
         'Edit|Pause|Delete', 'A running goal does not offer exactly edit, pause and delete')
     check(!document.querySelector('.goal-bar__details-trigger, .goal-details'), 'The goal bar still opens a details panel')
+    // A live goal is a line, not a gray bubble. The pill is the surface for the
+    // states that ask for attention (paused, blocked); while the round is going
+    // the bar rides the composer's own background, so the reader sees the words
+    // and controls instead of a card floating over the conversation.
+    const liveInner = document.querySelector('.goal-bar[data-status="active"] .goal-bar__inner')
+    const liveSurface = liveInner ? getComputedStyle(liveInner) : null
+    // The gray pill is what must be gone. The live bar may carry its own accent
+    // breathing ring (the same "still going" signal the live dot wears), so the
+    // shadow is not part of this check — the fill is.
+    check(
+      liveSurface?.backgroundColor === 'rgba(0, 0, 0, 0)',
+      `A live goal still paints its gray bubble (${liveSurface?.backgroundColor})`
+    )
+    // ...but the edge stays: a bar with neither fill nor outline read as a
+    // missing element rather than as a line above the composer. The used width
+    // can be fractional under display scaling, so it is "any width, any ink".
+    const liveBorderWidth = Number.parseFloat(liveSurface?.borderTopWidth ?? '0')
+    check(
+      liveBorderWidth > 0 && liveSurface?.borderTopColor !== 'rgba(0, 0, 0, 0)',
+      `The live goal bar lost its edge (${liveSurface?.borderTopWidth}/${liveSurface?.borderTopColor})`
+    )
     // The run's clock lives on that line now, and it is a reading: it ticks
     // while the round is going instead of hiding behind a popover.
     const goalElapsed = await until(() => {
@@ -789,6 +820,31 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     check(Math.abs(barRect.left - composerRect.left) <= 1 && Math.abs(barRect.right - composerRect.right) <= 1 && barRect.bottom < composerRect.top,
       'The goal bar does not share the composer column and keep a gap')
     check(barRect.left >= 0 && barRect.right <= innerWidth, 'The goal bar does not fit in the window')
+    // Resume is the only door out of a blocker: `blocked` is a condition the
+    // extension's own resume clears, so the control cannot be disabled here —
+    // that left the one state that needs a way forward without one.
+    const blockedResume = blockedBar.querySelector('.goal-bar__actions button[title="Resume"]')
+    check(blockedResume && !blockedResume.disabled, 'A blocked goal offered no working Resume control')
+    // The blocker keeps its own colour and reason, but the bar is the same
+    // line as everywhere else: no second rounded surface stacked on the
+    // composer.
+    const blockedInner = blockedBar.querySelector('.goal-bar__inner')
+    check(
+      blockedInner && getComputedStyle(blockedInner).backgroundColor === 'rgba(0, 0, 0, 0)',
+      'The blocked bar still paints its gray bubble'
+    )
+    // The edge is part of the line, not of the fill.
+    const blockedStyle = blockedInner ? getComputedStyle(blockedInner) : null
+    check(
+      Number.parseFloat(blockedStyle?.borderTopWidth ?? '0') > 0 &&
+        blockedStyle?.borderTopColor !== 'rgba(0, 0, 0, 0)',
+      'The blocked bar lost its edge'
+    )
+    // This fixture holds one prompt and nothing after it, so it has no round to
+    // measure: the bar must not invent one. The settled reading is covered by
+    // the paused round above, and the transcript fallback by
+    // `output/audit/check-goal-bar.mjs` on a transcript that has a round.
+    check(!blockedBar.querySelector('.goal-bar__elapsed'), 'A goal with no round showed an invented duration')
     passed.push('cold goals show their full blocker in the bar itself, without starting Pi')
 
     // Deleting a running goal is allowed: the bar goes at once, the turn in
@@ -3077,9 +3133,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   passed.push('queued prompts can be taken back or discarded without stopping the run')
 
 
-  // A sidebar row explains itself in a card, not in the native tooltip: the
-  // card carries a label column and the details the row cannot show, and it
-  // sits beside the row instead of covering it.
+  // A sidebar row explains itself in a card, not in the native tooltip. The
+  // conversation card mirrors the reference: title, clock time, project.
   const hoveredSession = await until(
     () => [...document.querySelectorAll('.session-item')].find((row) =>
       row.querySelector('.session-item__title')?.textContent?.trim()
@@ -3092,14 +3147,40 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // event does not bubble and never reaches the handler.
   hoveredMain.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
   const sessionTip = await until(() => document.querySelector('.sidebar-tip'), 'The conversation hover card did not open')
-  const sessionLabels = [...sessionTip.querySelectorAll('.sidebar-tip__label')].map((node) => node.textContent)
+  // The card pops in with a short scale animation; measure it at rest.
+  await pause(260)
+  check(sessionTip.classList.contains('sidebar-tip--conversation'), 'The conversation card lost its compact variant')
+  const sessionIcons = [...sessionTip.querySelectorAll('.sidebar-tip__row')].map((node) => node.dataset.icon)
   check(
-    ['Created', 'Path', 'Status'].every((label) => sessionLabels.includes(label)),
-    `The conversation card is missing a row: ${sessionLabels.join(', ')}`
+    sessionIcons.join(',') === 'clock,folder',
+    `The conversation card has the wrong metadata rows: ${sessionIcons.join(', ')}`
+  )
+  const sessionValues = [...sessionTip.querySelectorAll('.sidebar-tip__value')].map((node) => node.textContent?.trim() ?? '')
+  check(
+    sessionValues.length === 2 && sessionValues.every(Boolean),
+    `The conversation card is missing a value: ${sessionValues.join(', ')}`
+  )
+  check(
+    /^\d{4}-\d{1,2}-\d{1,2} \d{2}:\d{2}$/.test(sessionValues[0] ?? ''),
+    `The conversation card has the wrong timestamp: ${sessionValues[0]}`
+  )
+  check(
+    sessionValues[1] && !/\.jsonl$/i.test(sessionValues[1]) && !/[\\/]\.pi[\\/]agent[\\/]sessions[\\/]/i.test(sessionValues[1]),
+    `The conversation card points at the transcript file: ${sessionValues[1]}`
   )
   const sessionTipBox = sessionTip.getBoundingClientRect()
   const hoveredBox = hoveredSession.getBoundingClientRect()
   check(sessionTipBox.width > 0 && sessionTipBox.height > 0, 'The conversation hover card has no size')
+  // A fixed, compact card: it must not grow with the title or with whatever the
+  // row happens to say, and it stays narrower than the sidebar it sits beside.
+  check(
+    Math.round(sessionTipBox.width) === 248,
+    `The conversation card is not a fixed 248px wide: ${Math.round(sessionTipBox.width)}px`
+  )
+  check(
+    sessionTipBox.height <= 90,
+    `The conversation card grew to ${Math.round(sessionTipBox.height)}px tall`
+  )
   check(
     sessionTipBox.left >= hoveredBox.right - 1 || sessionTipBox.right <= hoveredBox.left + 1,
     'The conversation hover card covers the row it describes'
@@ -3107,23 +3188,6 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(
     sessionTipBox.right <= innerWidth + 1 && sessionTipBox.bottom <= innerHeight + 1,
     'The conversation hover card runs outside the window'
-  )
-  // The path wraps instead of being clipped: a half path answers nothing.
-  const pathValue = [...sessionTip.querySelectorAll('.sidebar-tip__value')]
-    .find((node) => node.dataset.path === 'true')
-  check(
-    pathValue && pathValue.scrollWidth <= pathValue.clientWidth + 1,
-    'The conversation card clips its path instead of wrapping it'
-  )
-  // The path answers "where does this work live": the project folder. It must
-  // never be Pi's own session file under `~/.pi/agent/sessions`.
-  check(
-    pathValue && !/\.jsonl$/i.test(pathValue.textContent?.trim() ?? ''),
-    `The conversation card points at the transcript file: ${pathValue?.textContent}`
-  )
-  check(
-    pathValue && !/[\\/]\.pi[\\/]agent[\\/]sessions[\\/]/i.test(pathValue.textContent ?? ''),
-    `The conversation card points into Pi's cache: ${pathValue?.textContent}`
   )
   hoveredMain.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
   await pause(200)
@@ -3142,6 +3206,12 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(
     ['Created', 'Conversations', 'Path'].every((label) => projectLabels.includes(label)),
     `The project card is missing a row: ${projectLabels.join(', ')}`
+  )
+  const projectPath = [...projectTip.querySelectorAll('.sidebar-tip__value')]
+    .find((node) => node.dataset.path === 'true')
+  check(
+    projectPath && projectPath.scrollWidth <= projectPath.clientWidth + 1,
+    'The project card clips its path instead of wrapping it'
   )
   hoveredProject.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
   await pause(200)

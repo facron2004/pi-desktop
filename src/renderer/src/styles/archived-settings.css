@@ -27,9 +27,10 @@
   white-space: nowrap;
 }
 
-/* One group per project. The head is the fold control — a caret, the project
-   name and the number of conversations under it — and the rows hang below it,
-   so folding never takes the heading with it. */
+/* One group per project. The whole head is the fold control — a caret before
+   the project name and the number of conversations after it — and the rows hang
+   below it, so folding never takes the heading with it. The row keeps its full
+   click target without painting a hover bubble. */
 .archived-group + .archived-group {
   margin-top: var(--sp-2, 8px);
 }
@@ -39,7 +40,7 @@
   align-items: center;
   gap: var(--sp-2, 8px);
   width: 100%;
-  padding: 6px 8px;
+  padding: 6px 0;
   border: 0;
   border-radius: var(--radius-sm, 6px);
   background: none;
@@ -50,13 +51,11 @@
 }
 
 .archived-group__head:hover {
-  background: var(--bg-hover);
   color: var(--text);
 }
 
 .archived-group__caret {
   flex: 0 0 auto;
-  margin-left: auto;
   transform: rotate(-90deg);
   transition: transform 120ms ease;
 }
@@ -71,6 +70,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 550;
+}
+
+.archived-group__count {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .archived-group__rows {

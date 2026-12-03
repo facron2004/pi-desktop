@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { goalBadge, goalBarVisible, goalCanToggleRun, goalElapsedMs } from '../src/shared/goal-display'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { goalBadge, goalBarVisible, goalCanToggleRun, goalElapsedMs, goalLastRoundMs } from '../src/shared/goal-display'
 
 test('a live goal has exactly two words: running and paused', () => {
   assert.deepEqual(goalBadge('active', true), { status: 'active', label: 'Running' })
@@ -16,11 +18,57 @@ test('an outcome keeps its own word instead of claiming to be paused', () => {
   assert.deepEqual(goalBadge('complete', false), { status: 'complete', label: 'Complete' })
 })
 
-test('only a live goal can be toggled by the run control', () => {
+test('a paused or blocked goal can be resumed; only a finished one cannot', () => {
   assert.equal(goalCanToggleRun(goalBadge('active', true)), true)
   assert.equal(goalCanToggleRun(goalBadge('paused', false)), true)
-  assert.equal(goalCanToggleRun(goalBadge('blocked', false)), false)
+  // Blocked is a condition the extension's own `resume` clears — a disabled
+  // button here was the bar's dead end: the one state that needs a door out had
+  // none. This is the screenshot the reader sent with a dead Resume control.
+  assert.equal(goalCanToggleRun(goalBadge('blocked', false)), true)
   assert.equal(goalCanToggleRun(goalBadge('complete', false)), false)
+})
+
+test('the goal bar is a line, not a gray bubble, in every state', () => {
+  const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/goal.css'), 'utf8')
+  const bar = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/GoalBar.tsx'), 'utf8')
+
+  // Every state is flattened: the reader's bar sits above the composer, and a
+  // pill there was a second rounded box stacked on the composer's own. The
+  // editor keeps its surface while it is open.
+  const flat = css.match(/\.goal-bar\s+\.goal-bar__inner:not\(\[data-editing='true'\]\)\s*\{[^}]*\}/)
+  assert.ok(flat, 'the bar must be flattened in every state')
+  assert.match(flat[0], /background:\s*transparent/)
+  assert.match(flat[0], /box-shadow:\s*none/)
+  // The fill is gone; the edge stays. A bar with no outline at all read as a
+  // missing element rather than as a line.
+  assert.doesNotMatch(flat[0], /border[^:]*:\s*(transparent|none)/, 'the edge must stay')
+  const outlined = css.match(/\.goal-bar__inner\s*\{[^}]*\}/)
+  assert.ok(outlined, 'the bar keeps its frame rule')
+  assert.match(outlined[0], /border:\s*1px solid var\(--border\)/)
+  assert.doesNotMatch(flat[0], /display:\s*none/, 'the line is flattened, not hidden')
+  assert.doesNotMatch(flat[0], /data-status=/, 'flattening is not one state\'s exception')
+
+  // The editor keeps the composer's radius and specular edge.
+  const editor = css.match(/\.goal-bar__inner\[data-editing='true'\]\s*\{[^}]*\}/)
+  assert.ok(editor, 'the editor keeps a surface')
+  assert.match(editor[0], /border-radius:\s*var\(--composer-radius\)/)
+
+  // Hovering a control must not paint a bubble either. The bar's surface is
+  // gone, and a gray square under the pointer was that card in miniature — the
+  // reader asked for it twice.
+  for (const [selector, label] of [
+    ['.goal-bar__action:hover', 'the run/edit/delete control'],
+    ['.goal-bar__action--icon:hover', 'an icon control'],
+    [".goal-bar__action[data-tone='danger']:hover:not(:disabled)", 'the delete control']
+  ]) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rule = css.match(new RegExp(`${escaped}\\s*\\{[^}]*\\}`))
+    assert.ok(rule, `${label} keeps its hover rule`)
+    assert.doesNotMatch(rule[0], /background:(?!\s*none\b)/, `${label} still paints a background on hover`)
+  }
+
+  // The status the stylesheet keys on is the badge's own value.
+  assert.match(bar, /<div className="goal-bar" data-status=\{displayStatus\}/)
 })
 
 test('a finished goal has no bar: the transcript carries its closing row instead', () => {
@@ -33,20 +81,46 @@ test('a finished goal has no bar: the transcript carries its closing row instead
   assert.equal(goalBarVisible(undefined), false)
 })
 
-test('the bar clock ticks while the run is live and holds the settled duration', () => {
-  // A goal restored from disk has no run behind it; the bar says nothing rather
-  // than starting a clock of its own.
-  assert.equal(goalElapsedMs({ settled: true }, 90_000), undefined)
-  assert.equal(goalElapsedMs({}, 90_000), undefined)
-  // Live: the reading is the elapsed wall clock, and never negative when the
-  // clock jumps back.
-  assert.equal(goalElapsedMs({ startedAt: 1_000, settled: false }, 4_500), 3_500)
-  assert.equal(goalElapsedMs({ startedAt: 5_000, settled: false }, 4_000), 0)
-  // Settled: the duration the store recorded, held even as `now` moves on.
+test('the bar clock survives a settled run without its start, and a live run only has its own', () => {
+  // A settled run holds the duration the store recorded. The start timestamp is
+  // not required: a failed or restored run can keep the duration and lose the
+  // start, and the reader's bar must still say how long it took.
+  assert.equal(goalElapsedMs({ settled: true, durationMs: 956_000 }, 90_000), 956_000)
   assert.equal(goalElapsedMs({ startedAt: 1_000, settled: true, durationMs: 9_000 }, 60_000), 9_000)
-  assert.equal(goalElapsedMs({ startedAt: 1_000, settled: true }, 60_000), undefined)
+  assert.equal(goalElapsedMs({ settled: true }, 60_000), undefined)
+  // Live: the monotonic start wins (a wall-clock jump cannot move it), then the
+  // wall clock, and a run with neither has no reading rather than a fake one.
+  assert.equal(goalElapsedMs({ startedMonotonicAt: 1_000, settled: false }, 60_000, 4_500), 3_500)
+  assert.equal(goalElapsedMs({ startedAt: 1_000, settled: false }, 4_500), 3_500)
+  assert.equal(goalElapsedMs({ startedMonotonicAt: 5_000, settled: false }, 60_000, 4_000), 0)
+  assert.equal(goalElapsedMs({ settled: false }, 60_000), undefined)
 })
 
+test('a restored goal measures its last round from the transcript', () => {
+  // Nothing to measure without a prompt.
+  assert.equal(goalLastRoundMs([]), undefined)
+  assert.equal(goalLastRoundMs([{ kind: 'assistant', timestamp: 5_000 }]), undefined)
+  // Only the last round counts: the prompt's own timestamp to the last thing
+  // the round produced. A prompt with nothing after it has no reading.
+  const items = [
+    { kind: 'user', timestamp: 1_000 },
+    { kind: 'assistant', timestamp: 4_000 },
+    { kind: 'user', timestamp: 10_000 },
+    { kind: 'tool', timestamp: 13_000 },
+    { kind: 'assistant', timestamp: 16_000 }
+  ]
+  assert.equal(goalLastRoundMs(items), 6_000)
+  assert.equal(goalLastRoundMs([{ kind: 'user', timestamp: 10_000 }]), undefined)
+  // A notice carrying an older stamp never shortens the span.
+  assert.equal(
+    goalLastRoundMs([
+      { kind: 'user', timestamp: 10_000 },
+      { kind: 'assistant', timestamp: 16_000 },
+      { kind: 'notice', timestamp: 9_000 }
+    ]),
+    6_000
+  )
+})
 
 test('a running goal bar breathes on its edge, and holds still when it should', () => {
   const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/goal.css'), 'utf8')
