@@ -280,3 +280,20 @@ test('no stylesheet reintroduces a spinner where a breathing dot belongs', () =>
   assert.match(conversation, /\.m-tool__icon--running::before[\s\S]{0,200}animation:/, 'a running tool wears the halo')
   assert.match(tokens, /prefers-reduced-motion/, 'motion is optional')
 })
+
+test('the phone asks for the home screen once, with the old road kept for an older desktop', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  const api = read('src/remote/src/lib/api.ts')
+  assert.match(api, /home\(token: string\): Promise<RemoteHome>/)
+  // Both the first connection and a pull to refresh take the one answer.
+  assert.match(store, /async loadAccount\(\)[\s\S]*?api\.home\(token\)/)
+  assert.match(store, /async refreshHome\(\)[\s\S]*?api\.home\(token\)/)
+  // A desktop without the route answers 404, and the three reads it always had
+  // remain the fallback: the phone is served by the desktop, and a cached PWA can
+  // outlive the build it was installed from.
+  assert.match(store, /status === 404[\s\S]*?api\.workspaces\(token\)/)
+  assert.match(store, /status === 404[\s\S]*?refreshAllSessions\(\)/)
+  assert.match(store, /status === 404[\s\S]*?refreshActivity\(\)/)
+  // The single answer fills the same three slices the separate reads did.
+  assert.match(store, /const value = home\.value[\s\S]*?workspaces: value\.workspaces[\s\S]*?sessions: value\.sessions[\s\S]*?activity: value\.activity/)
+})

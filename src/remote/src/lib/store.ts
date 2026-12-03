@@ -378,27 +378,65 @@ export const useAppStore = create<AppStore>((set, get) => {
       const token = get().token
       if (!token) return
       set({ workspacesLoading: true, workspacesError: '' })
-      const [info, list] = await Promise.allSettled([api.status(token), api.workspaces(token)])
+      // The home answer carries the projects, their conversations and what is
+      // moving, from one listing per project: the first connection of the session
+      // otherwise paid a round trip per project and every project was listed twice
+      // (once for its conversations, once for the activity). An older desktop has
+      // no such route; the 404 falls back to the road this screen used to take.
+      const [info, home] = await Promise.allSettled([api.status(token), api.home(token)])
       if (get().token !== token) return
       if (info.status === 'fulfilled') set({ serverInfo: info.value })
-      if (list.status === 'fulfilled') {
+      if (home.status === 'fulfilled') {
+        const value = home.value
         set({
-          workspaces: list.value.workspaces,
+          workspaces: value.workspaces,
+          sessions: value.sessions,
+          sessionsLoading: {},
+          sessionsError: {},
+          activity: value.activity,
+          activityEtag: '',
+          activityLoading: false,
+          activityError: '',
           workspacesError: '',
           workspacesLoading: false,
           connection: 'online'
         })
-        void get().refreshActivity()
-        void get().refreshAllSessions()
+        seedSeen(
+          value.activity.runs.map((run) => ({
+            workspaceId: run.workspaceId,
+            sessionId: run.sessionId,
+            updatedAt: run.updatedAt
+          }))
+        )
+      } else if ((home.reason as { status?: number }).status === 404) {
+        const list = await Promise.allSettled([api.workspaces(token)])
+        if (get().token !== token) return
+        if (list[0]!.status === 'fulfilled') {
+          set({
+            workspaces: list[0]!.value.workspaces,
+            workspacesError: '',
+            workspacesLoading: false,
+            connection: 'online'
+          })
+          void get().refreshActivity()
+          void get().refreshAllSessions()
+        } else {
+          const message = report(list[0]!.reason, '无法加载项目。')
+          set({
+            workspacesLoading: false,
+            workspacesError: get().token ? message : '',
+            connection: get().token ? (get().connection === 'connecting' ? 'offline' : get().connection) : 'unauthorized'
+          })
+        }
       } else {
-        const message = report(list.reason, '无法加载项目。')
+        const message = report(home.reason, '无法加载项目。')
         set({
           workspacesLoading: false,
           workspacesError: get().token ? message : '',
           connection: get().token ? (get().connection === 'connecting' ? 'offline' : get().connection) : 'unauthorized'
         })
       }
-      if (info.status === 'rejected' && list.status === 'fulfilled') {
+      if (info.status === 'rejected' && home.status === 'fulfilled') {
         // `/api/status` is the newer endpoint; an older desktop answers 404 but
         // the rest of the app still works, so only remember that we lack it.
         set({ serverInfo: null })
