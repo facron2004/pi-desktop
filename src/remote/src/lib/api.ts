@@ -10,6 +10,7 @@ import type {
   AgentMessage,
   RemoteAccessDevice,
   RemoteActivity,
+  RemoteHome,
   RemoteDialogRequest,
   RemoteServerInfo,
   RemoteSession,
@@ -93,6 +94,15 @@ export const api = {
 
   session(token: string, workspaceId: string, sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
     return request<SessionDetail>(`/api/session?${conversationQuery(workspaceId, sessionId)}`, token, { signal })
+  },
+
+  /**
+   * The home screen in one answer: projects, their conversations, and what is
+   * moving. An older desktop has no such route and the store falls back to the
+   * three separate reads.
+   */
+  home(token: string): Promise<RemoteHome> {
+    return request<RemoteHome>('/api/home', token)
   },
 
   /**

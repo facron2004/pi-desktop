@@ -1751,6 +1751,61 @@ test('an unchanged activity poll answers 304 and lists no project', async (t) =>
   assert.equal(body.workspaces.find((workspace) => workspace.id === 'etag-quiet')?.sessions, 2)
 })
 
+test('GET /api/home answers the projects, their conversations and the runs in one body', async (t) => {
+  const runningFiles = new Set<string>()
+  const supervisor = Object.assign(new EventEmitter(), {
+    runningKeys: () => [...runningFiles],
+    sessionInfo: (file: string) => (
+      runningFiles.has(pathKeyOf(file))
+        ? { cwd: '', externalContext: false, running: true, waitingForInput: false }
+        : undefined
+    )
+  })
+  const h = remoteHarness(t, { supervisor })
+  const busyPath = path.join(h.userData, 'home-busy')
+  const quietPath = path.join(h.userData, 'home-quiet')
+  const brokenPath = path.join(h.userData, 'home-missing')
+  mkdirSync(busyPath, { recursive: true })
+  mkdirSync(quietPath, { recursive: true })
+  h.settings.workspaces = [
+    { id: 'home-busy', path: busyPath, name: 'Busy' },
+    { id: 'home-quiet', path: quietPath, name: 'Quiet' },
+    { id: 'home-missing', path: brokenPath, name: 'Gone' }
+  ]
+  const runningFile = writeRemoteSessionFile(h.sessionRoot, busyPath, 'home-run')
+  writeRemoteSessionFile(h.sessionRoot, busyPath, 'home-idle')
+  writeRemoteSessionFile(h.sessionRoot, quietPath, 'home-quiet-one')
+  runningFiles.add(pathKeyOf(runningFile))
+
+  const answer = await h.request({ url: '/api/home', token: h.token })
+  assert.equal(answer.status, 200)
+  const home = JSON.parse(answer.body) as {
+    workspaces: { id: string; name?: string }[]
+    sessions: Record<string, { id: string; isRunning: boolean; preview: string }[]>
+    activity: {
+      runs: { sessionId: string; isRunning: boolean }[]
+      workspaces: { id: string; sessions: number; running: number }[]
+    }
+  }
+  assert.deepEqual(home.workspaces.map((workspace) => workspace.id), ['home-busy', 'home-quiet', 'home-missing'])
+  assert.deepEqual(home.sessions['home-busy']?.map((session) => session.id).sort(), ['home-idle', 'home-run'])
+  assert.deepEqual(home.sessions['home-quiet']?.map((session) => session.id), ['home-quiet-one'])
+  // A project whose folder cannot be read answers empty instead of failing the
+  // home screen — the same rule the activity poll keeps.
+  assert.deepEqual(home.sessions['home-missing'], [])
+  assert.deepEqual(home.activity.runs.map((run) => run.sessionId), ['home-run'])
+  const counts = new Map(home.activity.workspaces.map((workspace) => [workspace.id, workspace]))
+  assert.equal(counts.get('home-busy')?.sessions, 2)
+  assert.equal(counts.get('home-busy')?.running, 1)
+  assert.equal(counts.get('home-missing')?.sessions, 0)
+
+  // The same conversations the per-project route answers, projected the same way.
+  const perProject = await h.request({ url: '/api/workspaces/home-busy/sessions', token: h.token })
+  assert.equal(perProject.status, 200)
+  const listed = (JSON.parse(perProject.body) as { sessions: { id: string }[] }).sessions.map((session) => session.id).sort()
+  assert.deepEqual(home.sessions['home-busy']?.map((session) => session.id).sort(), listed)
+})
+
 test('POST /api/session/name renames through the verified session file', async (t) => {
   interface RenameCall {
     file: string

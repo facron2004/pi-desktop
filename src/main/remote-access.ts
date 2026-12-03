@@ -1118,6 +1118,47 @@ export class RemoteAccessService {
       return
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/home') {
+      // The phone's home screen needs the projects, their conversations and what is
+      // moving. It used to ask three endpoints and list every project twice (once
+      // per conversation list, once for the activity): one answer, one listing a
+      // project, one round trip.
+      const registered = this.registeredWorkspaces()
+      const workspaces: RemoteWorkspace[] = registered.map(({ id, name, icon, iconColor }) => ({
+        id,
+        name,
+        icon,
+        iconColor
+      }))
+      const sessions: Record<string, RemoteSession[]> = {}
+      const runs: RemoteActivityRun[] = []
+      const counts: RemoteWorkspaceActivity[] = []
+      for (const workspace of registered.slice(0, MAX_REMOTE_ACTIVITY_WORKSPACES)) {
+        // One project that cannot be read is reported empty, not fatal: it must not
+        // hide the others from the home screen.
+        const listed = await this.awaitWorkspaceAction(device.id, workspace, async () => {
+          try {
+            return await listSessions(workspace.path)
+          } catch {
+            return []
+          }
+        })
+        sessions[workspace.id] = listed.map((session) => this.projectSession(session))
+        const projection = this.projectActivity(workspace, listed)
+        runs.push(...projection.runs)
+        counts.push(projection.counts)
+      }
+      runs.sort((left, right) => right.updatedAt - left.updatedAt)
+      const activity: RemoteActivity = {
+        checkedAt: Date.now(),
+        runs: runs.slice(0, MAX_REMOTE_ACTIVITY_RUNS),
+        workspaces: counts
+      }
+      this.requireActiveDevice(device.id)
+      this.sendJson(response, 200, { workspaces, sessions, activity })
+      return
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/workspaces') {
       const workspaces: RemoteWorkspace[] = this.registeredWorkspaces().map(
         ({ id, name, icon, iconColor }) => ({ id, name, icon, iconColor })
@@ -1132,17 +1173,7 @@ export class RemoteAccessService {
       const workspaceId = decodeURIComponent(workspaceSessions[1])
       const workspace = this.getWorkspace(workspaceId)
       const listed = await this.awaitWorkspaceAction(device.id, workspace, () => listSessions(workspace.path))
-      const sessions = listed.map((session): RemoteSession => {
-        return {
-          id: session.id,
-          name: session.name,
-          preview: session.preview,
-          updatedAt: session.updatedAt,
-          messageCount: session.messageCount,
-          model: session.model,
-          isRunning: this.isSessionRunning(session.file)
-        }
-      })
+      const sessions = listed.map((session) => this.projectSession(session))
       this.requireActiveDevice(device.id)
       this.requireActiveWorkspace(workspace.id, workspace.path)
       this.sendJson(response, 200, { sessions })
@@ -1435,6 +1466,46 @@ export class RemoteAccessService {
     }
   }
 
+  /** One conversation as the phone's list shows it. */
+  private projectSession(session: SessionMeta): RemoteSession {
+    return {
+      id: session.id,
+      name: session.name,
+      preview: session.preview,
+      updatedAt: session.updatedAt,
+      messageCount: session.messageCount,
+      model: session.model,
+      isRunning: this.isSessionRunning(session.file)
+    }
+  }
+
+  /** What one project contributes to the activity answer. */
+  private projectActivity(
+    workspace: { id: string; path: string },
+    listed: readonly SessionMeta[]
+  ): { runs: RemoteActivityRun[]; counts: RemoteWorkspaceActivity } {
+    const runs: RemoteActivityRun[] = []
+    let running = 0
+    let updatedAt: number | null = null
+    for (const session of listed) {
+      const isRunning = this.isSessionRunning(session.file)
+      const waitingForDesktop = this.pendingDialogs.has(pathKey(session.file))
+      if (isRunning) running += 1
+      if (updatedAt === null || session.updatedAt > updatedAt) updatedAt = session.updatedAt
+      if (!isRunning && !waitingForDesktop) continue
+      runs.push({
+        workspaceId: workspace.id,
+        sessionId: session.id,
+        name: session.name,
+        preview: session.preview,
+        isRunning,
+        waitingForDesktop,
+        updatedAt: session.updatedAt
+      })
+    }
+    return { runs, counts: { id: workspace.id, sessions: listed.length, running, updatedAt } }
+  }
+
   private getWorkspace(id: string) {
     const workspace = this.registeredWorkspaces().find((item) => item.id === id)
     if (!workspace) throw new HttpError(404, 'Project not found.')
@@ -1503,25 +1574,9 @@ export class RemoteAccessService {
       } catch {
         sessions = []
       }
-      let running = 0
-      let updatedAt: number | null = null
-      for (const session of sessions) {
-        const isRunning = this.isSessionRunning(session.file)
-        const waitingForDesktop = this.pendingDialogs.has(pathKey(session.file))
-        if (isRunning) running += 1
-        if (updatedAt === null || session.updatedAt > updatedAt) updatedAt = session.updatedAt
-        if (!isRunning && !waitingForDesktop) continue
-        runs.push({
-          workspaceId: workspace.id,
-          sessionId: session.id,
-          name: session.name,
-          preview: session.preview,
-          isRunning,
-          waitingForDesktop,
-          updatedAt: session.updatedAt
-        })
-      }
-      workspaces.push({ id: workspace.id, sessions: sessions.length, running, updatedAt })
+      const projection = this.projectActivity(workspace, sessions)
+      runs.push(...projection.runs)
+      workspaces.push(projection.counts)
     }
     // The phone lists what is moving right now; the rest is the project page's job.
     runs.sort((left, right) => right.updatedAt - left.updatedAt)

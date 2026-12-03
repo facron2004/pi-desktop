@@ -482,6 +482,46 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     async refreshHome() {
+      const token = get().token
+      if (!token) {
+        await get().refreshWorkspaces()
+        return
+      }
+      set({ workspacesLoading: true, workspacesError: '' })
+      try {
+        // One answer, one round trip, and the desktop lists each project once: it
+        // used to be three endpoints and every project walked twice.
+        const home = await api.home(token)
+        if (get().token !== token) return
+        set({
+          workspaces: home.workspaces,
+          sessions: home.sessions,
+          sessionsLoading: {},
+          sessionsError: {},
+          activity: home.activity,
+          activityEtag: '',
+          activityLoading: false,
+          activityError: '',
+          workspacesLoading: false,
+          workspacesError: '',
+          connection: 'online'
+        })
+        seedSeen(
+          home.activity.runs.map((run) => ({
+            workspaceId: run.workspaceId,
+            sessionId: run.sessionId,
+            updatedAt: run.updatedAt
+          }))
+        )
+        return
+      } catch (cause) {
+        if ((cause as { status?: number }).status !== 404) {
+          const message = report(cause, '无法加载项目。')
+          set({ workspacesLoading: false, workspacesError: get().token ? message : '' })
+          return
+        }
+      }
+      // An older desktop answers 404 for the route: ask the three the slow way.
       await get().refreshWorkspaces()
       if (!get().token) return
       await get().refreshAllSessions()

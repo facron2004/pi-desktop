@@ -1324,6 +1324,18 @@ export interface RemoteWorkspaceActivity {
   updatedAt: number | null
 }
 
+/**
+ * Everything the phone's home screen shows, in one answer: the projects, their
+ * conversations and what is moving. The desktop lists each project once for it,
+ * where the phone used to ask three endpoints and make it list each project twice.
+ */
+export interface RemoteHome {
+  workspaces: RemoteWorkspace[]
+  /** The conversations of each project, keyed by project id. */
+  sessions: Record<string, RemoteSession[]>
+  activity: RemoteActivity
+}
+
 /** One poll of `/api/activity`: the runs in flight and the projects behind them. */
 export interface RemoteActivity {
   checkedAt: number

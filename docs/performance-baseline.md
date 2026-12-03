@@ -44,6 +44,7 @@ under load, which is why the gate holds counts where a count exists.
 | the phone's snapshot refresh | the whole transcript rebuilt | **only the rows that changed** | `session-state.ts` |
 | the phone's first render, a 100-message conversation | 149 ms | **80 ms** (one page of turns) | 1.9x |
 | the phone's activity poll when nothing changed | a few KB and 24 project listings | **a `304`, no body, no listing** | `remote-access.test.ts` |
+| the phone's home refresh, 24 projects | 26 requests, every project listed twice | **1 request, each project listed once** | `tests/remote-access.test.ts` |
 | resolving 6 000 paths on the renderer's thread | 8.2 s | **21 ms** | 390x |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
@@ -427,6 +428,20 @@ hundred messages, and the fold saves the markdown parses the phone does not run:
 hundred messages render in **149 ms** on this machine against **80 ms** for the
 twenty-five a page holds, and a phone is several times slower than this machine.
 The gate holds the page at least 1.5x cheaper than the whole transcript.
+
+**The home screen asks once.** Opening the phone's home screen (and every pull to
+refresh) used to take three endpoints and *N* more: `/api/workspaces`, one
+`/api/workspaces/<id>/sessions` per project, and `/api/activity` — which lists every
+project a second time to count its conversations and find the runs. With
+twenty-four projects that is twenty-six round trips and every project walked twice.
+`GET /api/home` answers all of it in one body, from **one listing per project**:
+`{ workspaces, sessions, activity }`. The phone sends that one request and keeps the
+old road only for a desktop that answers `404` for the route (an older build behind a
+cached PWA). The projections are shared with the routes that still exist
+(`projectSession`, `projectActivity`), so the home screen and the project page cannot
+drift apart. `tests/remote-access.test.ts` pins the body, the same conversation
+projection the per-project route answers, and that a folder that cannot be read is
+reported empty rather than failing the home screen.
 
 **An unchanged activity poll costs a `304` and lists no project.** The home screen
 polls `/api/activity` every eight seconds, and one answer lists every project
