@@ -1749,7 +1749,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                     <Popover
                       placement="top"
                       align="left"
-                      width={340}
+                      width={250}
                       className="usage-popover"
                       renderTrigger={({ open, toggle }) => (
                         <button

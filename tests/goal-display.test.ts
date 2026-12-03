@@ -46,3 +46,36 @@ test('the bar clock ticks while the run is live and holds the settled duration',
   assert.equal(goalElapsedMs({ startedAt: 1_000, settled: true, durationMs: 9_000 }, 60_000), 9_000)
   assert.equal(goalElapsedMs({ startedAt: 1_000, settled: true }, 60_000), undefined)
 })
+
+
+test('a running goal bar breathes on its edge, and holds still when it should', () => {
+  const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/goal.css'), 'utf8')
+
+  // One motion, on the bar's own edge: the hairline pulses toward the accent
+  // line and back, so the bar reads as work in progress without moving a word
+  // of the objective. Text that pulses would read as a blinking error.
+  const breathe = css.match(/@keyframes goal-bar-run-breathe\s*\{[\s\S]*?\n\}/)
+  assert.ok(breathe, 'the running bar must breathe')
+  assert.match(breathe[0], /border-color:\s*var\(--border\)/)
+  assert.match(breathe[0], /border-color:\s*var\(--accent-line\)/)
+
+  // It belongs to the running bar alone, at the live dot's own rhythm (1.6s);
+  // an open editor is not a running bar, so the field keeps its surface without
+  // a pulse under the reader's typing.
+  const running = css.match(
+    /\.goal-bar\[data-status='active'\]\s+\.goal-bar__inner:not\(\[data-editing='true'\]\)\s*\{[^}]*\}/
+  )
+  assert.ok(running, 'the pulse belongs to the active bar and not to an open editor')
+  assert.match(running[0], /animation:\s*goal-bar-run-breathe\s+1\.6s\s+ease-in-out\s+infinite/)
+  // One motion, in one place: no second surface picks the same keyframes up.
+  assert.equal(css.match(/animation:\s*goal-bar-run-breathe/g)?.length ?? 0, 1)
+
+  // Reduced motion keeps the accent edge and drops the pulse, the way the live
+  // dot and its halo rest. The bar's own block is the last one in the sheet.
+  const calmAt = css.lastIndexOf('@media (prefers-reduced-motion: reduce)')
+  assert.ok(calmAt >= 0, 'the bar must answer prefers-reduced-motion')
+  const calm = css.slice(calmAt)
+  assert.match(calm, /\.goal-bar\[data-status='active'\]/)
+  assert.match(calm, /animation:\s*none/)
+  assert.match(calm, /border-color:\s*var\(--accent-line\)/)
+})

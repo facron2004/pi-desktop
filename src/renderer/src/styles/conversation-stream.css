@@ -840,9 +840,11 @@
 }
 
 /* The turn's usage card uses the same compact rows as the composer's usage
-   panel, so the two readings never drift into two vocabularies. */
+   panel, so the two readings never drift into two vocabularies. The card keeps
+   the popover's own inset and adds none of its own: the rows are the card, and
+   a second padded layer was 14px of the height and 14px of the width. */
 .usage-popover__body {
-  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  padding: 0;
 }
 
 .assistant__details > summary {
