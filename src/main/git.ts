@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdtemp, open, readlink, realpath, rm, stat, writeFile, type FileHandle } from 'node:fs/promises'
+import { lstat, mkdtemp, open, readFile, readlink, realpath, rm, stat, writeFile, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -23,6 +23,21 @@ import type {
 } from '@shared/types'
 
 const run = promisify(execFile)
+
+/** Processes started for a git read, and answers served from a kept reading. */
+let gitSpawns = 0
+let gitCachedReads = 0
+
+/**
+ * What the git reads have cost this process.
+ *
+ * A process start is most of what a git call costs (150–200 ms on the developer's
+ * machine, measured with `git --version`), so a gate on the history reads holds
+ * these counts rather than a stopwatch.
+ */
+export function getGitStats(): { spawns: number; cachedReads: number } {
+  return { spawns: gitSpawns, cachedReads: gitCachedReads }
+}
 
 const STATUS_TIMEOUT_MS = 10_000
 const COMMIT_TIMEOUT_MS = 120_000
@@ -88,6 +103,7 @@ export function isMissingInHeadError(stderr: string): boolean {
  * become an exception. Every caller decides what a failure means.
  */
 async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS): Promise<GitOutput> {
+  gitSpawns += 1
   try {
     const { stdout, stderr } = await run('git', ['-C', root, ...args], {
       timeout: timeoutMs,
@@ -439,23 +455,212 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
   }
 }
 
+/**
+ * The directory that holds a checkout's refs, or undefined when it cannot be read
+ * cheaply.
+ *
+ * A linked worktree and a submodule store their git directory in a `.git` file
+ * whose refs live in the common repository; their history is left uncached rather
+ * than resolved here.
+ */
+async function gitDirectoryFor(root: string): Promise<string | undefined> {
+  if (!root) return undefined
+  let current: string
+  try {
+    current = await realpath(root)
+  } catch {
+    current = path.resolve(root)
+  }
+  for (let depth = 0; depth < 64; depth += 1) {
+    const candidate = path.join(current, '.git')
+    try {
+      const stats = await lstat(candidate)
+      return stats.isDirectory() ? candidate : undefined
+    } catch {
+      /* keep walking up */
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return undefined
+    current = parent
+  }
+  return undefined
+}
+
+/** The file state of one ref-related path, as a signature fragment. */
+async function refState(gitDir: string, relative: string): Promise<string> {
+  try {
+    const stats = await lstat(path.join(gitDir, relative))
+    return `${relative}:${stats.mtimeMs}:${stats.size}`
+  } catch {
+    return `${relative}:missing`
+  }
+}
+
+/**
+ * The state of everything `git log` depends on: HEAD, its branch, packed refs.
+ *
+ * A commit rewrites the branch's ref file, a checkout rewrites HEAD, and
+ * `git gc`/`git pack-refs` rewrites `packed-refs` — so a reading kept under this
+ * signature is still the right reading until one of those files moves.
+ */
+async function logSignature(gitDir: string): Promise<string> {
+  const parts = [await refState(gitDir, 'HEAD'), await refState(gitDir, 'packed-refs')]
+  try {
+    const head = await readFile(path.join(gitDir, 'HEAD'), 'utf8')
+    const match = /^ref:\s*(\S+)/.exec(head.trim())
+    if (match?.[1]) parts.push(await refState(gitDir, match[1]))
+  } catch {
+    /* a detached HEAD is its own file, already in the signature */
+  }
+  return parts.join('|')
+}
+
+/**
+ * The state of the directories and files every ref lives in.
+ *
+ * A branch added, deleted or packed moves one of these; a branch rewritten in
+ * place does not, which is what the per-ref pass below is for.
+ */
+async function refsStateSignature(gitDir: string): Promise<string> {
+  return [
+    await refState(gitDir, 'HEAD'),
+    await refState(gitDir, 'packed-refs'),
+    await refState(gitDir, 'refs'),
+    await refState(gitDir, 'refs/heads'),
+    await refState(gitDir, 'refs/tags'),
+    await refState(gitDir, 'refs/remotes')
+  ].join('|')
+}
+
+/** The file state of each ref the change graph labels. */
+async function refFilesSignature(
+  gitDir: string,
+  refs: Map<string, GitCommitRef[]> | undefined
+): Promise<string> {
+  if (!refs) return ''
+  const parts: string[] = []
+  // A branch rewritten in place moves its own file, not any directory's mtime.
+  for (const list of refs.values()) {
+    for (const ref of list) {
+      const relative =
+        ref.kind === 'branch'
+          ? `refs/heads/${ref.name}`
+          : ref.kind === 'tag'
+            ? `refs/tags/${ref.name}`
+            : ref.kind === 'remote'
+              ? `refs/remotes/${ref.name}`
+              : ''
+      if (relative) parts.push(await refState(gitDir, relative))
+    }
+  }
+  return parts.join('|')
+}
+
+/** The state of every ref the change graph labels, plus the state they live in. */
+async function graphSignature(
+  gitDir: string,
+  refs: Map<string, GitCommitRef[]> | undefined
+): Promise<string> {
+  return `${await refsStateSignature(gitDir)}|${await refFilesSignature(gitDir, refs)}`
+}
+
+/** A window of history kept while the refs it was read from are unchanged. */
+interface HistoryCacheEntry {
+  signature: string
+  refs?: Map<string, GitCommitRef[]>
+  values: Map<number, GitCommit[]>
+}
+const logCache = new Map<string, HistoryCacheEntry>()
+const graphCache = new Map<string, HistoryCacheEntry>()
+
+/** Remember one reading, unless the refs moved while it was being read. */
+async function rememberHistory(
+  cache: Map<string, HistoryCacheEntry>,
+  cacheKey: string,
+  count: number,
+  value: GitCommit[],
+  signatureBefore: string,
+  refs: Map<string, GitCommitRef[]> | undefined,
+  signatureOf: (refs: Map<string, GitCommitRef[]> | undefined) => Promise<string>
+): Promise<void> {
+  const signatureAfter = await signatureOf(refs)
+  if (signatureAfter !== signatureBefore) return
+  const cached = cache.get(cacheKey)
+  if (cached && cached.signature === signatureAfter) {
+    cached.values.set(count, value)
+    return
+  }
+  cache.set(cacheKey, { signature: signatureAfter, ...(refs ? { refs } : {}), values: new Map([[count, value]]) })
+}
+
 /** The commits of the current branch, newest first. */
 export async function readLog(root: string, limit = 20): Promise<GitCommit[]> {
   if (!root) return []
   const count = Math.min(Math.max(limit, 1), 100)
-  // NUL is the one byte a subject cannot contain, so it separates the fields
-  // without guessing. `%P` carries the parents the change graph draws lanes for.
+  const gitDir = await gitDirectoryFor(root)
+  if (gitDir) {
+    const cached = logCache.get(repoCacheKey(root))
+    if (cached && (await logSignature(gitDir)) === cached.signature) {
+      const hit = cached.values.get(count)
+      if (hit) {
+        gitCachedReads += 1
+        return hit
+      }
+    }
+  }
+  const signatureBefore = gitDir ? await logSignature(gitDir) : ''
   const result = await git(root, [
     'log',
     `-n${count}`,
+    // NUL is the one byte a subject cannot contain, so it separates the fields
+    // without guessing. `%P` carries the parents the change graph draws lanes for.
     '--pretty=format:%H%x00%h%x00%s%x00%an%x00%at%x00%P'
   ])
   if (result.code !== 0 || !result.stdout.trim()) return []
-  return parseLog(result.stdout, new Map())
+  const value = parseLog(result.stdout, new Map())
+  if (gitDir) {
+    await rememberHistory(logCache, repoCacheKey(root), count, value, signatureBefore, undefined, () =>
+      logSignature(gitDir)
+    )
+  }
+  return value
 }
 
 /** How a ref's kind sorts on the row: the branch, then HEAD, then remotes, then tags. */
 const REF_ORDER: Record<GitCommitRef['kind'], number> = { branch: 0, head: 1, remote: 2, tag: 3 }
+
+/**
+ * HEAD's commit, read from the files instead of starting `git rev-parse`.
+ *
+ * `.git/HEAD` is either `ref: refs/heads/<branch>` or a commit id. The branch is
+ * a loose ref file or a line in `packed-refs`; both are a read away, and a process
+ * start is 150–200 ms here.
+ */
+async function headCommitFromFiles(gitDir: string): Promise<string | undefined> {
+  try {
+    const head = (await readFile(path.join(gitDir, 'HEAD'), 'utf8')).trim()
+    const isCommit = (value: string | undefined): value is string =>
+      typeof value === 'string' && /^[0-9a-f]{40,64}$/i.test(value)
+    const symbolic = /^ref:\s*(\S+)$/.exec(head)
+    if (!symbolic) return isCommit(head) ? head : undefined
+    const refName = symbolic[1]!
+    try {
+      const loose = (await readFile(path.join(gitDir, refName), 'utf8')).trim()
+      if (isCommit(loose)) return loose
+    } catch {
+      /* the ref is packed below */
+    }
+    const packed = await readFile(path.join(gitDir, 'packed-refs'), 'utf8')
+    for (const line of packed.split('\n')) {
+      if (!line || line.startsWith('#') || line.startsWith('^')) continue
+      const [oid, name] = line.trim().split(/\s+/)
+      if (name === refName && isCommit(oid)) return oid
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Every ref the change graph can label, keyed by the commit it points at.
@@ -465,13 +670,17 @@ const REF_ORDER: Record<GitCommitRef['kind'], number> = { branch: 0, head: 1, re
  * Asking the ref namespaces directly keeps the two apart; a tag is peeled to
  * its commit so an annotated tag labels the commit and not the tag object.
  */
-async function readCommitRefs(root: string): Promise<Map<string, GitCommitRef[]>> {
+async function readCommitRefs(
+  root: string,
+  gitDir?: string
+): Promise<Map<string, GitCommitRef[]>> {
   const byCommit = new Map<string, GitCommitRef[]>()
   const add = (commit: string, ref: GitCommitRef) => {
     const refs = byCommit.get(commit)
     if (refs) refs.push(ref)
     else byCommit.set(commit, [ref])
   }
+  const knownHead = gitDir ? await headCommitFromFiles(gitDir) : undefined
   const [listed, head] = await Promise.all([
     git(root, [
       'for-each-ref',
@@ -480,7 +689,9 @@ async function readCommitRefs(root: string): Promise<Map<string, GitCommitRef[]>
       'refs/remotes',
       'refs/tags'
     ]),
-    git(root, ['rev-parse', '--verify', 'HEAD'])
+    // The files answer it when they can; only a layout they cannot read pays
+    // for the process.
+    knownHead ? Promise.resolve({ code: 0, stdout: knownHead, stderr: '' }) : git(root, ['rev-parse', '--verify', 'HEAD'])
   ])
   if (listed.code === 0 && listed.stdout) {
     for (const line of listed.stdout.split('\n')) {
@@ -579,6 +790,19 @@ export function orderParentsAfterChildren(commits: readonly GitCommit[]): GitCom
 export async function readChangeGraph(root: string, limit = 50): Promise<GitCommit[]> {
   if (!root) return []
   const count = Math.min(Math.max(limit, 1), 100)
+  const cacheKey = repoCacheKey(root)
+  const gitDir = await gitDirectoryFor(root)
+  if (gitDir) {
+    const cached = graphCache.get(cacheKey)
+    if (cached && (await graphSignature(gitDir, cached.refs)) === cached.signature) {
+      const hit = cached.values.get(count)
+      if (hit) {
+        gitCachedReads += 1
+        return hit
+      }
+    }
+  }
+  const signatureBefore = gitDir ? await refsStateSignature(gitDir) : ''
   const [result, refs] = await Promise.all([
     git(root, [
       'log',
@@ -589,10 +813,24 @@ export async function readChangeGraph(root: string, limit = 50): Promise<GitComm
       'HEAD',
       '--pretty=format:%H%x00%h%x00%s%x00%an%x00%at%x00%P'
     ]),
-    readCommitRefs(root)
+    readCommitRefs(root, gitDir)
   ])
   if (result.code !== 0 || !result.stdout.trim()) return []
-  return orderParentsAfterChildren(parseLog(result.stdout, refs))
+  const value = orderParentsAfterChildren(parseLog(result.stdout, refs))
+  if (gitDir) {
+    const stateAfter = await refsStateSignature(gitDir)
+    const refsSignature = await refFilesSignature(gitDir, refs)
+    // Store only a reading the refs did not move under: the state check catches a
+    // ref added or packed, the second per-ref pass one rewritten in place.
+    if (stateAfter === signatureBefore && (await refFilesSignature(gitDir, refs)) === refsSignature) {
+      graphCache.set(cacheKey, {
+        signature: `${stateAfter}|${refsSignature}`,
+        refs,
+        values: new Map([[count, value]])
+      })
+    }
+  }
+  return value
 }
 
 /** One `--pretty` line per commit, newest first, with the fields readLog and the graph both need. */

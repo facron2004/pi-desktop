@@ -25,7 +25,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -197,20 +197,66 @@ const buildStarted = ms()
 const repo = build(COMMITS)
 const buildMs = Math.round(ms() - buildStarted)
 
+/**
+ * Move the reading's signature without changing the repository.
+ *
+ * The graph is kept while the refs are unchanged, so a round that wants the cold
+ * read again writes the current branch's ref file back with the same bytes: the
+ * mtime moves, the history does not, and the next read pays what a launch's first
+ * open pays. The write waits a few milliseconds first — a same-size write inside
+ * one timestamp tick keeps the mtime the signature compares.
+ */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function touchRefs(repo) {
+  const gitDir = path.join(repo, '.git')
+  const candidates = []
+  try {
+    const head = readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim()
+    const symbolic = /^ref:\s*(\S+)$/.exec(head)
+    if (symbolic?.[1]) candidates.push(symbolic[1])
+  } catch {
+    /* a detached HEAD has no branch file */
+  }
+  // `git pack-refs --all` leaves no loose ref behind, and that is the file the
+  // signature reads next: rewriting it with the same bytes moves its mtime.
+  candidates.push('packed-refs')
+  for (const relative of candidates) {
+    try {
+      const file = path.join(gitDir, relative)
+      const content = readFileSync(file, 'utf8')
+      await sleep(5)
+      writeFileSync(file, content)
+      return
+    } catch {
+      /* try the next file the signature reads */
+    }
+  }
+}
+
 const refused = []
-const current = []
+const cold = []
+const warm = []
 let graph = []
 let readCalls = []
 for (let round = 0; round < ROUNDS; round += 1) {
+  await touchRefs(repo)
   let started = ms()
   await refusedRead(repo)
   refused.push(ms() - started)
   calls.length = 0
   started = ms()
   graph = await readChangeGraph(repo, LIMIT)
-  current.push(ms() - started)
-  readCalls = calls.map((entry) => ({ ...entry }))
+  cold.push(ms() - started)
+  if (round === 0) readCalls = calls.map((entry) => ({ ...entry }))
+  // And the read a re-opened dialog makes: the same window, the refs untouched.
+  calls.length = 0
+  started = ms()
+  await readChangeGraph(repo, LIMIT)
+  warm.push({ ms: ms() - started, calls: calls.length })
 }
+const warmMs = Math.round(median(warm.map((entry) => entry.ms)))
+const warmCalls = Math.max(...warm.map((entry) => entry.calls))
 
 // The read is only cheaper if it still lists what the lanes need: no parent
 // above the child that names it.
@@ -241,8 +287,12 @@ const readings = {
   maxConcurrent: maxConcurrent(readCalls),
   partsMs,
   refusedMs: Math.round(median(refused)),
-  readMs: Math.round(median(current)),
-  ratio: Math.round((median(refused) / Math.max(0.001, median(current))) * 100) / 100
+  readMs: Math.round(median(cold)),
+  coldReadings: cold.map((value) => Math.round(value)),
+  warmReadings: warm.map((entry) => Math.round(entry.ms)),
+  warmMs,
+  warmCalls,
+  ratio: Math.round((median(refused) / Math.max(0.001, median(cold))) * 100) / 100
 }
 console.log(JSON.stringify(readings, null, 2))
 rmSync(out, { recursive: true, force: true })
@@ -262,8 +312,16 @@ assert.ok(
   readings.ratio >= 1.5,
   `the read is only ${readings.ratio}x cheaper than asking git for a topological order (budget 1.5x)`
 )
+// The reading is kept while the refs do not move: re-opening the dialog is what
+// the reader does, and it must not start a process at all.
+assert.equal(
+  readings.warmCalls,
+  0,
+  `a re-opened graph started ${readings.warmCalls} git processes`
+)
 console.log(
   `[change-graph] PASS ${readings.ratio}x cheaper than a topological order ` +
     `(${readings.readMs} ms against ${readings.refusedMs} ms for ${COMMITS} commits), ` +
-    `${readings.gitCalls} git commands in one batch, no whole-history order`
+    `${readings.gitCalls} git commands in one batch, no whole-history order; ` +
+    `a re-opened graph starts no process (${readings.warmMs} ms)`
 )

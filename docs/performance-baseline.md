@@ -36,6 +36,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | reopening a conversation — the bridge copy, 56 MB source | 23.8 MB | **0.2 MB** | **112x** |
 | reopening it with 16 rows expanded — their full output | 1 536 ms (16 reads) | **191 ms** (1 read) | **8.1x** |
 | the change graph's read, 50 000 commits | 803–1 352 ms | **257–604 ms** | **2.2–3.1x** |
+| re-opening the commit history / the log (refs unchanged) | 185–320 ms | **2–19 ms, 0 git processes** | **40–100x** |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
 it is the path a reader feels first. The instrument that holds it is
@@ -1019,10 +1020,28 @@ still points at, with a newer clock than its child (a rebase, an amend, a skewed
 machine), is printed above its child by the default order — `tests/git-log.test.ts`
 builds that repository and asserts the graph lists the child first.
 
-The three `git` commands of the read — the log, `for-each-ref`, `rev-parse HEAD`
-— also start **together** now, instead of the log first and the labels after it:
-on Windows a `git` process costs more to start than the work it does here, so the
-read's own git time adds up to 736–1572 ms while its wall clock is 315–604 ms.
+The read's `git` commands — the log and `for-each-ref` — also start **together**
+now, instead of the log first and the labels after it: on Windows a `git` process
+costs more to start than the work it does here, so the read's own git time adds up
+to more than its wall clock. HEAD's commit is no longer a third command: `.git/HEAD`
+and its ref file (or `packed-refs`) say which commit that is, and only a layout the
+files cannot express falls back to `rev-parse`.
+
+**A reading is kept while the refs are unchanged.** The commit dialog reads the
+log, the history dialog reads the change graph, and both used to start git every
+time they opened. A reading is now kept under a signature of the files it depends
+on — `.git/HEAD`, the branch's ref file, `packed-refs`, the ref directories, and
+every ref the graph labels — so a commit, a checkout, a fetch, a tag or a
+`git gc` moves it, and staging a file does not. Re-opening a dialog then starts
+**no process at all**: **2 ms** for the log and **15–19 ms** for the graph on the
+developer's repository (a signature is a handful of `lstat`s; the 50 000-commit
+synthetic repository, with a hundred refs, reads in 36 ms), against 185–211 ms and
+248–320 ms cold. A worktree or submodule (whose `.git` is a file pointing at the
+common repository) is left uncached rather than resolved here.
+
+Surface: `tests/git-history-cache.test.ts` holds the counts — a second read starts
+no process, a commit or a branch change starts one, and a staged file does not
+invalidate anything.
 
 Instrument: `scripts/perf/change-graph.mjs` — the real `readChangeGraph` against
 the shape it refuses (the same window with `--topo-order`, then the labels, one
@@ -1098,7 +1117,7 @@ times the measured headroom where only a number can be measured:
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
 | `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (25 ms with the parallel candidate scan), and 0 files read by a later query (8 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
-| `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands | no order flag, every git command overlapping, and at least 1.5x cheaper than a topological read (2.2–3.1x) |
+| `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
 | `hydrate-payload` | a reopened conversation carries a preview of every long tool output, and the full text is read back exactly | every long result previewed (20 of 20), at least 8x smaller (31x), and the fetched text is the recorded one |

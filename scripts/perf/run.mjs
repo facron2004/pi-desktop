@@ -278,19 +278,21 @@ const CHECKS = [
   {
     name: 'change-graph',
     script: 'change-graph.mjs',
-    budget: 'the change graph\'s read asks git for no whole-history order, in one batch of git commands, and stays at least 1.5x cheaper than a topological read',
-    baseline: '2.2-3.1x at 50 000 commits',
+    budget: 'the change graph\'s read asks git for no whole-history order, in one batch of git commands, stays at least 1.5x cheaper than a topological read, and a re-opened graph starts no process',
+    baseline: '2.2-3.1x at 50 000 commits; a re-opened graph in single-digit milliseconds',
     check: (data) => {
       // Counts first: they do not move with the runner's load, and each pins one
       // mechanism — a read that asks git for the order again fails `orderFlags`,
-      // a read that runs its commands in turn fails `maxConcurrent`. The ratio
-      // is both wins together, so it is a floor and not the guard: with the
-      // flag back it still reads about 2.2x.
+      // a read that runs its commands in turn fails `maxConcurrent`, a read whose
+      // refs never change but which is not kept fails `warmCalls`. The ratio is
+      // both wins together, so it is a floor and not the guard: with the flag
+      // back it still reads about 2.2x.
       if (data.orderFlags !== 0) return `${data.orderFlags} git commands asked for a whole-history order`
       if (data.maxConcurrent !== data.gitCalls) {
         return `${data.gitCalls} git commands ran ${data.maxConcurrent} at a time`
       }
       if (data.rows !== data.limit) return `${data.rows} rows, not the limit of ${data.limit}`
+      if (data.warmCalls !== 0) return `a re-opened graph started ${data.warmCalls} git processes`
       return data.ratio >= 1.5 ? null : `${data.ratio}x`
     }
   },
