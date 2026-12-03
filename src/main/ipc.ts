@@ -2021,9 +2021,23 @@ export function registerIpc(context: IpcContext): void {
     }
   )
 
-  ipcMain.handle('sessions:list', async (_event, cwd?: string) =>
-    (await listSessions(cwd, settings.get().externalChatFolder)).map(withoutProjectFolder)
-  )
+  ipcMain.handle('sessions:list', async (_event, cwd?: unknown, options?: unknown) => {
+    // The renderer says which files it knows changed; anything that is not a
+    // list of absolute paths is treated as no hint at all (a full walk).
+    const changed =
+      options && typeof options === 'object' && Array.isArray((options as { changed?: unknown }).changed)
+        ? ((options as { changed: unknown[] }).changed.filter(
+            (file): file is string => typeof file === 'string' && path.isAbsolute(file)
+          ))
+        : undefined
+    return (
+      await listSessions(
+        typeof cwd === 'string' ? cwd : undefined,
+        settings.get().externalChatFolder,
+        changed ? { changed } : {}
+      )
+    ).map(withoutProjectFolder)
+  })
 
   ipcMain.handle('sessions:exportHtml', async (_event, sessionKey: unknown): Promise<SessionExportResult> => {
     if (typeof sessionKey !== 'string' || !sessionKey || !supervisor.has(sessionKey)) {

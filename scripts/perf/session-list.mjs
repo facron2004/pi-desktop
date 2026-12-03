@@ -54,6 +54,7 @@ const {
   clearSessionCache,
   configureSessionIndexSnapshot,
   flushSessionIndexSnapshot,
+  getSessionListStats,
   getSessionMetaCacheStats,
   getSessionPathCacheStats,
   getSessionVerificationStats
@@ -151,6 +152,42 @@ appendFileSync(
 const afterAppend = await time(() => listSessions(undefined, library))
 const warmAgain = await time(() => listSessions(undefined, library))
 const stats = getSessionMetaCacheStats()
+
+/* ------------------------------- the refresh after a settled turn */
+
+// A second turn lands in the active conversation, and the renderer says which
+// file changed. The listing answers from the one it holds: one conversation
+// read, the rest returned as they are.
+appendFileSync(
+  active,
+  JSON.stringify({
+    type: 'message',
+    id: 'appended-2',
+    parentId: 'appended',
+    timestamp: Date.now(),
+    message: { role: 'user', content: 'and another' }
+  }) + '\n',
+  'utf8'
+)
+const incrementalBefore = { list: getSessionListStats(), meta: getSessionMetaCacheStats() }
+const incrementalStarted = process.hrtime.bigint()
+const incrementalList = await listSessions(undefined, library, { changed: [active] })
+const incrementalMs = Number(process.hrtime.bigint() - incrementalStarted) / 1e6
+const incrementalAfter = { list: getSessionListStats(), meta: getSessionMetaCacheStats() }
+const incremental = {
+  ms: Math.round(incrementalMs),
+  metaChecks: incrementalAfter.list.metaChecks - incrementalBefore.list.metaChecks,
+  reused: incrementalAfter.list.reused - incrementalBefore.list.reused,
+  scans: incrementalAfter.meta.scans - incrementalBefore.meta.scans,
+  listed: incrementalList.length,
+  changedMessageCount: incrementalList.find((meta) => meta.file === active)?.messageCount
+}
+
+// A caller that cannot say what changed (a rename, a project switch) still
+// walks the whole library: the hint is an optimization, never the truth.
+const fullBefore = getSessionListStats()
+await listSessions(undefined, library)
+const fullMetaChecks = getSessionListStats().metaChecks - fullBefore.metaChecks
 
 /* ------------------------------------- the next launch's first listing */
 
@@ -251,10 +288,34 @@ const largeSnapshotAfter = {
 }
 configureSessionIndexSnapshot(null)
 
+// A turn settles in one of the 6 000 conversations: the refresh reads that one.
+const largeActive = path.join(largeLibrary, '--proj-0--', 'l-0-0.jsonl')
+appendFileSync(
+  largeActive,
+  JSON.stringify({
+    type: 'message',
+    id: 'l-appended',
+    parentId: 'a-0',
+    timestamp: Date.now(),
+    message: { role: 'user', content: 'one more' }
+  }) + '\n',
+  'utf8'
+)
+const largeIncrementalBefore = { list: getSessionListStats(), meta: getSessionMetaCacheStats() }
+const largeIncrementalStarted = process.hrtime.bigint()
+const largeIncrementalList = await listSessions(undefined, largeLibrary, { changed: [largeActive] })
+const largeIncrementalMs = Number(process.hrtime.bigint() - largeIncrementalStarted) / 1e6
+const largeIncrementalAfter = { list: getSessionListStats(), meta: getSessionMetaCacheStats() }
+
 const large = {
   conversations: LARGE_COUNT,
   coldMs: Math.round(largeCold),
   warmMs: Math.round(largeWarm),
+  incrementalMs: Math.round(largeIncrementalMs),
+  incrementalMetaChecks: largeIncrementalAfter.list.metaChecks - largeIncrementalBefore.list.metaChecks,
+  incrementalReused: largeIncrementalAfter.list.reused - largeIncrementalBefore.list.reused,
+  incrementalScans: largeIncrementalAfter.meta.scans - largeIncrementalBefore.meta.scans,
+  incrementalListed: largeIncrementalList.length,
   indexedMs: Math.round(largeIndexed),
   indexedBytes: largeSnapshotBytes,
   indexedScans: largeSnapshotAfter.meta.scans - largeSnapshotBefore.meta.scans,
@@ -279,6 +340,8 @@ console.log(
       coldAfter.verification.pathVerifications - coldBefore.verification.pathVerifications,
     coldSyncResolutions: coldAfter.paths.syncResolutions - coldBefore.paths.syncResolutions,
     warmOpens: warmAfter.fileOpens - warmBefore.fileOpens,
+    incremental,
+    fullMetaChecks,
     snapshot,
     scansBeforeAppend: scansBefore,
     scansAfterAppend: stats.scans,
@@ -311,6 +374,20 @@ assert.equal(
   'a cold listing must not resolve a path synchronously on the main thread'
 )
 assert.equal(warmAfter.fileOpens - warmBefore.fileOpens, 0, 'a warm listing must open no file')
+
+/**
+ * A refresh that names the one conversation it knows changed reads one.
+ *
+ * The count is the whole point of the kept listing: the work is proportional
+ * to what changed, not to the library. The append also takes the metadata
+ * fast path, so nothing is parsed. A caller with no hint still gets a walk,
+ * which is the escape hatch that keeps the optimization honest.
+ */
+assert.equal(incremental.metaChecks, 1, `a refresh read ${incremental.metaChecks} conversations for one changed file`)
+assert.equal(incremental.reused, incremental.listed - 1, 'every other conversation comes from the kept listing')
+assert.equal(incremental.scans, 0, 'the changed conversation must be extended, not parsed again')
+assert.equal(incremental.changedMessageCount, 2 * ACTIVE_TURNS + 2, 'the changed row carries the new turn')
+assert.equal(fullMetaChecks, COUNT, 'a full walk must check every conversation')
 
 /**
  * A launch's first listing answers from the index the last one wrote.
@@ -369,14 +446,25 @@ assert.equal(
   0,
   `a second listing of ${LARGE_COUNT} conversations resolved ${large.pathMissesOnWarm} paths again`
 )
+assert.equal(
+  large.incrementalMetaChecks,
+  1,
+  `a refresh read ${large.incrementalMetaChecks} of ${LARGE_COUNT} conversations for one changed file`
+)
+assert.equal(large.incrementalScans, 0, 'the changed conversation must be extended, not parsed again')
 console.log(
   `[session-list] PASS a listing after a turn extends the metadata instead of reading the file ` +
-    `(${stats.appends} appends, ${stats.scans} scans), a cold listing opens each conversation once ` +
+    `(${stats.appends} appends, ${stats.scans} scans), a refresh for one changed file reads ` +
+    `${incremental.metaChecks} conversation and reuses ${incremental.reused} ` +
+    `(${incremental.ms} ms; a full walk still checks all ${fullMetaChecks}), ` +
+    `a cold listing opens each conversation once ` +
     `and resolves no path again (${coldAfter.verification.fileOpens - coldBefore.verification.fileOpens} opens, ` +
     `0 realpaths), a launch answers its first listing from the saved index ` +
     `(${snapshot.scans} parsed, ${snapshot.listingMs} ms against ${Math.round(cold)} ms cold, ` +
     `${Math.round((snapshot.bytes / 1024))} KB), a launch reads a ${LARGE_COUNT}-conversation library ` +
     `from the saved index in ${large.indexedMs} ms against ${large.coldMs} ms cold ` +
-    `(${large.indexedScans} parsed), and a second listing of ${LARGE_COUNT} conversations ` +
+    `(${large.indexedScans} parsed), a refresh of that library for one changed conversation reads ` +
+    `${large.incrementalMetaChecks} in ${large.incrementalMs} ms (warm walk ${large.warmMs} ms), ` +
+    `and a second listing of ${LARGE_COUNT} conversations ` +
     `reads no file and resolves no path (${large.warmMs} ms warm, ${large.coldMs} ms cold)`
 )

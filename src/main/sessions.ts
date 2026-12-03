@@ -1381,6 +1381,7 @@ async function findPreviousNewline(
 }
 
 export function clearSessionCache(): void {
+  sessionListSnapshot = null
   sessionMetaCache.clear()
   sessionMetaCacheBytes = 0
   sessionMetaRevision += 1
@@ -1405,12 +1406,14 @@ export function clearSessionCache(): void {
 export function invalidateSessionCache(file?: string): void {
   if (file) {
     const key = canonicalSessionFile(file)
+    sessionListSnapshot?.entries.delete(key)
     forgetSessionMeta(key)
     forgetAppendState(key)
     deleteCachedSessionMessages(key)
     deleteCachedUsage(key)
     dropCachedSearchText(searchTextKey(file))
   } else {
+    sessionListSnapshot = null
     sessionMetaCache.clear()
     sessionMetaCacheBytes = 0
     sessionMetaRevision += 1
@@ -1540,6 +1543,15 @@ interface SessionIndexEntry {
   mtime: number
   size: number
   meta: SessionMeta
+  /**
+   * Where the branch ended when the metadata was taken.
+   *
+   * Without it, the first turn after a launch could not be extended from the
+   * records Pi appends — the metadata was restored but not the point it was
+   * taken from — and the conversation was parsed again (141 ms for an 8 MB
+   * one). It is the same state the in-process cache keeps.
+   */
+  append?: SessionAppendState
 }
 
 /**
@@ -1577,7 +1589,41 @@ function readSessionIndexEntry(value: unknown): SessionIndexEntry | null {
   if (!Number.isFinite(mtime) || !Number.isFinite(size) || size < 0) return null
   const meta = readSessionIndexMeta(entry.meta)
   if (!meta) return null
-  return { key: entry.key, identity: entry.identity, mtime, size, meta }
+  const append = readSessionIndexAppend(entry.append, entry.identity, size)
+  return { key: entry.key, identity: entry.identity, mtime, size, meta, ...(append ? { append } : {}) }
+}
+
+/**
+ * Validate a stored append point.
+ *
+ * It has to describe the same file at the same bytes as the metadata it travels
+ * with: an append state that disagrees would make the next read continue a
+ * branch that is not there.
+ */
+function readSessionIndexAppend(
+  value: unknown,
+  identity: string,
+  size: number
+): SessionAppendState | null {
+  if (!value || typeof value !== 'object') return null
+  const append = value as Record<string, unknown>
+  if (append.identity !== identity || Number(append.size) !== size) return null
+  const messageCount = Number(append.messageCount)
+  if (!Number.isFinite(messageCount) || messageCount < 0) return null
+  const leafId = typeof append.leafId === 'string' ? append.leafId : undefined
+  const name = typeof append.name === 'string' && append.name ? append.name : undefined
+  const model = typeof append.model === 'string' && append.model ? append.model : undefined
+  const timestamp =
+    typeof append.timestamp === 'string' && append.timestamp ? append.timestamp : undefined
+  return {
+    identity,
+    size,
+    leafId,
+    messageCount,
+    ...(name ? { name } : {}),
+    ...(model ? { model } : {}),
+    ...(timestamp ? { timestamp } : {})
+  }
 }
 
 /** Validate one stored `SessionMeta`; a missing or foreign-shaped field drops it. */
@@ -1661,6 +1707,9 @@ async function admittedSessionIndexEntry(
   }
   const meta: SessionMeta = { ...entry.meta, file }
   recordInCache(key, { identity: entry.identity, mtime: entry.mtime, size: entry.size, meta })
+  // The append point travels with the metadata: the first turn after a launch
+  // then extends the conversation instead of reading it again.
+  if (entry.append) recordAppendState(key, entry.append)
   return meta
 }
 
@@ -1689,7 +1738,15 @@ async function saveSessionIndexSnapshot(): Promise<void> {
   if (revision === sessionIndexSnapshotSavedRevision) return
   const entries: SessionIndexEntry[] = []
   for (const [key, entry] of sessionMetaCache) {
-    entries.push({ key, identity: entry.identity, mtime: entry.mtime, size: entry.size, meta: entry.meta })
+    const append = sessionAppendStates.get(key)
+    entries.push({
+      key,
+      identity: entry.identity,
+      mtime: entry.mtime,
+      size: entry.size,
+      meta: entry.meta,
+      ...(append ? { append } : {})
+    })
   }
   if (entries.length === 0) return
   const payload = JSON.stringify({ version: 1, entries })
@@ -3245,18 +3302,123 @@ function listedFiles(dir: string, entries: readonly SessionDirectoryEntry[]): Li
 }
 
 /**
+ * What a listing keeps between refreshes.
+ *
+ * The sidebar refreshes the conversation list after every settled turn, and a
+ * full walk is one `lstat` a conversation: 0.69 s on a library of 6 000. The
+ * answer only changes for the conversations that changed, so the last listing
+ * is kept and a refresh that **says which file changed** re-reads that one and
+ * the directory names, and returns every other row as it was. A full walk still
+ * happens: at the launch, whenever the caller does not say what changed (a
+ * rename, a delete, a project switch), and on a timer below so a conversation
+ * another Pi process appended to cannot stay stale for long.
+ */
+interface SessionListSnapshot {
+  /** The roots the snapshot describes; a different root set always lists fully. */
+  rootsKey: string
+  /** When the last full walk happened — the staleness bound below is measured from it. */
+  sweptAt: number
+  entries: Map<string, SessionMeta>
+}
+/** How long a kept listing may serve unchanged conversations before a full walk. */
+const SESSION_LIST_FULL_SWEEP_MS = 60_000
+let sessionListSnapshot: SessionListSnapshot | null = null
+/** How many conversations a listing read, and how many it answered from the snapshot. */
+let sessionListMetaChecks = 0
+let sessionListReused = 0
+
+/** What the kept listing holds, for diagnostics and the perf gate. */
+export function getSessionListStats(): {
+  entries: number
+  sweptAt: number
+  metaChecks: number
+  reused: number
+} {
+  return {
+    entries: sessionListSnapshot?.entries.size ?? 0,
+    sweptAt: sessionListSnapshot?.sweptAt ?? 0,
+    metaChecks: sessionListMetaChecks,
+    reused: sessionListReused
+  }
+}
+
+/** One walk's share of the snapshot: what to trust, what changed, what it saw. */
+interface SessionListReuse {
+  entries: Map<string, SessionMeta>
+  dirty: Set<string>
+  seen: Set<string>
+}
+
+/**
  * List every session Pi has on disk, optionally restricted to one working
  * directory. Results are sorted by most recent activity first.
+ *
+ * `options.changed` is the caller telling the listing which conversation files
+ * it knows changed (the one a turn just settled in). That is the difference
+ * between a refresh and a walk: the rest of the library is answered from the
+ * last listing, validated by the staleness bound above. A caller that cannot
+ * name what changed omits it and gets a full walk, which is also what a launch
+ * and a project switch do.
  */
-export async function listSessions(cwd?: string, customRoot?: string): Promise<SessionMeta[]> {
+export async function listSessions(
+  cwd?: string,
+  customRoot?: string,
+  options: { changed?: readonly string[] } = {}
+): Promise<SessionMeta[]> {
   // The index written by an earlier launch is what makes the first listing of
   // this one warm; it is awaited here rather than at start-up so a caller that
   // never lists (a headless command) never pays for it.
   await awaitSessionIndexSnapshot()
+  const roots = resolveSessionRoots(customRoot)
+  const rootsKey = roots.join('\0')
+  const global = cwd === undefined || cwd.trim() === ''
+  const snapshot = sessionListSnapshot
+  const incremental =
+    global &&
+    options.changed !== undefined &&
+    snapshot !== null &&
+    snapshot.rootsKey === rootsKey &&
+    Date.now() - snapshot.sweptAt < SESSION_LIST_FULL_SWEEP_MS
+  const reuse: SessionListReuse | undefined = incremental && snapshot
+    ? {
+        entries: snapshot.entries,
+        dirty: new Set(
+          (options.changed ?? [])
+            .filter((file): file is string => typeof file === 'string' && path.isAbsolute(file))
+            .map((file) => canonicalSessionFile(file))
+        ),
+        seen: new Set<string>()
+      }
+    : undefined
+
   const sessions = new Map<string, SessionMeta>()
-  for (const root of resolveSessionRoots(customRoot)) {
-    for (const session of await listSessionsInRoot(cwd, root)) {
+  for (const root of roots) {
+    for (const session of await listSessionsInRoot(cwd, root, reuse)) {
       sessions.set(session.key, session.meta)
+    }
+  }
+  if (global) {
+    if (reuse && snapshot) {
+      // Two listings can overlap (a settle's refresh and a rename's walk). This
+      // one merges into whatever the snapshot holds *now*, not the one it read
+      // from: a row the other listing already read more recently must not be
+      // rolled back to the older metadata.
+      const current = sessionListSnapshot
+      if (current && current.rootsKey === rootsKey) {
+        // The rows this walk did not see are gone (or the roots moved): a
+        // disappeared conversation must not survive as a kept row.
+        const entries = new Map<string, SessionMeta>()
+        for (const [key, meta] of current.entries) {
+          if (reuse.seen.has(key)) entries.set(key, meta)
+        }
+        for (const [key, meta] of sessions) {
+          const fresher = current.entries.get(key)
+          entries.set(key, fresher && fresher.updatedAt > meta.updatedAt ? fresher : meta)
+        }
+        sessionListSnapshot = { rootsKey, sweptAt: current.sweptAt, entries }
+      }
+    } else {
+      sessionListSnapshot = { rootsKey, sweptAt: Date.now(), entries: new Map(sessions) }
     }
   }
   const results = [...sessions.values()]
@@ -3265,7 +3427,11 @@ export async function listSessions(cwd?: string, customRoot?: string): Promise<S
   return results
 }
 
-async function listSessionsInRoot(cwd: string | undefined, root: string): Promise<ListedSession[]> {
+async function listSessionsInRoot(
+  cwd: string | undefined,
+  root: string,
+  reuse?: SessionListReuse
+): Promise<ListedSession[]> {
   let realRoot: string
   try {
     const rootStat = await stat(root)
@@ -3297,12 +3463,23 @@ async function listSessionsInRoot(cwd: string | undefined, root: string): Promis
         // is resolved the slow way, exactly as it was before.
         const fast = dirVerified && realDir !== undefined && !entry.link
         const key = fast ? canonicalKnownPath(path.join(realDir, path.basename(entry.file))) : undefined
-        const meta = await getSessionMeta(entry.file, root, realRoot, fast, key)
+        const kept =
+          reuse && key !== undefined && !reuse.dirty.has(key) ? reuse.entries.get(key) : undefined
+        let meta: SessionMeta | null
+        if (kept) {
+          // Untouched since the last listing: no `lstat`, no open, no parse.
+          sessionListReused += 1
+          meta = kept
+        } else {
+          sessionListMetaChecks += 1
+          meta = await getSessionMeta(entry.file, root, realRoot, fast, key)
+        }
         if (
           meta === null ||
           isSideSessionKey(meta.file) ||
           (expectedCwd && !pathsEqual(meta.cwd, expectedCwd))
         ) continue
+        if (key !== undefined) reuse?.seen.add(key)
         listed[index] = { meta, key: key ?? canonicalSessionFile(meta.file) }
       }
     }

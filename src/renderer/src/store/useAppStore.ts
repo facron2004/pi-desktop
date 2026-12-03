@@ -1069,7 +1069,7 @@ export interface AppStore {
   queueProjectSwitch: (path: string | null) => Promise<void>
   /** Drop a project from the sidebar, whether or not it was registered. */
   removeWorkspace: (target: { id?: string; path: string }, savedSettings?: AppSettings) => Promise<void>
-  refreshSessions: () => Promise<void>
+  refreshSessions: (options?: { incremental?: boolean; changed?: string[] }) => Promise<void>
   selectSession: (session: SessionMeta, sourceAction?: string) => Promise<void>
   /** Read a cold conversation from disk into its own thread. Does not start Pi. */
   hydrateSession: (file: string, scope?: 'branch' | 'side') => Promise<void>
@@ -1314,7 +1314,13 @@ let projectTransitionTarget: string | null | undefined
 let projectEpoch = 0
 let sessionListRequest = 0
 let sessionMutationSeq = 0
-let sessionsRefreshInFlight: { epoch: number; mutation: number; promise: Promise<void> } | null = null
+let sessionsRefreshInFlight: {
+  epoch: number
+  mutation: number
+  /** An incremental refresh answers differently from a full one; never share theirs. */
+  incremental: boolean
+  promise: Promise<void>
+} | null = null
 /**
  * How long the launch waits for the session index.
  *
@@ -3031,13 +3037,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
   },
 
-  async refreshSessions() {
+  async refreshSessions(options: { incremental?: boolean; changed?: string[] } = {}) {
     const epoch = projectEpoch
     const mutation = sessionMutationSeq
+    const incremental = Boolean(options.incremental)
     if (
       sessionsRefreshInFlight &&
       sessionsRefreshInFlight.epoch === epoch &&
-      sessionsRefreshInFlight.mutation === mutation
+      sessionsRefreshInFlight.mutation === mutation &&
+      sessionsRefreshInFlight.incremental === incremental
     ) {
       return sessionsRefreshInFlight.promise
     }
@@ -3046,7 +3054,12 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       let sessions: SessionMeta[]
       try {
         sessions = await withTimeout(
-          window.pi.sessions.list(),
+          // A settled turn says which conversation it changed: the main process
+          // answers from the listing it holds instead of walking the library.
+          window.pi.sessions.list(
+            undefined,
+            incremental ? { changed: options.changed ?? [] } : undefined
+          ),
           SESSION_LIST_TIMEOUT_MS,
           'Reading the conversation list took too long.'
         )
@@ -3073,7 +3086,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     })().finally(() => {
       if (sessionsRefreshInFlight?.promise === promise) sessionsRefreshInFlight = null
     })
-    sessionsRefreshInFlight = { epoch, mutation, promise }
+    sessionsRefreshInFlight = { epoch, mutation, incremental, promise }
     return promise
   },
 
@@ -8551,7 +8564,9 @@ function handleEvent(
         })
       }
       if (!isSide) {
-        void get().refreshSessions()
+        // The turn changed one conversation, and it says which: the list is
+        // answered from the one main already holds instead of walked again.
+        void get().refreshSessions({ incremental: true, changed: settledKey ? [settledKey] : [] })
         // The agent just edited files, so the branch chip and the review panel
         // should hear about the new working tree.
         if (gitBelongsToView(get, realGet, owner)) void get().refreshGit()

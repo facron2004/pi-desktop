@@ -1605,7 +1605,15 @@ export interface PiDesktopBridge {
     add(path: string): Promise<{ workspace: Workspace; settings: AppSettings }>
   }
   sessions: {
-    list(cwd?: string): Promise<SessionMeta[]>
+    /**
+     * The conversation list.
+     *
+     * `options.changed` names the session files the caller knows changed (the
+     * one a turn just settled in). It lets the main process answer from the
+     * listing it already holds instead of walking the whole library; omit it
+     * for a full read.
+     */
+    list(cwd?: string, options?: { changed?: string[] }): Promise<SessionMeta[]>
     exportHtml(sessionKey: string): Promise<SessionExportResult>
     /** Write a Markdown export the renderer built from its transcript. */
     exportMarkdown(sessionKey: string, markdown: string): Promise<SessionExportResult>

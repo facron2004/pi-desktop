@@ -27,7 +27,8 @@ of counts, and the index a listing builds is now remembered across launches.
 | path (same machine) | before | now | gain |
 | --- | --- | --- | --- |
 | a launch's first listing, 6 000 conversations | 13.9 s | **0.85 s** | **16x** |
-| a listing after a settled turn, 6 000 conversations | 13.9 s | **0.69 s** | **20x** |
+| a full walk of 6 000 conversations (a caller with no hint) | 13.9 s | **0.69 s** | **20x** |
+| the refresh after a settled turn, 6 000 conversations, with the file it changed named | 13.9 s | **0.13 s** | **105x** |
 | a cold listing, 800 conversations | 1 692 ms | **348 ms** | **4.9x** |
 | 6 000 canonical paths resolved on the main thread | 8.2 s | **21 ms** | **390x** |
 | the Usage page on a launch, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | **20x** |
@@ -692,8 +693,8 @@ totals to equal the cold ones exactly.
 ### The conversation list after every turn
 
 When a turn settles, the renderer refreshes the conversation list, and that list
-is **global** — every conversation of every project. So every turn walks the
-whole library: one stat per file, and the file that changed read again.
+is **global** — every conversation of every project. So every turn used to walk
+the whole library: one stat per file, and the file that changed read again.
 
 | 300 conversations, one of them 8 MB | |
 | --- | --- |
@@ -721,14 +722,43 @@ continue the branch or fork away from it. The phone's snapshot, the mirror's
 merged view and the name a desktop notification carries all stopped
 re-reading the file.
 
+### The list is a refresh, not a walk
+
+A warm listing still paid one `lstat` a conversation — 0.69 s on a library of
+6 000 — after **every** settled turn. The answer only changes for the
+conversations that changed, and the renderer knows which one: `agent_settled`
+names the file it just settled. `sessions:list` takes that hint, and the main
+process keeps the listing it last built: the named conversation is read (through
+the append path, so not even parsed), the directory names are checked for new
+and removed files, and every other row is returned as it was.
+
+The hint is an optimization, never the truth. A caller that does not name a file
+— the launch, a rename, a delete, a project switch, the phone's listing — gets
+the full walk, and the kept listing is dropped after **60 s** so a conversation
+another Pi process appended to cannot stay stale for long.
+
+| library | warm walk | refresh for one changed file | conversations read |
+| --- | --- | --- | --- |
+| 300 conversations | 19–41 ms | **12 ms** | **1** |
+| 6 000 conversations | 662 ms | **134 ms** | **1** |
+
+**The append point travels with the index.** A launch admits its listing from
+`session-index.json`, and the entry carries not just the metadata but the branch
+end it was taken from. Without it the first turn after a launch could not be
+extended — the records Pi appended could not be proved to continue a branch
+nobody remembered — and an 8 MB conversation was parsed again (141 ms). The
+instrument caught it as `incrementalScans: 1`; it is 0 now.
+
+Instrument: `scripts/perf/session-list.mjs` — the gate holds the counts: a
+refresh for one changed file reads **one** conversation, reuses the rest, and
+parses nothing, while a caller with no hint still checks all of them. The
+listing after a turn reads **no file** again, which is also a count.
+
 What is left is the memory extraction's **frequency**: it asks a model to
 read the conversation after every settled turn. Its prompt is bounded — the
 transcript is clipped to 26 000 characters (the opening request and the newest
 turns), about 6 500 tokens — so that cost is linear in the turns, not
 quadratic, and the read it needs is cheap now.
-
-Instrument: `scripts/perf/session-list.mjs` — the gate holds that the listing
-after a turn reads **no file** again, which is a count and not a time.
 
 ### The change graph's read
 
@@ -843,7 +873,7 @@ times the measured headroom where only a number can be measured:
 | `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (290 ms), and 0 files read by a later query (12 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands | no order flag, every git command overlapping, and at least 1.5x cheaper than a topological read (2.2–3.1x) |
-| `session-list` | a listing after a turn extends the metadata, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
+| `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
 | `search-index-launch` | a launch's content search scans no conversation its sidecars already hold, and returns exactly the direct scan's hits | 0 conversations scanned (110 ms against 617 ms while building) |
 

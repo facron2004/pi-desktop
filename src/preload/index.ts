@@ -204,7 +204,8 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('workspaces:add', path)
   },
   sessions: {
-    list: (cwd?: string): Promise<SessionMeta[]> => ipcRenderer.invoke('sessions:list', cwd),
+    list: (cwd?: string, options?: { changed?: string[] }): Promise<SessionMeta[]> =>
+      ipcRenderer.invoke('sessions:list', cwd, options),
     exportHtml: (sessionKey: string): Promise<SessionExportResult> =>
       ipcRenderer.invoke('sessions:exportHtml', sessionKey),
     exportMarkdown: (sessionKey: string, markdown: string): Promise<SessionExportResult> =>

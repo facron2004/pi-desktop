@@ -641,6 +641,18 @@ thread in `threads`, keyed by the JSONL path, or by `draft:…` until Pi writes 
 file. Events are stamped with the runtime that owns them, so a background run
 keeps updating after the view has moved on.
 
+**After a turn the list is a refresh, not a walk.** `agent_settled` names the
+session file it settled, and `refreshSessions({ incremental: true, changed })`
+passes that to `sessions:list`; the main process reads that one conversation
+(through the append path, so it is not parsed), checks the directory names for
+new and removed files, and returns the rest as it was — one conversation read
+and 6 000 reused, against a 0.69 s walk. The hint is an optimization, never the
+truth: a caller that does not name a file (the launch, a rename, a delete, a
+project switch, the phone's listing) gets a full walk, and the kept listing is
+dropped after 60 s so an append from another Pi process cannot stay stale. Do
+not add a second cache of the list — `getSessionListStats()` reads this one, and
+`scripts/perf/session-list.mjs` holds the counts in the gate.
+
 **The list is one keyboard column.** ArrowUp/ArrowDown walk the rows that carry
 `data-sidebar-row` — project rows, conversation rows and archived group heads —
 in the order they are drawn; Home/End jump to the ends, and ArrowUp at the first

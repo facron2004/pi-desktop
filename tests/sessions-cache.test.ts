@@ -20,6 +20,7 @@ import {
   getAggregatedUsage,
   getSessionConversationCacheStats,
   getSessionMetaCacheStats,
+  getSessionListStats,
   getSessionSearchIndexCacheStats,
   getSessionSearchTextCacheStats,
   getUsageCacheStats,
@@ -514,6 +515,152 @@ test('an index from outside is refused entry by entry', async (t) => {
   const afterVersion = getSessionMetaCacheStats().scans
   assert.deepEqual((await listSessions(project)).map((session) => session.id), ['honest'])
   assert.equal(getSessionMetaCacheStats().scans - afterVersion, 1)
+})
+
+/**
+ * A refresh that names the one conversation it knows changed reads one.
+ *
+ * The listing keeps what it found, so the work after a turn is proportional to
+ * what the turn changed rather than to the library. A caller that cannot name
+ * the file still gets a full walk, which is what keeps the optimization honest.
+ */
+test('an incremental refresh reads only the conversation it is told changed', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-refresh-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/refresh'))
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const files: string[] = []
+  for (let index = 0; index < 6; index += 1) {
+    const file = path.join(workspace, `refresh-${index}.jsonl`)
+    writeCacheTestSession(file, 'C:/refresh', [[`question ${index}`, `answer ${index}`]])
+    files.push(file)
+  }
+  assert.equal((await listSessions()).length, 6)
+
+  // A turn lands in the first conversation, continuing its branch.
+  appendFileSync(
+    files[0],
+    JSON.stringify({
+      type: 'message',
+      id: 'extra',
+      parentId: 'a-0',
+      timestamp: Date.now(),
+      message: { role: 'user', content: 'one more' }
+    }) + '\n'
+  )
+  const before = getSessionListStats()
+  const scansBefore = getSessionMetaCacheStats().scans
+  const refreshed = await listSessions(undefined, undefined, { changed: [files[0]] })
+  const after = getSessionListStats()
+  assert.equal(after.metaChecks - before.metaChecks, 1, 'only the changed conversation is read')
+  assert.equal(after.reused - before.reused, 5, 'the rest comes from the kept listing')
+  assert.equal(getSessionMetaCacheStats().scans, scansBefore, 'the changed conversation is extended, not parsed')
+  assert.equal(refreshed.length, 6)
+  assert.equal(refreshed.find((meta) => meta.file === files[0])?.messageCount, 3)
+
+  // A caller with no hint (a rename, a project switch) still walks everything.
+  const beforeFull = getSessionListStats()
+  await listSessions()
+  assert.equal(getSessionListStats().metaChecks - beforeFull.metaChecks, 6, 'a full walk checks every conversation')
+})
+
+/**
+ * The kept listing is checked against the directory names, not trusted.
+ *
+ * A conversation added while the app runs is read; one that was deleted is
+ * dropped without a read, because the walk does not see its name.
+ */
+test('an incremental refresh notices conversations added and removed', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-refresh-names-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/refresh-names'))
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const files = ['one', 'two', 'three', 'four'].map((name) => {
+    const file = path.join(workspace, `${name}.jsonl`)
+    writeCacheTestSession(file, 'C:/refresh-names', [[name, 'answer']])
+    return file
+  })
+  assert.equal((await listSessions()).length, 4)
+
+  rmSync(files[1]!)
+  writeCacheTestSession(path.join(workspace, 'fresh.jsonl'), 'C:/refresh-names', [['fresh', 'answer']])
+  const before = getSessionListStats()
+  const refreshed = await listSessions(undefined, undefined, { changed: [] })
+  assert.equal(getSessionListStats().metaChecks - before.metaChecks, 1, 'only the new conversation is read')
+  assert.equal(refreshed.length, 4)
+  assert.equal(refreshed.some((meta) => meta.id === 'two'), false, 'the deleted one is gone')
+  assert.equal(refreshed.some((meta) => meta.id === 'fresh'), true, 'the new one is listed')
+})
+
+/**
+ * The append point travels with the index, so the first turn after a launch
+ * extends the conversation instead of reading it again.
+ *
+ * The launch listing admits the metadata from the index; without the append
+ * state that came with it, the turn's records could not be trusted to continue
+ * the branch and the file would be parsed again (141 ms for an 8 MB one).
+ */
+test('the append point survives the index, so the first turn after a launch extends', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-index-append-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/index-append'))
+  const snapshot = path.join(parent, 'session-index.json')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    configureSessionIndexSnapshot(null)
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const file = path.join(workspace, 'append.jsonl')
+  writeCacheTestSession(file, 'C:/index-append', [
+    ['first', 'answer one'],
+    ['second', 'answer two']
+  ])
+  configureSessionIndexSnapshot(snapshot)
+  await listSessions()
+  await flushSessionIndexSnapshot()
+
+  // A launch: nothing in memory, the index on disk, then a turn lands.
+  clearSessionCache()
+  configureSessionIndexSnapshot(snapshot)
+  await listSessions()
+  appendFileSync(
+    file,
+    JSON.stringify({
+      type: 'message',
+      id: 'after-launch',
+      parentId: 'a-1',
+      timestamp: Date.now(),
+      message: { role: 'user', content: 'after the launch' }
+    }) + '\n'
+  )
+  const scansBefore = getSessionMetaCacheStats().scans
+  const refreshed = await listSessions(undefined, undefined, { changed: [file] })
+  assert.equal(getSessionMetaCacheStats().scans, scansBefore, 'the append was extended, not parsed')
+  assert.equal(refreshed.find((meta) => meta.file === file)?.messageCount, 5)
 })
 
 test('session search and usage ignore JSONL symlinks that escape their scan root', async (t) => {  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-scan-link-'))

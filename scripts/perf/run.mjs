@@ -174,12 +174,22 @@ const CHECKS = [
   {
     name: 'session-list',
     script: 'session-list.mjs',
-    budget: 'a listing after a turn extends the metadata, a cold listing opens each conversation once without resolving a path, a launch answers its first listing from the saved index, and a library larger than the old cache bounds stays warm',
-    baseline: '0 files read again, 1 open and 0 realpaths per conversation, 0 files parsed on the launch after the index, and 0 files or paths again at 6 000 conversations',
+    budget: 'a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once without resolving a path, a launch answers its first listing from the saved index, and a library larger than the old cache bounds stays warm',
+    baseline: '0 files read again, 1 conversation read and 0 parsed by the refresh (12 ms at 300, 134 ms at 6 000), 1 open and 0 realpaths per conversation, 0 files parsed on the launch after the index, and 0 files or paths again at 6 000 conversations',
     check: (data) => {
       if (data.scansAfterAppend === undefined) return 'the listing did not run'
       const read = data.scansAfterAppend - data.scansBeforeAppend
       if (read !== 0) return `${read} files read again`
+      // Counts per conversation: a refresh that names the one file it knows
+      // changed must read that one, not walk the library.
+      if (!data.incremental) return 'the refresh after a turn did not run'
+      if (data.incremental.metaChecks !== 1) {
+        return `a refresh read ${data.incremental.metaChecks} conversations for one changed file`
+      }
+      if (data.incremental.scans !== 0) return 'the changed conversation was parsed again'
+      if (data.fullMetaChecks !== data.sessions) {
+        return `a full walk checked ${data.fullMetaChecks} of ${data.sessions} conversations`
+      }
       // Counts per conversation: the walk resolved the folder, so what is left
       // per file is one open. A per-file `realpath` — or a synchronous one —
       // is the shape the fast path replaced, and neither moves with the load.
@@ -211,6 +221,12 @@ const CHECKS = [
       if (data.large.indexedScans !== 0) {
         return `a launch parsed ${data.large.indexedScans} of ${data.large.conversations} conversations the index already held`
       }
+      // The refresh after a turn is proportional to what changed, not to the
+      // library: one conversation read out of 6 000, and nothing parsed.
+      if (data.large.incrementalMetaChecks !== 1) {
+        return `a refresh read ${data.large.incrementalMetaChecks} of ${data.large.conversations} conversations for one changed file`
+      }
+      if (data.large.incrementalScans !== 0) return 'the changed conversation was parsed again'
       return null
     }
   },
