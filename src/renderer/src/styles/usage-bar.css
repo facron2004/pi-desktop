@@ -113,7 +113,10 @@
 
 /* ---- popovers ---------------------------------------------------------- */
 
-/* Usage details stay capped and scroll rather than growing past the window. */
+/* Usage details stay capped and scroll rather than growing past the window.
+   The card is a reading, not a panel: it opens under a number the reader is
+   already looking at, so it stays small enough to read beside the transcript
+   instead of covering it. */
 .usage-popover {
   max-height: min(460px, calc(100vh - 160px));
   overflow-y: auto;
@@ -126,6 +129,10 @@
   gap: var(--sp-4);
 }
 
+/* One row per reading, at the tightest rhythm the 12px line can hold: 2px of
+   air is what separates two labels without turning a seven-row breakdown into
+   a sheet. The label/value gap is narrow too — the card is ~250px wide, and a
+   12px gutter was what pushed the values into an ellipsis. */
 .usage-panel__rows {
   display: flex;
   flex-direction: column;
@@ -135,8 +142,8 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--sp-4);
-  padding: var(--sp-1) 0;
+  gap: var(--sp-3);
+  padding: 2px 0;
   color: var(--text-muted);
   font-size: var(--text-assist);
   line-height: var(--leading-assist);

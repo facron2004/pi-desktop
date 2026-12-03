@@ -160,7 +160,7 @@ export const UsageBar = memo(function UsageBar({
       <Popover
         placement="top"
         align="left"
-        width={280}
+        width={250}
         className="usage-popover"
         renderTrigger={({ open, toggle }) => (
           <button
@@ -195,7 +195,7 @@ export const UsageBar = memo(function UsageBar({
       <Popover
         placement="top"
         align="right"
-        width={340}
+        width={250}
         className="usage-popover"
         renderTrigger={({ open, toggle }) => (
           <button
