@@ -99,6 +99,14 @@ const MAX_SEARCH_TOTAL_BYTES = 128 * 1024 * 1024
 // Bound concurrent candidate metadata lookups during full-history search.
 const MAX_CONCURRENT_SEARCH_CANDIDATE_READS = 16
 /**
+ * How many conversations one search scans at a time.
+ *
+ * The candidates are separate files and each one is a sidecar read plus a text
+ * match, so a library of a hundred conversations used to pay a hundred
+ * sequential reads before the first row appeared.
+ */
+const MAX_CONCURRENT_SEARCH_SCAN_WORKERS = 6
+/**
  * A session longer than this is searched through a per-session index.
  *
  * Building the index costs one pass over the JSONL; every later keystroke
@@ -107,8 +115,16 @@ const MAX_CONCURRENT_SEARCH_CANDIDATE_READS = 16
  * appended region, so a growing conversation does not replay its history.
  */
 const MAX_INDEX_FILE_BYTES = 64 * 1024 * 1024
-/** Snapshots kept in memory, so a query does not re-read the index from disk. */
-const MAX_CACHED_SEARCH_INDEXES = 8
+/**
+ * Snapshots kept in memory, so a query does not re-read the index from disk.
+ *
+ * This used to be eight, which meant a library of a hundred conversations read
+ * ninety-two sidecars again on every query — the first query's work was thrown
+ * away one keystroke later. The byte budget below is the real bound (a snapshot
+ * is the conversation's indexed tail window, not the whole file); the count only
+ * mirrors the folder's own limit, so what the library holds can stay in memory.
+ */
+const MAX_CACHED_SEARCH_INDEXES = 512
 /** A count cap alone lets eight large sessions retain over a gigabyte of text. */
 const MAX_CACHED_SEARCH_INDEX_BYTES = 64 * 1024 * 1024
 /** Persisted indexes are disposable; cap both their total size and file count. */
@@ -663,6 +679,8 @@ let searchIndexDir: string | null = null
 const searchIndexCache = new Map<string, SearchIndexSnapshot>()
 const searchIndexCacheWeights = new Map<string, number>()
 let searchIndexCacheBytes = 0
+/** Sidecar files opened for a query, so a warm cache can prove it read nothing. */
+let searchIndexSidecarReads = 0
 const inFlightSearchIndexes = new Map<string, {
   size: number
   mtime: number
@@ -722,12 +740,41 @@ function cacheSearchIndex(indexPath: string, snapshot: SearchIndexSnapshot): voi
   searchIndexCacheBytes += weight
 }
 
+/**
+ * The snapshot this launch already loaded for a conversation, if the walk's
+ * fresh metadata still matches it.
+ *
+ * A hit means the conversation needs no open: the walk read its identity and
+ * modification time a moment ago, which is exactly what the snapshot was checked
+ * against, so a query can be answered from memory.
+ */
+function cachedSearchSnapshot(
+  file: string,
+  identity: string,
+  size: number,
+  mtime: number
+): SearchIndexSnapshot | null {
+  const indexPath = searchIndexPath(file)
+  if (!indexPath) return null
+  const cached = searchIndexCache.get(indexPath)
+  if (!cached || cached.identity !== identity || cached.sourceSize !== size || cached.mtime !== mtime) return null
+  // Touch it the way a use does, so the entry that makes room is the oldest.
+  cacheSearchIndex(indexPath, cached)
+  return cached
+}
+
 /** Cache footprint and active index-build count for diagnostics and tests. */
-export function getSessionSearchIndexCacheStats(): { entries: number; estimatedBytes: number; inFlight: number } {
+export function getSessionSearchIndexCacheStats(): {
+  entries: number
+  estimatedBytes: number
+  inFlight: number
+  reads: number
+} {
   return {
     entries: searchIndexCache.size,
     estimatedBytes: searchIndexCacheBytes,
-    inFlight: inFlightSearchIndexes.size
+    inFlight: inFlightSearchIndexes.size,
+    reads: searchIndexSidecarReads
   }
 }
 
@@ -3962,51 +4009,92 @@ export async function searchSessions(
     hitCount = hits.length
     return shouldStop() ? [] : hits
   }
+  // The candidates are independent reads of different files, so they are scanned
+  // by a small pool instead of one after another: a library of a hundred
+  // conversations used to pay a hundred sequential sidecar reads before the first
+  // row appeared. The order the hits are *reported* in is still the walk's
+  // (newest first); the pool only decides how many files are in flight.
+  interface CandidateScan {
+    hits: SessionSearchHit[]
+    bytes: number
+    sourceIsCurrent?: () => Promise<boolean>
+  }
+  const scanResults: Array<CandidateScan | undefined> = new Array(candidates.length)
+  let nextCandidate = 0
+  let scannedHits = 0
   let bytesRead = 0
-  for (const candidate of candidates) {
-    // A newer query supersedes this one: stop at the next file boundary so a
-    // burst of keystrokes does not leave several scans running at once.
-    if (shouldStop()) break
-    if (hitCount >= ceiling) {
-      const hits = await confirmedHits()
-      if (hits.length >= ceiling || shouldStop()) return hits
-    }
+
+  const scanCandidate = async (
+    candidate: (typeof candidates)[number],
+    maxHits: number,
+    maxBytes: number
+  ): Promise<CandidateScan> => {
+    let used = 0
     // The kept text of a conversation that has not changed answers the query
-    // without opening the file: the open is six file operations, and a search
-    // of a whole library pays them once per conversation.
+    // without opening the file: the open is six file operations, and a search of
+    // a whole library pays them once per conversation.
     const cached = cachedSearchText(candidate.key, candidate.identity, candidate.mtime, candidate.size)
     if (cached) {
-      const fileHits = matchCachedSearchText(cached, needle, needleLower, needle.length, ceiling - hitCount)
-      if (fileHits.length > 0) {
-        matches.push({
-          hits: fileHits,
-          sourceIsCurrent: async (): Promise<boolean> => {
-            try {
-              if (await realpath(candidate.file) !== cached.target) return false
-              const named = await stat(cached.target)
-              return named.isFile() && named.nlink === 1 && fileIdentity(named) === cached.identity
-            } catch {
-              return false
-            }
+      const fileHits = matchCachedSearchText(cached, needle, needleLower, needle.length, maxHits)
+      if (fileHits.length === 0) return { hits: [], bytes: 0 }
+      return {
+        hits: fileHits,
+        bytes: 0,
+        sourceIsCurrent: async (): Promise<boolean> => {
+          try {
+            if (await realpath(candidate.file) !== cached.target) return false
+            const named = await stat(cached.target)
+            return named.isFile() && named.nlink === 1 && fileIdentity(named) === cached.identity
+          } catch {
+            return false
           }
-        })
-        hitCount += fileHits.length
+        }
       }
-      continue
     }
-    // Every candidate came from a folder this walk resolved and checked below
-    // the root, so a regular file inside it takes the fast gate; a link leaves
-    // it and is resolved through the full one.
+    // A snapshot this launch already loaded answers without opening the
+    // conversation at all: the walk's lstat is the identity the snapshot was
+    // checked against, so the open would only re-prove the same path and file.
+    const snapshot = cachedSearchSnapshot(candidate.file, candidate.identity, candidate.size, candidate.mtime)
+    if (snapshot) {
+      const matched = await matchSearchIndexSnapshot(
+        snapshot,
+        candidate.file,
+        candidate.mtime,
+        needle,
+        needleLower,
+        needle.length,
+        maxHits,
+        maxBytes,
+        shouldStop
+      )
+      if (shouldStop()) return { hits: [], bytes: 0 }
+      if (matched.hits.length === 0) return { hits: [], bytes: matched.scanned }
+      return {
+        hits: matched.hits,
+        bytes: matched.scanned,
+        sourceIsCurrent: async (): Promise<boolean> => {
+          try {
+            if (await realpath(candidate.file) !== candidate.target) return false
+            const named = await stat(candidate.target)
+            return named.isFile() && named.nlink === 1 && fileIdentity(named) === candidate.identity
+          } catch {
+            return false
+          }
+        }
+      }
+    }
+    // Every candidate came from a folder this walk resolved and checked below the
+    // root, so a regular file inside it takes the fast gate; a link leaves it and
+    // is resolved through the full one.
     const opened = await openVerifiedSessionFile(candidate.file, candidate.root, candidate.realRoot)
-    if (!opened) continue
+    if (!opened) return { hits: [], bytes: 0 }
     // The walk already knows the real path of a file it enumerated: the fast
     // gate's target is that path, and only a link has to be resolved.
     const targetPath = opened.linked ? opened.target : candidate.target
     try {
-      if (shouldStop()) continue
+      if (shouldStop()) return { hits: [], bytes: used }
       const stats = await opened.handle.stat()
-      const remaining = budget - bytesRead
-      if (remaining <= 0) break
+      if (maxBytes <= used) return { hits: [], bytes: used }
       const identity = fileIdentity(stats)
       const sourceIsCurrent = async (): Promise<boolean> => {
         try {
@@ -4020,9 +4108,9 @@ export async function searchSessions(
       let fileHits: SessionSearchHit[] | undefined
       // A conversation worth a sidecar is searched through it: the first query
       // pays for one pass over the file, and later queries — on this launch and
-      // the next — scan only the extracted message text. Without an index
-      // folder (tests) or when the folder cannot hold the library, the direct
-      // scan remains.
+      // the next — scan only the extracted message text. Without an index folder
+      // (tests) or when the folder cannot hold the library, the direct scan
+      // remains.
       if (stats.size > SEARCH_INDEX_MIN_SOURCE_BYTES && indexFits) {
         const indexed = await searchIndexedSession(
           candidate.file,
@@ -4032,27 +4120,27 @@ export async function searchSessions(
           needle,
           needleLower,
           needle.length,
-          ceiling - hitCount,
-          remaining,
+          maxHits,
+          maxBytes - used,
           opened.handle,
           shouldStop,
           sourceIsCurrent
         )
-        bytesRead += indexed.workBytes
-        if (shouldStop()) return []
+        used += indexed.workBytes
+        if (shouldStop()) return { hits: [], bytes: used }
         if (indexed.usedIndex) fileHits = indexed.hits
       }
       // An index attempt may already have spent part of the budget reading its
       // sidecar. Charge the direct fallback against the remainder, never the
       // stale amount from before that attempt.
       if (!fileHits) {
-        const directRemaining = budget - bytesRead
-        if (directRemaining <= 0) break
+        const directRemaining = maxBytes - used
+        if (directRemaining <= 0) return { hits: [], bytes: used }
         const readLimit = Math.min(stats.size, MAX_SEARCH_FILE_BYTES, directRemaining)
-        bytesRead += readLimit
+        used += readLimit
         // When the budget does not cover the whole file, search what the reader
-        // said most recently: reading the first few percent of a 40 MB session
-        // can never find yesterday's words.
+        // said most recently: reading the first few percent of a 40 MB session can
+        // never find yesterday's words.
         const startOffset = stats.size > readLimit ? stats.size - readLimit : 0
         searchTextReads += 1
         const scanned = await searchSessionFile(
@@ -4061,15 +4149,15 @@ export async function searchSessions(
           needle,
           needleLower,
           needle.length,
-          ceiling - hitCount,
+          maxHits,
           readLimit,
           opened.handle,
           shouldStop,
           startOffset
         )
         fileHits = scanned.hits
-        // The text of a conversation read whole is kept, so the next search of
-        // the same library matches against it instead of reading the file again.
+        // The text of a conversation read whole is kept, so the next search of the
+        // same library matches against it instead of reading the file again.
         if (scanned.text && startOffset === 0 && readLimit >= stats.size) {
           cacheSearchText(candidate.key, {
             ...scanned.text,
@@ -4081,14 +4169,41 @@ export async function searchSessions(
             bytes: searchTextBytes(scanned.text)
           }, candidateOrder)
         }
-        if (shouldStop()) return []
+        if (shouldStop()) return { hits: [], bytes: used }
       }
-      if (fileHits.length > 0) {
-        matches.push({ hits: fileHits, sourceIsCurrent })
-        hitCount += fileHits.length
-      }
+      if (fileHits.length === 0) return { hits: [], bytes: used }
+      return { hits: fileHits, bytes: used, sourceIsCurrent }
     } finally {
       await opened.handle.close().catch(() => {})
+    }
+  }
+
+  const scanWorker = async (): Promise<void> => {
+    while (!shouldStop()) {
+      if (scannedHits >= ceiling || bytesRead >= budget) return
+      const index = nextCandidate++
+      if (index >= candidates.length) return
+      const maxHits = Math.max(0, ceiling - scannedHits)
+      if (maxHits === 0) return
+      const result = await scanCandidate(candidates[index]!, maxHits, budget - bytesRead)
+      if (shouldStop()) return
+      scanResults[index] = result
+      bytesRead += result.bytes
+      scannedHits += result.hits.length
+    }
+  }
+  const scanWorkers = Math.min(MAX_CONCURRENT_SEARCH_SCAN_WORKERS, candidates.length)
+  await Promise.all(Array.from({ length: scanWorkers }, () => scanWorker()))
+  if (shouldStop()) return []
+  // Report in the walk's order, so the newest conversation is still first; the
+  // ceiling trims whatever the pool scanned past it.
+  for (const result of scanResults) {
+    if (!result || result.hits.length === 0 || !result.sourceIsCurrent) continue
+    matches.push({ hits: result.hits, sourceIsCurrent: result.sourceIsCurrent })
+    hitCount += result.hits.length
+    if (hitCount >= ceiling) {
+      const hits = await confirmedHits()
+      if (hits.length >= ceiling || shouldStop()) return hits
     }
   }
   return confirmedHits()
@@ -4534,6 +4649,7 @@ async function readSearchIndexFile(
       return { snapshot: null, indexBytesRead: 0, skipped: false }
     }
     handle = await open(indexPath, 'r')
+    searchIndexSidecarReads += 1
     const stats = await handle.stat()
     if (!stats.isFile()) return { snapshot: null, indexBytesRead: 0, skipped: false }
     if (stats.size > MAX_SEARCH_INDEX_FILE_BYTES) {
@@ -5084,18 +5200,50 @@ async function searchIndexedSession(
     return { hits: [], workBytes: loadedBytes, usedIndex: false }
   }
   const snapshot = load.snapshot
+  const matched = await matchSearchIndexSnapshot(
+    snapshot,
+    file,
+    mtime,
+    needle,
+    needleLower,
+    needleLength,
+    remaining,
+    Math.max(0, maxWorkBytes - loadedBytes),
+    shouldStop
+  )
+  return { hits: matched.hits, workBytes: loadedBytes + matched.scanned, usedIndex: true }
+}
+
+/**
+ * Match a needle against one snapshot's indexed messages.
+ *
+ * Split out of `searchIndexedSession` because a snapshot this launch already
+ * loaded is answered without opening the conversation at all: the walk's own
+ * lstat is the identity the snapshot was checked against, so the open would
+ * only re-prove the same path and the same file.
+ */
+async function matchSearchIndexSnapshot(
+  snapshot: SearchIndexSnapshot,
+  file: string,
+  mtime: number,
+  needle: string,
+  needleLower: string,
+  needleLength: number,
+  remaining: number,
+  scanBudget: number,
+  shouldStop: () => boolean
+): Promise<{ hits: SessionSearchHit[]; scanned: number }> {
   const hits: SessionSearchHit[] = []
   const seenSnippets = new Set<string>()
   let scanned = 0
-  const scanBudget = Math.max(0, maxWorkBytes - loadedBytes)
   for (const entry of snapshot.entries) {
-    if (shouldStop()) return { hits: [], workBytes: loadedBytes + scanned, usedIndex: true }
+    if (shouldStop()) return { hits: [], scanned }
     const remainingScan = scanBudget - scanned
     if (remainingScan <= 0) break
     const entryBytes = Math.min(entry.lower.length, remainingScan)
     const match = await findSearchIndexMatch(entry.lower, needleLower, entryBytes, shouldStop)
     scanned += match.scanned
-    if (match.cancelled) return { hits: [], workBytes: loadedBytes + scanned, usedIndex: true }
+    if (match.cancelled) return { hits: [], scanned }
     let at = match.at
     if (at !== -1 && entry.lower.length !== entry.text.length) {
       const original = indexOfOriginal(entry.text, needle, needleLower)
@@ -5125,7 +5273,7 @@ async function searchIndexedSession(
     if (hits.length >= Math.min(remaining, 2)) break
     if (entryBytes < entry.lower.length) break
   }
-  return { hits, workBytes: loadedBytes + scanned, usedIndex: true }
+  return { hits, scanned }
 }
 
 /** Search cached text in bounded chunks so a large conversation cannot block the main process. */

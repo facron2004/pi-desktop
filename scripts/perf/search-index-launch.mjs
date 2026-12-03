@@ -40,6 +40,7 @@ const {
   searchSessions,
   clearSessionCache,
   configureSessionSearchIndex,
+  getSessionSearchIndexCacheStats,
   getSessionSearchTextCacheStats
 } = require(bundle)
 
@@ -124,8 +125,15 @@ clearSessionCache()
 const before = getSessionSearchTextCacheStats().reads
 const launch = await time(() => searchSessions(needle, 30, { sessionRoots: [library] }))
 const launchReads = getSessionSearchTextCacheStats().reads - before
+// The query after it: the snapshots the launch read are kept in memory, so the
+// same library is answered without opening one sidecar again.
+const sidecarsBefore = getSessionSearchIndexCacheStats().reads
+const repeated = await time(() => searchSessions(needle, 30, { sessionRoots: [library] }))
+const repeatedSidecars = getSessionSearchIndexCacheStats().reads - sidecarsBefore
+const cachedSnapshots = getSessionSearchIndexCacheStats().entries
 const sameHits = JSON.stringify(allHits(cold.value)) === JSON.stringify(allHits(direct)) &&
-  JSON.stringify(allHits(launch.value)) === JSON.stringify(allHits(direct))
+  JSON.stringify(allHits(launch.value)) === JSON.stringify(allHits(direct)) &&
+  JSON.stringify(allHits(repeated.value)) === JSON.stringify(allHits(direct))
 configureSessionSearchIndex(null)
 
 console.log(
@@ -138,6 +146,9 @@ console.log(
       launchMs: Math.round(launch.ms),
       launchReads,
       launchHits: launch.value.length,
+      repeatedMs: Math.round(repeated.ms),
+      repeatedSidecars,
+      cachedSnapshots,
       sameHits
     },
     null,
@@ -148,11 +159,13 @@ clearSessionCache()
 rmSync(out, { recursive: true, force: true })
 
 /**
- * A launch's search does not scan a conversation the sidecar already holds.
+ * A launch's search does not scan a conversation the sidecar already holds, and
+ * the query after it opens no sidecar at all.
  *
- * The count is the guard: `launchReads` is how many conversations were parsed
- * from JSONL on the launch, and an indexed conversation must be zero of them.
- * A direct scan of the same library is the reference the results must match.
+ * The counts are the guard: `launchReads` is how many conversations were parsed
+ * from JSONL on the launch (zero for an indexed one), and `repeatedSidecars` is
+ * how many sidecar files the next query opened (zero once the snapshots are
+ * kept). A direct scan of the same library is the reference the results match.
  */
 assert.equal(sameHits, true, 'the indexed search and the direct scan returned different hits')
 assert.equal(launchReads, 0, `a launch scanned ${launchReads} conversations the sidecars already held`)
@@ -161,8 +174,14 @@ assert.ok(
   launch.ms <= Math.max(1, cold.ms) * 0.75,
   `the launch search (${Math.round(launch.ms)} ms) must beat the building one (${Math.round(cold.ms)} ms)`
 )
+assert.equal(
+  repeatedSidecars,
+  0,
+  `the query after the launch opened ${repeatedSidecars} sidecars again`
+)
 console.log(
   `[search-index-launch] PASS a launch's search scans no conversation the ${sidecars.files} sidecars already hold ` +
     `(${Math.round(launch.ms)} ms against ${Math.round(cold.ms)} ms while building), ` +
-    `and returns exactly the direct scan's ${direct.length} hit(s)`
+    `the next query opens no sidecar (${Math.round(repeated.ms)} ms, ${cachedSnapshots} kept), ` +
+    `and every search returns exactly the direct scan's ${direct.length} hit(s)`
 )

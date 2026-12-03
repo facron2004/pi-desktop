@@ -115,7 +115,7 @@ const CHECKS = [
     name: 'search-index',
     script: 'search-index.mjs',
     budget: '800 ms to search an 8 MB conversation library, and a later query reads no file again',
-    baseline: '290 ms, then 12 ms from the kept text',
+    baseline: '25 ms (the candidates are scanned in parallel), then 8 ms from the kept text',
     check: (data) => {
       const reading = data.readings?.find((entry) => entry.label === 'many small messages')
       if (!reading) return 'the many-small-messages case did not run'
@@ -148,15 +148,19 @@ const CHECKS = [
   {
     name: 'search-index-launch',
     script: 'search-index-launch.mjs',
-    budget: 'a launch\'s content search scans no conversation its sidecars already hold, and returns exactly the direct scan\'s hits',
-    baseline: '0 conversations scanned, 110 ms against 617 ms while building, 40 sidecars',
+    budget: 'a launch\'s content search scans no conversation its sidecars already hold, the query after it opens no sidecar, and every search returns exactly the direct scan\'s hits',
+    baseline: '0 conversations scanned (47 ms against 196 ms while building), then 0 sidecars opened (12 ms, 40 snapshots kept), 40 sidecars',
     check: (data) => {
       if (data.launchReads === undefined) return 'the launch search did not run'
       if (data.sameHits !== true) return 'the indexed search and the direct scan returned different hits'
-      // A count, not a time: the conversations a launch parses again are the
-      // work the sidecars exist to remove.
+      // Counts, not times: the conversations a launch parses again are the work
+      // the sidecars exist to remove, and the sidecar files the query after it
+      // opens are the work the kept snapshots exist to remove.
       if (data.launchReads !== 0) {
         return `a launch scanned ${data.launchReads} conversations the sidecars already held`
+      }
+      if (data.repeatedSidecars !== 0) {
+        return `the query after the launch opened ${data.repeatedSidecars} sidecars again`
       }
       return null
     }

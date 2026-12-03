@@ -32,7 +32,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | a cold listing, 800 conversations | 1 692 ms | **348 ms** | **4.9x** |
 | 6 000 canonical paths resolved on the main thread | 8.2 s | **21 ms** | **390x** |
 | the Usage page on a launch, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | **20x** |
-| a launch's content search over a 40-file sidecar library | 617 ms (builds) | **110 ms** | **5.6x** |
+| a launch's content search over a 40-file sidecar library | 617 ms (builds) | **44–47 ms** (and 12 ms on the next query) | **13–14x** |
 | reopening a conversation — the bridge copy, 56 MB source | 23.8 MB | **0.2 MB** | **112x** |
 | reopening it with 16 rows expanded — their full output | 1 536 ms (16 reads) | **191 ms** (1 read) | **8.1x** |
 | the change graph's read, 50 000 commits | 803–1 352 ms | **257–604 ms** | **2.2–3.1x** |
@@ -503,8 +503,7 @@ messages costs 229 ms to search, and as 800 large ones 131 ms — so the price i
 mostly in the *number* of messages (~7 µs each), not their size. But the
 obvious suspect is not the price: the scan awaits once per message, and an
 isolated benchmark of that loop puts the await at **0.44 µs per entry** (32 000
-entries: 14.2 ms awaited, 5.5 ms synchronous). Removing the await would save
-about 6 % of a search. Whoever optimises this path should look at what the
+entries: 14.2 ms awaited, 5.5 ms synchronous). Removing the await would saveabout 6 % of a search. Whoever optimises this path should look at what the
 other ~6.5 µs per message are, not at the await.
 
 **A conversation worth a sidecar keeps its extracted text.** The per-file
@@ -515,12 +514,12 @@ now **256 KB**: a conversation over it is searched through its sidecar (built
 once, then read on every later query and every later launch), and one under it
 is cheaper to parse than to keep.
 
-| 40 conversations of 1 MB source, 32 KB sidecars | |
-| --- | --- |
-| the first query (builds the sidecars) | 617 ms |
-| a launch's query (sidecars only) | **110 ms** |
-| conversations scanned from JSONL by that launch | **0** |
-| its hits, against the direct scan | **identical** |
+| 40 conversations of 1 MB source, 32 KB sidecars | measured when the sidecar landed | now |
+| --- | --- | --- |
+| the first query (builds the sidecars) | 617 ms | **178–205 ms** |
+| a launch's query (sidecars only) | 110 ms | **40–50 ms** |
+| conversations scanned from JSONL by that launch | **0** | **0** |
+| its hits, against the direct scan | **identical** | **identical** |
 
 Lowering the threshold further was measured and is not worth it: at 64 KB the
 same library had 126 sidecars instead of 48 and a launch's query went *up*
@@ -537,6 +536,50 @@ file inside it is opened through the same fast gate the listing uses.
 Instrument: `scripts/perf/search-index-launch.mjs`. The gate holds the count —
 a launch scans no conversation its sidecars already hold — and requires the hits
 to be the direct scan's.
+
+### The candidates are scanned in parallel, and what a query loads is kept
+
+A query is a walk of every conversation, and each one needs its kept text or its
+sidecar read before the reader's needle is matched against it. Those reads were
+awaited one after another, so a library of a hundred conversations paid a hundred
+sequential reads. They are separate files, so the scan now runs in a pool of six
+and the hits are still reported in the walk's order (newest first) — the ceiling
+trims whatever the pool scanned past it, and the byte budget is charged as the
+reads land.
+
+What the first query loads is now kept for the rest of the launch. The snapshot
+cache held eight entries, so a library of a hundred conversations threw the first
+query's work away one keystroke later and re-read nearly every sidecar on the next
+one; it now holds what the folder can (512 entries, under the same 64 MB byte
+budget, and a snapshot is the conversation's indexed tail window, not the whole
+file). Better: a conversation the walk finds **already loaded** is answered
+without opening the session file at all — the walk has just read that file's
+identity and modification time, which is exactly what the snapshot was checked
+against, so the open would only re-prove the same path and the same file.
+
+| | before | after |
+| --- | --- | --- |
+| a launch's query over a 40-conversation sidecar library | 110 ms | **47 ms** |
+| building + querying that library from cold | 617 ms | **196 ms** |
+| the query after it (40 snapshots kept) | 40 sidecars re-read | **0 sidecars, 12 ms** |
+| the real library's first query (156 conversations, 251 MB) | 274 ms | **156 ms** |
+| the same library's later queries (0 sidecars opened) | 263 ms | **77–256 ms** |
+| an 8 MB library's first query (many small / few large) | 287 / 174 ms | **204 / 46 ms** |
+
+The real library's later queries are still tens to a couple of hundred
+milliseconds because the conversations under the sidecar threshold (< 256 KB) are
+parsed directly — that is the cheaper path by measurement, not an oversight — and
+because the first query of a fresh sidecar folder builds them (812 ms for the
+251 MB library in the same run). What the cache and the pool remove is the part
+that repeats: opening the sidecars, and opening the conversations they cover.
+
+The gate's `search-index` check no longer holds a kept-text-vs-scan ratio: on an
+8 MB library both paths are now single-digit milliseconds (the kept text answers
+in 7–9 ms and reads no file), and a ratio between two numbers that small moves
+with the runner's load. What it holds is the count — a later query reads no file
+— and an absolute ceiling. `search-index-launch` holds the two counts: a launch
+scans no conversation its sidecars already hold, and the query after it opens no
+sidecar at all.
 
 ### Walking the whole library
 
@@ -938,7 +981,7 @@ times the measured headroom where only a number can be measured:
 | `streaming-markdown` | the split shape of a streamed answer stays incremental | at least 2.5x cheaper than a whole-answer re-parse (4.75x) |
 | `session-read` | reading a conversation off disk stays bounded, and a read after a turn extends the projection | 400 ms for 8 MB (141 ms), and 0 files read again by a later read (19 ms) |
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
-| `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (290 ms), and 0 files read by a later query (12 ms) |
+| `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (25 ms with the parallel candidate scan), and 0 files read by a later query (8 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands | no order flag, every git command overlapping, and at least 1.5x cheaper than a topological read (2.2–3.1x) |
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
