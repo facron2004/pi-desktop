@@ -162,7 +162,7 @@ import {
   openSessionFile,
   pathsEqual,
   readSessionConversation,
-  readToolOutput,
+  readToolOutputs,
   resolveSessionRoot,
   resolveSessionRoots,
   resolveSessionFilePath,
@@ -368,6 +368,8 @@ const MAX_TEXT_SEARCH_SCAN_ENTRIES = 10_000
 const MAX_TEXT_SEARCH_SCAN_BYTES = 64 * 1024 * 1024
 /** How many matches of one file a text search reports. */
 const MAX_TEXT_HITS_PER_FILE = 3
+/** How many tool rows one batched output read may ask for. */
+const MAX_TOOL_OUTPUT_BATCH = 200
 /** Characters of a line shown around a text match. */
 const TEXT_PREVIEW_MAX = 64
 const TEXT_PREVIEW_LEAD = 12
@@ -2221,14 +2223,17 @@ export function registerIpc(context: IpcContext): void {
     return isSuperseded() ? empty() : result
   })
 
-  // One tool row's full output, for a hydrated conversation whose bridge copy
-  // kept a preview. The path is the session file the renderer already holds; the
-  // read re-verifies it inside the store and returns the recorded text.
-  ipcMain.handle('sessions:toolOutput', async (_event, file: unknown, toolCallId: unknown) => {
-    if (typeof file !== 'string' || typeof toolCallId !== 'string') return null
-    return await readToolOutput(
+  // Tool rows' full output, for a hydrated conversation whose bridge copy kept
+  // previews. A row that opens collects its id here and the batch reads one
+  // conversation once: the path is the session file the renderer already holds,
+  // and the read re-verifies it inside the store.
+  ipcMain.handle('sessions:toolOutputs', async (_event, file: unknown, ids: unknown) => {
+    if (typeof file !== 'string' || !Array.isArray(ids)) return {}
+    const wanted = ids.filter((id): id is string => typeof id === 'string').slice(0, MAX_TOOL_OUTPUT_BATCH)
+    if (wanted.length === 0) return {}
+    return await readToolOutputs(
       file,
-      toolCallId,
+      wanted,
       resolveSessionRoots(settings.get().externalChatFolder)
     )
   })

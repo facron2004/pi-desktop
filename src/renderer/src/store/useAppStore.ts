@@ -1489,10 +1489,102 @@ export function getSessionAccessLru(): readonly string[] {
 }
 
 const hydrationInFlight = new Map<string, Promise<void>>()
-/** One fetch per tool row whose hydrated output was a preview, so it happens once. */
-const toolOutputRequests = new Map<string, Promise<void>>()
-/** Serializes the fetches of one conversation, so opening several rows reads one file scan at a time. */
-const toolOutputQueues = new Map<string, Promise<void>>()
+/**
+ * Tool rows of one conversation waiting for a single read of their session file.
+ *
+ * Rows that open together are read in one scan: a conversation can hold many
+ * previewed rows whose text lives in the same file, and reading the file once
+ * per row made reopening a large conversation pay per expanded row.
+ */
+interface ToolOutputBatch {
+  ids: Set<string>
+  hadTruncatedDetails: Map<string, boolean>
+  timer: ReturnType<typeof setTimeout> | undefined
+  flushing: boolean
+  apply: SetState | undefined
+}
+const toolOutputBatches = new Map<string, ToolOutputBatch>()
+/** How long a batch waits for the rows that open with it. */
+const TOOL_OUTPUT_BATCH_MS = 40
+
+function toolOutputBatchFor(key: string): ToolOutputBatch {
+  let batch = toolOutputBatches.get(key)
+  if (!batch) {
+    batch = {
+      ids: new Set(),
+      hadTruncatedDetails: new Map(),
+      timer: undefined,
+      flushing: false,
+      apply: undefined
+    }
+    toolOutputBatches.set(key, batch)
+  }
+  return batch
+}
+
+function scheduleToolOutputBatch(key: string): void {
+  const batch = toolOutputBatchFor(key)
+  if (batch.timer !== undefined || batch.flushing) return
+  batch.timer = setTimeout(() => {
+    batch.timer = undefined
+    void flushToolOutputBatch(key)
+  }, TOOL_OUTPUT_BATCH_MS)
+}
+
+/** Read every queued row of one conversation in one scan, then patch each row. */
+async function flushToolOutputBatch(key: string): Promise<void> {
+  const batch = toolOutputBatches.get(key)
+  if (!batch || batch.flushing || batch.ids.size === 0) return
+  const apply = batch.apply
+  if (!apply) return
+  const ids = [...batch.ids]
+  const detailsWereTruncated = new Map(batch.hadTruncatedDetails)
+  batch.ids.clear()
+  batch.hadTruncatedDetails.clear()
+  batch.flushing = true
+  try {
+    const found = await window.pi.sessions.toolOutputs(key, ids)
+    apply((state) => {
+      let items = state.items
+      for (const id of ids) {
+        const full = found[id]
+        if (!full) {
+          items = patchTool(items, id, { resultLoading: false, resultLoadFailed: true })
+          continue
+        }
+        const hadTruncatedDetails = detailsWereTruncated.get(id) === true
+        items = patchTool(items, id, {
+          result: full.text,
+          resultLoading: false,
+          resultLoadFailed: false,
+          // The main process bounds one read; a longer result keeps the mark with
+          // the length it really has, so the row can say so — and details it
+          // refused to carry keep their own mark so the page can retry.
+          resultTruncated:
+            full.totalChars > full.text.length || (hadTruncatedDetails && full.details === undefined),
+          resultChars: full.totalChars,
+          detailsTruncated: hadTruncatedDetails && full.details === undefined,
+          // The details carry the screenshot a `computer` row draws and the child
+          // transcripts a `subagent` task opens; the hydrated copy left them out,
+          // so the row fills in here.
+          ...(full.details === undefined ? {} : { details: full.details })
+        })
+      }
+      return { items }
+    })
+  } catch {
+    apply((state) => ({
+      items: ids.reduce(
+        (items, id) => patchTool(items, id, { resultLoading: false, resultLoadFailed: true }),
+        state.items
+      )
+    }))
+  } finally {
+    batch.flushing = false
+    if (batch.ids.size > 0) scheduleToolOutputBatch(key)
+    else toolOutputBatches.delete(key)
+  }
+}
 let pendingRewind: { sessionKey: string; error?: string } | undefined
 /** The same watch, for the command that takes an edit back. */
 let pendingUndoRewind: { sessionKey: string; error?: string } | undefined
@@ -3357,63 +3449,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     )
     if (!item || !item.resultTruncated || item.resultLoading) return
     if (item.resultLoadFailed && !options.retry) return
-    const hadTruncatedDetails = item.detailsTruncated === true
-    const requestKey = `${key}\0${toolCallId}`
-    const existing = toolOutputRequests.get(requestKey)
-    if (existing && !options.retry) return existing
-    const update = bindSet(set, get, key)
-    update((state) => ({
+    const batch = toolOutputBatchFor(key)
+    if (batch.ids.has(toolCallId)) return
+    batch.apply = bindSet(set, get, key)
+    batch.hadTruncatedDetails.set(toolCallId, item.detailsTruncated === true)
+    batch.ids.add(toolCallId)
+    batch.apply((state) => ({
       items: patchTool(state.items, toolCallId, { resultLoading: true, resultLoadFailed: false })
     }))
-    const fetchFull = async (): Promise<void> => {
-      try {
-        const full = await window.pi.sessions.toolOutput(key, toolCallId)
-        if (!full) {
-          update((state) => ({
-            items: patchTool(state.items, toolCallId, { resultLoading: false, resultLoadFailed: true })
-          }))
-          return
-        }
-        update((state) => ({
-          items: patchTool(state.items, toolCallId, {
-            result: full.text,
-            resultLoading: false,
-            resultLoadFailed: false,
-            // The main process bounds one fetch; a longer result keeps the mark
-            // with the length it really has, so the row can say so — and details
-            // it refused to carry keep their own mark so the page can retry.
-            resultTruncated:
-              full.totalChars > full.text.length || (hadTruncatedDetails && full.details === undefined),
-            resultChars: full.totalChars,
-            detailsTruncated: hadTruncatedDetails && full.details === undefined,
-            // The details carry the screenshot a `computer` row draws and the
-            // child transcripts a `subagent` task opens; the hydrated copy left
-            // them out, so the row fills in here.
-            ...(full.details === undefined ? {} : { details: full.details })
-          })
-        }))
-      } catch {
-        update((state) => ({
-          items: patchTool(state.items, toolCallId, { resultLoading: false, resultLoadFailed: true })
-        }))
-      }
-    }
-    // One file scan at a time per conversation: opening several previewed rows
-    // must not read the same 56 MB file several times at once, so the fetch is
-    // chained behind the conversation's previous one rather than started here.
-    const previous = toolOutputQueues.get(key) ?? Promise.resolve()
-    const work: Promise<void> = previous
-      .catch(() => undefined)
-      .then(fetchFull)
-      .finally(() => {
-        if (toolOutputRequests.get(requestKey) === work) toolOutputRequests.delete(requestKey)
-      })
-    toolOutputQueues.set(key, work)
-    void work.finally(() => {
-      if (toolOutputQueues.get(key) === work) toolOutputQueues.delete(key)
-    })
-    toolOutputRequests.set(requestKey, work)
-    return work
+    // Rows that open together share one read of the session file; the timer is
+    // the window that lets the rest of the rows join.
+    scheduleToolOutputBatch(key)
   },
 
   async renameSession(name: string) {

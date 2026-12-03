@@ -222,15 +222,19 @@ a subagent's child transcripts in `details.results[].messages` — and the
 transcript shows it only when the reader opens the row. Hydration therefore
 carries a preview: the first 16 KB of a tool result's text, no duplicated image
 block, no screenshot over 16 KB, and no child transcript.
-`ToolResultPanel` fetches the rest through `sessions:toolOutput` when the row is
+`ToolResultPanel` fetches the rest through `sessions:toolOutputs` when the row is
 opened (not only when "show more" is pressed — a screenshot-only row has no such
 control), and the subagent page asks for the same row when the reader opens a
 task; the store patches the same item (`result`, `details`) so the row fills in
-where it stands and queues one fetch at a time per conversation. **Live events
-are never shortened**: the stream is the conversation's truth, and this is only
-the copy a *reopened* conversation is given. `markTruncatedToolOutputs` in
-`lib/thread.ts` carries the mark and `scripts/perf/hydrate-payload.mjs` holds
-the counts in the gate.
+where it stands. **Rows that open together share one scan**: the store collects
+the ids of a conversation for 40 ms and sends them as one batch, because the
+rows' text lives in the same file and a read per row made a reopened
+conversation with several expanded rows pay for each one (16 rows on the largest
+real conversation: 1.5 s of reads against 191 ms). **Live events are never
+shortened**: the stream is the conversation's truth, and this is only the copy a
+*reopened* conversation is given. `markTruncatedToolOutputs` in
+`lib/thread.ts` carries the mark; `scripts/perf/hydrate-payload.mjs` and
+`scripts/perf/tool-output-batch.mjs` hold the counts in the gate.
 
 **A diff shows many lines, but its line links are one keyboard column.** When
 `onOpenLine` is set — an edit tool card, and the Inspector's change preview —

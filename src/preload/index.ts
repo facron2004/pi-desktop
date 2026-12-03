@@ -213,11 +213,11 @@ const bridge: PiDesktopBridge = {
     remove: (file: string): Promise<boolean> => ipcRenderer.invoke('sessions:remove', file),
     hydrate: (file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult> =>
       ipcRenderer.invoke('sessions:hydrate', file, scope),
-    toolOutput: (
+    toolOutputs: (
       file: string,
-      toolCallId: string
-    ): Promise<{ text: string; totalChars: number; details?: unknown } | null> =>
-      ipcRenderer.invoke('sessions:toolOutput', file, toolCallId),
+      toolCallIds: string[]
+    ): Promise<Record<string, { text: string; totalChars: number; details?: unknown }>> =>
+      ipcRenderer.invoke('sessions:toolOutputs', file, toolCallIds),
     rename: (file: string, name: string): Promise<boolean> =>
       ipcRenderer.invoke('sessions:rename', file, name),
     search: (query: string, limit?: number): Promise<SessionSearchHit[]> =>

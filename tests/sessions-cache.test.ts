@@ -29,6 +29,7 @@ import {
   getSessionMeta,
   getSessionPathCacheStats,
   getSessionVerificationStats,
+  getToolOutputStats,
   invalidateSessionCache,
   listSessions,
   openSessionFile,
@@ -40,6 +41,7 @@ import {
   readSessionHeadMessages,
   readSessionMessages,
   readToolOutput,
+  readToolOutputs,
   resolveSessionFilePath,
   searchSessions,
   truncateHydratedToolOutputs
@@ -822,6 +824,17 @@ test('a hydration keeps a preview of a long tool output, and the file keeps the 
     20,
     'the child transcript is read back'
   )
+  // The rows that open together share one scan of the conversation.
+  const scansBefore = getToolOutputStats().scans
+  const batch = await readToolOutputs(file, ['call-long', 'call-screen', 'call-child', 'call-missing'], [root])
+  assert.equal(getToolOutputStats().scans - scansBefore, 1, 'the batch read the conversation once')
+  assert.equal(batch['call-long']?.text, text)
+  assert.equal((batch['call-screen']?.details as { image?: { data?: string } })?.image?.data, screenshot)
+  assert.equal(
+    (batch['call-child']?.details as { results?: Array<{ messages?: unknown[] }> })?.results?.[0]?.messages?.length,
+    20
+  )
+  assert.equal('call-missing' in batch, false, 'an id the file does not hold is absent')
   assert.equal(await readToolOutput(path.join(parent, 'outside.jsonl'), 'call-long', [root]), null)
   assert.equal(await readToolOutput(file, 'call-that-does-not-exist', [root]), null)
 })

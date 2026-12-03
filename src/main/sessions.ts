@@ -2827,56 +2827,98 @@ export function truncateHydratedToolOutputs(
   return { messages: result, truncated }
 }
 
+/** How many tool-output reads have scanned a conversation file. */
+let toolOutputScans = 0
+
+export function getToolOutputStats(): { scans: number } {
+  return { scans: toolOutputScans }
+}
+
+export interface ToolOutputRecord {
+  text: string
+  totalChars: number
+  details?: unknown
+}
+
 /**
- * Read one tool result's full text (and its details, for a screenshot) back
- * from a session file.
+ * Read several tool results' full text (and their details) back from one
+ * session file, in one scan.
  *
- * Used when a reader opens a row whose hydrated copy was a preview. The path
- * comes from the renderer, so it goes through the full gate; the scan skips
- * records that cannot hold the id before it parses anything.
+ * Used when a reader opens rows whose hydrated copy was a preview. The path
+ * comes from the renderer, so it goes through the full gate; a combined prefilter
+ * skips records that cannot name any wanted id before it parses anything, and
+ * the scan stops once every id is found.
  */
-export async function readToolOutput(
+export async function readToolOutputs(
   file: string,
-  toolCallId: string,
+  toolCallIds: readonly string[],
   sessionRoots: readonly string[] = resolveSessionRoots()
-): Promise<{ text: string; totalChars: number; details?: unknown } | null> {
-  if (typeof toolCallId !== 'string' || !toolCallId || toolCallId.length > 200) return null
+): Promise<Record<string, ToolOutputRecord>> {
+  const wanted = new Set(
+    toolCallIds.filter(
+      (id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200
+    )
+  )
+  if (wanted.size === 0) return {}
   const opened = await openSessionFile(file, sessionRoots)
-  if (!opened) return null
+  if (!opened) return {}
   try {
     const stats = await opened.handle.stat()
-    let text: string | undefined
-    let details: unknown
+    // One pass per line instead of one substring search per wanted id.
+    const matcher = new RegExp(
+      [...wanted].map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+    )
+    const found = new Map<string, ToolOutputRecord>()
+    toolOutputScans += 1
     for await (const raw of readJsonlLines(opened.target, stats.size, 0, false, opened.handle)) {
-      if (!raw.includes(toolCallId)) continue
+      if (!matcher.test(raw)) continue
       try {
         const record = JSON.parse(raw) as {
           type?: string
           message?: { role?: string; toolCallId?: string; content?: unknown; details?: unknown }
         }
         if (record?.type !== 'message' || record.message?.role !== 'toolResult') continue
-        if (record.message.toolCallId !== toolCallId) continue
-        text = extractText(record.message.content)
-        details = record.message.details
+        const id = record.message.toolCallId
+        if (typeof id !== 'string' || !wanted.has(id) || found.has(id)) continue
+        const text = extractText(record.message.content)
+        const details = record.message.details
+        const carried =
+          details !== undefined && Buffer.byteLength(JSON.stringify(details), 'utf8') <= MAX_TOOL_DETAILS_BYTES
+            ? details
+            : undefined
+        found.set(id, {
+          text: text.slice(0, MAX_TOOL_OUTPUT_CHARS),
+          totalChars: text.length,
+          ...(carried === undefined ? {} : { details: carried })
+        })
+        if (found.size === wanted.size) break
       } catch {
         /* a torn line is not the result */
       }
     }
-    if (text === undefined) return null
-    const carried =
-      details !== undefined && Buffer.byteLength(JSON.stringify(details), 'utf8') <= MAX_TOOL_DETAILS_BYTES
-        ? details
-        : undefined
-    return {
-      text: text.slice(0, MAX_TOOL_OUTPUT_CHARS),
-      totalChars: text.length,
-      ...(carried === undefined ? {} : { details: carried })
-    }
+    return Object.fromEntries(found)
   } catch {
-    return null
+    return {}
   } finally {
     await opened.handle.close().catch(() => {})
   }
+}
+
+/**
+ * Read one tool result's full text (and its details, for a screenshot) back
+ * from a session file.
+ *
+ * The single-row door; a row that opens on its own uses it, and the batching
+ * door above is the same read for several rows.
+ */
+export async function readToolOutput(
+  file: string,
+  toolCallId: string,
+  sessionRoots: readonly string[] = resolveSessionRoots()
+): Promise<ToolOutputRecord | null> {
+  if (typeof toolCallId !== 'string' || !toolCallId || toolCallId.length > 200) return null
+  const found = await readToolOutputs(file, [toolCallId], sessionRoots)
+  return found[toolCallId] ?? null
 }
 
 export async function readSessionMessages(

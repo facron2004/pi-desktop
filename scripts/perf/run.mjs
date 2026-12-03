@@ -183,6 +183,20 @@ const CHECKS = [
     }
   },
   {
+    name: 'tool-output-batch',
+    script: 'tool-output-batch.mjs',
+    budget: 'the rows that open together read their session file once, and every row is the recorded text',
+    baseline: '12 expanded rows read once (18 ms) instead of 12 times (140 ms, 8x), every text exact',
+    check: (data) => {
+      if (data.turns === undefined) return 'the batch case did not run'
+      if (data.singleScans !== data.turns) return `the single door scanned ${data.singleScans} times`
+      if (data.batchScans !== 1) return `the batch scanned ${data.batchScans} times`
+      if (data.batchMatch !== true) return 'the batch did not return every recorded text'
+      if (data.missingIds !== 0) return 'an id the file does not hold came back'
+      return data.speedup >= 3 ? null : `${data.speedup}x`
+    }
+  },
+  {
     name: 'mirror-stream',
     script: 'mirror-stream.mjs',
     budget: 'the live answer is joined when a reader asks, not on every delta',

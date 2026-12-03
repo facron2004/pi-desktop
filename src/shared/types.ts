@@ -1631,17 +1631,19 @@ export interface PiDesktopBridge {
     /** Active-branch messages and whether disk history was bounded. Does not start Pi. */
     hydrate(file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult>
     /**
-     * One tool result's full text and details, for a row whose hydrated copy
-     * was a preview (or whose screenshot was left out).
+     * Tool rows' full output, for a hydrated conversation whose bridge copy kept
+     * previews.
      *
-     * Both are bounded in the main process; `totalChars` says how long the
-     * recorded result actually is, so the panel can say when it is showing all
-     * of it.
+     * The rows of one conversation that open together are read in one scan; the
+     * answer is keyed by tool-call id and omits the ids the file does not hold.
+     * Both text and details are bounded in the main process; `totalChars` says
+     * how long the recorded result actually is, so the panel can say when it is
+     * showing all of it.
      */
-    toolOutput(
+    toolOutputs(
       file: string,
-      toolCallId: string
-    ): Promise<{ text: string; totalChars: number; details?: unknown } | null>
+      toolCallIds: string[]
+    ): Promise<Record<string, { text: string; totalChars: number; details?: unknown }>>
     /** Name a conversation. A hot one is renamed in its own process. */
     rename(file: string, name: string): Promise<boolean>
     /** Search conversation text on disk within the sidebar's archive filter. */

@@ -34,6 +34,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | the Usage page on a launch, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | **20x** |
 | a launch's content search over a 40-file sidecar library | 617 ms (builds) | **110 ms** | **5.6x** |
 | reopening a conversation — the bridge copy, 56 MB source | 23.8 MB | **0.2 MB** | **112x** |
+| reopening it with 16 rows expanded — their full output | 1 536 ms (16 reads) | **191 ms** (1 read) | **8.1x** |
 | the change graph's read, 50 000 commits | 803–1 352 ms | **257–604 ms** | **2.2–3.1x** |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
@@ -422,6 +423,27 @@ with one screenshot, one subagent child transcript and 20 long results: 9.1 MB
 of messages ship as 295 KB (31.6x), every long result is marked, and the fetched
 text, screenshot and child transcript are exactly the recorded ones
 (37 / 40 / 55 ms). The gate holds the counts.
+
+### The rows that open together read the conversation once
+
+The previews make reopening cheap, but a reader who had rows expanded before —
+`lib/view-state.ts` remembers them — opens several at once, and each row used to
+ask for its own full read of the same file. The batch is one scan for all of
+them: `sessions:toolOutputs` takes the conversation and a list of tool-call ids,
+the main process scans the file once, stops when every id is found, and answers a
+map. The store collects the rows that open inside a 40 ms window, starts them all
+with a loading mark, and patches each row when the map arrives.
+
+| real library, one conversation | source | previewed rows | one read per row | one batch | |
+| --- | --- | --- | --- | --- | --- |
+| the largest | 56 MB | 16 | 1 536 ms | **191 ms** | 8.1x |
+| another | 32 MB | 30 | 974 ms | **117 ms** | 8.3x |
+| another | 30 MB | 24 | 624 ms | **113 ms** | 5.5x |
+
+Instrument: `scripts/perf/tool-output-batch.mjs` builds a 5.7 MB conversation
+with 12 long results and measures both doors: 12 scans and 140 ms against
+**1 scan and 18 ms** (8x), every text the recorded one, and an id the file does
+not hold simply absent from the map. The gate holds the counts.
 
 ### The sidebar's content search
 
@@ -922,6 +944,7 @@ times the measured headroom where only a number can be measured:
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
 | `hydrate-payload` | a reopened conversation carries a preview of every long tool output, and the full text is read back exactly | every long result previewed (20 of 20), at least 8x smaller (31x), and the fetched text is the recorded one |
+| `tool-output-batch` | the rows that open together read their conversation once, and every row is the recorded text | 1 scan for 12 rows against 12 (8x), every text exact, an unknown id absent |
 | `search-index-launch` | a launch's content search scans no conversation its sidecars already hold, and returns exactly the direct scan's hits | 0 conversations scanned (110 ms against 617 ms while building) |
 
 One more gate runs beside them, in the `ui` job that already builds the app:
@@ -968,6 +991,7 @@ node scripts/perf/change-graph.mjs     # what the change graph's read asks git, 
 node scripts/perf/usage-index.mjs      # the Usage page, and the index a launch reads back
 node scripts/perf/search-index-launch.mjs # a launch's content search over its sidecars
 node scripts/perf/hydrate-payload.mjs   # a reopened conversation's bridge copy, and the fetch back
+node scripts/perf/tool-output-batch.mjs # expanded rows: one read of the conversation against one per row
 ```
 
 These need a build, a display, or a quiet machine, so they stay out of the
