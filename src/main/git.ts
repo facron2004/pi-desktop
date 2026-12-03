@@ -1093,7 +1093,89 @@ function capText(text: string): { text: string; truncated: boolean } {
  * the thread already uses for tool edits. Keeping it to two strings also means
  * the diff looks the same whether the change came from Pi or from an editor.
  */
+/**
+ * One file's worktree diff, kept while HEAD, the index and the file are unchanged.
+ *
+ * A file's diff depends on three things: the commit HEAD names, the index (a staged
+ * edit changes it) and the file on disk. Their state is three `lstat`s, so a panel
+ * that asks again — after a tab switch remounted it, or the Inspector asks for the
+ * file the Review page already read — is answered without starting git. Only a
+ * reading that succeeded is kept: a transient failure has to be asked again.
+ */
+interface FileDiffCacheEntry {
+  signature: string
+  bytes: number
+  value: GitFileDiff
+}
+const MAX_CACHED_FILE_DIFFS = 24
+const MAX_CACHED_FILE_DIFF_BYTES = 8 * 1024 * 1024
+const fileDiffCache = new Map<string, FileDiffCacheEntry>()
+let fileDiffCacheBytes = 0
+
+/** HEAD's commit, the index and the file: what a worktree diff depends on. */
+async function diffSignature(gitDir: string, root: string, filePath: string): Promise<string> {
+  const parts = [await headCommitFromFiles(gitDir).then((head) => head ?? 'no-head')]
+  const index = await refState(gitDir, 'index')
+  parts.push(index)
+  const target = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath)
+  try {
+    const stats = await lstat(target)
+    parts.push(`file:${stats.mtimeMs}:${stats.size}`)
+  } catch {
+    parts.push('file:missing')
+  }
+  return parts.join('|')
+}
+
+function readFileDiffCache(key: string, signature: string): GitFileDiff | undefined {
+  const entry = fileDiffCache.get(key)
+  if (!entry || entry.signature !== signature) return undefined
+  fileDiffCache.delete(key)
+  fileDiffCache.set(key, entry)
+  gitCachedReads += 1
+  return entry.value
+}
+
+function writeFileDiffCache(key: string, signature: string, value: GitFileDiff): void {
+  const bytes = value.oldText.length + value.newText.length + 256
+  fileDiffCache.delete(key)
+  fileDiffCache.set(key, { signature, bytes, value })
+  fileDiffCacheBytes += bytes
+  while (fileDiffCache.size > MAX_CACHED_FILE_DIFFS || fileDiffCacheBytes > MAX_CACHED_FILE_DIFF_BYTES) {
+    const oldest = fileDiffCache.keys().next()
+    if (oldest.done) break
+    const entry = fileDiffCache.get(oldest.value)
+    fileDiffCache.delete(oldest.value)
+    fileDiffCacheBytes -= entry?.bytes ?? 0
+  }
+}
+
 export async function readFileDiff(root: string, filePath: string): Promise<GitFileDiff> {
+  if (!root || !filePath) {
+    return {
+      path: filePath,
+      status: '',
+      untracked: false,
+      oldText: '',
+      newText: '',
+      binary: false,
+      truncated: false,
+      error: 'No file was given.'
+    }
+  }
+  const key = `${repoCacheKey(root)}\u0000${filePath}`
+  const gitDir = await gitDirectoryFor(root)
+  const signature = gitDir ? await diffSignature(gitDir, root, filePath) : ''
+  if (gitDir) {
+    const cached = readFileDiffCache(key, signature)
+    if (cached) return cached
+  }
+  const value = await readFileDiffNow(root, filePath)
+  if (gitDir && signature && !value.error) writeFileDiffCache(key, signature, value)
+  return value
+}
+
+async function readFileDiffNow(root: string, filePath: string): Promise<GitFileDiff> {
   const blank: GitFileDiff = {
     path: filePath,
     status: '',
@@ -1106,8 +1188,11 @@ export async function readFileDiff(root: string, filePath: string): Promise<GitF
   if (!root || !filePath) return { ...blank, error: 'No file was given.' }
   const target = insideWorkTree(root, filePath)
   if (!target) return { ...blank, error: 'The file is outside the project.' }
+  // git answers about paths inside the repository: an absolute path is converted
+  // here, so a caller that hands one over still gets both sides of the diff.
+  const relative = path.relative(path.resolve(root), target).split(path.sep).join('/')
 
-  const status = await gitLiteralPathspecs(root, ['status', '--porcelain=v1', '-z', '--', filePath])
+  const status = await gitLiteralPathspecs(root, ['status', '--porcelain=v1', '-z', '--', relative])
   if (status.code !== 0) {
     return {
       ...blank,
@@ -1127,12 +1212,12 @@ export async function readFileDiff(root: string, filePath: string): Promise<GitF
         error: cleanError(wholeStatus.stderr) || 'Could not read git status.'
       }
     }
-    entry = parsePorcelain(wholeStatus.stdout).find((file) => file.path === filePath) ?? entry
+    entry = parsePorcelain(wholeStatus.stdout).find((file) => file.path === relative) ?? entry
   }
   const letters = entry ? `${entry.index}${entry.worktree}` : ' M'
   const untracked = entry?.untracked ?? letters === '??'
   // A renamed file's old content lives under the old path in HEAD.
-  const oldPath = entry?.oldPath ?? filePath
+  const oldPath = entry?.oldPath ?? relative
 
   // The old side comes from HEAD; a file that was never committed has none.
   let oldText = ''
@@ -1161,7 +1246,7 @@ export async function readFileDiff(root: string, filePath: string): Promise<GitF
   // The new side comes from disk; a deleted file has none.
   let newText = ''
   let newTruncated = false
-  const working = await readWorktreeFile(root, filePath, MAX_DIFF_FILE_BYTES)
+  const working = await readWorktreeFile(root, relative, MAX_DIFF_FILE_BYTES)
   if (working) {
     if (working.size > MAX_DIFF_FILE_BYTES) {
       binary = true

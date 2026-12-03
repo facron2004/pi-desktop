@@ -287,6 +287,25 @@ const CHECKS = [
     }
   },
   {
+    name: 'file-diff',
+    script: 'file-diff.mjs',
+    budget: 'one changed file\'s diff starts git the first time and none after; an edit or a stage reads again',
+    baseline: '2 processes (358 ms) once and 0 (2 ms) after; an untracked file 1 then 0; an edit and a stage each start 2',
+    check: (data) => {
+      if (!data.first) return 'the diff case did not run'
+      if (data.first.oldLines < 30) return `the old side has ${data.first.oldLines} lines, not the committed 30`
+      if (data.again?.spawns !== 0) return `asking again started ${data.again?.spawns} git processes`
+      if (data.untrackedAgain?.spawns !== 0) {
+        return `asking again for the untracked file started ${data.untrackedAgain?.spawns} git processes`
+      }
+      if (data.same?.again !== true) return 'the kept reading differs from the first one'
+      if (data.same?.untrackedAgain !== true) return 'the kept untracked reading differs from the first one'
+      if (!(data.edited?.spawns > 0)) return 'an edited file was answered from a stale reading'
+      if (!(data.staged?.spawns > 0)) return 'a staged file was answered from a stale reading'
+      return null
+    }
+  },
+  {
     name: 'commit-read',
     script: 'commit-read.mjs',
     budget: 'opening a commit starts git processes the first time and none after, and the kept reading is identical',

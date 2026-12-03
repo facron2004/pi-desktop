@@ -53,6 +53,7 @@ const suites = [
   'context-reading.test.ts',
   'git-status.test.ts',
   'git-history-cache.test.ts',
+  'git-diff-cache.test.ts',
   'git-log.test.ts',
   'diff-fold.test.ts',
   'session-rail.test.ts',

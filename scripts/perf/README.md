@@ -29,6 +29,7 @@ nobody can run is not an instrument.
 | `tool-output-batch.mjs` | rows that open together asking for their full output | one scan for the batch against one per row, and whether every text is the recorded one |
 | `change-graph.mjs` | what the change graph's read asks git, and what it costs against a topological read | the whole-history order flags it passes (none), the git commands in flight at once, and the ratio |
 | `commit-read.mjs` | opening one commit in the history, twice | the git processes each read starts (the first starts what it needs, the second none) and that both readings are identical |
+| `file-diff.mjs` | one changed file's diff, twice, then after an edit and after a stage | the git processes each read starts, and that a kept reading is identical |
 | `remote-stream.mjs` | the phone's own markdown component over a growing answer | ms per answer size |
 | `boot-window.mjs` | the launch, in four stages, over three launches | the hand-off, in ms and relative to the machine |
 | `long-session.mjs` | a 400-turn conversation | **DOM node counts** (deterministic; runs in the `ui` CI job) |

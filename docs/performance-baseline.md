@@ -70,6 +70,7 @@ of counts, and the index a listing builds is now remembered across launches.
 | the change graph's read, 50 000 commits | 803–1 352 ms | **257–604 ms** | **2.2–3.1x** |
 | re-opening the commit history / the log (refs unchanged) | 185–320 ms | **2–19 ms, 0 git processes** | **40–100x** |
 | re-opening a commit in the history (immutable) | 336–857 ms, 3–4 processes | **0 ms, 0 processes** | **∞** |
+| re-opening a changed file's diff (nothing changed since) | 358 ms, 2 processes | **2 ms, 0 processes** | **∞** |
 
 The launch row is the one to watch: it is what the splash screen waits on, and
 it is the path a reader feels first. The instrument that holds it is
@@ -1134,6 +1135,30 @@ Instrument: `scripts/perf/commit-read.mjs` (a fixture repository; the counts are
 the gate — the first read starts what it needs, the second starts nothing, and both
 answer the same rows). `tests/git-history-cache.test.ts` pins it.
 
+**A file's worktree diff is kept while HEAD, the index and the file are unchanged.**
+The Inspector and the Review page both ask for the diff of a changed file, and a
+tab switch remounts the page that asked: the reading costs `git status -- <file>`
+and `git show HEAD:<path>` — two processes, 150–200 ms each on this machine — for a
+file nobody changed. The reading is now kept in the main process under a signature
+of the three things it depends on (HEAD's commit, the index and the file's
+mtime/size — three `lstat`s), and only a reading that succeeded is kept.
+
+| one changed file's diff | reading |
+| --- | --- |
+| the first time | 2 processes, 358 ms |
+| a panel that opens again | **0 processes, 2 ms** |
+| a file git does not track yet | 1 process, 185 ms → **0, 2 ms** |
+| after an edit / after `git add` | 2 processes (the signature moved) |
+| after a commit | 2 processes (HEAD moved) |
+
+The same pass fixed a latent bug: an absolute path was handed to git as
+`HEAD:C:/…` and the old side came back empty, so a caller outside the status list
+saw a diff of one side. The path is now converted to the repository-relative form
+git expects.
+
+Instrument: `scripts/perf/file-diff.mjs` (a fixture repository: counts on the first
+read, the second, an edit and a stage). `tests/git-diff-cache.test.ts` pins it.
+
 Instrument: `scripts/perf/change-graph.mjs` — the real `readChangeGraph` against
 the shape it refuses (the same window with `--topo-order`, then the labels, one
 after the other), in alternating rounds. It holds **counts** where counts are
@@ -1208,6 +1233,7 @@ times the measured headroom where only a number can be measured:
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
 | `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (25 ms with the parallel candidate scan), and 0 files read by a later query (8 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
+| `file-diff` | one changed file's diff | the first read starts git, a second read of an unchanged file starts none, and an edit or a stage reads again (2 processes / 358 ms once, 0 / 2 ms after) |
 | `commit-read` | opening a commit in the history | the first read starts the git processes it needs, re-opening it starts none, and the kept reading is identical (3 processes / 336 ms once, 0 / 0 ms after; a file inside it 4 then 0) |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
