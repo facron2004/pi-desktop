@@ -9,7 +9,7 @@
   width: max-content;
   max-width: 100%;
   /* Keep the caption clear of the composer and the window edge. */
-  margin: var(--sp-1) auto;
+  margin: var(--sp-2) auto;
   gap: var(--sp-1);
   /* One line at any normal width. The wrap is the fallback for a window too
      narrow to hold the four readings: wrapping a reading is better than
@@ -30,31 +30,31 @@
    focus ring lands on the group rather than on each number. A shared height
    and centre alignment keep the digits, the separator and the ring on one
    line instead of mixing baselines with a taller icon. The height is the
-   caption's own line box, so nothing sets a second row's baseline. */
+   caption's own line box, so nothing sets a second row's baseline.
+
+   The two readings inside a control keep the tight gap and are separated by
+   the dot, so a reading never sits a transcription's-width away from the one
+   beside it: the summary control used to space its pair by `--sp-3`, which
+   printed "226K  58.2%" as two unrelated columns. */
 .usage-bar__control {
   display: inline-flex;
   align-items: center;
   height: var(--usage-control-height);
   min-width: 0;
-  gap: var(--sp-3);
+  gap: var(--sp-1);
   padding: 0 var(--sp-1);
   border-radius: var(--r-sm);
   background: transparent;
   color: inherit;
   white-space: nowrap;
+  cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-.usage-bar__summary {
-  gap: var(--sp-3);
-}
-
-/* The dot here is a separator, not a reading of its own: it takes half a
-   reading's gap on each side, so "40步 · 111.2 tok/s" reads as one phrase
-   instead of three separate ones. The summary control has no dot — its two
-   readings keep the wider gap. */
-.usage-bar__generation {
-  gap: var(--sp-1);
+/* A separator, not a reading of its own: fainter than the numbers on either
+   side, so "8 steps · 111.2 tok/s" reads as one phrase instead of three. */
+.usage-bar__dot {
+  color: var(--text-faint);
 }
 
 .usage-bar__control:hover,
@@ -70,13 +70,23 @@
   min-width: 0;
 }
 
+/* Two tiers, not three: a glyph is a label, the number beside it is the
+   reading. Every mark on the line takes `--text-faint` and the values take
+   `--text-secondary`, so the eye lands on the figures. */
 .usage-bar__icon {
   flex: 0 0 auto;
   width: calc(12px * var(--font-scale, 1));
   height: calc(12px * var(--font-scale, 1));
+  color: var(--text-faint);
 }
 
 .usage-bar__label {
+  color: var(--text-faint);
+}
+
+/* A reading with no value yet: the same faint ink as a label, so "— tok/s"
+   says "not measured" instead of looking like a missing number. */
+.usage-bar__none {
   color: var(--text-faint);
 }
 
@@ -109,6 +119,17 @@
 .usage-bar .context-ring__svg {
   width: calc(12px * var(--font-scale, 1));
   height: calc(12px * var(--font-scale, 1));
+}
+
+/* The arc is drawn in a 20-unit box and shown at 12px here, so its 2.4-unit
+   stroke lands at 1.44px — half again the 1px a lucide glyph paints at this
+   size, which made the ring the heaviest mark on the line and its neighbours
+   look like hairlines. At 1.9 units the arc paints the same weight as the two
+   glyphs beside it; the 20px face it draws at in the context panel is
+   untouched. */
+.usage-bar .context-ring__track,
+.usage-bar .context-ring__value {
+  stroke-width: 1.9;
 }
 
 /* ---- popovers ---------------------------------------------------------- */

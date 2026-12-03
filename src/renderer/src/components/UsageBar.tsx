@@ -1,4 +1,4 @@
-import { Database, Gauge } from 'lucide-react'
+import { Activity, Sigma, Zap } from 'lucide-react'
 import { memo, useMemo } from 'react'
 import { useAppStore, type AppStore } from '../store/useAppStore'
 import { readSessionViewSlice, useConversationScope, type SessionViewSlice } from '../lib/conversation-scope'
@@ -106,10 +106,27 @@ function usageMetricsSignature(slice: SessionViewSlice, state: AppStore): string
  * Session statistics and usage are separate controls because they describe
  * different scopes. Their order follows the status line in the reference UI.
  *
+ * Each control wears one glyph, and it is the same drawing as the title of the
+ * card it opens — the mark on a trigger and the mark on the panel are one
+ * vocabulary, the way a tool row and its question card share one. A reading
+ * that is a different *kind* from its sibling (the rate, beside the counts)
+ * carries a glyph of its own, so the number is labelled where it stands.
+ *
+ * Every face here was picked by looking at it at 12px, not at 24: `Gauge`,
+ * `Database`, `Coins` and `Rabbit` all collapse there (a dial becomes a
+ * broken circle, a cylinder three ridges, two coins one blob), while
+ * `Activity`, `Zap` and `Sigma` are single strokes that stay legible. `Sigma`
+ * is the total the token figure is; `Hash` before it read as a hashtag, which
+ * names nothing.
+ *
  * It is a running summary of the conversation: the counts and tokens are
  * printed while a turn is still going, because the reader comparing a long run
- * should not lose the figures they were watching. The context ring is the live
- * gauge of the window the next prompt has to fit in.
+ * should not lose the figures they were watching. The speed reading keeps its
+ * slot when no rate has been measured yet and prints "— tok/s": the unit is
+ * what stops the dash being read as a stray separator, and keeping the slot is
+ * what stops the centred line jumping sideways when the first rate arrives.
+ * The context ring is the live gauge of the window the next prompt has to fit
+ * in.
  *
  * Every value is derived by `lib/session-metrics.ts`; nothing here is stored.
  */
@@ -173,17 +190,22 @@ export const UsageBar = memo(function UsageBar({
             onClick={toggle}
           >
             <span className="usage-bar__item" title={t('Session statistics')}>
-              <Gauge className="usage-bar__icon" size={12} aria-hidden="true" />
+              <Activity className="usage-bar__icon" size={12} aria-hidden="true" />
               {countLabel}
             </span>
-            <span aria-hidden="true">·</span>
-            <span title={t('Output tokens per second')}>
+            <span className="usage-bar__dot" aria-hidden="true">·</span>
+            <span className="usage-bar__item" title={t('Output tokens per second')}>
+              <Zap className="usage-bar__icon" size={12} aria-hidden="true" />
               {metrics.tps !== null ? (
                 <>
                   <strong>{metrics.tps.toLocaleString()}</strong> {t('tok/s')}
                 </>
               ) : (
-                <strong>—</strong>
+                // The slot is kept, and the unit with it: a bare "—" after the
+                // separator read as a second separator, and dropping the whole
+                // reading would shift the centred line sideways the moment a
+                // run reports its first rate.
+                <span className="usage-bar__none">— {t('tok/s')}</span>
               )}
             </span>
           </button>
@@ -208,12 +230,13 @@ export const UsageBar = memo(function UsageBar({
             onClick={toggle}
           >
             <span className="usage-bar__item" title={t('Tokens used in this conversation')}>
-              <Database className="usage-bar__icon" size={12} aria-hidden="true" />
+              <Sigma className="usage-bar__icon" size={12} aria-hidden="true" />
               <span className="usage-bar__label">{t('Tokens')}</span>
               <strong>{formatTokens(metrics.totalTokens)}</strong>
             </span>
+            <span className="usage-bar__dot" aria-hidden="true">·</span>
             <span className="usage-bar__item" title={t('Cache hit rate')}>
-              <span className="usage-bar__label">{t('Cache hit rate')}</span>
+              <span className="usage-bar__label">{t('Cache')}</span>
               <strong>
                 {metrics.cacheHitPercent !== null ? `${metrics.cacheHitPercent}%` : '—'}
               </strong>

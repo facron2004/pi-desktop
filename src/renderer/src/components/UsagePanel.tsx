@@ -1,4 +1,4 @@
-import { Database, Gauge } from 'lucide-react'
+import { Activity, Sigma } from 'lucide-react'
 import { useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import { formatDuration, formatExactTokens } from '../lib/format'
@@ -31,7 +31,7 @@ export function UsagePanel({
       <div className="usage-panel__rows" role="group" aria-label={t('Token usage')}>
         <div className="usage-panel__row usage-panel__row--strong">
           <span className="usage-panel__title">
-            <Database size={14} aria-hidden="true" />
+            <Sigma size={14} aria-hidden="true" />
             {t('Token usage')}
           </span>
           <span
@@ -91,7 +91,7 @@ export function GenerationPanel({ metrics }: { metrics: SessionMetrics }) {
       >
         <div className="usage-panel__row usage-panel__row--strong">
           <span className="usage-panel__title">
-            <Gauge size={14} aria-hidden="true" />
+            <Activity size={14} aria-hidden="true" />
             {t('Session statistics')}
           </span>
           <span>{countLabel}</span>

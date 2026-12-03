@@ -28,6 +28,54 @@ test('the usage line keeps its readings while a run is live', () => {
   assert.match(bar, /<ContextRing sessionKey=\{sessionKey\} \/>/, 'the live window ring is missing')
 })
 
+test('each reading wears the glyph of the card it opens', () => {
+  const bar = read('src/renderer/src/components/UsageBar.tsx')
+  const panel = read('src/renderer/src/components/UsagePanel.tsx')
+  // Three marks: one per control, plus the rate reading inside the first —
+  // turns/steps and tok/s are different kinds of figure, so each is labelled.
+  assert.equal(
+    (bar.match(/className="usage-bar__icon"/g) ?? []).length,
+    3,
+    'the bar no longer wears one glyph per control plus one on the rate'
+  )
+  // A control's mark is also the title glyph of its card: a trigger and its
+  // panel are one vocabulary.
+  for (const glyph of ['Activity', 'Sigma']) {
+    assert.match(bar, new RegExp(`<${glyph} className="usage-bar__icon"`), `${glyph} is not a bar mark`)
+    assert.match(panel, new RegExp(`<${glyph} size=\\{14\\}`), `${glyph} is not a card's title mark`)
+  }
+  // The rate's own glyph labels a reading, not a card, so only the bar wears it.
+  assert.match(bar, /<Zap className="usage-bar__icon"/, 'the rate lost its glyph')
+  assert.doesNotMatch(panel, /\bZap\b/, 'the rate glyph leaked into a card title')
+  // None of these survive a 12px box: a dial reads as a broken circle, a
+  // cylinder as three ridges, a hashtag names nothing.
+  assert.doesNotMatch(bar, /import \{[^}]*\b(Gauge|Database|Hash)\b/, 'a glyph that blurs at 12px is back in the bar')
+})
+
+test('an unmeasured rate keeps its slot and its unit', () => {
+  const bar = read('src/renderer/src/components/UsageBar.tsx')
+  const css = read('src/renderer/src/styles/usage-bar.css')
+  // "· —" alone read as a second separator, and removing the reading shifted
+  // the centred line the moment a run reported its first rate. The dash now
+  // carries its unit, in the faint ink a label takes.
+  assert.match(bar, /metrics\.tps !== null/, 'the speed reading is no longer conditional on a measurement')
+  assert.match(
+    bar,
+    /className="usage-bar__none">— \{t\('tok\/s'\)\}<\/span>/,
+    'an unmeasured rate no longer prints its unit beside the dash'
+  )
+  assert.match(
+    css,
+    /\.usage-bar__none \{\s*color: var\(--text-faint\);?\s*\}/,
+    'the empty reading does not take the label ink'
+  )
+  assert.equal(
+    (bar.match(/className="usage-bar__dot"/g) ?? []).length,
+    2,
+    'the two controls do not each separate their readings with a dot'
+  )
+})
+
 test('an interjection always steers the running turn', () => {
   const composer = read('src/renderer/src/components/Composer.tsx')
   assert.match(composer, /const kind: QueueKind = 'steer'/, 'the composer no longer steers every prompt')
