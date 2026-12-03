@@ -20,6 +20,10 @@ const realRoot = path.resolve(here, '..', '..')
 const out = path.join(realRoot, 'output', 'audit')
 const electron = require(path.join(realRoot, 'node_modules', 'electron'))
 
+// `output/` is ignored by Git, so a fresh checkout — the CI runner, or a
+// colleague's clone — has no `output/audit` to put the profile in. Create it:
+// the gate runs in CI, and a missing scratch directory is not a result.
+mkdirSync(out, { recursive: true })
 const profile = mkdtempSync(path.join(out, 'long-session-'))
 const workspace = path.join(profile, 'workspace')
 const agent = path.join(profile, 'home', '.pi', 'agent')
