@@ -310,7 +310,18 @@ test('#80-1..5: --accent-text token, split diff scroll, overlay dialog focus, tr
   assert.match(globalCss, /\.md-file-link \{[\s\S]{0,160}?color: var\(--accent-text\);/)
   assert.match(globalCss, /\.diff__split \{\s*display: grid;\s*grid-template-columns: minmax\(280px, 1fr\) minmax\(280px, 1fr\);/)
   assert.match(globalCss, /\.diff__side \.diff__code \{[\s\S]{0,140}?padding: 0 var\(--sp-2\);[\s\S]{0,60}?white-space: pre;[\s\S]{0,60}?word-break: normal;/)
-  assert.match(globalCss, /@container tool-panel \(max-width: 560px\) \{[\s\S]{0,240}?\.change-workspace__files/)
+  // The changed-files column sits beside the diff at every panel width: it
+  // used to stack under it below 560px, which put the list out of sight below
+  // the fold. A narrow panel shrinks the column instead.
+  assert.match(
+    globalCss,
+    /\.change-workspace__files \{[\s\S]{0,300}?border-left: 1px solid var\(--border-subtle\);/
+  )
+  assert.doesNotMatch(
+    globalCss,
+    /@container tool-panel \(max-width: 560px\)/,
+    'the changed-files column was stacked under the diff again'
+  )
   assert.match(globalCss, /\.tool-panel__resizer:focus-visible::after \{\s*background: var\(--accent\);/)
   assert.match(globalCss, /\.tool-panel__resizer:focus-visible \{\s*outline: none;/)
   assert.match(globalCss, /\.tool-panel--overlay:focus:not\(:focus-visible\) \{\s*outline: none;/)

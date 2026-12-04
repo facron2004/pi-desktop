@@ -10952,6 +10952,10 @@ button:focus-visible,
   min-height: 0;
 }
 
+/* The changed-file column stays beside the diff at every panel width: the page
+   is read as pick-on-the-right, read-on-the-left. A narrow panel shrinks the
+   column (`min(220px, 45%)`) rather than stacking it under the diff, which
+   pushed the file list out of sight below the fold. */
 .change-workspace__files {
   display: flex;
   flex: 0 0 min(220px, 45%);
@@ -11150,18 +11154,5 @@ button:focus-visible,
 
   .change-preview__name {
     flex: 1 1 auto;
-  }
-}
-
-@container tool-panel (max-width: 560px) {
-  .change-workspace {
-    flex-direction: column;
-  }
-
-  .change-workspace__files {
-    flex: 0 0 auto;
-    max-height: 168px;
-    border-left: 0;
-    border-top: 1px solid var(--border-subtle);
   }
 }
