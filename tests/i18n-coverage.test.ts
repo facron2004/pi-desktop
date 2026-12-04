@@ -320,3 +320,61 @@ test('Wave 3 dynamic patterns and shared static keys translate in zh-CN', () => 
     '启动远程访问服务时权限不足（端口 80），请检查防火墙或端口权限。'
   )
 })
+
+test('Wave 4 shared static keys and dynamic patterns translate in zh-CN', () => {
+  const staticSamples = [
+    'Reference image',
+    'Only image files can be added as references',
+    'Could not reach the image gateway',
+    'Image generation timed out',
+    'Image generation was cancelled',
+    'Output directory escapes the project',
+    'Refusing to write outside the project',
+    'The gateway returned no images',
+    'Image generation failed',
+    'Could not update setting',
+    'No models configured yet',
+    'Open Models settings',
+    'Set up a model provider in Settings to start chatting.',
+    'Copy URL',
+    'URL copied',
+    'Zoom in',
+    'Zoom out',
+    'Reset zoom',
+    'Stop loading',
+    'Copy image',
+    'Image copied',
+    'Could not copy the image',
+    'Double-click to reset width',
+    'Could not open the picture',
+    'Another project already uses this primary folder.',
+    'Could not send your response',
+    'Pi resolves this on its own in 1 second',
+    '1 second',
+    'second'
+  ]
+  for (const key of staticSamples) {
+    assert.notEqual(translate(key, 'zh-CN'), key, `${key} must translate in zh-CN`)
+  }
+
+  assert.equal(translate('Image generation failed (HTTP 502)', 'zh-CN'), '图片生成失败（HTTP 502）')
+  assert.equal(
+    translate('Image generation failed (HTTP 503): service unavailable', 'zh-CN'),
+    '图片生成失败（HTTP 503）：service unavailable'
+  )
+  assert.equal(
+    translate('Image gateway HTTP 502: bad gateway', 'zh-CN'),
+    '图片生成服务返回 HTTP 502：bad gateway'
+  )
+  assert.equal(
+    translate('Image generation failed: fetch failed', 'zh-CN'),
+    '图片生成失败：无法连接图片生成服务'
+  )
+  assert.equal(
+    translate('Image generation failed: The gateway returned no images', 'zh-CN'),
+    '图片生成失败：图片生成服务没有返回图片'
+  )
+  assert.equal(translate('Pi resolves this on its own in 1 second', 'zh-CN'), 'Pi 将在 1 秒后自动处理')
+  assert.equal(translate('Pi resolves this on its own in 12 seconds', 'zh-CN'), 'Pi 将在 12 秒后自动处理')
+  assert.equal(translate('5 seconds', 'zh-CN'), '5 秒')
+})

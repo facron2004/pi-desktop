@@ -1,5 +1,5 @@
 import type { ProjectIconColor, SessionMeta, Workspace } from '@shared/types'
-import { basename, normalisePathKey } from './path'
+import { basename, normalisePathKey, samePath } from './path'
 
 /** A project: a folder Pi can run in. */
 export interface Project<Session extends SessionMeta = SessionMeta> {
@@ -48,24 +48,25 @@ export function collectProjects<Session extends SessionMeta>(
   for (const item of workspaces) {
     if (!item?.path) continue
     const key = normalisePathKey(item.path)
+    const customName = item.name?.trim()
     const existing = map.get(key)
     if (existing) {
       existing.registered = true
       existing.id = item.id || existing.id
       existing.lastOpenedAt = Math.max(existing.lastOpenedAt, item.lastOpenedAt || 0)
       if (item.createdAt) existing.createdAt = Math.min(existing.createdAt ?? item.createdAt, item.createdAt)
-      if (item.name && (!existing.name || existing.name === 'Unknown project')) {
-        existing.name = basename(item.name)
+      if (customName && (!existing.name || existing.name === 'Unknown project')) {
+        existing.name = customName
       }
       if (item.folders && item.folders.length > 0) {
-        existing.folders = item.folders
+        existing.folders = [...item.folders]
       }
       if (item.icon) existing.icon = item.icon
       if (item.iconColor) existing.iconColor = item.iconColor
     } else {
       map.set(key, {
         path: item.path,
-        name: item.name ? basename(item.name) : (basename(item.path) || 'Unknown project'),
+        name: customName || basename(item.path) || 'Unknown project',
         id: item.id,
         registered: true,
         lastOpenedAt: item.lastOpenedAt || 0,
@@ -78,10 +79,25 @@ export function collectProjects<Session extends SessionMeta>(
     }
   }
 
+  // Secondary folders of a multi-folder project belong to that parent project
+  // unless another registered project owns the folder as its primary path.
+  const folderMap = new Map<string, Project<Session>>()
+  for (const [primaryKey, project] of map) {
+    folderMap.set(primaryKey, project)
+  }
+  for (const project of map.values()) {
+    for (const folder of project.folders ?? []) {
+      const folderKey = normalisePathKey(folder)
+      if (folderKey && !folderMap.has(folderKey)) {
+        folderMap.set(folderKey, project)
+      }
+    }
+  }
+
   for (const session of sessions) {
     if (!session?.cwd) continue
     const key = normalisePathKey(session.cwd)
-    let project = map.get(key)
+    let project = map.get(key) ?? folderMap.get(key)
     if (!project) {
       if (hidden.has(key)) continue
       project = {
@@ -93,6 +109,7 @@ export function collectProjects<Session extends SessionMeta>(
         folders: [session.cwd]
       }
       map.set(key, project)
+      folderMap.set(key, project)
     }
     project.sessions.push(session)
   }
@@ -142,4 +159,31 @@ export function sortProjects<Session extends SessionMeta>(
 ): Project<Session>[] {
   void activePath
   return [...projects]
+}
+
+/**
+ * Migrate a project's sidebar order entry in place when its primary folder
+ * changes, deduplicating if the promoted folder already appeared elsewhere.
+ */
+export function migrateProjectOrder(
+  order: readonly string[],
+  oldPath: string,
+  newPath: string
+): string[] {
+  if (samePath(oldPath, newPath)) return [...order]
+  if (!order.some((item) => samePath(item, oldPath))) return [...order]
+  const next: string[] = []
+  let replaced = false
+  for (const item of order) {
+    if (samePath(item, oldPath)) {
+      if (!replaced) {
+        next.push(newPath)
+        replaced = true
+      }
+      continue
+    }
+    if (samePath(item, newPath)) continue
+    next.push(item)
+  }
+  return next
 }

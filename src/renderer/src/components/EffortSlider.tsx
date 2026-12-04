@@ -90,11 +90,15 @@ export function EffortSlider({
   const trackRef = useRef<HTMLDivElement>(null)
   const isDraggingRef = useRef(false)
   const busyRef = useRef(false)
+  const previewIndexRef = useRef<number | null>(null)
+  const queuedIndexRef = useRef<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   const [dragRatio, setDragRatio] = useState<number | null>(null)
 
   const last = Math.max(0, levels.length - 1)
+  const levelsRef = useRef(levels)
+  levelsRef.current = levels
   const onlyLevel = levels.length === 1 ? levels[0] : undefined
   // A lone level is already the choice. Matching it exactly means the click
   // already happened (or the session restored it); anything else is one click.
@@ -124,21 +128,33 @@ export function EffortSlider({
     ? Math.max(0, levels.findIndex((level) => level === current))
     : Math.floor(last / 2)
   const index = previewIndex ?? currentIndex
-  const enabled = ready && !disabled && !busy && levels.length > 1
+  const interactive = ready && !disabled && levels.length > 1
+  const interactiveRef = useRef(interactive)
+  interactiveRef.current = interactive
   const shownLevel = previewIndex === null ? current : levels[previewIndex]
   const label = shownLevel ? t(levelLabel(shownLevel)) : t('Automatic (Pi default)')
   const activeRatio = dragRatio !== null ? dragRatio : last > 0 && hasSelection ? index / last : 0
+  const modelButtonTitle = modelLabel ? `${t('Select model')}: ${modelLabel}` : t('Select model')
 
   const commit = useCallback(
     async (next: number) => {
-      if (!enabled || busyRef.current) {
+      if (!interactiveRef.current) {
+        previewIndexRef.current = null
         setPreviewIndex(null)
         setDragRatio(null)
         return
       }
       const clamped = Math.max(0, Math.min(last, next))
-      const level = levels[clamped]
-      if (!level || level === current) {
+      if (busyRef.current) {
+        // Coalesce rapid consecutive keyboard/pointer steps while IPC is in flight
+        // so only the latest target is dispatched once the current request finishes.
+        queuedIndexRef.current = clamped
+        return
+      }
+      const startLevelsKey = levelsRef.current.join('\0')
+      const initialLevel = levelsRef.current[clamped]
+      if (!initialLevel || initialLevel === current) {
+        previewIndexRef.current = null
         setPreviewIndex(null)
         setDragRatio(null)
         return
@@ -146,20 +162,35 @@ export function EffortSlider({
       busyRef.current = true
       setBusy(true)
       onBusyChange(true)
+      let targetIndex: number | null = clamped
+      let lastSent: string | undefined = current
       try {
-        await setThinkingLevel(
-          level,
-          sessionKey ? { sessionKey, rememberDefaults } : undefined
-        )
+        while (targetIndex !== null) {
+          if (!interactiveRef.current || levelsRef.current.join('\0') !== startLevelsKey) break
+          const level = levelsRef.current[targetIndex]
+          if (level && level !== lastSent) {
+            lastSent = level
+            await setThinkingLevel(
+              level,
+              sessionKey ? { sessionKey, rememberDefaults } : undefined
+            )
+          }
+          targetIndex = queuedIndexRef.current
+          queuedIndexRef.current = null
+        }
       } finally {
+        queuedIndexRef.current = null
         busyRef.current = false
         setBusy(false)
-        setPreviewIndex(null)
-        setDragRatio(null)
+        if (!isDraggingRef.current) {
+          previewIndexRef.current = null
+          setPreviewIndex(null)
+          setDragRatio(null)
+        }
         onBusyChange(false)
       }
     },
-    [current, enabled, last, levels, onBusyChange, rememberDefaults, sessionKey, setThinkingLevel]
+    [current, last, onBusyChange, rememberDefaults, sessionKey, setThinkingLevel]
   )
 
   const fromPointer = (clientX: number): { ratio: number; index: number } => {
@@ -176,13 +207,14 @@ export function EffortSlider({
   }
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!enabled) return
+    if (event.button !== 0 || !interactive) return
     event.preventDefault()
     event.currentTarget.focus()
     event.currentTarget.setPointerCapture(event.pointerId)
     isDraggingRef.current = true
     const { ratio, index: nextIndex } = fromPointer(event.clientX)
     setDragRatio(ratio)
+    previewIndexRef.current = nextIndex
     setPreviewIndex(nextIndex)
   }
 
@@ -190,6 +222,7 @@ export function EffortSlider({
     if (!isDraggingRef.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return
     const { ratio, index: nextIndex } = fromPointer(event.clientX)
     setDragRatio(ratio)
+    previewIndexRef.current = nextIndex
     setPreviewIndex(nextIndex)
   }
 
@@ -205,6 +238,7 @@ export function EffortSlider({
     }
     const { index: nextIndex } = fromPointer(event.clientX)
     setDragRatio(null)
+    previewIndexRef.current = nextIndex
     setPreviewIndex(nextIndex)
     void commit(nextIndex)
   }
@@ -220,16 +254,18 @@ export function EffortSlider({
       // Ignore
     }
     setDragRatio(null)
+    previewIndexRef.current = null
     setPreviewIndex(null)
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const key = event.key
+    const baseIndex = previewIndexRef.current ?? currentIndex
     let next: number | undefined
     if (key === 'ArrowRight' || key === 'ArrowUp') {
-      next = index + 1
+      next = baseIndex + 1
     } else if (key === 'ArrowLeft' || key === 'ArrowDown') {
-      next = index - 1
+      next = baseIndex - 1
     } else if (key === 'Home') {
       next = 0
     } else if (key === 'End') {
@@ -238,9 +274,10 @@ export function EffortSlider({
     if (next === undefined) return
     event.preventDefault()
     event.stopPropagation()
-    if (!enabled) return
+    if (!interactive) return
     const clamped = Math.max(0, Math.min(last, next))
     setDragRatio(null)
+    previewIndexRef.current = clamped
     setPreviewIndex(clamped)
     void commit(clamped)
   }
@@ -260,7 +297,7 @@ export function EffortSlider({
             className="effort-card__model-btn"
             onClick={onOpenModelList}
             disabled={disabled}
-            title={`${t('Select model')}: ${modelLabel ?? ''}`}
+            title={modelButtonTitle}
           >
             <span className="effort-card__model-name">{modelLabel || t('Select model')}</span>
             <ChevronRight size={12} className="effort-card__model-chevron" />
@@ -302,7 +339,7 @@ export function EffortSlider({
           className="effort-card__model-btn"
           onClick={onOpenModelList}
           disabled={disabled}
-          title={`${t('Select model')}: ${modelLabel ?? ''}`}
+          title={modelButtonTitle}
         >
           <span className="effort-card__model-name">{modelLabel || t('Select model')}</span>
           <ChevronRight size={12} className="effort-card__model-chevron" />
@@ -326,17 +363,18 @@ export function EffortSlider({
         <div
           ref={trackRef}
           className="effort-card__slider"
-          data-disabled={enabled ? undefined : 'true'}
+          data-disabled={interactive ? undefined : 'true'}
           data-dragging={dragRatio !== null ? 'true' : undefined}
           data-peak={atPeak ? 'true' : undefined}
           role="slider"
-          tabIndex={enabled ? 0 : -1}
+          tabIndex={ready && !disabled && levels.length > 1 ? 0 : -1}
           aria-label={t('Reasoning effort')}
           aria-valuemin={0}
           aria-valuemax={Math.max(0, last)}
           aria-valuenow={index}
           aria-valuetext={label}
-          aria-disabled={!enabled}
+          aria-disabled={!interactive}
+          aria-busy={busy || undefined}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}

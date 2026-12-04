@@ -96,12 +96,25 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   const t = useT()
   const git = useAppStore((state) => state.git)
   const refreshGit = useAppStore((state) => state.refreshGit)
+  // Wait for `settings.activeWorkspaceId` to match `workspace.id` before
+  // listing or searching files after a cross-project session click; otherwise
+  // main-process workspace containment rejects the new root as empty.
+  const workspaceSynced = useAppStore((state) => {
+    if (!root) return true
+    if (!state.workspace?.id) return false
+    if (state.settings.activeWorkspaceId === state.workspace.id) return true
+    if (state.settings.activeWorkspaceId === null) return false
+    const persisted = state.settings.workspaces.find((w) => w.id === state.settings.activeWorkspaceId)
+    return !persisted && state.settings.workspaces[0]?.id === state.workspace.id
+  })
   const [mode, setMode] = useState<TreeMode>('changed')
   const [openIndex, setOpenIndex] = useState<TreeMode | null>(null)
   const [indexChosen, setIndexChosen] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [collapsedChanges, setCollapsedChanges] = useState<Set<string>>(() => new Set())
   const [children, setChildren] = useState<Map<string, FileListResult>>(new Map())
+  const childrenRef = useRef(children)
+  childrenRef.current = children
   const [loading, setLoading] = useState<Set<string>>(new Set())
   const [failedDirs, setFailedDirs] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
@@ -142,7 +155,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
 
   const load = useCallback(
     async (dir: string, force = false) => {
-      if (!force && children.has(dir)) return
+      if (!force && childrenRef.current.has(dir)) return
       setLoading((current) => new Set(current).add(dir))
       setFailedDirs((current) => {
         if (!current.has(dir)) return current
@@ -168,7 +181,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
         }
       }
     },
-    [children, root]
+    [root]
   )
 
   useEffect(() => {
@@ -183,13 +196,15 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
     setIndexChosen(false)
     setOpenIndex(null)
     searchVersion.current += 1
-    if (!root) return
-    // The previous workspace may already have loaded this path as a folder.
-    // Root changes reset the listing cache below, so do not let that old
-    // render's cache suppress the new root read.
+  }, [root])
+
+  useEffect(() => {
+    if (!root || !workspaceSynced) return
+    // Wait until `settings.activeWorkspaceId` matches `workspace.id` so a
+    // cross-project switch never caches an empty listing from the old root.
     void load(root, true)
     setExpanded((current) => new Set(current).add(root))
-  }, [root])
+  }, [root, workspaceSynced, load])
 
   // Open the index that has something to say the first time git answers. A
   // clean repository shows All files; a dirty one shows the changed list.
@@ -203,9 +218,9 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   // The tree now wears each file's change, so the reading has to be current
   // when the page opens — not only after a run settles.
   useEffect(() => {
-    if (!root) return
+    if (!root || !workspaceSynced) return
     void refreshGit()
-  }, [root, refreshGit])
+  }, [root, workspaceSynced, refreshGit])
 
   // Search the whole project, not just the folders that happen to be open.
   // The changed index filters in memory instead; it is already a status list.
@@ -229,6 +244,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
     setMatches({ entries: [], truncated: false })
     setSearching(true)
     setSearchError(false)
+    if (!workspaceSynced) return
     const timer = window.setTimeout(() => {
       requestStarted = true
       window.pi.fs
@@ -266,7 +282,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
       window.clearTimeout(timer)
       if (requestStarted) void window.pi.fs.search('', 0, 'file-tree').catch(() => undefined)
     }
-  }, [query, root, mode])
+  }, [query, root, mode, workspaceSynced])
 
   const toggle = (dir: string) => {
     setExpanded((current) => {

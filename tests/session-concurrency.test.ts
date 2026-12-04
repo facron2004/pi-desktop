@@ -842,6 +842,14 @@ test('session export reports a saved file and a viewer failure separately from c
   const owner = 'export-viewer-failure.jsonl'
   await useAppStore.getState().selectSession(session(owner))
   await tick()
+  const thread = useAppStore.getState().threads[owner]
+  const items: ThreadItem[] = [
+    { id: 'export-viewer-user', kind: 'user', text: 'Export this conversation', images: [], timestamp: 1, order: 1 }
+  ]
+  useAppStore.setState({
+    items,
+    threads: { ...useAppStore.getState().threads, [owner]: { ...thread, items } }
+  })
   useAppStore.getState().clearToast()
   await useAppStore.getState().exportSession()
   assert.equal(useAppStore.getState().toast, undefined)
@@ -863,6 +871,14 @@ test('a saved HTML export keeps the destination for the toast action', async (t)
   const owner = 'export-success.jsonl'
   await useAppStore.getState().selectSession(session(owner))
   await tick()
+  const thread = useAppStore.getState().threads[owner]
+  const items: ThreadItem[] = [
+    { id: 'export-success-user', kind: 'user', text: 'Export this conversation', images: [], timestamp: 1, order: 1 }
+  ]
+  useAppStore.setState({
+    items,
+    threads: { ...useAppStore.getState().threads, [owner]: { ...thread, items } }
+  })
   useAppStore.getState().clearToast()
   t.mock.method(bridge.sessions, 'exportHtml', async (key): Promise<SessionExportResult> => {
     assert.equal(key, owner)

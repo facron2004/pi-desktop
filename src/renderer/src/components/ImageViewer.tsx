@@ -1,5 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Download, ExternalLink, FolderOpen, FolderSearch, ImageOff, ZoomIn, ZoomOut } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  FolderSearch,
+  ImageOff,
+  ZoomIn,
+  ZoomOut
+} from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { basename, relativePath } from '../lib/path'
 import { formatBytes } from '../lib/format'
@@ -25,6 +35,34 @@ interface ProjectImage {
   size?: number
 }
 
+interface PanDragState {
+  pointerId: number
+  startX: number
+  startY: number
+  scrollLeft: number
+  scrollTop: number
+}
+
+async function renderImageToPngBlob(img: HTMLImageElement): Promise<Blob> {
+  const width = img.naturalWidth || img.clientWidth
+  const height = img.naturalHeight || img.clientHeight
+  if (width <= 0 || height <= 0) {
+    throw new Error('Image has no dimensions')
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas 2D context unavailable')
+  ctx.drawImage(img, 0, 0, width, height)
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob)
+      else reject(new Error('Could not encode image'))
+    }, 'image/png')
+  })
+}
+
 export function ImageViewer({
   request
 }: {
@@ -38,14 +76,34 @@ export function ImageViewer({
   const [active, setActive] = useState<string | null>(null)
   const [source, setSource] = useState<{ path: string; data: string } | null>(null)
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null)
+  const [loadingImage, setLoadingImage] = useState(false)
   const [error, setError] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
   const [limit, setLimit] = useState(60)
   const [savedCopy, setSavedCopy] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [copiedImage, setCopiedImage] = useState(false)
+  const [panning, setPanning] = useState(false)
   // 'fit' is the default; a number is a multiple of the natural size, so a
   // screenshot whose text is unreadable at panel width can be read at 100%
-  // and panned with the scrollbars or the arrow keys.
+  // and panned with drag, scrollbars, or the arrow keys.
   const [zoom, setZoom] = useState<number | 'fit'>('fit')
+
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+  const panRef = useRef<PanDragState | null>(null)
+  const savingRef = useRef(false)
+  const copyingRef = useRef(false)
+  const savedTimerRef = useRef<number | null>(null)
+  const copiedTimerRef = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+    },
+    []
+  )
 
   // The main process finds every picture in one walk; asking once per
   // extension made the page walk the whole project nine times.
@@ -56,6 +114,7 @@ export function ImageViewer({
     setActive(null)
     setSource(null)
     setNatural(null)
+    setLoadingImage(false)
     setError(false)
     if (!workspace?.path) {
       setImages([])
@@ -102,16 +161,24 @@ export function ImageViewer({
     setSource(null)
     setError(false)
     setNatural(null)
-    if (!active) return
+    if (!active) {
+      setLoadingImage(false)
+      return
+    }
+    setLoadingImage(true)
     void window.pi.fs
       .readImageDataUrl(active)
       .then((data) => {
         if (cancelled) return
+        setLoadingImage(false)
         setSource(data ? { path: active, data } : null)
         setError(!data)
       })
       .catch(() => {
-        if (!cancelled) setError(true)
+        if (!cancelled) {
+          setLoadingImage(false)
+          setError(true)
+        }
       })
     return () => {
       cancelled = true
@@ -119,6 +186,11 @@ export function ImageViewer({
   }, [active, reloadToken])
 
   const activeInfo = (images ?? []).find((image) => image.path === active)
+  // A deliverable generated after mount (or past the 1,000-file scan cap) is
+  // not in `images`, so synthesize its name/path metadata to keep the toolbar alive.
+  const activeMeta: ProjectImage | null =
+    activeInfo ?? (active ? { path: active, name: basename(active) || active } : null)
+  const isSvg = Boolean(activeMeta && /\.svg$/i.test(activeMeta.path))
   // One Tab stop for the whole strip. A requested picture outside the rendered
   // slice leaves the first thumbnail as the way in.
   const tabbable = visible.some((image) => image.path === active) ? active : (visible[0]?.path ?? null)
@@ -128,55 +200,155 @@ export function ImageViewer({
   // One picture at a time: a new selection starts fit again.
   useEffect(() => {
     setZoom('fit')
+    panRef.current = null
+    setPanning(false)
   }, [active])
 
-  const stepZoom = (direction: 1 | -1) => {
-    const current = zoom === 'fit' ? 1 : zoom
-    let next: number | undefined
-    if (direction > 0) {
-      next = ZOOM_STEPS.find((step) => step > current)
-    } else {
-      for (let i = ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
-        if (ZOOM_STEPS[i] < current) {
-          next = ZOOM_STEPS[i]
-          break
+  const stepZoom = useCallback((direction: 1 | -1) => {
+    setZoom((zoom) => {
+      const current = zoom === 'fit' ? 1 : zoom
+      let next: number | undefined
+      if (direction > 0) {
+        next = ZOOM_STEPS.find((step) => step > current)
+      } else {
+        for (let i = ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+          if (ZOOM_STEPS[i] < current) {
+            next = ZOOM_STEPS[i]
+            break
+          }
         }
       }
-    }
-    setZoom(next ?? (direction > 0 ? ZOOM_STEPS[ZOOM_STEPS.length - 1] : ZOOM_STEPS[0]))
-  }
+      return next ?? (direction > 0 ? ZOOM_STEPS[ZOOM_STEPS.length - 1] : ZOOM_STEPS[0])
+    })
+  }, [])
 
   const saveCopy = async () => {
+    if (savingRef.current) return
     const payload = activeSource ? imagePayloadOf(activeSource) : null
     if (!payload) return
+    savingRef.current = true
+    setSaving(true)
     try {
       const saved = await window.pi.fs.saveImage(payload.data, payload.mimeType)
       if (!saved) return
       setSavedCopy(true)
-      window.setTimeout(() => setSavedCopy(false), 1600)
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
+      savedTimerRef.current = window.setTimeout(() => {
+        savedTimerRef.current = null
+        setSavedCopy(false)
+      }, 1600)
+      useAppStore.getState().showToast(t('The image was saved'))
     } catch {
-      /* the reader may cancel the dialog */
+      useAppStore.getState().showToast(t('The image could not be saved'), 'error')
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
+  const copyImage = async () => {
+    if (copyingRef.current || !activeSource) return
+    const img = imgRef.current
+    if (!img || typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+      useAppStore.getState().showToast(t('Could not copy the image'), 'error')
+      return
+    }
+    copyingRef.current = true
+    try {
+      const blob = await renderImageToPngBlob(img)
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+      setCopiedImage(true)
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null
+        setCopiedImage(false)
+      }, 1600)
+      useAppStore.getState().showToast(t('Image copied'))
+    } catch {
+      useAppStore.getState().showToast(t('Could not copy the image'), 'error')
+    } finally {
+      copyingRef.current = false
     }
   }
 
   const openPicture = (target: string) => {
-    void window.pi.shell.openPath(target).then((failure) => {
-      if (!failure) return
-      useAppStore
-        .getState()
-        .showToast(t('Could not open the picture: {message}').replace('{message}', () => failure), 'error')
-    })
+    void window.pi.shell.openPath(target).then(
+      (failure) => {
+        if (!failure) return
+        useAppStore
+          .getState()
+          .showToast(
+            t('Could not open the picture: {message}').replace('{message}', () => t(failure)),
+            'error'
+          )
+      },
+      () => {
+        useAppStore.getState().showToast(t('Could not open the picture'), 'error')
+      }
+    )
   }
+
+  const endPan = useCallback(() => {
+    if (!panRef.current) return
+    panRef.current = null
+    setPanning(false)
+  }, [])
 
   return (
     <div className="image-viewer">
       <div
+        ref={stageRef}
         className="image-viewer__stage"
         data-zoom={zoom === 'fit' ? 'fit' : 'custom'}
+        data-panning={panning ? 'true' : undefined}
         tabIndex={activeSource ? 0 : -1}
         role={activeSource ? 'group' : undefined}
-        aria-label={activeSource ? (activeInfo?.name ?? t('The picture')) : undefined}
+        aria-label={activeSource ? (activeMeta?.name ?? t('The picture')) : undefined}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || zoom === 'fit' || !activeSource) return
+          const stage = stageRef.current
+          if (!stage) return
+          event.preventDefault()
+          stage.focus({ preventScroll: true })
+          stage.setPointerCapture(event.pointerId)
+          panRef.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            scrollLeft: stage.scrollLeft,
+            scrollTop: stage.scrollTop
+          }
+          setPanning(true)
+        }}
+        onPointerMove={(event) => {
+          const pan = panRef.current
+          const stage = stageRef.current
+          if (!pan || !stage || pan.pointerId !== event.pointerId) return
+          stage.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX)
+          stage.scrollTop = pan.scrollTop - (event.clientY - pan.startY)
+        }}
+        onPointerUp={endPan}
+        onPointerCancel={endPan}
+        onLostPointerCapture={endPan}
+        onDoubleClick={(event) => {
+          if (!activeSource) return
+          if (event.target !== stageRef.current && event.target !== imgRef.current) return
+          setZoom((current) => (current === 'fit' ? 1 : 'fit'))
+        }}
+        onWheel={(event) => {
+          if (!activeSource || (!event.ctrlKey && !event.metaKey)) return
+          event.preventDefault()
+          stepZoom(event.deltaY < 0 ? 1 : -1)
+        }}
         onKeyDown={(event) => {
+          const isMac = useAppStore.getState().info?.platform === 'darwin'
+          const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+          if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
+            if (!activeSource) return
+            event.preventDefault()
+            void copyImage()
+            return
+          }
           if (event.altKey || event.ctrlKey || event.metaKey) return
           const key = event.key
           if (key === '+' || key === '=') {
@@ -192,6 +364,36 @@ export function ImageViewer({
           if (key === '0') {
             event.preventDefault()
             setZoom('fit')
+            return
+          }
+          if (key === '1') {
+            event.preventDefault()
+            setZoom(1)
+            return
+          }
+          if (key === 'Escape') {
+            if (zoom === 'fit') return
+            event.preventDefault()
+            setZoom('fit')
+            return
+          }
+          if (
+            zoom === 'fit' &&
+            (key === 'ArrowLeft' || key === 'ArrowRight') &&
+            images &&
+            images.length > 1 &&
+            active
+          ) {
+            const index = images.findIndex((image) => image.path === active)
+            if (index < 0) return
+            const nextIndex =
+              key === 'ArrowRight'
+                ? Math.min(images.length - 1, index + 1)
+                : Math.max(0, index - 1)
+            if (nextIndex === index) return
+            event.preventDefault()
+            if (nextIndex >= limit) setLimit(nextIndex + 60)
+            setActive(images[nextIndex].path)
           }
         }}
       >
@@ -209,17 +411,25 @@ export function ImageViewer({
           </div>
         ) : activeSource ? (
           <img
+            ref={imgRef}
             src={activeSource}
-            alt={activeInfo?.name ?? ''}
+            alt={activeMeta?.name ?? ''}
+            draggable={false}
             style={
-              zoom === 'fit' || !natural
+              zoom === 'fit'
                 ? undefined
-                : {
-                    width: Math.round(natural.width * zoom),
-                    height: Math.round(natural.height * zoom),
-                    maxWidth: 'none',
-                    maxHeight: 'none'
-                  }
+                : natural && natural.width > 0 && natural.height > 0
+                  ? {
+                      width: Math.round(natural.width * zoom),
+                      height: Math.round(natural.height * zoom),
+                      maxWidth: 'none',
+                      maxHeight: 'none'
+                    }
+                  : {
+                      width: `${Math.round(zoom * 100)}%`,
+                      maxWidth: 'none',
+                      maxHeight: 'none'
+                    }
             }
             onError={() => {
               // The bytes arrived but the browser cannot decode them: that is a
@@ -227,12 +437,11 @@ export function ImageViewer({
               setSource(null)
               setError(true)
             }}
-            onLoad={(event) =>
-              setNatural({
-                width: event.currentTarget.naturalWidth,
-                height: event.currentTarget.naturalHeight
-              })
-            }
+            onLoad={(event) => {
+              const width = event.currentTarget.naturalWidth
+              const height = event.currentTarget.naturalHeight
+              setNatural(width > 0 && height > 0 ? { width, height } : null)
+            }}
           />
         ) : error ? (
           <div className="image-viewer__empty">
@@ -245,6 +454,11 @@ export function ImageViewer({
             >
               {t('Try again')}
             </button>
+          </div>
+        ) : loadingImage ? (
+          <div className="image-viewer__empty" role="status">
+            <span className="spinner" />
+            <span>{t('Loading…')}</span>
           </div>
         ) : images === undefined ? (
           <div className="image-viewer__empty">
@@ -263,73 +477,93 @@ export function ImageViewer({
         )}
       </div>
 
-      {activeInfo ? (
+      {activeMeta ? (
         <div className="image-viewer__meta">
-          <span className="image-viewer__name" title={relativePath(workspace?.path ?? '', activeInfo.path)}>
-            {relativePath(workspace?.path ?? '', activeInfo.path)}
-          </span>
-          {natural ? (
-            <span className="image-viewer__dim">
-              {natural.width} × {natural.height}
+          <div className="image-viewer__info">
+            <span className="image-viewer__name" title={relativePath(workspace?.path ?? '', activeMeta.path)}>
+              {relativePath(workspace?.path ?? '', activeMeta.path)}
             </span>
-          ) : null}
-          {typeof activeInfo.size === 'number' ? (
-            <span className="image-viewer__dim">{formatBytes(activeInfo.size)}</span>
-          ) : null}
-          <span className="image-viewer__spacer" />
+            {natural && natural.width > 0 && natural.height > 0 ? (
+              <span className="image-viewer__dim">
+                {natural.width} × {natural.height}
+              </span>
+            ) : null}
+            {typeof activeMeta.size === 'number' ? (
+              <span className="image-viewer__dim">{formatBytes(activeMeta.size)}</span>
+            ) : null}
+          </div>
           {/* The meta line is narrow and the label wrapped to three lines; the
               icon carries the action and the tooltip says what it does. */}
-          <button
-            className="icon-btn"
-            onClick={() => stepZoom(-1)}
-            disabled={zoom === ZOOM_STEPS[0]}
-            aria-label={t('Zoom out')}
-            title={t('Zoom out')}
-          >
-            <ZoomOut size={13} />
-          </button>
-          <button
-            className="image-viewer__zoom"
-            onClick={() => setZoom(zoom === 'fit' ? 1 : 'fit')}
-            aria-label={t('Fit the picture to the panel')}
-            title={t('Fit the picture to the panel')}
-          >
-            {zoom === 'fit' ? t('Fit') : `${Math.round(zoom * 100)}%`}
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => stepZoom(1)}
-            disabled={zoom === ZOOM_STEPS[ZOOM_STEPS.length - 1]}
-            aria-label={t('Zoom in')}
-            title={t('Zoom in')}
-          >
-            <ZoomIn size={13} />
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => void saveCopy()}
-            disabled={!activeSource}
-            aria-label={t('Save a copy')}
-            title={t('Save a copy')}
-          >
-            {savedCopy ? <Check size={13} /> : <Download size={13} />}
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => openPicture(activeInfo.path)}
-            aria-label={t('Open the picture')}
-            title={t('Open the picture')}
-          >
-            <ExternalLink size={13} />
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => void window.pi.fs.reveal(activeInfo.path)}
-            aria-label={t('Reveal in the file manager')}
-            title={t('Reveal in the file manager')}
-          >
-            <FolderOpen size={13} />
-          </button>
+          <div className="image-viewer__actions">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => stepZoom(-1)}
+              disabled={zoom === ZOOM_STEPS[0]}
+              aria-label={t('Zoom out')}
+              title={t('Zoom out')}
+            >
+              <ZoomOut size={13} />
+            </button>
+            <button
+              type="button"
+              className="image-viewer__zoom"
+              onClick={() => setZoom(zoom === 'fit' ? 1 : 'fit')}
+              aria-label={t('Fit the picture to the panel')}
+              title={t('Fit the picture to the panel')}
+            >
+              {zoom === 'fit' ? t('Fit') : `${Math.round(zoom * 100)}%`}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => stepZoom(1)}
+              disabled={zoom === ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+              aria-label={t('Zoom in')}
+              title={t('Zoom in')}
+            >
+              <ZoomIn size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => void copyImage()}
+              disabled={!activeSource}
+              aria-label={t('Copy image')}
+              title={t('Copy image')}
+            >
+              {copiedImage ? <Check size={13} /> : <Copy size={13} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => void saveCopy()}
+              disabled={!activeSource || saving}
+              aria-label={t('Save a copy')}
+              title={t('Save a copy')}
+            >
+              {savedCopy ? <Check size={13} /> : <Download size={13} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => openPicture(activeMeta.path)}
+              disabled={isSvg}
+              aria-label={t('Open the picture')}
+              title={t('Open the picture')}
+            >
+              <ExternalLink size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => void window.pi.fs.reveal(activeMeta.path)}
+              aria-label={t('Reveal in the file manager')}
+              title={t('Reveal in the file manager')}
+            >
+              <FolderOpen size={13} />
+            </button>
+          </div>
         </div>
       ) : null}
 

@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react'
 import { Folder, FolderPlus, X } from 'lucide-react'
-import type { Project } from '../lib/projects'
+import { migrateProjectOrder, type Project } from '../lib/projects'
+import { withNewProjectFirst } from '@shared/project-order'
 import type { Workspace } from '@shared/types'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
-import { basename, samePath } from '../lib/path'
+import { basename, normalisePathKey, samePath } from '../lib/path'
 import {
   addProjectFolder,
   promoteProjectFolder,
@@ -30,7 +31,6 @@ export function EditProjectDialog({
   const showToast = useAppStore((state) => state.showToast)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const switchProject = useAppStore((state) => state.switchProject)
-  const workspace = useAppStore((state) => state.workspace)
 
   const isCreate = mode === 'create' || !project
 
@@ -79,10 +79,12 @@ export function EditProjectDialog({
   }
 
   const handleRemoveFolder = (targetFolder: string) => {
+    setError('')
     setFolders((prev) => removeProjectFolder(prev, targetFolder))
   }
 
   const handleSetPrimary = (targetFolder: string) => {
+    setError('')
     setFolders((prev) => promoteProjectFolder(prev, targetFolder))
   }
 
@@ -97,10 +99,23 @@ export function EditProjectDialog({
     setError('')
     try {
       const trimmedName = name.trim() || basename(folders[0]) || 'Project'
-      const workspaces = (await window.pi.settings.get()).workspaces
-      const existingIndex = project
-        ? workspaces.findIndex((w) => w.id === project.id || samePath(w.path, project.path))
-        : workspaces.findIndex((w) => samePath(w.path, folders[0]))
+      const currentSettings = await window.pi.settings.get()
+      const workspaces = currentSettings.workspaces
+      const currentOrder = currentSettings.projectOrder ?? []
+      const existingIndex = !isCreate && project
+        ? workspaces.findIndex((w) => (project.id && w.id === project.id) || samePath(w.path, project.path))
+        : -1
+
+      const primaryCollision = workspaces.some(
+        (w, idx) => idx !== existingIndex && samePath(w.path, folders[0])
+      )
+      if (primaryCollision) {
+        setError('Another project already uses this primary folder.')
+        return
+      }
+
+      const oldPath = existingIndex >= 0 ? workspaces[existingIndex].path : project?.path
+      const primaryChanged = Boolean(!isCreate && oldPath && !samePath(oldPath, folders[0]))
 
       let updatedWorkspaces: Workspace[]
       let targetWorkspace: Workspace
@@ -122,34 +137,54 @@ export function EditProjectDialog({
           name: trimmedName,
           path: folders[0],
           folders,
-          createdAt: Date.now(),
+          createdAt: project?.createdAt ?? Date.now(),
           lastOpenedAt: Date.now()
         }
         updatedWorkspaces = [...workspaces, targetWorkspace]
       }
 
-      await updateSettings({ workspaces: updatedWorkspaces }, { workspaces })
+      const nextOrder = isCreate
+        ? withNewProjectFirst(currentOrder, folders[0], normalisePathKey)
+        : primaryChanged && oldPath
+          ? migrateProjectOrder(currentOrder, oldPath, folders[0])
+          : undefined
 
-      // Update active workspace in store if this project is currently active
-      if (
-        workspace &&
-        project &&
-        (workspace.id === project.id || samePath(workspace.path, project.path))
-      ) {
-        useAppStore.setState({
-          workspace: {
-            ...workspace,
-            name: trimmedName,
-            path: folders[0],
-            folders
-          }
-        })
-      }
+      await updateSettings(
+        nextOrder !== undefined
+          ? { workspaces: updatedWorkspaces, projectOrder: nextOrder }
+          : { workspaces: updatedWorkspaces },
+        nextOrder !== undefined
+          ? { workspaces, projectOrder: currentOrder }
+          : { workspaces }
+      )
 
       if (isCreate) {
         await switchProject(targetWorkspace.path, { allowWhileRunning: true })
         showToast(t('Project created'))
       } else {
+        const activeWorkspace = useAppStore.getState().workspace
+        const isEditingActive = Boolean(
+          activeWorkspace &&
+          project &&
+          ((project.id && activeWorkspace.id === project.id) ||
+            samePath(activeWorkspace.path, project.path) ||
+            (oldPath && samePath(activeWorkspace.path, oldPath)))
+        )
+        if (isEditingActive && activeWorkspace) {
+          if (primaryChanged) {
+            await switchProject(targetWorkspace.path, { allowWhileRunning: true })
+          } else {
+            useAppStore.setState({
+              workspace: {
+                ...activeWorkspace,
+                id: targetWorkspace.id,
+                name: trimmedName,
+                path: folders[0],
+                folders
+              }
+            })
+          }
+        }
         showToast(t('Project updated'))
       }
 

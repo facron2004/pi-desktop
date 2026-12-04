@@ -221,7 +221,10 @@ const suites = [
   'ux-flows-wave2.test.ts',
   'ux-core-wave3.test.ts',
   'ux-main-wave3.test.ts',
-  'ux-state-wave3.test.ts'
+  'ux-state-wave3.test.ts',
+  'ux-controls-wave4.test.ts',
+  'ux-state-wave4.test.ts',
+  'ux-term-browser-wave4.test.ts'
 ]
 const debug = process.argv.includes('--debug')
 // `node tests/run.mjs --only=tray` runs one suite while debugging it, with the

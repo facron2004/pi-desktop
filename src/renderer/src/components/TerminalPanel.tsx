@@ -3,14 +3,23 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState
 } from 'react'
 import { Copy, Eraser, Plus, RotateCcw, SquareTerminal, X } from 'lucide-react'
-import { Terminal as XTerm } from '@xterm/xterm'
+import { Terminal as XTerm, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { normalizeFontScale } from '@shared/font-scale'
 import { MAX_TERMINAL_SESSIONS, type TerminalDataPayload } from '@shared/types'
 import { EarlyTerminalExits } from '../lib/terminal-startup'
+import {
+  buildTerminalTheme,
+  findTerminalUrlMatches,
+  formatTerminalTabDisplays,
+  terminalMinimumContrastRatio
+} from '../lib/terminal-theme'
+import { openResolvedUrl } from '../lib/open-link'
 import { useAppStore } from '../store/useAppStore'
 import { useIsDark } from '../lib/theme'
 import { translate, useT } from '../lib/i18n'
@@ -38,15 +47,13 @@ function cssValue(name: string, fallback: string): string {
   return value || fallback
 }
 
-/** The terminal follows the app's canvas, not its own hard-coded palette. */
+function terminalFontSize(fontScale: number | undefined): number {
+  return Math.round(12 * normalizeFontScale(fontScale))
+}
+
+/** The terminal follows the app's canvas, resolved to concrete xterm-safe colors. */
 function terminalTheme(isDark: boolean) {
-  return {
-    background: cssValue('--surface-sunken', isDark ? '#0d0f13' : '#f2f2f2'),
-    foreground: cssValue('--text-primary', isDark ? '#f2f4f8' : '#242424'),
-    cursor: cssValue('--accent', isDark ? '#4c9aff' : '#292929'),
-    cursorAccent: cssValue('--surface-sunken', isDark ? '#0d0f13' : '#f2f2f2'),
-    selectionBackground: cssValue('--accent-soft', isDark ? 'rgba(76,154,255,.25)' : '#d8d8d8')
-  }
+  return buildTerminalTheme(isDark)
 }
 
 /** A command handed to the terminal from somewhere else in the app. */
@@ -90,6 +97,12 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
 ) {
   const t = useT()
   const isDark = useIsDark()
+  const themePreset = useAppStore((state) => state.settings.themePreset)
+  const accentColor = useAppStore((state) => state.settings.accentColor)
+  const customBg = useAppStore((state) => state.settings.customBg)
+  const customFg = useAppStore((state) => state.settings.customFg)
+  const themeTone = useAppStore((state) => state.settings.themeTone)
+  const fontScale = useAppStore((state) => state.settings.fontScale)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -154,9 +167,10 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
   )
 
   const pasteText = useCallback(() => {
+    if (unavailableRef.current) return
     navigator.clipboard.readText().then(
       (text) => {
-        if (text) termRef.current?.paste(text)
+        if (text && !unavailableRef.current) termRef.current?.paste(text)
       },
       () =>
         useAppStore.getState().showToast(
@@ -219,15 +233,17 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     pendingOutputRef.current.clear()
     unavailableRef.current = false
 
+    const initialSettings = useAppStore.getState().settings
     const term = new XTerm({
       allowTransparency: false,
       cursorBlink: true,
       convertEol: false,
       scrollback: 8000,
       fontFamily: cssValue('--font-mono', 'Consolas, monospace'),
-      fontSize: 12,
+      fontSize: terminalFontSize(initialSettings.fontScale),
       // MCode's terminal role is 12/14.4, i.e. a 1.2 line box.
       lineHeight: 1.2,
+      minimumContrastRatio: terminalMinimumContrastRatio(initialSettings.themeTone === 'contrast'),
       theme: terminalTheme(isDark)
     })
     const fit = new FitAddon()
@@ -240,6 +256,48 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     }
     termRef.current = term
     fitRef.current = fit
+
+    const linkProvider = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        const line = term.buffer.active.getLine(bufferLineNumber - 1)
+        if (!line) {
+          callback(undefined)
+          return
+        }
+        const text = line.translateToString(true)
+        const urlMatches = findTerminalUrlMatches(text)
+        if (urlMatches.length === 0) {
+          callback(undefined)
+          return
+        }
+        // Map string character offsets to 1-based terminal cell columns so
+        // wide CJK glyphs before a URL keep the clickable highlight aligned.
+        const colByOffset: number[] = []
+        for (let col = 0; col < line.length; col += 1) {
+          const cell = line.getCell(col)
+          if (!cell || cell.getWidth() === 0) continue
+          const chars = cell.getChars() || ' '
+          for (let k = 0; k < chars.length; k += 1) colByOffset.push(col + 1)
+        }
+        const links: ILink[] = urlMatches.map((item) => {
+          const startX = colByOffset[item.start] ?? item.start + 1
+          const endX = colByOffset[item.end - 1] ?? item.end
+          return {
+            text: item.url,
+            range: {
+              start: { x: startX, y: bufferLineNumber },
+              end: { x: Math.max(startX, endX), y: bufferLineNumber }
+            },
+            activate(event, uri) {
+              const mac = useAppStore.getState().info?.platform === 'darwin'
+              if (!(mac ? event.metaKey : event.ctrlKey)) return
+              openResolvedUrl(uri)
+            }
+          }
+        })
+        callback(links)
+      }
+    })
 
     // A terminal has to be copyable without a pointer. Ctrl+Shift+C (Cmd+C on
     // macOS) copies the selection and never reaches the shell; with nothing
@@ -269,9 +327,10 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
         : event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
       if (paste && event.key.toLowerCase() === 'v') {
         event.preventDefault()
+        if (unavailableRef.current) return false
         navigator.clipboard.readText().then(
           (text) => {
-            if (text) term.paste(text)
+            if (text && !unavailableRef.current) term.paste(text)
           },
           () =>
             showToast(translate('The clipboard is not available', settings.language), 'error')
@@ -412,6 +471,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       offExit()
       offBinary.dispose()
       offInput.dispose()
+      linkProvider.dispose()
       const id = sessionRef.current
       sessionRef.current = null
       if (id) void window.pi.terminal.kill(id)
@@ -421,11 +481,30 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     }
   }, [cwd, shell, restartKey, completeRequest, sendRequest])
 
-  // The app theme can change without restarting the shell.
+  // The app theme, preset, custom colors, or contrast tone can change without restarting the shell.
   useEffect(() => {
     const term = termRef.current
-    if (term) term.options.theme = terminalTheme(isDark)
-  }, [isDark])
+    if (!term) return
+    term.options.theme = terminalTheme(isDark)
+    term.options.minimumContrastRatio = terminalMinimumContrastRatio(themeTone === 'contrast')
+    term.refresh(0, term.rows - 1)
+  }, [isDark, themePreset, accentColor, customBg, customFg, themeTone])
+
+  // Sync terminal font size with Settings -> Font scale and inform the PTY of the new grid.
+  useEffect(() => {
+    const term = termRef.current
+    if (!term) return
+    const nextSize = terminalFontSize(fontScale)
+    if (term.options.fontSize === nextSize) return
+    term.options.fontSize = nextSize
+    try {
+      fitRef.current?.fit()
+    } catch {
+      return
+    }
+    const id = sessionRef.current
+    if (id) void window.pi.terminal.resize(id, term.cols, term.rows)
+  }, [fontScale])
 
   // A hidden pane measured 0×0; when it comes back in front it has to learn its
   // real size and take the keyboard again.
@@ -524,6 +603,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
             type="button"
             role="menuitem"
             className="terminal__menu-item"
+            disabled={exited !== null || error !== null}
             onClick={() => {
               pasteText()
               closeMenu(true)
@@ -554,7 +634,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
         </div>
       ) : null}
       {exited !== null ? (
-        <div className="terminal__overlay" role="status">
+        <div className="terminal__overlay terminal__overlay--exited" role="status">
           <span className="terminal__notice-title">{t('The shell has exited')}</span>
           <span className="terminal__notice-text">
             {t('exit')} {exited}
@@ -807,6 +887,10 @@ export function TerminalPanel({
   // terminal does not need a second tab strip above the screen. Its controls
   // float in the corner; the strip comes back as soon as there is a choice.
   const singleEmbedded = embedded && tabs.length === 1
+  const tabDisplays = useMemo(
+    () => formatTerminalTabDisplays(tabs, t('Terminal')),
+    [tabs, t]
+  )
 
   const actions = (
     <div className="terminal__actions">
@@ -910,7 +994,11 @@ export function TerminalPanel({
               tabsDom[next]?.focus()
             }}
           >
-            {tabs.map((tab) => (
+            {tabs.map((tab) => {
+              const display = tabDisplays.get(tab.key)
+              const labelText = display?.text ?? (tab.label || t('Terminal'))
+              const labelTitle = display?.title ?? (tab.cwd ? `${labelText} — ${tab.cwd}` : labelText)
+              return (
               <div
                 key={tab.key}
                 className="terminal__tab"
@@ -922,11 +1010,11 @@ export function TerminalPanel({
                   aria-selected={tab.key === activeKey}
                   tabIndex={tab.key === activeKey ? 0 : -1}
                   className="terminal__tab-main"
-                  title={tab.label || t('Terminal')}
+                  title={labelTitle}
                   onClick={() => setActiveKey(tab.key)}
                 >
                   <SquareTerminal size={18} className="terminal__tab-icon" />
-                  <span className="terminal__tab-label">{tab.label || t('Terminal')}</span>
+                  <span className="terminal__tab-label">{labelText}</span>
                 </button>
                 <button
                   type="button"
@@ -938,7 +1026,8 @@ export function TerminalPanel({
                   <X size={16} />
                 </button>
               </div>
-            ))}
+              )
+            })}
             <button
               type="button"
               className="terminal__new"

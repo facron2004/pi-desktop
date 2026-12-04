@@ -45,6 +45,7 @@ type Tab = 'changes' | 'files' | 'review'
 
 const MIN_WIDTH = 300
 const MAX_WIDTH = 920
+const DEFAULT_WIDTH = 520
 const EMPTY_CHANGES: FileChange[] = []
 /** A reading younger than this answers the panel's own mount. */
 const PROJECT_READ_FRESH_MS = 1_500
@@ -317,7 +318,7 @@ export function InspectorPanel({
   const widthRef = useRef(0)
   const startResize = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!onResize) return
+      if (!onResize || event.button !== 0) return
       event.preventDefault()
       const handle = event.currentTarget
       const panel = handle.parentElement
@@ -355,6 +356,13 @@ export function InspectorPanel({
     [onResize, onResizeEnd]
   )
 
+  const resetWidth = useCallback(() => {
+    if (!onResize) return
+    widthRef.current = DEFAULT_WIDTH
+    onResize(DEFAULT_WIDTH)
+    onResizeEnd?.(DEFAULT_WIDTH)
+  }, [onResize, onResizeEnd])
+
   const handleResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!onResize || event.nativeEvent.isComposing) return
     const current = panelRef.current?.getBoundingClientRect().width ?? widthRef.current
@@ -389,12 +397,14 @@ export function InspectorPanel({
             role="separator"
             aria-orientation="vertical"
             aria-label={t('Resize the panel')}
+            title={onResize ? t('Double-click to reset width') : undefined}
             aria-valuemin={MIN_WIDTH}
             aria-valuemax={MAX_WIDTH}
             aria-valuenow={Math.round(panelRef.current?.getBoundingClientRect().width ?? widthRef.current ?? 420)}
             tabIndex={0}
             onKeyDown={handleResizeKeyDown}
             onPointerDown={startResize}
+            onDoubleClick={resetWidth}
           />
         )}
         {embedded ? null : (

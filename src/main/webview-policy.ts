@@ -1,3 +1,5 @@
+import type { BrowserShortcutAction } from '@shared/types'
+
 /** Where a mouse side button or a browser app-command should move the page. */
 export type BrowserHistoryDirection = 'back' | 'forward'
 
@@ -39,11 +41,68 @@ export function isAllowedWebviewUrl(raw: string): boolean {
   }
 }
 
-/** Prevent untrusted pages from creating windows outside the webview policy. */
+/**
+ * Prevent untrusted pages from creating windows outside the webview policy,
+ * while routing allowed `target="_blank"` / `window.open()` http(s) URLs into
+ * the same guest webview so links do not silently die.
+ */
 export function denyWebviewPopups(
-  contents: Pick<Electron.WebContents, 'setWindowOpenHandler'>
+  contents: Pick<Electron.WebContents, 'setWindowOpenHandler'> &
+    Partial<Pick<Electron.WebContents, 'loadURL' | 'isDestroyed'>>
 ): void {
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.setWindowOpenHandler((details) => {
+    const targetUrl = typeof details?.url === 'string' ? details.url : ''
+    if (isAllowedWebviewUrl(targetUrl) && !contents.isDestroyed?.()) {
+      void contents.loadURL?.(targetUrl)?.catch(() => {})
+    }
+    return { action: 'deny' }
+  })
+}
+
+export interface GuestInputLike {
+  type: string
+  key: string
+  code?: string
+  control: boolean
+  meta: boolean
+  shift: boolean
+  alt: boolean
+}
+
+/**
+ * Classify a `<webview>` guest `before-input-event` into a browser-chrome or
+ * app-level shortcut so focusing a page never traps keyboard navigation.
+ */
+export function browserGuestShortcut(
+  input: GuestInputLike,
+  platform: string = process.platform
+): BrowserShortcutAction | null {
+  if (input.type !== 'keyDown' || input.alt) return null
+  const isMac = platform === 'darwin'
+  const mod = isMac ? input.meta && !input.control : input.control && !input.meta
+  const key = input.key.toLowerCase()
+
+  if (!input.control && !input.meta && !input.shift && input.key === 'F5') {
+    return 'reload'
+  }
+  if (!mod) return null
+
+  if (input.shift) {
+    if (key === 'p') return 'command-palette'
+    if (key === '+' || key === '=') return 'zoom-in'
+    if (key === '_' || key === '-') return 'zoom-out'
+    return null
+  }
+
+  if (key === 'l') return 'focus-address'
+  if (key === 'r') return 'reload'
+  if (key === '=' || key === '+' || input.code === 'NumpadAdd') return 'zoom-in'
+  if (key === '-' || key === '_' || input.code === 'NumpadSubtract') return 'zoom-out'
+  if (key === '0' || input.code === 'Numpad0') return 'zoom-reset'
+  if (key === '`' || input.code === 'Backquote') return 'toggle-terminal'
+  if (key === ',') return 'open-settings'
+  if (key === 'b') return 'toggle-sidebar'
+  return null
 }
 
 export function hardenWebviewPreferences(preferences: Electron.WebPreferences): void {
