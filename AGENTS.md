@@ -2935,6 +2935,17 @@ part of the control's purpose. Measured with
 through the settings store the title reads `Show tools panel (Ctrl + Shift + J)`.
 `tests/tooltip-chords-wave19.test.ts` holds the helper and both call sites.
 
+**The hint rule is one helper, and the sidebar uses it too.** `withChordHint` in
+`lib/shortcuts.ts` is the only implementation: `keysFor` + `formatChord` against
+the reader's bindings, plain label when unbound. The shell's corner toggles and
+the sidebar's **New chat** (both heads) and **Settings** foot control all use
+it, so a rebound `new-chat` shows `New chat (Ctrl + Shift + N)` in the sidebar
+too. Accessible names stay plain everywhere. Measured with
+`output/audit/check-sidebar-chords.mjs`: `New chat (Ctrl + N)`, aria-label
+`New chat`, `Settings (Ctrl + ,)`, and the rebound title follows.
+`tests/tooltip-chords-wave19.test.ts` holds the pure helper, both shell call
+sites and the sidebar wiring.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

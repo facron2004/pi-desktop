@@ -56,7 +56,7 @@ import {
   startAppUpdateDownload,
   subscribeAvailableAppUpdate
 } from './lib/app-update'
-import { formatChord, keysFor, matchesAnyShortcut, type ShortcutId } from './lib/shortcuts'
+import { matchesAnyShortcut, withChordHint, type ShortcutId } from './lib/shortcuts'
 import { isEditingField } from './lib/editing-field'
 import { activeConversationTitle } from './lib/live-sessions'
 import { OPEN_SIDE_CHAT_EVENT, type SideChatOpenRequest } from './lib/side-chat-context'
@@ -655,10 +655,7 @@ export default function App() {
    * listens for. The accessible name stays plain — `aria-label` keeps the verb.
    */
   const withChord = useCallback(
-    (label: string, id: ShortcutId): string => {
-      const keys = keysFor(id, shortcutBindings)
-      return keys.length ? `${label} (${formatChord(keys)})` : label
-    },
+    (label: string, id: ShortcutId): string => withChordHint(label, id, shortcutBindings),
     [shortcutBindings]
   )
   const toggleTaskPanel = useCallback(() => {

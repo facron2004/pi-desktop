@@ -287,6 +287,23 @@ export function keysFor(id: ShortcutId, bindings?: ShortcutBindings): string[] {
   return chordsFor(id, bindings)[0] ?? []
 }
 
+/**
+ * A control's tooltip: its label plus the keys bound to `id`.
+ *
+ * The binding is the reader's, so a rebound shortcut is what the tooltip shows
+ * instead of the table's default; an unbound action shows the plain label. This
+ * goes in a `title`, never in the accessible name — a screen reader announcing
+ * "Settings (Ctrl+,)" would read the key as part of the control's purpose.
+ */
+export function withChordHint(
+  label: string,
+  id: ShortcutId,
+  bindings?: ShortcutBindings
+): string {
+  const keys = keysFor(id, bindings)
+  return keys.length ? `${label} (${formatChord(keys)})` : label
+}
+
 export function matchesShortcut(event: KeyboardEvent, keys: string[]): boolean {
   if (keys.length === 0) return false
   const chord = chordFromEvent(event)

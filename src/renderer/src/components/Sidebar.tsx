@@ -35,6 +35,7 @@ import { isSideSessionKey, MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
 import { formatBytes, formatDateTime, formatRelativeTime, formatSessionTimestamp } from '../lib/format'
 import { normalisePathKey, samePath } from '../lib/path'
+import { withChordHint } from '../lib/shortcuts'
 import { collectProjects, sortProjects, type Project } from '../lib/projects'
 import { filterByArchive, flatSessions, groupArchivedByProject, projectDepths, sortByMode, windowSessions } from '../lib/sidebar-view'
 import {
@@ -330,6 +331,8 @@ export const Sidebar = memo(function Sidebar({
   const updateSettings = useAppStore((state) => state.updateSettings)
   const switchProject = useAppStore((state) => state.switchProject)
   const t = useT()
+  // Tooltips name the reader's own binding, like the corner toggles do.
+  const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
   // The column is a reading of "when was this last touched"; a slow clock keeps
   // the relative labels moving while it stays on screen.
   const now = useNow()
@@ -1673,7 +1676,7 @@ export const Sidebar = memo(function Sidebar({
                 <button
                   className="sidebar__section-action"
                   aria-label={t('New chat')}
-                  title={t('New chat')}
+                  title={withChordHint(t('New chat'), 'new-chat', shortcutBindings)}
                   onClick={() => void newChat()}
                 >
                   <SquarePen size={14} strokeWidth={1.6} />
@@ -2239,7 +2242,7 @@ export const Sidebar = memo(function Sidebar({
                 <button
                   className="sidebar__section-action"
                   aria-label={t('New chat')}
-                  title={t('New chat')}
+                  title={withChordHint(t('New chat'), 'new-chat', shortcutBindings)}
                   onClick={() => void newChat()}
                 >
                   <SquarePen size={14} strokeWidth={1.6} />
@@ -2268,7 +2271,7 @@ export const Sidebar = memo(function Sidebar({
             type="button"
             className="sidebar__foot-btn"
             onClick={onOpenSettings}
-            title={t('Settings')}
+            title={withChordHint(t('Settings'), 'open-settings', shortcutBindings)}
           >
             <Settings size={15} strokeWidth={1.6} />
             <span>{t('Settings')}</span>

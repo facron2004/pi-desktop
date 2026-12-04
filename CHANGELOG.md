@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 20 侧栏按钮也报出自己的快捷键
+
+上一版只给工具栏/任务栏角落按钮加了 chord 提示。侧栏里最常用的两个门——新聊天与设置——悬停时仍不显示快捷键。
+
+- **一个共享帮助函数**：`withChordHint(label, id, bindings)` 进入 [shortcuts.ts](src/renderer/src/lib/shortcuts.ts)，内部用 `keysFor` + `formatChord`，无绑定时返回纯动作名；`App` 的 `withChord` 改为委托它，不再保留第二份实现。
+- **侧栏接入**：两处「新聊天」按钮（平铺视图与无项目分组）与底部「设置」按钮的 tooltip 都带上读者自己的绑定；`aria-label` 仍是纯动作名。
+- **实测**：`output/audit/check-sidebar-chords.mjs` 读到 `New chat (Ctrl + N)`（aria-label 为 `New chat`）、`Settings (Ctrl + ,)`；通过设置把新聊天改为 `Ctrl+Shift+N` 后，侧栏提示变为 `New chat (Ctrl + Shift + N)`（`reboundFollowsBinding: true`）。
+- **工程**：扩展 `tests/tooltip-chords-wave19.test.ts`（共享帮助函数的纯函数行为 + 侧栏接线），登记不变。本版验证：typecheck 通过、lint 0 error / 29 warning、2 290 项单元测试（2 283 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 19 按钮提示里写着它的快捷键
 
 上一版给工具栏与任务状态栏配了 chord，但角落按钮的提示还只写「显示工具栏」。读者把指针悬停在按钮上时，最想知道的就是「有没有快捷键」。
