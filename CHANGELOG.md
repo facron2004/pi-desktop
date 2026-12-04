@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 24 两块桌面页有了开合键
+
+定时任务与插件市场不在面板里，它们的唯一入口是侧栏底部两个按钮——键盘读者没有直达方式。而且这次先做了一次端到端审计：真实渲染器从「新建任务」填写标题与提示、点击创建，任务出现在列表与 `scheduledTasks.list()` 中，删除后两处都消失（`check-scheduled-create.mjs`：`pageOpened/listedInPage/persisted/removed/goneAfterRemove` 全为 true），流程本身没有发现缺陷。
+
+- **两条 chord**：`Ctrl+Shift+S` 开合定时任务、`Ctrl+Shift+M` 开合插件市场；进入唯一 `SHORTCUTS` 表（快捷键弹窗与设置页可见），并调用与侧栏按钮相同的 toggle（`toggleScheduledTasks` / `toggleMarketplace`）——再按一次即关闭，避免「只能开、不能用键盘回」的半扇门。
+- **侧栏提示**：底部两个按钮的 tooltip 通过 `withChordHint` 显示读者自己的绑定。
+- **实测**：`output/audit/check-desk-chords.mjs` 读到 `Scheduled tasks (Ctrl + Shift + S)`、`Plugins & skills (Ctrl + Shift + M)`，两页各自打开后关闭（`deskPage` 回到 `null`）。
+- **工程**：新增 `tests/desk-chords-wave24.test.ts`（绑定、toggle、侧栏提示），登记到 `tests/run.mjs`；`tests/ui-regressions.mjs` 改为按侧栏行（`.sidebar__scheduled-entry button`）定位定时任务入口——标题现在带 chord，按精确 title 查找会静默点空（本轮就是这样发现并修好的）。README 与使用指南快捷键表同步。本版验证：typecheck 通过、lint 0 error / 29 warning、2 295 项单元测试（2 288 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 23 图片页与集群页也有了快捷键
 
 上一版补齐了 View 菜单的四页，但面板条上还剩图片与集群两页只能靠点按。

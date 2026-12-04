@@ -2979,6 +2979,22 @@ discoverable; `openImages`/`openSwarm` are in the keydown effect's dependencies.
 Measured by the same `output/audit/check-page-chords.mjs` (all six page views
 selected) and pinned by the same test.
 
+**The two desk pages have chords, and they toggle.** Scheduled tasks
+(`Ctrl+Shift+S`) and the plugin marketplace (`Ctrl+Shift+M`) sit beside the
+conversation rather than in the panel; their only doors were two sidebar foot
+buttons. The keys call the same toggles as those buttons
+(`toggleScheduledTasks`, `toggleMarketplace`, both in the keydown effect's
+dependencies), so a second press closes the page — a chord that could only open
+would leave no keyboard way back. The sidebar foot tooltips name the chords
+through `withChordHint`. Measured with `output/audit/check-desk-chords.mjs`:
+`Scheduled tasks (Ctrl + Shift + S)`, `Plugins & skills (Ctrl + Shift + M)`,
+each page opening and closing (`deskPage` goes `scheduled`/`marketplace` and
+back to `null`). `tests/desk-chords-wave24.test.ts` holds the bindings and both
+sides of the wiring. The renderer suite finds the scheduled page's sidebar
+trigger by its row (`.sidebar__scheduled-entry button`), not by an exact
+`title` — the tooltip now carries the chord, and an exact-title lookup silently
+clicked nothing when it changed.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

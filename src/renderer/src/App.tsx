@@ -1241,6 +1241,18 @@ export default function App() {
         openSwarm()
         return
       }
+      // The two desk pages live beside the conversation, not in the panel; they
+      // toggle, because a chord that could only open would leave no way back.
+      if (matches('open-scheduled')) {
+        event.preventDefault()
+        toggleScheduledTasks()
+        return
+      }
+      if (matches('open-marketplace')) {
+        event.preventDefault()
+        toggleMarketplace()
+        return
+      }
       // The conversation search had one door — a button in the sidebar head —
       // so a collapsed sidebar (or a reader without a pointer) could not reach
       // it. This chord opens the sidebar and asks it for the dialog.
@@ -1445,6 +1457,8 @@ export default function App() {
     openMusic,
     openImages,
     openSwarm,
+    toggleScheduledTasks,
+    toggleMarketplace,
     openSettings,
     shortcutBindings,
     switchProject,

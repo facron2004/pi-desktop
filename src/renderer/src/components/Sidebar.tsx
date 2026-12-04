@@ -1538,7 +1538,7 @@ export const Sidebar = memo(function Sidebar({
           onClick={onOpenPlugins}
           data-active={deskPage === 'marketplace' || undefined}
           aria-current={deskPage === 'marketplace' ? 'page' : undefined}
-          title={t('Plugins & skills')}
+          title={withChordHint(t('Plugins & skills'), 'open-marketplace', shortcutBindings)}
         >
           <Puzzle size={15} strokeWidth={1.6} />
           <span>{t('Plugins & skills')}</span>
@@ -1552,7 +1552,7 @@ export const Sidebar = memo(function Sidebar({
           onClick={onOpenScheduledTasks}
           data-active={deskPage === 'scheduled' || undefined}
           aria-current={deskPage === 'scheduled' ? 'page' : undefined}
-          title={t('Scheduled tasks')}
+          title={withChordHint(t('Scheduled tasks'), 'open-scheduled', shortcutBindings)}
         >
           <Clock size={15} strokeWidth={1.6} />
           <span>{t('Scheduled tasks')}</span>

@@ -1344,6 +1344,8 @@ const zhCN: Record<string, string> = {
   'Open the browser page': '打开浏览器页',
   'Open the images page': '打开图片页',
   'Open the swarm page': '打开集群页',
+  'Open scheduled tasks': '打开定时任务',
+  'Open the plugin marketplace': '打开插件市场',
   'Switch to another project': '切换到另一个项目',
   'Open the command palette': '打开命令面板',
   'Show this shortcut list': '显示此快捷键列表',

@@ -168,6 +168,7 @@
 | `Ctrl+Shift+E` / `Ctrl+Shift+R` | 打开项目文件页 / 变更文件页 |
 | `Ctrl+Alt+B` / `Ctrl+Alt+M` | 打开浏览器页 / 音乐页 |
 | `Ctrl+Alt+I` / `Ctrl+Alt+S` | 打开图片页 / 集群页 |
+| `Ctrl+Shift+S` / `Ctrl+Shift+M` | 开合定时任务 / 插件市场 |
 | `Ctrl+K` | 聚焦输入框 |
 | `Ctrl+F` | 搜索会话；文件查看器聚焦时搜索文件 |
 | `Ctrl+Shift+P` | 打开命令启动器 |

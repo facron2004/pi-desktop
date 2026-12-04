@@ -4232,8 +4232,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     createdTasks.push(list.find((task) => task.title === title))
   }
   check(createdTasks.every(Boolean), 'The scheduled task fixtures were not created')
-  const scheduledTrigger = [...document.querySelectorAll('.sidebar button')]
-    .find((button) => button.title === 'Scheduled tasks')
+  // The foot button carries its chord in the tooltip, so find it by the row it
+  // lives in rather than by an exact title.
+  const scheduledTrigger = document.querySelector('.sidebar__scheduled-entry button')
   scheduledTrigger?.click()
   await until(
     () => document.querySelectorAll('.scheduled-task').length === 2,
