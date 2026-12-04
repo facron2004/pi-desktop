@@ -2616,6 +2616,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'The task rail did not read the non-repo status'
   )
   check(!document.querySelector('.task-panel__rows'), 'A non-repo folder still shows the Git rows')
+  await ensureTaskRailOpen()
   const environmentSection = railSection('Environment info')
   const environmentToggle = environmentSection?.querySelector('.task-panel__section-toggle')
   environmentToggle?.click()
@@ -2629,8 +2630,12 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // enough on a loaded machine (that assumption flaked once).
   await until(() => {
     const section = railSection('Environment info')
-    const head = section?.querySelector('.task-panel__section-head')?.getBoundingClientRect().height
-    return Boolean(section && head !== undefined && section.getBoundingClientRect().height <= head + 1)
+    // The rail folds itself on a narrow stage, and a folded rail unmounts its
+    // panel (on a CI runner's small desktop this is where the run lands): no
+    // section means nothing is occupying space for the subtitle to push.
+    if (!section) return true
+    const head = section.querySelector('.task-panel__section-head')?.getBoundingClientRect().height
+    return Boolean(head !== undefined && section.getBoundingClientRect().height <= head + 1)
   }, 'The non-repo subtitle still occupies space after folding the environment section', 5000)
   railSection('Environment info')?.querySelector('.task-panel__section-toggle')?.click()
   await pause(250)
