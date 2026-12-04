@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Archive,
@@ -29,6 +29,7 @@ import {
 import { useAppStore } from '../store/useAppStore'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useNow } from '../hooks/useNow'
+import { lazyDoor } from '../lib/lazy-door'
 import { archiveSessionKey } from '@shared/session-archive'
 import { isSideSessionKey, MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
@@ -79,8 +80,8 @@ function ViewFilterIcon({ size = 14 }: { size?: number }) {
   )
 }
 
-const ProjectIconPicker = lazy(() =>
-  import('./ProjectIconPicker').then((m) => ({ default: m.ProjectIconPicker }))
+const ProjectIconPicker = lazyDoor(
+  () => import('./ProjectIconPicker').then((m) => ({ default: m.ProjectIconPicker }))
 )
 import {
   projectIndicator,

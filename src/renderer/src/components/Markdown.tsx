@@ -1,4 +1,5 @@
-import { createContext, Fragment, useContext, isValidElement, lazy, memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, isValidElement, memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazyDoor } from '../lib/lazy-door'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -20,7 +21,7 @@ import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { SideChatActionCard } from './side-chat/SideChatTurnActions'
 import { remarkSoftBreaks } from '../lib/remark-soft-breaks'
 
-const MermaidDiagram = lazy(() =>
+const MermaidDiagram = lazyDoor(() =>
   import('./MermaidDiagram').then((m) => ({ default: m.MermaidDiagram }))
 )
 

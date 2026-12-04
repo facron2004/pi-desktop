@@ -1,4 +1,5 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo } from 'react'
+import { memo, Suspense, useCallback, useEffect, useMemo } from 'react'
+import { lazyDoor } from '../../lib/lazy-door'
 import { Check } from 'lucide-react'
 import type { ToolItem } from '../../lib/thread'
 import { askQuestionDetail } from '../../lib/ask-question'
@@ -18,7 +19,7 @@ import { useAppStore } from '../../store/useAppStore'
 const NO_DIFFS: DiffBlock[] = []
 import { useT } from '../../lib/i18n'
 
-const DiffView = lazy(() => import('../DiffView').then((m) => ({ default: m.DiffView })))
+const DiffView = lazyDoor(() => import('../DiffView').then((m) => ({ default: m.DiffView })))
 
 /** Result characters shown before the "show more" control. */
 export const RESULT_PREVIEW = 1200

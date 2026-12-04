@@ -209,7 +209,10 @@ test('TaskPanel gates tool derivations behind activeToolsRevision and isolates p
   const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
   assert.match(source, /state\.activeToolsRevision/)
   assert.match(source, /TaskProgressSection/)
-  assert.match(source, /lazy\(\(\) =>/)
+  // The commit dialogs still split their chunks out of the panel; they open
+  // through lazyDoor now (React.lazy's first-mount round-trip cost ~320 ms).
+  assert.match(source, /lazyDoor\(/)
+  assert.doesNotMatch(source, /\blazy\(/)
   assert.equal(source.includes('useShallow'), false)
 })
 

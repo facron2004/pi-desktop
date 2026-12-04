@@ -2845,6 +2845,20 @@ being asked. `tests/ux-doors-wave7.test.ts`, `tests/lazy-door.test.ts` and
 `output/audit/check-door-feedback.mjs` hold the boundaries, the door and the
 readings.
 
+**The second wave of `React.lazy` uses paid the same first-mount wait, and they
+are gone too.** The app's shell was not the only place splitting chunks: every
+settings page (12 of them), the diff view inside a tool result, the Mermaid
+diagram, the task rail's commit/detail/history dialogs and the project icon
+picker were still `React.lazy`. Measured with
+`output/audit/check-settings-page.mjs`, the settings shell opened in 13 ms and
+its first page in 323 ms, and switching to a page whose chunk had never loaded
+took 329 ms — a blank settings pane. All of them now use `lazyDoor` too
+(`FeatureLoading` for settings pages, no fallback for the small ones). The first
+settings page reads 46 ms and a page switch 11 ms. `tests/lazy-door.test.ts`
+refuses `React.lazy` anywhere in the renderer and names each converted surface;
+`tests/task-panel.test.ts` and `tests/workspace-panel.test.ts` still hold the
+chunks out of the entry bundle, now by matching `lazyDoor(`.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

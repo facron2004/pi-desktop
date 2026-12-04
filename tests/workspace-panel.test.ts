@@ -109,7 +109,9 @@ test('Sidebar keys live/attention projections on threadsMetaVersion, lazy-loads 
   assert.match(source, /state\.threadsMetaVersion/)
   assert.match(source, /SESSION_PAGE_SIZE/)
   assert.match(source, /visibleContentHits/)
-  assert.match(source, /lazy\(\(\) =>/)
+  // The icon picker is still its own chunk; it opens through lazyDoor now.
+  assert.match(source, /lazyDoor\(/)
+  assert.doesNotMatch(source, /\blazy\(/)
   assert.equal(source.includes('useShallow'), false)
 })
 

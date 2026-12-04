@@ -1,4 +1,5 @@
-import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { lazyDoor } from '../lib/lazy-door'
 import { ChevronRight, FileDiff, GitBranch, GitCommitHorizontal } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
@@ -21,13 +22,11 @@ import {
 import { useT } from '../lib/i18n'
 import '../styles/task-panel.css'
 
-const CommitDialog = lazy(() =>
-  import('./CommitDialog').then((m) => ({ default: m.CommitDialog }))
-)
-const CommitDetailDialog = lazy(() =>
+const CommitDialog = lazyDoor(() => import('./CommitDialog').then((m) => ({ default: m.CommitDialog })))
+const CommitDetailDialog = lazyDoor(() =>
   import('./CommitDetailDialog').then((m) => ({ default: m.CommitDetailDialog }))
 )
-const CommitHistoryDialog = lazy(() =>
+const CommitHistoryDialog = lazyDoor(() =>
   import('./CommitHistoryDialog').then((m) => ({ default: m.CommitHistoryDialog }))
 )
 

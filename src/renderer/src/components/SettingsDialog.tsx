@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PiCliUpgradeProgress } from '@shared/types'
 import {
   Archive,
@@ -22,6 +22,7 @@ import { useAppStore } from '../store/useAppStore'
 import { searchSettings, type SettingsSearchResult } from '../lib/settings-search'
 import type { SettingsPage } from '../lib/settings-pages'
 import { SETTINGS_PAGE_LABELS } from '../lib/settings-pages'
+import { lazyDoor } from '../lib/lazy-door'
 import { FeatureLoading } from './FeatureLoading'
 import {
   checkForAppUpdates,
@@ -30,18 +31,58 @@ import {
 } from '../lib/app-update'
 import '../styles/appearance.css'
 
-const AboutSettings = lazy(() => import('./settings/AboutSettings').then((m) => ({ default: m.AboutSettings })))
-const AgentSettings = lazy(() => import('./settings/AgentSettings').then((m) => ({ default: m.AgentSettings })))
-const AppearanceSettings = lazy(() => import('./settings/AppearanceSettings').then((m) => ({ default: m.AppearanceSettings })))
-const GeneralSettings = lazy(() => import('./settings/GeneralSettings').then((m) => ({ default: m.GeneralSettings })))
-const PersonalizationSettings = lazy(() => import('./settings/PersonalizationSettings').then((m) => ({ default: m.PersonalizationSettings })))
-const ShortcutsSettings = lazy(() => import('./settings/ShortcutsSettings').then((m) => ({ default: m.ShortcutsSettings })))
-const UsageSettings = lazy(() => import('./settings/UsageSettings').then((m) => ({ default: m.UsageSettings })))
-const MemorySettings = lazy(() => import('./MemorySettings').then((m) => ({ default: m.MemorySettings })))
-const ArchivedSessionsSettings = lazy(() => import('./ArchivedSessionsSettings').then((m) => ({ default: m.ArchivedSessionsSettings })))
-const ModelsSettings = lazy(() => import('./models/ModelsSettings').then((m) => ({ default: m.ModelsSettings })))
-const RemoteAccessSettings = lazy(() => import('./RemoteAccessSettings').then((m) => ({ default: m.RemoteAccessSettings })))
-const ImChannelSettings = lazy(() => import('./ImChannelSettings').then((m) => ({ default: m.ImChannelSettings })))
+// Each page is its own chunk, and each one opens through the door: React.lazy
+// made the first visit to every page wait ~320 ms for its suspense round-trip
+// (measured with output/audit/check-settings-page.mjs), which read as a blank
+// settings pane.
+const AboutSettings = lazyDoor(
+  () => import('./settings/AboutSettings').then((m) => ({ default: m.AboutSettings })),
+  <FeatureLoading />
+)
+const AgentSettings = lazyDoor(
+  () => import('./settings/AgentSettings').then((m) => ({ default: m.AgentSettings })),
+  <FeatureLoading />
+)
+const AppearanceSettings = lazyDoor(
+  () => import('./settings/AppearanceSettings').then((m) => ({ default: m.AppearanceSettings })),
+  <FeatureLoading />
+)
+const GeneralSettings = lazyDoor(
+  () => import('./settings/GeneralSettings').then((m) => ({ default: m.GeneralSettings })),
+  <FeatureLoading />
+)
+const PersonalizationSettings = lazyDoor(
+  () => import('./settings/PersonalizationSettings').then((m) => ({ default: m.PersonalizationSettings })),
+  <FeatureLoading />
+)
+const ShortcutsSettings = lazyDoor(
+  () => import('./settings/ShortcutsSettings').then((m) => ({ default: m.ShortcutsSettings })),
+  <FeatureLoading />
+)
+const UsageSettings = lazyDoor(
+  () => import('./settings/UsageSettings').then((m) => ({ default: m.UsageSettings })),
+  <FeatureLoading />
+)
+const MemorySettings = lazyDoor(
+  () => import('./MemorySettings').then((m) => ({ default: m.MemorySettings })),
+  <FeatureLoading />
+)
+const ArchivedSessionsSettings = lazyDoor(
+  () => import('./ArchivedSessionsSettings').then((m) => ({ default: m.ArchivedSessionsSettings })),
+  <FeatureLoading />
+)
+const ModelsSettings = lazyDoor(
+  () => import('./models/ModelsSettings').then((m) => ({ default: m.ModelsSettings })),
+  <FeatureLoading />
+)
+const RemoteAccessSettings = lazyDoor(
+  () => import('./RemoteAccessSettings').then((m) => ({ default: m.RemoteAccessSettings })),
+  <FeatureLoading />
+)
+const ImChannelSettings = lazyDoor(
+  () => import('./ImChannelSettings').then((m) => ({ default: m.ImChannelSettings })),
+  <FeatureLoading />
+)
 
 export type { SettingsPage } from '../lib/settings-pages'
 

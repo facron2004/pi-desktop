@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 13 设置页与差异视图也走同一扇门
+
+Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还有 18 处 `React.lazy` 各自付同样的首挂载往返。实测设置对话框：外壳 **13 ms** 打开，内容却是 **323 ms** 才出现第一页，切到未加载过的「记忆」页再等 **329 ms**——读者看到的是一个空白设置面板。
+
+- **12 个设置页**（通用 / 智能体 / 模型 / 外观 / 用量 / 快捷键 / 个性化 / 远程 / IM / 记忆 / 归档 / 关于）全部改走 `lazyDoor`，fallback 为 `FeatureLoading`。首屏 **323 → 46 ms**，切页 **329 → 11 ms**。
+- **其余懒加载面**同样接入：工具结果里的差异视图 `DiffView`（首次展开 diff 不再等 320 ms）、Mermaid 图（首个图直接出现）、TaskPanel 的提交 / 提交详情 / 提交历史对话框、侧栏项目图标选择器。
+- **工程**：`tests/lazy-door.test.ts` 扩展为「全渲染器不得再出现 `React.lazy`」并逐处断言；`tests/task-panel.test.ts` 与 `tests/workspace-panel.test.ts` 的「懒加载」断言改为 `lazyDoor(`，仍保证分块不回归进入口包。本版验证：typecheck 通过、lint 0 error / 29 warning、2 277 项单元测试（2 270 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 12 打开对话框不再等 React 的 suspense
 
 上一版给对话框加了「先回答再加载」的胶囊，但那只治了没有反馈的问题：首次按 `Ctrl+Shift+P`、`Ctrl+,`、`Ctrl+Shift+T` 仍要等 **约 320 ms** 才看到对话框。现在这根因被找到并移除了。
