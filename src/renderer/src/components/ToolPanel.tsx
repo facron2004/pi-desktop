@@ -28,7 +28,7 @@ import { useAppStore } from '../store/useAppStore'
 import { formatPlatformShortcut, keysFor } from '../lib/shortcuts'
 import { useT } from '../lib/i18n'
 import { getMusicSnapshot, subscribeMusic } from '../lib/music-player'
-import { tabIndexAfterClose } from '../lib/tab-focus'
+import { adjacentTabId, tabIndexAfterClose } from '../lib/tab-focus'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Popover } from './Popover'
@@ -195,6 +195,26 @@ export const ToolPanel = memo(function ToolPanel({
     setTabs((current) => [...current, { id: view, view }])
     setActive(view)
   }, [tabs, view, active])
+
+  // Ctrl+Tab is the browser's way through a strip without focusing it. The
+  // shell forwards the chord here because the tabs are this component's state.
+  useEffect(() => {
+    const onStep = (event: Event) => {
+      const requested = (event as CustomEvent<{ step?: number } | undefined>).detail?.step
+      const step = requested === -1 ? -1 : 1
+      const nextId = adjacentTabId(
+        tabs.map((tab) => tab.id),
+        active,
+        step
+      )
+      const next = nextId ? tabs.find((tab) => tab.id === nextId) : undefined
+      if (!next) return
+      setActive(next.id)
+      onViewChange(next.view ?? 'start')
+    }
+    window.addEventListener('pi:step-page', onStep)
+    return () => window.removeEventListener('pi:step-page', onStep)
+  }, [tabs, active, onViewChange])
 
   // Fixed widths are the point: a tab must not grow because its file name is
   // long. Once the strip cannot hold them all, it scrolls and the all-tabs
@@ -557,6 +577,13 @@ export const ToolPanel = memo(function ToolPanel({
                   setDragTab(null)
                 }}
                 onContextMenu={(event) => openContextMenu(event, tab)}
+                // The desktop convention: a middle click closes the tab it
+                // lands on, without making the reader find the close button.
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return
+                  event.preventDefault()
+                  closeTab(tab)
+                }}
               >
                 <button
                   type="button"

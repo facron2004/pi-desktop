@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布 · UX Wave 10 工具面板的页签像页签
+
+工具面板的页已经有自己的关闭按钮，但两个所有标签页应用都有的手势它不认：**中键点击页签**不关闭，想换页得先把焦点移进页签条。对一个经常同时开着文件、改动、终端、浏览器几页的读者，这是每天都在用的动作。
+
+- **中键关闭**：页签外壳监听 `onAuxClick`（`button === 1`），走与关闭按钮相同的 `closeTab` 路径（含关闭后的键盘落点）；终端页里的 shell 页签同样支持。
+- **`Ctrl+Tab` / `Ctrl+Shift+Tab` 走页签**：shell 派发 `pi:step-page`，面板用 `adjacentTabId`（`lib/tab-focus.ts`）回答——首尾循环；当前页已不在条上时向前落在第一页、向后落在最后一页。该 chord 在文本输入框里也生效：它是视图导航，不是输入，和浏览器的页签切换一致。
+- **可发现**：两条 chord 进入唯一 `SHORTCUTS` 表，快捷键弹窗与设置页自动显示；README 与使用指南的快捷键表同步。
+- **实测**：`output/audit/check-page-tabs-wave10.mjs` 打开三个页（Terminal / New tab / Files），`Ctrl+Tab` 依次走到 New tab → Files → Terminal（回绕），`Ctrl+Shift+Tab` 回到 Files；中键点击当前页使页签数 3 → 2；终端里再开一个 shell 后中键点击一个 shell 页签，页签条消失（只剩一个 shell 时本就不显示），存活的终端面板数仍为 1。
+- **工程**：`lib/tab-focus.ts` 新增 `adjacentTabId`，`tests/tab-focus.test.ts` 增补纯函数与两处接线；本版验证：typecheck 通过、lint 0 error / 29 warning、2 272 项单元测试（2 265 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 9 会走的相对时间
 
 「刚刚」「2 分钟后」「1 小时前」这类相对时间原先在渲染时读一次 `Date.now()`，于是**页面开着不动就会冻住**：定时任务页会把一小时前已经跑过的任务一直写成「in 2 minutes」，开着的会话搜索对话框也一直写「just now」，直到别的原因触发重渲染。

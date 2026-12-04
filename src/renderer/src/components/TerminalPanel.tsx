@@ -1003,6 +1003,12 @@ export function TerminalPanel({
                 key={tab.key}
                 className="terminal__tab"
                 data-active={tab.key === activeKey || undefined}
+                // A shell tab closes on a middle click, like the panel's pages.
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return
+                  event.preventDefault()
+                  closeTab(tab.key)
+                }}
               >
                 <button
                   type="button"

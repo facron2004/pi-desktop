@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { tabIndexAfterClose } from '../src/renderer/src/lib/tab-focus'
+import { adjacentTabId, tabIndexAfterClose } from '../src/renderer/src/lib/tab-focus'
 
 /**
  * The keyboard used to fall out of a tab strip when a tab closed.
@@ -140,4 +140,42 @@ test('the picture stage zooms from the keyboard', () => {
   assert.match(viewer, /key === '\+' \|\| key === '='/)
   assert.match(viewer, /key === '0'/)
   assert.match(viewer, /setZoom\('fit'\)/)
+})
+
+/**
+ * Wave 10: the panel is a browser-grade strip.
+ *
+ * Its pages are tabs, but they did not behave like tabs: a middle click did
+ * nothing and the only way to walk them was to focus the strip first. The two
+ * conventions — middle-click closes, `Ctrl+Tab` walks — are one small rule
+ * each and are what a reader already knows from every other tabbed app.
+ */
+test('the next tab wraps at both ends and starts at the visible edge', () => {
+  const ids = ['a', 'b', 'c']
+  assert.equal(adjacentTabId(ids, 'a', 1), 'b')
+  assert.equal(adjacentTabId(ids, 'b', -1), 'a')
+  assert.equal(adjacentTabId(ids, 'c', 1), 'a')
+  assert.equal(adjacentTabId(ids, 'a', -1), 'c')
+  // A tab that is not in the strip (just closed) starts at the edge the key
+  // points at.
+  assert.equal(adjacentTabId(ids, 'gone', 1), 'a')
+  assert.equal(adjacentTabId(ids, 'gone', -1), 'c')
+  assert.equal(adjacentTabId(ids, null, 1), 'a')
+  assert.equal(adjacentTabId([], 'a', 1), undefined)
+})
+
+test('the strip closes on a middle click and walks on Ctrl+Tab', () => {
+  const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const app = read('src/renderer/src/App.tsx')
+  const panel = read('src/renderer/src/components/ToolPanel.tsx')
+  const terminal = read('src/renderer/src/components/TerminalPanel.tsx')
+  assert.match(app, /matches\('previous-page'\) \|\| matches\('next-page'\)/, 'the shell never listens for Ctrl+Tab')
+  assert.match(app, /new CustomEvent\('pi:step-page'/, 'the shell does not ask the panel to step')
+  assert.match(panel, /addEventListener\('pi:step-page'/, 'the panel never receives the request')
+  assert.match(panel, /adjacentTabId\(/, 'the strip steps through a rule other than the shared one')
+  assert.match(panel, /event\.button !== 1/, 'a middle click on a page does nothing')
+  assert.match(terminal, /event\.button !== 1/, 'a middle click on a shell tab does nothing')
+  const shortcuts = read('src/renderer/src/lib/shortcuts.ts')
+  assert.match(shortcuts, /keys: \['Ctrl', 'Tab'\]/, 'Ctrl+Tab is not in the one shortcut table')
+  assert.match(shortcuts, /keys: \['Ctrl', 'Shift', 'Tab'\]/)
 })

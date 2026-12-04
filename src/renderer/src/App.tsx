@@ -987,11 +987,26 @@ export default function App() {
         !matches('open-settings') &&
         !matches('shortcut-list') &&
         !matches('session-tree') &&
+        // The page strip is view navigation, not typing: Ctrl+Tab keeps working
+        // from the box the reader is in, the way a browser's tab switch does.
+        !matches('previous-page') &&
+        !matches('next-page') &&
         // The terminal is a field to every other chord, but its own toggle has
         // to keep working from inside it: opening it moves the keyboard there,
         // and without this the only way back out was the pointer.
         !matches('toggle-terminal')
       ) return
+      // `Ctrl+Tab` walks the tool panel's open pages, the browser convention;
+      // the panel owns the strip, so it answers the request.
+      if (matches('previous-page') || matches('next-page')) {
+        event.preventDefault()
+        window.dispatchEvent(
+          new CustomEvent('pi:step-page', {
+            detail: { step: matches('next-page') ? 1 : -1 }
+          })
+        )
+        return
+      }
       // `Ctrl+Alt+↑/↓` walks the conversations the sidebar is drawing: the
       // sidebar owns the row order (project folds, pins, the archived filter),
       // so it answers the request rather than the shell guessing at a list.

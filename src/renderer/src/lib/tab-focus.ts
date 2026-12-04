@@ -15,3 +15,21 @@ export function tabIndexAfterClose(closedIndex: number, remaining: number): numb
   if (closedIndex < 0) return -1
   return Math.min(closedIndex, remaining - 1)
 }
+
+/**
+ * The tab one step from the active one, wrapping at both ends.
+ *
+ * `Ctrl+Tab` is the desktop convention for walking a strip without focusing it.
+ * An active tab that is not in the list (a page that was just closed) starts at
+ * the first tab going forward and the last going back.
+ */
+export function adjacentTabId(
+  ids: readonly string[],
+  active: string | null,
+  step: 1 | -1
+): string | undefined {
+  if (ids.length === 0) return undefined
+  const index = active ? ids.indexOf(active) : -1
+  if (index === -1) return step > 0 ? ids[0] : ids[ids.length - 1]
+  return ids[(index + step + ids.length) % ids.length]
+}

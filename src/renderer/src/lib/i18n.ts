@@ -1330,6 +1330,8 @@ const zhCN: Record<string, string> = {
   'Search all conversations': '搜索全部对话',
   'Go to the previous conversation': '上一个对话',
   'Go to the next conversation': '下一个对话',
+  'Go to the previous panel page': '工具面板的上一页',
+  'Go to the next panel page': '工具面板的下一页',
   'Switch to another project': '切换到另一个项目',
   'Open the command palette': '打开命令面板',
   'Show this shortcut list': '显示此快捷键列表',

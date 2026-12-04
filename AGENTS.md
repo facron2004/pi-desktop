@@ -2891,6 +2891,25 @@ one — the page looked inert. `tests/ui-regressions.mjs` opens pages past the
 edge, checks the newest page is the selected one, and measures all three
 rectangles; `output/audit/check-panel-tabs.mjs` prints them.
 
+**A page tab is a desktop tab: middle click closes it, `Ctrl+Tab` walks the
+strip.** The pages drew their own close buttons but ignored the two gestures a
+reader already knows from every tabbed app. A middle click on a page (`onAuxClick`
+with `button === 1`, on the tab shell so the close button is included) closes it
+through the same `closeTab` path as the button — keyboard landing included — and
+a terminal shell's tab does the same. `Ctrl+Tab` / `Ctrl+Shift+Tab` move to the
+next / previous page without focusing the strip: the shell forwards
+`pi:step-page`, and the panel answers with `adjacentTabId` in
+[`lib/tab-focus.ts`](src/renderer/src/lib/tab-focus.ts) (wrapping at both ends;
+an active page that is no longer in the strip starts at the edge the key points
+at). The chord is deliberately allowed inside text fields: it is view
+navigation, not typing, the same way a browser's tab switch is. Both chords are
+in the one `SHORTCUTS` table, so the shortcut list and settings page show them;
+`tests/tab-focus.test.ts` holds the rule and both wirings, and
+`output/audit/check-page-tabs-wave10.mjs` walks three pages with the chord
+(Terminal → New tab → Files → Terminal, back → Files), closes one with a middle
+click, and closes one of two shells with a middle click (the strip hides again
+at one shell, so the surviving pane is what proves the close).
+
 **A maximized panel makes the conversation behind it inert.** `ToolPanel` reports
 its maximize state through `onMaximizedChange`; `App` sets `inert` and
 `aria-hidden` on `.main__body` and on the task rail, so Tab and clicks cannot

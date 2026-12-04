@@ -32,6 +32,8 @@ export type ShortcutId =
   | 'next-turn'
   | 'previous-chat'
   | 'next-chat'
+  | 'previous-page'
+  | 'next-page'
 
 /** A bound chord: the key names in canonical order (`Ctrl`, `Shift`, `Alt`, key). */
 export type ShortcutChord = string[]
@@ -84,6 +86,18 @@ export const SHORTCUTS: ShortcutEntry[] = [
     id: 'next-chat',
     keys: ['Ctrl', 'Alt', '↓'],
     label: 'Go to the next conversation',
+    group: 'Workspace'
+  },
+  {
+    id: 'previous-page',
+    keys: ['Ctrl', 'Shift', 'Tab'],
+    label: 'Go to the previous panel page',
+    group: 'Workspace'
+  },
+  {
+    id: 'next-page',
+    keys: ['Ctrl', 'Tab'],
+    label: 'Go to the next panel page',
     group: 'Workspace'
   },
   { keys: ['Ctrl', '1…9'], label: 'Switch to another project', group: 'Workspace' },

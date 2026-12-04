@@ -84,6 +84,7 @@ Pi Desktop 是 [Pi coding agent](https://github.com/earendil-works/pi) 的独立
 | `Ctrl+Shift+P` | 命令启动器 |
 | `Ctrl+F` | 搜索当前会话 |
 | `Ctrl+Alt+↑` / `Ctrl+Alt+↓` | 切换上一个 / 下一个会话 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换工具面板的下一页 / 上一页 |
 | `Ctrl+P` / `Ctrl+T` | 切换模型 / 推理强度 |
 | `` Ctrl+` `` | 打开终端 |
 | `Ctrl+/` | 查看完整快捷键列表 |
