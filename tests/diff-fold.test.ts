@@ -39,21 +39,60 @@ test('folding a hunk does not duplicate short context between gaps and changes',
   )
 })
 
-test('a diff that would take too long degrades instead of blocking the renderer', () => {
-  // Two halves with nothing in common: the Myers diff has no common prefix or
-  // suffix to trim, so this is the shape that costs seconds at realistic sizes.
+test('a wholly rewritten file is replaced in one pass instead of giving up', () => {
+  // Two halves with nothing in common: Myers has no common prefix or suffix
+  // to trim, and this shape measured 3.1 s at 4 000 lines. The budget is 5 ms,
+  // which Myers cannot meet — so a result that is not degraded is the linear
+  // replacement, not a machine that happened to be fast.
   const oldText = Array.from({ length: 4_000 }, (_, index) => `before ${index}`).join('\n')
   const newText = Array.from({ length: 4_000 }, (_, index) => `after ${3_999 - index}`).join('\n')
   const block = buildDiff(oldText, newText, 5)
-  assert.equal(block.degraded, true)
-  assert.deepEqual(block.rows, [])
+  assert.equal(block.degraded, undefined)
+  assert.deepEqual(diffStats(block), { added: 4_000, removed: 4_000 })
+  assert.deepEqual(block.rows[0], { kind: 'del', oldLine: 1, newLine: null, text: 'before 0' })
+  assert.deepEqual(block.rows[3_999], { kind: 'del', oldLine: 4_000, newLine: null, text: 'before 3999' })
+  assert.deepEqual(block.rows[4_000], { kind: 'add', oldLine: null, newLine: 1, text: 'after 3999' })
+  assert.deepEqual(block.rows[7_999], { kind: 'add', oldLine: null, newLine: 4_000, text: 'after 0' })
 })
 
-test('a degrading diff is not retried with CRLF normalization', () => {
-  const oldText = Array.from({ length: 4_000 }, (_, index) => `before ${index}`).join('\n')
-  const newText = Array.from({ length: 4_000 }, (_, index) => `after ${3_999 - index}`).join('\n')
-  // Git's counts can never be matched here; a second attempt would only spend
-  // another budget for the same answer.
+test('shared blank lines do not pull a rewrite back into Myers', () => {
+  // A generated file still shares its blank lines. Those matches are noise:
+  // aligning them is the quadratic case, and the replacement stays linear.
+  const oldText = Array.from({ length: 4_000 }, (_, index) => (index % 20 === 0 ? '' : `before ${index}`)).join('\n')
+  const newText = Array.from({ length: 4_000 }, (_, index) => (index % 20 === 0 ? '' : `after ${index}`)).join('\n')
+  const block = buildDiff(oldText, newText, 5)
+  assert.equal(block.degraded, undefined)
+  assert.deepEqual(diffStats(block), { added: 4_000, removed: 4_000 })
+})
+
+test('kept unique lines anchor a large diff inside a budget Myers cannot meet', () => {
+  // Every fifth line is unchanged and unique. Myers measured 1 754 ms for this
+  // shape and reported 3 200 additions. A 5 ms budget cannot finish that
+  // search, so a finished diff is the anchor walk.
+  const oldText = Array.from({ length: 4_000 }, (_, index) => `keep ${index}`).join('\n')
+  const newText = Array.from({ length: 4_000 }, (_, index) =>
+    index % 5 === 0 ? `keep ${index}` : `changed ${index}`
+  ).join('\n')
+  const block = buildDiff(oldText, newText, 5)
+  assert.equal(block.degraded, undefined)
+  assert.deepEqual(diffStats(block), { added: 3_200, removed: 3_200 })
+  assert.deepEqual(
+    block.rows.find((row) => row.kind === 'ctx' && row.text === 'keep 0'),
+    { kind: 'ctx', oldLine: 1, newLine: 1, text: 'keep 0' }
+  )
+  assert.deepEqual(
+    block.rows.find((row) => row.kind === 'ctx' && row.text === 'keep 5'),
+    { kind: 'ctx', oldLine: 6, newLine: 6, text: 'keep 5' }
+  )
+})
+
+test('a repetitive large diff still gives up inside the budget', () => {
+  // Every line is repeated, so nothing is an anchor, and the two sides are a
+  // rotation of the same lines. Myers is the alignment. Git's counts cannot
+  // match a diff that never finishes, and a second attempt would only spend
+  // the budget again.
+  const oldText = Array.from({ length: 4_000 }, (_, index) => `row ${index % 400}`).join('\n')
+  const newText = Array.from({ length: 4_000 }, (_, index) => `row ${(index + 200) % 400}`).join('\n')
   const block = buildWorkingTreeDiff(oldText, newText, 0, 0, 5)
   assert.equal(block.degraded, true)
   assert.deepEqual(block.rows, [])
@@ -74,6 +113,35 @@ test('a large file with one change still aligns quickly', () => {
 
 test('a normal-sized file still aligns line by line', () => {
   const block = buildDiff('one\ntwo\nthree\n', 'one\nchanged\nthree\n')
+  assert.equal(block.degraded, undefined)
+  assert.deepEqual(diffStats(block), { added: 1, removed: 1 })
+})
+
+test('a CRLF rewrite keeps the carriage return its hunk patch needs', () => {
+  // The row text is what "Copy this hunk" and "Revert this hunk" write back to
+  // the file. A CRLF file's lines end `\r\n`, and the Myers rows have always
+  // carried the `\r`; dropping it in a linear pass made `git apply` reject the
+  // patch and made the two halves of one diff disagree about the same line.
+  const oldText = Array.from({ length: 1_600 }, (_, index) => `before ${index}`).join('\r\n')
+  const newText = Array.from({ length: 1_600 }, (_, index) => `after ${index}`).join('\r\n')
+  const block = buildDiff(oldText, newText, 5)
+  assert.equal(block.degraded, undefined)
+  assert.deepEqual(diffStats(block), { added: 1_600, removed: 1_600 })
+  // Every line but each side's unterminated last one ends `\r\n`, and the row
+  // keeps the `\r` the patch has to write back.
+  assert.deepEqual(block.rows[0], { kind: 'del', oldLine: 1, newLine: null, text: 'before 0\r' })
+  assert.deepEqual(block.rows[1_600], { kind: 'add', oldLine: null, newLine: 1, text: 'after 0\r' })
+  assert.deepEqual(block.rows[1_598], { kind: 'del', oldLine: 1_599, newLine: null, text: 'before 1598\r' })
+})
+
+test('a moved line in a large file is one line moved, not a rewrite', () => {
+  // One unique line moves; a thousand identical lines sit on either side. The
+  // Myers read is cheap because the edit distance is two, and it must be the
+  // answer the pane shows: an anchor set of one turned this into a 1 000/1 000
+  // replacement while git counted 1 and 1.
+  const oldText = [...Array(1_000).fill('a'), 'unique line', ...Array(1_000).fill('b')].join('\n')
+  const newText = ['unique line', ...Array(1_000).fill('a'), ...Array(1_000).fill('b')].join('\n')
+  const block = buildDiff(oldText, newText)
   assert.equal(block.degraded, undefined)
   assert.deepEqual(diffStats(block), { added: 1, removed: 1 })
 })
