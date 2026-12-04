@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 21 视图菜单列出三块侧表面
+
+菜单里的 View 早已给侧栏写了 `Ctrl+B`、终端写了 `Ctrl+``，但**工具栏在这一版之前根本没有菜单项**，任务面板的条目也不显示快捷键——读者只能在角落按钮和启动器之间寻找。
+
+- **三条相邻的开关**：显示/隐藏侧栏、显示/隐藏工具栏、显示/隐藏任务面板，各自在菜单右列显示读者自己的绑定；三者调用与角落按钮相同的 handler（`togglePanelFromCorner`、`toggleTaskPanel`），标签随状态翻转（工具栏打开且未被最大化遮挡时显示 Hide）。
+- **实测**：`output/audit/check-menu-toggles.mjs` 打开 View 菜单读到 `Hide sidebar Ctrl+B`、`Show tools panel Ctrl+J`、`Hide task panel Ctrl+Alt+T`；点击工具栏条目后面板打开，同一行变为 `Hide tools panel Ctrl+J`。
+- **工程**：新增 `tests/menu-toggles-wave21.test.ts`（菜单条目、chord、shell 接线），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 291 项单元测试（2 284 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 20 侧栏按钮也报出自己的快捷键
 
 上一版只给工具栏/任务栏角落按钮加了 chord 提示。侧栏里最常用的两个门——新聊天与设置——悬停时仍不显示快捷键。

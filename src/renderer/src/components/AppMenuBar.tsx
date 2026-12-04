@@ -82,10 +82,12 @@ function MenuGroup({ label, items, width = 260, preserveFocus = false }: MenuGro
 export const AppMenuBar = memo(function AppMenuBar({
   sidebarOpen,
   taskRailOpen,
+  toolsPanelOpen,
   hasItems,
   canCompact,
   onToggleSidebar,
   onToggleTaskPanel,
+  onToggleToolsPanel,
   onNewChat,
   onNewProject,
   onExportConversation,
@@ -106,10 +108,12 @@ export const AppMenuBar = memo(function AppMenuBar({
 }: {
   sidebarOpen: boolean
   taskRailOpen: boolean
+  toolsPanelOpen: boolean
   hasItems: boolean
   canCompact: boolean
   onToggleSidebar: () => void
   onToggleTaskPanel: () => void
+  onToggleToolsPanel: () => void
   onNewChat: () => void
   onNewProject: () => void
   onExportConversation: () => void
@@ -277,8 +281,14 @@ export const AppMenuBar = memo(function AppMenuBar({
               shortcut: chord('toggle-sidebar')
             },
             {
+              label: toolsPanelOpen ? t('Hide tools panel') : t('Show tools panel'),
+              onSelect: onToggleToolsPanel,
+              shortcut: chord('toggle-tools-panel')
+            },
+            {
               label: taskRailOpen ? t('Hide task panel') : t('Show task panel'),
-              onSelect: () => onToggleTaskPanel()
+              onSelect: () => onToggleTaskPanel(),
+              shortcut: chord('toggle-task-rail')
             },
             { separator: true },
             {

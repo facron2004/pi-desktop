@@ -2946,6 +2946,20 @@ too. Accessible names stay plain everywhere. Measured with
 `tests/tooltip-chords-wave19.test.ts` holds the pure helper, both shell call
 sites and the sidebar wiring.
 
+**The View menu lists all three side surfaces with their chords.** The menu
+already showed `Ctrl+B` for the sidebar and `Ctrl+`` for the terminal, but the
+tools panel had no item at all and the task panel's row named no key. The three
+toggles now sit together — *Show/Hide sidebar*, *Show/Hide tools panel*,
+*Show/Hide task panel* — each with the reader's binding in the chord column,
+and all three call the same handlers as the corner buttons (`onToggleSidebar`,
+`onToggleToolsPanel: togglePanelFromCorner`, `onToggleTaskPanel:
+toggleTaskPanel`). The tools row's label follows `toolsPanelOpen` (open and not
+concealed by a maximized layer). Measured with
+`output/audit/check-menu-toggles.mjs`: the menu reads `Hide sidebar Ctrl+B`,
+`Show tools panel Ctrl+J`, `Hide task panel Ctrl+Alt+T`; the panel row opens the
+panel and the label flips to `Hide tools panel Ctrl+J`.
+`tests/menu-toggles-wave21.test.ts` holds the rows, chords and shell wiring.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

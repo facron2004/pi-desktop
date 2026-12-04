@@ -1557,10 +1557,12 @@ export default function App() {
       <AppMenuBar
         sidebarOpen={sidebarOpen}
         taskRailOpen={effectiveTaskRailOpen}
+        toolsPanelOpen={changesOpen && !panelConcealed}
         hasItems={hasItems}
         canCompact={hasItems && status.phase === 'ready' && !isCompacting}
         onToggleSidebar={toggleSidebar}
         onToggleTaskPanel={toggleTaskPanel}
+        onToggleToolsPanel={togglePanelFromCorner}
         onNewChat={handleNewChat}
         onNewProject={handleNewProject}
         onExportConversation={handleExportConversation}
