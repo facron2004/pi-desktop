@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { listSelectionAfter } from '../src/renderer/src/lib/list-keys'
+import { pointerMoved } from '../src/renderer/src/lib/pointer-hover'
 
 /**
  * The composer's two lists only honoured Up/Down. A project's `@` list runs to
@@ -94,4 +95,41 @@ test('the rows are not Tab stops, and Shift+Tab leaves instead of accepting', ()
     2,
     'plain Tab must still accept the highlighted row in both lists'
   )
+})
+
+/**
+ * The lists scroll the active row into view, so a row slides under a pointer
+ * that is standing still. The browser then dispatches `mouseover`/`mouseenter`
+ * for it, and both lists used to take that as a selection: End reached the last
+ * of 21 commands, the list scrolled, and the row under the still pointer put
+ * the highlight back on 15. A real move carries a new position; a scroll under
+ * a still pointer repeats the old one. Hover therefore follows `onMouseMove`
+ * and only when the position actually changed.
+ */
+test('a scroll under a still pointer is not a pointer move', () => {
+  assert.equal(pointerMoved(null, { x: 755, y: 550 }), true, 'the first sample is a real position')
+  assert.equal(
+    pointerMoved({ x: 755, y: 550 }, { x: 755, y: 550 }),
+    false,
+    'a repeated position is a scroll moving a row under the pointer, not a move'
+  )
+  assert.equal(pointerMoved({ x: 755, y: 550 }, { x: 756, y: 550 }), true, 'a horizontal move counts')
+  assert.equal(pointerMoved({ x: 755, y: 550 }, { x: 755, y: 551 }), true, 'a vertical move counts')
+})
+
+test('both lists follow a moved pointer and never a synthesized enter', () => {
+  const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const palette = read('src/renderer/src/components/CommandPalette.tsx')
+  const mention = read('src/renderer/src/components/FileMention.tsx')
+  for (const [name, source] of [
+    ['command palette', palette],
+    ['file list', mention]
+  ]) {
+    assert.match(source, /const hoverSelection = useHoverSelection\(onActiveChange\)/, `${name} does not use the shared hover guard`)
+    assert.match(source, /\{\.\.\.hoverSelection\(index\)\}/, `${name} does not apply the hover guard to its rows`)
+    assert.doesNotMatch(source, /onMouseEnter=/, `${name} still follows a scroll-induced enter`)
+  }
+  const guard = read('src/renderer/src/lib/pointer-hover.ts')
+  assert.match(guard, /onMouseMove\(event/, 'the hover guard must listen to a real move')
+  assert.match(guard, /if \(moved\) onActiveChange\(index\)/, 'the hover guard must ignore a repeated position')
 })

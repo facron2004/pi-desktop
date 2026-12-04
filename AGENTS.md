@@ -33,6 +33,12 @@ over its RPC protocol. It does **not** reimplement the agent — it is a protoco
    `runtime:respondUi`; never through `runtime:request`. A `select` is answered on
    the composer it belongs to (see [A blocking question rests on the
    box](#a-blocking-question-rests-on-the-box)); the others are modals.
+   A request that carries `timeout` is resolved by Pi on its own without a
+   cancel record, so the store keeps its arrival (`extensionUiReceivedAt`) and
+   prunes the stale entry shortly after that deadline
+   (`extensionUiExpiryTimers`, 300 ms of grace) rather than leaving a modal
+   over an app Pi has moved on from. The prune never sends a late
+   `respondUi`.
 8. **Treat session paths from the renderer as untrusted.** Before hydrating,
    resuming, renaming or removing a session, resolve it inside
    `resolveSessionRoot()` and reject traversal, symlink escapes, non-JSONL
@@ -346,6 +352,21 @@ local port: `hintShownAtStart: true`, that text, `hintGoneAfterLoad: true` with
 `loadedUrl` equal to the served page, and after a refused port
 `failureNoteShown: true` with `hintAfterFailure: false`.
 `tests/diff-fold.test.ts` holds the markup and the `!loaded && !failure` guard.
+
+**The browser bar carries a browser's small vocabulary.** `resolveBrowserInput`
+(`BrowserView.tsx`) turns what a reader types into an address: a bare host, a
+`:port` shorthand, localhost or an IPv4 literal gain `http://`, while a query or
+hash stays attached; an address that cannot be made safe is refused instead of
+navigating the guest to nothing. Zoom in/out/reset (`Ctrl`+`=`, `-`, `0`, and
+the bar's controls), stop loading while a page is in flight, and copy the URL
+are the rest of it. A `target="_blank"` link or `window.open` on an allowed
+http(s) URL opens **in the same view** instead of being denied into silence,
+and a focused guest forwards the app's chords (Ctrl+L to the address bar, Ctrl+R
+reload, Ctrl+B sidebar, Ctrl+` terminal, Ctrl+, settings, Ctrl+Shift+P palette,
+zoom keys) to the shell through `pi.browser.onShortcut`, so a page under the
+pointer cannot trap the keyboard.
+`tests/ux-term-browser-wave4.test.ts` and `tests/webview-policy.test.ts` hold
+the resolver, the popup rule and the shortcut table.
 
 **The stylesheet a surface needs is part of its audit.** The accessibility probe
 now walks the Browser and Images pages too (both read zero on every check:
@@ -1496,6 +1517,15 @@ again. Measured with `output/audit/check-images-states.mjs` on the same
 it 1800px with the label `150%` and `scrollable: true`, and `0` returns it to 487
 labelled `Fit` (`keyboardZoomed: true`, `resetToFit: true`).
 
+The pointer's half arrived with the same vocabulary: a drag on the stage pans a
+picture that is zoomed past its box, the wheel zooms around the pointer, the bar
+copies the image (`Copy image`, with a toast saying it did) and the stage shows a
+loading spinner until the bytes arrive. A picture whose data cannot be read
+offers `Could not open the picture` beside `Try again` instead of an empty stage,
+and an SVG is never offered by the save path (it is markup, not a bitmap). A
+selection narrower than 360px wraps the bar instead of clipping its controls;
+`tests/ux-term-browser-wave4.test.ts` holds the arithmetic and the guards.
+
 **Both lists are two popups of one combobox, and the relations follow the
 state.** While a list is open the box carries `aria-expanded="true"`, an
 `aria-controls` naming that list's own id (a named `role="listbox"`) and an
@@ -1516,6 +1546,17 @@ moves fewer rows than a tall one. The keys are only claimed while a list is up:
 with no list, Home/End move the caret and PageUp/PageDown scroll the draft.
 `lib/list-keys.ts` decides the move, `tests/list-keys.test.ts` pins it, and
 `tests/ui-regressions.mjs` walks the real palette to its ends.
+
+**A list follows the pointer only when the pointer moved.** Both lists scroll
+the highlighted row into view; the scroll slides a new row under a cursor that
+is standing still, and the browser then dispatches `mouseover`/`mouseenter` for
+it. Following that enter took the highlight back from the key the reader had
+just pressed — End reached the last of 21 commands, the list scrolled, and the
+row under the still pointer put the highlight on 15. `lib/pointer-hover.ts`
+(`useHoverSelection`) listens to `onMouseMove` and acts only when the position
+actually changed: a repeated position is a scroll, not a move. A real move
+still selects, so dragging the pointer down the list works as it always did.
+`tests/list-keys.test.ts` holds the guard and both lists' use of it.
 
 Tab accepts the highlighted row; Shift+Tab leaves the box and closes the list,
 so it cannot insert a command or a file the reader was walking away from. The
@@ -2108,6 +2149,18 @@ blocked with nothing on screen to answer. `tests/window-controls.test.ts` pins
 the rule at the handler; `output/audit/window-controls-check.cjs` reads
 `WS_MINIMIZEBOX` / `WS_MAXIMIZEBOX` from a real window with the settings page
 open.
+
+**A dragged width is held until the write lands, and it is clamped.** The
+sidebar and the tool panel are dragged (or stepped from the keyboard) to a
+width that is saved in settings; the committed width used to fall back to the
+stored value for the one or three frames `settings.patch` was in flight, so
+the edge snapped back and forth while the pointer was still down. `App` keeps
+the dragged width until that answer arrives, and only the latest resize's
+answer may clear it (`panelResizeSeqRef` / `sidebarResizeSeqRef`). Both edges
+clamp to their range on the drag and again on the saved value — sidebar
+200–460 px, panel 360–760 px — a double-click on an edge returns it to the
+default, and the maximized panel has no resize handle. `tests/ux-state-wave4.test.ts`
+pins the clamp and the held write.
 
 ## Updates
 
@@ -2882,6 +2935,14 @@ appear in the conversation as the tool's result.
   through `fs:readImageDataUrl` and draws the thumbnails under the call, and
   `AssistantMessage` keeps `generate_image` out of the process fold so the
   picture is not hidden behind an activity summary.
+- A thumbnail whose bytes cannot be read is a placeholder, not a silent gap:
+  the strip keeps the row, names the file, and offers `Try again`, which
+  re-reads only that path (a read failure was remembered as "no such picture"
+  and the strip shrank to whatever loaded). The read effect compares against a
+  ref instead of the state it is about to write, so a retry does not re-fetch
+  the pictures that already arrived. `tests/ux-controls-wave4.test.ts` pins the
+  placeholder and the retry; the error text is the translated
+  `This image could not be loaded.`.
 
 ## The task rail
 
@@ -3093,6 +3154,23 @@ the new document can open a shell. Same-document navigation keeps its PTYs.
 Pi strips ANSI escape sequences from the bash tool output before it reaches the
 client, but the PTY streams raw escape sequences — that is exactly what xterm
 needs, so `lib/ansi.ts` is no longer on this path.
+
+**The terminal reads the app's palette, not xterm's stock colours.**
+`lib/terminal-theme.ts` resolves the canvas, ink, cursor and selection from the
+same tokens every other surface uses (including a preset's custom background and
+foreground and the contrast tone), and its 16 ANSI colours are checked against
+WCAG AA on both canvases — a terminal that kept its own dark palette was a black
+rectangle in a light theme. The theme, `minimumContrastRatio` (4.5, or 7 in the
+contrast tone) and the font size (the `fontScale` setting, 12px base) follow a
+settings change without restarting the shell; a font-size change also fits the
+grid and tells the PTY its new size. URLs in the buffer are links on
+Ctrl/Cmd-click (`findTerminalUrlMatches`, with cell-column mapping so a wide CJK
+glyph before a URL does not shift the underline), and paste is disabled once the
+shell has exited instead of queueing text for a dead process. Tab labels shorten
+long names and disambiguate two tabs with the same name by their directory
+(`formatTerminalTabDisplays`), with the full text in the title.
+`tests/ux-term-browser-wave4.test.ts` holds the palette contrast, the resolver
+and the wiring.
 
 ## Git
 
@@ -3663,6 +3741,17 @@ setting is what matched, that setting's label. An empty query is the ordinary
 navigation, and a miss says so. Every page keeps at least two rows, and
 `tests/settings-search.test.ts` asserts every row points at a real page and has
 a Chinese reading.
+
+**A reader with no model provider is told once, in the box.** The welcome screen
+shows a `.welcome__onboarding` row only after the catalog has loaded, no model
+is selectable and a `providers.list` probe found nothing configured — not while
+the list is still arriving, and never as a second banner beside an error. Its
+*Open Models settings* button dispatches `pi:open-settings` with
+`{ page: 'models' }`; the shell opens that page only when the detail names one
+of `SETTINGS_PAGE_IDS`, and otherwise falls back to General, so an event from
+an older surface cannot open a page that no longer exists. The model picker's
+own empty state routes through the same event. `tests/ux-state-wave4.test.ts`
+holds the gate and the fallback.
 
 **Escape clears a filter before it closes the dialog.** `useDialogFocus` claims
 Escape in the capture phase, so a plain filter field could never clear itself:

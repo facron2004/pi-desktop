@@ -4,6 +4,7 @@ import type { RefObject } from 'react'
 import { relativePath } from '../lib/path'
 import { mentionEmptyLine } from '../lib/composer-files'
 import { useT } from '../lib/i18n'
+import { useHoverSelection } from '../lib/pointer-hover'
 
 /**
  * The files that match an `@` in the composer.
@@ -44,6 +45,7 @@ export function FileMention({
   queryTooLong?: boolean
 }) {
   const t = useT()
+  const hoverSelection = useHoverSelection(onActiveChange)
   return (
     <div
       className="mention"
@@ -84,7 +86,10 @@ export function FileMention({
                 data-active={index === activeIndex}
                 // The textarea is the combobox; these rows are not Tab stops.
                 tabIndex={-1}
-                onMouseEnter={() => onActiveChange(index)}
+                // The list scrolls to keep the keyboard's row in view, so a
+                // row can slide under a still pointer; only a pointer that
+                // actually moved selects (see `useHoverSelection`).
+                {...hoverSelection(index)}
                 // The textarea keeps the focus, so the list does not vanish
                 // before the click lands.
                 onMouseDown={(event) => event.preventDefault()}

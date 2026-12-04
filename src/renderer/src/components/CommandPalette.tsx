@@ -4,6 +4,7 @@ import type { AppLanguage, PiCommand } from '@shared/types'
 import { appCommandName } from '../lib/app-commands'
 import { COMMAND_SOURCE, commandIcon } from '../lib/command-source'
 import { useT } from '../lib/i18n'
+import { useHoverSelection } from '../lib/pointer-hover'
 
 interface CommandPaletteProps {
   id?: string
@@ -28,6 +29,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const listRef = useRef<HTMLDivElement>(null)
   const t = useT()
+  const hoverSelection = useHoverSelection(onActiveChange)
 
   useEffect(() => {
     const node = listRef.current?.querySelector<HTMLElement>('[data-active="true"]')
@@ -96,7 +98,10 @@ export function CommandPalette({
                 // The textarea is the combobox and names the active option with
                 // `aria-activedescendant`; the rows are not separate Tab stops.
                 tabIndex={-1}
-                onMouseEnter={() => onActiveChange(index)}
+                // A scroll must not move the highlight: the list follows a
+                // pointer that actually moved, not one a scroll slid a row
+                // under (see `useHoverSelection`).
+                {...hoverSelection(index)}
                 onClick={() => onSelect(command)}
                 title={tooltip}
               >
