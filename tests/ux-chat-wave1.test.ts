@@ -188,7 +188,17 @@ test('goal.css uses valid design tokens and keyboard focus styles', () => {
   assert.doesNotMatch(goalCss, /var\(--hover-surface\b/, 'goal.css must not reference undefined --hover-surface')
   assert.match(goalCss, /var\(--status-success\)/, 'goal-done mark should use --status-success')
   assert.match(goalCss, /var\(--status-success-soft\)/, 'goal-done mark should use --status-success-soft')
-  assert.match(goalCss, /var\(--r-lg\)/, 'goal-done should use --r-lg')
+  assert.match(
+    goalCss,
+    /\.goal-done\s*\{[^}]*border-radius:\s*var\(--r-md\)/,
+    'the completed row is one compact line, so it takes --r-md'
+  )
+  assert.match(
+    goalCss,
+    /\.goal-done__objective\s*\{[^}]*text-overflow:\s*ellipsis/,
+    'the completed row keeps its objective on one line'
+  )
+  assert.doesNotMatch(goalCss, /\.goal-done__summary/, 'the completed row must not print the completion summary')
   assert.match(goalCss, /\.goal-done:focus-within\s+\.goal-done__clear/, 'goal-done clear button should appear on focus-within')
   assert.match(goalCss, /\.goal-done__clear:focus-visible\s*\{[^}]*outline:/, 'goal-done clear button needs a focus-visible ring')
 })

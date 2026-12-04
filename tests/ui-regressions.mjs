@@ -816,7 +816,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     goalButton('Resume').click()
     // A finished goal leaves the composer for the end of the transcript: the
     // bar was a header for work that is over, so the closing row carries the
-    // objective and its summary instead.
+    // objective — one line, and nothing else printed under it.
     const goalDone = await until(() => {
       const row = document.querySelector('.goal-done')
       return row && !store.getState().isStreaming ? row : null
@@ -824,7 +824,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     check(!document.querySelector('.goal-bar'), 'A finished goal kept its bar above the composer')
     check(goalDone.querySelector('.goal-done__objective')?.textContent === goalFixture.revised,
       'The completed row lost the objective')
-    check(goalDone.querySelector('.goal-done__summary')?.textContent?.trim(), 'The completed row lost the completion summary')
+    // The completion summary is not written out: a paragraph block under the
+    // last answer read as a second answer. It stays reachable as the tooltip.
+    check(!goalDone.querySelector('.goal-done__summary'), 'The completed row printed its summary as a block')
+    check(!(goalDone.textContent ?? '').includes(goalFixture.summary), 'The completed row wrote the summary out')
+    check(goalDone.getAttribute('title')?.includes(goalFixture.summary) === true,
+      'The completed row lost the completion summary entirely')
+    check(Math.round(goalDone.getBoundingClientRect().height) <= 40,
+      `The completed row is not one line: ${Math.round(goalDone.getBoundingClientRect().height)}px`)
+    check(Boolean(goalDone.querySelector('.goal-done__clear')), 'The completed row lost its clear control')
     const threadInner = document.querySelector('.thread__inner')
     check(threadInner?.contains(goalDone), 'The completed row did not sit at the end of the conversation')
     await until(() => [...document.querySelectorAll('.run-outcome__label')].some((label) => label.textContent.includes('Resumed goal')), 'The manually resumed round did not have its own summary')

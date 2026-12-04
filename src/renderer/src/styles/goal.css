@@ -247,14 +247,20 @@
   }
 }
 
-/* A finished goal is the conversation's closing row, not a bar. */
+/* A finished goal is the conversation's closing row, not a bar — and one line,
+   not a report. The mark, the label and the objective sit on that line; the
+   completion summary the extension publishes is the row's tooltip, because a
+   paragraph block under the last answer read as a second answer and repeated
+   what the turn above already said. */
 .goal-done {
   display: flex;
-  gap: 10px;
-  margin: 18px 0 6px;
-  padding: 12px 14px;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 28px;
+  margin: var(--sp-4) 0 var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   background: var(--surface-raised, transparent);
   color: var(--text-secondary);
 }
@@ -264,31 +270,32 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-xs);
   color: var(--status-success);
   background: var(--status-success-soft);
 }
 
-.goal-done__body {
-  min-width: 0;
-  flex: 1;
-}
-
-.goal-done__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 20px;
-}
-
 .goal-done__label {
-  font-size: var(--text-assist);
-  line-height: var(--leading-assist);
+  flex: none;
+  font-size: var(--text-small);
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--text-primary);
+}
+
+/* The objective is a glance, not a paragraph: one line, cut where it ends. */
+.goal-done__objective {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  color: var(--text-tertiary, var(--text-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* The only way to retire the row, so it is a real target on touch too. */
@@ -296,11 +303,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 22px;
   height: 22px;
-  margin-left: auto;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-tertiary, var(--text-secondary));
   opacity: 0;
@@ -321,23 +328,6 @@
 .goal-done__clear:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.goal-done__objective {
-  margin: 2px 0 0;
-  font-size: var(--text-small);
-  line-height: var(--leading-small);
-  color: var(--text-primary);
-  overflow-wrap: anywhere;
-}
-
-.goal-done__summary {
-  margin: 4px 0 0;
-  font-size: var(--text-assist);
-  line-height: var(--leading-assist);
-  color: var(--text-secondary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 @media (hover: none), (pointer: coarse), (any-pointer: coarse) {
