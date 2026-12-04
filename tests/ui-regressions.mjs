@@ -832,7 +832,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       'The completed row lost the completion summary entirely')
     check(Math.round(goalDone.getBoundingClientRect().height) <= 40,
       `The completed row is not one line: ${Math.round(goalDone.getBoundingClientRect().height)}px`)
-    check(Boolean(goalDone.querySelector('.goal-done__clear')), 'The completed row lost its clear control')
+    check(goalDone.querySelectorAll('button').length === 0,
+      'The completed row grew a control back')
     const threadInner = document.querySelector('.thread__inner')
     check(threadInner?.contains(goalDone), 'The completed row did not sit at the end of the conversation')
     await until(() => [...document.querySelectorAll('.run-outcome__label')].some((label) => label.textContent.includes('Resumed goal')), 'The manually resumed round did not have its own summary')

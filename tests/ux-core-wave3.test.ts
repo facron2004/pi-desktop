@@ -274,7 +274,7 @@ test('#79-9: ErrorBoundary resets on resetKey, translates scope template, expose
   assert.match(markdown, /<ErrorBoundary inline scope="Markdown" resetKey=\{children\}>/)
 })
 
-test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteRow disables while clearing; ContextRing uses narrow selector & dialog a11y; ContextPanel unifies M rounding', () => {
+test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteRow carries no control; ContextRing uses narrow selector & dialog a11y; ContextPanel unifies M rounding', () => {
   assert.equal(formatContextTokens(1_500_000), '1.5M')
   assert.equal(formatContextTokens(1_000_000), '1M')
   assert.equal(formatBreakdownTokens(1_500_000), '~1.5M')
@@ -284,8 +284,10 @@ test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteR
   assert.doesNotMatch(goalBar, /<ConfirmDialog/, 'GoalBar must open nothing on delete')
   assert.match(goalBar, /showToast\(t\('Could not update that goal'\), 'error'\)/)
 
+  // A finished goal is the conversation's closing statement, not a header to
+  // dismiss: the row projects the status and offers nothing to press.
   const goalDone = read('src/renderer/src/components/conversation/GoalCompleteRow.tsx')
-  assert.match(goalDone, /disabled=\{clearing\}/)
+  assert.doesNotMatch(goalDone, /goal-done__clear|runTaskCommand\(/, 'the completed row must carry no control')
 
   const contextRing = read('src/renderer/src/components/ContextRing.tsx')
   assert.doesNotMatch(contextRing, /useSessionViewSlice\(/, 'ContextRing must not subscribe to live state.items via useSessionViewSlice')

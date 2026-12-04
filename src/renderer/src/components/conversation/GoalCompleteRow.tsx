@@ -1,9 +1,7 @@
-import { useState } from 'react'
-import { CheckCircle2, Trash2 } from 'lucide-react'
+import { CheckCircle2 } from 'lucide-react'
 import { GOAL_STATUS_KEY } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
-import { useAppStore } from '../../store/useAppStore'
-import { useConversationScope, useSessionViewSlice } from '../../lib/conversation-scope'
+import { useSessionViewSlice } from '../../lib/conversation-scope'
 import { useT } from '../../lib/i18n'
 
 /**
@@ -21,13 +19,13 @@ import { useT } from '../../lib/i18n'
  * answer, and it repeated what the turn above it already said. The summary
  * stays reachable as the row's tooltip, so nothing is lost.
  *
- * `clear` stays available because it is the only way to retire the row; it is
- * the extension's own command, so the extension stays the single owner.
+ * It carries **no clear control**: a finished goal is a closing statement, not
+ * a header to dismiss. The extension retires the row when it reports the next
+ * goal (or when `/desktop-goal clear` runs), so there is nothing to put a bin
+ * on the line for.
  */
 export function GoalCompleteRow() {
-  const scope = useConversationScope()
   const view = useSessionViewSlice()
-  const [clearing, setClearing] = useState(false)
   const raw = view.uiStatuses.find((entry) => entry.key === GOAL_STATUS_KEY)?.text
   const t = useT()
   const goal = readGoalStatus(raw)
@@ -46,26 +44,6 @@ export function GoalCompleteRow() {
       </span>
       <span className="goal-done__label">{t('Goal complete')}</span>
       <p className="goal-done__objective" title={goal.text}>{goal.text}</p>
-      <button
-        type="button"
-        className="goal-done__clear"
-        title={t('Clear goal')}
-        aria-label={t('Clear goal')}
-        disabled={clearing}
-        onClick={() => {
-          if (clearing) return
-          setClearing(true)
-          void useAppStore
-            .getState()
-            .runTaskCommand(
-              '/desktop-goal clear',
-              scope.surface === 'main' ? scope.sessionKey : (scope.sessionKey ?? '')
-            )
-            .finally(() => setClearing(false))
-        }}
-      >
-        <Trash2 size={12} aria-hidden="true" />
-      </button>
     </div>
   )
 }

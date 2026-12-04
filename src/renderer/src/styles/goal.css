@@ -251,7 +251,8 @@
    not a report. The mark, the label and the objective sit on that line; the
    completion summary the extension publishes is the row's tooltip, because a
    paragraph block under the last answer read as a second answer and repeated
-   what the turn above already said. */
+   what the turn above already said. It carries no controls: a closing
+   statement is not a header to dismiss. */
 .goal-done {
   display: flex;
   align-items: center;
@@ -296,44 +297,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* The only way to retire the row, so it is a real target on touch too. */
-.goal-done__clear {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-tertiary, var(--text-secondary));
-  opacity: 0;
-  cursor: pointer;
-}
-
-.goal-done:hover .goal-done__clear,
-.goal-done:focus-within .goal-done__clear,
-.goal-done__clear:focus-visible {
-  opacity: 1;
-}
-
-.goal-done__clear:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-.goal-done__clear:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
-  .goal-done__clear {
-    opacity: 1;
-  }
 }
 
 /* A running goal is a line that breathes.

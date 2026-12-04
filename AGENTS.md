@@ -3438,10 +3438,13 @@ a tool error it would try to work around.
 **A finished goal leaves the composer.** The bar is a header for work in
 progress, so once the extension reports `complete` it stops rendering
 (`goalBarVisible`) and the objective becomes the conversation's closing row:
-`conversation/GoalCompleteRow` draws the check, the objective and the completion
-summary at the end of the transcript, where the turn that finished it ends. Its
-`clear` action is the only way to retire the row, and `blocked` deliberately
-keeps its bar — a blocker is a question (resume it, clear it), not an outcome.
+`conversation/GoalCompleteRow` draws the check, the label and the objective at
+the end of the transcript, where the turn that finished it ends, and keeps the
+completion summary as the row's tooltip. It carries **no controls** — a closing
+statement is not a header to dismiss, so the row offers no bin and no button of
+its own; it retires when the extension reports the next goal (or
+`/desktop-goal clear` runs). `blocked` deliberately keeps its bar — a blocker
+is a question (resume it, clear it), not an outcome.
 `desktop_goal_finish` returns `terminate: true` for the same reason: the model has
 just stated the outcome, and a request after it produced a second message about
 work already declared done. Only an *outcome* terminates; the auto-continue path

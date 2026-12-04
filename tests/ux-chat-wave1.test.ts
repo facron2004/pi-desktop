@@ -199,8 +199,7 @@ test('goal.css uses valid design tokens and keyboard focus styles', () => {
     'the completed row keeps its objective on one line'
   )
   assert.doesNotMatch(goalCss, /\.goal-done__summary/, 'the completed row must not print the completion summary')
-  assert.match(goalCss, /\.goal-done:focus-within\s+\.goal-done__clear/, 'goal-done clear button should appear on focus-within')
-  assert.match(goalCss, /\.goal-done__clear:focus-visible\s*\{[^}]*outline:/, 'goal-done clear button needs a focus-visible ring')
+  assert.doesNotMatch(goalCss, /\.goal-done__clear/, 'the completed row must carry no clear control')
 })
 
 test('ARIA menu semantics and tooltips are present on ImageModelPicker, message actions, and error banners', () => {
