@@ -6741,6 +6741,37 @@ animation: fade var(--dur-fast) var(--ease);
   pointer-events: none;
 }
 
+/*
+ * A folder dragged onto the window is about to become a project. The mark is
+ * the whole window, because the whole window is the drop target; it sits under
+ * modals (an open dialog keeps its own layer) and never takes a click — the
+ * drop itself goes to the window handler.
+ */
+.drop-open {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-floating);
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  pointer-events: none;
+  animation: fade var(--dur-fast) var(--ease);
+}
+
+.drop-open__card {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+}
+
 .modal {
   width: min(660px, 100%);
   max-height: 100%;
@@ -9523,6 +9554,7 @@ transition: transform var(--dur-base) var(--ease);
   .modal,
   .modal-layer,
   .overlay-loading,
+  .drop-open,
   .drawer,
   .app-toast,
   .caret-blink,

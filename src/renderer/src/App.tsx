@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Download,
   Ellipsis,
+  FolderOpen,
   FolderTree,
   GitBranch,
   ListTodo,
@@ -24,6 +25,8 @@ import {
 import type { AppMenuAction, InspectorRequest } from '@shared/types'
 import { applyAppearance, useAppStore } from './store/useAppStore'
 import { collectProjects, sortProjects } from './lib/projects'
+import { samePath } from './lib/path'
+import { folderPathFromDrop } from './lib/drop-path'
 import { Sidebar } from './components/Sidebar'
 import { Thread } from './components/Thread'
 import { Composer } from './components/Composer'
@@ -280,6 +283,9 @@ export default function App() {
   const [panelMounted, setPanelMounted] = useState(false)
   const [panelClosing, setPanelClosing] = useState(false)
   const [panelConcealed, setPanelConcealed] = useState(false)
+  // A folder dragged onto the window is on its way to becoming a project; the
+  // overlay says so while the pointer is down.
+  const [dropActive, setDropActive] = useState(false)
   // A maximized tool panel covers the conversation; the covered surface is
   // inert until the panel is restored or closed.
   const [panelMaximized, setPanelMaximized] = useState(false)
@@ -342,6 +348,70 @@ export default function App() {
 
   // Hardware media keys drive the one player even while its page is closed.
   useMusicMediaKeys()
+
+  /**
+   * A folder dropped anywhere on the window opens as a project.
+   *
+   * The composer already accepts files dropped onto it, and a dialog owns the
+   * keyboard; both are left alone. Everything else a folder lands on is the
+   * project door.
+   */
+  useEffect(() => {
+    const insideComposer = (target: EventTarget | null): boolean =>
+      target instanceof Element && Boolean(target.closest('.composer'))
+    const carriesFiles = (event: DragEvent): boolean =>
+      Array.from(event.dataTransfer?.types ?? []).includes('Files')
+    const onDragOver = (event: DragEvent) => {
+      if (event.defaultPrevented) return
+      if (insideComposer(event.target)) {
+        // The composer paints its own drop state; the project mark must not
+        // sit over the box the reader is aiming at.
+        setDropActive(false)
+        return
+      }
+      if (document.querySelector('.modal-layer')) return
+      if (!carriesFiles(event)) return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+      setDropActive(true)
+    }
+    const onDragLeave = (event: DragEvent) => {
+      // The pointer left the window, not just one element inside it.
+      if (!event.relatedTarget) setDropActive(false)
+    }
+    const onDrop = (event: DragEvent) => {
+      setDropActive(false)
+      if (event.defaultPrevented || insideComposer(event.target)) return
+      const data = event.dataTransfer
+      if (!data) return
+      const filePaths: string[] = []
+      for (const file of Array.from(data.files ?? [])) {
+        const filePath = window.pi.fs.pathForFile(file)
+        if (filePath) filePaths.push(filePath)
+      }
+      const path = folderPathFromDrop({
+        filePaths,
+        uriList: data.getData('text/uri-list'),
+        text: data.getData('text/plain')
+      })
+      if (!path) return
+      event.preventDefault()
+      const state = useAppStore.getState()
+      if (state.workspace && samePath(state.workspace.path, path)) return
+      void switchProject(path).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        showToast(`${t('That folder could not be opened')}: ${message}`, 'error')
+      })
+    }
+    window.addEventListener('dragover', onDragOver)
+    window.addEventListener('dragleave', onDragLeave)
+    window.addEventListener('drop', onDrop)
+    return () => {
+      window.removeEventListener('dragover', onDragOver)
+      window.removeEventListener('dragleave', onDragLeave)
+      window.removeEventListener('drop', onDrop)
+    }
+  }, [showToast, switchProject, t])
 
   useEffect(() => {
     // Owned by its own effect: the update check below re-runs whenever a run
@@ -1904,6 +1974,16 @@ export default function App() {
             dockBlocked={panelMaximized || (inspectorOverlay && changesOpen && !panelConcealed)}
           />
         </Suspense>
+      ) : null}
+      {/* A folder dragged onto the window becomes a project; the composer has
+          its own file drop and never reaches this. */}
+      {dropActive ? (
+        <div className="drop-open" aria-hidden="true">
+          <div className="drop-open__card">
+            <FolderOpen size={20} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t('Drop a folder to open it as a project')}</span>
+          </div>
+        </div>
       ) : null}
       <UpdateResultDialog />
       <HoverTip />

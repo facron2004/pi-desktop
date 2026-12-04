@@ -290,6 +290,9 @@ test('Git writes reject a stale project and registration does not select a folde
     }
     assert.deepEqual(claimed, [])
 
+    // Registration refuses a path that is not a directory, so the folder the
+    // test registers exists before the door is asked to add it.
+    mkdirSync(target)
     await handlers.get('workspaces:add')!({}, target)
     assert.equal(settings.get().activeWorkspaceId, 'other')
     assert.ok(settings.get().workspaces.some((workspace) => workspace.path === target))

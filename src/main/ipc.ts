@@ -2053,6 +2053,15 @@ export function registerIpc(context: IpcContext): void {
     'workspaces:add',
     async (_event, rawPath: string): Promise<{ workspace: Workspace; settings: AppSettings }> => {
       const dir = path.resolve(rawPath)
+      // A dropped file is not a project. The renderer cannot stat, so the
+      // check lives where the folder is about to be registered.
+      let isDirectory = false
+      try {
+        isDirectory = (await stat(dir)).isDirectory()
+      } catch {
+        // A path that cannot be stat'd is not a folder either.
+      }
+      if (!isDirectory) throw new Error('Choose a folder to open as a project.')
       await waitForSettingsLock()
       return serializeWorkspaceMutation(dir, () => {
         const current = settings.get()

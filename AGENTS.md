@@ -2181,6 +2181,28 @@ clamp to their range on the drag and again on the saved value — sidebar
 default, and the maximized panel has no resize handle. `tests/ux-state-wave4.test.ts`
 pins the clamp and the held write.
 
+**A folder dropped anywhere on the window opens as a project.** The gesture is
+the desktop's oldest way to say "work here", and the only doors were the picker,
+the launcher and the project dialog. `App` listens on the window for
+`dragover` / `dragleave` / `drop`; a drop a control already handled
+(`event.defaultPrevented`) or one that lands in the composer (which has its own
+file drop) is left alone, and an open dialog's layer keeps the window while it
+is up. The path comes from [`lib/drop-path.ts`](src/renderer/src/lib/drop-path.ts):
+the file's own path through `fs.pathForFile`, then the drag's `text/uri-list`,
+then a plain-text path — the URI list is also what makes the gesture testable
+without the OS. The renderer cannot stat, so `workspaces:add` refuses anything
+that is not a directory ("Choose a folder to open it as a project") and the drop
+reports that through the toast; dropping the project already open is a no-op.
+While the pointer is over the window the `.drop-open` mark covers it (under
+modals, `pointer-events: none`, its fade suppressed under reduced motion), and
+it goes down when the pointer moves onto the composer so the box keeps its own
+drop state. Measured with `output/audit/check-drop-folder.mjs`: the mark shows
+with its text, a composer drag keeps its own target, the dropped folder opens in
+24–41 ms and is registered, dropping a file leaves the project alone and toasts
+the refusal, and an `https://` URI changes nothing.
+`tests/ux-drop-folder-wave14.test.ts` holds the parser, the window wiring and the
+main-process check.
+
 ## Updates
 
 The update control is **one round button in the sidebar foot, beside Settings**,
