@@ -1,5 +1,4 @@
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -62,24 +61,72 @@ import { useT } from './lib/i18n'
 import { dismissStartupScreen } from './lib/startup-screen'
 import { toggleTaskRail } from './lib/task-rail'
 import { useMusicMediaKeys } from './hooks/useMusicMediaKeys'
+import { lazyDoor } from './lib/lazy-door'
 import './styles/side-chat.css'
 
-const InspectorPanel = lazy(() => import('./components/InspectorPanel').then((m) => ({ default: m.InspectorPanel })))
-const TerminalPanel = lazy(() => import('./components/TerminalPanel').then((m) => ({ default: m.TerminalPanel })))
-const SideChatPanel = lazy(() => import('./components/side-chat/SideChatPanel').then((m) => ({ default: m.SideChatPanel })))
-const ScheduledTasksDialog = lazy(() => import('./components/ScheduledTasksDialog').then((m) => ({ default: m.ScheduledTasksDialog })))
-const Marketplace = lazy(() => import('./components/Marketplace').then((m) => ({ default: m.Marketplace })))
-const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
-const BrowserView = lazy(() => import('./components/BrowserView').then((m) => ({ default: m.BrowserView })))
-const ImageViewer = lazy(() => import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })))
-const MusicPanel = lazy(() => import('./components/MusicPanel').then((m) => ({ default: m.MusicPanel })))
-const SwarmPanel = lazy(() => import('./components/SwarmPanel').then((m) => ({ default: m.SwarmPanel })))
-const ShortcutsDialog = lazy(() => import('./components/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })))
-const ExtensionDialog = lazy(() => import('./components/ExtensionDialog').then((m) => ({ default: m.ExtensionDialog })))
-const LauncherDialog = lazy(() => import('./components/Launcher').then((m) => ({ default: m.LauncherDialog })))
-const SessionTreeDialog = lazy(() => import('./components/SessionTreeDialog').then((m) => ({ default: m.SessionTreeDialog })))
-const McpDialog = lazy(() => import('./components/McpDialog').then((m) => ({ default: m.McpDialog })))
-const EditProjectDialog = lazy(() => import('./components/EditProjectDialog').then((m) => ({ default: m.EditProjectDialog })))
+const InspectorPanel = lazyDoor(
+  () => import('./components/InspectorPanel').then((m) => ({ default: m.InspectorPanel })),
+  <FeatureLoading />
+)
+const TerminalPanel = lazyDoor(
+  () => import('./components/TerminalPanel').then((m) => ({ default: m.TerminalPanel })),
+  <FeatureLoading />
+)
+const SideChatPanel = lazyDoor(
+  () => import('./components/side-chat/SideChatPanel').then((m) => ({ default: m.SideChatPanel })),
+  <FeatureLoading />
+)
+const ScheduledTasksDialog = lazyDoor(
+  () => import('./components/ScheduledTasksDialog').then((m) => ({ default: m.ScheduledTasksDialog })),
+  <OverlayLoading />
+)
+const Marketplace = lazyDoor(
+  () => import('./components/Marketplace').then((m) => ({ default: m.Marketplace })),
+  <FeatureLoading />
+)
+const SettingsDialog = lazyDoor(
+  () => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })),
+  <OverlayLoading />
+)
+const BrowserView = lazyDoor(
+  () => import('./components/BrowserView').then((m) => ({ default: m.BrowserView })),
+  <FeatureLoading />
+)
+const ImageViewer = lazyDoor(
+  () => import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })),
+  <FeatureLoading />
+)
+const MusicPanel = lazyDoor(
+  () => import('./components/MusicPanel').then((m) => ({ default: m.MusicPanel })),
+  <FeatureLoading />
+)
+const SwarmPanel = lazyDoor(
+  () => import('./components/SwarmPanel').then((m) => ({ default: m.SwarmPanel })),
+  <FeatureLoading />
+)
+const ShortcutsDialog = lazyDoor(
+  () => import('./components/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })),
+  <OverlayLoading />
+)
+const ExtensionDialog = lazyDoor(() =>
+  import('./components/ExtensionDialog').then((m) => ({ default: m.ExtensionDialog }))
+)
+const LauncherDialog = lazyDoor(
+  () => import('./components/Launcher').then((m) => ({ default: m.LauncherDialog })),
+  <OverlayLoading />
+)
+const SessionTreeDialog = lazyDoor(
+  () => import('./components/SessionTreeDialog').then((m) => ({ default: m.SessionTreeDialog })),
+  <OverlayLoading />
+)
+const McpDialog = lazyDoor(
+  () => import('./components/McpDialog').then((m) => ({ default: m.McpDialog })),
+  <OverlayLoading />
+)
+const EditProjectDialog = lazyDoor(
+  () => import('./components/EditProjectDialog').then((m) => ({ default: m.EditProjectDialog })),
+  <OverlayLoading />
+)
 
 import { findSubagentTask, type SubagentSelection } from './lib/subagents'
 

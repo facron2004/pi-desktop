@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布 · UX Wave 12 打开对话框不再等 React 的 suspense
+
+上一版给对话框加了「先回答再加载」的胶囊，但那只治了没有反馈的问题：首次按 `Ctrl+Shift+P`、`Ctrl+,`、`Ctrl+Shift+T` 仍要等 **约 320 ms** 才看到对话框。现在这根因被找到并移除了。
+
+- **根因不是模块加载**：`output/audit/check-lazy-preload.mjs` 先把 Launcher 分块及全部图标依赖 `import()` 完（共 6 ms），再按快捷键，首次打开仍要 **320 ms**，第二次只要 **11 ms**。等待发生在 `React.lazy` 自己的首挂载往返（渲染时启动 loader，promise 落地后经调度器重试），不在磁盘。
+- **`lib/lazy-door.tsx`**：替代 `React.lazy` 的门——在 effect 里启动 loader，用自己的 state 触发重渲染，fallback 由门自己渲染（对话框用 `OverlayLoading`、面板页用 `FeatureLoading`）。仍然保持代码分割：不打开就不加载。
+- **全部 16 个懒加载表面接入**：六个对话框 + MCP/EditProject/Extension 与工具面板各页。
+- **实测冷打开**：Launcher **20 ms**、Settings **11 ms**、Session tree **11 ms**（此前 319–333 ms）；工具面板页面首开 **63–64 ms**（此前约 370 ms）。热打开仍是 11 ms，胶囊的 120 ms 延迟保证热打开不会闪出「Loading…」；只有真正从慢磁盘冷加载分块时才会看到它。
+- **工程**：新增 `tests/lazy-door.test.ts`（门的实现规则、全部表面走门、`React.lazy` 不得回归），登记到 `tests/run.mjs`；AGENTS.md 的对话框一节改写为完整根因与读数。本版验证：typecheck 通过、lint 0 error / 29 warning、2 277 项单元测试（2 270 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 11 页签记得你读到哪
 
 工具面板一次只画一页：切到终端页时文件页会整体卸载，于是**读过的文件、展开的目录、滚到的位置都没了**。上一版刚把页签做成真正可切换的标签页，这一版让它像一个标签页那样**记得状态**。

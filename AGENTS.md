@@ -2822,21 +2822,28 @@ question. That import pulls the whole agent bundle into the main process and the
 first picker render waits seconds for it. A live session's `get_state` wins over
 the static catalog and the picker must not query the catalog again while it does.
 
-**A door answers the press before its chunk arrives.** Every dialog the app can
-open is split out of the entry bundle, so the first press of `Ctrl+Shift+P`,
-`Ctrl+,`, `Ctrl+Shift+T` or the MCP door waits for a module the reader has not
-opened before. Their Suspense boundaries carried `fallback={null}`, so until the
-chunk landed there was no feedback at all: the window looked as if it had missed
-the key for ~320 ms (measured with `output/audit/check-door-feedback.mjs`). They
-now use `OverlayLoading`: a small fixed "Loading…" pill, delayed by 120 ms so a
-warm open (11 ms) never flashes it, `role="status"`, click-through, and drawn
-above the page — a mark, not a layer, so the dialog's own scrim is still the only
-full-window surface. A cold press reads feedback at 137 ms and the dialog at
-319 ms, instead of the dialog at 319 ms with nothing in between; a warm press
-reads no pill at all. The extension dialog keeps `fallback={null}`: it is a
-blocking question, not a door the reader opened, and its own dock already says
-it is being asked. `tests/ux-doors-wave7.test.ts` holds the six boundaries, the
-delay and the pill.
+**A door answers the press, and `React.lazy` was the delay.** Every dialog and
+panel the app can open is split out of the entry bundle, so the first press of
+`Ctrl+Shift+P`, `Ctrl+,`, `Ctrl+Shift+T` or a panel page starts a module load.
+Wave 7 gave the dialogs a delayed `OverlayLoading` pill because the boundary
+carried `fallback={null}` and the window looked as if it had missed the key for
+~320 ms. Chasing that number with `output/audit/check-lazy-preload.mjs` showed
+the module was not the wait: importing the Launcher chunk and all of its icon
+dependencies beforehand took 6 ms, and the first open still cost 320 ms while
+the second cost 11 ms. The wait was React.lazy's own first-mount round-trip
+(loader starts at render, resolution retries through the scheduler).
+[`lib/lazy-door.tsx`](src/renderer/src/lib/lazy-door.tsx) replaces it for all
+sixteen lazy components: the loader starts in an effect, resolution re-renders
+through the component's own state, and the door renders the fallback itself
+(`OverlayLoading` for dialogs, `FeatureLoading` for panel pages). A warm module
+now opens on the next commit — measured cold: launcher 20 ms, settings 11 ms,
+session tree 11 ms; panel pages 63–64 ms — and the pill's 120 ms delay keeps a
+warm open from flashing it. The pill is still the answer for a genuinely cold
+chunk on a slow disk. The extension dialog keeps no fallback: it is a blocking
+question, not a door the reader opened, and its own dock already says it is
+being asked. `tests/ux-doors-wave7.test.ts`, `tests/lazy-door.test.ts` and
+`output/audit/check-door-feedback.mjs` hold the boundaries, the door and the
+readings.
 
 ## The tool panel
 
