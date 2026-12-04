@@ -296,10 +296,10 @@ export const AppMenuBar = memo(function AppMenuBar({
               onSelect: onToggleSideChat,
               shortcut: chord('toggle-side-chat')
             },
-            { label: t('Review changes'), onSelect: onOpenChanges },
-            { label: t('Project files'), onSelect: onOpenFiles },
-            { label: t('Browser'), onSelect: onOpenBrowser },
-            { label: t('Music'), onSelect: onOpenMusic },
+            { label: t('Review changes'), onSelect: onOpenChanges, shortcut: chord('open-changes') },
+            { label: t('Project files'), onSelect: onOpenFiles, shortcut: chord('open-files') },
+            { label: t('Browser'), onSelect: onOpenBrowser, shortcut: chord('open-browser') },
+            { label: t('Music'), onSelect: onOpenMusic, shortcut: chord('open-music') },
             {
               label: t('Terminal'),
               onSelect: onToggleTerminal,

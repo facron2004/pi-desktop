@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 22 视图菜单的四个页面有了快捷键
+
+View 菜单里还有四行没有键——变更文件、项目文件、浏览器、音乐；打开它们只能靠菜单、启动器或面板页签，键盘读者没有一路直达。
+
+- **四条 chord**：`Ctrl+Shift+R` 变更文件页、`Ctrl+Shift+E` 项目文件页、`Ctrl+Alt+B` 浏览器页、`Ctrl+Alt+M` 音乐页。全部进入唯一 `SHORTCUTS` 表（快捷键弹窗与设置页可见），并在 keydown effect 中调用对应 opener（`openChanges` / `openFiles` / `openBrowser` / `openMusic`，均已列入依赖）。View 菜单对应行右列显示绑定。
+- **实测**：`output/audit/check-page-chords.mjs` 逐个按下 chord，读取面板自己的 `data-view`：`files` / `changes` / `browser` / `music` 四次都命中。
+- **工程**：新增 `tests/page-chords-wave22.test.ts`（绑定、处理器、菜单提示），登记到 `tests/run.mjs`；README 与使用指南快捷键表同步。本版验证：typecheck 通过、lint 0 error / 29 warning、2 293 项单元测试（2 286 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 21 视图菜单列出三块侧表面
 
 菜单里的 View 早已给侧栏写了 `Ctrl+B`、终端写了 `Ctrl+``，但**工具栏在这一版之前根本没有菜单项**，任务面板的条目也不显示快捷键——读者只能在角落按钮和启动器之间寻找。

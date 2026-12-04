@@ -22,6 +22,10 @@ export type ShortcutId =
   | 'toggle-terminal'
   | 'toggle-tools-panel'
   | 'toggle-task-rail'
+  | 'open-changes'
+  | 'open-files'
+  | 'open-browser'
+  | 'open-music'
   | 'focus-composer'
   | 'search-conversation'
   | 'search-chats'
@@ -73,6 +77,30 @@ export const SHORTCUTS: ShortcutEntry[] = [
     id: 'toggle-task-rail',
     keys: ['Ctrl', 'Alt', 'T'],
     label: 'Open or close the task status rail',
+    group: 'Workspace'
+  },
+  {
+    id: 'open-changes',
+    keys: ['Ctrl', 'Shift', 'R'],
+    label: 'Open the changed files',
+    group: 'Workspace'
+  },
+  {
+    id: 'open-files',
+    keys: ['Ctrl', 'Shift', 'E'],
+    label: 'Open the project files',
+    group: 'Workspace'
+  },
+  {
+    id: 'open-browser',
+    keys: ['Ctrl', 'Alt', 'B'],
+    label: 'Open the browser page',
+    group: 'Workspace'
+  },
+  {
+    id: 'open-music',
+    keys: ['Ctrl', 'Alt', 'M'],
+    label: 'Open the music player',
     group: 'Workspace'
   },
   { id: 'toggle-side-chat', keys: ['Ctrl', 'Shift', 'L'], label: 'Open or close side chat', group: 'Workspace' },

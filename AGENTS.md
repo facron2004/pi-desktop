@@ -2960,6 +2960,17 @@ concealed by a maximized layer). Measured with
 panel and the label flips to `Hide tools panel Ctrl+J`.
 `tests/menu-toggles-wave21.test.ts` holds the rows, chords and shell wiring.
 
+**The four page rows of the View menu have chords too.** Review changes
+(`Ctrl+Shift+R`), Project files (`Ctrl+Shift+E`), Browser (`Ctrl+Alt+B`) and
+Music (`Ctrl+Alt+M`) were the only View rows without a key, so opening one meant
+the menu, the launcher or the panel strip. Each is in the one `SHORTCUTS` table,
+handled in the keydown effect (`openChanges`/`openFiles`/`openBrowser`/
+`openMusic`, all listed as dependencies), and the menu prints the bound chord.
+Measured with `output/audit/check-page-chords.mjs`: each chord selects its page
+(`.tool-panel__body[data-view="files|changes|browser|music"]`).
+`tests/page-chords-wave22.test.ts` holds the bindings, the handlers and the menu
+labels.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

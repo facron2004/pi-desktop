@@ -1208,6 +1208,28 @@ export default function App() {
         toggleTaskPanel()
         return
       }
+      // The four panel pages the View menu lists had no chord of their own:
+      // opening one meant the menu, the launcher or the panel strip.
+      if (matches('open-changes')) {
+        event.preventDefault()
+        openChanges()
+        return
+      }
+      if (matches('open-files')) {
+        event.preventDefault()
+        openFiles()
+        return
+      }
+      if (matches('open-browser')) {
+        event.preventDefault()
+        openBrowser()
+        return
+      }
+      if (matches('open-music')) {
+        event.preventDefault()
+        openMusic()
+        return
+      }
       // The conversation search had one door — a button in the sidebar head —
       // so a collapsed sidebar (or a reader without a pointer) could not reach
       // it. This chord opens the sidebar and asks it for the dialog.
@@ -1406,6 +1428,10 @@ export default function App() {
     toggleSidebar,
     togglePanelFromCorner,
     toggleTaskPanel,
+    openChanges,
+    openFiles,
+    openBrowser,
+    openMusic,
     openSettings,
     shortcutBindings,
     switchProject,

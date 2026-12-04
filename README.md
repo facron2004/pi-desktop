@@ -83,6 +83,8 @@ Pi Desktop 是 [Pi coding agent](https://github.com/earendil-works/pi) 的独立
 | `Ctrl+N` | 新聊天 |
 | `Ctrl+B` | 显示或隐藏侧栏 |
 | `Ctrl+J` / `Ctrl+Alt+T` | 开合工具栏 / 任务状态栏 |
+| `Ctrl+Shift+E` / `Ctrl+Shift+R` | 打开项目文件页 / 变更文件页 |
+| `Ctrl+Alt+B` / `Ctrl+Alt+M` | 打开浏览器页 / 音乐页 |
 | `Ctrl+Shift+P` | 命令启动器 |
 | `Ctrl+F` | 搜索当前会话 |
 | `Ctrl+Alt+↑` / `Ctrl+Alt+↓` | 切换上一个 / 下一个会话 |

@@ -165,6 +165,8 @@
 | `Ctrl+B` | 显示或隐藏侧栏 |
 | `Ctrl+J` | 打开或关闭工具栏 |
 | `Ctrl+Alt+T` | 打开或关闭任务状态栏 |
+| `Ctrl+Shift+E` / `Ctrl+Shift+R` | 打开项目文件页 / 变更文件页 |
+| `Ctrl+Alt+B` / `Ctrl+Alt+M` | 打开浏览器页 / 音乐页 |
 | `Ctrl+K` | 聚焦输入框 |
 | `Ctrl+F` | 搜索会话；文件查看器聚焦时搜索文件 |
 | `Ctrl+Shift+P` | 打开命令启动器 |
