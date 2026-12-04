@@ -124,6 +124,9 @@
      compact bubble uses a fixed gray, and an accent-tinted bubble made the
      prompt compete with the answer for attention. */
   --bubble-surface: #414141;
+  /* Codex's fenced code is a lifted sheet on the canvas: #181818 in the dark
+     theme, #f9f9f9 in the light one, with the syntax colors on top. */
+  --code-block-surface: #181818;
   --surface-glass: rgba(29, 32, 39, 0.82);
   --blur-glass: blur(20px) saturate(165%);
 
@@ -503,6 +506,7 @@
   --surface-raised: #ffffff;
   --surface-overlay: #ffffff;
   --bubble-surface: #f3f3f3;
+  --code-block-surface: #f9f9f9;
   --surface-glass: rgba(255, 255, 255, 0.85);
 
   --bg-hover: #eeeeee;

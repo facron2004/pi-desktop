@@ -6461,10 +6461,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .code-block {
+  position: relative;
   margin: 0 0 0.85em;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  background: var(--bg-deep);
+  background: var(--code-block-surface);
   overflow: hidden;
 }
 
@@ -6475,22 +6476,41 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   background: none;
 }
 
+/* Codex gives a fenced block no header bar: the code owns the surface and a
+   small copy control floats in the corner. The toolbar (language, preview,
+   copy) still exists, but it rests invisible over the code and is revealed by
+   the block's hover or by focusing one of its own buttons. Its right gutter is
+   reserved in the code padding below, so it never covers a line. */
 .code-block__bar {
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-1);
+  z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-4);
-  height: 27px;
-  padding: 0 var(--sp-2) 0 var(--sp-4);
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--bg-panel);
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  height: 24px;
+  padding: 0 var(--sp-1);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--code-block-surface);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.code-block:hover > .code-block__bar,
+.code-block:focus-within > .code-block__bar {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .code-block__lang {
   font-family: var(--font-mono);
-  font-size: var(--text-small);
+  font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
-  line-height: var(--leading-small);
+  line-height: var(--leading-assist);
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -6500,7 +6520,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .code-block__tools {
   display: flex;
   align-items: center;
-  gap: var(--sp-hair);
+  gap: 2px;
   flex: 0 0 auto;
 }
 
@@ -6508,8 +6528,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
-  height: 24px;
-  padding: 0 var(--sp-3);
+  height: 22px;
+  padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
   font-size: var(--text-2xs);
   color: var(--text-faint);
@@ -6527,9 +6547,14 @@ transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--
   outline-offset: 2px;
 }
 
-@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+@media (hover: none), (pointer: coarse) {
+  /* There is no hover to reveal the floating toolbar, so a touch reader gets
+     it at rest (and without the invisible overlay swallowing the code). A
+     hybrid device whose primary pointer is a mouse keeps the hover reveal. */
   .code-block__bar {
     height: 32px;
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .code-block__tool {
@@ -10221,9 +10246,21 @@ button:focus-visible,
   color: var(--accent-text);
 }
 
+.code-block .shiki-host pre.shiki {
+  padding: var(--sp-4) calc(var(--sp-7) + var(--sp-3)) var(--sp-4) var(--sp-5);
+  background: var(--code-block-surface) !important;
+}
+
+/* The unhighlighted fallback (a fence still streaming, or a grammar the
+   highlighter does not know) keeps the same sheet and the same right gutter. */
+.code-block > pre {
+  padding: var(--sp-4) calc(var(--sp-7) + var(--sp-3)) var(--sp-4) var(--sp-5);
+  background: var(--code-block-surface);
+}
+
 .code-block__preview-wrap {
   padding: var(--sp-4);
-  background: var(--bg-deep);
+  background: var(--code-block-surface);
 }
 
 .code-block__preview {

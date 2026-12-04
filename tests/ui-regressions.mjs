@@ -1858,6 +1858,28 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   const codeBlock = outputText.querySelector('.code-block')
   check(codeBlock && codeBlock.getBoundingClientRect().width <= outputBox.width + 1, 'A code block widened the reply')
+  // Codex's fenced block is a lifted sheet, not a header-bar panel: the
+  // toolbar floats over the code, rests invisible, and the code keeps a right
+  // gutter for it.
+  const codeBlockStyle = getComputedStyle(codeBlock)
+  const codeToken = getComputedStyle(document.documentElement).getPropertyValue('--code-block-surface').trim()
+  const codeHex = codeToken.replace('#', '')
+  const codeRgb = `rgb(${Number.parseInt(codeHex.slice(0, 2), 16)}, ${Number.parseInt(codeHex.slice(2, 4), 16)}, ${Number.parseInt(codeHex.slice(4, 6), 16)})`
+  check(codeBlockStyle.position === 'relative', 'The code block does not anchor its floating toolbar')
+  check(codeBlockStyle.backgroundColor === codeRgb, `The code block is not the lifted sheet (${codeBlockStyle.backgroundColor} vs ${codeRgb})`)
+  const codeToolbar = await until(() => codeBlock.querySelector('.code-block__bar'), 'The code block has no floating toolbar')
+  check(getComputedStyle(codeToolbar).position === 'absolute', 'The code toolbar still takes a header row')
+  check(getComputedStyle(codeToolbar).opacity === '0', 'The floating code toolbar is painted at rest')
+  const codePre = codeBlock.querySelector('pre')
+  check(
+    codePre &&
+      getComputedStyle(codePre).paddingLeft === '16px' &&
+      getComputedStyle(codePre).paddingRight === '40px',
+    'The code does not reserve the floating toolbar\'s gutter'
+  )
+  codeToolbar.querySelector('button')?.focus()
+  await until(() => getComputedStyle(codeToolbar).opacity === '1', 'Focusing the code toolbar did not reveal it')
+  codeToolbar.querySelector('button')?.blur()
   check(document.documentElement.scrollWidth <= innerWidth + 1, 'The Markdown fixture overflowed the window')
   showStream('draft:stream-a')
   await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the style audit')

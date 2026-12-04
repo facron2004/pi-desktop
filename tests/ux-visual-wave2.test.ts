@@ -463,6 +463,34 @@ test('a session turn opens with a quiet, right-aligned moment', () => {
   assert.match(format, /export function isToday\(/)
 })
 
+test('a reply code block is Codex\'s lifted sheet with a floating toolbar', () => {
+  const tokens = read('src/renderer/src/styles/tokens.css')
+  assert.match(tokens, /--code-block-surface: #f9f9f9;/)
+  assert.match(tokens, /--code-block-surface: #181818;/)
+
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const block = extractBlock(globalCss, '.code-block {')
+  assert.match(block, /position:\s*relative;/)
+  assert.match(block, /background:\s*var\(--code-block-surface\);/)
+  // No header bar in the layout: the language, preview and copy controls float
+  // over the code and rest invisible until the block is hovered or focused.
+  const bar = extractBlock(globalCss, '.code-block__bar {')
+  assert.match(bar, /position:\s*absolute;/)
+  assert.match(bar, /opacity:\s*0;/)
+  assert.match(bar, /pointer-events:\s*none;/)
+  assert.match(
+    extractBlock(globalCss, '.code-block:hover > .code-block__bar,'),
+    /opacity:\s*1;[\s\S]{0,80}?pointer-events:\s*auto;/
+  )
+  // Touch has no hover to reveal it, so the toolbar stays visible there.
+  const touch = extractBlock(globalCss, '@media (hover: none), (pointer: coarse) {')
+  assert.match(touch, /\.code-block__bar \{[\s\S]{0,140}?opacity:\s*1;[\s\S]{0,80}?pointer-events:\s*auto;/)
+
+  const code = extractBlock(globalCss, '.code-block .shiki-host pre.shiki {')
+  assert.match(code, /padding:\s*var\(--sp-4\) calc\(var\(--sp-7\) \+ var\(--sp-3\)\) var\(--sp-4\) var\(--sp-5\);/)
+  assert.match(code, /background:\s*var\(--code-block-surface\) !important;/)
+})
+
 test('the project and conversation action menus run at the compact menu density', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
   // These two menus hang beside the row they act on; at the generic popover's

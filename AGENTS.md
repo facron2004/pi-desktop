@@ -462,8 +462,9 @@ instead of the blanket left-aligned cell — a numeric column reads right-aligne
 because the table declares it. Inline code is a soft chip, not a bordered
 badge: `1px`/`--sp-2` padding, no border, `--surface-sunken` behind it. A quote
 keeps a `1.5em` inset and the reply's own ink rather than a muted colour.
-Fenced code is deliberately excluded: `.code-block` already owns its surface,
-and a long line scrolls inside it instead of widening the reading column.
+Fenced code is deliberately excluded from those rules: `.code-block` owns its
+own surface (see below), and a long line scrolls inside it instead of widening
+the reading column.
 `tests/ux-visual-wave2.test.ts` holds each declaration; `tests/ui-regressions.mjs`
 measures the painted result (a representative answer inside 740px, the 21px line
 box and 14px paragraph gap, the nested list's tail, a table with no radius or
@@ -474,6 +475,20 @@ and light at 1480×940, and `output/audit/check-codex-prose.mjs` reports the
 Codex numbers themselves (21px line box, 14px paragraph gap, 6px borderless
 inline chip, zero-radius ruled table, right-aligned declared column) in either
 theme.
+
+**A fenced block is Codex's lifted sheet, not a panel with a header bar.**
+`.code-block` sits on `--code-block-surface` (#f9f9f9 light / #181818 dark)
+behind one 1px `--border` and the `--r-md` radius. Language, preview and copy
+are an absolutely positioned toolbar at the top-right, at rest `opacity: 0` and
+`pointer-events: none`, revealed by the block's hover or by focusing one of its
+controls; a touch pointer has no hover, so there the toolbar stays visible and
+hittable. The code keeps a 40px right gutter
+(`calc(var(--sp-7) + var(--sp-3))`) so the floating toolbar never covers a
+line, with `--sp-4`/`--sp-5` padding elsewhere; the streaming fallback `<pre>`
+and the preview wrap take the same sheet. `tests/ux-visual-wave2.test.ts` holds
+the declarations; `tests/ui-regressions.mjs` measures the painted block (the
+token surface, the absolute resting toolbar, the focus reveal and the code
+gutter); `output/audit/check-codex-prose.mjs` reports it in either theme.
 
 **An inline file reference is one file vocabulary, not a second code mark.** A
 backtick span that names a file (or `path:line`) becomes `md-file-link`: the
