@@ -528,7 +528,11 @@ transition: background var(--dur-fast) var(--ease);
 transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 
-/* The view menu and New project share the section head's one hover slot. */
+/* The view menu and New project share the section head's one hover slot.
+   They take no pointer until the head is hovered or focused: the whole row is
+   the fold trigger (see the click in Sidebar.tsx), and an invisible 24px
+   button that swallows a click meant for the fold is a control the reader
+   cannot see. Tab still reaches them, and focusing one reveals it. */
 .sidebar__section-actions {
   position: absolute;
   right: 4px;
@@ -536,6 +540,17 @@ transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(
   display: flex;
   align-items: center;
   gap: 2px;
+  pointer-events: none;
+}
+
+/* A head that folds is clickable across its whole row, not just its name. */
+.sidebar__section-head[data-fold='true'] {
+  cursor: pointer;
+}
+
+.sidebar__section-head:hover .sidebar__section-actions,
+.sidebar__section-head:focus-within .sidebar__section-actions {
+  pointer-events: auto;
 }
 
 .sidebar__section-head:hover > button:not(.sidebar__section-fold),
@@ -10058,6 +10073,16 @@ button:focus-visible,
 
 @media (hover: none), (pointer: coarse), (any-pointer: coarse) {
   .project__remove {
+    opacity: 1;
+  }
+
+  /* No hover to reveal them, so a touch reader needs both the surface and the
+     pointer: a head action that is invisible or untappable is not a door. */
+  .sidebar__section-actions {
+    pointer-events: auto;
+  }
+
+  .sidebar__section-actions button {
     opacity: 1;
   }
 

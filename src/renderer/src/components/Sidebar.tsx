@@ -1137,6 +1137,20 @@ export const Sidebar = memo(function Sidebar({
     })
   }, [])
 
+  /**
+   * A click anywhere on a conversation head folds it.
+   *
+   * The label and its caret are still one button — that is the control a
+   * keyboard and a screen reader use — and this is the reader's pointer
+   * convenience on top of it: the whole row is the trigger, not the four
+   * characters of its name. The right-end actions (view options, New chat) keep
+   * their own clicks.
+   */
+  const foldHeadClick = (key: 'chats' | 'chats-without-project', target: EventTarget | null) => {
+    if (target instanceof Element && target.closest('.sidebar__section-actions')) return
+    toggleSidebarSection(key)
+  }
+
   const startRename = useCallback((file: string, current: string) => {
     setRenaming(file)
     setDraft(current)
@@ -1508,7 +1522,15 @@ export const Sidebar = memo(function Sidebar({
             sidebarGroupBy === 'flat' && !chatsListExpanded ? 'true' : undefined
           }
         >
-          <div className="sidebar__section-head" data-fold={sidebarGroupBy === 'flat' ? 'true' : undefined}>
+          <div
+            className="sidebar__section-head"
+            data-fold={sidebarGroupBy === 'flat' ? 'true' : undefined}
+            onClick={
+              sidebarGroupBy === 'flat'
+                ? (event) => foldHeadClick('chats', event.target)
+                : undefined
+            }
+          >
             {sidebarGroupBy === 'flat' ? (
               <button
                 type="button"
@@ -1516,7 +1538,6 @@ export const Sidebar = memo(function Sidebar({
                 aria-expanded={chatsListExpanded}
                 aria-label={t(chatsListExpanded ? 'Collapse conversations' : 'Expand conversations')}
                 title={t(chatsListExpanded ? 'Collapse' : 'Expand')}
-                onClick={() => toggleSidebarSection('chats')}
               >
                 <span className="sidebar__section-title">{t('Chats')}</span>
                 <ChevronRight size={12} aria-hidden="true" className="sidebar__section-caret" />
@@ -1527,7 +1548,8 @@ export const Sidebar = memo(function Sidebar({
             {/* Only a head that labels conversations folds: the project rows are
                 the tree itself, and folding them away would hide the list the
                 reader came for. The caret rides with the label, so the fold
-                control is the name and its arrow — not a bar across the head. */}
+                control is the name and its arrow — not a bar across the head —
+                and the whole row is its hit area (the click above). */}
             <div className="sidebar__section-actions no-drag">
               <Popover
                 placement="bottom"
@@ -1595,7 +1617,18 @@ export const Sidebar = memo(function Sidebar({
                   )
                 }}
               </Popover>
-              {sidebarGroupBy === 'flat' ? null : (
+              {/* The conversation head keeps its own New chat at the right end:
+                  the list's door is where the list is, not a trip to the foot. */}
+              {sidebarGroupBy === 'flat' ? (
+                <button
+                  className="sidebar__section-action"
+                  aria-label={t('New chat')}
+                  title={t('New chat')}
+                  onClick={() => void newChat()}
+                >
+                  <SquarePen size={14} strokeWidth={1.6} />
+                </button>
+              ) : (
                 <button
                   className="sidebar__section-action"
                   aria-label={t('New project')}
@@ -2137,18 +2170,31 @@ export const Sidebar = memo(function Sidebar({
             className="sidebar__section sidebar__chats"
             data-collapsed={chatsExpanded ? undefined : 'true'}
           >
-            <div className="sidebar__section-head" data-fold="true">
+            <div
+              className="sidebar__section-head"
+              data-fold="true"
+              onClick={(event) => foldHeadClick('chats-without-project', event.target)}
+            >
               <button
                 type="button"
                 className="sidebar__section-fold"
                 aria-expanded={chatsExpanded}
                 aria-label={t(chatsExpanded ? 'Collapse conversations' : 'Expand conversations')}
                 title={t(chatsExpanded ? 'Collapse' : 'Expand')}
-                onClick={() => toggleSidebarSection('chats-without-project')}
               >
                 <span className="sidebar__section-title">{t('Chats')}</span>
                 <ChevronRight size={12} aria-hidden="true" className="sidebar__section-caret" />
               </button>
+              <div className="sidebar__section-actions no-drag">
+                <button
+                  className="sidebar__section-action"
+                  aria-label={t('New chat')}
+                  title={t('New chat')}
+                  onClick={() => void newChat()}
+                >
+                  <SquarePen size={14} strokeWidth={1.6} />
+                </button>
+              </div>
             </div>
             <div className="session-list">{renderSessions(projectlessSessions)}</div>
           </div>

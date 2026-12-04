@@ -3477,7 +3477,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(!flatColumnTitles.includes(archivedTitle), 'An archived conversation stayed in the flat column')
 
   // The「对话」head is a fold control: it hides the list it names and stays on
-  // screen itself, because the caret is the only way back.
+  // screen itself, because the caret is the only way back. The whole row is the
+  // trigger — the label button is the accessible control, not the hit area.
+  const sectionHead = () => document.querySelector('.sidebar__projects .sidebar__section-head[data-fold="true"]')
   const sectionToggle = () => document.querySelector('.sidebar__projects .sidebar__section-fold')
   await until(() => sectionToggle(), 'The chat section head has no fold control')
   check(sectionToggle().getAttribute('aria-expanded') === 'true', 'The chat section started folded')
@@ -3494,7 +3496,40 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await until(() => sectionToggle()?.getAttribute('aria-expanded') === 'true',
     'Unfolding the chat section did not restore it')
   await until(() => visibleRows() > 0, 'The unfolded chat section drew no rows')
-  passed.push('the chat section head folds its list and keeps its caret')
+  // The row is the trigger, not just the four characters of its name: a click
+  // on the head itself folds it, and the folded head still shows its caret.
+  const headBox = sectionHead().getBoundingClientRect()
+  const labelBox = sectionToggle().getBoundingClientRect()
+  check(
+    Math.round(headBox.width) > Math.round(labelBox.width) + 20,
+    `The chat section folds from its label only (${Math.round(labelBox.width)}px of ${Math.round(headBox.width)}px)`
+  )
+  sectionHead().click()
+  await until(() => sectionToggle()?.getAttribute('aria-expanded') === 'false',
+    'Clicking the chat section row did not fold it')
+  check(sectionToggle()?.getClientRects().length > 0, 'The row click folded the caret away with the list')
+  sectionHead().click()
+  await until(() => sectionToggle()?.getAttribute('aria-expanded') === 'true',
+    'Clicking the chat section row again did not unfold it')
+  await until(() => visibleRows() > 0, 'The row click unfolded no rows')
+  // The right end of the head opens a conversation without a trip to the foot.
+  // The click itself is not pressed here: it replaces the conversation on screen,
+  // and the checks behind this one measure view state that belongs to it. The
+  // wiring is pinned by `tests/sidebar-fold-head.test.ts`, and "a new chat puts
+  // the caret in the composer" below drives the same store action for real.
+  const newChatAction = [...sectionHead().querySelectorAll('.sidebar__section-actions button')]
+    .find((node) => node.getAttribute('aria-label') === 'New chat')
+  check(Boolean(newChatAction), 'The chat section head has no New chat at its right end')
+  const newChatBox = newChatAction.getBoundingClientRect()
+  check(
+    headBox.right - newChatBox.right <= 12 && newChatBox.left > headBox.left + headBox.width / 2,
+    'The head New chat does not sit at the right end'
+  )
+  check(
+    newChatAction.offsetParent !== null && newChatBox.width >= 16 && newChatBox.height >= 16,
+    'The head New chat is on screen but has no box to click'
+  )
+  passed.push('the chat section head folds its list from the whole row, and starts a chat from its right end')
 
   await setGroupBy('By workspace', 'workspace')
   passed.push('the flat column groups archived conversations under their project')

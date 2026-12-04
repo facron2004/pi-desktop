@@ -20,13 +20,42 @@ const sidebar = readFileSync(
 const css = readFileSync(path.join(root, 'src/renderer/src/styles/global.css'), 'utf8')
 
 test('both chats heads put the label and the caret inside one fold button', () => {
-  const folds = [...sidebar.matchAll(/<button[\s\S]*?className="sidebar__section-fold"[\s\S]*?<\/button>/g)]
+  const folds = [...sidebar.matchAll(/<button[^>]*className="sidebar__section-fold"[\s\S]*?<\/button>/g)]
   assert.equal(folds.length, 2, 'expected the single list and the projectless list to fold')
   for (const [markup] of folds) {
     assert.match(markup, /className="sidebar__section-title"/, 'the label is not part of the trigger')
     assert.match(markup, /className="sidebar__section-caret"/, 'the caret is not part of the trigger')
+    // The row toggles (below), so the button itself must not also fire: its
+    // click would bubble into the head and fold twice.
+    assert.doesNotMatch(markup, /onClick=/, 'the fold button toggles on its own click as well as the row')
   }
   assert.doesNotMatch(sidebar, /sidebar__section-toggle/, 'the old right-end caret button is still there')
+})
+
+test('the whole chats head is the fold trigger, and its actions keep their clicks', () => {
+  assert.match(
+    sidebar,
+    /foldHeadClick\('chats', event\.target\)/,
+    'the single list head does not fold on a row click'
+  )
+  assert.match(
+    sidebar,
+    /foldHeadClick\('chats-without-project', event\.target\)/,
+    'the projectless chats head does not fold on a row click'
+  )
+  assert.match(
+    sidebar,
+    /const foldHeadClick = [\s\S]*?closest\('\.sidebar__section-actions'\)/,
+    'a click on the right-end actions would fold the list as well'
+  )
+})
+
+test('every chats head carries a New chat at its right end', () => {
+  const actions = [...sidebar.matchAll(/aria-label=\{t\('New chat'\)\}[\s\S]{0,200}?newChat\(\)/g)]
+  assert.equal(actions.length, 2, 'the flat head and the projectless head each need a New chat action')
+  // The view menu still owns its slot: the new control is added beside it, not
+  // in place of it.
+  assert.match(sidebar, /<ViewFilterIcon size=\{14\} \/>/)
 })
 
 test('the fold trigger paints no bubble, at rest or while pressed', () => {
@@ -38,4 +67,28 @@ test('the fold trigger paints no bubble, at rest or while pressed', () => {
     /\.sidebar__section-head > \.sidebar__section-fold:hover,\s*\.sidebar__section-head > \.sidebar__section-fold:active \{([\s\S]*?)\}/
   )
   assert.match(pressed, /background: transparent/, 'the fold trigger paints a bubble on hover or press')
+})
+
+test('a fold head is a pointer row, and its actions wait for the pointer', () => {
+  const rule = (selector: RegExp) => selector.exec(css)?.[1] ?? ''
+  assert.match(
+    rule(/\.sidebar__section-head\[data-fold='true'\] \{([\s\S]*?)\}/),
+    /cursor: pointer/,
+    'a row that folds does not say so with the pointer'
+  )
+  assert.match(
+    rule(/\.sidebar__section-actions \{([\s\S]*?)\}/),
+    /pointer-events: none/,
+    'the invisible actions swallow clicks meant for the fold'
+  )
+  assert.match(
+    css,
+    /\.sidebar__section-head:hover \.sidebar__section-actions,[\s\S]*?pointer-events: auto/,
+    'the actions never become clickable'
+  )
+  assert.match(
+    css,
+    /@media \(hover: none\)[\s\S]*?\.sidebar__section-actions button \{\s*opacity: 1;/,
+    'a touch reader cannot see the head actions'
+  )
 })
