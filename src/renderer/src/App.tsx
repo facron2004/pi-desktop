@@ -31,6 +31,7 @@ import { Composer } from './components/Composer'
 import { AppToast } from './components/AppToast'
 import { UpdateResultDialog } from './components/UpdateResultDialog'
 import { HoverTip } from './components/HoverTip'
+import { OverlayLoading } from './components/OverlayLoading'
 import { Welcome } from './components/Welcome'
 import { SETTINGS_PAGE_IDS, type SettingsPage } from './lib/settings-pages'
 import { AppMenuBar } from './components/AppMenuBar'
@@ -1760,7 +1761,7 @@ export default function App() {
         </div>
       )}
       {settingsOpen ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<OverlayLoading />}>
           <SettingsDialog
             initialPage={settingsPage}
             onClose={closeSettings}
@@ -1768,27 +1769,27 @@ export default function App() {
         </Suspense>
       ) : null}
       {shortcutsOpen ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<OverlayLoading />}>
           <ShortcutsDialog onClose={closeShortcuts} />
         </Suspense>
       ) : null}
       {launcherOpen ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<OverlayLoading />}>
           <LauncherDialog shell={launcherShell} onClose={closeLauncher} />
         </Suspense>
       ) : null}
       {sessionTreeOpen ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<OverlayLoading />}>
           <SessionTreeDialog onClose={closeSessionTree} />
         </Suspense>
       ) : null}
       {mcpOpen ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<OverlayLoading />}>
           <McpDialog onClose={closeMcp} />
         </Suspense>
       ) : null}
       {projectDialog?.open ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<OverlayLoading />}>
           <EditProjectDialog
             mode={projectDialog.mode}
             project={projectDialog.project}

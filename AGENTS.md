@@ -2811,6 +2811,22 @@ question. That import pulls the whole agent bundle into the main process and the
 first picker render waits seconds for it. A live session's `get_state` wins over
 the static catalog and the picker must not query the catalog again while it does.
 
+**A door answers the press before its chunk arrives.** Every dialog the app can
+open is split out of the entry bundle, so the first press of `Ctrl+Shift+P`,
+`Ctrl+,`, `Ctrl+Shift+T` or the MCP door waits for a module the reader has not
+opened before. Their Suspense boundaries carried `fallback={null}`, so until the
+chunk landed there was no feedback at all: the window looked as if it had missed
+the key for ~320 ms (measured with `output/audit/check-door-feedback.mjs`). They
+now use `OverlayLoading`: a small fixed "Loading…" pill, delayed by 120 ms so a
+warm open (11 ms) never flashes it, `role="status"`, click-through, and drawn
+above the page — a mark, not a layer, so the dialog's own scrim is still the only
+full-window surface. A cold press reads feedback at 137 ms and the dialog at
+319 ms, instead of the dialog at 319 ms with nothing in between; a warm press
+reads no pill at all. The extension dialog keeps `fallback={null}`: it is a
+blocking question, not a door the reader opened, and its own dock already says
+it is being asked. `tests/ux-doors-wave7.test.ts` holds the six boundaries, the
+delay and the pill.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

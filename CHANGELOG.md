@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 7 冷启动的入口先回答
+
+每个可打开的对话框都是从入口包拆出去的懒加载块。第一次按 `Ctrl+Shift+P`、`Ctrl+,`、`Ctrl+Shift+T` 或 MCP 入口时，读者要等这个从未打开过的模块到达；这些 Suspense 边界原先写的是 `fallback={null}`，于是等待期间**没有任何反馈**——实测约 320 ms 里窗口看起来像是没收到按键。
+
+- **入口先回答**：新增 `components/OverlayLoading.tsx`，在这些边界上画一个固定在窗口中央的小胶囊「Loading…」。它延迟 120 ms 才出现，所以热打开（11 ms）不会闪；`role="status"`、`aria-live="polite"`，`pointer-events: none`，它是一枚标记而不是一层遮罩——全窗口表面仍然只属于对话框自己的 scrim。首按实测：反馈 137 ms、对话框 319 ms；热按：无胶囊、对话框 11 ms。
+- **扩展提问不套用**：扩展对话框是阻塞式提问，不是读者主动打开的入口，保持 `fallback={null}`，由它自己的提问卡说明等待。
+- **动效与主题**：胶囊使用 `surface-overlay`、`border-strong`、`shadow-lg` 与 `--z-modal`；`prefers-reduced-motion` 下不淡入，不额外引入颜色字面量。
+- **工程**：新增 `tests/ux-doors-wave7.test.ts`（六个边界、120 ms 延迟、状态语义与样式；钉住扩展对话框仍为 `null`），登记到 `tests/run.mjs`；AGENTS.md 的 launcher 一节记录这条规则与两个读数。本版验证：typecheck 通过、lint 0 error / 29 warning、2 264 项单元测试（2 257 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过；`output/audit/check-door-feedback.mjs` 量得上述冷/热两组读数。
+
 ## 未发布 · UX Wave 6 音乐播放器成为桌面播放器
 
 在 Wave 5 的覆盖审计之后，这一轮沿「流程体验」补音乐页：它已经有页面、文件夹扫描和跨页面继续播放的音频元素，但缺少一个桌面播放器其余的契约。
