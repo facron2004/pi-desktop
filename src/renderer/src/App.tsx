@@ -809,6 +809,7 @@ export default function App() {
     [setDeskPage]
   )
   const openMarketplace = useCallback(() => setDeskPage('marketplace'), [setDeskPage])
+  const openScheduledTasks = useCallback(() => setDeskPage('scheduled'), [setDeskPage])
   const closeLauncher = useCallback(() => setLauncherOpen(false), [])
   const closeSettings = useCallback(() => setSettingsOpen(false), [])
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), [])
@@ -909,6 +910,7 @@ export default function App() {
       openSettings,
       openShortcuts,
       openMarketplace,
+      openScheduledTasks,
       // The palette's toggles are the corner controls' own actions, so the two
       // doors cannot disagree about what "open" means.
       panelOpen: changesOpen && !panelConcealed,
@@ -923,6 +925,7 @@ export default function App() {
       openSettings,
       openShortcuts,
       openMarketplace,
+      openScheduledTasks,
       changesOpen,
       panelConcealed,
       togglePanelFromCorner,

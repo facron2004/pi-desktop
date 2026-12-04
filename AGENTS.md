@@ -2995,6 +2995,16 @@ trigger by its row (`.sidebar__scheduled-entry button`), not by an exact
 `title` — the tooltip now carries the chord, and an exact-title lookup silently
 clicked nothing when it changed.
 
+**The palette lists both desk pages, with the chords it names.** The launcher
+had a marketplace action but no scheduled-tasks action, and neither showed a
+key. Both rows are now in the View group — *Plugin and skill marketplace* and
+*Scheduled tasks* — each with `hint: chordOf(...)`, and the scheduled row calls
+`shell.openScheduledTasks` (an idempotent opener, not the toggle: choosing a row
+in the palette means "be there"). Measured with
+`output/audit/check-launcher-desk.mjs`: the rows read `Ctrl+Shift+S` and
+`Ctrl+Shift+M`, and each opens its desk page. `tests/desk-chords-wave24.test.ts`
+holds the rows, the hints and the shell field.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

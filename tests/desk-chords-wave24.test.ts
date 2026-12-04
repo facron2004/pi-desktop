@@ -41,3 +41,17 @@ test('the shell toggles both pages from the key, and the sidebar prints the chor
     /title=\{withChordHint\(t\('Plugins & skills'\), 'open-marketplace', shortcutBindings\)\}/
   )
 })
+
+test('the launcher lists both desk pages with their chords', () => {
+  const launcher = read('src/renderer/src/components/Launcher.tsx')
+  assert.match(launcher, /openScheduledTasks: \(\) => void/)
+  assert.match(launcher, /id: 'scheduled-tasks'/)
+  assert.match(launcher, /title: 'Scheduled tasks'/)
+  assert.match(launcher, /hint: chordOf\('open-scheduled'\)/)
+  assert.match(launcher, /run: \(\) => shell\.openScheduledTasks\(\)/)
+  assert.match(launcher, /title: 'Plugin and skill marketplace'[\s\S]{0,120}hint: chordOf\('open-marketplace'\)/)
+
+  const app = read('src/renderer/src/App.tsx')
+  assert.match(app, /const openScheduledTasks = useCallback\(\(\) => setDeskPage\('scheduled'\), \[setDeskPage\]\)/)
+  assert.match(app, /openMarketplace,\n\s+openScheduledTasks,/)
+})

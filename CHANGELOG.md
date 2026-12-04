@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 25 启动器列出两块桌面页并标出按键
+
+上一版给定时任务与插件市场配了 chord，但启动器里只有市场一条，且不显示按键；定时任务在调色板里根本搜不到。
+
+- **两条并列的 View 动作**：Plugin and skill marketplace、Scheduled tasks，各自用 `hint: chordOf(...)` 显示绑定；定时任务通过新增的 `shell.openScheduledTasks`（幂等打开，而非 toggle——在调色板里选中一条动作意味着「去那里」）。
+- **实测**：`output/audit/check-launcher-desk.mjs` 打开启动器输入查询，读到两行提示分别为 `Ctrl+Shift+S`、`Ctrl+Shift+M`，点击后 `deskPage` 分别变为 `scheduled`、`marketplace`。
+- **工程**：扩展 `tests/desk-chords-wave24.test.ts`（启动器行、提示、shell 字段与依赖）。本版验证：typecheck 通过、lint 0 error / 29 warning、2 296 项单元测试（2 289 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 24 两块桌面页有了开合键
 
 定时任务与插件市场不在面板里，它们的唯一入口是侧栏底部两个按钮——键盘读者没有直达方式。而且这次先做了一次端到端审计：真实渲染器从「新建任务」填写标题与提示、点击创建，任务出现在列表与 `scheduledTasks.list()` 中，删除后两处都消失（`check-scheduled-create.mjs`：`pageOpened/listedInPage/persisted/removed/goneAfterRemove` 全为 true），流程本身没有发现缺陷。

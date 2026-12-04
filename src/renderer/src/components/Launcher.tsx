@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   AlertCircle,
+  CalendarClock,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -114,6 +115,7 @@ export interface LauncherShell {
   openSettings: () => void
   openShortcuts: () => void
   openMarketplace: () => void
+  openScheduledTasks: () => void
   /** Whether the tools panel is on screen (and not concealed by maximize). */
   panelOpen: boolean
   togglePanel: () => void
@@ -565,7 +567,16 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
       title: 'Plugin and skill marketplace',
       group: 'View',
       icon: Store,
+      hint: chordOf('open-marketplace'),
       run: () => shell.openMarketplace()
+    },
+    {
+      id: 'scheduled-tasks',
+      title: 'Scheduled tasks',
+      group: 'View',
+      icon: CalendarClock,
+      hint: chordOf('open-scheduled'),
+      run: () => shell.openScheduledTasks()
     },
     {
       id: 'settings',
