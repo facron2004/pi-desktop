@@ -16,6 +16,7 @@ import path from 'node:path'
 import type {
   SessionExportResult,
   SessionHydrationResult,
+  SessionMeta,
   AppEditCommand,
   AppInfo,
   AppUpdateProgress,
@@ -167,6 +168,7 @@ import {
   resolveSessionRoot,
   resolveSessionRoots,
   resolveSessionFilePath,
+  type SessionListDelta,
   searchSessions,
   truncateHydratedToolOutputs,
   warmRemainingSessionSearchIndexes,
@@ -2017,18 +2019,29 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle('sessions:list', async (_event, cwd?: unknown, options?: unknown) => {
     // The renderer says which files it knows changed; anything that is not a
-    // list of absolute paths is treated as no hint at all (a full walk).
+    // list of absolute paths is treated as no hint at all (a full walk). When it
+    // also says it holds the list (`delta`), the answer is the rows that changed
+    // and the files that left — a library of six thousand conversations answers a
+    // turn with one row instead of eighteen hundred kilobytes.
     const changed =
       options && typeof options === 'object' && Array.isArray((options as { changed?: unknown }).changed)
         ? ((options as { changed: unknown[] }).changed.filter(
             (file): file is string => typeof file === 'string' && path.isAbsolute(file)
           ))
         : undefined
-    const listed = await listSessions(
-      typeof cwd === 'string' ? cwd : undefined,
-      settings.get().externalChatFolder,
-      changed ? { changed } : {}
-    )
+    const wantsDelta =
+      Boolean(changed) && Boolean(options && typeof options === 'object' && (options as { delta?: unknown }).delta === true)
+    const listed = wantsDelta
+      ? await listSessions(
+          typeof cwd === 'string' ? cwd : undefined,
+          settings.get().externalChatFolder,
+          { changed, delta: true }
+        )
+      : await listSessions(
+          typeof cwd === 'string' ? cwd : undefined,
+          settings.get().externalChatFolder,
+          changed ? { changed } : {}
+        )
     // A launch lists everything once; afterwards the newest conversations' search
     // sidecars are warmed in the background, so the first content search finds
     // them rather than building them. A project-scoped listing is not the launch,
@@ -2036,15 +2049,23 @@ export function registerIpc(context: IpcContext): void {
     // rest of the library follows in small pages: a search visits the newest
     // conversations first, and the older ones would otherwise build their sidecars
     // inside the reader's first query.
-    if (typeof cwd !== 'string' || !cwd) {
+    if (!wantsDelta && (typeof cwd !== 'string' || !cwd)) {
       setTimeout(() => {
         const roots = resolveSessionRoots(settings.get().externalChatFolder)
-        void warmSessionSearchIndexes(listed, roots).then(() =>
-          warmRemainingSessionSearchIndexes(listed, roots)
+        void warmSessionSearchIndexes(listed as SessionMeta[], roots).then(() =>
+          warmRemainingSessionSearchIndexes(listed as SessionMeta[], roots)
         )
       }, 3_000)
     }
-    return listed.map(withoutProjectFolder)
+    if (wantsDelta) {
+      const delta = listed as SessionListDelta
+      return {
+        changed: delta.changed.map(withoutProjectFolder),
+        removed: delta.removed,
+        total: delta.total
+      }
+    }
+    return (listed as SessionMeta[]).map(withoutProjectFolder)
   })
 
   ipcMain.handle('sessions:exportHtml', async (_event, sessionKey: unknown): Promise<SessionExportResult> => {

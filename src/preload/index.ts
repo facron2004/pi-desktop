@@ -71,6 +71,7 @@ import type {
   TrayConversation,
   TrayPopupState,
   SessionSearchHit,
+  SessionListDelta,
   TextSearchResult,
   UpdateState,
   UpgradeResult,
@@ -210,7 +211,10 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('workspaces:add', path)
   },
   sessions: {
-    list: (cwd?: string, options?: { changed?: string[] }): Promise<SessionMeta[]> =>
+    list: (
+      cwd?: string,
+      options?: { changed?: string[]; delta?: boolean }
+    ): Promise<SessionMeta[] | SessionListDelta> =>
       ipcRenderer.invoke('sessions:list', cwd, options),
     exportHtml: (sessionKey: string): Promise<SessionExportResult> =>
       ipcRenderer.invoke('sessions:exportHtml', sessionKey),

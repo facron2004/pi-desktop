@@ -3769,3 +3769,73 @@ test('a hit whose fold changes the string length highlights the original text', 
   assert.equal(hits.length, 1)
   assert.ok(hits[0].snippet.startsWith('İstanbul'), 'the snippet is ' + JSON.stringify(hits[0].snippet))
 })
+
+test('a refresh that says what changed answers with the delta, not every row', async () => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-list-delta-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/delta'))
+  mkdirSync(workspace, { recursive: true })
+  const prior = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const write = (name: string, text: string): string => {
+    const file = path.join(workspace, name)
+    writeFileSync(
+      file,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: name.replace('.jsonl', ''), cwd: 'C:/delta' }),
+        JSON.stringify({
+          type: 'message',
+          id: `m1-${name}`,
+          parentId: null,
+          timestamp: 1,
+          message: { role: 'user', content: text }
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    return file
+  }
+  try {
+    const kept = write('kept.jsonl', 'first question')
+    const gone = write('gone.jsonl', 'second question')
+    clearSessionCache()
+    const full = await listSessions()
+    assert.equal(full.length, 2)
+
+    // A turn grows one conversation, and another file is deleted while nothing is
+    // watching: the delta has to report both.
+    appendFileSync(
+      kept,
+      JSON.stringify({
+        type: 'message',
+        id: 'm2-kept',
+        parentId: 'm1-kept.jsonl',
+        timestamp: 2,
+        message: { role: 'assistant', content: 'an answer' }
+      }) + '\n'
+    )
+    rmSync(gone)
+    const delta = await listSessions(undefined, undefined, { changed: [kept], delta: true })
+    assert.equal(delta.total, 1, 'the listing holds one conversation now')
+    assert.deepEqual(
+      delta.changed.map((row) => path.basename(row.file)),
+      ['kept.jsonl'],
+      'the conversation that grew is the changed row'
+    )
+    assert.deepEqual(
+      delta.removed.map((file) => path.basename(file)),
+      ['gone.jsonl'],
+      'the deleted conversation is reported as removed'
+    )
+
+    // Without the hint there is no delta: the caller gets the whole list.
+    const whole = await listSessions()
+    assert.equal(Array.isArray(whole), true)
+    assert.equal((whole as { length: number }).length, 1)
+  } finally {
+    clearSessionCache()
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = prior
+    rmSync(parent, { recursive: true, force: true })
+  }
+})

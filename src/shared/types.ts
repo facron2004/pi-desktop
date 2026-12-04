@@ -458,6 +458,18 @@ export interface SessionMeta {
   messageCount: number
   model?: string
 }
+/**
+ * What a refresh changed, for a renderer that already holds the list: a library of
+ * six thousand conversations answers a turn with one row instead of every row.
+ */
+export interface SessionListDelta {
+  /** Rows that were read again: new conversations, and the one that grew. */
+  changed: SessionMeta[]
+  /** Files that are no longer part of the library (their rows have to go). */
+  removed: string[]
+  /** How many rows the listing holds, so a caller can notice a stale count. */
+  total: number
+}
 
 export interface SessionHydrationResult {
   messages: AgentMessage[]
@@ -1641,7 +1653,10 @@ export interface PiDesktopBridge {
      * listing it already holds instead of walking the whole library; omit it
      * for a full read.
      */
-    list(cwd?: string, options?: { changed?: string[] }): Promise<SessionMeta[]>
+    list(
+      cwd?: string,
+      options?: { changed?: string[]; delta?: boolean }
+    ): Promise<SessionMeta[] | SessionListDelta>
     exportHtml(sessionKey: string): Promise<SessionExportResult>
     /** Write a Markdown export the renderer built from its transcript. */
     exportMarkdown(sessionKey: string, markdown: string): Promise<SessionExportResult>

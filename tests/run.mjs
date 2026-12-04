@@ -91,6 +91,7 @@ const suites = [
   'session-switch-lifecycle.test.ts',
   'new-chat-prewarm.test.ts',
   'sessions-cache.test.ts',
+  'session-delta.test.ts',
   'session-remove.test.ts',
   'sessions-targeted.test.ts',
   'rpc-args.test.ts',

@@ -35,6 +35,7 @@ import type {
   RuntimeQueueEvent,
   RuntimeStatus,
   SessionHydrationResult,
+  SessionListDelta,
   SessionMeta,
   SessionSearchHit,
   SessionStats,
@@ -83,6 +84,7 @@ import {
   type PendingUiSession
 } from '../lib/live-sessions'
 import { stripAnsi } from '../lib/ansi'
+import { applySessionDelta } from '../lib/session-delta'
 import { sessionMarkdown } from '../lib/session-markdown'
 import { accentInk, contrastRatio } from '../lib/accent-ink'
 import { trayConversations } from '../lib/tray-conversations'
@@ -3190,14 +3192,18 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
     const request = ++sessionListRequest
     const promise = (async () => {
-      let sessions: SessionMeta[]
+      let answer: SessionMeta[] | SessionListDelta
+      // A refresh that holds the list asks for what changed, not for every row: a
+      // library of six thousand conversations answers a turn with one row where the
+      // whole list is about eighteen hundred kilobytes.
+      const delta = incremental && get().sessions.length > 0
       try {
-        sessions = await withTimeout(
+        answer = await withTimeout(
           // A settled turn says which conversation it changed: the main process
           // answers from the listing it holds instead of walking the library.
           window.pi.sessions.list(
             undefined,
-            incremental ? { changed: options.changed ?? [] } : undefined
+            incremental ? { changed: options.changed ?? [], ...(delta ? { delta: true } : {}) } : undefined
           ),
           SESSION_LIST_TIMEOUT_MS,
           'Reading the conversation list took too long.'
@@ -3221,7 +3227,18 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // across project switches; the request sequence rejects older same-project
       // scans. A view epoch here made new conversations vanish from the sidebar.
       if (epoch !== projectEpoch || request !== sessionListRequest) return
-      set({ sessions })
+      if (Array.isArray(answer)) {
+        set({ sessions: answer })
+        return
+      }
+      const merged = applySessionDelta(get().sessions, answer)
+      if (merged) {
+        set({ sessions: merged })
+        return
+      }
+      // The delta does not fit the list on screen (its count disagrees): the list
+      // is stale, so ask for all of it rather than keep a list missing rows.
+      void get().refreshSessions()
     })().finally(() => {
       if (sessionsRefreshInFlight?.promise === promise) sessionsRefreshInFlight = null
     })

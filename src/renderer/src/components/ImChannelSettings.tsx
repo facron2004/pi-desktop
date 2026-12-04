@@ -112,8 +112,10 @@ export function ImChannelSettings() {
       return
     }
     let cancelled = false
-    void window.pi.sessions.list(selectedWorkspace.path).then((sessions) => {
-      if (!cancelled) setFormSessions(sessions)
+    // A project listing is always the whole list: a delta answers only a refresh
+    // that already holds one, and this picker asks for a project on open.
+    void window.pi.sessions.list(selectedWorkspace.path).then((answer) => {
+      if (!cancelled) setFormSessions(Array.isArray(answer) ? answer : answer.changed)
     }).catch(() => {
       if (!cancelled) setFormSessions([])
     })

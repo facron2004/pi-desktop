@@ -3821,6 +3821,16 @@ interface SessionListReuse {
   seen: Set<string>
 }
 
+/** What a refresh changed, for a caller that already holds the list. */
+export interface SessionListDelta {
+  /** Rows that were read again: new conversations, and the one that grew. */
+  changed: SessionMeta[]
+  /** Files that are no longer part of the library (the row has to go). */
+  removed: string[]
+  /** How many rows the listing holds, so a caller can notice a stale count. */
+  total: number
+}
+
 /**
  * List every session Pi has on disk, optionally restricted to one working
  * directory. Results are sorted by most recent activity first.
@@ -3833,10 +3843,20 @@ interface SessionListReuse {
  * and a project switch do.
  */
 export async function listSessions(
+  cwd: string | undefined,
+  customRoot: string | undefined,
+  options: { changed?: readonly string[]; delta: true }
+): Promise<SessionListDelta>
+export async function listSessions(
   cwd?: string,
   customRoot?: string,
-  options: { changed?: readonly string[] } = {}
-): Promise<SessionMeta[]> {
+  options?: { changed?: readonly string[] }
+): Promise<SessionMeta[]>
+export async function listSessions(
+  cwd?: string,
+  customRoot?: string,
+  options: { changed?: readonly string[]; delta?: boolean } = {}
+): Promise<SessionMeta[] | SessionListDelta> {
   // The index written by an earlier launch is what makes the first listing of
   // this one warm; it is awaited here rather than at start-up so a caller that
   // never lists (a headless command) never pays for it.
@@ -3864,9 +3884,15 @@ export async function listSessions(
     : undefined
 
   const sessions = new Map<string, SessionMeta>()
+  // A delta answer is built while the walk runs: the rows it read again are the
+  // changed ones, and the rows the merge drops are the removed ones.
+  const wantDelta = options.delta === true
+  const fresh = new Map<string, SessionMeta>()
+  const onFresh = wantDelta ? (meta: SessionMeta) => fresh.set(canonicalSessionFile(meta.file), meta) : undefined
+  const removed: string[] = []
   sessionListScans += 1
   for (const root of roots) {
-    for (const session of await listSessionsInRoot(cwd, root, reuse)) {
+    for (const session of await listSessionsInRoot(cwd, root, reuse, onFresh)) {
       sessions.set(session.key, session.meta)
     }
   }
@@ -3883,6 +3909,7 @@ export async function listSessions(
         const entries = new Map<string, SessionMeta>()
         for (const [key, meta] of current.entries) {
           if (reuse.seen.has(key)) entries.set(key, meta)
+          else if (wantDelta) removed.push(meta.file)
         }
         for (const [key, meta] of sessions) {
           const fresher = current.entries.get(key)
@@ -3897,13 +3924,21 @@ export async function listSessions(
   const results = [...sessions.values()]
   results.sort((a, b) => b.updatedAt - a.updatedAt)
   scheduleSessionIndexSnapshotSave()
+  if (wantDelta && incremental) {
+    return {
+      changed: [...fresh.values()],
+      removed,
+      total: results.length
+    }
+  }
   return results
 }
 
 async function listSessionsInRoot(
   cwd: string | undefined,
   root: string,
-  reuse?: SessionListReuse
+  reuse?: SessionListReuse,
+  onFresh?: (meta: SessionMeta) => void
 ): Promise<ListedSession[]> {
   let realRoot: string
   try {
@@ -3946,6 +3981,7 @@ async function listSessionsInRoot(
         } else {
           sessionListMetaChecks += 1
           meta = await getSessionMeta(entry.file, root, realRoot, fast, key)
+          if (meta) onFresh?.(meta)
         }
         if (
           meta === null ||

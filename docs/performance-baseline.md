@@ -27,6 +27,7 @@ under load, which is why the gate holds counts where a count exists.
 | --- | --- | --- | --- |
 | the first listing, 6 000 conversations | 13.9 s | **0.85 s** | 16x |
 | the listing after a turn, 6 000 conversations | 13.9 s | **0.13 s** | 105x |
+| the refresh's payload after a turn, 6 000 conversations | every row again (≈1.8 MB) | **the rows that changed** (a delta) | `tests/session-delta.test.ts` |
 | the first listing, a mature 12-conversation library | — | **2.7 ms** (1 conversation read, 11 reused) | `session-list.mjs` |
 | the Usage page, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | 20x |
 | content search, first query after a launch (real library) | 992 ms | **700 ms** | 1.4x |
@@ -1060,9 +1061,21 @@ biggest remaining win on this path — 6 000 conversations pay 93–134 ms per r
 and most of it is the enumeration — and it was **refused**: both tests failed,
 because a new conversation file would stay invisible until the window expired. The
 instrument now prints the enumeration beside the refresh (`1 folder enumeration`) so
-the cost is named where it is paid, and the gate holds the count. The lever that is
-left for a very large library is the *answer*: the refresh returns every row again
-(≈1.8 MB at 6 000 conversations) where a delta would return the one that changed.
+the cost is named where it is paid, and the gate holds the count.
+
+**The answer is a delta now.** The other half of that refresh was the payload: every
+row again, ≈1.8 MB at 6 000 conversations, for one conversation that grew. A caller
+that holds the list asks for `{ changed, delta: true }` and the main process answers
+with the rows it read again and the files that left (`SessionListDelta`) — the walk
+already knows both, so the delta costs nothing extra to build. The renderer merges it
+(`lib/session-delta.ts`): changed rows replace their own by file, removed files are
+dropped, a new conversation is inserted where its `updatedAt` puts it, and every
+untouched row keeps its object, so the sidebar repaints the rows that changed. The
+merge refuses a delta whose `total` disagrees with the list it was applied to and the
+store then asks for the whole list — a delta is never trusted over a count.
+`tests/session-delta.test.ts` pins the merge (replace, insert, remove, order, count
+mismatch) and `tests/sessions-cache.test.ts` pins the main-process half: a grown
+conversation is the changed row and a deleted file is the removed one.
 
 The **conversation** reader grew one too, for the same reason: its
 projection needs the branch's records, not the metadata's count, and the
