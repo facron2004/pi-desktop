@@ -91,8 +91,14 @@ test('a repetitive large diff still gives up inside the budget', () => {
   // rotation of the same lines. Myers is the alignment. Git's counts cannot
   // match a diff that never finishes, and a second attempt would only spend
   // the budget again.
-  const oldText = Array.from({ length: 4_000 }, (_, index) => `row ${index % 400}`).join('\n')
-  const newText = Array.from({ length: 4_000 }, (_, index) => `row ${(index + 200) % 400}`).join('\n')
+  //
+  // The earlier fixture (4 000 lines, period 400, shift 200) had an edit
+  // distance small enough that a warm engine finished Myers inside the 5 ms
+  // budget, so the assertion depended on how loaded the machine was. This one
+  // rotates a 2 000-line period by half, which is a distance of 2 000 lines —
+  // far more than 5 ms of Myers on any machine.
+  const oldText = Array.from({ length: 20_000 }, (_, index) => `row ${index % 2_000}`).join('\n')
+  const newText = Array.from({ length: 20_000 }, (_, index) => `row ${(index + 1_000) % 2_000}`).join('\n')
   const block = buildWorkingTreeDiff(oldText, newText, 0, 0, 5)
   assert.equal(block.degraded, true)
   assert.deepEqual(block.rows, [])

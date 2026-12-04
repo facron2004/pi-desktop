@@ -130,9 +130,18 @@ export function formatCommitMoment(timestamp: number | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-export function formatRelativeTime(timestamp: number | undefined, language: AppLanguage = 'en'): string {
+/**
+ * `now` is the clock the reading is taken against. A surface that stays open
+ * passes the value from `useNow()` so the label moves with time instead of
+ * freezing at the moment it first rendered.
+ */
+export function formatRelativeTime(
+  timestamp: number | undefined,
+  language: AppLanguage = 'en',
+  now = Date.now()
+): string {
   if (!timestamp) return ''
-  const delta = Date.now() - timestamp
+  const delta = now - timestamp
   const minutes = Math.floor(delta / 60_000)
   if (minutes < 1) return language === 'zh-CN' ? '刚刚' : 'just now'
   if (minutes < 60) return language === 'zh-CN' ? `${minutes} 分钟前` : `${minutes}m ago`

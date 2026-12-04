@@ -7,6 +7,7 @@ import {
 } from '../lib/archive-fold'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
+import { useNow } from '../hooks/useNow'
 import { normalisePathKey } from '../lib/path'
 import { groupArchivedByProject } from '../lib/sidebar-view'
 import { useAppStore } from '../store/useAppStore'
@@ -29,6 +30,7 @@ export function ArchivedSessionsSettings() {
   const sessions = useAppStore((state) => state.sessions)
   const restoreSession = useAppStore((state) => state.restoreSession)
   const t = useT()
+  const now = useNow()
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsedArchiveGroups())
 
   const rows = useMemo(() => {
@@ -122,7 +124,7 @@ export function ArchivedSessionsSettings() {
                               </span>
                             </div>
                             <span className="settings-card__meta">
-                              <span>{formatRelativeTime(session.updatedAt, settings.language)}</span>
+                              <span>{formatRelativeTime(session.updatedAt, settings.language, now)}</span>
                               <span>
                                 {session.messageCount} {t('msgs')}
                               </span>

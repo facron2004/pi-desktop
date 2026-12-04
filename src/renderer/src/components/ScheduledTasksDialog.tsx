@@ -27,6 +27,7 @@ import { Popover } from './Popover'
 import { SettingsSelect, type SettingsSelectOption } from './settings/SettingsShared'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import { useNow } from '../hooks/useNow'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { DEFAULT_THINKING_LEVELS } from '../lib/thinking'
 import '../styles/scheduled-tasks.css'
@@ -121,9 +122,9 @@ function describeSchedule(task: ScheduledTask, t: (text: string) => string): str
   return `${t('Weekly on')} ${t(WEEKDAYS[task.schedule.weekday])} · ${task.schedule.time}`
 }
 
-function taskState(task: ScheduledTask): TaskState {
+function taskState(task: ScheduledTask, now = Date.now()): TaskState {
   if (task.enabled) return 'active'
-  if (task.schedule.kind === 'once' && task.schedule.at <= Date.now()) return 'ended'
+  if (task.schedule.kind === 'once' && task.schedule.at <= now) return 'ended'
   return 'paused'
 }
 
@@ -133,12 +134,12 @@ function stateLabel(state: TaskState, t: (text: string) => string): string {
   return t('Ended')
 }
 
-function runStatusLabel(task: ScheduledTask, t: (text: string) => string): string {
+function runStatusLabel(task: ScheduledTask, t: (text: string) => string, now = Date.now()): string {
   if (task.lastStatus === 'running') return t('Running')
   if (task.lastStatus === 'completed') return t('Completed')
   if (task.lastStatus === 'aborted') return t('Stopped')
   if (task.lastStatus === 'error') return t('Failed')
-  return stateLabel(taskState(task), t)
+  return stateLabel(taskState(task, now), t)
 }
 
 function formatDateTime(timestamp: number | undefined): string {
@@ -156,8 +157,8 @@ function getRelativeTimeFormatter(language: AppLanguage): Intl.RelativeTimeForma
   return formatter
 }
 
-function formatRelative(timestamp: number, language: AppLanguage): string {
-  const difference = timestamp - Date.now()
+function formatRelative(timestamp: number, language: AppLanguage, now = Date.now()): string {
+  const difference = timestamp - now
   const absolute = Math.abs(difference)
   const day = 86_400_000
   const hour = 3_600_000
@@ -173,6 +174,9 @@ function formatRelative(timestamp: number, language: AppLanguage): string {
 
 export function ScheduledTasksDialog() {
   const t = useT()
+  // "Next run in 3 minutes" and "Ended" are readings of the clock; the page can
+  // stay open, so they re-render on a slow tick instead of freezing.
+  const now = useNow(30_000)
   const settings = useAppStore((state) => state.settings)
   const runtimeModels = useAppStore((state) => state.models)
   const catalogModels = useAppStore((state) => state.catalogModels)
@@ -556,7 +560,7 @@ export function ScheduledTasksDialog() {
   const visibleTasks = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
     return tasks
-      .filter((task) => statusFilter === 'all' || taskState(task) === statusFilter)
+      .filter((task) => statusFilter === 'all' || taskState(task, now) === statusFilter)
       .filter((task) => {
         if (!query) return true
         return [task.title, task.prompt, currentWorkspaceName(task.workspaceId), task.model ?? '']
@@ -581,7 +585,7 @@ export function ScheduledTasksDialog() {
           ? t('No paused scheduled tasks')
           : t('No ended scheduled tasks')
 
-  const selectedState = selectedTask ? taskState(selectedTask) : undefined
+  const selectedState = selectedTask ? taskState(selectedTask, now) : undefined
   const detailStatusText = selectedTask
     ? selectedTask.lastStatus === 'running'
       ? t('Running')
@@ -715,7 +719,7 @@ export function ScheduledTasksDialog() {
                 }}
               >
                 {visibleTasks.map((task) => {
-                  const state = taskState(task)
+                  const state = taskState(task, now)
                   return (
                     <li key={task.id}>
                       <button
@@ -738,7 +742,7 @@ export function ScheduledTasksDialog() {
                             {state === 'active' && task.nextRunAt ? (
                               <span className="scheduled-task__meta">
                                 {t('Next run')}: {formatDateTime(task.nextRunAt)}{' '}
-                                <span className="scheduled-task__relative">({formatRelative(task.nextRunAt, language)})</span>
+                                <span className="scheduled-task__relative">({formatRelative(task.nextRunAt, language, now)})</span>
                               </span>
                             ) : null}
                           </span>
@@ -905,7 +909,7 @@ export function ScheduledTasksDialog() {
                         {formatDateTime(selectedTask.lastRunAt)}
                       </time>
                       <span className="scheduled-detail__record-status" data-status={selectedTask.lastStatus}>
-                        {runStatusLabel(selectedTask, t)}
+                        {runStatusLabel(selectedTask, t, now)}
                       </span>
                     </div>
                     {selectedTask.lastError ? (
@@ -928,7 +932,7 @@ export function ScheduledTasksDialog() {
                           <time dateTime={new Date(selectedTask.nextRunAt).toISOString()}>
                             {formatDateTime(selectedTask.nextRunAt)}
                           </time>{' '}
-                          <span>({formatRelative(selectedTask.nextRunAt, language)})</span>
+                          <span>({formatRelative(selectedTask.nextRunAt, language, now)})</span>
                         </p>
                       ) : (
                         <p>{detailStatusText}</p>

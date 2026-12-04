@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useDialogFocus } from '../hooks/useDialogFocus'
+import { useNow } from '../hooks/useNow'
 import { archiveSessionKey } from '@shared/session-archive'
 import { isSideSessionKey, MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
@@ -328,7 +329,9 @@ export const Sidebar = memo(function Sidebar({
   const updateSettings = useAppStore((state) => state.updateSettings)
   const switchProject = useAppStore((state) => state.switchProject)
   const t = useT()
-
+  // The column is a reading of "when was this last touched"; a slow clock keeps
+  // the relative labels moving while it stays on screen.
+  const now = useNow()
   const [query, setQuery] = useState('')
   const [conversationSearchWindow, setConversationSearchWindow] = useState({
     needle: '',
@@ -1417,7 +1420,7 @@ export const Sidebar = memo(function Sidebar({
           <span className="session-search__meta">
             <span className="session-search__project">{project || t('Unknown location')}</span>
             <span className="session-search__time">
-              {formatRelativeTime(hit.updatedAt, language)}
+              {formatRelativeTime(hit.updatedAt, language, now)}
             </span>
           </span>
         </div>
@@ -2601,7 +2604,7 @@ export const Sidebar = memo(function Sidebar({
                       <span className="search-dialog__result-meta">
                         {session.cwd ? basename(session.cwd) : t('Chats without a project')}
                         {' · '}
-                        {formatRelativeTime(session.updatedAt, language)}
+                        {formatRelativeTime(session.updatedAt, language, now)}
                       </span>
                     </span>
                     <SearchResultIndicator sessionKey={session.file} />

@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 9 会走的相对时间
+
+「刚刚」「2 分钟后」「1 小时前」这类相对时间原先在渲染时读一次 `Date.now()`，于是**页面开着不动就会冻住**：定时任务页会把一小时前已经跑过的任务一直写成「in 2 minutes」，开着的会话搜索对话框也一直写「just now」，直到别的原因触发重渲染。
+
+- **一个慢时钟**：新增 `hooks/useNow.ts`，默认每 30 秒 tick 一次（分钟粒度够了），并在 `visibilitychange` 回到可见时立即补读一次——后台窗口的定时器会被节流，电脑睡眠一小时再回来也不该显示睡前的时间。
+- **读数跟着时钟走**：`formatRelativeTime(timestamp, language, now = Date.now())` 接受第三个参数；定时任务页的列表与详情（`formatRelative`、`taskState`、`runStatusLabel`）、归档会话设置页、提交历史与提交详情、市场页（含卡片）以及侧栏搜索对话框的结果都从 `useNow()` 取时钟。定时任务页的「Ended」状态也随同一个时钟判断，不再依赖某次偶然重渲染。
+- **实测**：`output/audit/check-now-tick.mjs` 在真实渲染器里写入一个「2 小时后运行」的定时任务，打开定时任务页读到 `(in 2 hours)`；把页面时钟推进 3 小时并触发可见性事件后，同一行变成 `(1 hour ago)`（`changed: true`）。
+- **工程**：新增 `tests/now-clock.test.ts`（纯函数读时钟、钩子的 tick/可见性/清理、六处界面接线），登记到 `tests/run.mjs`；AGENTS.md 的 Style 一节记录「相对时间是时钟读数」的规则。本版验证：typecheck 通过、lint 0 error / 29 warning、2 270 项单元测试（2 263 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 8 键盘走遍会话
 
 `Alt+↑/↓` 只在当前会话里跳轮次，换会话只能靠指针或先打开命令面板；对一个长时间挂着多个会话的读者来说，这是最常用动作里唯一没有键盘门的一步。

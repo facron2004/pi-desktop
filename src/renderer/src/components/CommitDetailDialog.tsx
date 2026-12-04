@@ -17,6 +17,7 @@ import { formatRelativeTime } from '../lib/format'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { useAppStore } from '../store/useAppStore'
 import { useDialogFocus } from '../hooks/useDialogFocus'
+import { useNow } from '../hooks/useNow'
 import { useT } from '../lib/i18n'
 import { DiffView } from './DiffView'
 import '../styles/commit-detail.css'
@@ -36,6 +37,7 @@ const FILTER_THRESHOLD = 6
  */
 export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: () => void }) {
   const t = useT()
+  const now = useNow()
   const language = useAppStore((state) => state.settings.language)
   const showToast = useAppStore((state) => state.showToast)
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -244,7 +246,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
                     </button>
                   </span>
                   <span>{detail.author}</span>
-                  <span>{formatRelativeTime(detail.date, language)}</span>
+                  <span>{formatRelativeTime(detail.date, language, now)}</span>
                 </>
               ) : (
                 <span className="commit-detail__hash">{currentHash.slice(0, 7)}</span>

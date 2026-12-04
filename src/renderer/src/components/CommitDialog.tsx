@@ -14,6 +14,7 @@ import type { GitCommit as GitCommitEntry, GitFileStatus } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { useDialogFocus } from '../hooks/useDialogFocus'
+import { useNow } from '../hooks/useNow'
 import { BranchMark } from './BranchMark'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
@@ -156,6 +157,7 @@ export function CommitDialog({
   const showToast = useAppStore((state) => state.showToast)
   const language = useAppStore((state) => state.settings.language)
   const t = useT()
+  const now = useNow()
   const dialogRef = useRef<HTMLDivElement>(null)
 
   const [message, setMessage] = useState(() => readDraft(expectedRoot))
@@ -685,7 +687,7 @@ export function CommitDialog({
                                 </span>
                               ) : null}
                               {commit.date ? (
-                                <span>{formatRelativeTime(commit.date, language)}</span>
+                                <span>{formatRelativeTime(commit.date, language, now)}</span>
                               ) : null}
                             </span>
                           </button>

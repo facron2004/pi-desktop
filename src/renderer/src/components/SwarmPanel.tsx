@@ -273,7 +273,7 @@ function WorkerDetail({
                   <strong>{assignment.task}</strong>
                   <span>
                     {t(!live && assignment.status === 'running' ? STATUS_LABEL.history : ASSIGNMENT_LABEL[assignment.status])}
-                    {assignment.at !== undefined ? ` · ${formatRelativeTime(assignment.at, language)}` : ''}
+                    {assignment.at !== undefined ? ` · ${formatRelativeTime(assignment.at, language, now)}` : ''}
                   </span>
                 </span>
                 <span className="swarm__turn-open">{t('View this turn')}</span>

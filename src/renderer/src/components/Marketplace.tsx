@@ -30,6 +30,7 @@ import type {
 import { formatDownloads, marketplaceEntryKeys } from '@shared/marketplace'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
+import { useNow } from '../hooks/useNow'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Popover } from './Popover'
@@ -140,9 +141,9 @@ function summarizeInstallFailure(output: string, limit = 200): string {
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat
 }
 
-function relativeFromIso(iso: string, language: AppLanguage): string {
+function relativeFromIso(iso: string, language: AppLanguage, now = Date.now()): string {
   const timestamp = Date.parse(iso)
-  return Number.isNaN(timestamp) ? '' : formatRelativeTime(timestamp, language)
+  return Number.isNaN(timestamp) ? '' : formatRelativeTime(timestamp, language, now)
 }
 
 /** True when any spelling of the entry is in the installed key set. */
@@ -241,6 +242,7 @@ function MarketplaceSkeleton() {
 const MarketplaceCard = memo(function MarketplaceCard({
   entry,
   language,
+  now,
   installed,
   installing,
   installBusy,
@@ -254,6 +256,8 @@ const MarketplaceCard = memo(function MarketplaceCard({
 }: {
   entry: MarketplaceEntry
   language: AppLanguage
+  /** The clock this page is reading relative dates against. */
+  now: number
   installed: boolean
   installing: boolean
   installBusy: boolean
@@ -267,7 +271,7 @@ const MarketplaceCard = memo(function MarketplaceCard({
   onCopy: (entry: MarketplaceEntry) => void
 }) {
   const t = useT()
-  const updated = relativeFromIso(entry.updatedAt, language)
+  const updated = relativeFromIso(entry.updatedAt, language, now)
   // The category is already its own chip; a tag that repeats it would read as
   // a duplicate badge ("MCP MCP").
   const tags = entry.tags.filter(
@@ -436,6 +440,9 @@ const MarketplaceCard = memo(function MarketplaceCard({
 
 export function Marketplace() {
   const t = useT()
+  // A page that stays open (an install can take minutes) must not freeze the
+  // "updated 2h ago" readings it is browsing.
+  const now = useNow()
   const language = useAppStore((state) => state.settings.language)
   const [snapshot, setSnapshot] = useState<MarketplaceSnapshot>(EMPTY_SNAPSHOT)
   const [status, setStatus] = useState<MarketplaceStatus>('loading')
@@ -763,7 +770,7 @@ export function Marketplace() {
 
   const kindTotal = total
   const updatedLabel = snapshot.entries.length
-    ? relativeFromIso(snapshot.generatedAt, language)
+    ? relativeFromIso(snapshot.generatedAt, language, now)
     : ''
   const searchLabel = t('Search Pi packages…')
 
@@ -1062,6 +1069,7 @@ export function Marketplace() {
               key={entry.id}
               entry={entry}
               language={language}
+              now={now}
               installed={isInstalledEntry(entry, installedIds)}
               installing={installingId === entry.id}
               installBusy={installingId !== null}

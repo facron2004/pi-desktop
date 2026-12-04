@@ -3955,6 +3955,20 @@ sidebar — a conversation that is not mounted has nothing to scroll.
   unnamed listboxes and horizontal overflow: before the target fix it read 2
   crowded targets in the main surface and 58 in the review pages, and every
   layer now reads zero.
+- **A relative time is a reading of the clock, not a value from the first
+  render.** "just now", "in 3 minutes" and "2h ago" used to be computed from
+  `Date.now()` at render, so a page left open froze them — a scheduled task that
+  had already run still said "in 2 minutes". `useNow()` (`hooks/useNow.ts`) ticks
+  every 30 s (a minute bucket is the granularity these labels have) and re-reads
+  the clock on `visibilitychange`, because a hidden window's timers are throttled
+  and a laptop that slept must not show the readings from before the sleep.
+  `formatRelativeTime(timestamp, language, now)` takes that clock as its third
+  argument; the scheduled-task page's list and detail (including its `taskState`
+  / `runStatusLabel` readings), the archived-settings page, the commit history
+  and detail dialogs, the marketplace page and its cards, and the sidebar's
+  search results all pass it. `tests/now-clock.test.ts` holds the function, the
+  hook and every wiring; `output/audit/check-now-tick.mjs` moves a real page's
+  clock three hours and reports `(in 2 hours)` → `(1 hour ago)`.
 - `HoverTip` replaces the OS `title` bubble for the whole window. It stays down
   while a control's **own** popup is open (`aria-expanded` plus `aria-haspopup`,
   or anywhere inside `.popover-wrap[data-open='true']`), because the open menu
