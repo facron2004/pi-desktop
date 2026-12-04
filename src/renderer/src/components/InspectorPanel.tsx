@@ -40,6 +40,7 @@ import { TextSearch } from './TextSearch'
 import { useT } from '../lib/i18n'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { useDialogFocus } from '../hooks/useDialogFocus'
+import { readPageFile, rememberPageFile } from '../lib/panel-memory'
 
 type Tab = 'changes' | 'files' | 'review'
 
@@ -177,12 +178,23 @@ export function InspectorPanel({
   const [expandAll, setExpandAll] = useState<boolean | undefined>(undefined)
   // The changed file whose diff is in the main pane. The list on the right is
   // the tree MCode uses; selecting a row swaps the diff without collapsing the
-  // list back into an accordion.
-  const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null)
+  // list back into an accordion. The choice survives leaving the page for the
+  // terminal or another tab: it is the reader's place, keyed by conversation.
+  const selectionScope = `changes:${activeSessionFile ?? workspace?.path ?? ''}`
+  const [selectedChangePath, setSelectedChangePath] = useState<string | null>(() =>
+    readPageFile(`changes:${useAppStore.getState().activeSessionFile ?? useAppStore.getState().workspace?.path ?? ''}`)
+  )
+  const selectChangePath = useCallback(
+    (next: string | null) => {
+      setSelectedChangePath(next)
+      rememberPageFile(`changes:${useAppStore.getState().activeSessionFile ?? useAppStore.getState().workspace?.path ?? ''}`, next)
+    },
+    []
+  )
   useEffect(() => {
-    setSelectedChangePath(null)
+    setSelectedChangePath(readPageFile(selectionScope))
     setChangeScope('auto')
-  }, [activeSessionFile, workspace?.path])
+  }, [activeSessionFile, selectionScope, workspace?.path])
   // Full-text search is a wide-pane mode, not a third tab in the tree: the
   // tree's own two indexes are the navigation, and the search opens over the
   // preview when the reader asks for it.
@@ -685,7 +697,7 @@ export function InspectorPanel({
                           data-active={selectedChange?.path === change.path || undefined}
                           data-change-file={change.path}
                           title={path}
-                          onClick={() => setSelectedChangePath(change.path)}
+                          onClick={() => selectChangePath(change.path)}
                         >
                           <FileIcon name={name} />
                           <span className="change-file__body">

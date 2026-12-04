@@ -33,6 +33,34 @@ export function clearFileScroll(file: string): void {
   fileScroll.delete(file)
 }
 
+const PAGE_FILE_LIMIT = 100
+const pageFiles = new Map<string, string>()
+
+/**
+ * The file one inspector page had selected in one conversation.
+ *
+ * A diff the reader was reading is their place, not conversation data: leaving
+ * the Changes page for the terminal and coming back should show the same file,
+ * not the first one in the list.
+ */
+export function rememberPageFile(scope: string, file: string | null): void {
+  if (!scope) return
+  pageFiles.delete(scope)
+  if (file) {
+    pageFiles.set(scope, file)
+  }
+  while (pageFiles.size > PAGE_FILE_LIMIT) {
+    const oldest = pageFiles.keys().next()
+    if (oldest.done) break
+    pageFiles.delete(oldest.value)
+  }
+}
+
+/** The file one inspector page had selected, or null. */
+export function readPageFile(scope: string): string | null {
+  return pageFiles.get(scope) ?? null
+}
+
 const TREE_KEY_PREFIX = 'pi-desktop:tree-expanded:'
 
 function storage(): Storage | null {

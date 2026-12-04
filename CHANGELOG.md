@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 15 差异页也记得你读到哪个文件
+
+Wave 11 让 Files 页记住打开的预览与滚动位置；同样的问题存在于「文件更改」页：未提交的 git 改动由 `ReviewView` 的 fallback 列出，选中的文件只存在组件 state 里——切到终端页再回来，视图会退回列表里的第一个文件。
+
+- **选中项按会话记忆**：`ReviewView` 通过 `lib/panel-memory.ts` 的 `rememberPageFile` / `readPageFile` 读写选中文件，作用域为 `review:<会话或项目>`；Inspector 自己的「会话改动」面板同样使用 `changes:<会话或项目>`。换会话或换项目会读取各自的记录，清除选择也会清除记录。
+- **实测**：`output/audit/check-changes-memory.mjs` 在一个有两个修改文件（`a.txt` / `b.txt`）的真实仓库里选中 `b.txt`，切到终端页再切回「文件更改」：修复前回到 `a.txt`，修复后仍为 `b.txt`。
+- **工程**：`tests/panel-memory.test.ts` 增补两个作用域的纯函数测试与两处接线断言（共 5 项）。本版验证：typecheck 通过、lint 0 error / 29 warning、2 282 项单元测试（2 275 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 14 拖入文件夹即打开项目
 
 打开项目原先只有三条路：项目选择器、启动器和项目对话框。桌面应用最老的手势——把文件夹拖进窗口——没有接。这一版补上了。

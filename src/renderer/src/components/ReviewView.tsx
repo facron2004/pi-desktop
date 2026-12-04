@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { readPageFile, rememberPageFile } from '../lib/panel-memory'
 import {
   ChevronsDownUp,
   ChevronsUpDown,
@@ -99,6 +100,10 @@ export function ReviewView({
 }) {
   const git = useAppStore((state) => state.git)
   const workspace = useAppStore((state) => state.workspace)
+  const activeSessionFile = useAppStore((state) => state.activeSessionFile)
+  // The diff the reader is reading is their place, not git data: leaving the
+  // page for the terminal and coming back must show the same file.
+  const selectionScope = `review:${activeSessionFile ?? workspace?.path ?? ''}`
   const expectedRoot = workspace?.path ?? ''
   const refreshGit = useAppStore((state) => state.refreshGit)
   const stageFile = useAppStore((state) => state.stageFile)
@@ -117,7 +122,7 @@ export function ReviewView({
   // The changed file whose diff is in the main pane. MCode's review panel is a
   // split view: the file tree stays on the right while the diff changes in
   // place, rather than folding every file open in a single column.
-  const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  const [selectedPath, setSelectedPath] = useState<string | null>(() => readPageFile(selectionScope))
   const [diffs, setDiffs] = useState<Record<string, DiffState>>({})
   const [refreshing, setRefreshing] = useState(false)
   const [revertTarget, setRevertTarget] = useState<{ file: string; root: string } | null>(null)
@@ -129,6 +134,20 @@ export function ReviewView({
   // own token: a read that finishes after a newer one started must not paint,
   // or the pane would show the older of the two diffs.
   const readsInFlight = useRef<Record<string, ReadRequest>>({})
+
+  // A new conversation (or project) is a different review list: read that
+  // scope's own remembered file. On mount this is the file from the last visit.
+  useEffect(() => {
+    setSelectedPath(readPageFile(selectionScope))
+  }, [selectionScope])
+
+  const selectPath = useCallback(
+    (next: string) => {
+      setSelectedPath(next)
+      rememberPageFile(selectionScope, next)
+    },
+    [selectionScope]
+  )
 
   // The panel is opened when the user wants to review, so it reads git then.
   useEffect(() => {
@@ -635,7 +654,7 @@ export function ReviewView({
                     data-staged={file.staged || undefined}
                     data-change-file={file.path}
                     title={`${t(status.key)} · ${file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}`}
-                    onClick={() => setSelectedPath(file.path)}
+                    onClick={() => selectPath(file.path)}
                   >
                     <FileIcon name={name} />
                     <span className="change-file__body">

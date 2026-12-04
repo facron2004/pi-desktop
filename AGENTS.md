@@ -2974,6 +2974,19 @@ from a stale node, so a host swap cannot overwrite the place with 0.
 scrolls to 620, visits the terminal, comes back, and reads the same file at
 `scrollTop` 620 with the folder still expanded.
 
+**The diff a reader was reading is part of the same place.** The File changes
+page shows `ReviewView`'s git fallback when the conversation has no edits of its
+own, and its selected file lived in component state: leaving the page for the
+terminal and coming back fell back to the first changed file. `ReviewView`
+reads/writes it through `rememberPageFile`/`readPageFile` in the same
+`lib/panel-memory.ts`, scoped per conversation (`review:<session or project>`),
+and the Inspector's own conversation-changes pane does the same with
+`changes:<session or project>`. Measured with
+`output/audit/check-changes-memory.mjs` in a repository with two modified files:
+selecting `b.txt` and visiting the terminal used to come back on `a.txt`; it now
+comes back on `b.txt`. `tests/panel-memory.test.ts` holds the two scopes and
+both wirings.
+
 **A maximized panel makes the conversation behind it inert.** `ToolPanel` reports
 its maximize state through `onMaximizedChange`; `App` sets `inert` and
 `aria-hidden` on `.main__body` and on the task rail, so Tab and clicks cannot

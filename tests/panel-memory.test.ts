@@ -5,8 +5,10 @@ import path from 'node:path'
 import {
   clearFileScroll,
   readFileScroll,
+  readPageFile,
   readTreeExpanded,
   rememberFileScroll,
+  rememberPageFile,
   writeTreeExpanded
 } from '../src/renderer/src/lib/panel-memory'
 
@@ -72,6 +74,45 @@ test('the tree keeps its open folders per project root', () => {
     if (saved) Object.defineProperty(globalThis, 'localStorage', saved)
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
+})
+
+test('an inspector page remembers which file was selected', () => {
+  assert.equal(readPageFile('review:one'), null)
+  rememberPageFile('review:one', 'b.txt')
+  assert.equal(readPageFile('review:one'), 'b.txt')
+  // A different conversation is a different review list.
+  assert.equal(readPageFile('review:two'), null)
+  rememberPageFile('review:two', 'c.txt')
+  assert.equal(readPageFile('review:one'), 'b.txt')
+  assert.equal(readPageFile('review:two'), 'c.txt')
+  // Clearing the selection clears the record.
+  rememberPageFile('review:one', null)
+  assert.equal(readPageFile('review:one'), null)
+  // An empty scope is not a record.
+  rememberPageFile('', 'x.txt')
+  assert.equal(readPageFile(''), null)
+})
+
+test('a page remembers which file was selected', () => {
+  // The reviewer's place is the diff they were reading: a remount used to fall
+  // back to the first changed file because the selection lived in component
+  // state only. ReviewView (the File changes page's git fallback) and the
+  // Inspector's conversation-changes pane both read/write this map.
+  const review = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ReviewView.tsx'),
+    'utf8'
+  )
+  assert.match(review, /readPageFile\(selectionScope\)/)
+  assert.match(review, /rememberPageFile\(selectionScope, next\)/)
+  assert.match(review, /onClick=\{\(\) => selectPath\(file\.path\)\}/)
+
+  const inspector = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/InspectorPanel.tsx'),
+    'utf8'
+  )
+  assert.match(inspector, /readPageFile\(`changes:/)
+  assert.match(inspector, /rememberPageFile\(`changes:/)
+  assert.match(inspector, /onClick=\{\(\) => selectChangePath\(change\.path\)\}/)
 })
 
 test('the tree and the file viewer use that memory', () => {
