@@ -1342,6 +1342,8 @@ const zhCN: Record<string, string> = {
   'Open the changed files': '打开变更文件页',
   'Open the project files': '打开项目文件页',
   'Open the browser page': '打开浏览器页',
+  'Open the images page': '打开图片页',
+  'Open the swarm page': '打开集群页',
   'Switch to another project': '切换到另一个项目',
   'Open the command palette': '打开命令面板',
   'Show this shortcut list': '显示此快捷键列表',

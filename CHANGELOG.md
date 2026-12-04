@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 23 图片页与集群页也有了快捷键
+
+上一版补齐了 View 菜单的四页，但面板条上还剩图片与集群两页只能靠点按。
+
+- **两条 chord**：`Ctrl+Alt+I` 图片页、`Ctrl+Alt+S` 集群页；进入唯一 `SHORTCUTS` 表，keydown effect 调用 `openImages` / `openSwarm`（均已列入依赖）。
+- **至此每块面板页都有自己的键**：侧聊 `Ctrl+Shift+L`、终端 `Ctrl+\``、变更 `Ctrl+Shift+R`、项目文件 `Ctrl+Shift+E`、浏览器 `Ctrl+Alt+B`、音乐 `Ctrl+Alt+M`、图片 `Ctrl+Alt+I`、集群 `Ctrl+Alt+S`。
+- **实测**：[check-page-chords.mjs](output/audit/check-page-chords.mjs) 扩展为六页，逐个读取 `data-view`，六次全部命中。
+- **工程**：扩展 `tests/page-chords-wave22.test.ts`；README 与使用指南快捷键表同步。本版验证：typecheck 通过、lint 0 error / 29 warning、2 293 项单元测试（2 286 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 22 视图菜单的四个页面有了快捷键
 
 View 菜单里还有四行没有键——变更文件、项目文件、浏览器、音乐；打开它们只能靠菜单、启动器或面板页签，键盘读者没有一路直达。

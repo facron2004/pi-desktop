@@ -21,13 +21,24 @@ test('every page chord is in the one shortcut table', () => {
   assert.deepEqual(chordsFor('open-files', {}), [['Ctrl', 'Shift', 'E']])
   assert.deepEqual(chordsFor('open-browser', {}), [['Ctrl', 'Alt', 'B']])
   assert.deepEqual(chordsFor('open-music', {}), [['Ctrl', 'Alt', 'M']])
-  for (const id of ['open-changes', 'open-files', 'open-browser', 'open-music'] as const) {
+  assert.deepEqual(chordsFor('open-images', {}), [['Ctrl', 'Alt', 'I']])
+  assert.deepEqual(chordsFor('open-swarm', {}), [['Ctrl', 'Alt', 'S']])
+  for (const id of [
+    'open-changes',
+    'open-files',
+    'open-browser',
+    'open-music',
+    'open-images',
+    'open-swarm'
+  ] as const) {
     assert.ok(SHORTCUTS.find((entry) => entry.id === id)?.label, `${id} has no label`)
   }
   assert.equal(translate('Open the changed files', 'zh-CN'), '打开变更文件页')
   assert.equal(translate('Open the project files', 'zh-CN'), '打开项目文件页')
   assert.equal(translate('Open the browser page', 'zh-CN'), '打开浏览器页')
   assert.equal(translate('Open the music player', 'zh-CN'), '打开音乐播放器')
+  assert.equal(translate('Open the images page', 'zh-CN'), '打开图片页')
+  assert.equal(translate('Open the swarm page', 'zh-CN'), '打开集群页')
 })
 
 test('the shell opens each page from its chord, and the menu prints it', () => {
@@ -36,7 +47,9 @@ test('the shell opens each page from its chord, and the menu prints it', () => {
     ['open-changes', 'openChanges'],
     ['open-files', 'openFiles'],
     ['open-browser', 'openBrowser'],
-    ['open-music', 'openMusic']
+    ['open-music', 'openMusic'],
+    ['open-images', 'openImages'],
+    ['open-swarm', 'openSwarm']
   ] as const) {
     assert.match(app, new RegExp(`matches\\('${id}'\\)`), `${id} is not handled`)
     assert.match(
@@ -45,8 +58,8 @@ test('the shell opens each page from its chord, and the menu prints it', () => {
       `${id} does not call ${opener}`
     )
   }
-  // The keydown effect closes over the four openers.
-  assert.match(app, /openChanges,\n\s+openFiles,\n\s+openBrowser,\n\s+openMusic,/)
+  // The keydown effect closes over the openers.
+  assert.match(app, /openChanges,\n\s+openFiles,\n\s+openBrowser,\n\s+openMusic,\n\s+openImages,\n\s+openSwarm,/)
 
   const menu = read('src/renderer/src/components/AppMenuBar.tsx')
   for (const [label, id] of [

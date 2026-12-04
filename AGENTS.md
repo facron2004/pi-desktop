@@ -2971,6 +2971,14 @@ Measured with `output/audit/check-page-chords.mjs`: each chord selects its page
 `tests/page-chords-wave22.test.ts` holds the bindings, the handlers and the menu
 labels.
 
+**The other two panel pages have chords as well.** Images (`Ctrl+Alt+I`) and
+Swarm (`Ctrl+Alt+S`) complete the strip: with Review changes, Project files,
+Browser, Music, Side chat and Terminal, every panel page now has a key of its
+own. They are not View-menu rows, so the shortcut list is where they are
+discoverable; `openImages`/`openSwarm` are in the keydown effect's dependencies.
+Measured by the same `output/audit/check-page-chords.mjs` (all six page views
+selected) and pinned by the same test.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

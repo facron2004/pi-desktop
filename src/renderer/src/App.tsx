@@ -728,6 +728,7 @@ export default function App() {
   const openBrowser = useCallback(() => openInspector('browser'), [openInspector])
   const openMusic = useCallback(() => openInspector('music'), [openInspector])
   const openSwarm = useCallback(() => openInspector('swarm'), [openInspector])
+  const openImages = useCallback(() => openInspector('images'), [openInspector])
   const openSideChat = useCallback(
     (request?: Omit<SideChatOpenRequest, 'seq'> & { seq?: number }) => {
       setDeskPage(null)
@@ -1230,6 +1231,16 @@ export default function App() {
         openMusic()
         return
       }
+      if (matches('open-images')) {
+        event.preventDefault()
+        openImages()
+        return
+      }
+      if (matches('open-swarm')) {
+        event.preventDefault()
+        openSwarm()
+        return
+      }
       // The conversation search had one door — a button in the sidebar head —
       // so a collapsed sidebar (or a reader without a pointer) could not reach
       // it. This chord opens the sidebar and asks it for the dialog.
@@ -1432,6 +1443,8 @@ export default function App() {
     openFiles,
     openBrowser,
     openMusic,
+    openImages,
+    openSwarm,
     openSettings,
     shortcutBindings,
     switchProject,
