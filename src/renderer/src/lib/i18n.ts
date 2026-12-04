@@ -2553,7 +2553,47 @@ const zhCN: Record<string, string> = {
   'Could not read git status.': '无法读取 Git 状态。',
   'Could not read the previous version from git.': '无法从 Git 读取上一个版本。',
   'Remote access could not bind to a local network address. Check your network connection and try again.':
-    '远程访问无法绑定到本地网络地址，请检查网络连接后重试。'
+    '远程访问无法绑定到本地网络地址，请检查网络连接后重试。',
+  Music: '音乐',
+  'Music player': '音乐播放器',
+  'Open the music player': '打开音乐播放器',
+  'Play music from a folder on this computer': '播放本机文件夹中的音乐',
+  'No folder chosen': '尚未选择文件夹',
+  'Rescan the music folder': '重新扫描音乐文件夹',
+  'Choose another music folder': '更换音乐文件夹',
+  'Choose a music folder': '选择音乐文件夹',
+  'Scanning the folder…': '正在扫描文件夹…',
+  'Music while you work': '工作时的背景音乐',
+  'The music folder is no longer available. Choose another one.': '音乐文件夹已不可用，请重新选择。',
+  'Choose a folder of audio files. The player keeps playing while you use the conversation.':
+    '选择一个音频文件夹。切换页面或收起面板时，音乐会继续播放。',
+  'Could not save the music folder.': '无法保存音乐文件夹。',
+  'Could not open the music folder.': '无法打开音乐文件夹。',
+  Rescan: '重新扫描',
+  'Music folder': '音乐文件夹',
+  Seek: '跳转',
+  'Shuffle is on': '随机播放已开启',
+  Shuffle: '随机播放',
+  'Previous track': '上一首',
+  'Next track': '下一首',
+  'Repeat is off': '循环已关闭',
+  'Repeat the playlist': '列表循环',
+  'Repeat this track': '单曲循环',
+  Play: '播放',
+  Unmute: '取消静音',
+  Mute: '静音',
+  Volume: '音量',
+  'This track could not be played.': '无法播放这首音乐。',
+  'Playback could not start. Press play to try again.': '播放未能开始，请按播放重试。',
+  'Choose another folder': '重新选择文件夹',
+  'Filter tracks': '筛选曲目',
+  '{count} tracks': '{count} 首',
+  Playlist: '播放列表',
+  'No track matches that name.': '没有匹配的曲目。',
+  'No music files in this folder.': '此文件夹中没有音乐文件。',
+  'Show {count} more': '再显示 {count} 首',
+  'The scan stopped early; some files are not listed.': '扫描提前结束，部分文件未列出。',
+  'The music folder cannot be a filesystem root.': '音乐文件夹不能是文件系统根目录。'
 }
 
 export function translate(text: string, language: AppLanguage): string {
@@ -2691,6 +2731,8 @@ export function translate(text: string, language: AppLanguage): string {
   if (invalidChatFolder) return `对话文件夹必须是绝对路径：${invalidChatFolder[1]}`
   const invalidCliPath = /^The Pi CLI path must be an absolute path:\s*(.+)$/.exec(text)
   if (invalidCliPath) return `Pi CLI 路径必须是绝对路径：${invalidCliPath[1]}`
+  const invalidMusicFolder = /^The music folder must be an absolute path:\s*(.+)$/.exec(text)
+  if (invalidMusicFolder) return `音乐文件夹必须是绝对路径：${invalidMusicFolder[1]}`
   const promptTooLong = /^Task prompts must be at most (.+) characters\.$/.exec(text)
   if (promptTooLong) return `任务提示词最多 ${promptTooLong[1]} 个字符。`
   const tooManyTasks = /^You can create up to (.+) scheduled tasks\.$/.exec(text)

@@ -1,14 +1,16 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, webContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell, webContents } from 'electron'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { readdir, rm, unlink } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import type * as pty from 'node-pty'
+import { MUSIC_SCHEME } from '@shared/music'
 import {
   SIDE_CHAT_DIR_NAME,
   type SessionRuntimeRole
 } from '@shared/types'
+import { serveMusicRequest } from './music'
 import { bridgeRuntime, registerIpc, sendToWindow } from './ipc'
 import { WindowMessageQueue } from './desktop-notification'
 import { syncApplicationMenu } from './menu'
@@ -62,6 +64,30 @@ import {
 import { isolateUserDataEnvironment } from './user-data'
 
 const isMac = process.platform === 'darwin'
+
+/**
+ * The music player streams tracks over its own scheme.
+ *
+ * The renderer loads from `file://` (or from the dev server), and an `<audio>`
+ * element cannot read a path on disk from either, so the main process answers
+ * `pi-media://` instead. The scheme must be declared before the app is ready
+ * and before any page asks for a track; `standard` is what gives the URL a host
+ * and a path, and `stream` is what lets a long track be buffered while it is
+ * being read. The handler is registered in `start()`, where the settings that
+ * name the folder exist.
+ */
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: MUSIC_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true
+    }
+  }
+])
 
 /**
  * stdout/stderr are pipes when a parent is reading them. If that parent goes
@@ -742,6 +768,9 @@ async function start(): Promise<void> {
   }
   const settingsStore = new SettingsStore()
   settings = settingsStore
+  protocol.handle(MUSIC_SCHEME, (request) =>
+    serveMusicRequest(settingsStore.get().musicFolder?.trim() || undefined, request)
+  )
   configureExternalSessionRoots(() => {
     const current = settingsStore.get()
     return [current.externalChatFolder ?? '', ...(current.externalChatFolderHistory ?? [])]

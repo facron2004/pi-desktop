@@ -36,6 +36,7 @@ import type {
   ImChannelStatus,
   MemoryGenerateOptions,
   MemoryState,
+  MusicLibrary,
   PickedFile,
   PiEvent,
   PiCatalogQuery,
@@ -63,6 +64,7 @@ import type {
   Workspace
 } from '@shared/types'
 import { generateImages } from './image-generation'
+import { scanMusicFolder } from './music'
 import { isQuitting, setTrayConversations, setTrayTheme } from './tray'
 import {
   APP_RELEASE_PAGE_URL,
@@ -3213,6 +3215,40 @@ export function registerIpc(context: IpcContext): void {
     'fs:readImageDataUrl',
     (_event, file: string, maxBytes?: number) => readImageDataUrl(context, file, maxBytes)
   )
+
+  // The music player's folder. The picker is the only way a folder becomes the
+  // library root; the scan that follows reads that saved setting, never a path
+  // the renderer sends. Playback itself goes through the `pi-media` scheme.
+  ipcMain.handle('music:pickFolder', async (): Promise<MusicLibrary | null> => {
+    try {
+      const window = getWindow()
+      const options: Electron.OpenDialogOptions = {
+        title: 'Choose a music folder',
+        properties: ['openDirectory']
+      }
+      const result =
+        window && !window.isDestroyed()
+          ? await dialog.showOpenDialog(window, options)
+          : await dialog.showOpenDialog(options)
+      if (result.canceled || !result.filePaths.length) return null
+      return await scanMusicFolder(result.filePaths[0])
+    } catch (error) {
+      console.error('[pi-desktop] could not scan the music folder:', error)
+      return null
+    }
+  })
+
+  ipcMain.handle('music:scan', async (): Promise<MusicLibrary | null> => {
+    const folder = settings.get().musicFolder?.trim()
+    if (!folder) return null
+    try {
+      return await scanMusicFolder(folder)
+    } catch {
+      // A folder that was moved or deleted is an empty library, not an error
+      // dialog; the page offers to pick another one.
+      return null
+    }
+  })
 }
 
 /**

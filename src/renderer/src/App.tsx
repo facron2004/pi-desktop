@@ -70,6 +70,7 @@ const Marketplace = lazy(() => import('./components/Marketplace').then((m) => ({
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
 const BrowserView = lazy(() => import('./components/BrowserView').then((m) => ({ default: m.BrowserView })))
 const ImageViewer = lazy(() => import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })))
+const MusicPanel = lazy(() => import('./components/MusicPanel').then((m) => ({ default: m.MusicPanel })))
 const SwarmPanel = lazy(() => import('./components/SwarmPanel').then((m) => ({ default: m.SwarmPanel })))
 const ShortcutsDialog = lazy(() => import('./components/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })))
 const ExtensionDialog = lazy(() => import('./components/ExtensionDialog').then((m) => ({ default: m.ExtensionDialog })))
@@ -563,6 +564,7 @@ export default function App() {
   const openChanges = useCallback(() => openInspector('changes'), [openInspector])
   const openFiles = useCallback(() => openInspector('files'), [openInspector])
   const openBrowser = useCallback(() => openInspector('browser'), [openInspector])
+  const openMusic = useCallback(() => openInspector('music'), [openInspector])
   const openSwarm = useCallback(() => openInspector('swarm'), [openInspector])
   const openSideChat = useCallback(
     (request?: Omit<SideChatOpenRequest, 'seq'> & { seq?: number }) => {
@@ -1082,6 +1084,11 @@ export default function App() {
         setChangesOpen(true)
         return
       }
+      if (request?.tab === 'music') {
+        setPanelView('music')
+        setChangesOpen(true)
+        return
+      }
       setPanelView(request?.tab === 'files' ? 'files' : 'changes')
       // A request without a file means the changes list; keeping the previous
       // preview would leave the panel showing that file instead of the list.
@@ -1293,6 +1300,7 @@ export default function App() {
         onOpenChanges={openChanges}
         onOpenFiles={openFiles}
         onOpenBrowser={openBrowser}
+        onOpenMusic={openMusic}
         onToggleSideChat={toggleSideChat}
         onToggleTerminal={toggleTerminal}
         onOpenSessionTree={handleOpenSessionTree}
@@ -1591,6 +1599,8 @@ export default function App() {
                 <ImageViewer request={imageRequest} />
               ) : panelView === 'swarm' ? (
                 <SwarmPanel />
+              ) : panelView === 'music' ? (
+                <MusicPanel />
               ) : panelView === 'files' || panelView === 'changes' || panelView === 'review' ? (
                 <InspectorPanel
                   embedded

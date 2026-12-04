@@ -6288,6 +6288,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       case 'terminal':
         window.dispatchEvent(new CustomEvent('pi:toggle-terminal'))
         break
+      case 'music':
+        window.dispatchEvent(
+          new CustomEvent<InspectorRequest>('pi:open-inspector', { detail: { tab: 'music' } })
+        )
+        break
       case 'tree':
         window.dispatchEvent(new CustomEvent('pi:open-session-tree'))
         break

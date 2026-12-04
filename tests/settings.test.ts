@@ -258,6 +258,24 @@ test('settings:patch refuses a chat folder or Pi path that is not a safe path', 
   }
 })
 
+test('settings:patch refuses a music folder that is not a safe path', () => {
+  const fileName = `settings-music-guard-${process.pid}.json`
+  const file = settingsFile(fileName)
+  const root = path.parse(path.resolve('C:/')).root
+  try {
+    const store = new SettingsStore(fileName)
+    // The music player serves files inside this one folder, so it has to be an
+    // absolute path that is not a drive root.
+    assert.throws(() => store.patch({ musicFolder: 'relative/music' }), /absolute path/)
+    assert.throws(() => store.patch({ musicFolder: root }), /filesystem root/)
+    const folder = path.join(root, 'tmp', 'pi-music-folder-guard')
+    store.patch({ musicFolder: folder })
+    assert.equal(new SettingsStore(fileName).get().musicFolder, folder)
+  } finally {
+    rmSync(file, { force: true })
+  }
+})
+
 test('a settings lock held by another instance is waited out without blocking the thread', async () => {
   const fileName = `settings-lock-wait-${process.pid}.json`
   const file = settingsFile(fileName)

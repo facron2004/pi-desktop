@@ -3,6 +3,8 @@
  * and the renderer. Everything crossing the IPC boundary is described here.
  */
 import type { ProviderConnection, ProviderModel, ProviderProbeResult, ProviderProfile, SaveProviderInput } from './providers'
+import type { MusicLibrary } from './music'
+export type { MusicLibrary } from './music'
 import type {
   SessionRuntimeRole,
   SideChatReference,
@@ -262,7 +264,7 @@ export interface ForkTarget {
 
 /** What the app shell is asked to show in the inspector. */
 export interface InspectorRequest {
-  tab?: 'changes' | 'files' | 'browser' | 'images' | 'side-chat'
+  tab?: 'changes' | 'files' | 'browser' | 'images' | 'side-chat' | 'music'
   /** A file to open, optionally at a line. */
   file?: string
   line?: number
@@ -1113,6 +1115,11 @@ export interface AppSettings {
   imageQuality?: string
   /** Workspace-relative folder for generated pictures. */
   imageOutputDir?: string
+  /**
+   * Absolute path of the folder the right-side music player plays from.
+   * Empty means no folder has been picked yet.
+   */
+  musicFolder?: string
 }
 
 /** Values shown to the editor before it changed a collection setting. */
@@ -1874,6 +1881,12 @@ export interface PiDesktopBridge {
   },
   images: {
     generate(request: ImageGenerationRequest): Promise<GeneratedImage[]>
+  }
+  music: {
+    /** Ask for a folder, then scan it for playable files. */
+    pickFolder(): Promise<MusicLibrary | null>
+    /** Rescan the folder saved in settings. */
+    scan(): Promise<MusicLibrary | null>
   }
   sideChat: {
     resolve(parentSessionKey: string, cwd: string): Promise<SideChatStateSnapshot>

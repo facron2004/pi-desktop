@@ -45,6 +45,7 @@ const suites = [
   'pi-cli.test.ts',
   'locate.test.ts',
   'session-metrics.test.ts',
+  'music.test.ts',
   'session-markdown.test.ts',
   'settings-search.test.ts',
   'session-export.test.ts',

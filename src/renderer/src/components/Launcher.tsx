@@ -20,6 +20,7 @@ import {
   MessagesSquare,
   Minimize2,
   Moon,
+  Music,
   Network,
   PanelLeft,
   Pin,
@@ -377,6 +378,13 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
       group: 'View',
       icon: SquareTerminal,
       run: () => runAppCommand('terminal')
+    },
+    {
+      id: 'music',
+      title: 'Open the music player',
+      group: 'View',
+      icon: Music,
+      run: () => runAppCommand('music')
     },
     {
       id: 'restart-runtime',

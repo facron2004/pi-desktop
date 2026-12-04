@@ -17,6 +17,7 @@ import {
   Maximize2,
   MessagesSquare,
   Minimize2,
+  Music,
   Network,
   Plus,
   SquareTerminal,
@@ -36,7 +37,7 @@ import { Popover } from './Popover'
  * The pages follow MCode's workspace panel: the header is a strip of
  * fixed-width page tabs, and `+` creates a new "start from here" tab.
  */
-export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'start'
+export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'music' | 'start'
 
 interface ToolTab {
   id: string
@@ -68,7 +69,8 @@ const TABS: {
     icon: GitCompare
   },
   { view: 'swarm', label: 'Swarm', description: 'The worker team of this conversation', icon: Network },
-  { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images }
+  { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images },
+  { view: 'music', label: 'Music', description: 'Play music from a folder on this computer', icon: Music }
 ]
 
 const TAB_BY_VIEW = new Map(TABS.map((entry) => [entry.view, entry]))

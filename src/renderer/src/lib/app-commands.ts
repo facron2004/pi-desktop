@@ -21,6 +21,7 @@ export const APP_COMMAND_ZH_NAMES: Record<string, string> = {
   terminal: '终端',
   side: '侧边对话',
   files: '项目文件',
+  music: '音乐',
   new: '新建对话'
 }
 
@@ -147,6 +148,11 @@ export const APP_COMMANDS: PiCommand[] = [
   {
     name: 'files',
     description: 'Browse the project files',
+    source: 'app'
+  },
+  {
+    name: 'music',
+    description: 'Open the music player',
     source: 'app'
   },
   {

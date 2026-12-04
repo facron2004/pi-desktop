@@ -841,6 +841,18 @@ function assertSafeSettingsPatch(patch: Partial<AppSettings>): void {
       throw new Error(`The Pi CLI path must be an absolute path: ${cli}`)
     }
   }
+  if (Object.prototype.hasOwnProperty.call(patch, 'musicFolder')) {
+    const folder = typeof patch.musicFolder === 'string' ? patch.musicFolder.trim() : ''
+    if (folder) {
+      if (!path.isAbsolute(folder)) {
+        throw new Error(`The music folder must be an absolute path: ${folder}`)
+      }
+      const resolved = path.resolve(folder)
+      if (path.dirname(resolved) === resolved) {
+        throw new Error('The music folder cannot be a filesystem root.')
+      }
+    }
+  }
 }
 
 /**
@@ -890,6 +902,7 @@ export class SettingsStore {
       customInstructions: optionalString(saved.customInstructions),
       memoryModel: optionalString(saved.memoryModel),
       externalChatFolder: optionalString(saved.externalChatFolder),
+      musicFolder: optionalString(saved.musicFolder),
       subagentModel: optionalString(saved.subagentModel),
       subagentProvider: optionalString(saved.subagentProvider),
       subagentThinking: optionalString(saved.subagentThinking),

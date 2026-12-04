@@ -93,6 +93,7 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenChanges,
   onOpenFiles,
   onOpenBrowser,
+  onOpenMusic,
   onToggleSideChat,
   onToggleTerminal,
   onOpenSessionTree,
@@ -116,6 +117,7 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenChanges: () => void
   onOpenFiles: () => void
   onOpenBrowser: () => void
+  onOpenMusic: () => void
   onToggleSideChat: () => void
   onToggleTerminal: () => void
   onOpenSessionTree: () => void
@@ -287,6 +289,7 @@ export const AppMenuBar = memo(function AppMenuBar({
             { label: t('Review changes'), onSelect: onOpenChanges },
             { label: t('Project files'), onSelect: onOpenFiles },
             { label: t('Browser'), onSelect: onOpenBrowser },
+            { label: t('Music'), onSelect: onOpenMusic },
             {
               label: t('Terminal'),
               onSelect: onToggleTerminal,
