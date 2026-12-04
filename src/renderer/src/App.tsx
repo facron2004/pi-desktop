@@ -56,7 +56,7 @@ import {
   startAppUpdateDownload,
   subscribeAvailableAppUpdate
 } from './lib/app-update'
-import { matchesAnyShortcut, type ShortcutId } from './lib/shortcuts'
+import { formatChord, keysFor, matchesAnyShortcut, type ShortcutId } from './lib/shortcuts'
 import { isEditingField } from './lib/editing-field'
 import { activeConversationTitle } from './lib/live-sessions'
 import { OPEN_SIDE_CHAT_EVENT, type SideChatOpenRequest } from './lib/side-chat-context'
@@ -647,6 +647,20 @@ export default function App() {
   }, [hasActiveUiRequest])
 
   const toggleSidebar = useCallback(() => setSidebarOpen((value) => !value), [])
+  /**
+   * A control's tooltip names the chord that also does its job.
+   *
+   * The binding is the reader's, not the table's default: a rebound shortcut
+   * must show up in the tooltip instead of advertising a key the app no longer
+   * listens for. The accessible name stays plain — `aria-label` keeps the verb.
+   */
+  const withChord = useCallback(
+    (label: string, id: ShortcutId): string => {
+      const keys = keysFor(id, shortcutBindings)
+      return keys.length ? `${label} (${formatChord(keys)})` : label
+    },
+    [shortcutBindings]
+  )
   const toggleTaskPanel = useCallback(() => {
     // A narrow-stage press is also the reader's preference: syncing the base
     // value keeps the rail where they just put it when the panel closes and the
@@ -1669,7 +1683,10 @@ export default function App() {
                 type="button"
                 className="icon-btn"
                 aria-label={effectiveTaskRailOpen ? t('Hide task status') : t('Show task status')}
-                title={effectiveTaskRailOpen ? t('Hide task status') : t('Show task status')}
+                title={withChord(
+                  effectiveTaskRailOpen ? t('Hide task status') : t('Show task status'),
+                  'toggle-task-rail'
+                )}
                 aria-pressed={effectiveTaskRailOpen}
                 onClick={toggleTaskPanel}
               >
@@ -1943,7 +1960,10 @@ export default function App() {
             type="button"
             data-active={changesOpen}
             aria-label={t(changesOpen ? 'Hide tools panel' : 'Show tools panel')}
-            title={t(changesOpen ? 'Hide tools panel' : 'Show tools panel')}
+            title={withChord(
+              t(changesOpen ? 'Hide tools panel' : 'Show tools panel'),
+              'toggle-tools-panel'
+            )}
             aria-expanded={changesOpen}
             onClick={(event) => {
               if (event.detail > 0) setPanelToggleHoverMuted(true)

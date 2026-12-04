@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 19 按钮提示里写着它的快捷键
+
+上一版给工具栏与任务状态栏配了 chord，但角落按钮的提示还只写「显示工具栏」。读者把指针悬停在按钮上时，最想知道的就是「有没有快捷键」。
+
+- **提示追加绑定键**：`App` 的 `withChord(label, id)` 用 `keysFor(id, shortcutBindings)` + `formatChord` 生成提示，所以**读者自定义过的绑定**会显示出来，而不是表里的默认值；无绑定时只显示动作名。已应用到工具栏角落按钮、任务状态栏按钮。
+- **可访问名称保持干净**：`aria-label` 仍是纯动作名，chord 只作为 tooltip 细节——读屏软件不该把按键读成控件用途的一部分。
+- **实测**：`output/audit/check-tooltip-chords.mjs` 读到 `Show tools panel (Ctrl + J)`、`Hide task status (Ctrl + Alt + T)`；通过设置把工具栏快捷键改为 `Ctrl+Shift+J` 后，同一按钮的提示变为 `Show tools panel (Ctrl + Shift + J)`，aria-label 不变。
+- **工程**：新增 `tests/tooltip-chords-wave19.test.ts`（帮助函数与两处调用），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 289 项单元测试（2 282 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 18 两侧表面有了快捷键
 
 上一版把工具栏与任务状态栏放进启动器，但角落按钮和启动器仍是仅有的门；键盘读者要开合它们还是得打开启动器再搜索。这一版给两侧各配了一个 chord。

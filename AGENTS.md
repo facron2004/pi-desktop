@@ -2923,6 +2923,18 @@ conversation with items: the panel opens and closes again, the rail hides and
 comes back. `tests/shortcuts-panels-wave18.test.ts` holds the bindings, the
 labels and the wiring.
 
+**A toggle's tooltip names its chord, and the chord it names is the reader's.**
+The corner panel and rail buttons append the bound keys through `withChord` in
+`App`: `keysFor(id, shortcutBindings)` + `formatChord`, so a rebound shortcut is
+what the tooltip shows instead of the table's default. The accessible name stays
+plain — `aria-label` keeps the verb, the chord is a tooltip detail, because a
+screen reader announcing "Show tools panel (Ctrl + J)" would read the key as
+part of the control's purpose. Measured with
+`output/audit/check-tooltip-chords.mjs`: `Show tools panel (Ctrl + J)` and
+`Hide task status (Ctrl + Alt + T)` at rest, and after rebinding the panel chord
+through the settings store the title reads `Show tools panel (Ctrl + Shift + J)`.
+`tests/tooltip-chords-wave19.test.ts` holds the helper and both call sites.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip
