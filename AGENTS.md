@@ -2910,6 +2910,27 @@ in the one `SHORTCUTS` table, so the shortcut list and settings page show them;
 click, and closes one of two shells with a middle click (the strip hides again
 at one shell, so the surviving pane is what proves the close).
 
+**A page remembers what the reader was reading.** The panel draws one page at a
+time, so opening the terminal unmounted the Files page and everything in it: the
+folders the reader had opened in the tree, the file preview itself, and how far
+they had scrolled through a long file. Three pieces keep it now, and each is
+presentation-only, so none of it goes into the store:
+[`lib/panel-memory.ts`](src/renderer/src/lib/panel-memory.ts) holds the tree's
+open folders per project root (one `localStorage` record, cleared when empty) and
+a bounded map of file scroll offsets keyed `<path>#code` / `<path>#md`; `App`
+keeps the Files page's open preview in `filesFileRef` while the reader visits
+another page, puts it back on return, and clears it when the page tab closes or
+the project changes (`panelViewRef`/`inspectorFileRef` mirror the state the tab
+click reads). The FileViewer restores the offset onto whichever element is
+actually scrolling — the code surface or a rendered Markdown document, tracked as
+state because highlighting can replace the element after the first paint — and
+saves it from the reader's last tracked scroll position on `[file]` cleanup, not
+from a stale node, so a host swap cannot overwrite the place with 0.
+`tests/panel-memory.test.ts` holds the helpers and every wiring;
+`output/audit/check-panel-memory.mjs` expands `src`, opens a 3 000-line file,
+scrolls to 620, visits the terminal, comes back, and reads the same file at
+`scrollTop` 620 with the folder still expanded.
+
 **A maximized panel makes the conversation behind it inert.** `ToolPanel` reports
 its maximize state through `onMaximizedChange`; `App` sets `inert` and
 `aria-hidden` on `.main__body` and on the task rail, so Tab and clicks cannot

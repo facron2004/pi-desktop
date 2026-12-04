@@ -253,6 +253,15 @@ export default function App() {
   const inspectorTab: 'changes' | 'files' | 'review' =
     panelView === 'files' ? 'files' : panelView === 'review' ? 'review' : 'changes'
   const [inspectorFile, setInspectorFile] = useState<{ path: string; line?: number } | null>(null)
+  // The Files page's open preview survives a visit to another page; the other
+  // inspector tabs must not inherit it, because a path there means "the diff of
+  // this file". These mirrors let the view-change callback read the state that
+  // is current when the tab click happens.
+  const panelViewRef = useRef(panelView)
+  panelViewRef.current = panelView
+  const inspectorFileRef = useRef(inspectorFile)
+  inspectorFileRef.current = inspectorFile
+  const filesFileRef = useRef<{ path: string; line?: number } | null>(null)
   const [subagentSelection, setSubagentSelection] = useState<SubagentSelection | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [draft, setDraft] = useState('')
@@ -677,14 +686,24 @@ export default function App() {
   const closeSessionTree = useCallback(() => setSessionTreeOpen(false), [])
   const closeMcp = useCallback(() => setMcpOpen(false), [])
   const handlePanelViewChange = useCallback((view: ToolPanelView) => {
-    setPanelView(view)
-    // The Files page keeps the open file while the reader visits
-    // another page; its tree is the way back to the same preview.
-    if (view !== 'files') {
-      setInspectorFile(null)
-      setFilesTextSearchOpen(false)
+    // The Files page keeps the open file while the reader visits another page;
+    // its tree is the way back to the same preview (and the viewer its scroll
+    // position). The other inspector pages must not inherit that file.
+    if (panelViewRef.current === 'files' && view !== 'files') {
+      filesFileRef.current = inspectorFileRef.current
     }
+    if (view === 'files') setInspectorFile(filesFileRef.current)
+    else setInspectorFile(null)
+    if (view !== 'files') setFilesTextSearchOpen(false)
+    setPanelView(view)
   }, [])
+
+  // A different project is a different Files page: an old preview is not a
+  // place the reader can return to.
+  useEffect(() => {
+    filesFileRef.current = null
+    setInspectorFile(null)
+  }, [workspace?.path])
   const handlePanelResize = useCallback((width: number) => {
     panelResizeSeqRef.current += 1
     setDraggedWidth(clampWidth(width, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH))
@@ -1665,6 +1684,10 @@ export default function App() {
             onViewClosed={(closed) => {
               if (closed === 'side-chat') setSideChatMounted(false)
               if (closed === 'browser') setBrowserMounted(false)
+              if (closed === 'files') {
+                filesFileRef.current = null
+                setInspectorFile(null)
+              }
               if (closed === 'terminal') {
                 setTerminalMounted(false)
                 setTerminalRequests([])

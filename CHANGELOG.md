@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布 · UX Wave 11 页签记得你读到哪
+
+工具面板一次只画一页：切到终端页时文件页会整体卸载，于是**读过的文件、展开的目录、滚到的位置都没了**。上一版刚把页签做成真正可切换的标签页，这一版让它像一个标签页那样**记得状态**。
+
+- **文件预览会回来**：离开 Files 页时把当前预览存进 `App` 的 `filesFileRef`，回来时放回（`inspectorFile`）；关闭该页签或切换项目才丢弃。此前 `handlePanelViewChange` 直接 `setInspectorFile(null)`，注释说「回来能看到同一个预览」，代码却在离开时就清空了。
+- **滚动位置会回来**：`lib/panel-memory.ts` 用有界 Map 记录 `<文件>#code` / `<文件>#md` 的偏移；FileViewer 在 `[file]` 清理时保存**读过的最后位置**（不是从被替换的旧节点读，高亮会把代码元素换掉，从旧节点读到 0 会覆盖真实位置），回来时恢复到真正在滚动的那个元素（代码面或 Markdown 文档面）。`line` 跳转优先于记忆位置。
+- **展开的目录会回来**：目录展开集合按项目根写入 `localStorage`（空集合删除记录），离开页面、重启应用后回到同一项目，树还是原样。
+- **实测**：`output/audit/check-panel-memory.mjs` 在真实渲染器里展开 `src`、打开 3 000 行的 `src/big.js`、滚到 620，切到终端页再切回 Files：`expandedAfter: "true"`、`scrollRestored: 620`、`scrollKept: true`、树的展开记录已持久化（`treeRecorded: true`）。
+- **工程**：新增 `lib/panel-memory.ts` 与 `tests/panel-memory.test.ts`（记录/读取/淘汰、按项目存储、三处接线），登记到 `tests/run.mjs`；本版验证：typecheck 通过、lint 0 error / 29 warning、2 275 项单元测试（2 268 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 10 工具面板的页签像页签
 
 工具面板的页已经有自己的关闭按钮，但两个所有标签页应用都有的手势它不认：**中键点击页签**不关闭，想换页得先把焦点移进页签条。对一个经常同时开着文件、改动、终端、浏览器几页的读者，这是每天都在用的动作。

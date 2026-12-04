@@ -1,0 +1,106 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import {
+  clearFileScroll,
+  readFileScroll,
+  readTreeExpanded,
+  rememberFileScroll,
+  writeTreeExpanded
+} from '../src/renderer/src/lib/panel-memory'
+
+/**
+ * Wave 11: a tool-panel page keeps its reading position.
+ *
+ * The panel draws one page at a time, so opening the terminal unmounted the
+ * file page and everything in it: the folders the reader had opened in the
+ * tree, and how far they had scrolled through a long file. A tab that forgets
+ * that is not a tab; the state is presentation-only, so it lives outside the
+ * store (a module map for scroll offsets, one localStorage record per project
+ * for the tree's open folders).
+ */
+
+test('a file remembers how far it was read, within a bounded map', () => {
+  clearFileScroll('a.ts')
+  assert.equal(readFileScroll('a.ts'), 0)
+  rememberFileScroll('a.ts', 412.6)
+  assert.equal(readFileScroll('a.ts'), 413, 'the offset is rounded to whole pixels')
+  rememberFileScroll('a.ts', 900)
+  assert.equal(readFileScroll('a.ts'), 900, 'the newest position wins')
+  // Junk cannot poison the map.
+  rememberFileScroll('', 100)
+  rememberFileScroll('b.ts', Number.NaN)
+  rememberFileScroll('c.ts', -5)
+  assert.equal(readFileScroll(''), 0)
+  assert.equal(readFileScroll('b.ts'), 0)
+  assert.equal(readFileScroll('c.ts'), 0)
+  clearFileScroll('a.ts')
+  assert.equal(readFileScroll('a.ts'), 0)
+  // Bounded: the oldest entry leaves once the map is full.
+  for (let index = 0; index < 205; index += 1) rememberFileScroll(`file-${index}.ts`, index + 1)
+  assert.equal(readFileScroll('file-0.ts'), 0, 'the oldest entry is evicted')
+  assert.equal(readFileScroll('file-204.ts'), 205)
+})
+
+test('the tree keeps its open folders per project root', () => {
+  const store = new Map<string, string>()
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key)
+    }
+  })
+  try {
+    assert.deepEqual(readTreeExpanded('C:\\one'), [])
+    writeTreeExpanded('C:\\one', ['C:\\one\\src', 'C:\\one\\src\\lib'])
+    assert.deepEqual(readTreeExpanded('C:\\one'), ['C:\\one\\src', 'C:\\one\\src\\lib'])
+    // Another root is another record.
+    assert.deepEqual(readTreeExpanded('C:\\two'), [])
+    writeTreeExpanded('C:\\two', ['C:\\two\\app'])
+    assert.deepEqual(readTreeExpanded('C:\\one'), ['C:\\one\\src', 'C:\\one\\src\\lib'])
+    // An empty set clears the record instead of storing "[]".
+    writeTreeExpanded('C:\\one', [])
+    assert.deepEqual(readTreeExpanded('C:\\one'), [])
+    // A stored value that is not a list is ignored, not thrown.
+    store.set('pi-desktop:tree-expanded:C:\\two', '{"nope":true}')
+    assert.deepEqual(readTreeExpanded('C:\\two'), [])
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'localStorage', saved)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+test('the tree and the file viewer use that memory', () => {
+  const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const tree = read('src/renderer/src/components/FileTree.tsx')
+  assert.match(tree, /useState<Set<string>>\(\(\) => new Set\(readTreeExpanded\(root\)\)\)/)
+  assert.match(tree, /setExpanded\(new Set\(readTreeExpanded\(root\)\)\)/, 'a project switch still empties the tree')
+  assert.match(tree, /writeTreeExpanded\(root, expanded\)/)
+  assert.doesNotMatch(tree, /setExpanded\(new Set\(\)\)/, 'the reset still throws the open folders away')
+
+  const viewer = read('src/renderer/src/components/FileViewer.tsx')
+  assert.match(viewer, /rememberFileScroll\(key, node\.scrollTop\)/, 'the viewer never records a scroll offset')
+  assert.match(viewer, /readFileScroll\(key\)/)
+  assert.match(viewer, /const saved = line \? 0 : readFileScroll\(key\)/, 'a jump to a line must win over the remembered offset')
+
+  const app = read('src/renderer/src/App.tsx')
+  assert.match(
+    app,
+    /filesFileRef\.current = inspectorFileRef\.current/,
+    'leaving the Files page no longer keeps its open preview'
+  )
+  assert.match(
+    app,
+    /if \(view === 'files'\) setInspectorFile\(filesFileRef\.current\)/,
+    'returning to the Files page does not put the preview back'
+  )
+  assert.doesNotMatch(
+    app,
+    /if \(view !== 'files'\) \{\s*setInspectorFile\(null\)/,
+    'leaving the Files page still throws the open file away'
+  )
+})

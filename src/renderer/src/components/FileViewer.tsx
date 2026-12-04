@@ -16,6 +16,7 @@ import {
 import type { FileContent } from '@shared/types'
 import { formatBytes } from '../lib/format'
 import { basename, relativePath } from '../lib/path'
+import { readFileScroll, rememberFileScroll } from '../lib/panel-memory'
 import { useAppStore } from '../store/useAppStore'
 import { CodeSnippet } from './CodeSnippet'
 import { FileIcon } from './FileIcon'
@@ -172,6 +173,12 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const selectedRangeRef = useRef<{ start: number; end: number; anchor: number } | null>(null)
   selectedRangeRef.current = selectedRange
   const codeRef = useRef<HTMLElement | null>(null)
+  const mdRef = useRef<HTMLDivElement | null>(null)
+  // The scrolling hosts as state: the element is replaced when highlighting
+  // arrives, and the scroll memory must follow the element that is on screen.
+  const [codeHost, setCodeHost] = useState<HTMLElement | null>(null)
+  const [mdHost, setMdHost] = useState<HTMLDivElement | null>(null)
+  const scrollMemoryRef = useRef<{ key: string; node: HTMLElement; top: number } | null>(null)
   const lineRef = useRef(line)
   const findInputRef = useRef<HTMLInputElement>(null)
   const findOpenerRef = useRef<HTMLElement | null>(null)
@@ -434,10 +441,55 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
 
   const handleHost = useCallback((node: HTMLElement | null) => {
     codeRef.current = node
+    setCodeHost(node)
     // The code is the reading surface: focusable, so Ctrl+F and the arrow keys
     // work right after clicking the text instead of the toolbar.
     if (node) node.tabIndex = 0
   }, [])
+
+  const handleMdHost = useCallback((node: HTMLDivElement | null) => {
+    mdRef.current = node
+    setMdHost(node)
+  }, [])
+
+  // A file page is unmounted when the reader opens another page; a tab that
+  // loses their place in a long file is not a tab. The host is state, not just
+  // a ref: highlighting can replace the element after the first paint, and the
+  // offset has to be put back on whichever element is actually scrolling. The
+  // offset is saved from the tracked reader position, never from a stale node's
+  // cleanup, so a host swap cannot overwrite the place with 0.
+  useEffect(() => {
+    const markdown = content?.language === 'markdown' && !sourceMode
+    const node = markdown ? mdHost : codeHost
+    if (!node) return
+    const key = `${file}#${markdown ? 'md' : 'code'}`
+    const saved = line ? 0 : readFileScroll(key)
+    if (saved > 0) node.scrollTop = saved
+    let frame = 0
+    const track = () => {
+      scrollMemoryRef.current = { key, node, top: node.scrollTop }
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        rememberFileScroll(key, node.scrollTop)
+      })
+    }
+    scrollMemoryRef.current = { key, node, top: node.scrollTop }
+    node.addEventListener('scroll', track, { passive: true })
+    return () => {
+      node.removeEventListener('scroll', track)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [codeHost, mdHost, content, file, line, sourceMode])
+
+  // Leaving the file (another file, another page, the panel closing) writes the
+  // reader's last position into the one memory map.
+  useEffect(() => {
+    return () => {
+      const entry = scrollMemoryRef.current
+      if (entry) rememberFileScroll(entry.key, entry.top)
+    }
+  }, [file])
 
   const handleCodeClick = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     if (window.getSelection()?.toString()) return
@@ -744,7 +796,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       ) : null}
 
       {isMarkdown && !sourceMode ? (
-        <div className="viewer__md" tabIndex={0}>
+        <div className="viewer__md" tabIndex={0} ref={handleMdHost}>
           <Markdown resolveImage={resolveImage} stripHtml>
             {content.content}
           </Markdown>

@@ -20,6 +20,7 @@ import {
 } from '../lib/file-status'
 import { formatBytes } from '../lib/format'
 import { relativePath } from '../lib/path'
+import { readTreeExpanded, writeTreeExpanded } from '../lib/panel-memory'
 import { useT } from '../lib/i18n'
 import { treeNavAction, type TreeNavKey } from '../lib/tree-nav'
 import { useAppStore } from '../store/useAppStore'
@@ -110,7 +111,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   const [mode, setMode] = useState<TreeMode>('changed')
   const [openIndex, setOpenIndex] = useState<TreeMode | null>(null)
   const [indexChosen, setIndexChosen] = useState(false)
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(readTreeExpanded(root)))
   const [collapsedChanges, setCollapsedChanges] = useState<Set<string>>(() => new Set())
   const [children, setChildren] = useState<Map<string, FileListResult>>(new Map())
   const childrenRef = useRef(children)
@@ -187,7 +188,9 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   useEffect(() => {
     setChildren(new Map())
     setFailedDirs(new Set())
-    setExpanded(new Set())
+    // A project switch reads the new root's own record; the page itself may
+    // have been unmounted in between, and the reader expects their folders back.
+    setExpanded(new Set(readTreeExpanded(root)))
     setCollapsedChanges(new Set())
     setMatches(null)
     setQuery('')
@@ -205,6 +208,13 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
     void load(root, true)
     setExpanded((current) => new Set(current).add(root))
   }, [root, workspaceSynced, load])
+
+  // The open folders are a reading position, not conversation state: keep them
+  // per project so leaving the page (or the app) does not collapse the tree.
+  useEffect(() => {
+    if (!root) return
+    writeTreeExpanded(root, expanded)
+  }, [root, expanded])
 
   // Open the index that has something to say the first time git answers. A
   // clean repository shows All files; a dirty one shows the changed list.
