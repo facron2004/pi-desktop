@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { goalBadge, goalBarVisible, goalCanToggleRun, goalElapsedMs, goalLastRoundMs } from '../src/shared/goal-display'
+import { goalBadge, goalBarClockMs, goalBarVisible, goalCanToggleRun, goalElapsedMs, goalLastRoundMs, goalRunElapsedMs } from '../src/shared/goal-display'
 
 test('a live goal has exactly two words: running and paused', () => {
   assert.deepEqual(goalBadge('active', true), { status: 'active', label: 'Running' })
@@ -94,6 +94,59 @@ test('the bar clock survives a settled run without its start, and a live run onl
   assert.equal(goalElapsedMs({ startedAt: 1_000, settled: false }, 4_500), 3_500)
   assert.equal(goalElapsedMs({ startedMonotonicAt: 5_000, settled: false }, 60_000, 4_000), 0)
   assert.equal(goalElapsedMs({ settled: false }, 60_000), undefined)
+})
+
+test('the goal clock carries its earlier runs across pause and restart', () => {
+  // A goal that has accrued four minutes and is thirty seconds into a new run
+  // reads its total, not just the new run: the reading belongs to the goal.
+  assert.equal(goalRunElapsedMs({ elapsedMs: 240_000, runStartedAt: 60_000 }, 90_000), 270_000)
+  // Paused (no live segment) keeps the accrued total, wherever the wall clock is.
+  assert.equal(goalRunElapsedMs({ elapsedMs: 240_000 }, 999_999), 240_000)
+  // A paused goal holds its clock even if a segment is somehow still open: the
+  // status decides whether `now` counts, not the field. This is the bar that
+  // kept counting after Pause (the extension closes the segment, but the status
+  // can arrive first, and a stored goal can still carry one).
+  assert.equal(goalRunElapsedMs({ elapsedMs: 240_000, runStartedAt: 60_000 }, 999_999, false), 240_000)
+  assert.equal(goalRunElapsedMs({ runStartedAt: 60_000 }, 999_999, false), 0)
+  // A clock that moved backwards never subtracts work already done.
+  assert.equal(goalRunElapsedMs({ elapsedMs: 240_000, runStartedAt: 90_000 }, 60_000), 240_000)
+  // A goal whose first run is still going is its own segment.
+  assert.equal(goalRunElapsedMs({ runStartedAt: 1_000 }, 4_500), 3_500)
+  // A record written before the clock was durable has no reading to invent;
+  // the caller falls back to the transcript's last round.
+  assert.equal(goalRunElapsedMs({}, 60_000), undefined)
+  assert.equal(goalRunElapsedMs({ elapsedMs: 0 }, 60_000), 0)
+})
+
+test('the bar clock holds while the goal is paused, whatever the segment says', () => {
+  const items = [
+    { kind: 'user', timestamp: 1_000 },
+    { kind: 'assistant', timestamp: 5_000 }
+  ]
+  const liveRun = { startedAt: 1_000, settled: false }
+  // The reader paused: a segment the extension had not closed yet must not be
+  // counted, however far the wall clock has moved. This is the bar that kept
+  // counting above a Paused badge.
+  const stale = { status: 'paused' as const, elapsedMs: 240_000, runStartedAt: 60_000 }
+  assert.equal(goalBarClockMs(stale, liveRun, items, 999_999), 240_000)
+  assert.equal(goalBarClockMs(stale, liveRun, items, 1_000_000), 240_000)
+  // No durable total either: the bar falls back to a frozen reading, not to
+  // the live run's clock.
+  const paused = { status: 'paused' as const }
+  const early = goalBarClockMs(paused, liveRun, items, 60_000)
+  const later = goalBarClockMs(paused, liveRun, items, 90_000)
+  assert.equal(early, later)
+  // The settled run's recorded duration is the frozen reading when there is one.
+  assert.equal(goalBarClockMs(paused, { settled: true, durationMs: 9_000 }, items, 90_000), 9_000)
+  // Then the transcript's last round.
+  assert.equal(goalBarClockMs(paused, { settled: true }, items, 90_000), 4_000)
+  // A running goal still ticks: the same call with an active status moves.
+  const active = { status: 'active' as const, elapsedMs: 240_000, runStartedAt: 60_000 }
+  assert.equal(goalBarClockMs(active, liveRun, items, 90_000), 270_000)
+  assert.equal(goalBarClockMs(active, liveRun, items, 120_000), 300_000)
+  // A blocked goal is a question, not work: it holds too.
+  const blocked = { status: 'blocked' as const, elapsedMs: 240_000, runStartedAt: 60_000 }
+  assert.equal(goalBarClockMs(blocked, liveRun, items, 999_999), 240_000)
 })
 
 test('a restored goal measures its last round from the transcript', () => {

@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Pause, Play, SquarePen, Trash2 } from 'lucide-react'
-import { GOAL_STATUS_KEY, type AppLanguage } from '@shared/types'
+import { GOAL_STATUS_KEY, type AppLanguage, type GoalState } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
-import { goalBadge, goalBarVisible, goalCanToggleRun, goalElapsedMs, goalLastRoundMs } from '@shared/goal-display'
+import {
+  goalBadge,
+  goalBarClockMs,
+  goalBarVisible,
+  goalCanToggleRun
+} from '@shared/goal-display'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
@@ -12,19 +17,26 @@ import { GoalTargetIcon } from './GoalTargetIcon'
 import '../styles/goal.css'
 
 /**
- * The run's clock, on the bar's own line.
+ * The goal's clock, on the bar's own line.
  *
- * It answers how long this round has been going: it ticks while the run is live
- * and holds the settled duration afterwards, so a paused or blocked goal still
- * says how long the round that stopped took. A goal restored from disk has no
- * run behind it and shows nothing rather than a clock that started just now.
+ * It answers how long the goal has been worked on: earlier runs accumulate in
+ * the goal's own state, so pausing, resuming or reopening the app continues the
+ * same reading instead of starting a new one. A goal restored from disk keeps
+ * its total; a goal written before the clock was durable falls back to the
+ * transcript's last round rather than inventing one.
  */
-function GoalRunElapsed() {
+function GoalRunElapsed({ goal }: { goal: GoalState }) {
   const view = useSessionViewSlice()
   const language = useAppStore((state) => state.settings.language ?? 'en') as AppLanguage
   const t = useT()
   const { startedAt, startedMonotonicAt, settled } = view.run
-  const live = !settled && (startedMonotonicAt !== undefined || startedAt !== undefined)
+  const runLive = !settled && (startedMonotonicAt !== undefined || startedAt !== undefined)
+  // A paused, blocked or finished goal is not being worked on, so its clock
+  // holds — and it is not even re-rendered once a second. The extension closes
+  // the segment when the reader pauses; this is the display's own guard for a
+  // status that arrives before that close does.
+  const working = goal.status === 'active'
+  const live = working && (goal.runStartedAt !== undefined || runLive)
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
@@ -34,12 +46,7 @@ function GoalRunElapsed() {
     return () => window.clearInterval(timer)
   }, [live])
 
-  const runMs = goalElapsedMs(view.run, now, monotonicNow())
-  // A settled — or restored — goal keeps a reading on its bar: the live clock
-  // dies with the process, the transcript does not, so the last round is
-  // measured from the items themselves. A live run never borrows that: its own
-  // clock is the truth while it runs.
-  const elapsedMs = settled ? runMs ?? goalLastRoundMs(view.items) : runMs
+  const elapsedMs = goalBarClockMs(goal, view.run, view.items, now, monotonicNow())
   if (elapsedMs === undefined) return null
 
   return (
@@ -166,7 +173,7 @@ export function GoalBar() {
               <span className="goal-bar__objective" title={goal.text}>
                 {goal.text}
               </span>
-              <GoalRunElapsed />
+              <GoalRunElapsed goal={goal} />
               {summaryText ? (
                 <span className="goal-bar__summary" title={summaryText}>
                   · {summaryText}

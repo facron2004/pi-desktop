@@ -901,6 +901,17 @@ export interface GoalState {
   text: string
   status: 'active' | 'paused' | 'blocked' | 'complete'
   summary?: string
+  /**
+   * Active run time the goal had accumulated before the current run, in
+   * milliseconds. Kept by the extension in the session, so a paused goal and a
+   * goal reopened after a restart still say how long they have been worked on.
+   */
+  elapsedMs?: number
+  /**
+   * Wall-clock start of the live run segment. Absent while nothing is running;
+   * `elapsedMs` plus the span from here to now is the goal's run duration.
+   */
+  runStartedAt?: number
 }
 
 export interface SessionTaskMode {

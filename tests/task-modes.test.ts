@@ -19,12 +19,19 @@ type Entry = {
   type: string
   id?: string
   parentId?: string | null
+  timestamp?: string
   customType: string
   data: unknown
   message?: { role?: string; content?: string | { type?: string; name?: unknown }[] }
 }
 type StatusValue = string | undefined
-type GoalStatus = { text: string; status: 'active' | 'paused' | 'blocked' | 'complete'; summary?: string }
+type GoalStatus = {
+  text: string
+  status: 'active' | 'paused' | 'blocked' | 'complete'
+  summary?: string
+  elapsedMs?: number
+  runStartedAt?: number
+}
 type Context = {
   hasUI: boolean
   isIdle: () => boolean
@@ -149,7 +156,7 @@ function fixture(
     appendEntry: (customType: string, data: unknown) => {
       appended += 1
       const id = `appended-${appended}`
-      entries.push({ id, parentId: leafId, type: 'custom', customType, data })
+      entries.push({ id, parentId: leafId, timestamp: new Date().toISOString(), type: 'custom', customType, data })
       leafId = id
       return id
     },
@@ -994,6 +1001,168 @@ test('pausing a running goal stops the current run', async () => {
   f.idle(true)
   await f.command('desktop-goal', 'pause')
   assert.equal(f.aborts(), 1)
+})
+
+test('a goal keeps its run duration across a restart instead of counting from zero', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 })
+  try {
+    const f = fixture()
+    f.emit('session_start')
+    await f.command('goal', 'Ship the feature')
+    f.emit('agent_start')
+    assert.equal(f.goal()?.runStartedAt, 1_700_000_000_000)
+    t.mock.timers.tick(90_000)
+    f.emit('agent_settled', { aborted: true })
+    // The run ended, so its span is part of the goal now, not of a process.
+    assert.equal(f.goal()?.elapsedMs, 90_000)
+    assert.equal(f.goal()?.runStartedAt, undefined)
+    assert.equal(f.goal()?.status, 'blocked')
+
+    // A new process restores the same session entries. The bar must read the
+    // 90 seconds already spent, then continue from them on the next run.
+    const g = fixture(f.entries)
+    g.emit('session_start')
+    assert.equal(g.goal()?.elapsedMs, 90_000)
+    assert.equal(g.goal()?.status, 'blocked')
+    await g.command('desktop-goal', 'resume')
+    g.emit('agent_start')
+    t.mock.timers.tick(30_000)
+    assert.equal(g.goal()?.runStartedAt, 1_700_000_090_000)
+    assert.equal(g.goal()?.elapsedMs, 90_000, 'the open segment is not folded in yet')
+    g.emit('agent_settled', { aborted: true })
+    assert.equal(g.goal()?.elapsedMs, 120_000)
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('a goal run cut off by a restart is charged only up to its last activity', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 2_000_000_000_000 })
+  try {
+    const f = fixture()
+    f.emit('session_start')
+    await f.command('goal', 'Ship the feature')
+    f.emit('agent_start')
+    t.mock.timers.tick(60_000)
+    // A turn was recorded a minute in; then the process died before it could
+    // settle. Everything after that timestamp is time the app was not running.
+    f.entries.push({
+      id: 'recorded-turn',
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      type: 'message',
+      customType: '',
+      data: undefined,
+      message: { role: 'assistant' }
+    })
+    t.mock.timers.tick(3_600_000)
+
+    const g = fixture(f.entries)
+    g.emit('session_start')
+    assert.equal(g.goal()?.elapsedMs, 60_000, 'the closed hour was charged to the goal')
+    assert.equal(g.goal()?.runStartedAt, undefined)
+    assert.equal(g.goal()?.status, 'active', 'a restart must not turn the objective into an outcome')
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('a goal written before the durable clock starts from zero, not from a guessed span', async (t) => {
+  const start = 1_700_000_000_000
+  t.mock.timers.enable({ apis: ['Date'], now: start + 130_000 })
+  try {
+    // A session from before this fix: the goal entry has no timing, and the
+    // transcript's last prompt is two minutes before its last activity.
+    const entries: Entry[] = [
+      {
+        type: 'message',
+        id: 'old-prompt',
+        parentId: null,
+        timestamp: new Date(start).toISOString(),
+        customType: '',
+        data: undefined,
+        message: { role: 'user', content: 'Old objective' }
+      },
+      {
+        type: 'custom',
+        id: 'old-state',
+        parentId: 'old-prompt',
+        timestamp: new Date(start + 120_000).toISOString(),
+        customType: 'pi-desktop-mode',
+        data: { mode: 'goal', goal: { text: 'Old objective', status: 'active' } }
+      }
+    ]
+    const f = fixture(entries)
+    f.emit('session_start')
+    // That span is mostly the time the app was closed or the goal was paused,
+    // so it is not seeded: a reader's own goal picked up 28 hours that way and
+    // the bar showed them as work. The goal keeps no total until a run accrues
+    // one; the bar reads the transcript's last round instead.
+    assert.equal(f.goal()?.elapsedMs, undefined)
+    assert.equal(f.goal()?.runStartedAt, undefined)
+    f.emit('agent_start')
+    t.mock.timers.tick(30_000)
+    f.emit('agent_settled', { aborted: true })
+    assert.equal(f.goal()?.elapsedMs, 30_000, 'the first run under the clock accrues its own segment only')
+
+    // What a run actually accrued is durable; a second start continues from it.
+    const g = fixture(f.entries)
+    g.emit('session_start')
+    assert.equal(g.goal()?.elapsedMs, 30_000)
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('pausing freezes the goal clock and resuming continues the same total', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_650_000_000_000 })
+  try {
+    const f = fixture()
+    f.emit('session_start')
+    await f.command('goal', 'Ship the feature')
+    f.emit('agent_start')
+    t.mock.timers.tick(45_000)
+    f.idle(false)
+    await f.command('desktop-goal', 'pause')
+    assert.equal(f.goal()?.status, 'paused')
+    assert.equal(f.goal()?.elapsedMs, 45_000)
+    assert.equal(f.goal()?.runStartedAt, undefined)
+    // The abort that follows the pause settles the same run; it must not fold
+    // the paused seconds into the clock a second time.
+    f.emit('agent_settled', { aborted: true })
+    assert.equal(f.goal()?.elapsedMs, 45_000)
+
+    f.idle(true)
+    await f.command('desktop-goal', 'resume')
+    f.emit('agent_start')
+    t.mock.timers.tick(15_000)
+    f.emit('agent_settled', { aborted: true })
+    assert.equal(f.goal()?.elapsedMs, 60_000)
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('editing a goal keeps its clock; a new objective starts a new one', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_600_000_000_000 })
+  try {
+    const f = fixture()
+    f.emit('session_start')
+    await f.command('goal', 'First objective')
+    f.emit('agent_start')
+    t.mock.timers.tick(20_000)
+    f.idle(false)
+    await f.command('desktop-goal', 'pause')
+    await f.command('desktop-goal', 'edit First objective, clearer')
+    assert.equal(f.goal()?.elapsedMs, 20_000, 'editing the wording must not reset the work already done')
+
+    f.idle(true)
+    await f.command('goal', 'Second objective')
+    assert.equal(f.goal()?.elapsedMs, undefined)
+    assert.equal(f.goal()?.runStartedAt, undefined)
+  } finally {
+    t.mock.timers.reset()
+  }
 })
 
 test('Goal Mode never resumes an aborted, failed or unapproved operation', async () => {

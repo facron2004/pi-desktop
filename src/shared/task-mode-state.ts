@@ -6,14 +6,20 @@ export function isAgentMode(value: unknown): value is AgentMode {
 
 export function readGoalState(value: unknown): GoalState | undefined {
   if (!value || typeof value !== 'object') return
-  const { text, status, summary } = value as Record<string, unknown>
+  const { text, status, summary, elapsedMs, runStartedAt } = value as Record<string, unknown>
   if (typeof text !== 'string' || !text.trim()) return
   if (status !== 'active' && status !== 'paused' && status !== 'blocked' && status !== 'complete') return
+  const duration = (raw: unknown): number | undefined =>
+    typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : undefined
+  const accumulatedMs = duration(elapsedMs)
+  const startedAt = duration(runStartedAt)
 
   return {
     text: text.trim(),
     status,
-    ...(typeof summary === 'string' && summary.trim() ? { summary } : {})
+    ...(typeof summary === 'string' && summary.trim() ? { summary } : {}),
+    ...(accumulatedMs !== undefined ? { elapsedMs: accumulatedMs } : {}),
+    ...(startedAt !== undefined ? { runStartedAt: startedAt } : {})
   }
 }
 

@@ -77,6 +77,80 @@ export function goalElapsedMs(
   return undefined
 }
 
+/**
+ * The goal's own run duration: what earlier runs accrued plus the live segment.
+ *
+ * The reading belongs to the goal, not to the current run. A goal can be
+ * paused, resumed, or reopened after the app restarts, and each of those starts
+ * a new run — a clock that only knew the current run dropped everything the
+ * goal had already worked. The extension keeps `elapsedMs` in the goal's
+ * session entry and opens `runStartedAt` while a run is live, so the total is
+ * available before Pi boots again and continues from where it stopped.
+ *
+ * **Only a goal that is being worked on ticks.** `running` is false for a
+ * paused, blocked or finished goal, and then an open segment is not counted:
+ * the extension closes the segment when the reader pauses, but a status can
+ * reach the bar before that close does (or a stored goal can still carry one),
+ * and charging `now` to a goal nobody is working on is exactly the clock that
+ * kept counting after Pause.
+ *
+ * A goal written before those fields existed has neither, which is what makes
+ * the caller fall back to the transcript's last round rather than invent a
+ * duration.
+ */
+export function goalRunElapsedMs(
+  goal: Pick<GoalState, 'elapsedMs' | 'runStartedAt'>,
+  now: number,
+  running = true
+): number | undefined {
+  if (goal.elapsedMs === undefined && goal.runStartedAt === undefined) return undefined
+  const accumulated = Math.max(0, goal.elapsedMs ?? 0)
+  if (goal.runStartedAt === undefined || !running) return accumulated
+  return accumulated + Math.max(0, now - goal.runStartedAt)
+}
+
+/** The minimum a turn's clock needs: what the run recorded and what the transcript proves. */
+export interface GoalClockRun {
+  startedAt?: number
+  startedMonotonicAt?: number
+  settled?: boolean
+  durationMs?: number
+}
+
+/**
+ * The goal bar's clock, as the bar reads it.
+ *
+ * The goal's own total comes first: it is the one reading that survives a
+ * pause, a resume and a restart. The live segment is added only while the goal
+ * is actually being worked on — `status === 'active'` **and** a run the store
+ * still holds — so a paused, blocked or finished goal can never show a number
+ * that climbs, whatever the segment field says.
+ *
+ * Without a durable total the reading is whatever the transcript can prove: a
+ * live run's clock while the goal runs, then the settled run's recorded
+ * duration, then the last round measured from the items. Those fallbacks are
+ * frozen for a goal nobody is working on.
+ */
+export function goalBarClockMs(
+  goal: Pick<GoalState, 'status' | 'elapsedMs' | 'runStartedAt'>,
+  run: GoalClockRun,
+  items: readonly GoalRoundItem[],
+  now: number,
+  nowMonotonic = now
+): number | undefined {
+  const runLive = !run.settled && (run.startedMonotonicAt !== undefined || run.startedAt !== undefined)
+  const working = goal.status === 'active'
+  const durable = goalRunElapsedMs(goal, now, working && runLive)
+  if (durable !== undefined) return durable
+  if (working && runLive) {
+    const liveMs = goalElapsedMs(run, now, nowMonotonic)
+    if (liveMs !== undefined) return liveMs
+  }
+  const settledMs = goalElapsedMs({ ...run, settled: true }, now)
+  if (settledMs !== undefined) return settledMs
+  return goalLastRoundMs(items)
+}
+
 /** The minimum an item needs for the transcript fallback: what it is and when it happened. */
 export interface GoalRoundItem {
   kind: string

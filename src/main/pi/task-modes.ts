@@ -139,8 +139,25 @@ export default function (pi) {
 
   function publish(ctx) {
     ctx.ui.setStatus(stateType, mode);
-    if (goal) ctx.ui.setStatus(goalType, JSON.stringify({ text: goal.text, status: goal.status, summary: goal.summary }));
-    else ctx.ui.setStatus(goalType, undefined);
+    if (goal) {
+      // The clock is part of the goal, not of one process: the renderer reads
+      // the accrued total and ticks the live segment from these two fields.
+      const status = { text: goal.text, status: goal.status, summary: goal.summary, elapsedMs: goal.elapsedMs, runStartedAt: goal.runStartedAt };
+      ctx.ui.setStatus(goalType, JSON.stringify(status));
+    } else ctx.ui.setStatus(goalType, undefined);
+  }
+  // Close the live segment and fold its span into the goal's running total.
+  // An explicit end lets a restore cap the segment at the last recorded
+  // activity instead of counting the time the app was closed.
+  function closeGoalSegment(endedAt) {
+    if (!goal || goal.runStartedAt === undefined) return false;
+    const end = endedAt === undefined ? Date.now() : endedAt;
+    goal = {
+      ...goal,
+      elapsedMs: (goal.elapsedMs ?? 0) + Math.max(0, end - goal.runStartedAt),
+      runStartedAt: undefined
+    };
+    return true;
   }
   function persist(ctx) {
     pi.appendEntry(stateType, { mode, goal, originalTools });
@@ -192,6 +209,9 @@ export default function (pi) {
     const stopGoalRun = hasActiveGoal() && !ctx.isIdle();
     if (action === 'pause') {
       if (!goal) throw new Error('No goal to pause');
+      // Freeze the clock at the moment the reader paused, not when the aborted
+      // run happens to settle: the pause is the end of the work either way.
+      closeGoalSegment();
       goal = { ...goal, status: 'paused' };
       persist(ctx);
       // Pause means stop spending work now, not after an arbitrarily long run.
@@ -221,6 +241,7 @@ export default function (pi) {
     }
     if (action === 'complete') {
       if (!goal) throw new Error('No goal to complete');
+      closeGoalSegment();
       goal = { ...goal, status: 'complete', summary: rest || 'Completed by the user' };
       // A completed goal must not turn the next ordinary message into a new
       // goal: leave Goal Mode but keep the finished objective on screen.
@@ -275,11 +296,20 @@ export default function (pi) {
     const branch = ctx.sessionManager.getBranch();
     const toolsByName = new Map(pi.getAllTools().map(tool => [tool.name, tool]));
     const lastContextCheckIndex = currentContextCheckIndex(branch);
+    // A goal written before the clock was durable has neither field, and no
+    // honest total can be reconstructed for it: "last prompt to last recorded
+    // entry" is mostly the time the app was closed or the goal was paused (a
+    // reader's own goal seeded 28 hours that way, and the bar then showed that
+    // as work). It keeps no clock until its next run accrues one; the bar reads
+    // the transcript's last round instead of an invented total.
     let hasUserMessage = false;
     let hasSystemMessage = false;
     let restoredMode = false;
+    let latestEntryAt = 0;
     for (let index = 0; index < branch.length; index++) {
       const entry = branch[index];
+      const entryAt = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN;
+      if (Number.isFinite(entryAt) && entryAt > latestEntryAt) latestEntryAt = entryAt;
       if (entry.type === 'custom' && entry.customType === externalContextEntry) {
         externalContextUsed = true;
       }
@@ -334,13 +364,21 @@ export default function (pi) {
     const selectedTools = fromTree || event?.reason === 'reload' ? base : withWorkspaceTools(base);
     if (originalTools) originalTools = selectedTools;
     applyTools(selectedTools);
+    // A segment still open in the session means the process that owned it was
+    // gone before it could settle — a restart, an update, a crash. Close it at
+    // the last recorded activity rather than now: the app was not running after
+    // that point, and charging the closed time to the goal would be a lie.
+    // A restored record whose branch carries no timestamp closes at its own
+    // start, so nothing is invented either.
+    const closedSegment = closeGoalSegment(latestEntryAt > 0 ? latestEntryAt : goal?.runStartedAt);
     // A seeded default belongs to the process, not to the conversation. Writing it
     // down is what keeps this one in Plan Mode after the setting is turned off —
     // but writing it at session start is also what creates the session file, and
     // a process started only to warm a new chat must not leave an empty
     // conversation on disk. The seed is written with the first turn instead
     // (before_agent_start); a restored mode is already on disk.
-    if (!fromTree && mode !== 'default' && restoredMode) persist(ctx);
+    if (closedSegment && !fromTree) persist(ctx);
+    else if (!fromTree && mode !== 'default' && restoredMode) persist(ctx);
     else {
       seedPending = !fromTree && mode !== 'default';
       publish(ctx);
@@ -558,6 +596,15 @@ export default function (pi) {
     }
     resetGoalRounds();
     if (changed) persist(ctx);
+  });
+
+  // The goal's clock is the goal's own, not one process's. Opening the segment
+  // is persisted so a restart can still tell how long the run had been going;
+  // a continuation's own agent_start must not open a second one.
+  pi.on('agent_start', (_event, ctx) => {
+    if (!hasActiveGoal() || goal.runStartedAt !== undefined) return;
+    goal = { ...goal, runStartedAt: Date.now() };
+    persist(ctx);
   });
 
   pi.on('before_agent_start', (event, ctx) => {
@@ -846,10 +893,14 @@ export default function (pi) {
     imageRunActive = false;
     questionCallId = undefined;
     questionDismissed = false;
+    // The session-level run is over (retries, compaction and goal
+    // continuations included), so the live segment ends here.
+    let changed = closeGoalSegment();
     if (hasActiveGoal()) {
       goal = { ...goal, status: 'blocked', summary: event.aborted ? 'Stopped by user' : 'The runtime could not continue' };
-      persist(ctx);
+      changed = true;
     }
+    if (changed) persist(ctx);
   });
 
   pi.on('context', event => {
