@@ -491,6 +491,28 @@ test('a reply code block is Codex\'s lifted sheet with a floating toolbar', () =
   assert.match(code, /background:\s*var\(--code-block-surface\) !important;/)
 })
 
+test('an inline link is sentence ink with a dotted underline, not an icon', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const link = extractBlock(globalCss, '.md a {')
+  // Codex keeps the sentence's own ink and lets the underline be the
+  // affordance; the accent returns on hover, and no outbound glyph decorates
+  // the text.
+  assert.match(link, /color:\s*inherit;/)
+  assert.match(link, /text-decoration:\s*underline dotted/)
+  assert.match(link, /text-underline-offset:\s*2px;/)
+  assert.doesNotMatch(globalCss, /\.md-link__icon/, 'the outbound glyph is gone')
+  assert.match(
+    extractBlock(globalCss, '.md a:hover,'),
+    /color:\s*var\(--accent-text\);[\s\S]{0,100}?text-decoration-style:\s*solid;/
+  )
+  // The backticked URL keeps the code chip and only underlines on hover.
+  const urlChip = extractBlock(globalCss, '.md a.md-link--url {')
+  assert.match(urlChip, /text-decoration:\s*none;/)
+  assert.match(urlChip, /background:\s*var\(--surface-sunken\);/)
+  const markdown = read('src/renderer/src/components/Markdown.tsx')
+  assert.doesNotMatch(markdown, /Globe|md-link__icon/)
+})
+
 test('the project and conversation action menus run at the compact menu density', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
   // These two menus hang beside the row they act on; at the generic popover's

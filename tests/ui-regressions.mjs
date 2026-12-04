@@ -1737,7 +1737,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const outputStyleReply = [
     '# Output style audit',
     '',
-    'A compact answer mixes **bold text**, `inlineCode()`, and `src/renderer/src/components/Markdown.tsx:42`.',
+    'A compact answer mixes **bold text**, `inlineCode()`, [an external link](https://example.com), and `src/renderer/src/components/Markdown.tsx:42`.',
     '',
     '## Nested structure',
     '',
@@ -1856,6 +1856,20 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     fileRef && getComputedStyle(fileRef).fontSize === getComputedStyle(outputParagraph).fontSize,
     'The file reference does not read at the reply size'
   )
+  // An ordinary web link is the sentence's ink with a dotted underline, not an
+  // accent badge with an outbound icon.
+  const inlineLink = [...outputText.querySelectorAll('.md a')]
+    .find((node) => node.href.startsWith('https://example.com'))
+  check(Boolean(inlineLink), 'The fixture external link did not render')
+  check(
+    getComputedStyle(inlineLink).color === getComputedStyle(outputParagraph).color,
+    'An inline link is not the reply ink'
+  )
+  check(
+    getComputedStyle(inlineLink).textDecorationStyle === 'dotted',
+    'An inline link lost its dotted underline'
+  )
+  check(!inlineLink.querySelector('svg'), 'An inline link still carries an outbound icon')
   const codeBlock = outputText.querySelector('.code-block')
   check(codeBlock && codeBlock.getBoundingClientRect().width <= outputBox.width + 1, 'A code block widened the reply')
   // Codex's fenced block is a lifted sheet, not a header-bar panel: the

@@ -476,6 +476,16 @@ Codex numbers themselves (21px line box, 14px paragraph gap, 6px borderless
 inline chip, zero-radius ruled table, right-aligned declared column) in either
 theme.
 
+**An inline link is the sentence's ink, not an accent badge.** A Markdown
+`[text](url)` renders as `color: inherit` with a 1px dotted tertiary underline
+(offset 2px, skip-ink on) and no outbound glyph; hover and focus switch to the
+accent and a solid rule, and the backticked-URL chip keeps the code shape and
+only underlines on hover. Codex marks a link with the rule under it, not with a
+colored word and an icon. `tests/ux-visual-wave2.test.ts` holds the
+declarations; `tests/ui-regressions.mjs` measures the painted link (reply ink,
+dotted underline, no svg); `output/audit/check-codex-prose.mjs` reports it in
+either theme.
+
 **A fenced block is Codex's lifted sheet, not a panel with a header bar.**
 `.code-block` sits on `--code-block-surface` (#f9f9f9 light / #181818 dark)
 behind one 1px `--border` and the `--r-md` radius. Language, preview and copy

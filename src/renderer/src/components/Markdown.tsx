@@ -2,7 +2,7 @@ import { createContext, Fragment, useContext, isValidElement, lazy, memo, Suspen
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Globe, Check, Code, Copy, Eye } from 'lucide-react'
+import { Check, Code, Copy, Eye } from 'lucide-react'
 import { FileIcon } from './FileIcon'
 import type { InspectorRequest } from '@shared/types'
 import { highlightCode, readHighlightedCodeSync } from '../lib/highlight'
@@ -247,7 +247,6 @@ const markdownComponents: Components = {
               openResolvedUrl(raw)
             }}
           >
-            <Globe size={11} strokeWidth={1.8} className="md-link__icon" aria-hidden="true" />
             <Marked>{raw}</Marked>
           </a>
         )
@@ -380,14 +379,6 @@ const markdownComponents: Components = {
         }}
         {...rest}
       >
-        {external ? (
-          <Globe
-            size={11}
-            strokeWidth={1.8}
-            className="md-link__icon"
-            aria-hidden="true"
-          />
-        ) : null}
         <Marked>{children}</Marked>
       </a>
     )

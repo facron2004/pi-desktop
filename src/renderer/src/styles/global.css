@@ -6388,50 +6388,42 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-faint);
 }
 
+/* Codex renders an inline web link as the sentence's own ink with a dotted
+   tertiary underline, not as an accent-coloured badge with an outbound icon.
+   The underline is the affordance; the accent returns on hover and focus. */
 .md a {
-  color: var(--accent-text);
-  text-decoration: none;
-  border-bottom: 1px dotted color-mix(in srgb, var(--accent-text) 45%, transparent);
+  color: inherit;
+  text-decoration: underline dotted color-mix(in srgb, var(--text-tertiary) 85%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-skip-ink: auto;
 }
 
-/* A quiet outbound arrow on the baseline, not a boxed badge: the link text is
-   still the thing that reads, and a sentence with several links stays calm. */
-.md-link__icon {
-  display: inline-block;
-  margin-right: 2px;
-  vertical-align: -0.05em;
-  opacity: 0.5;
-  transition: opacity var(--dur-fast) var(--ease);
-}
-
-.md a:hover .md-link__icon,
-.md a:focus-visible .md-link__icon {
-  opacity: 0.9;
-}
-
-/* A URL written inside backticks keeps the inline-code shape but is a link:
-   the mono face and the chip stay, the border becomes the link's underline. */
+/* A URL written inside backticks keeps the inline-code shape but is still a
+   link: the chip and the mono face stay, and the underline moves to hover. */
 .md a.md-link--url {
   font-family: var(--font-mono);
   font-size: var(--text-inline-code);
-  background: var(--bg-active);
-  padding: 1.5px var(--sp-2);
+  background: var(--surface-sunken);
+  padding: 1px var(--sp-2);
+  border: 0;
   border-radius: var(--r-sm);
-  border: 1px solid var(--border-soft);
-  border-bottom: 1px solid var(--border-soft);
-  color: var(--accent-text);
+  color: inherit;
+  text-decoration: none;
 }
 
 .md a.md-link--url:hover {
   background: var(--bg-hover);
-  color: var(--accent-text);
+  color: inherit;
+  text-decoration: underline dotted currentColor;
 }
 
 .md a:hover,
 .md a:focus-visible,
 .md a:active {
   color: var(--accent-text);
-  border-bottom-color: currentColor;
+  text-decoration-style: solid;
+  text-decoration-color: currentColor;
 }
 
 .md strong {
