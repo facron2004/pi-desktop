@@ -1612,6 +1612,18 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'The message actions did not render'
   )
   const userBubble = document.querySelector('.user-msg__bubble')
+  // The prompt is Codex's compact message: a neutral fixed-gray bubble, no
+  // border, a uniform 16px radius, an 18px line box and a 456px cap.
+  const bubbleStyle = getComputedStyle(userBubble)
+  const bubbleToken = getComputedStyle(document.documentElement).getPropertyValue('--bubble-surface').trim()
+  const bubbleHex = bubbleToken.replace('#', '')
+  const bubbleRgb = `rgb(${Number.parseInt(bubbleHex.slice(0, 2), 16)}, ${Number.parseInt(bubbleHex.slice(2, 4), 16)}, ${Number.parseInt(bubbleHex.slice(4, 6), 16)})`
+  check(bubbleStyle.borderTopWidth === '0px', 'The user bubble grew a border')
+  check(bubbleStyle.borderRadius === '16px', `The user bubble radius is ${bubbleStyle.borderRadius}`)
+  check(bubbleStyle.backgroundColor === bubbleRgb, `The user bubble is not the neutral surface (${bubbleStyle.backgroundColor} vs ${bubbleRgb})`)
+  check(userBubble.getBoundingClientRect().width <= 457, 'The user bubble exceeded Codex\'s 456px cap')
+  const bubbleText = userBubble.querySelector('.md')
+  check(bubbleText && getComputedStyle(bubbleText).lineHeight === '18px', 'The user bubble line box is not Codex\'s 18px')
   const actionBox = userActions.getBoundingClientRect()
   check(
     Math.abs(actionBox.top - userBubble.getBoundingClientRect().bottom) <= 1,

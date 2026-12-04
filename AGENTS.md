@@ -423,6 +423,18 @@ The launcher's *Copy the last answer* / *Copy the whole conversation* commands
 remain the whole-conversation doors; they are not a second implementation of
 this button.
 
+**The reader's own message is Codex's compact bubble, not an accented card.**
+`.user-msg__bubble` is a neutral fixed-gray surface (`--bubble-surface`: #f3f3f3
+light / #414141 dark), borderless, a uniform `--bubble-radius` (16px) with an
+18px line box (`--leading-user`), capped at 456px. It used to wear
+`--accent-soft` with a subtle border, a squared inner corner and the reply's
+22.75px leading, so the prompt read as a tinted panel competing with the answer.
+`tests/ux-visual-wave2.test.ts` holds the tokens and declarations;
+`tests/ui-regressions.mjs` measures the painted bubble (no border, a 16px
+radius, the fixed-gray surface, the 18px line box and the 456px cap). The cap
+belongs to the bubble, not to the message column: an image strip may still use
+the reading width.
+
 **The answer's Markdown is spaced by the reply's own column, not by the shared
 `.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
 for `.assistant__text .md` only, so a reply reads as one document instead of a

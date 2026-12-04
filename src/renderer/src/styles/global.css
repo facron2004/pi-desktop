@@ -2398,12 +2398,14 @@ transition: background var(--dur-fast) var(--ease);
 
 .user-msg__bubble {
   min-width: 0;
-  max-width: 100%;
+  /* Codex's compact message is a width-of-content bubble capped at 456px. The
+     cap belongs to the bubble, not to the whole message column: a pasted
+     picture row may still use the reading width. */
+  max-width: min(456px, 100%);
   padding: var(--sp-3) var(--sp-5);
-  border: 1px solid var(--border-subtle);
-  /* Bubble layer: soft outer corners, squared corner toward the speaker. */
-  border-radius: var(--bubble-radius) var(--bubble-radius) var(--r-sm) var(--bubble-radius);
-  background: var(--accent-soft);
+  border: 0;
+  border-radius: var(--bubble-radius);
+  background: var(--bubble-surface);
   word-break: break-word;
   overflow-wrap: anywhere;
   color: var(--text-pure);
@@ -2411,7 +2413,7 @@ transition: background var(--dur-fast) var(--ease);
 
 .user-msg__bubble .md {
   font-size: var(--text-md);
-  line-height: var(--leading-reading);
+  line-height: var(--leading-user);
 }
 
 .user-msg__bubble .md > *:last-child {

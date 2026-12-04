@@ -120,6 +120,10 @@
   --surface-sunken: #0d0f13;
   --surface-raised: #1d2027;
   --surface-overlay: #232730;
+  /* The reader's own message is a neutral surface, not an accent wash: Codex's
+     compact bubble uses a fixed gray, and an accent-tinted bubble made the
+     prompt compete with the answer for attention. */
+  --bubble-surface: #414141;
   --surface-glass: rgba(29, 32, 39, 0.82);
   --blur-glass: blur(20px) saturate(165%);
 
@@ -248,6 +252,9 @@
   /* Codex's reply leading is 14 × 1.5; the reply's own block gap carries the
      air instead of the line box. */
   --leading-chat: calc(21px * var(--font-scale, 1));
+  /* Codex sets a compact message's line box four pixels above its size
+     (14 + 4 = 18px), a touch tighter than the reply it introduces. */
+  --leading-user: calc(18px * var(--font-scale, 1));
   --leading-dialog: calc(28px * var(--font-scale, 1));
   --leading-hero: calc(35px * var(--font-scale, 1));
   --leading-empty-title: calc(26px * var(--font-scale, 1));
@@ -300,7 +307,7 @@
   --r-md: 10px;
   --r-lg: 14px;
   --r-full: 999px;
-  --bubble-radius: var(--r-lg);
+  --bubble-radius: var(--sp-5);
   --composer-radius: 20px;
 
   /* ---- control sizes ---------------------------------------------- *
@@ -495,6 +502,7 @@
   --surface-sunken: #f2f2f2;
   --surface-raised: #ffffff;
   --surface-overlay: #ffffff;
+  --bubble-surface: #f3f3f3;
   --surface-glass: rgba(255, 255, 255, 0.85);
 
   --bg-hover: #eeeeee;

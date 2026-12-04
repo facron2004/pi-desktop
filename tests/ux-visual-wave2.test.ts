@@ -425,6 +425,25 @@ test('an inline file reference wears the shared language badge and reads as a Co
   assert.doesNotMatch(markdown, /FileCode2/)
 })
 
+test('the reader\'s message is Codex\'s compact neutral bubble', () => {
+  const tokens = read('src/renderer/src/styles/tokens.css')
+  // Two themes, one neutral fixed gray each — never the accent wash.
+  assert.match(tokens, /--bubble-surface: #f3f3f3;/)
+  assert.match(tokens, /--bubble-surface: #414141;/)
+  assert.match(tokens, /--bubble-radius: var\(--sp-5\);/)
+  assert.match(tokens, /--leading-user: calc\(18px \* var\(--font-scale, 1\)\);/)
+
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const bubble = extractBlock(globalCss, '.user-msg__bubble {')
+  assert.match(bubble, /max-width: min\(456px, 100%\);/)
+  assert.match(bubble, /border: 0;/)
+  assert.match(bubble, /border-radius: var\(--bubble-radius\);/)
+  assert.match(bubble, /background: var\(--bubble-surface\);/)
+  assert.doesNotMatch(bubble, /--accent-soft/, 'the prompt must not borrow the accent surface')
+  const text = extractBlock(globalCss, '.user-msg__bubble .md {')
+  assert.match(text, /line-height: var\(--leading-user\);/)
+})
+
 test('the project and conversation action menus run at the compact menu density', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
   // These two menus hang beside the row they act on; at the generic popover's
