@@ -66,6 +66,23 @@ export function formatClock(
 }
 
 /**
+ * Whether a moment falls on the reader's calendar "today".
+ *
+ * A turn separator says "Today 16:39" only when the day is actually today: a
+ * 24-hour test would call a message sent at 23:59 yesterday "today" at 00:30.
+ */
+export function isToday(timestamp: number | undefined, now: Date = new Date()): boolean {
+  if (!timestamp) return false
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return false
+  return (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  )
+}
+
+/**
  * A whole moment — date and time — for a card that answers "when".
  *
  * The conversation list already says how long ago something happened, but a

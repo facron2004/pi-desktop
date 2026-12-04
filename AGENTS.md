@@ -382,9 +382,19 @@ reason a run failed stays below its summary, including when the process is
 folded. With auto-fold enabled, opening a failed run shows its group summaries
 first. Each group can then be expanded to inspect the individual tool results.
 The same default decides the turn itself: a settled turn folds its whole
-process — commentary, tool groups and thinking — so what remains is the answer
-and the run summary, and the summary's chevron is the way back in. Only the
-reader's own toggle outranks it, and a live turn is always open.
+process — commentary, tool groups and thinking — so what remains is the answer,
+the run summary and one caption. `TurnActivity` wears the batch's tone glyph and
+the same verb phrase a group head uses ("Edited file · Ran command", from
+`activityHeadline` in `ToolGroup.tsx`), so a folded answer still says what the
+agent did. It is a caption, not a second disclosure: the summary's chevron is
+the only toggle, the caption adds no Tab stop, and it is drawn only while the
+process is folded (`processVisible` false) — an open or live turn shows the real
+rows instead. A failure reason keeps its place directly under the summary, so
+the caption follows the reason rather than pushing it down. Only the reader's
+own toggle outranks the default, and a live turn is always open. `tests/ux-visual-wave2.test.ts` holds the caption's stylesheet
+and its non-disclosure shape; `tests/ui-regressions.mjs` measures the painted
+result (the caption is present and folded, gone when the process opens, and back
+when it folds again).
 
 **An error notice is a flag, not a report.** A provider failure is often a
 paragraph, so the inline row and the thread banner are both clamped to two lines
@@ -413,24 +423,95 @@ The launcher's *Copy the last answer* / *Copy the whole conversation* commands
 remain the whole-conversation doors; they are not a second implementation of
 this button.
 
+**The reader's own message is Codex's compact bubble, not an accented card.**
+`.user-msg__bubble` is a neutral fixed-gray surface (`--bubble-surface`: #f3f3f3
+light / #414141 dark), borderless, a uniform `--bubble-radius` (16px) with an
+18px line box (`--leading-user`), capped at 456px. It used to wear
+`--accent-soft` with a subtle border, a squared inner corner and the reply's
+22.75px leading, so the prompt read as a tinted panel competing with the answer.
+`tests/ux-visual-wave2.test.ts` holds the tokens and declarations;
+`tests/ui-regressions.mjs` measures the painted bubble (no border, a 16px
+radius, the fixed-gray surface, the 18px line box and the 456px cap). The cap
+belongs to the bubble, not to the message column: an image strip may still use
+the reading width.
+
+**A session turn opens with its own moment.** `ThreadTurnView` renders a
+`turn__stamp` above the prompt: right-aligned `Today 16:39` for a turn from
+today (a calendar-day test, `isToday` in `lib/format.ts`, not a 24-hour
+window), and the dated `formatClock` for an older turn. It is the transcript's
+only day marker, so it stays quiet — `--text-assist` in tertiary ink with no
+rule above it — and a round that continues the same run (`roundBreak`, no user
+message) carries none. `tests/ux-visual-wave2.test.ts` holds the declarations
+and the guard; `tests/ui-regressions.mjs` measures the painted stamp (right
+edge, the `Today ` prefix, 12px, directly above the prompt) and
+`tests/renderer-utils.test.ts` holds the calendar-day boundary.
+
 **The answer's Markdown is spaced by the reply's own column, not by the shared
 `.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
 for `.assistant__text .md` only, so a reply reads as one document instead of a
-stack of panels: a nested list continues the item above it (`li > ul` / `li > ol`
-take `--sp-1` above and `--sp-2` below, and a list that ends its item adds no
-tail), a reply table carries its own frame — a 1px `--border-subtle` outline, an
-`--r-md` radius, `border-collapse: separate` and horizontal scroll on the table,
-`--sp-2`/`--sp-3` cells that keep only the separators they need, one
-`--surface-sunken` head — inline code stays a `1px`/`--sp-1` mark instead of the
-generic badge, and a quote keeps its `--sp-4` inset. Fenced code is deliberately
-excluded: `.code-block` already owns its surface, and a long line scrolls inside
-it instead of widening the reading column. `tests/ux-visual-wave2.test.ts` holds
-each declaration; `tests/ui-regressions.mjs` measures the painted result (a
-representative answer inside 740px, the nested list's tail, the table's 10px
-radius and 8px cell padding, the inline mark's 4px padding, a code block no wider
-than the column, and no window overflow), and
-`output/audit/check-output-style.mjs` re-measured it in dark at 900×800 and light
-at 1480×940.
+stack of panels, and it follows Codex's reading rhythm: the reply's line box is
+`--leading-chat` at 1.5× the chat size (21px), a paragraph opens the next block
+by a full em, and a list or quote closes at half an em. A nested list continues
+the item above it (`li > ul` / `li > ol` take `--sp-1` above and `--sp-2` below,
+and a list that ends its item adds no tail). A reply table is ruled rows on the
+canvas, not a framed card: no outer border, radius, header fill or vertical
+grid, one `--border-default` rule under the header and one `--border-subtle`
+hairline under each row, `--sp-3`/`--sp-5` cells that keep the first column at
+the text edge, and the alignment the Markdown author wrote (`align` from GFM)
+instead of the blanket left-aligned cell — a numeric column reads right-aligned
+because the table declares it. Inline code is a soft chip, not a bordered
+badge: `1px`/`--sp-2` padding, no border, `--surface-sunken` behind it. A quote
+keeps a `1.5em` inset and the reply's own ink rather than a muted colour.
+Fenced code is deliberately excluded from those rules: `.code-block` owns its
+own surface (see below), and a long line scrolls inside it instead of widening
+the reading column.
+`tests/ux-visual-wave2.test.ts` holds each declaration; `tests/ui-regressions.mjs`
+measures the painted result (a representative answer inside 740px, the 21px line
+box and 14px paragraph gap, the nested list's tail, a table with no radius or
+outer border and a right-aligned declared column, the inline chip's 6px padding
+with no border, a code block no wider than the column, and no window overflow);
+`output/audit/check-output-style.mjs` re-measured the surface in dark at 900×800
+and light at 1480×940, and `output/audit/check-codex-prose.mjs` reports the
+Codex numbers themselves (21px line box, 14px paragraph gap, 6px borderless
+inline chip, zero-radius ruled table, right-aligned declared column) in either
+theme.
+
+**An inline link is the sentence's ink, not an accent badge.** A Markdown
+`[text](url)` renders as `color: inherit` with a 1px dotted tertiary underline
+(offset 2px, skip-ink on) and no outbound glyph; hover and focus switch to the
+accent and a solid rule, and the backticked-URL chip keeps the code shape and
+only underlines on hover. Codex marks a link with the rule under it, not with a
+colored word and an icon. `tests/ux-visual-wave2.test.ts` holds the
+declarations; `tests/ui-regressions.mjs` measures the painted link (reply ink,
+dotted underline, no svg); `output/audit/check-codex-prose.mjs` reports it in
+either theme.
+
+**A fenced block is Codex's lifted sheet, not a panel with a header bar.**
+`.code-block` sits on `--code-block-surface` (#f9f9f9 light / #181818 dark)
+behind one 1px `--border` and the `--r-md` radius. Language, preview and copy
+are an absolutely positioned toolbar at the top-right, at rest `opacity: 0` and
+`pointer-events: none`, revealed by the block's hover or by focusing one of its
+controls; a touch pointer has no hover, so there the toolbar stays visible and
+hittable. The code keeps a 40px right gutter
+(`calc(var(--sp-7) + var(--sp-3))`) so the floating toolbar never covers a
+line, with `--sp-4`/`--sp-5` padding elsewhere; the streaming fallback `<pre>`
+and the preview wrap take the same sheet. `tests/ux-visual-wave2.test.ts` holds
+the declarations; `tests/ui-regressions.mjs` measures the painted block (the
+token surface, the absolute resting toolbar, the focus reveal and the code
+gutter); `output/audit/check-codex-prose.mjs` reports it in either theme.
+
+**An inline file reference is one file vocabulary, not a second code mark.** A
+backtick span that names a file (or `path:line`) becomes `md-file-link`: the
+same `FileIcon` language tile every tree, search and preview row wears, the
+file's own name and `(line N)` set in the reply's prose type, and a solid
+underline at rest, because Codex renders a reference as part of the sentence.
+The full reference stays in the title — the label has no room for the directory
+— and the click still opens the file at that line in the Inspector (`Alt` opens
+Changes instead). A reference without a line keeps its path as the label.
+`tests/ux-visual-wave2.test.ts` holds the stylesheet and the label expression;
+`tests/ui-regressions.mjs` measures the painted result (the badge, the
+`Markdown.tsx (line 42)` label, the full path in the tooltip, an underline at
+rest and reply-size text).
 
 **A conversation leaves as Markdown through the same projection.** The File
 menu's *Export as Markdown…* (and the launcher's matching entry, and the

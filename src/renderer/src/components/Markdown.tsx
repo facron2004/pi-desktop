@@ -2,7 +2,8 @@ import { createContext, Fragment, useContext, isValidElement, lazy, memo, Suspen
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Globe, Check, Code, Copy, Eye, FileCode2 } from 'lucide-react'
+import { Check, Code, Copy, Eye } from 'lucide-react'
+import { FileIcon } from './FileIcon'
 import type { InspectorRequest } from '@shared/types'
 import { highlightCode, readHighlightedCodeSync } from '../lib/highlight'
 import { resolveAgainst } from '../lib/path'
@@ -246,17 +247,24 @@ const markdownComponents: Components = {
               openResolvedUrl(raw)
             }}
           >
-            <Globe size={11} strokeWidth={1.8} className="md-link__icon" aria-hidden="true" />
             <Marked>{raw}</Marked>
           </a>
         )
       }
       const ref = parseFileReference(raw)
       if (ref) {
+        // Codex names an inline reference by what the line says and keeps the
+        // location in parentheses — `采集任务批量入队 (line 205)`. Pi cannot
+        // resolve the symbol without reading the file, so the file's own name
+        // is the label and the full path stays in the tooltip. A reference
+        // without a line keeps its path: there is nothing narrower to show.
+        const fileName = ref.path.split(/[\\/]/).pop() ?? ref.path
+        const label = ref.line ? `${fileName} (line ${ref.line})` : raw
         return (
           <button
             type="button"
             className="md-file-link"
+            title={raw}
             onClick={(event) => {
               const root = useAppStore.getState().workspace?.path
               const resolved = resolveAgainst(root, ref.path)
@@ -267,9 +275,9 @@ const markdownComponents: Components = {
               )
             }}
           >
-            <FileCode2 size={11} aria-hidden="true" />
-            <span>
-              <Marked>{raw}</Marked>
+            <FileIcon name={ref.path} size={14} className="md-file-link__badge" />
+            <span className="md-file-link__label">
+              <Marked>{label}</Marked>
             </span>
           </button>
         )
@@ -371,14 +379,6 @@ const markdownComponents: Components = {
         }}
         {...rest}
       >
-        {external ? (
-          <Globe
-            size={11}
-            strokeWidth={1.8}
-            className="md-link__icon"
-            aria-hidden="true"
-          />
-        ) : null}
         <Marked>{children}</Marked>
       </a>
     )

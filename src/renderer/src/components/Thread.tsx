@@ -9,7 +9,7 @@ import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { InspectorRequest, ModelInfo } from '@shared/types'
 import { collectChanges } from '../lib/changes'
 import { isEditingField } from '../lib/editing-field'
-import { formatClock, formatCost, formatExactTokens, formatTokens } from '../lib/format'
+import { formatClock, formatCost, formatExactTokens, formatTokens, isToday } from '../lib/format'
 import { findMatches, splitSnippet, type SearchableChunk, type SearchHit } from '../lib/search'
 import { describeTool } from '../lib/tools'
 import { modelName } from '../lib/models'
@@ -28,6 +28,7 @@ import { FileChangeSummary } from './FileChangeSummary'
 import { RunStatusRow } from './RunStatusRow'
 import { AssistantMessage } from './conversation/AssistantMessage'
 import { isLiveRunSummary, RunSummary } from './conversation/RunSummary'
+import { TurnActivity } from './conversation/TurnActivity'
 import { ErrorNotice, ThreadErrorBanner } from './conversation/ErrorNotice'
 import { GoalCompleteRow } from './conversation/GoalCompleteRow'
 import { ThreadEnvStoreProvider, useThreadEnv } from './conversation/ThreadEnvContext'
@@ -1566,6 +1567,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
   const liveTail = isLastTurn && !run.settled
   const { autoFoldProcess, workspacePath, language } = useThreadEnv()
   const clockLanguage = language === 'zh-CN' ? 'zh-CN' : 'en'
+  // The turn's own moment, the way Codex opens a run with "Today 16:39": a
+  // calendar-day prefix only for today, the dated clock for older turns.
+  const stampClock = turn.user ? formatClock(turn.user.timestamp, undefined, clockLanguage) : ''
+  const stampToday = Boolean(turn.user && stampClock && isToday(turn.user.timestamp))
   const processId = `turn-${turn.id}`
   const [manualProcessOpen, setManualProcessOpen] = useConversationValue(
     `${threadKey}\0${processId}`,
@@ -1665,6 +1670,13 @@ const ThreadTurnView = memo(function ThreadTurnView({
       data-session-turn={turn.user ? '' : undefined}
       data-live={liveTail ? 'true' : undefined}
     >
+      {turn.user && stampClock ? (
+        <div className="turn__stamp">
+          <time dateTime={new Date(turn.user.timestamp).toISOString()}>
+            {stampToday ? `${t('Today')} ${stampClock}` : stampClock}
+          </time>
+        </div>
+      ) : null}
       {turn.user ? (
         <UserMessage
           item={turn.user}
@@ -1694,6 +1706,12 @@ const ThreadTurnView = memo(function ThreadTurnView({
               />
             ) : null}
             {failed ? failureDetails : null}
+            {/* A folded turn keeps the one-line account of what it did, the
+                way Codex closes a roll with "Edited files · Ran commands".
+                The run summary above is the door into the full record; a
+                failure reason stays directly under that summary, so this
+                caption follows it rather than pushing it down. */}
+            {turn.tools.length > 0 && !processVisible ? <TurnActivity tools={turn.tools} /> : null}
             <AssistantMessage
               turn={turn}
               toolMap={toolMap}

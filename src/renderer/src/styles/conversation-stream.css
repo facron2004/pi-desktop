@@ -291,6 +291,51 @@
   color: var(--status-danger);
 }
 
+/* A folded turn keeps one quiet line about the work: the glyph of the work the
+   batch is mostly made of, then the same verb phrase the group head wears. It
+   is a caption, not a second disclosure — the run summary owns the toggle — so
+   it adds no Tab stop and paints no surface of its own. */
+.turn-activity {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--sp-2);
+  max-width: 100%;
+  min-height: var(--ctl-xs);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  color: var(--text-tertiary);
+}
+
+.turn-activity__icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
+}
+
+.turn-activity[data-status='error'] .turn-activity__icon {
+  color: var(--status-danger);
+}
+
+.turn-activity[data-status='aborted'] .turn-activity__icon {
+  color: var(--status-warning);
+}
+
+.turn-activity__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-activity__failure {
+  flex: 0 0 auto;
+  color: var(--status-danger);
+}
+
 /* A tool call that was named but never ran. It is not a success and it is
    not a failure either, so it reads as a third thing: a quiet, dashed row. */
 .tool[data-status='proposed'] > .tool__head .tool__icon {
@@ -343,13 +388,55 @@
   color: var(--text-primary);
 }
 
-.assistant__text .md p {
-  margin-bottom: 0.8em;
+/* Codex closes a line at 1.5× the reply size and opens the next block by a
+   full em. The tight leading plus the open block gap is what makes a long
+   answer read as one document rather than a stack of panels. The same em is
+   used on every block so the gap scales with the reader's font size. */
+.assistant__text .md > p {
+  margin: 0 0 1em;
+}
+
+/* A paragraph inside a list item or a quote is that block's own sentence; the
+   outer block already carries the gap. */
+.assistant__text .md li > p,
+.assistant__text .md blockquote > p {
+  margin: 0;
 }
 
 .assistant__text .md ul,
 .assistant__text .md ol {
-  margin-bottom: 0.85em;
+  margin: 0 0 0.5em;
+  padding-left: 1.5em;
+}
+
+.assistant__text .md ul {
+  list-style-type: disc;
+}
+
+.assistant__text .md ul ul {
+  list-style-type: circle;
+}
+
+.assistant__text .md ul ul ul {
+  list-style-type: square;
+}
+
+.assistant__text .md li::marker {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.assistant__text .md h1,
+.assistant__text .md h2,
+.assistant__text .md h3,
+.assistant__text .md h4,
+.assistant__text .md h5,
+.assistant__text .md h6 {
+  margin: var(--sp-5) 0 var(--sp-1);
+}
+
+.assistant__text .md h1 {
+  margin-bottom: var(--sp-2);
 }
 
 /* A tight bullet list is streamed as successive chunks so only the item being
@@ -367,7 +454,7 @@
 }
 
 .assistant__text .md li {
-  margin: 0.25em 0;
+  margin: 0;
 }
 
 /* Apply this after paragraph/list spacing so the last block adds no phantom
@@ -404,29 +491,50 @@
   margin-bottom: 0;
 }
 
-/* Reply tables are compact data, not a grid of equal-weight boxes. The outer
-   rule carries the frame while cells keep only the separators they need. */
+/* Codex draws a reply table as ruled rows on the canvas rather than as a
+   framed card: one hairline under each row, a stronger rule under the header,
+   and no outer box, header fill or vertical grid. The columns keep the
+   alignment the Markdown author wrote (`align` from GFM), so a numeric column
+   reads right-aligned while prose stays left-aligned. */
 .assistant__text .md table {
-  margin-bottom: var(--sp-5);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-  background: var(--surface-chrome);
+  margin-bottom: 1em;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   border-collapse: separate;
   border-spacing: 0;
   overflow-x: auto;
+  font-variant-numeric: tabular-nums;
 }
 
 .assistant__text .md th,
 .assistant__text .md td {
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-3) var(--sp-5) var(--sp-3) 0;
   border: 0;
-  border-right: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.assistant__text .md th:last-child,
-.assistant__text .md td:last-child {
-  border-right: 0;
+/* The base `.md th, .md td` rule forces `text-align: left`, which also beats
+   the presentational `align` attribute. Only cells without one take the
+   default; an aligned cell keeps what the table declared. */
+.assistant__text .md th:not([align]),
+.assistant__text .md td:not([align]) {
+  text-align: start;
+}
+
+.assistant__text .md th[align='right'],
+.assistant__text .md td[align='right'] {
+  text-align: right;
+}
+
+.assistant__text .md th[align='center'],
+.assistant__text .md td[align='center'] {
+  text-align: center;
+}
+
+.assistant__text .md th[align='left'],
+.assistant__text .md td[align='left'] {
+  text-align: left;
 }
 
 .assistant__text .md tbody tr:last-child td {
@@ -434,21 +542,40 @@
 }
 
 .assistant__text .md th {
-  background: var(--surface-sunken);
-  color: var(--text-secondary);
+  padding-top: var(--sp-2);
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border-default);
+  background: transparent;
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
 }
 
-/* Inline code marks a term without growing into a badge. Fenced code keeps
-   its own surface and is deliberately excluded from this rule. */
+/* Inline code marks a term with a soft chip, not a badge with a border.
+   Fenced code keeps its own surface and is deliberately excluded. */
 .assistant__text .md :not(pre) > code {
-  padding: 1px var(--sp-1);
-  border-color: var(--border-subtle);
+  padding: 1px var(--sp-2);
+  border: 0;
   background: var(--surface-sunken);
 }
 
 .assistant__text .md blockquote {
-  margin-bottom: var(--sp-5);
-  padding-left: var(--sp-4);
+  margin-bottom: 0.5em;
+  padding: var(--sp-1) 0 var(--sp-1) 1.5em;
+  border-left: 2px solid var(--border-default);
+  color: inherit;
+}
+
+/* A fenced block and a rule take the same open gap Codex gives them: the
+   document keeps its rhythm whether the run of prose ends in words, a build
+   log or a divider. */
+.assistant__text .md .code-block,
+.assistant__text .md > pre {
+  margin-bottom: 1.25em;
+}
+
+.assistant__text .md hr {
+  margin: 1.75em 0;
+  border-top-color: var(--border-default);
 }
 
 /* A long quote is streamed as successive paragraphs so only the one being

@@ -293,15 +293,28 @@ test('FileChangeSummary header wraps cleanly via CSS without crushing titles', (
   assert.match(extractBlock(streamCss, '.file-changes__review {'), /white-space:\s*nowrap;/)
 })
 
-test('assistant Markdown keeps nested lists, tables and inline code compact', () => {
+test('assistant Markdown follows the Codex reading rhythm, ruled tables and chip-like inline code', () => {
   const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  const tokensCss = read('src/renderer/src/styles/tokens.css')
   const nestedList = extractBlock(streamCss, '.assistant__text .md li > ul,')
   assert.match(nestedList, /margin:\s*var\(--sp-1\) 0 var\(--sp-2\);/)
   assert.match(extractBlock(streamCss, '.assistant__text .md li > :last-child {'), /margin-bottom:\s*0;/)
 
+  // Codex sets the reply's line box at 1.5× its size and opens a full em
+  // between blocks: tight lines inside a paragraph, air between them.
+  assert.match(tokensCss, /--leading-chat:\s*calc\(21px \* var\(--font-scale, 1\)\);/)
+  assert.match(extractBlock(streamCss, '.assistant__text .md > p {'), /margin:\s*0 0 1em;/)
+  const lists = extractBlock(streamCss, '.assistant__text .md ul,')
+  assert.match(lists, /margin:\s*0 0 0\.5em;/)
+  assert.match(lists, /padding-left:\s*1\.5em;/)
+  assert.match(extractBlock(streamCss, '.assistant__text .md li {'), /margin:\s*0;/)
+
+  // A reply table is ruled rows on the canvas, not a framed card: no outer
+  // box, no header fill, no vertical grid — one strong rule under the header
+  // and one hairline under each row, and the author's alignment kept.
   const table = extractBlock(streamCss, '.assistant__text .md table {')
-  assert.match(table, /border:\s*1px solid var\(--border-subtle\);/)
-  assert.match(table, /border-radius:\s*var\(--r-md\);/)
+  assert.match(table, /border:\s*0;/)
+  assert.match(table, /border-radius:\s*0;/)
   assert.match(table, /border-collapse:\s*separate;/)
   assert.match(table, /overflow-x:\s*auto;/)
 
@@ -327,14 +340,177 @@ test('assistant Markdown keeps nested lists, tables and inline code compact', ()
   assert.match(extractBlock(globalCss, '.md td {\n  line-height'), /overflow-wrap:\s*break-word;/)
 
   const cells = extractBlock(streamCss, '.assistant__text .md th,')
-  assert.match(cells, /padding:\s*var\(--sp-2\) var\(--sp-3\);/)
-  assert.match(cells, /border-right:\s*1px solid var\(--border-subtle\);/)
+  assert.match(cells, /padding:\s*var\(--sp-3\) var\(--sp-5\) var\(--sp-3\) 0;/)
+  assert.match(cells, /border:\s*0;/)
   assert.match(cells, /border-bottom:\s*1px solid var\(--border-subtle\);/)
-  assert.match(extractBlock(streamCss, '.assistant__text .md tbody tr:last-child td {'), /border-bottom:\s*0;/)
+  assert.doesNotMatch(cells, /border-right/, 'a ruled table has no vertical grid')
+  assert.match(extractBlock(streamCss, '.assistant__text .md th {'), /border-bottom:\s*1px solid var\(--border-default\);/)
+  const aligned = extractBlock(streamCss, ".assistant__text .md th[align='right'],")
+  assert.match(aligned, /text-align:\s*right;/)
+  assert.match(
+    extractBlock(streamCss, '.assistant__text .md tbody tr:last-child td {'),
+    /border-bottom:\s*0;/
+  )
 
   const inlineCode = extractBlock(streamCss, '.assistant__text .md :not(pre) > code {')
-  assert.match(inlineCode, /padding:\s*1px var\(--sp-1\);/)
+  assert.match(inlineCode, /padding:\s*1px var\(--sp-2\);/)
+  assert.match(inlineCode, /border:\s*0;/)
   assert.match(inlineCode, /background:\s*var\(--surface-sunken\);/)
+
+  const quote = extractBlock(streamCss, '.assistant__text .md blockquote {')
+  assert.match(quote, /padding:\s*var\(--sp-1\) 0 var\(--sp-1\) 1\.5em;/)
+  assert.match(quote, /color:\s*inherit;/)
+})
+
+test('a folded turn keeps one verb-phrase caption instead of its tool rows', () => {
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  const row = extractBlock(streamCss, '.turn-activity {')
+  assert.match(row, /display:\s*inline-flex;/)
+  assert.match(row, /align-self:\s*flex-start;/)
+  assert.match(row, /min-height:\s*var\(--ctl-xs\);/)
+  assert.match(row, /font-size:\s*var\(--text-small\);/)
+  assert.match(row, /color:\s*var\(--text-tertiary\);/)
+  assert.match(
+    extractBlock(streamCss, ".turn-activity[data-status='error'] .turn-activity__icon {"),
+    /color:\s*var\(--status-danger\);/
+  )
+  assert.match(
+    extractBlock(streamCss, ".turn-activity[data-status='aborted'] .turn-activity__icon {"),
+    /color:\s*var\(--status-warning\);/
+  )
+  assert.match(extractBlock(streamCss, '.turn-activity__failure {'), /color:\s*var\(--status-danger\);/)
+
+  // The caption is not a second disclosure: the run summary still owns the
+  // toggle, so this row is not a button and adds no Tab stop.
+  const activity = read('src/renderer/src/components/conversation/TurnActivity.tsx')
+  assert.match(activity, /activityHeadline\(tools, t\)/)
+  assert.match(activity, /className="turn-activity"/)
+  // A failed or never-run batch has no verb phrase; name its calls instead of
+  // falling back to the group head's generic "Activity".
+  assert.match(activity, /activity\.status === 'ok' \? activity\.label : activity\.summary \|\| activity\.label/)
+  assert.doesNotMatch(activity, /<button/)
+  assert.doesNotMatch(activity, /onToggle|aria-expanded/)
+
+  // Only a folded turn with tool calls wears it; an open process already has
+  // the real rows, and a live turn must not hide its progress behind a caption.
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  assert.match(thread, /turn\.tools\.length > 0 && !processVisible \? <TurnActivity tools=\{turn\.tools\} \/> : null/)
+})
+
+test('an inline file reference wears the shared language badge and reads as a Codex link', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const link = extractBlock(globalCss, '.md-file-link {')
+  assert.match(link, /color:\s*var\(--accent-text\);/)
+  // The label is prose, not a mono code mark: Codex renders a reference as
+  // part of the sentence, with the tile carrying the only code face.
+  assert.match(link, /font-family:\s*inherit;/)
+  assert.match(link, /font-size:\s*inherit;/)
+  assert.match(link, /align-items:\s*baseline;/)
+  assert.match(extractBlock(globalCss, '.md-file-link__badge {'), /align-self:\s*center;/)
+  const label = extractBlock(globalCss, '.md-file-link__label {')
+  assert.match(label, /text-decoration:\s*underline;/)
+  assert.match(label, /text-underline-offset:\s*2px;/)
+  assert.match(label, /text-decoration-color:\s*color-mix\(in srgb, var\(--accent-text\) 70%, transparent\);/)
+  assert.match(
+    extractBlock(globalCss, '.md-file-link:is(:hover, :focus-visible, :active) .md-file-link__label {'),
+    /text-decoration-color:\s*currentColor;/
+  )
+
+  // One file vocabulary: the reference uses the same `FileIcon` tile as the
+  // tree, search and preview, and its tooltip keeps the whole reference.
+  const markdown = read('src/renderer/src/components/Markdown.tsx')
+  assert.match(markdown, /<FileIcon name=\{ref\.path\} size=\{14\} className="md-file-link__badge" \/>/)
+  assert.match(markdown, /const label = ref\.line \? `\$\{fileName\} \(line \$\{ref\.line\}\)` : raw/)
+  assert.match(markdown, /title=\{raw\}/)
+  assert.doesNotMatch(markdown, /FileCode2/)
+})
+
+test('the reader\'s message is Codex\'s compact neutral bubble', () => {
+  const tokens = read('src/renderer/src/styles/tokens.css')
+  // Two themes, one neutral fixed gray each — never the accent wash.
+  assert.match(tokens, /--bubble-surface: #f3f3f3;/)
+  assert.match(tokens, /--bubble-surface: #414141;/)
+  assert.match(tokens, /--bubble-radius: var\(--sp-5\);/)
+  assert.match(tokens, /--leading-user: calc\(18px \* var\(--font-scale, 1\)\);/)
+
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const bubble = extractBlock(globalCss, '.user-msg__bubble {')
+  assert.match(bubble, /max-width: min\(456px, 100%\);/)
+  assert.match(bubble, /border: 0;/)
+  assert.match(bubble, /border-radius: var\(--bubble-radius\);/)
+  assert.match(bubble, /background: var\(--bubble-surface\);/)
+  assert.doesNotMatch(bubble, /--accent-soft/, 'the prompt must not borrow the accent surface')
+  const text = extractBlock(globalCss, '.user-msg__bubble .md {')
+  assert.match(text, /line-height: var\(--leading-user\);/)
+})
+
+test('a session turn opens with a quiet, right-aligned moment', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const stamp = extractBlock(globalCss, '.turn__stamp {')
+  assert.match(stamp, /text-align:\s*end;/)
+  assert.match(stamp, /font-size:\s*var\(--text-assist\);/)
+  assert.match(stamp, /color:\s*var\(--text-tertiary\);/)
+  assert.match(stamp, /font-variant-numeric:\s*tabular-nums;/)
+
+  // Only a session turn (one that owns a prompt) has a stamp; a round that
+  // continues the same run has none, and today is a calendar-day test.
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  assert.match(thread, /className="turn__stamp"/)
+  assert.match(thread, /\{turn\.user && stampClock \?/)
+  assert.match(thread, /t\('Today'\)/)
+  assert.match(thread, /isToday\(turn\.user\.timestamp\)/)
+  const format = read('src/renderer/src/lib/format.ts')
+  assert.match(format, /export function isToday\(/)
+})
+
+test('a reply code block is Codex\'s lifted sheet with a floating toolbar', () => {
+  const tokens = read('src/renderer/src/styles/tokens.css')
+  assert.match(tokens, /--code-block-surface: #f9f9f9;/)
+  assert.match(tokens, /--code-block-surface: #181818;/)
+
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const block = extractBlock(globalCss, '.code-block {')
+  assert.match(block, /position:\s*relative;/)
+  assert.match(block, /background:\s*var\(--code-block-surface\);/)
+  // No header bar in the layout: the language, preview and copy controls float
+  // over the code and rest invisible until the block is hovered or focused.
+  const bar = extractBlock(globalCss, '.code-block__bar {')
+  assert.match(bar, /position:\s*absolute;/)
+  assert.match(bar, /opacity:\s*0;/)
+  assert.match(bar, /pointer-events:\s*none;/)
+  assert.match(
+    extractBlock(globalCss, '.code-block:hover > .code-block__bar,'),
+    /opacity:\s*1;[\s\S]{0,80}?pointer-events:\s*auto;/
+  )
+  // Touch has no hover to reveal it, so the toolbar stays visible there.
+  const touch = extractBlock(globalCss, '@media (hover: none), (pointer: coarse) {')
+  assert.match(touch, /\.code-block__bar \{[\s\S]{0,140}?opacity:\s*1;[\s\S]{0,80}?pointer-events:\s*auto;/)
+
+  const code = extractBlock(globalCss, '.code-block .shiki-host pre.shiki {')
+  assert.match(code, /padding:\s*var\(--sp-4\) calc\(var\(--sp-7\) \+ var\(--sp-3\)\) var\(--sp-4\) var\(--sp-5\);/)
+  assert.match(code, /background:\s*var\(--code-block-surface\) !important;/)
+})
+
+test('an inline link is sentence ink with a dotted underline, not an icon', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const link = extractBlock(globalCss, '.md a {')
+  // Codex keeps the sentence's own ink and lets the underline be the
+  // affordance; the accent returns on hover, and no outbound glyph decorates
+  // the text.
+  assert.match(link, /color:\s*inherit;/)
+  assert.match(link, /text-decoration:\s*underline dotted/)
+  assert.match(link, /text-underline-offset:\s*2px;/)
+  assert.doesNotMatch(globalCss, /\.md-link__icon/, 'the outbound glyph is gone')
+  assert.match(
+    extractBlock(globalCss, '.md a:hover,'),
+    /color:\s*var\(--accent-text\);[\s\S]{0,100}?text-decoration-style:\s*solid;/
+  )
+  // The backticked URL keeps the code chip and only underlines on hover.
+  const urlChip = extractBlock(globalCss, '.md a.md-link--url {')
+  assert.match(urlChip, /text-decoration:\s*none;/)
+  assert.match(urlChip, /background:\s*var\(--surface-sunken\);/)
+  const markdown = read('src/renderer/src/components/Markdown.tsx')
+  assert.doesNotMatch(markdown, /Globe|md-link__icon/)
 })
 
 test('the project and conversation action menus run at the compact menu density', () => {

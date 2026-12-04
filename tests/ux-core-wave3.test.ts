@@ -305,7 +305,8 @@ test('#80-1..5: --accent-text token, split diff scroll, overlay dialog focus, tr
   assert.match(tokensCss, /--border-strong:\s*rgba\(15, 23, 42, 0\.19\);/)
 
   const globalCss = read('src/renderer/src/styles/global.css')
-  assert.match(globalCss, /\.md a \{\s*color: var\(--accent-text\);/)
+  assert.match(globalCss, /\.md a \{\s*color: inherit;/)
+  assert.match(globalCss, /\.md a:hover,\s*\.md a:focus-visible,\s*\.md a:active \{\s*color: var\(--accent-text\);/)
   assert.match(globalCss, /\.md-file-link \{[\s\S]{0,160}?color: var\(--accent-text\);/)
   assert.match(globalCss, /\.diff__split \{\s*display: grid;\s*grid-template-columns: minmax\(280px, 1fr\) minmax\(280px, 1fr\);/)
   assert.match(globalCss, /\.diff__side \.diff__code \{[\s\S]{0,140}?padding: 0 var\(--sp-2\);[\s\S]{0,60}?white-space: pre;[\s\S]{0,60}?word-break: normal;/)

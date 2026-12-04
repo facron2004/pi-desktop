@@ -2318,6 +2318,19 @@ transition: background var(--dur-fast) var(--ease);
   animation: rise var(--dur-slow) var(--ease);
 }
 
+/* Codex opens a run with its own moment, right-aligned over the reading
+   column: "Today 16:39". It is the transcript's only day marker, so it stays
+   quiet — assist text, tertiary ink, no rule above it. */
+.turn__stamp {
+  align-self: stretch;
+  min-height: var(--ctl-xs);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  color: var(--text-tertiary);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
 .turn:not([data-live='true']) {
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;
@@ -2413,12 +2426,14 @@ transition: background var(--dur-fast) var(--ease);
 
 .user-msg__bubble {
   min-width: 0;
-  max-width: 100%;
+  /* Codex's compact message is a width-of-content bubble capped at 456px. The
+     cap belongs to the bubble, not to the whole message column: a pasted
+     picture row may still use the reading width. */
+  max-width: min(456px, 100%);
   padding: var(--sp-3) var(--sp-5);
-  border: 1px solid var(--border-subtle);
-  /* Bubble layer: soft outer corners, squared corner toward the speaker. */
-  border-radius: var(--bubble-radius) var(--bubble-radius) var(--r-sm) var(--bubble-radius);
-  background: var(--accent-soft);
+  border: 0;
+  border-radius: var(--bubble-radius);
+  background: var(--bubble-surface);
   word-break: break-word;
   overflow-wrap: anywhere;
   color: var(--text-pure);
@@ -2426,7 +2441,7 @@ transition: background var(--dur-fast) var(--ease);
 
 .user-msg__bubble .md {
   font-size: var(--text-md);
-  line-height: var(--leading-reading);
+  line-height: var(--leading-user);
 }
 
 .user-msg__bubble .md > *:last-child {
@@ -6388,50 +6403,42 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-faint);
 }
 
+/* Codex renders an inline web link as the sentence's own ink with a dotted
+   tertiary underline, not as an accent-coloured badge with an outbound icon.
+   The underline is the affordance; the accent returns on hover and focus. */
 .md a {
-  color: var(--accent-text);
-  text-decoration: none;
-  border-bottom: 1px dotted color-mix(in srgb, var(--accent-text) 45%, transparent);
+  color: inherit;
+  text-decoration: underline dotted color-mix(in srgb, var(--text-tertiary) 85%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-skip-ink: auto;
 }
 
-/* A quiet outbound arrow on the baseline, not a boxed badge: the link text is
-   still the thing that reads, and a sentence with several links stays calm. */
-.md-link__icon {
-  display: inline-block;
-  margin-right: 2px;
-  vertical-align: -0.05em;
-  opacity: 0.5;
-  transition: opacity var(--dur-fast) var(--ease);
-}
-
-.md a:hover .md-link__icon,
-.md a:focus-visible .md-link__icon {
-  opacity: 0.9;
-}
-
-/* A URL written inside backticks keeps the inline-code shape but is a link:
-   the mono face and the chip stay, the border becomes the link's underline. */
+/* A URL written inside backticks keeps the inline-code shape but is still a
+   link: the chip and the mono face stay, and the underline moves to hover. */
 .md a.md-link--url {
   font-family: var(--font-mono);
   font-size: var(--text-inline-code);
-  background: var(--bg-active);
-  padding: 1.5px var(--sp-2);
+  background: var(--surface-sunken);
+  padding: 1px var(--sp-2);
+  border: 0;
   border-radius: var(--r-sm);
-  border: 1px solid var(--border-soft);
-  border-bottom: 1px solid var(--border-soft);
-  color: var(--accent-text);
+  color: inherit;
+  text-decoration: none;
 }
 
 .md a.md-link--url:hover {
   background: var(--bg-hover);
-  color: var(--accent-text);
+  color: inherit;
+  text-decoration: underline dotted currentColor;
 }
 
 .md a:hover,
 .md a:focus-visible,
 .md a:active {
   color: var(--accent-text);
-  border-bottom-color: currentColor;
+  text-decoration-style: solid;
+  text-decoration-color: currentColor;
 }
 
 .md strong {
@@ -6461,10 +6468,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .code-block {
+  position: relative;
   margin: 0 0 0.85em;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  background: var(--bg-deep);
+  background: var(--code-block-surface);
   overflow: hidden;
 }
 
@@ -6475,22 +6483,41 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   background: none;
 }
 
+/* Codex gives a fenced block no header bar: the code owns the surface and a
+   small copy control floats in the corner. The toolbar (language, preview,
+   copy) still exists, but it rests invisible over the code and is revealed by
+   the block's hover or by focusing one of its own buttons. Its right gutter is
+   reserved in the code padding below, so it never covers a line. */
 .code-block__bar {
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-1);
+  z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-4);
-  height: 27px;
-  padding: 0 var(--sp-2) 0 var(--sp-4);
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--bg-panel);
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  height: 24px;
+  padding: 0 var(--sp-1);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--code-block-surface);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.code-block:hover > .code-block__bar,
+.code-block:focus-within > .code-block__bar {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .code-block__lang {
   font-family: var(--font-mono);
-  font-size: var(--text-small);
+  font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
-  line-height: var(--leading-small);
+  line-height: var(--leading-assist);
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -6500,7 +6527,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .code-block__tools {
   display: flex;
   align-items: center;
-  gap: var(--sp-hair);
+  gap: 2px;
   flex: 0 0 auto;
 }
 
@@ -6508,8 +6535,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
-  height: 24px;
-  padding: 0 var(--sp-3);
+  height: 22px;
+  padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
   font-size: var(--text-2xs);
   color: var(--text-faint);
@@ -6527,9 +6554,14 @@ transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--
   outline-offset: 2px;
 }
 
-@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+@media (hover: none), (pointer: coarse) {
+  /* There is no hover to reveal the floating toolbar, so a touch reader gets
+     it at rest (and without the invisible overlay swallowing the code). A
+     hybrid device whose primary pointer is a mouse keeps the hover reveal. */
   .code-block__bar {
     height: 32px;
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .code-block__tool {
@@ -10187,25 +10219,43 @@ button:focus-visible,
 
 .md-file-link {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--sp-1);
   padding: 0;
   margin: 0 1px;
   color: var(--accent-text);
-  font-family: var(--font-mono);
-  font-size: 0.92em;
-  line-height: 1.4;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
   vertical-align: baseline;
+  cursor: pointer;
   transition: color var(--dur-fast) var(--ease);
+}
+
+/* The badge is a file tile, not a word: it wears the language mark every other
+   file row in the app wears, and it centres on the text's own line. */
+.md-file-link__badge {
+  align-self: center;
+  margin-right: 1px;
+}
+
+/* Codex keeps an inline reference underlined at rest, so a sentence carrying a
+   reference reads as a link before the pointer arrives. The underline belongs
+   to the label, never to the language tile. */
+.md-file-link__label {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--accent-text) 70%, transparent);
+  text-decoration-skip-ink: auto;
 }
 
 .md-file-link:is(:hover, :focus-visible, :active) {
   color: var(--accent-text);
 }
 
-.md-file-link:is(:hover, :focus-visible, :active) > span {
-  text-decoration: underline dotted 1px;
-  text-underline-offset: 2px;
+.md-file-link:is(:hover, :focus-visible, :active) .md-file-link__label {
+  text-decoration-color: currentColor;
 }
 
 .code-block__tool[data-active='true'] {
@@ -10213,9 +10263,21 @@ button:focus-visible,
   color: var(--accent-text);
 }
 
+.code-block .shiki-host pre.shiki {
+  padding: var(--sp-4) calc(var(--sp-7) + var(--sp-3)) var(--sp-4) var(--sp-5);
+  background: var(--code-block-surface) !important;
+}
+
+/* The unhighlighted fallback (a fence still streaming, or a grammar the
+   highlighter does not know) keeps the same sheet and the same right gutter. */
+.code-block > pre {
+  padding: var(--sp-4) calc(var(--sp-7) + var(--sp-3)) var(--sp-4) var(--sp-5);
+  background: var(--code-block-surface);
+}
+
 .code-block__preview-wrap {
   padding: var(--sp-4);
-  background: var(--bg-deep);
+  background: var(--code-block-surface);
 }
 
 .code-block__preview {

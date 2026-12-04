@@ -1612,6 +1612,18 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'The message actions did not render'
   )
   const userBubble = document.querySelector('.user-msg__bubble')
+  // The prompt is Codex's compact message: a neutral fixed-gray bubble, no
+  // border, a uniform 16px radius, an 18px line box and a 456px cap.
+  const bubbleStyle = getComputedStyle(userBubble)
+  const bubbleToken = getComputedStyle(document.documentElement).getPropertyValue('--bubble-surface').trim()
+  const bubbleHex = bubbleToken.replace('#', '')
+  const bubbleRgb = `rgb(${Number.parseInt(bubbleHex.slice(0, 2), 16)}, ${Number.parseInt(bubbleHex.slice(2, 4), 16)}, ${Number.parseInt(bubbleHex.slice(4, 6), 16)})`
+  check(bubbleStyle.borderTopWidth === '0px', 'The user bubble grew a border')
+  check(bubbleStyle.borderRadius === '16px', `The user bubble radius is ${bubbleStyle.borderRadius}`)
+  check(bubbleStyle.backgroundColor === bubbleRgb, `The user bubble is not the neutral surface (${bubbleStyle.backgroundColor} vs ${bubbleRgb})`)
+  check(userBubble.getBoundingClientRect().width <= 457, 'The user bubble exceeded Codex\'s 456px cap')
+  const bubbleText = userBubble.querySelector('.md')
+  check(bubbleText && getComputedStyle(bubbleText).lineHeight === '18px', 'The user bubble line box is not Codex\'s 18px')
   const actionBox = userActions.getBoundingClientRect()
   check(
     Math.abs(actionBox.top - userBubble.getBoundingClientRect().bottom) <= 1,
@@ -1643,6 +1655,32 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   userActions.style.opacity = ''
   userActions.style.pointerEvents = ''
   passed.push('message copy and edit actions stay reachable under the bubble')
+
+  // A session turn opens with its own moment, the way Codex marks a run:
+  // right-aligned "Today HH:mm", quiet assist ink, directly above the prompt.
+  // The long-lived stream fixture is stamped 1970, so the day prefix needs a
+  // turn whose moment is actually today.
+  const stampNow = Date.now()
+  showStream('draft:stamp', [
+    { ...streamItems[0], id: 'stamp-user', timestamp: stampNow },
+    { ...streamItems[3], id: 'stamp-reply', timestamp: stampNow + 500, blocks: [{ type: 'text', text: 'STAMP_OK' }] }
+  ], { ...streamRun, durationMs: 500 })
+  await until(() => streamBody()?.textContent.includes('STAMP_OK'), 'The date-stamp fixture did not render')
+  const turnStamp = await until(() => document.querySelector('.turn__stamp'), 'The turn has no date stamp')
+  check(
+    turnStamp.textContent.trim().startsWith('Today '),
+    `The turn stamp does not say Today (${turnStamp.textContent})`
+  )
+  const stampStyle = getComputedStyle(turnStamp)
+  check(['end', 'right'].includes(stampStyle.textAlign), `The turn stamp is not right-aligned (${stampStyle.textAlign})`)
+  check(stampStyle.fontSize === '12px', `The turn stamp is not assist text (${stampStyle.fontSize})`)
+  check(
+    turnStamp.nextElementSibling?.classList.contains('user-msg'),
+    'The turn stamp does not sit directly above its prompt'
+  )
+  showStream('draft:stream-a')
+  await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the stamp audit')
+  passed.push('a session turn opens with its own right-aligned moment')
 
   // A reply has its own copy control, and it copies the answer's Markdown —
   // not the painted text and not the progress commentary above the tool calls.
@@ -1693,13 +1731,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   }
   passed.push('a reply can be copied as Markdown from its own row')
 
-  // A representative answer keeps the reading column compact: nested lists do
-  // not inherit a paragraph-sized tail, tables use a quiet frame, and inline
-  // code stays a mark rather than a badge.
+  // A representative answer keeps Codex's reading rhythm: 1.5 leading inside
+  // a paragraph, a full em between blocks, ruled tables without a frame, and
+  // inline code as a soft chip rather than a bordered badge.
   const outputStyleReply = [
     '# Output style audit',
     '',
-    'A compact answer mixes **bold text**, `inlineCode()`, and `src/renderer/src/components/Markdown.tsx:42`.',
+    'A compact answer mixes **bold text**, `inlineCode()`, [an external link](https://example.com), and `src/renderer/src/components/Markdown.tsx:42`.',
     '',
     '## Nested structure',
     '',
@@ -1714,9 +1752,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     // A prose first column is what exposed the old rule: `width: 100%` plus a
     // pinned first column gave that sentence nearly the whole width and stacked
     // the short column one character per line.
-    '| 改动 | 收益 |',
-    '| --- | --- |',
-    '| competitorDailyChangeUniqueIndex 收进已有的 runStoreMigrationOnce（唯一索引持久存在，去重纯属冗余） | 启动 1190ms → 1370ms |',
+    '| 改动 | 收益 | 升幅 |',
+    '| --- | --- | ---: |',
+    '| competitorDailyChangeUniqueIndex 收进已有的 runStoreMigrationOnce（唯一索引持久存在，去重纯属冗余） | 启动 1190ms → 1370ms | 15% |',
     '',
     '```ts',
     "const answer = 'a deliberately long line that should scroll inside the code block instead of widening the conversation'",
@@ -1732,6 +1770,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   const outputBox = outputText.getBoundingClientRect()
   check(outputBox.width <= 740, `The reply reading column grew to ${Math.round(outputBox.width)}px`)
+  const outputParagraph = outputText.querySelector('.md p')
+  check(
+    getComputedStyle(outputParagraph).lineHeight === '21px',
+    `The reply line box is ${getComputedStyle(outputParagraph).lineHeight}, not Codex's 21px`
+  )
+  check(
+    getComputedStyle(outputParagraph).marginBottom === '14px',
+    `The reply paragraph gap is ${getComputedStyle(outputParagraph).marginBottom}, not one em`
+  )
   const nestedList = outputText.querySelector('li ul')
   check(nestedList, 'The nested list fixture is missing')
   check(
@@ -1740,9 +1787,19 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   const table = outputText.querySelector('table')
   const tableStyle = getComputedStyle(table)
-  check(tableStyle.borderRadius === '10px', 'The reply table lost its quiet rounded frame')
+  check(tableStyle.borderRadius === '0px', 'The reply table grew a rounded frame')
+  check(tableStyle.borderTopWidth === '0px', 'The reply table grew an outer box')
   check(tableStyle.borderCollapse === 'separate', 'The reply table returned to the heavy grid')
-  check(getComputedStyle(table.querySelector('td')).paddingLeft === '8px', 'The reply table cells are not compact')
+  const firstCell = table.querySelector('td')
+  check(
+    getComputedStyle(firstCell).paddingLeft === '0px' &&
+      getComputedStyle(firstCell).paddingRight === '16px',
+    'The reply table cells do not sit on the reading column with an open column gap'
+  )
+  check(
+    getComputedStyle(table.querySelector('th')).backgroundColor === 'rgba(0, 0, 0, 0)',
+    'The reply table header grew a filled bar'
+  )
   // A table takes the width of its data, not of the column, and its short column
   // keeps enough room to read: the old pinned first column starved it.
   const tableBox = table.getBoundingClientRect()
@@ -1754,21 +1811,93 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const proseColumns = [...proseTable.querySelectorAll('th')]
     .map((cell) => Math.round(cell.getBoundingClientRect().width))
   check(
-    proseColumns.length === 2 && proseColumns[1] >= 48,
+    proseColumns.length === 3 && proseColumns[1] >= 48,
     `A prose table starved its second column (${proseColumns.join('/')}px)`
+  )
+  // The right-aligned column keeps the alignment the Markdown author wrote.
+  check(
+    getComputedStyle(proseTable.querySelectorAll('th')[2]).textAlign === 'right',
+    'A right-aligned Markdown column rendered left-aligned'
   )
   check(
     proseTable.getBoundingClientRect().width <= outputBox.width + 1,
     'A prose table overflowed the reading column'
   )
   const inlineCode = outputText.querySelector('p code')
-  check(inlineCode && getComputedStyle(inlineCode).paddingLeft === '4px', 'Inline code grew back into a wide badge')
+  check(
+    inlineCode &&
+      getComputedStyle(inlineCode).paddingLeft === '6px' &&
+      getComputedStyle(inlineCode).borderTopWidth === '0px',
+    'Inline code grew back into a bordered badge'
+  )
+  // An inline file reference is a Codex link, not a mono code mark: the shared
+  // language tile, the file's name with its line, an always-on underline and
+  // the whole path in the tooltip.
+  const fileRef = outputText.querySelector('.md-file-link')
+  check(Boolean(fileRef), 'A file reference did not render as an inline link')
+  check(
+    fileRef?.textContent.includes('Markdown.tsx (line 42)'),
+    `The file reference label is not Codex-shaped (${fileRef?.textContent})`
+  )
+  check(
+    fileRef?.title.includes('src/renderer/src/components/Markdown.tsx:42'),
+    'The file reference lost its full path tooltip'
+  )
+  check(
+    Boolean(fileRef?.querySelector('.file-icon svg')),
+    'The file reference lost its language badge'
+  )
+  const refLabel = fileRef?.querySelector('.md-file-link__label')
+  check(
+    refLabel && getComputedStyle(refLabel).textDecorationLine.includes('underline'),
+    'The file reference is not underlined at rest'
+  )
+  check(
+    fileRef && getComputedStyle(fileRef).fontSize === getComputedStyle(outputParagraph).fontSize,
+    'The file reference does not read at the reply size'
+  )
+  // An ordinary web link is the sentence's ink with a dotted underline, not an
+  // accent badge with an outbound icon.
+  const inlineLink = [...outputText.querySelectorAll('.md a')]
+    .find((node) => node.href.startsWith('https://example.com'))
+  check(Boolean(inlineLink), 'The fixture external link did not render')
+  check(
+    getComputedStyle(inlineLink).color === getComputedStyle(outputParagraph).color,
+    'An inline link is not the reply ink'
+  )
+  check(
+    getComputedStyle(inlineLink).textDecorationStyle === 'dotted',
+    'An inline link lost its dotted underline'
+  )
+  check(!inlineLink.querySelector('svg'), 'An inline link still carries an outbound icon')
   const codeBlock = outputText.querySelector('.code-block')
   check(codeBlock && codeBlock.getBoundingClientRect().width <= outputBox.width + 1, 'A code block widened the reply')
+  // Codex's fenced block is a lifted sheet, not a header-bar panel: the
+  // toolbar floats over the code, rests invisible, and the code keeps a right
+  // gutter for it.
+  const codeBlockStyle = getComputedStyle(codeBlock)
+  const codeToken = getComputedStyle(document.documentElement).getPropertyValue('--code-block-surface').trim()
+  const codeHex = codeToken.replace('#', '')
+  const codeRgb = `rgb(${Number.parseInt(codeHex.slice(0, 2), 16)}, ${Number.parseInt(codeHex.slice(2, 4), 16)}, ${Number.parseInt(codeHex.slice(4, 6), 16)})`
+  check(codeBlockStyle.position === 'relative', 'The code block does not anchor its floating toolbar')
+  check(codeBlockStyle.backgroundColor === codeRgb, `The code block is not the lifted sheet (${codeBlockStyle.backgroundColor} vs ${codeRgb})`)
+  const codeToolbar = await until(() => codeBlock.querySelector('.code-block__bar'), 'The code block has no floating toolbar')
+  check(getComputedStyle(codeToolbar).position === 'absolute', 'The code toolbar still takes a header row')
+  check(getComputedStyle(codeToolbar).opacity === '0', 'The floating code toolbar is painted at rest')
+  const codePre = codeBlock.querySelector('pre')
+  check(
+    codePre &&
+      getComputedStyle(codePre).paddingLeft === '16px' &&
+      getComputedStyle(codePre).paddingRight === '40px',
+    'The code does not reserve the floating toolbar\'s gutter'
+  )
+  codeToolbar.querySelector('button')?.focus()
+  await until(() => getComputedStyle(codeToolbar).opacity === '1', 'Focusing the code toolbar did not reveal it')
+  codeToolbar.querySelector('button')?.blur()
   check(document.documentElement.scrollWidth <= innerWidth + 1, 'The Markdown fixture overflowed the window')
   showStream('draft:stream-a')
   await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the style audit')
-  passed.push('assistant Markdown keeps compact nested lists, quiet tables and bounded code blocks')
+  passed.push('assistant Markdown keeps the Codex rhythm, ruled tables and chip-like inline code')
 
   // The File menu carries the Markdown export beside the HTML one, so the
   // capability is not launcher-only.
@@ -2158,7 +2287,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'The settled edit and command have no process fold'
   )
   check(!streamBody().querySelector('.process__head'), 'The settled edit and command left their summary open')
+  // A folded turn keeps one verb-phrase caption, Codex's "Edited files · Ran
+  // commands", so the answer still says what the agent did. It is a caption,
+  // not a second disclosure: the run summary's own control owns the toggle.
+  const foldedActivity = () => streamBody().querySelector('.turn-activity')
+  check(
+    foldedActivity()?.textContent.includes('Edited file · Ran command'),
+    'A folded turn lost its one-line activity caption'
+  )
+  check(!foldedActivity()?.closest('button'), 'The activity caption is a second disclosure')
   settledSummary.click()
+  await until(() => !foldedActivity(), 'Opening the process left the folded activity caption behind')
   const mixedSummary = await until(
     () => [...streamBody().querySelectorAll('.process__head')].find((head) => head.textContent.includes('Edited file · Ran command')),
     'The finished edit and command did not share one action summary'
@@ -2168,6 +2307,12 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await until(() => streamBody().textContent.includes('STREAM_COMMAND_OUTPUT'), 'The command output did not expand')
   mixedSummary.click()
   await until(() => !streamBody().querySelector('.tool-link'), 'Refolding left a command or edit visible')
+  // Folding the group is not folding the turn: the run summary still owns the
+  // turn's disclosure, so the caption stays away until that control closes it.
+  check(!foldedActivity(), 'The caption returned while the turn process was still open')
+  document.querySelector('.run-outcome').click()
+  await until(() => !streamBody().querySelector('.process__head'), 'The run summary did not fold the process again')
+  await until(() => foldedActivity(), 'Refolding lost the activity caption')
 
   // Reopening a failed run keeps its reason in the conversation and its tool
   // output in the fold, with the first expansion showing the group summaries.
@@ -4670,7 +4815,7 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  assert.equal(passed.length, process.platform === 'win32' ? 89 : 83)
+  assert.equal(passed.length, process.platform === 'win32' ? 90 : 84)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })
