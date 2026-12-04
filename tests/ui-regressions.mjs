@@ -1657,31 +1657,34 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   userActions.style.pointerEvents = ''
   passed.push('message copy and edit actions stay reachable under the bubble')
 
-  // A session turn opens with its own moment, the way Codex marks a run:
-  // right-aligned "Today HH:mm", quiet assist ink, directly above the prompt.
-  // The long-lived stream fixture is stamped 1970, so the day prefix needs a
-  // turn whose moment is actually today.
+  // A prompt carries its own moment, and nothing repeats it above: the row's
+  // clock (dated for an older turn) is the transcript's marker. A stamp over the
+  // row printed the same moment a second time, one date above another.
   const stampNow = Date.now()
   showStream('draft:stamp', [
     { ...streamItems[0], id: 'stamp-user', timestamp: stampNow },
     { ...streamItems[3], id: 'stamp-reply', timestamp: stampNow + 500, blocks: [{ type: 'text', text: 'STAMP_OK' }] }
   ], { ...streamRun, durationMs: 500 })
-  await until(() => streamBody()?.textContent.includes('STAMP_OK'), 'The date-stamp fixture did not render')
-  const turnStamp = await until(() => document.querySelector('.turn__stamp'), 'The turn has no date stamp')
+  await until(() => streamBody()?.textContent.includes('STAMP_OK'), 'The prompt-moment fixture did not render')
   check(
-    turnStamp.textContent.trim().startsWith('Today '),
-    `The turn stamp does not say Today (${turnStamp.textContent})`
+    document.querySelector('.turn__stamp') === null,
+    'A date stamp above the prompt came back: the prompt row already prints that moment'
   )
-  const stampStyle = getComputedStyle(turnStamp)
-  check(['end', 'right'].includes(stampStyle.textAlign), `The turn stamp is not right-aligned (${stampStyle.textAlign})`)
-  check(stampStyle.fontSize === '12px', `The turn stamp is not assist text (${stampStyle.fontSize})`)
+  const promptTime = await until(
+    () => document.querySelector('.user-msg__time'),
+    'The prompt row has no clock'
+  )
   check(
-    turnStamp.nextElementSibling?.classList.contains('user-msg'),
-    'The turn stamp does not sit directly above its prompt'
+    promptTime.textContent.trim().length > 0,
+    'The prompt row clock is empty'
+  )
+  check(
+    promptTime.closest('.user-msg') !== null,
+    'The clock does not sit on the prompt it belongs to'
   )
   showStream('draft:stream-a')
-  await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the stamp audit')
-  passed.push('a session turn opens with its own right-aligned moment')
+  await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the moment audit')
+  passed.push('a prompt carries its own moment, with no date repeated above it')
 
   // A reply has its own copy control, and it copies the answer's Markdown —
   // not the painted text and not the progress commentary above the tool calls.

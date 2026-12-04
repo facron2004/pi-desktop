@@ -2318,19 +2318,6 @@ transition: background var(--dur-fast) var(--ease);
   animation: rise var(--dur-slow) var(--ease);
 }
 
-/* Codex opens a run with its own moment, right-aligned over the reading
-   column: "Today 16:39". It is the transcript's only day marker, so it stays
-   quiet — assist text, tertiary ink, no rule above it. */
-.turn__stamp {
-  align-self: stretch;
-  min-height: var(--ctl-xs);
-  font-size: var(--text-assist);
-  line-height: var(--leading-assist);
-  color: var(--text-tertiary);
-  text-align: end;
-  font-variant-numeric: tabular-nums;
-}
-
 .turn:not([data-live='true']) {
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;

@@ -435,16 +435,18 @@ radius, the fixed-gray surface, the 18px line box and the 456px cap). The cap
 belongs to the bubble, not to the message column: an image strip may still use
 the reading width.
 
-**A session turn opens with its own moment.** `ThreadTurnView` renders a
-`turn__stamp` above the prompt: right-aligned `Today 16:39` for a turn from
-today (a calendar-day test, `isToday` in `lib/format.ts`, not a 24-hour
-window), and the dated `formatClock` for an older turn. It is the transcript's
-only day marker, so it stays quiet — `--text-assist` in tertiary ink with no
-rule above it — and a round that continues the same run (`roundBreak`, no user
-message) carries none. `tests/ux-visual-wave2.test.ts` holds the declarations
-and the guard; `tests/ui-regressions.mjs` measures the painted stamp (right
-edge, the `Today ` prefix, 12px, directly above the prompt) and
-`tests/renderer-utils.test.ts` holds the calendar-day boundary.
+**A prompt carries its own moment, and only once.** The prompt row prints its
+own clock (`user-msg__time` in `MessageItem.tsx`, `formatClock` with the dated
+form for an older turn), and that row is the transcript's day marker. A
+`turn__stamp` used to print the same moment a second time, right-aligned above
+the prompt — two dates one above the other for one message — so it was retired;
+do not bring it back as a second marker. A round that continues the same run
+(`roundBreak`, no user message) carries no clock of its own, because there is no
+prompt to carry it. `tests/ux-visual-wave2.test.ts` holds the absence (no
+`turn__stamp` rule, no stamp in the thread, the row's clock still there) and
+`tests/ui-regressions.mjs` measures the painted result (no stamp above the
+prompt, the row's clock non-empty and inside its own message); the date format
+itself is held by `tests/renderer-utils.test.ts` and `tests/ux-state-wave3.test.ts`.
 
 **The answer's Markdown is spaced by the reply's own column, not by the shared
 `.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
