@@ -3956,12 +3956,20 @@ async function listSessionsInRoot(
     dirVerified = false,
     realDir?: string
   ): Promise<ListedSession[]> => {
-    const listed: (ListedSession | null)[] = new Array(files.length).fill(null)
+    // One file is one conversation. A link and its target share a canonical key
+    // — the link's key is the resolved target — so the listing collapses them
+    // to one row, and the real file has to be the name it keeps: `readdir`
+    // order would otherwise decide, and a row could point at the link on one
+    // listing and at the target on the next.
+    const ordered = files.some((entry) => entry.link)
+      ? [...files.filter((entry) => !entry.link), ...files.filter((entry) => entry.link)]
+      : files
+    const listed: (ListedSession | null)[] = new Array(ordered.length).fill(null)
     let next = 0
     const worker = async () => {
-      while (next < files.length) {
+      while (next < ordered.length) {
         const index = next++
-        const entry = files[index]!
+        const entry = ordered[index]!
         // The folder was resolved and checked below the root, and every name
         // came from its own `readdir`: the canonical key of `realDir/name` is
         // the name, written the way `canonicalSessionFile` would write it. No
@@ -3992,7 +4000,7 @@ async function listSessionsInRoot(
         listed[index] = { meta, key: key ?? canonicalSessionFile(meta.file) }
       }
     }
-    const workerCount = Math.min(MAX_CONCURRENT_SESSION_META_READS, files.length)
+    const workerCount = Math.min(MAX_CONCURRENT_SESSION_META_READS, ordered.length)
     await Promise.all(Array.from({ length: workerCount }, () => worker()))
     return listed.filter((entry): entry is ListedSession => entry !== null)
   }

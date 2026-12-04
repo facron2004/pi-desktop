@@ -45,7 +45,10 @@ over its RPC protocol. It does **not** reimplement the agent — it is a protoco
    inside a folder stays on the full gate, because the folder proof is not a
    proof about what the link points at. The fast path and the counts that hold
    it are in `docs/performance-baseline.md` (a cold listing opens each
-   conversation once and resolves no path).
+   conversation once and resolves no path). **One file is one conversation**: a
+   link and its target share a canonical key, so a listing keeps one row, and
+   the real file names it — the links are read after the real files, because
+   `readdir` order would otherwise decide which name the row carries.
 9. **Read workspace files through the verified handle.** `fs:read`, text search
    and image previews use `openWorkspaceFile()` and consume its same
    `FileHandle`; never reopen a path after checking it resolves inside the workspace.

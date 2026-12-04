@@ -307,8 +307,12 @@ test('a verified listing key is the key the rest of the app uses', async (t) => 
  * A link a person placed inside a session folder still lists when it stays inside.
  *
  * The walk cannot vouch for what a link points at, so a link leaves the fast
- * path and goes through the full gate — which is the same answer the app gave
- * before the fast path existed.
+ * path and goes through the full gate — which resolves it and checks it is still
+ * below the root. What comes back is the one conversation the file is: a link
+ * and its target share a canonical key, so the listing keeps one row, and the
+ * real file is the name that row carries. (Both lists before this work collapsed
+ * them too — one file is one conversation, and a second row would be the same
+ * transcript under another name.)
  */
 test('a session listing follows a link that stays inside the session root', async (t) => {
   const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-list-link-inside-'))
@@ -339,7 +343,8 @@ test('a session listing follows a link that stays inside the session root', asyn
   process.env.PI_CODING_AGENT_SESSION_DIR = root
   clearSessionCache()
   const sessions = await listSessions(project)
-  assert.deepEqual(sessions.map((session) => session.id).sort(), ['linked', 'target'])
+  assert.deepEqual(sessions.map((session) => session.id), ['target'])
+  assert.equal(sessions[0]?.file, target, 'the real file names the conversation, not the link')
 })
 
 /**
