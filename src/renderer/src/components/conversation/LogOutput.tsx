@@ -8,6 +8,11 @@ export interface LogOutputProps {
   pageSize?: number
   /** Extra class for the `<pre>`, e.g. `tool__error`. */
   className?: string
+  /**
+   * Line count of `text` when the caller already keeps it. An open log then
+   * stops at the page boundary instead of walking every earlier line.
+   */
+  lineCount?: number
 }
 
 /**
@@ -48,25 +53,34 @@ export function sliceLogTail(
  * selectable and copyable — splitting it into one element per line would break
  * copying across lines.
  */
-export function LogOutput({ text, pageSize = 200, className }: LogOutputProps) {
+export function LogOutput({ text, pageSize = 200, className, lineCount }: LogOutputProps) {
   const t = useT()
   const [pages, setPages] = useState(1)
   const [tail, setTail] = useState(false)
   const previousText = useRef(text)
+  const previousLength = useRef(text.length)
   const effectivePageSize = Math.max(1, Math.floor(pageSize))
 
   // A growing result keeps its opened pages; a different result starts over.
+  // A caller that already counted the lines is appending, so the length is
+  // enough — `startsWith` would read the whole log on every chunk.
   useEffect(() => {
-    if (!text.startsWith(previousText.current)) {
+    if (lineCount !== undefined) {
+      if (text.length < previousLength.current) {
+        setPages(1)
+        setTail(false)
+      }
+    } else if (!text.startsWith(previousText.current)) {
       setPages(1)
       setTail(false)
     }
     previousText.current = text
-  }, [text])
+    previousLength.current = text.length
+  }, [text, lineCount])
 
   const page = useMemo(
-    () => splitLog(text, effectivePageSize * pages),
-    [text, effectivePageSize, pages]
+    () => splitLog(text, effectivePageSize * pages, lineCount),
+    [text, effectivePageSize, pages, lineCount]
   )
   const showTail = tail && page.totalLines > effectivePageSize
   const tailView = useMemo(

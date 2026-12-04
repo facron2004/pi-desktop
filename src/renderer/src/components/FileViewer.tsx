@@ -151,6 +151,9 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const [copied, setCopied] = useState<'file' | 'path' | null>(null)
   const [error, setError] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
+  // How far down the source the mounted page reaches, and which file it
+  // belongs to — see the adjustment where the code is rendered.
+  const [revealed, setRevealed] = useState({ file, through: 0 })
   // A Markdown file reads as a document by default; the source view is a
   // deliberate switch. A line to reveal (a text-search hit) needs the source,
   // because only the numbered lines can be jumped to.
@@ -530,6 +533,14 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // numbered code; a rendered document has none of them.
   const codeTools = !isMarkdown || sourceMode
   const lineCount = content.content ? content.content.split('\n').length : 0
+  // The mounted page only grows while one file is on screen. Find mounts the
+  // whole file (its search walks rendered lines) and closing the bar must not
+  // unmount the lines the reader is standing on: that threw away their place
+  // and the highlight they had just jumped to. A new file starts over.
+  const wantedReveal = Math.max(line ?? 0, findOpen ? lineCount : 0)
+  if (revealed.file !== file) setRevealed({ file, through: wantedReveal })
+  else if (wantedReveal > revealed.through) setRevealed({ file, through: wantedReveal })
+  const revealThrough = revealed.file === file ? revealed.through : wantedReveal
 
   return (
     <div className="viewer" data-wrap={wrap ? 'true' : 'false'} onKeyDown={onKeyDown}>
@@ -746,6 +757,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             className="viewer__code"
             onHost={handleHost}
             onReady={handleReady}
+            revealLine={revealThrough}
           />
         </div>
       )}

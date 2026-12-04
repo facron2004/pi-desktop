@@ -77,6 +77,32 @@ export function flatSessions<Session extends SessionMeta>(sessions: readonly Ses
   )
 }
 
+/**
+ * The rows a long column mounts.
+ *
+ * The flat list has no project fold, so it used to mount every conversation.
+ * Each row subscribes to the store, and a library of thousands then did that
+ * work for every conversation on every frame the transcript moved. The head
+ * of the list is what fits on screen. A conversation the reader is in, or one
+ * that is waiting for them, stays mounted even when it sits past that head,
+ * in the same way a project list keeps the active chat above "Show more".
+ */
+export function windowSessions<Session>(
+  sessions: readonly Session[],
+  limit: number,
+  keep: (session: Session) => boolean = () => false
+): { rows: readonly Session[]; hidden: number } {
+  const cap = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : sessions.length
+  if (sessions.length <= cap) return { rows: sessions, hidden: 0 }
+  const extra: Session[] = []
+  for (let index = cap; index < sessions.length; index += 1) {
+    const session = sessions[index]
+    if (keep(session)) extra.push(session)
+  }
+  const rows = extra.length === 0 ? sessions.slice(0, cap) : [...sessions.slice(0, cap), ...extra]
+  return { rows, hidden: sessions.length - cap - extra.length }
+}
+
 /** Archived conversations from one project folder. */
 export interface ArchivedProjectGroup<Session> {
   /** The project folder, normalised; '' for chats with no folder of their own. */

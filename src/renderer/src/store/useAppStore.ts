@@ -67,7 +67,8 @@ import {
   textOf,
   type ThreadItem,
   type ToolItem,
-  type UserItem
+  type UserItem,
+  withBashOutput
 } from '../lib/thread'
 import {
   dispatchOpenSideChat,
@@ -5121,7 +5122,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
             run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
             items: state.items.map((item) =>
               item.kind === 'bash' && item.id === id
-                ? { ...item, output: item.output || 'Cancelled', exitCode: 130 }
+                ? { ...withBashOutput(item, item.output || 'Cancelled'), exitCode: 130 }
                 : item
             )
           }))
@@ -5129,7 +5130,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           update((state) => ({
             items: state.items.map((item) =>
               item.kind === 'bash' && item.id === id
-                ? { ...item, output: item.output || 'Cancelled', exitCode: 130 }
+                ? { ...withBashOutput(item, item.output || 'Cancelled'), exitCode: 130 }
                 : item
             )
           }))
@@ -5164,8 +5165,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           items: state.items.map((item) =>
             item.kind === 'bash' && item.id === id
               ? {
-                  ...item,
-                  output: typeof result?.output === 'string' ? result.output : item.output,
+                  ...withBashOutput(
+                    item,
+                    typeof result?.output === 'string' ? result.output : item.output
+                  ),
                   exitCode: typeof result?.exitCode === 'number' ? result.exitCode : 0
                 }
               : item
@@ -5195,8 +5198,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           items: state.items.map((item) =>
             item.kind === 'bash' && item.id === id
               ? {
-                  ...item,
-                  output: item.output ? `${item.output}\n${message}` : message,
+                  ...withBashOutput(item, item.output ? `${item.output}\n${message}` : message),
                   exitCode: 1
                 }
               : item

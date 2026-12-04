@@ -98,7 +98,11 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
             </div>
           ) : null}
           {item.output ? (
-            <LogOutput text={item.output} className={failed ? 'tool__error' : undefined} />
+            <LogOutput
+              text={item.output}
+              lineCount={item.outputLines}
+              className={failed ? 'tool__error' : undefined}
+            />
           ) : (
             <pre className="tool__pre">{t('No output.')}</pre>
           )}

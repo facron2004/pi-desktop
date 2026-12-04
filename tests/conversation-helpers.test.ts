@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { countLines, LOG_PAGE_LINES, splitLog } from '../src/renderer/src/lib/log-output'
+import { countLines, lastLines, lineCountAfterAppend, LOG_PAGE_LINES, splitLog } from '../src/renderer/src/lib/log-output'
 import { activityOf } from '../src/renderer/src/lib/activity'
 import type { ToolItem } from '../src/renderer/src/lib/thread'
 
@@ -21,6 +21,15 @@ function tool(overrides: Partial<ToolItem> = {}): ToolItem {
 function numberedLines(count: number): string {
   return Array.from({ length: count }, (_, index) => `line ${index + 1}`).join('\n')
 }
+
+test('lastLines returns the tail without splitting the hidden prefix', () => {
+  const text = numberedLines(5000)
+  assert.equal(lastLines(text, 3), 'line 4998\nline 4999\nline 5000')
+  assert.equal(lastLines(`${text}\n`, 2), 'line 4999\nline 5000')
+  assert.equal(lastLines('only', 5), 'only')
+  assert.equal(lastLines('', 4), '')
+  assert.equal(lastLines(text, 0), '')
+})
 
 test('splitLog treats an empty text as no lines', () => {
   assert.deepEqual(splitLog(''), { visibleText: '', hiddenLines: 0, totalLines: 0 })
@@ -74,6 +83,34 @@ test('splitLog keeps a trailing newline without inventing an empty line', () => 
 test('splitLog counts a text that is only newlines as empty lines', () => {
   assert.equal(countLines('\n'), 1)
   assert.equal(countLines('\n\n'), 2)
+})
+
+test('an appended chunk keeps the same line count as counting the whole log', () => {
+  const chunks = ['', 'one', '\n', 'two\n', '\n\n', 'three', '\nfour\n', 'five']
+  let text = ''
+  let lines = 0
+  let endsWithNewline = false
+  for (const chunk of chunks) {
+    lines = lineCountAfterAppend(endsWithNewline, lines, chunk)
+    text += chunk
+    endsWithNewline = text.endsWith('\n')
+    assert.equal(lines, countLines(text))
+  }
+})
+
+test('a known line count pages without changing the visible prefix', () => {
+  const text = numberedLines(5_000)
+  const full = splitLog(text, 200)
+  const hinted = splitLog(text, 200, 5_000)
+  assert.equal(hinted.visibleText, full.visibleText)
+  assert.equal(hinted.hiddenLines, full.hiddenLines)
+  assert.equal(hinted.totalLines, 5_000)
+  // A short log ignores a stale hint and counts what is there.
+  assert.deepEqual(splitLog('one\n', 200, 9_000), splitLog('one\n', 200))
+  // A log that ends exactly at the page boundary is the whole log: a hint that
+  // says otherwise is stale and must not add a "Show more" over nothing.
+  const exact = `${numberedLines(200)}\n`
+  assert.deepEqual(splitLog(exact, 200, 201), splitLog(exact, 200))
 })
 
 test('splitLog clamps an invalid page size to one line', () => {

@@ -9,6 +9,7 @@ import {
   type Usage
 } from '@shared/types'
 import { goalResumeTime, normalizePiEvent, type StreamContext, type StreamEvent, type StreamEventStatus } from './stream-events'
+import { countLines, lineCountAfterAppend } from './log-output'
 
 export type { StreamContext } from './stream-events'
 
@@ -150,12 +151,30 @@ export interface BashItem {
   kind: 'bash'
   command: string
   output: string
+  /**
+   * `countLines(output)`, kept as chunks arrive so an open log does not walk
+   * the whole output again on every one.
+   */
+  outputLines?: number
   exitCode?: number
   excludeFromContext?: boolean
   timestamp: number
   order: number
   threadId?: string
   sequence?: number
+}
+
+/**
+ * Rewrite a command's output together with the line count that belongs to it.
+ *
+ * The streaming deltas keep the count incrementally; every later write — the
+ * final result replacing the streamed text, an appended error, "Cancelled" —
+ * goes through here, because `LogOutput` pages a long output by that count and
+ * a count that drifts makes the page's "N hidden lines" label wrong. One
+ * helper rather than six call sites remembering.
+ */
+export function withBashOutput<T extends BashItem>(item: T, output: string): T {
+  return { ...item, output, outputLines: countLines(output) }
 }
 
 export interface NoticeItem {
@@ -1477,13 +1496,23 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
         }
       }
       if (existing) {
-        return replaceItem(items, existing.id, { ...existing, output: existing.output + delta })
+        const output = existing.output + delta
+        return replaceItem(items, existing.id, {
+          ...existing,
+          output,
+          outputLines: lineCountAfterAppend(
+            existing.output.endsWith('\n'),
+            existing.outputLines ?? countLines(existing.output),
+            delta
+          )
+        })
       }
       return appendThreadItem(items, {
         id: targetId ?? nextId('bash'),
         kind: 'bash',
         command: '',
         output: delta,
+        outputLines: lineCountAfterAppend(false, 0, delta),
         timestamp: Date.now(),
         order: nextOrder(),
         ...identityOf(event)

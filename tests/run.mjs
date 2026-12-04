@@ -102,6 +102,7 @@ const suites = [
   'window-controls.test.ts',
   'window-state.test.ts',
   'sidebar-view.test.ts',
+  'code-window.test.ts',
   'sidebar-fold.test.ts',
   'navigation-policy.test.ts',
   'webview-policy.test.ts',

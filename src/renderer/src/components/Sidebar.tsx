@@ -34,7 +34,7 @@ import type { ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from 
 import { formatBytes, formatDateTime, formatRelativeTime, formatSessionTimestamp } from '../lib/format'
 import { normalisePathKey, samePath } from '../lib/path'
 import { collectProjects, sortProjects, type Project } from '../lib/projects'
-import { filterByArchive, flatSessions, groupArchivedByProject, projectDepths, sortByMode } from '../lib/sidebar-view'
+import { filterByArchive, flatSessions, groupArchivedByProject, projectDepths, sortByMode, windowSessions } from '../lib/sidebar-view'
 import {
   readCollapsedSidebarSections,
   sidebarSectionExpanded,
@@ -105,6 +105,16 @@ const MAX_WIDTH = 460
 const UPDATE_RING_CIRCUMFERENCE = 2 * Math.PI * 10
 const SESSION_PREVIEW_LIMIT = 5
 const SESSION_PAGE_SIZE = 50
+/**
+ * How many conversations the flat column mounts before "Show more".
+ *
+ * A project row already stops at {@link SESSION_PREVIEW_LIMIT}. The flat
+ * column is the whole library, so the first page is a screenful rather than
+ * a handful — and it must not be the whole library. 6 000 mounted rows was
+ * the cost the listing work had just removed from the main process, paid
+ * again in the renderer.
+ */
+const FLAT_LIST_LIMIT = 40
 const INITIAL_CONVERSATION_SEARCH_RESULTS = 50
 const CONVERSATION_SEARCH_RESULTS_PAGE = 50
 const INITIAL_CONTENT_SEARCH_RESULTS = 50
@@ -1202,7 +1212,8 @@ export const Sidebar = memo(function Sidebar({
     Boolean(needle)
   )
 
-  const renderSessions = (items: ConversationRow[], showProject = false) =>
+  const activeRowKey = activeSessionFile ?? draftId
+  const renderSessions = (items: readonly ConversationRow[], showProject = false) =>
     items.map((session) => (
       <SessionRowItem
         key={session.file}
@@ -1224,6 +1235,52 @@ export const Sidebar = memo(function Sidebar({
         onTogglePin={handleTogglePinSession}
       />
     ))
+
+  const keepSessionMounted = (session: ConversationRow) =>
+    session.file === activeRowKey || attentionKeys.has(session.file)
+
+  const flatLimit = expandedLimits['flat:'] ?? FLAT_LIST_LIMIT
+  // A filter is already the match list. Paging it the same way keeps a broad
+  // query — one letter that hits every preview — from mounting the library.
+  // "Show more" is how a hit past the first page is reached.
+  const flatWindow = windowSessions(flatList, flatLimit, keepSessionMounted)
+
+  /**
+   * "Show more" for a column that would otherwise mount every conversation.
+   *
+   * `hidden` is what the window actually left out. The rows it keeps — the
+   * conversation on screen, one waiting for the reader — can already cover a
+   * short column past the page, and a control that reveals nothing is a
+   * control that lies. "Show less" is only offered once the reader has
+   * actually expanded the column.
+   */
+  const listPageButton = (id: string, total: number, hidden: number) => {
+    const limit = expandedLimits[id] ?? FLAT_LIST_LIMIT
+    const allVisible = limit >= total
+    const expanded = expandedLimits[id] !== undefined
+    if (hidden === 0 && !(expanded && allVisible)) return null
+    return (
+      <button
+        type="button"
+        className="project__show-more"
+        aria-expanded={allVisible}
+        onClick={() => setExpandedLimits((current) => {
+          const currentLimit = current[id] ?? FLAT_LIST_LIMIT
+          if (currentLimit >= total) {
+            const next = { ...current }
+            delete next[id]
+            return next
+          }
+          return {
+            ...current,
+            [id]: Math.min(total, currentLimit + SESSION_PAGE_SIZE)
+          }
+        })}
+      >
+        {allVisible ? t('Show less') : t('Show more')}
+      </button>
+    )
+  }
 
   const closeSearch = useCallback((restoreFocus = false) => {
     setSearchOpen(false)
@@ -1574,7 +1631,10 @@ export const Sidebar = memo(function Sidebar({
             ) : (
               <>
                 {flatList.length > 0 ? (
-                  <div className="session-list">{renderSessions(flatList)}</div>
+                  <div className="session-list">
+                    {renderSessions(flatWindow.rows)}
+                    {listPageButton('flat:', flatList.length, flatWindow.hidden)}
+                  </div>
                 ) : null}
                 {archivedGroups.length > 0 ? (
                   <div className="sidebar__section sidebar__archived">
@@ -1592,6 +1652,12 @@ export const Sidebar = memo(function Sidebar({
                       // not do. Otherwise the reader's fold is remembered.
                       const groupExpanded =
                         Boolean(needle) || !collapsedArchiveGroups.has(group.key)
+                      const groupId = `archive:${group.key}`
+                      const groupWindow = windowSessions(
+                        group.sessions,
+                        expandedLimits[groupId] ?? FLAT_LIST_LIMIT,
+                        keepSessionMounted
+                      )
                       return (
                         <div
                           className="sidebar__archive-group"
@@ -1618,7 +1684,10 @@ export const Sidebar = memo(function Sidebar({
                             />
                           </button>
                           {groupExpanded ? (
-                            <div className="session-list">{renderSessions(group.sessions)}</div>
+                            <div className="session-list">
+                              {renderSessions(groupWindow.rows)}
+                              {listPageButton(groupId, group.sessions.length, groupWindow.hidden)}
+                            </div>
                           ) : null}
                         </div>
                       )
@@ -1661,10 +1730,8 @@ export const Sidebar = memo(function Sidebar({
                 const projectIndex = shown.findIndex((item) => samePath(item.path, project.path))
                 const active = Boolean(workspace && samePath(workspace.path, project.path))
                 const expanded = Boolean(needle) || !collapsedProjects.has(project.path)
-                const expandedLimit = needle
-                  ? projectSessions.length
-                  : expandedLimits[project.path] ?? SESSION_PREVIEW_LIMIT
-                const allVisible = Boolean(needle) || expandedLimit >= projectSessions.length
+                const expandedLimit = expandedLimits[project.path] ?? SESSION_PREVIEW_LIMIT
+                const allVisible = expandedLimit >= projectSessions.length
                 const activeKey = activeSessionFile ?? draftId
                 const visibleSessions =
                   allVisible || projectSessions.length <= expandedLimit
@@ -2032,8 +2099,7 @@ export const Sidebar = memo(function Sidebar({
                     {expanded ? (
                       <div className="session-list">
                         {renderSessions(visibleSessions)}
-                        {!needle &&
-                        projectSessions.length > SESSION_PREVIEW_LIMIT &&
+                        {projectSessions.length > SESSION_PREVIEW_LIMIT &&
                         (allVisible || visibleSessions.length < projectSessions.length) ? (
                           <button
                             className="project__show-more"

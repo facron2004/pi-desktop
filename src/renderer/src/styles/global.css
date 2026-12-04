@@ -8886,6 +8886,28 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+/* A file or a tool result longer than the mounted page asks for the rest from
+   its own bar. It is a sibling of the code, so it stays visible while the lines
+   above it scroll — the reader reaches the end of the page and finds it there
+   instead of having to guess that more exists. */
+.snippet__more {
+  display: block;
+  flex: 0 0 auto;
+  width: 100%;
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--text-2xs);
+  color: var(--accent-text);
+  text-align: center;
+  border-top: 1px solid var(--border-soft);
+  background: var(--bg-deep);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.snippet__more:hover {
+  background: var(--bg-hover);
+  color: var(--accent-text);
+}
+
 .snippet--plain {
   margin: 0;
   padding: var(--sp-4) var(--sp-5);

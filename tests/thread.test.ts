@@ -11,7 +11,8 @@ import {
   markAborted,
   type AssistantItem,
   type ThreadItem,
-  type ToolItem
+  type ToolItem,
+  withBashOutput
 } from '../src/renderer/src/lib/thread'
 import { extractPlan } from '../src/renderer/src/lib/plan'
 
@@ -88,7 +89,27 @@ test('terminal output deltas append to the matching command node', () => {
 
   assert.equal(output.length, 1)
   assert.equal(output[0].output, 'first second')
+  assert.equal(output[0].outputLines, 1)
   assert.equal(next[0], history[0])
+})
+
+test('a rewritten command output carries the line count the pager needs', () => {
+  // The final result replaces the streamed text, an error is appended and a
+  // cancelled command says so: each is a write of `output`, and the page's
+  // hidden-line label comes from the count, so the two cannot drift.
+  const item: ThreadItem = {
+    id: 'bash-1',
+    kind: 'bash',
+    command: 'npm test',
+    output: 'one\ntwo',
+    outputLines: 2,
+    timestamp: 0,
+    order: 0
+  }
+  const rewritten = withBashOutput(item, 'one\ntwo\nthree')
+  assert.equal(rewritten.output, 'one\ntwo\nthree')
+  assert.equal(rewritten.outputLines, 3)
+  assert.equal(rewritten.command, 'npm test')
 })
 
 test('batched events keep the prior transcript untouched while combining deltas', () => {

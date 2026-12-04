@@ -6,7 +6,8 @@ import {
   flatSessions,
   groupArchivedByProject,
   projectDepths,
-  sortByMode
+  sortByMode,
+  windowSessions
 } from '../src/renderer/src/lib/sidebar-view'
 
 const session = (file: string, updatedAt: number): SessionMeta => ({
@@ -123,4 +124,25 @@ test('folders outside the project order come newest-first, and no rows make no g
   const groups = groupArchivedByProject(rows, { projectlessName: 'No project' })
   assert.deepEqual(groups.map((group) => group.name), ['two', 'one'])
   assert.deepEqual(groupArchivedByProject([], { projectlessName: 'No project' }), [])
+})
+
+test('a long column mounts its first page, and keeps the conversation that needs to stay', () => {
+  const rows = Array.from({ length: 6_000 }, (_, index) => session(`C:/work/${index}.jsonl`, index))
+  const untouched = windowSessions(rows, 40)
+  assert.equal(untouched.rows.length, 40)
+  assert.equal(untouched.hidden, 5_960)
+  assert.equal(untouched.rows[0], rows[0])
+  assert.equal(untouched.rows[39], rows[39])
+
+  const kept = windowSessions(rows, 40, (row) => row.file.endsWith('/5000.jsonl') || row.file.endsWith('/3.jsonl'))
+  assert.equal(kept.rows.length, 41)
+  assert.equal(kept.hidden, 5_959)
+  assert.equal(kept.rows[40]?.file, rows[5000]?.file)
+  // A row already on the page is not mounted twice.
+  assert.equal(kept.rows.filter((row) => row.file === rows[3]?.file).length, 1)
+
+  const page = rows.slice(0, 12)
+  const short = windowSessions(page, 40)
+  assert.equal(short.rows, page)
+  assert.equal(short.hidden, 0)
 })
