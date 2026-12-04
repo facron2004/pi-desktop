@@ -330,6 +330,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const railSection = (title) => [...document.querySelectorAll('.task-panel__section')].find((section) =>
     section.querySelector('.task-panel__section-title')?.textContent === title
   )
+  // A docked tool panel narrows the main stage and the app folds the task rail to
+  // protect the reading column; a folded rail unmounts its panel after a moment,
+  // so a section is read after opening the rail through its own toggle, exactly
+  // as the reader does.
+  const taskRailToggles = () => [...document.querySelectorAll('button[aria-label]')].filter(
+    (node) => /task status/i.test(node.getAttribute('aria-label') ?? '') && node.getBoundingClientRect().width > 0
+  )
+  const ensureTaskRailOpen = async () => {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      if (document.querySelector('.task-panel')) return true
+      const toggle = taskRailToggles()[0]
+      if (!toggle) {
+        await pause(50)
+        continue
+      }
+      toggle.click()
+      await pause(50)
+    }
+    return Boolean(document.querySelector('.task-panel'))
+  }
 
   await until(() => !document.getElementById('startup-screen'), 'The startup screen did not leave after bootstrap')
   // The transcript is painted once per animation frame, and Chromium stops
@@ -2616,10 +2636,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await pause(250)
   const workspacePath = store.getState().workspace?.path
   check(typeof workspacePath === 'string' && workspacePath.length > 0, 'The active workspace path is missing')
+  // Scoped to the environment section: a conversation that ran subagents carries
+  // their rows in the rail too, and counting the whole rail made this check
+  // depend on what the transcript happened to hold.
+  const environmentRows = () => [...(railSection('Environment info')?.querySelectorAll('.task-panel__row') ?? [])]
+  // The rail folds itself when a docked panel leaves the stage narrow, and a
+  // folded rail unmounts its panel after a moment — so its sections are read
+  // after opening it through its own toggle.
+  await ensureTaskRailOpen()
   store.setState({ git: { ...noRepoGit, isRepo: true, root: workspacePath, branch: 'main', head: 'abcdef123456' } })
-  await until(() => document.querySelectorAll('.task-panel__row').length === 3, 'The Git rows did not return for a repository')
+  let gitRowsOk = false
+  for (let attempt = 0; attempt < 120 && !gitRowsOk; attempt += 1) {
+    await pause(30)
+    gitRowsOk = environmentRows().length === 3
+  }
   check(
-    [...document.querySelectorAll('.task-panel__row-label')].map((node) => node.textContent).join('|') ===
+    gitRowsOk,
+    `The Git rows did not return for a repository: rows ${JSON.stringify(environmentRows().map((row) => row.querySelector('.task-panel__row-label')?.textContent))} / sections ${JSON.stringify([...document.querySelectorAll('.task-panel__section-title')].map((node) => node.textContent))} / rail ${document.querySelector('.task-rail')?.getAttribute('class') ?? 'none'} / panels ${document.querySelectorAll('.task-panel').length} / body ${document.body.className}`
+  )
+  check(
+    environmentRows().map((row) => row.querySelector('.task-panel__row-label')?.textContent).join('|') ===
       'Changes|Commit or Push|Change graph',
     'The repository environment rows changed'
   )
@@ -2994,6 +3030,14 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   passed.push('a picture that cannot be read offers a retry')
   passed.push('the image viewer reveals a picture with a tooltip-only icon')
 
+  // The Images page is a panel page now, and a panel page owns the content row:
+  // it sets the store's desk page, which hides the conversation and its task
+  // rail behind it. Return to the conversation the way the app itself does when
+  // a prompt is sent or another chat is opened.
+  document.querySelector('.tool-panel__tab[data-active] + .tool-panel__tab-close')?.click()
+  if (store.getState().deskPage) store.setState({ deskPage: null })
+  await until(() => !document.querySelector('.image-viewer'), 'The Images page did not close')
+
   // The jump controls float centred on the composer's own axis, directly above
   // the box. They are placed by `.scroll-jumps`, and a stray `}` in the
   // stylesheet once swallowed that whole rule and left the container
@@ -3060,7 +3104,21 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await until(() => !railSection('Background tasks') && !railSection('Subagents'),
     'Switching conversations kept the previous conversation tasks')
   setRailItems(railItems)
-  await until(() => railSection('Background tasks'), 'Returning to the conversation did not restore the running command')
+  // The rail folds itself whenever the docked panel leaves the stage narrow,
+  // and a folded rail unmounts its panel after a moment — so a press on its
+  // toggle is what brings the sections back when the reader returns.
+  await ensureTaskRailOpen()
+  let railSections = []
+  let railRestored = false
+  for (let attempt = 0; attempt < 120 && !railRestored; attempt += 1) {
+    await pause(30)
+    railSections = [...document.querySelectorAll('.task-panel__section-title')].map((node) => node.textContent)
+    railRestored = railSections.includes('Background tasks')
+  }
+  check(
+    railRestored,
+    `Returning to the conversation did not restore the running command: sections ${JSON.stringify(railSections)} / toggles ${JSON.stringify(taskRailToggles().map((node) => node.getAttribute('aria-label')))} / panels ${document.querySelectorAll('.task-panel').length} / rail ${document.querySelector('.task-rail')?.getAttribute('data-open') ?? 'none'} / crumb ${document.querySelector('.titlebar__crumb-current')?.textContent ?? 'none'} / items ${store.getState().items?.length}`
+  )
   const subagentButton = await until(
     () => railSection('Subagents')?.querySelector('.task-panel__task[data-status="running"] button'),
     'Returning to the conversation did not restore the running subagent'
@@ -4846,7 +4904,13 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  assert.equal(passed.length, process.platform === 'win32' ? 90 : 84)
+  if (passed.length !== (process.platform === 'win32' ? 89 : 83)) {
+    console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
+  }
+  // 89 on Windows / 83 elsewhere: the Subagents page retired from the side panel
+  // (a child now opens in the conversation area), so the catalog check it carried
+  // is gone and the remaining rail checks above are the same ones.
+  assert.equal(passed.length, process.platform === 'win32' ? 89 : 83)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })
