@@ -1218,6 +1218,8 @@ const zhCN: Record<string, string> = {
   edits: '处修改',
   'Written to disk.': '已写入磁盘。',
   Back: '返回',
+  'Back to conversation': '返回对话',
+  'This subagent is no longer part of this conversation': '这个子智能体已不在当前对话中',
   match: '匹配',
   'Searching…': '正在搜索…',
   'line': '行',

@@ -259,7 +259,7 @@ carries a preview: the first 16 KB of a tool result's text, no duplicated image
 block, no screenshot over 16 KB, and no child transcript.
 `ToolResultPanel` fetches the rest through `sessions:toolOutputs` when the row is
 opened (not only when "show more" is pressed — a screenshot-only row has no such
-control), and the subagent page asks for the same row when the reader opens a
+control), and the subagent stage asks for the same row when the reader opens a
 task; the store patches the same item (`result`, `details`) so the row fills in
 where it stands. **Rows that open together share one scan**: the store collects
 the ids of a conversation for 40 ms and sends them as one batch, because the
@@ -1902,22 +1902,20 @@ The title bar does not repeat any of it: it keeps the conversation's name and
 the app's actions. A project or branch chip in two places is two things to keep
 in sync, and the one in the header had no room to say what it was.
 
-**The title bar wears the conversation's name and nothing else.** Subagents live
-in the task rail (the 子智能体 section) and in the Subagents page, not beside the
-title: a badge there counted children the rail already listed one line below, and
-it crowded the name of the conversation it belonged to. Both places read the same
-projection — `lib/subagents.ts` (`subagentTasks`, `summarizeSubagents`,
-`subagentPreview`) over the thread's `subagent` tool nodes. Clicking a row uses
-`openSubagentTask` in `App.tsx`: it stores only a session key and a task id, then
-`SubagentPanel` reads the current thread to render `SubagentConversation` on the
-right panel, with the Back control returning to the catalog. `tests/subagents.test.ts`
-guards the projection and `tests/ui-regressions.mjs` drives a catalog row into the
-child conversation against real child processes. Do not add a second summary of
-the same children to the header.
-
-**The subagent catalog is a keyboard list.** Rows carry `data-subagent-row`:
-Up/Down walk them and Home/End jump to the ends, moving focus only — Enter opens
-the child conversation, and each branch's fold button stays a separate control.
+**The title bar wears the conversation's name, and a child's name under it.** A
+subagent lives under its conversation: the task rail's 子智能体 section lists its
+tasks, and a row opens `SubagentStage` in the conversation area — the right
+panel has no subagent page. While a child is open the title bar is the index:
+the conversation name (a button that returns to the thread), then `›` and the
+child's name; the stage's own head keeps only the live reading (status, clock,
+Stop). The stage reads the same projection the rail does —
+`lib/subagents.ts` (`subagentTasks`, `findSubagentTask`, `subagentTaskTool`) over
+the thread's `subagent` tool nodes — and `openSubagentTask` in `App.tsx` stores
+only a session key and a task id. A child belongs to its conversation: switching
+conversations, starting a new chat or opening a desk page closes it.
+`tests/subagents.test.ts` guards the projection and
+`tests/ui-regressions.mjs` drives a rail row into the child stage against real
+child processes.
 
 **A re-projected transcript keeps its ids, because its snapshot is re-parsed on
 every update.** A running child's task carries a freshly parsed `messages` array
@@ -1925,11 +1923,11 @@ each time the main process reports one (`subagent.ts` rebuilds `result.messages`
 on every child `message_end`), so `SubagentConversation`'s projection runs again
 with equal content in a new array. With counter-minted ids every one of those
 projections looked like a different transcript: each turn's React key changed,
-the panel tore the conversation down and rebuilt it, and the child flickered for
+the stage tore the conversation down and rebuilt it, and the child flickered for
 the whole run. `itemsFromMessages` therefore takes `{ idBase }`, which names an
 item by what it is about — a message's timestamp, a tool node's `toolCallId` —
 so equal content keeps equal ids and the transcript stays mounted. Only the
-subagent panel asks for it; everything else keeps the counter ids the live
+subagent stage asks for it; everything else keeps the counter ids the live
 reducer uses. `tests/subagents.test.ts` pins the re-projection, a growing child
 and a truncated window.
 
@@ -2801,13 +2799,14 @@ land on a composer or rail the panel covers. The title bar, the sidebar and the
 panel's own escape routes stay live; restoring or closing the panel releases the
 conversation again.
 
-Files, File changes, Subagents, Swarm, Terminal, Browser and Images are pages,
-not a fixed function tab bar. Selecting a card on the new-tab page turns that tab
-into the chosen page; opening a view elsewhere adds or focuses its page tab.
+Files, File changes, Swarm, Terminal, Browser and Images are pages, not a fixed
+function tab bar. Selecting a card on the new-tab page turns that tab into the
+chosen page; opening a view elsewhere adds or focuses its page tab.
 `Files` and `File changes` are split views: the preview or diff is the page and
 a 236px project tree (Files) or a 220px changed-file list (File changes) sits on
-its right, as MCode's file panel and review panel do. `SubagentPanel` is the Subagents page and owns the right-panel
-instance of `SubagentTree`; the left sidebar does not contain subagent status.
+its right, as MCode's file panel and review panel do. A subagent is not a page:
+the left sidebar does not contain subagent status, and a child opens under its
+conversation in the conversation area.
 The Images page lists at most 1,000 pictures after scanning at most 100,000
 directory entries; a newer image-list request in the same window supersedes
 the previous walk.
@@ -2889,7 +2888,7 @@ Every part of it is a projection, not state:
   the command finishes;
 - subagents show the thread's recent dispatched children through their outcomes
   (`listSubagentTasks`). A row opens the child's live transcript in the
-  Subagents page;
+  conversation area under the title bar's `conversation › child` breadcrumb;
 - progress is the newest todo list the agent sent with `desktop_todo`
   (`lib/plan.ts`), or the checklist of the newest assistant message that
   carries one (ignoring a list shorter than two entries) when the agent never
@@ -3528,9 +3527,10 @@ The delegation contract is part of the generated source, not a renderer concern:
   before the child starts, so ignored constraints cannot be reported as valid.
 - A running or queued task is stopped by the app, not by another tool, because
   the parent turn is blocked inside the tool call: the extension registers
-  `/desktop-subagent-cancel <toolCallId:index>`; the subagent tree and the Subagents page row's stop
-  button sends it through Pi's prompt channel. The id format is the one the UI
-  already derives in `lib/subagents.ts`.
+  `/desktop-subagent-cancel <toolCallId:index>`; the Stop button on the open
+  child's meta line (and the swarm panel's worker row) sends it through Pi's
+  prompt channel. The id format is the one the UI already derives in
+  `lib/subagents.ts`.
 - Named agent presets are Markdown + flat `name: value` frontmatter in
   `~/.pi/agent/agents/*.md` (always read) and `<workspace>/.pi/agents/*.md`
   (only while project trust is on — the same gate as `.pi/mcp.json`). A project
@@ -3560,15 +3560,17 @@ every action. A live process hears the change as `/desktop-computer on|off`.
 Coordinates are pixels in the latest screenshot, not screen points or window
 bounds. Plan Mode blocks the tool, and it is not given to subagents.
 
-`SubagentTree` is a page of the right side panel (`SubagentPanel`), not part of
-the left sidebar. It projects all loaded conversations through `lib/subagents.ts`.
-Child progress lives in the subagent tool's `details.results`; `lib/thread.ts`
-preserves those details from live updates and replayed tool results. Keep
-queued/running/terminal states and timing in those events, not a second store.
-Tree expansion uses the per-conversation `lib/view-state.ts` map. Clicking a
-task row opens its child transcript (`SubagentConversation`), built from the
-`messages` the subagent process recorded in the same details; the Back control
-returns to the catalog.
+Subagents are not a panel page any more: the rail lists the conversation's
+children and a row opens the child in the conversation area (`SubagentStage`),
+with the title bar reading `conversation › child` and the conversation name
+pressing back. Child progress lives in the subagent tool's `details.results`;
+`lib/thread.ts` preserves those details from live updates and replayed tool
+results. Keep queued/running/terminal states and timing in those events, not a
+second store. The stage renders the child's transcript
+(`SubagentConversation`, `variant="main"` — no second back button or identity,
+because the title bar carries both) from the `messages` the subagent process
+recorded in the same details, and its meta line keeps the status, the clock and
+Stop. Swarm's worker detail still uses the panel variant inside `SwarmPanel`.
 
 ## The agent defaults page
 

@@ -539,13 +539,6 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     card.click()
   }
 
-  // Subagents live in the right panel now, behind the browser-like Tools tab.
-  // Open that page through the same navigation a user would use.
-  const openSubagentsPage = async () => {
-    await openToolPage('subagents', 'Subagents')
-    await until(() => document.querySelector('.subagent-panel'), 'Subagents page did not render')
-  }
-
   const modes = []
   const childStates = []
   const offMode = window.pi.runtime.onEvent(({ event }) => {
@@ -1028,57 +1021,61 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     passed.push('background tasks show a quiet live shell command by name and remove it on exit')
 
     await store.getState().newChat()
-    await openSubagentsPage()
     await store.getState().send('UI_TREE_PARENT delegate the two independent checks', [])
-    await until(() => document.querySelectorAll('.subagent-tree__task').length === 2, 'Real child processes did not appear in the right panel', 45000)
-    // The children live in the catalog in the right panel. Its rows carry each
-    // child's status and avatar, and a row opens that child's transcript in the
-    // panel that is already open here. (The title bar carries no subagent badge:
-    // the rail and this panel are the two places a child is reachable.)
-    const avatarSources = (rows) => [...rows].map((row) => row.querySelector('img.subagent-avatar')?.src)
-    const catalogRows = () => document.querySelectorAll('.subagent-tree__task')
-    // The catalog is one keyboard column: the arrows move focus, Enter opens.
-    const catalogRowButtons = () => [...document.querySelectorAll('.subagent-tree__task-row')]
-    catalogRowButtons()[0].focus()
-    catalogRowButtons()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-    await until(
-      () => document.activeElement === catalogRowButtons()[1],
-      'ArrowDown did not move to the next subagent catalog row'
-    )
-    catalogRowButtons()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
-    await until(
-      () => document.activeElement === catalogRowButtons()[0],
-      'ArrowUp did not move to the previous subagent catalog row'
-    )
-    passed.push('the subagent catalog walks with the arrow keys')
+    // A child is the conversation's second level: the rail lists its tasks, a
+    // row opens that child in the conversation area, and the title bar becomes
+    // `conversation › child` — pressing the conversation name returns. The
+    // right panel carries no subagent page any more.
+    const railTasks = () => [...(railSection('Subagents')?.querySelectorAll('.task-panel__task') ?? [])]
+    await until(() => railTasks().length === 2, 'Real child processes did not appear in the task rail', 45000)
     // `data-status` is the row's own contract (the styles and the completion
     // check below read it); the visible summary line only exists once the child
     // has reported something.
     check(
-      [...catalogRows()].every((row) => row.getAttribute('data-status')),
-      'A subagent catalog row did not carry its status'
+      railTasks().every((row) => row.getAttribute('data-status')),
+      'A subagent rail row did not carry its status'
     )
-    const catalogAvatars = avatarSources(catalogRows())
-    check(catalogAvatars.every(Boolean) && new Set(catalogAvatars).size === 2, 'A batch of subagents did not have distinct avatars')
-    catalogRows()[0].querySelector('.subagent-tree__task-row').click()
-    await until(() => document.querySelector('.subagent-conversation'), 'A subagent catalog row did not open the child conversation in the right panel')
-    check(
-      document.querySelector('.subagent-conversation__identity .subagent-avatar')?.src === catalogAvatars[0],
-      'The child conversation header changed its avatar'
+    const avatarSources = (rows) => [...rows].map((row) => row.querySelector('img.subagent-avatar')?.src)
+    const railAvatars = avatarSources(railTasks())
+    check(railAvatars.every(Boolean) && new Set(railAvatars).size === 2, 'A batch of subagents did not have distinct avatars')
+    const firstChildLabel = (railTasks()[0].querySelector('.task-panel__task-label')?.textContent ?? '').trim()
+    railTasks()[0].querySelector('.task-panel__task-line').click()
+    const childStage = await until(
+      () => document.querySelector('.main__body .subagent-conversation'),
+      'A rail row did not open the child in the conversation area'
     )
-    document.querySelector('.subagent-conversation__back')?.click()
-    await until(() => document.querySelector('.subagent-tree'), 'The subagent catalog did not return after the child conversation')
-    passed.push('a subagent catalog row opens a child conversation in the right panel')
-    await store.getState().newChat()
-    check(document.querySelectorAll('.subagent-tree__task').length === 2, 'Switching chats hid live child processes')
-    await until(() => document.querySelectorAll('.subagent-tree__task[data-status="completed"]').length === 2, 'Real child completion did not reach the right panel', 45000)
     check(
-      avatarSources(document.querySelectorAll('.subagent-tree__task')).join('|') === catalogAvatars.join('|'),
+      !childStage.querySelector('.subagent-conversation__identity'),
+      'The conversation area repeated the child identity the title bar carries'
+    )
+    check(document.querySelector('.thread') === null, 'The conversation stayed mounted under its child')
+    const crumbs = await until(
+      () => document.querySelector('.titlebar__crumbs'),
+      'The title bar did not turn into the child breadcrumb'
+    )
+    check(
+      (crumbs.querySelector('.titlebar__crumb-current')?.textContent ?? '').includes(firstChildLabel),
+      'The title bar did not name the open child'
+    )
+    crumbs.querySelector('.titlebar__crumb-back').click()
+    await until(
+      () => document.querySelector('.thread') && !document.querySelector('.subagent-conversation'),
+      'The conversation name did not return to the thread'
+    )
+    check(document.querySelector('.titlebar__crumbs') === null, 'The child breadcrumb stayed after returning')
+    passed.push('a subagent rail row opens the child in the conversation area, and the conversation name returns')
+    await until(
+      () => railTasks().length === 2 && railTasks().every((row) => row.getAttribute('data-status') === 'completed'),
+      'Real child completion did not reach the task rail',
+      45000
+    )
+    check(
+      avatarSources(railTasks()).join('|') === railAvatars.join('|'),
       'Completing a subagent changed its avatar'
     )
     check(childStates.some((states) => states.includes('running')), 'Pi did not publish child startup progress')
     await until(() => Object.values(store.getState().threads).every((thread) => !thread.isStreaming), 'Parent did not settle')
-    passed.push('real Pi subagents stay visible in background in the right panel')
+    passed.push('real Pi subagents stay visible under their conversation in the task rail')
 
   } finally {
     offMode()
@@ -1398,10 +1395,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   passed.push('plan progress stays in the task rail, explains missing updates and recovers confirmed steps')
 
   await store.getState().newChat()
-  await openSubagentsPage()
   const baseThread = store.getState().threads[store.getState().draftId]
-  const owner = 'draft:subagents-A'
-  const other = 'draft:subagents-B'
+  const owner = store.getState().draftId
   const results = [
     { task: 'Inspect repository', status: 'running', activity: 'Running a tool', toolName: 'read', startedAt: Date.now() },
     { task: 'Verify changes', status: 'queued' },
@@ -1413,48 +1408,71 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     status: 'running', details: { mode: 'parallel', results }, timestamp: 2, order: 2
   }
   store.setState((state) => ({
-    activeSessionFile: undefined, draftId: owner, items: [], uiStatuses: [],
+    items: [delegation],
+    uiStatuses: [],
     threads: {
       ...state.threads,
-      [owner]: { ...baseThread, isStreaming: true, items: [delegation], piState: { isStreaming: true, isCompacting: false, sessionName: 'Primary task A' } },
-      [other]: { ...baseThread, items: [] }
+      [owner]: { ...baseThread, isStreaming: true, items: [delegation], piState: { isStreaming: true, isCompacting: false, sessionName: 'Primary task A' } }
     }
   }))
-  const branch = await until(() => document.querySelector(`.subagent-tree__branch[data-session-file="${owner}"]`), 'Subagent tree did not render')
-  check(branch.querySelectorAll('.subagent-tree__task').length === 3, 'Subagent tree lost tasks')
-  check(branch.querySelector('[data-status="running"]') && branch.querySelector('[data-status="queued"]'), 'Subagent states are missing')
-  check([...branch.querySelectorAll('.subagent-tree__task-row')].every((row) => row.getBoundingClientRect().right <= branch.getBoundingClientRect().right + 1), 'Long task labels overflowed the right panel')
+  const railTasks = () => [...(railSection('Subagents')?.querySelectorAll('.task-panel__task') ?? [])]
+  await until(() => railTasks().length === 3, 'The subagent rail rows did not render')
+  check(railTasks().some((row) => row.getAttribute('data-status') === 'running') &&
+    railTasks().some((row) => row.getAttribute('data-status') === 'queued'), 'Subagent states are missing')
+  // Long labels clip inside the rail instead of widening it.
+  const railBox = railSection('Subagents')?.getBoundingClientRect()
+  check(
+    railTasks().every((row) => row.getBoundingClientRect().right <= (railBox?.right ?? 0) + 1),
+    'Long task labels overflowed the task rail'
+  )
+  // Stop lives on the open child's meta line now: the rail is the index and the
+  // conversation area is the reading surface.
   const originalCancelSubagentTask = store.getState().cancelSubagentTask
   const cancelledTasks = []
   store.setState({ cancelSubagentTask: async (taskId, sessionKey) => cancelledTasks.push({ taskId, sessionKey }) })
-  await until(() => branch.querySelectorAll('.subagent-tree__task-stop').length === 2, 'Active tasks did not show stop controls')
-  branch.querySelector('[data-status="running"] .subagent-tree__task-stop').click()
-  check(cancelledTasks.length === 1 && cancelledTasks[0].taskId && cancelledTasks[0].sessionKey === owner, 'The stop control did not cancel its task in the owning conversation')
+  railTasks().find((row) => row.getAttribute('data-status') === 'running')
+    ?.querySelector('.task-panel__task-line')?.click()
+  const runningStage = await until(
+    () => document.querySelector('.main__body .subagent-conversation'),
+    'The running child did not open in the conversation area'
+  )
+  const stop = await until(
+    () => runningStage.querySelector('.subagent-conversation__stop'),
+    'The open child did not offer Stop'
+  )
+  stop.click()
+  check(
+    cancelledTasks.length === 1 && cancelledTasks[0].taskId && cancelledTasks[0].sessionKey === owner,
+    'The stop control did not cancel its task in the owning conversation'
+  )
   store.setState({ cancelSubagentTask: originalCancelSubagentTask })
-  await store.getState().selectSession({ id: other, file: other, cwd: baseThread.status.cwd, preview: 'Another conversation', updatedAt: 1, messageCount: 0 })
-  await pause(50)
-  check(document.querySelector(`.subagent-tree__branch[data-session-file="${owner}"]`) === branch, 'Background subagent tree disappeared')
+  document.querySelector('.titlebar__crumb-back').click()
+  await until(() => document.querySelector('.thread'), 'The running child did not return to its conversation')
   const finalResults = [
     { ...results[0], status: 'completed', output: 'Inspected', finishedAt: Date.now() },
     { ...results[1], status: 'failed', errorMessage: 'Fixture verification failed' },
     { ...results[2], status: 'aborted' }
   ]
-  store.setState((state) => ({ threads: { ...state.threads, [owner]: {
-    ...state.threads[owner], isStreaming: false,
-    items: [{ ...delegation, status: 'ok', details: { mode: 'parallel', results: finalResults } }]
-  } } }))
-  const failedTask = await until(() => branch.querySelector('[data-status="failed"] button'), 'Background task state did not update')
-  check(branch.querySelector('[data-status="completed"]') && branch.querySelector('[data-status="aborted"]'), 'Final child states were lost')
-  failedTask.click()
-  await until(() => document.querySelector('.subagent-conversation')?.textContent.includes('Fixture verification failed'), 'Task conversation did not show the failure')
-  document.querySelector('.subagent-conversation__back').click()
-  const reopenedBranch = await until(() => document.querySelector(`.subagent-tree__branch[data-session-file="${owner}"]`), 'Subagent tree did not return from its conversation')
-  reopenedBranch.querySelector('.subagent-tree__toggle').click()
-  await pause(50)
-  check(reopenedBranch.querySelectorAll('.subagent-tree__task').length === 0, 'Subagent tree did not collapse')
-  reopenedBranch.querySelector('.subagent-tree__toggle').click()
-  await until(() => reopenedBranch.querySelectorAll('.subagent-tree__task').length === 3, 'Subagent tree did not expand')
-  passed.push('right-panel subagents keep their states and results across conversation switches')
+  const finalDelegation = { ...delegation, status: 'ok', details: { mode: 'parallel', results: finalResults } }
+  store.setState((state) => ({
+    items: [finalDelegation],
+    threads: { ...state.threads, [owner]: {
+      ...state.threads[owner], isStreaming: false, items: [finalDelegation]
+    } }
+  }))
+  await until(() => railTasks().some((row) => row.getAttribute('data-status') === 'failed'),
+    'Task states did not update in the rail')
+  check(railTasks().some((row) => row.getAttribute('data-status') === 'completed') &&
+    railTasks().some((row) => row.getAttribute('data-status') === 'aborted'), 'Final child states were lost')
+  railTasks().find((row) => row.getAttribute('data-status') === 'failed')
+    ?.querySelector('.task-panel__task-line')?.click()
+  await until(
+    () => document.querySelector('.main__body .subagent-conversation')?.textContent.includes('Fixture verification failed'),
+    'The child stage did not show the failure'
+  )
+  document.querySelector('.titlebar__crumb-back').click()
+  await until(() => document.querySelector('.thread'), 'The failed child did not return to its conversation')
+  passed.push('subagents keep their states and results under their conversation, and the open child offers Stop')
 
   const content = Array.from({ length: 10000 }, (_, index) => `line ${index}`).join('\n')
   const write = (id, name, text, order) => ({
@@ -2724,7 +2742,16 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     panelToggle()?.click()
   }
   await until(() => document.querySelector('.tool-start'), 'The panel start page did not render')
-  check(document.querySelectorAll('.tool-start .tool-menu__card').length === 9, 'The start page does not list every page')
+  const startTools = [...document.querySelectorAll('.tool-start .tool-menu__card')]
+    .map((node) => node.dataset.tool)
+  check(
+    ['side-chat', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'images']
+      .every((tool) => startTools.includes(tool)),
+    'The start page does not list every page'
+  )
+  // The Subagents page retired: a child opens in the conversation area now, so
+  // the start page must not offer a page that no longer exists.
+  check(!startTools.includes('subagents'), 'The removed Subagents page is still on the start page')
   const filesCard = [...document.querySelectorAll('.tool-start .tool-menu__card')].find((node) => node.textContent?.includes('Files'))
   check(filesCard, 'The start page has no Files entry')
   check(
@@ -3039,7 +3066,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'Returning to the conversation did not restore the running subagent'
   )
   subagentButton.click()
-  await until(() => document.querySelector('.subagent-conversation__identity strong')?.textContent === 'Run the gate',
+  await until(() => document.querySelector('.titlebar__crumb-current .titlebar__title-text')?.textContent === 'Run the gate',
     'The subagent row did not open its own task')
   check(store.getState().draftId === 'draft:task-rail', 'Opening a subagent switched the parent conversation')
   const completedRailItems = railItems.map((item) => item.id === 'rail-sub' ? {
@@ -3058,8 +3085,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await until(() => [...railSection('Subagents').querySelectorAll('.task-panel__task[data-status="completed"]')].some(
     (row) => row.querySelector('.task-panel__task-label')?.textContent === 'Run the gate'
   ), 'The completed subagent disappeared or kept its running status')
-  document.querySelector('.subagent-conversation__back').click()
-  await until(() => !document.querySelector('.subagent-conversation'), 'The subagent detail did not return to the catalog')
+  document.querySelector('.titlebar__crumb-back').click()
+  await until(() => !document.querySelector('.subagent-conversation'), 'The subagent detail did not return to its conversation')
   passed.push('the task rail follows the conversation and subagent rows open live details and retain their outcome')
 
   await openToolPage('files', 'Files')

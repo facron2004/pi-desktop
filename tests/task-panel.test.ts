@@ -213,7 +213,7 @@ test('TaskPanel gates tool derivations behind activeToolsRevision and isolates p
   assert.equal(source.includes('useShallow'), false)
 })
 
-test('extractPlan keeps stable object identity across prose deltas and SubagentPanel avoids state.threads subscriptions', () => {
+test('extractPlan keeps stable object identity across prose deltas and the subagent stage finds its task without subscribing to threads', () => {
   const planMessage: AssistantItem = {
     id: 'a-plan',
     kind: 'assistant',
@@ -239,8 +239,8 @@ test('extractPlan keeps stable object identity across prose deltas and SubagentP
   assert.ok(first)
   assert.equal(second, first, 'unchanged prior plan keeps the same object reference during prose streaming')
 
-  const subagentPanel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/SubagentPanel.tsx'), 'utf8')
-  assert.match(subagentPanel, /state\.threadsToolsRevision/)
-  assert.match(subagentPanel, /subagentCallOf/)
-  assert.equal(/useAppStore\(\s*\(?state\)?\s*=>\s*state\.threads\s*\)/.test(subagentPanel), false)
+  const subagentStage = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/SubagentStage.tsx'), 'utf8')
+  assert.match(subagentStage, /findSubagentTask\(/)
+  assert.match(subagentStage, /subagentTaskTool\(/)
+  assert.equal(/useAppStore\(\s*\(?state\)?\s*=>\s*state\.threads\s*\)/.test(subagentStage), false)
 })

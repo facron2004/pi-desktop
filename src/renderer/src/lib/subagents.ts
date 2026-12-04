@@ -199,6 +199,41 @@ export function subagentTasks(items: readonly ThreadItem[]): SubagentTreeTask[] 
   return subagentCalls(items).flatMap((call) => call.tasks)
 }
 
+/** The child the main stage is showing: one task of one conversation. */
+export interface SubagentSelection {
+  /** The conversation whose transcript carries the delegation row. */
+  sessionKey: string
+  taskId: string
+}
+
+/** One child task of a conversation, by id. */
+export function findSubagentTask(
+  items: readonly ThreadItem[] | undefined,
+  taskId: string
+): SubagentTreeTask | undefined {
+  if (!items) return undefined
+  return subagentTasks(items).find((task) => task.id === taskId)
+}
+
+/**
+ * The delegation tool row that owns a child task.
+ *
+ * A reopened conversation carries the row without the children's transcripts,
+ * so opening one has to find the row before it can ask for the rest.
+ */
+export function subagentTaskTool(
+  items: readonly ThreadItem[] | undefined,
+  taskId: string
+): { toolCallId: string; detailsTruncated: boolean } | undefined {
+  if (!items) return undefined
+  for (const item of items) {
+    if (item.kind !== 'tool' || !item.toolCallId || !isDelegationTool(item.toolName)) continue
+    if (!subagentCallOf(item).tasks.some((task) => task.id === taskId)) continue
+    return { toolCallId: item.toolCallId, detailsTruncated: item.detailsTruncated === true }
+  }
+  return undefined
+}
+
 /** Only a task that still occupies a worker slot is in flight. */
 export function isActiveSubagent(task: SubagentTreeTask): boolean {
   return task.status === 'running' || task.status === 'queued'

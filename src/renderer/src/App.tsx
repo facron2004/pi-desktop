@@ -8,6 +8,9 @@ import {
   useState
 } from 'react'
 import {
+  ArrowLeft,
+  Bot,
+  ChevronRight,
   Download,
   Ellipsis,
   FolderTree,
@@ -32,6 +35,7 @@ import { Welcome } from './components/Welcome'
 import type { SettingsPage } from './components/SettingsDialog'
 import { AppMenuBar } from './components/AppMenuBar'
 import { TaskPanel } from './components/TaskPanel'
+import { SubagentStage } from './components/SubagentStage'
 import { ToolPanel, type ToolPanelView } from './components/ToolPanel'
 import type { LauncherShell } from './components/Launcher'
 import type { TerminalRunRequest } from './components/TerminalPanel'
@@ -66,7 +70,6 @@ const Marketplace = lazy(() => import('./components/Marketplace').then((m) => ({
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
 const BrowserView = lazy(() => import('./components/BrowserView').then((m) => ({ default: m.BrowserView })))
 const ImageViewer = lazy(() => import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })))
-const SubagentPanel = lazy(() => import('./components/SubagentPanel').then((m) => ({ default: m.SubagentPanel })))
 const SwarmPanel = lazy(() => import('./components/SwarmPanel').then((m) => ({ default: m.SwarmPanel })))
 const ShortcutsDialog = lazy(() => import('./components/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })))
 const ExtensionDialog = lazy(() => import('./components/ExtensionDialog').then((m) => ({ default: m.ExtensionDialog })))
@@ -75,7 +78,7 @@ const SessionTreeDialog = lazy(() => import('./components/SessionTreeDialog').th
 const McpDialog = lazy(() => import('./components/McpDialog').then((m) => ({ default: m.McpDialog })))
 const EditProjectDialog = lazy(() => import('./components/EditProjectDialog').then((m) => ({ default: m.EditProjectDialog })))
 
-import type { SubagentSelection } from './components/SubagentPanel'
+import { findSubagentTask, type SubagentSelection } from './lib/subagents'
 
 /** Matches the closing animation in global.css; the panel stays mounted that long. */
 const INSPECTOR_EXIT_MS = 200
@@ -588,23 +591,37 @@ export default function App() {
     openSideChat({ mode: 'open', focus: true })
   }, [changesOpen, closeChanges, openSideChat, panelConcealed, panelView, setDeskPage])
   /**
-   * One child's transcript, opened on the Subagents page of the side panel.
-   * The title badge and the task rail share this door, so neither keeps a
-   * second copy of the selection rules.
+   * One child's transcript, opened in the conversation area.
+   *
+   * The task rail's Subagents rows are the door: a child belongs to the
+   * conversation on screen, so the main stage becomes `conversation › child`
+   * and the title bar carries the way back. A maximized tool panel covers the
+   * conversation, so opening a child restores the stage first.
    */
   const openSubagentTask = useCallback((taskId: string) => {
     setDeskPage(null)
     setSubagentSelection({ sessionKey: activeSessionFile ?? draftId ?? '', taskId })
-    setPanelView('subagents')
-    setChangesOpen(true)
-  }, [activeSessionFile, draftId, setDeskPage])
-  /** The whole subagent catalog, without a child selected. */
-  const openSubagentPanel = useCallback(() => {
-    setDeskPage(null)
+    if (panelMaximized) closeChanges()
+  }, [activeSessionFile, draftId, setDeskPage, panelMaximized, closeChanges])
+  /** The conversation name is the index: pressing it returns to the thread. */
+  const closeSubagentView = useCallback(() => {
     setSubagentSelection(null)
-    setPanelView('subagents')
-    setChangesOpen(true)
-  }, [setDeskPage])
+    // The child's transcript replaced the conversation. The title bar button
+    // that opened this view is gone with it, so hand the keyboard to the
+    // transcript the reader is returning to instead of dropping focus on body.
+    window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.thread')?.focus()
+    })
+  }, [])
+  /**
+   * A child belongs to the conversation it was opened from: switching
+   * conversations, starting a new chat or opening a desk page returns to the
+   * conversation on screen instead of leaving another conversation's child
+   * over a transcript it does not belong to.
+   */
+  useEffect(() => {
+    setSubagentSelection(null)
+  }, [activeSessionFile, draftId, deskPage, workspace?.path])
   /** `Ctrl+\`` and the title bar: show the terminal, or close it if it is up. */
   const toggleTerminal = useCallback(() => {
     setDeskPage(null)
@@ -715,6 +732,23 @@ export default function App() {
     return activeConversationTitle(state.sessions, state.threads, activeSessionFile ?? draftId)
   }, [sessions, threadsMetaVersion, activeSessionFile, draftId, sessionName, hasItems])
   const title = sessionName || conversationTitle || workspace?.name || 'Pi Desktop'
+
+  // While a child is open the title bar is the index: the conversation name,
+  // then the child it opened. The task lives in the owning conversation, which
+  // may be a background one, so it is resolved the same way the stage does.
+  const subagentTask = useAppStore((state) => {
+    if (!subagentSelection) return undefined
+    const activeKey = state.activeSessionFile ?? state.draftId ?? ''
+    const items = subagentSelection.sessionKey === activeKey
+      ? state.items
+      : state.threads[subagentSelection.sessionKey]?.items
+    const direct = findSubagentTask(items, subagentSelection.taskId)
+    if (direct) return direct
+    if (subagentSelection.sessionKey !== activeKey && !state.threads[subagentSelection.sessionKey]) {
+      return findSubagentTask(state.items, subagentSelection.taskId)
+    }
+    return undefined
+  })
 
   const canRename = Boolean(hasItems || activeSessionFile || sessionName)
 
@@ -1170,9 +1204,6 @@ export default function App() {
         case 'open-browser':
           openBrowser()
           break
-        case 'open-subagents':
-          openSubagentPanel()
-          break
         case 'toggle-terminal':
           toggleTerminal()
           break
@@ -1216,7 +1247,6 @@ export default function App() {
     openChanges,
     openFiles,
     openBrowser,
-    openSubagentPanel,
     toggleTerminal,
     handleOpenSessionTree,
     searchConversation,
@@ -1263,7 +1293,6 @@ export default function App() {
         onOpenChanges={openChanges}
         onOpenFiles={openFiles}
         onOpenBrowser={openBrowser}
-        onOpenSubagents={openSubagentPanel}
         onToggleSideChat={toggleSideChat}
         onToggleTerminal={toggleTerminal}
         onOpenSessionTree={handleOpenSessionTree}
@@ -1294,7 +1323,38 @@ export default function App() {
       <main className="main">
         <div className="titlebar drag-region">
           <div className="titlebar__identity">
-            {deskPage ? null : !showThread ? null : renaming ? (
+            {deskPage ? null : !showThread ? null : subagentSelection ? (
+              // One child is open in the stage: the conversation is the index,
+              // and pressing its name returns to the thread. The child itself
+              // is the second level and has no action of its own here.
+              <nav className="titlebar__crumbs no-drag" aria-label={t('Conversation')}>
+                <button
+                  type="button"
+                  className="titlebar__crumb-back"
+                  onClick={closeSubagentView}
+                  title={t('Back to conversation')}
+                  aria-label={t('Back to conversation')}
+                >
+                  <ArrowLeft size={14} aria-hidden="true" />
+                  <span className="titlebar__title-text">{title}</span>
+                </button>
+                {subagentTask ? (
+                  <>
+                    <ChevronRight size={13} className="titlebar__crumb-sep" aria-hidden="true" />
+                    <span
+                      className="titlebar__crumb-current"
+                      aria-current="page"
+                      title={subagentTask.label || subagentTask.task}
+                    >
+                      <Bot size={14} aria-hidden="true" />
+                      <span className="titlebar__title-text">
+                        {subagentTask.label || subagentTask.task}
+                      </span>
+                    </span>
+                  </>
+                ) : null}
+              </nav>
+            ) : renaming ? (
               <input
                 className="titlebar__rename no-drag"
                 value={draft}
@@ -1433,6 +1493,13 @@ export default function App() {
                 )}
               </Suspense>
             </div>
+          ) : subagentSelection ? (
+            // A child replaces the conversation it belongs to: the transcript
+            // is the child's, the rail stays as its index, and the title bar
+            // above carries `conversation › child` with the way back.
+            <ErrorBoundary scope="Subagent" inline>
+              <SubagentStage selection={subagentSelection} onBack={closeSubagentView} />
+            </ErrorBoundary>
           ) : (
             <>
               <ErrorBoundary scope="Conversation" inline>
@@ -1522,8 +1589,6 @@ export default function App() {
             <Suspense fallback={<FeatureLoading />}>
               {panelView === 'side-chat' || panelView === 'terminal' || panelView === 'browser' ? null : panelView === 'images' ? (
                 <ImageViewer request={imageRequest} />
-              ) : panelView === 'subagents' ? (
-                <SubagentPanel selected={subagentSelection} onSelectTask={setSubagentSelection} />
               ) : panelView === 'swarm' ? (
                 <SwarmPanel />
               ) : panelView === 'files' || panelView === 'changes' || panelView === 'review' ? (

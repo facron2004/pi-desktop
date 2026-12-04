@@ -8,7 +8,6 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Bot,
   FileDiff,
   Files,
   GitCompare,
@@ -37,7 +36,7 @@ import { Popover } from './Popover'
  * The pages follow MCode's workspace panel: the header is a strip of
  * fixed-width page tabs, and `+` creates a new "start from here" tab.
  */
-export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'subagents' | 'swarm' | 'terminal' | 'browser' | 'images' | 'start'
+export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'start'
 
 interface ToolTab {
   id: string
@@ -68,7 +67,6 @@ const TABS: {
     description: 'Review the uncommitted changes of the project',
     icon: GitCompare
   },
-  { view: 'subagents', label: 'Subagents', description: 'Subagent tasks and their status', icon: Bot },
   { view: 'swarm', label: 'Swarm', description: 'The worker team of this conversation', icon: Network },
   { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images }
 ]

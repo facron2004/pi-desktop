@@ -535,7 +535,6 @@ export type AppMenuAction =
   | 'open-changes'
   | 'open-files'
   | 'open-browser'
-  | 'open-subagents'
   | 'toggle-terminal'
   | 'session-tree'
   | 'search-conversation'

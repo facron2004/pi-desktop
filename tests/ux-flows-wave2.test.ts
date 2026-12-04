@@ -64,18 +64,21 @@ test('Finding 4: SwarmPanel attaches ResizeObserver after spawn, stops WorkerDet
   assert.match(css, /\.swarm__filter\[aria-pressed='true'\] > span\s*\{\s*color:\s*var\(--text-secondary\);/, 'Active filter count must use --text-secondary for dark WCAG contrast')
 })
 
-test('Finding 5: SubagentConversation renders errors after turns, ticks timer, offers Stop, and SubagentPanel survives draft rekey', () => {
+test('Finding 5: SubagentConversation renders errors after turns, ticks timer, offers Stop, and the subagent stage survives draft rekey', () => {
   const conv = read('src/renderer/src/components/SubagentConversation.tsx')
-  const panel = read('src/renderer/src/components/SubagentPanel.tsx')
+  const stage = read('src/renderer/src/components/SubagentStage.tsx')
   const css = read('src/renderer/src/styles/subagent-conversation.css')
 
   assert.match(conv, /window\.setInterval\(\(\) => setNow\(Date\.now\(\)\), 1000\)/, 'SubagentConversation must tick elapsed duration every 1s while active')
   assert.match(conv, /className="subagent-conversation__stop"[\s\S]{0,160}?onClick=\{onCancel\}/, 'SubagentConversation header must offer Stop for stoppable tasks')
   assert.match(conv, /active \? t\('Waiting for output…'\) : t\('No output yet'\)/, 'Empty non-running tasks must not claim Waiting for output')
   assert.match(conv, /\{task\.errorMessage \? \(\s*<div className="subagent-conversation__error" role="alert">/, 'SubagentConversation must always render task.errorMessage regardless of turns.length')
-  assert.match(panel, /if \(selected\.sessionKey !== activeKey && !state\.threads\[selected\.sessionKey\]\) \{\s*return findTaskInItems\(state\.items, selected\.taskId\)/, 'SubagentDetail must fall back to state.items after draft->file rekey')
-  assert.match(panel, /onCancel=\{/, 'SubagentDetail must wire onCancel to SubagentConversation')
-  assert.equal(/useAppStore\(\s*\(?state\)?\s*=>\s*state\.threads\s*\)/.test(panel), false, 'SubagentPanel must not subscribe directly to state.threads')
+  // The stage is the conversation area's reading of a child now; it resolves
+  // the task the same way the removed panel did, including the draft→file
+  // rekey fallback and the Stop wiring.
+  assert.match(stage, /if \(selection\.sessionKey !== activeKey && !state\.threads\[selection\.sessionKey\]\) \{\s*return findSubagentTask\(state\.items, selection\.taskId\)/, 'SubagentStage must fall back to state.items after draft->file rekey')
+  assert.match(stage, /onCancel=\{/, 'SubagentStage must wire onCancel to SubagentConversation')
+  assert.equal(/useAppStore\(\s*\(?state\)?\s*=>\s*state\.threads\s*\)/.test(stage), false, 'SubagentStage must not subscribe directly to state.threads')
   assert.match(css, /\.subagent-conversation__error\b/, 'subagent-conversation.css must style inline error alert')
   assert.match(css, /\.subagent-conversation__stop\b/, 'subagent-conversation.css must style header stop control')
 })

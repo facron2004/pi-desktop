@@ -152,11 +152,19 @@ const SubagentTurn = memo(function SubagentTurn({
 export function SubagentConversation({
   target,
   onBack,
-  onCancel
+  onCancel,
+  variant = 'panel'
 }: {
   target: SubagentConversationTarget
   onBack: () => void
   onCancel?: () => void
+  /**
+   * `main` is the conversation area's reading of a child: the title bar's
+   * breadcrumb already names the child and carries the way back, so the panel's
+   * own back button and identity line are not drawn a second time. The status,
+   * the clock and Stop stay — they are the live reading, not the label.
+   */
+  variant?: 'panel' | 'main'
 }) {
   const t = useT()
   const task = target.task
@@ -201,16 +209,20 @@ export function SubagentConversation({
   const liveCommentary = items[items.length - 1]?.kind === 'tool'
 
   return (
-    <div className="subagent-conversation">
+    <div className="subagent-conversation" data-variant={variant}>
       <div className="subagent-conversation__head">
-        <button type="button" className="ghost-btn subagent-conversation__back" onClick={onBack}>
-          <ArrowLeft size={13} />
-          {t('Back')}
-        </button>
-        <span className="subagent-conversation__identity">
-          <SubagentAvatar task={task} size={22} />
-          <strong title={task.task}>{task.label || task.task}</strong>
-        </span>
+        {variant === 'main' ? null : (
+          <button type="button" className="ghost-btn subagent-conversation__back" onClick={onBack}>
+            <ArrowLeft size={13} />
+            {t('Back')}
+          </button>
+        )}
+        {variant === 'main' ? null : (
+          <span className="subagent-conversation__identity">
+            <SubagentAvatar task={task} size={22} />
+            <strong title={task.task}>{task.label || task.task}</strong>
+          </span>
+        )}
         <span className="subagent-conversation__meta">
           <span data-status={task.status}>{t(STATUS_LABEL[task.status])}</span>
           {duration !== undefined ? <span>{formatDuration(duration)}</span> : null}

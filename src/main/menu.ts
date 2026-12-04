@@ -53,7 +53,6 @@ export function buildApplicationMenuTemplate(
     action(zh ? '查看更改' : 'Review changes', 'open-changes'),
     action(zh ? '项目文件' : 'Project files', 'open-files'),
     action(zh ? '浏览器' : 'Browser', 'open-browser'),
-    action(zh ? '子代理' : 'Subagents', 'open-subagents'),
     action(zh ? '终端' : 'Terminal', 'toggle-terminal', 'CommandOrControl+`'),
     { type: 'separator' },
     action(zh ? '会话树' : 'Session tree', 'session-tree', 'CommandOrControl+Shift+T'),

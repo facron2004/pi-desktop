@@ -1,0 +1,124 @@
+/*
+ * A child transcript in the conversation area.
+ *
+ * The main conversation is the index: while a child is open the title bar reads
+ * `conversation › child` and the task rail keeps listing the children beside
+ * the reading column. The transcript itself reuses the conversation's own
+ * pieces, so only the frame and the title-bar breadcrumb live here.
+ */
+
+.subagent-stage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The title bar already names the child and carries the way back, so this head
+   is only the live reading — status, clock, Stop — pushed to the right. */
+.subagent-conversation[data-variant='main'] .subagent-conversation__head {
+  justify-content: flex-end;
+  min-height: 30px;
+  padding: 0 var(--sp-6);
+  background: var(--surface-canvas);
+}
+
+/* The child reads at the conversation's own column width, not the panel's. */
+.subagent-conversation[data-variant='main'] .subagent-conversation__body {
+  padding: var(--sp-6) var(--sp-6) var(--sp-8);
+}
+
+.subagent-conversation[data-variant='main'] .subagent-conversation__body > * {
+  width: 100%;
+  max-width: calc(var(--content-w) + 48px);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+/* A task that left the transcript (a branch switch, a rewind) keeps a way
+   back instead of a blank reading column. */
+.subagent-stage--missing {
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  padding: var(--sp-6);
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.subagent-stage--missing p {
+  margin: 0;
+}
+
+/* ---- The title bar's breadcrumb while a child is open ------------------ */
+
+.titlebar__crumbs {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+/* The conversation name is the index: pressing it is the way back, so it keeps
+   the title's ink and weight and only gains the arrow before it. */
+.titlebar__crumb-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  max-width: 340px;
+  padding: 2px var(--sp-2) 2px var(--sp-1);
+  border-radius: var(--r-sm);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.titlebar__crumb-back:hover {
+  background: var(--bg-hover);
+}
+
+.titlebar__crumb-back:focus-visible,
+.titlebar__crumb-current:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.titlebar__crumb-back > svg,
+.titlebar__crumb-current > svg,
+.titlebar__crumb-sep {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.titlebar__crumb-sep {
+  flex: 0 0 auto;
+}
+
+.titlebar__crumb-current {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  max-width: 420px;
+  padding: 2px var(--sp-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.titlebar__crumb-back .titlebar__title-text,
+.titlebar__crumb-current .titlebar__title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .titlebar__crumb-back {
+    transition: none;
+  }
+}
