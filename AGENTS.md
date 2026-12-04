@@ -192,6 +192,38 @@ What that buys, and what it costs:
   `Markdown` would, straight from the text; closing the fence swaps in the
   parsed block with identical markup. Mermaid fences stay on the Markdown path
   because they become a diagram rather than a code block.
+- **Three more tails have the same shape, and each one is drawn only when that
+  is what Markdown would draw.** A GFM table and a four-space indented block
+  have no blank line inside them either, so `parseOpenTableTail` and
+  `indentedTailPage` draw them from the text (`OpenTableBlock`, a `<pre>`), and
+  a tight **bullet** list is split at a top-level item so only the item being
+  written is re-parsed. The refusals are the contract: an **ordered** list is
+  never cut (CommonMark ignores a later item's number, so a chunk that starts at
+  the next item cannot know what to print — models write `1.` for every item and
+  the list restarted at 1 mid-answer), a nested item is never cut (its
+  indentation means nothing in a chunk of its own), and a table stays on the
+  Markdown path when a cell holds anything Markdown would interpret (emphasis,
+  links, code spans, raw HTML, entities, escaped pipes) or when GFM would not
+  call it a table (the separator row must have the header's width; a line that
+  opens another block ends the table instead of becoming a cell; a row is padded
+  or trimmed to the header's width). Cells carry the `align` attribute the
+  parsed path emits, not an inline style — `.md th, .md td { text-align: left }`
+  overrides the attribute, so a style would show right-aligned columns while
+  streaming and left-aligned ones once the block settled.
+- **A fast tail is a streaming shape, not an answer shape.** The split leaves
+  the last block in the tail whether the answer is running or settled, so the
+  table and indented paths are gated on the block still growing (`revealing`):
+  a settled reply goes back through `Markdown`, which parses a table's inline
+  markup and draws a long indented block whole instead of keeping only its last
+  page. The phone gates the same way and passes `streaming` down from the
+  message: every phone message goes through that component, so a fast path
+  applied to a finished answer would be its final rendering.
+- **A tail cache is valid for the string it was built from.** The four shapes
+  keep their parse (the fence's opener, the table's finished rows, the indented
+  page) and reuse it only when the new tail is the old one plus an append: head,
+  a middle sample and tail are compared, and an equal-length tail must be the
+  same string. "Same first bytes and same last bytes" once served one table's
+  rows for another table of the same length, and a closed fence for an open one.
 - **A provider that dumps a paragraph in one delta must not paint it in one
   frame.** `StreamingText` keeps a presentation-only cursor (`useRevealedText`
   + `lib/streaming-reveal.ts`) that advances the visible prefix toward the
@@ -450,6 +482,52 @@ snapping. Under `prefers-reduced-motion` the dot and halo hold still at their
 resting ink. `tests/ui-regressions.mjs` holds the dot on the live summary, the
 retry status and the streaming thinking row, the halo on a running command row,
 and that a settled summary and thinking row carry neither.
+
+**The flat column mounts a page.** The listing no longer walks the library on
+every turn, so painting it became the expensive half: the single list mounted
+every conversation, and each row subscribes to the store, so one streaming frame
+paid for 6 000 rows. `windowSessions` in `lib/sidebar-view.ts` mounts the first
+40 and keeps the conversation on screen plus any row waiting for the reader — the
+same bargain a project list already made by stopping at five. A filter is the
+match list now, not an exemption: the same page (and five per project) stays
+mounted and "Show more" reaches a hit past it, which is also how a search hit
+deeper than a project's preview is reached. Archived groups in that column share
+the page. Consequences to keep: the keyboard column (`data-sidebar-row`) and
+Home/End walk the mounted page, not the whole library, so a row past the page is
+reached through "Show more" — the project rows have always worked that way; the
+active row is appended in DOM order after the page rather than at its sorted
+position, which is what keeps the reveal finding it; and the control is only
+drawn when the window actually hides something (`windowSessions().hidden`), so a
+column whose kept rows already cover it does not offer to reveal nothing.
+`tests/sidebar-view.test.ts` holds the count, `tests/run.mjs` lists it.
+
+**A long source file mounts a page too.** `CodeSnippet` mounts
+`CODE_LINE_PAGE` (400) lines and grows by a page per "Show more"
+(`lib/code-window.ts`, `codeLineLimit`), including when the reader jumps to a
+line past the page — a jump sets the window through that line and each extra
+page adds to it, not to the bare page number, or the control did nothing for
+the first fifteen clicks after a jump into a long file. Highlighting waits until
+the window covers the whole file (`shouldHighlight = !windowed`), and a page the
+reader opened survives the text arriving in pieces. The viewer's find bar mounts
+the whole file while it is open, because its search walks rendered lines; that is
+why the window only grows while one file is on screen, and closing find must not
+collapse it back to the first page and throw away the reader's place
+(`FileViewer` keeps `revealed.through`). `tests/code-window.test.ts` holds the
+arithmetic.
+
+**A command log pages by the count it already has.** `splitLog` walking every
+line to know how many the page hides was 4.7 ms of the 100 000-line log it was
+paging; `BashItem.outputLines` keeps `countLines(output)` as deltas arrive
+(`lineCountAfterAppend`) and `splitLog(text, page, knownTotal)` stops at the page
+boundary. The count is only an optimization: a hint that runs out before the
+page is ignored, and one that is larger than the real text cannot hide it — so
+**every write of `output` goes through `withBashOutput`** (the final result
+replacing the streamed text, an appended error, "Cancelled"), because a count
+that drifts from the text makes the page's hidden-line label wrong. The streaming
+deltas keep it incrementally; a replay that never wrote it falls back to
+`countLines`. `tests/conversation-helpers.test.ts` holds the append rule to
+`countLines` and the hinted page to the full scan; `tests/thread.test.ts` holds
+the rewrite.
 
 **Every kind of work wears its own glyph, one drawing per call.**
 `lib/tool-icons.ts` is the one icon registry: `toolIconOf(toolName, tone, args)`

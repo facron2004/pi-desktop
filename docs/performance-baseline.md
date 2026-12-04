@@ -48,6 +48,13 @@ under load, which is why the gate holds counts where a count exists.
 | the phone's home refresh, 24 projects | 26 requests, every project listed twice | **1 request, each project listed once** | `tests/remote-access.test.ts` |
 | the phone's first connection, 24 projects | the same 26 requests, in the background | **2 requests** (`/api/status` + `/api/home`) | `tests/remote-app.test.ts` |
 | resolving 6 000 paths on the renderer's thread | 8.2 s | **21 ms** | 390x |
+| a wholly rewritten file's line diff, 4 000 lines | 3.1 s, then nothing | **5.7 ms**, the replacement | 540x |
+| a 4 000-line diff that keeps every fifth line | 1.8 s | **10.7 ms**, same 3 200/3 200 | 160x |
+| the flat conversation column, 6 000 rows | every row mounted, and a filter mounted every match | **the first 40**, plus the one on screen | 150x |
+| opening a long source file, 8 000 lines | every line mounted | **the first 400**, until Show more | 23x |
+| an open command log, 100 000 lines, one page | walks the whole log | **stops at the page** | 485x |
+| a streamed tight list, 1 200 items / 95 KB | 2 769 ms re-parsed | **156 ms**, tail stays one item | 18x |
+| a streamed indented code block, 800 lines | 169 ms re-parsed | **4 ms**, drawn as text | 44x |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
 the sections below say what each one protects and why it was built.
@@ -382,6 +389,56 @@ gives up; a tool's diff is only computed while its panel is open, and the review
 page aligns **one** file at a time. So the freeze is one second, not one per
 changed file.
 
+A wholesale rewrite never enters that budget. Myers is quadratic in the edit,
+and two files with nothing in common measured **3 065 ms at 4 000 lines**
+(about 8 s at 8 000) before the budget
+cut them off and the pane showed nothing. `linearReplacement` answers that
+shape in one pass over the lines — every old line removed, every new line
+added, which is the Myers result when no content line is shared:
+
+| wholly rewritten file | Myers | linear replacement |
+| --- | --- | --- |
+| 4 000 lines, nothing in common | **3 065 ms**, then a blank pane | **5.7 ms**, 4 000 removed and 4 000 added |
+| 8 000 lines, nothing in common | ~8 s, then a blank pane | **5.3 ms** |
+
+That is about **540×** at 4 000 lines. A 5 ms budget cannot finish the Myers
+alignment, so `tests/diff-fold.test.ts` holds the contract as a count: the
+rewrite is not degraded, and it reports 4 000 added and 4 000 removed. Blank
+lines shared by both sides stay on that path (they are noise, not an
+alignment — a rewrite that keeps thousands of braces is still drawn as a
+replacement, and the pane's counts then come from that pass, not from git's).
+
+A file that **keeps** some lines, when those lines are unique on both sides,
+does not enter Myers either. The kept lines are anchors: the longest run of
+them that stays in order on both sides is the common subsequence, and each
+region between two anchors is aligned on its own. A region with no line in
+common is the replacement above. A 4 000-line file that kept every fifth line
+measured **1 754 ms** in Myers (3 200 added, 3 200 removed) and **10.7 ms**
+through the anchors — about **160×** — with the same counts, and the kept
+lines still sit on their old and new line numbers. The 5 ms budget holds that
+too. What still degrades is a large file whose lines are all repeated, so
+nothing is an anchor: that rotation is Myers, and the budget still cuts it off.
+
+**The fast passes run second.** Myers goes first, on a 60 ms leash: the common
+shape — a big file with a few edits — is Myers' best case, because its own
+common prefix/suffix trim leaves only the edit, and it answered in **7.5 ms at
+46 000 lines** where the two linear passes made that shape 6–7× slower when
+they ran first (21.7 ms at 20 000, 52 ms at 46 000 — a synchronous cost on the
+renderer thread that the pane did not have before they existed). Only when
+Myers cannot finish does the linear work run, so a rewrite pays a 60 ms leash
+it used to pay a 1 s freeze for, and a one-line change pays what it always
+paid. The leash is also what keeps a *moved* line honest: one unique line in a
+2 001-line file used to be an anchor set of one, which split the file around
+it and reported 1 000 added and 1 000 removed where git counted 1 and 1; Myers
+answers that shape in a millisecond, and the anchor walk now refuses a set that
+covers under a twentieth of the region it would split.
+
+Rows keep their line ending. A CRLF file's lines end `\r\n`, and the `\r` is
+part of what "Copy this hunk" writes back; the linear passes briefly stripped
+it, which made `git apply` reject the patch on a rewritten CRLF file and made
+the two halves of one diff disagree about the same line. `visibleLine` removes
+only the `\n`.
+
 ## The phone client
 
 The remote server sends at most `MAX_REMOTE_MESSAGES` (100) messages, and the
@@ -511,6 +568,120 @@ and it is what the gate holds: the split has to stay at least 2.5x cheaper
 than a whole-answer re-parse, so a lost checkpoint (a tail that grows with
 the answer) turns the gate red instead of making the reader watch the answer
 stutter.
+
+**A tight list is not one growing tail.** Items with no blank line between
+them used to stay in the tail, because cutting a list looked like two lists
+and a numbered one restarted at 1. A new top-level item is proof the previous
+one has ended, and the finished items can leave the tail. A loose list (a blank
+line between items) is still one block. A 1 200-item tight list, 95 KB, fed
+across 60 frames, cost **2 769 ms** when every frame re-parsed the list so far
+and **156 ms** when finished items stayed parsed — **18×** over the whole
+stream, **38×** on the last frame — and the tail stayed one item (161
+characters). Consecutive chunks of the same list share a margin so the seam is
+not a paragraph gap. `tests/streaming-markdown.test.ts` holds the tail bound
+and the loose-list rule.
+
+**Only a bullet list is cut.** An ordered list's numbers are not its markers':
+CommonMark ignores a later item's number and renders it from where the list
+started, so a chunk beginning at the next item cannot know what number to
+print. Models write `1.` for every item often enough that the first cut made a
+list restart at 1 mid-answer, so the whole ordered list stays in the tail. A
+nested item is not cut either: its indentation means nothing in a chunk of its
+own, so it would render one level out. Both refusals are pinned in
+`tests/streaming-markdown.test.ts`; the cost is that those two shapes keep
+re-parsing their growing tail, which is what every list paid before.
+
+**A long quotation is the same shape.** Quoted paragraphs separated by a
+blank line used to stay one tail until a line that was not a quote arrived,
+so the quotation so far was re-parsed on every frame. A finished next quoted
+line proves the paragraph before it has ended; the `>` keeps the bar, and
+the next chunk is still a quote. A partial `>` stays in the tail. 200 quoted
+paragraphs, 43 KB, across 40 frames: **700 ms** re-parsing the quote so far,
+**75 ms** with finished paragraphs left parsed — **9×** over the stream and
+**20×** on the last frame. The tail was one paragraph (217 characters).
+Adjacent quotes share a margin so the bar does not open a gap. The same test
+file holds the tail and that a finished quote is not left behind.
+
+**A table has no blank line to split on, so it was the whole tail.** Every
+frame re-parsed every finished row through react-markdown. Once the separator
+row has ended, the tail is drawn as a table directly: finished rows stay
+mounted and only the cell being typed is new. An 80-row table streamed a few
+characters at a time cost **1 071 ms** that way and **25 ms** on the direct
+table — **43×** over the stream, **45×** on the last chunk. Drawing it still
+split every finished row on each character. A 4 000-row table (79 KB) cost
+**1.04 ms** to parse again and **0.031 ms** to extend the cell being typed —
+**34×** — and the finished rows stay the same array.
+`tests/streaming-markdown.test.ts` holds that, and that a new row is appended
+instead of rebuilding the ones above it.
+
+**A table is only drawn directly when that is the table Markdown would draw.**
+The fast path draws cells as text, so a tail stays on the Markdown path when a
+cell holds something Markdown would interpret — emphasis, a link, a code span,
+raw HTML, an entity, an escaped pipe — and when GFM would not call it a table:
+the separator row must have the header's width, and a line that opens another
+block (`#`, `-`, `>`, a fence) ends the table instead of becoming a cell. A
+row is padded or trimmed to the header's width, exactly as GFM does, so a cell
+still being typed does not change the column count. Cells are drawn with the
+`align` attribute the parsed path emits rather than an inline style, because
+`.md th, .md td { text-align: left }` overrides the attribute — an inline
+style would have shown right-aligned columns while streaming and left-aligned
+ones after the block settled. The shape tests are in
+`tests/streaming-markdown.test.ts`.
+
+**Indented code is literal too.** A block written with four spaces has no
+fence, and a blank line inside it does not end it, so the ordinary split left
+the whole block in the tail. It is now drawn as a `<pre>` once the tail is
+long enough to be worth leaving Markdown — the same idea as an open fence.
+800 lines, about 20 KB, across 40 frames: **169 ms** through react-markdown
+and **4 ms** as text, **44×** over the stream and **69×** on the last frame.
+A long block only keeps its last page on screen while it is still being
+written. Stripping all 40 000 lines again took **5.0 ms**; extending the
+line being typed, and leaving the page as it was, took **0.009 ms** —
+about **530×**. A short tail, or a line that is not indented, stays on the
+Markdown path. The same test file holds the stripped indent, the page, and
+that refusal.
+
+**The last block of a settled reply is still in the tail, and it is parsed.**
+The split leaves the block that has no boundary after it in the tail whether
+the answer is streaming or finished, so the table and indented fast paths are
+gated on the block still growing. A settled reply goes back through
+react-markdown — which is what drew it before this work — so a table's inline
+markup is parsed, and a long indented block is drawn whole instead of keeping
+only its last page. The cost is one parse of that last block when the answer
+settles.
+
+**An open fence is not scanned again while it only grows.** The closer is a
+line of its own, so a chunk that does not contain one cannot close the block.
+An 80 000-line log, about 1.4 MB, took **2.3 ms** to re-scan and **0.58 ms**
+to extend — about **4×**. The block still draws its text; what dropped is the
+scan. A real closing line still ends the fast path.
+`tests/streaming-markdown.test.ts` holds the extended code and that close.
+
+**The phone takes the same tails, while the answer is growing.** Its reply
+component splits like the desktop, but the live tail still went through
+react-markdown, so an open fence, a table or an indented block was parsed again
+on every update. `streamingTailFastPath` names those three shapes, and the
+phone draws them directly while the answer streams — a streaming log shows its
+last page, because that is the part still being written; a diagram fence stays
+on Markdown. A settled message is drawn through Markdown like any other, for
+the same reason the desktop gates those two paths: on the phone every message
+goes through this component, so a fast path applied to a finished answer would
+be its final rendering. The same test names each shape and refuses a mermaid
+fence. The log it draws is the last page only: splitting a 20 000-line log into
+a string per line took **0.49 ms** a chunk, and walking back to the 120th
+newline took **0.007 ms** — about **69×** — so a long stream does not allocate
+the lines it will not show. `tests/conversation-helpers.test.ts` holds that
+tail.
+
+**A streamed tail's cache is only valid for the string it was built from.**
+The four shapes keep the parse they made — the fence's opener, the table's
+finished rows, the indented block's stripped page — and each is reused only
+when the new tail is literally the old one plus an append: the head, a middle
+sample and the tail are compared, and an equal-length tail has to be the same
+string. A heuristic that accepted "same first bytes and same last bytes" served
+one table's rows for another table of the same length, and a closed fence for
+an open one; the middle sample is what a caller replacing text in place would
+have to keep unchanged by coincidence.
 
 **The phone client parses the tail, not the whole answer.** The phone
 renders a growing answer through its own markdown component, which memoizes on
@@ -1121,6 +1292,47 @@ read the conversation after every settled turn. Its prompt is bounded — the
 transcript is clipped to 26 000 characters (the opening request and the newest
 turns), about 6 500 tokens — so that cost is linear in the turns, not
 quadratic, and the read it needs is cheap now.
+
+### The flat column mounts a page
+
+The listing of 6 000 conversations is no longer the slow part. Painting them
+was. Workspace grouping already stops at five conversations per project; the
+single list mounted every row, and each row subscribes to the store, so a
+streaming frame paid for the whole library. `windowSessions` mounts the first
+40 — a screenful — and keeps the conversation on screen and any row that is
+waiting, the same way a project list keeps the active chat above "Show more".
+A filter used to drop that page and mount every match, so one letter in the
+sidebar field painted the library again. The matches are the list now: the
+same 40 (and five per project) stay mounted, and "Show more" reaches a hit
+past the first page. Archived groups in that column use the same page.
+
+The count is the gate (`tests/sidebar-view.test.ts`): 6 000 conversations
+mount 40, and the one that must stay is the 41st, not a second copy of a row
+already on the page. Rendering the row markup alone measured **86 ms for
+6 000 rows against 0.9 ms for 40** (about 90×, and the rows themselves are
+150× fewer). The real row is heavier than that markup, because of the store
+subscription, so the ratio the reader feels is the count.
+
+A long source file was the same shape. The viewer mounted a span per line,
+and a file past the highlighter's limit was turned into that many spans of
+HTML as well. Markup for 8 000 lines took **111 ms**; 200 lines took **2.4 ms**
+(about **46×**). The viewer now mounts the first 400, grows to a line the
+reader jumped to, and leaves highlighting until the page covers the file.
+Search still mounts the rest, because a hit has to be on screen.
+`tests/code-window.test.ts` holds the page.
+
+### An open command log counts its new lines only
+
+`splitLog` counted every line of the output in order to know how many the
+page was hiding. A command that is still printing does that on every chunk,
+and the chunk is a few lines on the end of a log that is already huge.
+100 000 lines (about 1.1 MB) took **4.7 ms** to page that way and **0.01 ms**
+when the count was already known — about **485×** — and the visible page was
+the same 200 lines. The running command keeps the count on the node
+(`outputLines`), adding only the newlines in the chunk that just arrived.
+Opening a finished command still counts once, when its body is actually
+shown. `tests/conversation-helpers.test.ts` holds the append rule to
+`countLines`, and the hinted page to the full scan.
 
 ### The change graph's read
 

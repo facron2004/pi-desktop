@@ -294,6 +294,24 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
    * the checks then report the number they read).
    */
   const settleBox = async (element, timeout = 1000) => {
+    // An element that mounts with an entrance animation reports that
+    // animation's first frame — `pop` starts at `scale(0.985)`, so a 248px card
+    // measures 244px — and on a loaded machine two consecutive samples can both
+    // land there, which made this return a size taken mid-animation. Wait for
+    // the element's own finite animations; an endless one (a breathing dot) is
+    // filtered out rather than waited on.
+    const animations = typeof element.getAnimations === 'function'
+      ? element.getAnimations({ subtree: false }).filter((animation) => {
+          const timing = animation.effect?.getComputedTiming?.()
+          return !timing || Number.isFinite(timing.endTime)
+        })
+      : []
+    if (animations.length > 0) {
+      await Promise.race([
+        Promise.all(animations.map((animation) => animation.finished.catch(() => undefined))),
+        new Promise((resolve) => setTimeout(resolve, timeout))
+      ])
+    }
     const started = performance.now()
     let previous = -1
     while (performance.now() - started < timeout) {
