@@ -1792,6 +1792,32 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       getComputedStyle(inlineCode).borderTopWidth === '0px',
     'Inline code grew back into a bordered badge'
   )
+  // An inline file reference is a Codex link, not a mono code mark: the shared
+  // language tile, the file's name with its line, an always-on underline and
+  // the whole path in the tooltip.
+  const fileRef = outputText.querySelector('.md-file-link')
+  check(Boolean(fileRef), 'A file reference did not render as an inline link')
+  check(
+    fileRef?.textContent.includes('Markdown.tsx (line 42)'),
+    `The file reference label is not Codex-shaped (${fileRef?.textContent})`
+  )
+  check(
+    fileRef?.title.includes('src/renderer/src/components/Markdown.tsx:42'),
+    'The file reference lost its full path tooltip'
+  )
+  check(
+    Boolean(fileRef?.querySelector('.file-icon svg')),
+    'The file reference lost its language badge'
+  )
+  const refLabel = fileRef?.querySelector('.md-file-link__label')
+  check(
+    refLabel && getComputedStyle(refLabel).textDecorationLine.includes('underline'),
+    'The file reference is not underlined at rest'
+  )
+  check(
+    fileRef && getComputedStyle(fileRef).fontSize === getComputedStyle(outputParagraph).fontSize,
+    'The file reference does not read at the reply size'
+  )
   const codeBlock = outputText.querySelector('.code-block')
   check(codeBlock && codeBlock.getBoundingClientRect().width <= outputBox.width + 1, 'A code block widened the reply')
   check(document.documentElement.scrollWidth <= innerWidth + 1, 'The Markdown fixture overflowed the window')

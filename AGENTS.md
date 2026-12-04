@@ -452,6 +452,19 @@ Codex numbers themselves (21px line box, 14px paragraph gap, 6px borderless
 inline chip, zero-radius ruled table, right-aligned declared column) in either
 theme.
 
+**An inline file reference is one file vocabulary, not a second code mark.** A
+backtick span that names a file (or `path:line`) becomes `md-file-link`: the
+same `FileIcon` language tile every tree, search and preview row wears, the
+file's own name and `(line N)` set in the reply's prose type, and a solid
+underline at rest, because Codex renders a reference as part of the sentence.
+The full reference stays in the title — the label has no room for the directory
+— and the click still opens the file at that line in the Inspector (`Alt` opens
+Changes instead). A reference without a line keeps its path as the label.
+`tests/ux-visual-wave2.test.ts` holds the stylesheet and the label expression;
+`tests/ui-regressions.mjs` measures the painted result (the badge, the
+`Markdown.tsx (line 42)` label, the full path in the tooltip, an underline at
+rest and reply-size text).
+
 **A conversation leaves as Markdown through the same projection.** The File
 menu's *Export as Markdown…* (and the launcher's matching entry, and the
 `export-md` app command) call `exportSessionMarkdown`, which wraps

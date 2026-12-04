@@ -397,6 +397,34 @@ test('a folded turn keeps one verb-phrase caption instead of its tool rows', () 
   assert.match(thread, /turn\.tools\.length > 0 && !processVisible \? <TurnActivity tools=\{turn\.tools\} \/> : null/)
 })
 
+test('an inline file reference wears the shared language badge and reads as a Codex link', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const link = extractBlock(globalCss, '.md-file-link {')
+  assert.match(link, /color:\s*var\(--accent-text\);/)
+  // The label is prose, not a mono code mark: Codex renders a reference as
+  // part of the sentence, with the tile carrying the only code face.
+  assert.match(link, /font-family:\s*inherit;/)
+  assert.match(link, /font-size:\s*inherit;/)
+  assert.match(link, /align-items:\s*baseline;/)
+  assert.match(extractBlock(globalCss, '.md-file-link__badge {'), /align-self:\s*center;/)
+  const label = extractBlock(globalCss, '.md-file-link__label {')
+  assert.match(label, /text-decoration:\s*underline;/)
+  assert.match(label, /text-underline-offset:\s*2px;/)
+  assert.match(label, /text-decoration-color:\s*color-mix\(in srgb, var\(--accent-text\) 70%, transparent\);/)
+  assert.match(
+    extractBlock(globalCss, '.md-file-link:is(:hover, :focus-visible, :active) .md-file-link__label {'),
+    /text-decoration-color:\s*currentColor;/
+  )
+
+  // One file vocabulary: the reference uses the same `FileIcon` tile as the
+  // tree, search and preview, and its tooltip keeps the whole reference.
+  const markdown = read('src/renderer/src/components/Markdown.tsx')
+  assert.match(markdown, /<FileIcon name=\{ref\.path\} size=\{14\} className="md-file-link__badge" \/>/)
+  assert.match(markdown, /const label = ref\.line \? `\$\{fileName\} \(line \$\{ref\.line\}\)` : raw/)
+  assert.match(markdown, /title=\{raw\}/)
+  assert.doesNotMatch(markdown, /FileCode2/)
+})
+
 test('the project and conversation action menus run at the compact menu density', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
   // These two menus hang beside the row they act on; at the generic popover's
