@@ -833,6 +833,14 @@ and the row's fork/copy actions instead of stopping on every row;
 `lib/tree-nav.ts` decides what a key means, and
 `tests/session-tree.test.ts` pins it without a renderer.
 
+**A leaf row's chevron slot is decoration, not a button.** Every row reserves
+the slot so the titles keep their indent, but a leaf has nothing to expand. It
+used to be a `disabled` button whose only child was the dot, which the
+accessibility probe counted as an unnamed control; it is now a non-interactive
+`aria-hidden` span, and only a row with children carries a real button with an
+accessible name, `aria-expanded` and the open/closed rotate.
+`tests/session-tree.test.ts` holds the two shapes.
+
 ## The sidebar is a list, not a switch
 
 A project row in the sidebar **only expands and collapses** its conversations. It
@@ -3859,6 +3867,23 @@ sidebar — a conversation that is not mounted has nothing to scroll.
   the same words in `title` and `aria-label`, so the tooltip explains what the
   icon does. Do not solve the wrap by shrinking the font or abbreviating the
   wording.
+- **A pointer target is at least 24×24 CSS pixels.** WCAG 2.5.8's floor is 24 in
+  both axes (the spacing alternative belongs to smaller targets, not larger
+  ones); the dense chrome had several under it. The project chip's folder/X
+  glyph owns a 24px box — its 11px drawing still centres, and the chip gives it
+  the left padding so the icon keeps its place — and the chip's name button
+  stretches to the chip's height instead of ending at its 18.57px line box. The
+  sidebar's project icon control is 24×24 over the 20px drawing. A diff row is
+  24px tall (`--leading-diff: 2` at the 12px code size) so every line-number
+  link is a 24px target, and the floating hunk actions are `height: 24px`.
+  `tests/ux-targets-wave5.test.ts` holds those numbers.
+  `output/audit/check-ux-wave5.mjs` walks the main view, the launcher, every
+  settings page, the session tree, the shortcut list, search, the desk pages,
+  every tool-panel page, the side chat and the model picker at 100% and 125%
+  text scale, and also measures unnamed/unlabeled controls, dangling ARIA,
+  unnamed listboxes and horizontal overflow: before the target fix it read 2
+  crowded targets in the main surface and 58 in the review pages, and every
+  layer now reads zero.
 - `HoverTip` replaces the OS `title` bubble for the whole window. It stays down
   while a control's **own** popup is open (`aria-expanded` plus `aria-haspopup`,
   or anywhere inside `.popover-wrap[data-open='true']`), because the open menu

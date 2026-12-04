@@ -150,7 +150,7 @@
   color: var(--text-faint);
 }
 
-.session-tree__chevron:disabled {
+.session-tree__chevron--leaf {
   cursor: default;
   opacity: 0.7;
 }
@@ -163,7 +163,7 @@ transition: transform var(--dur-fast) var(--ease);
   transform: rotate(90deg);
 }
 
-.session-tree__chevron:hover:not(:disabled) {
+.session-tree__chevron:not(.session-tree__chevron--leaf):hover {
   background: var(--bg-active);
   color: var(--text);
 }

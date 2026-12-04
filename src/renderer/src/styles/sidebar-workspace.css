@@ -63,18 +63,20 @@
    of folding the list. It sits over the icon the row already draws. */
 .project__icon-wrap {
   position: absolute;
-  left: var(--sp-3);
+  /* A 24px control centered on the row's 20px icon: the hit area reaches the
+     WCAG 2.5.8 floor without moving the icon. */
+  left: calc(var(--sp-3) - 2px);
   top: 0;
   height: 100%;
-  width: 20px;
+  width: 24px;
   display: grid;
   place-items: center;
   z-index: 1;
 }
 
 .project__icon-control {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: none;
   border-radius: var(--r-sm);

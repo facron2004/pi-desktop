@@ -5184,6 +5184,29 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   cursor: default;
 }
 
+/*
+ * Both chip controls are pointer targets, and WCAG 2.5.8 puts the floor at
+ * 24x24: the folder/X glyph used to be a 13px box and the name only its
+ * 18.57px line. The glyph now owns a 24px box (its 11px drawing still centers
+ * in it) and the chip gives it the left padding, so the icon keeps its place
+ * and the chip stays the same width. The name stretches to the chip's height.
+ */
+.session-bar__item.project-chip,
+.composer__top-selectors .project-chip,
+.welcome__top-selectors .project-chip {
+  padding-left: 0;
+  gap: 0;
+}
+
+.project-chip__glyph {
+  width: 24px;
+  height: 24px;
+}
+
+.project-chip__label {
+  align-self: stretch;
+}
+
 .project-chip__remove {
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);

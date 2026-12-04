@@ -36,6 +36,10 @@ transition: opacity var(--dur-fast) var(--ease);
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
+  box-sizing: border-box;
+  /* A hunk action is a pointer target: 24px is the WCAG 2.5.8 floor, and the
+     floating bar is the only way to copy or revert the hunk. */
+  height: 24px;
   padding: 1px var(--sp-2);
   border: 1px solid var(--border-soft);
   border-radius: var(--r-sm);

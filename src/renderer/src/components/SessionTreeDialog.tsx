@@ -69,29 +69,25 @@ const SessionTreeRow = memo(function SessionTreeRow({
       data-flash={isFlashing || undefined}
       style={{ paddingLeft: 10 + row.depth * 16 }}
     >
-      <button
-        type="button"
-        className="session-tree__chevron"
-        data-open={row.childrenOpen || undefined}
-        disabled={!row.hasChildren}
-        aria-expanded={row.hasChildren ? row.childrenOpen : undefined}
-        aria-label={
-          row.hasChildren
-            ? row.childrenOpen
-              ? t('Collapse this branch')
-              : t('Expand this branch')
-            : undefined
-        }
-        onClick={() => {
-          if (row.hasChildren) onToggle(row.id)
-        }}
-      >
-        {row.hasChildren ? (
+      {row.hasChildren ? (
+        <button
+          type="button"
+          className="session-tree__chevron"
+          data-open={row.childrenOpen || undefined}
+          aria-expanded={row.childrenOpen}
+          aria-label={row.childrenOpen ? t('Collapse this branch') : t('Expand this branch')}
+          onClick={() => onToggle(row.id)}
+        >
           <ChevronRight size={12} />
-        ) : (
+        </button>
+      ) : (
+        // A leaf has nothing to expand. The slot is drawn so the rows keep
+        // their indent, but a disabled button there was an unnamed control in
+        // the accessibility tree — the dot is decoration, not an action.
+        <span className="session-tree__chevron session-tree__chevron--leaf" aria-hidden="true">
           <span className="session-tree__dot" />
-        )}
-      </button>
+        </span>
+      )}
       <span className="session-tree__title" title={row.prompt ?? row.title}>
         {row.title}
       </span>

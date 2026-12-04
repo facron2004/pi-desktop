@@ -176,7 +176,16 @@ test('Finding 10: CommitDetailDialog, CommitHistoryDialog, SessionTreeDialog, an
   assert.match(history, /insertIntoComposer\(`commit \$\{selectedCommit\.hash\}/, 'Add to context must insert a commit reference into the composer')
   assert.doesNotMatch(history, /commit-history-float/, 'the change graph no longer renders the old float list')
 
-  assert.match(tree, /aria-expanded=\{row\.hasChildren \? row\.childrenOpen : undefined\}/, 'SessionTreeDialog branch chevrons must declare aria-expanded')
+  assert.match(
+    tree,
+    /row\.hasChildren \? \(\s*<button[\s\S]{0,400}?aria-expanded=\{row\.childrenOpen\}/,
+    'SessionTreeDialog branch chevrons must declare aria-expanded'
+  )
+  assert.match(
+    tree,
+    /session-tree__chevron session-tree__chevron--leaf" aria-hidden="true"/,
+    'a leaf row must draw a decorative slot instead of a disabled button'
+  )
   assert.match(tree, /const busyForking = forking !== null/, 'SessionTreeDialog must track busyForking across all rows')
   assert.match(tree, /useDialogFocus\(dialogRef, requestClose\)/, 'SessionTreeDialog must guard Escape while forking')
   assert.match(tree, /disabled=\{state\.status === 'loading' \|\| busyForking\}/, 'SessionTreeDialog Refresh must disable while forking')

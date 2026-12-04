@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 5 指针可达性与覆盖面审计
+
+Wave 4 合入之后，这一轮先做了一遍覆盖面审计：主界面、启动器、11 个设置页、会话树、快捷键表、搜索、两个桌面页、8 个工具面板页、侧边对话与模型选择器，共 32 个界面，在默认窗口和 125% 字号下都量未命名控件、未标注字段、悬空 ARIA、重名 id、未命名 listbox、隐藏焦点、指针目标尺寸与横向溢出。审计发现两处真实问题并已修掉。
+
+- **每个可交互目标的指针尺寸至少 24×24**（WCAG 2.5.8）：项目 chip 的文件夹/X 原先是 13×13 的盒子，chip 名字按钮只有 18.57px 行高，侧栏项目图标控件是 20×20，diff 的 hunk 操作 23px 高、行号链接在 22px 的行里。现在 chip 的 glyph 拥有 24px 盒子（11px 图标仍居中，chip 让出左内边距，图标位置与总宽都不变），名字按钮撑满 chip 的 24px 高度，侧栏图标控件 24×24 罩住原 20px 图标，`--leading-diff` 从 1.8 提到 2（12px 代码即 24px 行高，行号链接达标），浮层 hunk 操作固定 24px。新增 `tests/ux-targets-wave5.test.ts` 钉住这些数值。
+- **会话树的叶子行不再画一个禁用按钮**：叶子没有可展开的内容，原先把 chevron 渲染成 `disabled` 按钮，只有装饰性圆点，于是成为无障碍树里的未命名控件。现在叶子槽位是无交互的 `aria-hidden` span，只有有子节点的行才是带名称与 `aria-expanded` 的按钮；`tests/session-tree.test.ts` 覆盖两种形状，`check-a11y` 的 `sessionTree.counts.unnamed` 由 1 变 0。
+- **审计结果**：修复前只有指针目标不合格——主界面 2 处（并出现在每个背景层里）、Changes/Review 页 58 处；修复后 32 个界面在两种字号下全部为 0，其余检查（未命名控件、标签、ARIA 引用、重名 id、listbox 语义、隐藏焦点、横向溢出）也全部为 0。审计脚本是 `output/audit/check-ux-wave5.mjs`（工作区临时脚本，不提交）。
+- **工程**：新增 `tests/ux-targets-wave5.test.ts` 并登记到 `tests/run.mjs`，`tests/session-tree.test.ts` 增补叶子行断言，`tests/ux-flows-wave2.test.ts` 的旧断言改为新结构；AGENTS.md 的 Style 与 session tree 两节记录指针目标与叶子槽位的规则。本版验证：typecheck 通过、lint 0 error / 29 warning、2 255 项单元测试（2 248 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过、Wave 5 审计 32 / 32 界面为 0。
+
 ## 未发布 · UX Wave 4 合入
 
 UX Wave 4 此前已在 `ux/wave4-integrated` 完成并测试，但一直没有进入主线；本版把它合入，并补上一条列表交互规则（指针不动时不得抢走键盘高亮）。覆盖对话、终端、浏览器、图片查看器、设置、启动与持久化，全部是行为修复，没有协议变化。

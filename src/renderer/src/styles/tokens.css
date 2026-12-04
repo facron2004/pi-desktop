@@ -245,7 +245,9 @@
   --leading-reading: 1.625;
   --leading-composer: calc(22.75px * var(--font-scale, 1));
   --leading-code: var(--leading-code-block);
-  --leading-diff: 1.8;
+  /* A diff line is also a pointer target (its line-number link), so its line
+     box is 24px at the 12px code size — the WCAG 2.5.8 floor. */
+  --leading-diff: 2;
   /* Per-role line heights from MCode's type styles. */
   --leading-assist: calc(16px * var(--font-scale, 1));
   --leading-small: calc(18.57px * var(--font-scale, 1));

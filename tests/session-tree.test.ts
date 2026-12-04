@@ -289,3 +289,32 @@ test('the tree filter clears on Escape before the dialog closes', () => {
   const settings = read('src/renderer/src/components/SettingsDialog.tsx')
   assert.match(settings, /data-escape-clears=""/, 'the settings search does not claim Escape')
 })
+
+/**
+ * A leaf row has nothing to expand.
+ *
+ * The chevron slot is drawn on every row so the titles keep their indent, but
+ * a leaf used to render it as a `disabled` button whose only child is the
+ * decorative dot — an unnamed control in the accessibility tree (the probe in
+ * `output/audit/check-a11y.mjs` read `sessionTree.counts.unnamed: 1`). A leaf
+ * gets a non-interactive, `aria-hidden` span instead; only a row with children
+ * carries a real button with an accessible name and `aria-expanded`.
+ */
+test('a leaf row draws its chevron as decoration, not as a disabled button', () => {
+  const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const dialog = read('src/renderer/src/components/SessionTreeDialog.tsx')
+  assert.match(
+    dialog,
+    /row\.hasChildren \? \(\s*<button[\s\S]{0,400}?aria-expanded=\{row\.childrenOpen\}[\s\S]{0,300}?aria-label=\{row\.childrenOpen \? t\('Collapse this branch'\) : t\('Expand this branch'\)\}/,
+    'an expandable row does not carry its own name and expanded state'
+  )
+  assert.match(
+    dialog,
+    /session-tree__chevron session-tree__chevron--leaf" aria-hidden="true"/,
+    'a leaf row still renders an interactive chevron'
+  )
+  assert.doesNotMatch(dialog, /disabled=\{!row\.hasChildren\}/, 'a leaf chevron is a disabled button again')
+  const css = read('src/renderer/src/styles/session-tree.css')
+  assert.match(css, /\.session-tree__chevron--leaf \{\s*cursor: default;/, 'the leaf slot is not styled as decoration')
+  assert.doesNotMatch(css, /\.session-tree__chevron:disabled/, 'the stylesheet still has a disabled-chevron rule')
+})
