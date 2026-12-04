@@ -8,7 +8,8 @@ import {
   formatExactTokens,
   formatSessionTimestamp,
   formatTokens,
-  formatUsageTokens
+  formatUsageTokens,
+  isToday
 } from '../src/renderer/src/lib/format'
 import { sortModelsByRecency } from '../src/renderer/src/lib/model-recency'
 import type { ModelInfo } from '../src/shared/types'
@@ -373,4 +374,13 @@ test('formatClock keeps today short and dates older messages', () => {
   // Within the year the date stays compact; an older year is spelled out.
   assert.ok(!formatClock(at(12), now).includes('2026'))
   assert.ok(formatClock(new Date(2025, 10, 12, 10, 46).getTime(), now).includes('2025'))
+})
+
+test('isToday is a calendar-day test, not a 24-hour window', () => {
+  const justAfterMidnight = new Date(2026, 10, 13, 0, 30)
+  assert.equal(isToday(new Date(2026, 10, 13, 0, 1).getTime(), justAfterMidnight), true)
+  assert.equal(isToday(new Date(2026, 10, 12, 23, 59).getTime(), justAfterMidnight), false)
+  assert.equal(isToday(new Date(2026, 10, 13).getTime(), justAfterMidnight), true)
+  assert.equal(isToday(undefined, justAfterMidnight), false)
+  assert.equal(isToday(Number.NaN, justAfterMidnight), false)
 })

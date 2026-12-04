@@ -444,6 +444,25 @@ test('the reader\'s message is Codex\'s compact neutral bubble', () => {
   assert.match(text, /line-height: var\(--leading-user\);/)
 })
 
+test('a session turn opens with a quiet, right-aligned moment', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const stamp = extractBlock(globalCss, '.turn__stamp {')
+  assert.match(stamp, /text-align:\s*end;/)
+  assert.match(stamp, /font-size:\s*var\(--text-assist\);/)
+  assert.match(stamp, /color:\s*var\(--text-tertiary\);/)
+  assert.match(stamp, /font-variant-numeric:\s*tabular-nums;/)
+
+  // Only a session turn (one that owns a prompt) has a stamp; a round that
+  // continues the same run has none, and today is a calendar-day test.
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  assert.match(thread, /className="turn__stamp"/)
+  assert.match(thread, /\{turn\.user && stampClock \?/)
+  assert.match(thread, /t\('Today'\)/)
+  assert.match(thread, /isToday\(turn\.user\.timestamp\)/)
+  const format = read('src/renderer/src/lib/format.ts')
+  assert.match(format, /export function isToday\(/)
+})
+
 test('the project and conversation action menus run at the compact menu density', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
   // These two menus hang beside the row they act on; at the generic popover's

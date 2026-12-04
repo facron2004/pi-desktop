@@ -1656,6 +1656,32 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   userActions.style.pointerEvents = ''
   passed.push('message copy and edit actions stay reachable under the bubble')
 
+  // A session turn opens with its own moment, the way Codex marks a run:
+  // right-aligned "Today HH:mm", quiet assist ink, directly above the prompt.
+  // The long-lived stream fixture is stamped 1970, so the day prefix needs a
+  // turn whose moment is actually today.
+  const stampNow = Date.now()
+  showStream('draft:stamp', [
+    { ...streamItems[0], id: 'stamp-user', timestamp: stampNow },
+    { ...streamItems[3], id: 'stamp-reply', timestamp: stampNow + 500, blocks: [{ type: 'text', text: 'STAMP_OK' }] }
+  ], { ...streamRun, durationMs: 500 })
+  await until(() => streamBody()?.textContent.includes('STAMP_OK'), 'The date-stamp fixture did not render')
+  const turnStamp = await until(() => document.querySelector('.turn__stamp'), 'The turn has no date stamp')
+  check(
+    turnStamp.textContent.trim().startsWith('Today '),
+    `The turn stamp does not say Today (${turnStamp.textContent})`
+  )
+  const stampStyle = getComputedStyle(turnStamp)
+  check(['end', 'right'].includes(stampStyle.textAlign), `The turn stamp is not right-aligned (${stampStyle.textAlign})`)
+  check(stampStyle.fontSize === '12px', `The turn stamp is not assist text (${stampStyle.fontSize})`)
+  check(
+    turnStamp.nextElementSibling?.classList.contains('user-msg'),
+    'The turn stamp does not sit directly above its prompt'
+  )
+  showStream('draft:stream-a')
+  await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the stamp audit')
+  passed.push('a session turn opens with its own right-aligned moment')
+
   // A reply has its own copy control, and it copies the answer's Markdown —
   // not the painted text and not the progress commentary above the tool calls.
   const replyCopy = await until(
@@ -4718,7 +4744,7 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  assert.equal(passed.length, process.platform === 'win32' ? 89 : 83)
+  assert.equal(passed.length, process.platform === 'win32' ? 90 : 84)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

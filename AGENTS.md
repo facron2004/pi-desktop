@@ -435,6 +435,17 @@ radius, the fixed-gray surface, the 18px line box and the 456px cap). The cap
 belongs to the bubble, not to the message column: an image strip may still use
 the reading width.
 
+**A session turn opens with its own moment.** `ThreadTurnView` renders a
+`turn__stamp` above the prompt: right-aligned `Today 16:39` for a turn from
+today (a calendar-day test, `isToday` in `lib/format.ts`, not a 24-hour
+window), and the dated `formatClock` for an older turn. It is the transcript's
+only day marker, so it stays quiet — `--text-assist` in tertiary ink with no
+rule above it — and a round that continues the same run (`roundBreak`, no user
+message) carries none. `tests/ux-visual-wave2.test.ts` holds the declarations
+and the guard; `tests/ui-regressions.mjs` measures the painted stamp (right
+edge, the `Today ` prefix, 12px, directly above the prompt) and
+`tests/renderer-utils.test.ts` holds the calendar-day boundary.
+
 **The answer's Markdown is spaced by the reply's own column, not by the shared
 `.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
 for `.assistant__text .md` only, so a reply reads as one document instead of a
