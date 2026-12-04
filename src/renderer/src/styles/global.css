@@ -10952,6 +10952,12 @@ button:focus-visible,
   min-height: 0;
 }
 
+/* A folded changed-files column gives the diff the whole page; the bar's toggle
+   is the way back, so the column itself never disappears for good. */
+.change-workspace[data-files='closed'] .change-workspace__files {
+  display: none;
+}
+
 /* The changed-file column stays beside the diff at every panel width: the page
    is read as pick-on-the-right, read-on-the-left. A narrow panel shrinks the
    column (`min(220px, 45%)`) rather than stacking it under the diff, which

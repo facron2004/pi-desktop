@@ -324,6 +324,24 @@ test('#80-1..5: --accent-text token, split diff scroll, overlay dialog focus, tr
     /@container tool-panel \(max-width: 560px\)/,
     'the changed-files column was stacked under the diff again'
   )
+  // The column also folds away from the bar, and the same control brings it
+  // back: the diff gets the whole page without losing the door to the list.
+  const reviewView = read('src/renderer/src/components/ReviewView.tsx')
+  assert.match(
+    reviewView,
+    /aria-label=\{t\(filesOpen \? 'Hide file tree' : 'Show file tree'\)\}/,
+    'the review bar has no fold control for the changed-files column'
+  )
+  assert.match(
+    reviewView,
+    /data-files=\{filesOpen \? 'open' : 'closed'\}/,
+    'the review page does not carry the folded column state'
+  )
+  assert.match(
+    globalCss,
+    /\.change-workspace\[data-files='closed'\] \.change-workspace__files \{\s*display: none;/,
+    'a folded changed-files column is still painted'
+  )
   assert.match(globalCss, /\.tool-panel__resizer:focus-visible::after \{\s*background: var\(--accent\);/)
   assert.match(globalCss, /\.tool-panel__resizer:focus-visible \{\s*outline: none;/)
   assert.match(globalCss, /\.tool-panel--overlay:focus:not\(:focus-visible\) \{\s*outline: none;/)

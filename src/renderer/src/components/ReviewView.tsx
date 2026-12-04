@@ -10,6 +10,8 @@ import {
   GitCommit,
   MessageSquarePlus,
   Minus,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -119,6 +121,9 @@ export function ReviewView({
   const [diffs, setDiffs] = useState<Record<string, DiffState>>({})
   const [refreshing, setRefreshing] = useState(false)
   const [revertTarget, setRevertTarget] = useState<{ file: string; root: string } | null>(null)
+  // The changed-files column folds away when the reader wants the diff on the
+  // whole page; the toggle in the bar is the way back.
+  const [filesOpen, setFilesOpen] = useState(true)
   const [expandAll, setExpandAll] = useState<boolean | undefined>(undefined)
   // The read that is running or was last asked for, per path. The object is its
   // own token: a read that finishes after a newer one started must not paint,
@@ -403,6 +408,21 @@ export function ReviewView({
               {totals.removed ? <span data-kind="del">−{totals.removed}</span> : null}
             </span>
             <div className="review__actions">
+              {/* The changed-files column folds away so the diff owns the whole
+                  page. It is a toggle, not a one-way action: the same button
+                  brings the list back, and the state lives with the page. */}
+              {git && !git.clean ? (
+                <button
+                  className="icon-btn"
+                  type="button"
+                  onClick={() => setFilesOpen((open) => !open)}
+                  aria-label={t(filesOpen ? 'Hide file tree' : 'Show file tree')}
+                  title={t(filesOpen ? 'Hide file tree' : 'Show file tree')}
+                  aria-pressed={filesOpen}
+                >
+                  {filesOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                </button>
+              ) : null}
               <button
                 className="icon-btn"
                 onClick={() => {
@@ -513,7 +533,7 @@ export function ReviewView({
           <p className="review__empty-hint">{t('Everything is committed.')}</p>
         </div>
       ) : (
-        <div className="change-workspace">
+        <div className="change-workspace" data-files={filesOpen ? 'open' : 'closed'}>
           <div className="change-workspace__main">
             {selectedFile ? (
               <ReviewFileDetail
