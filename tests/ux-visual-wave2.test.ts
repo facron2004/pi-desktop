@@ -293,15 +293,28 @@ test('FileChangeSummary header wraps cleanly via CSS without crushing titles', (
   assert.match(extractBlock(streamCss, '.file-changes__review {'), /white-space:\s*nowrap;/)
 })
 
-test('assistant Markdown keeps nested lists, tables and inline code compact', () => {
+test('assistant Markdown follows the Codex reading rhythm, ruled tables and chip-like inline code', () => {
   const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  const tokensCss = read('src/renderer/src/styles/tokens.css')
   const nestedList = extractBlock(streamCss, '.assistant__text .md li > ul,')
   assert.match(nestedList, /margin:\s*var\(--sp-1\) 0 var\(--sp-2\);/)
   assert.match(extractBlock(streamCss, '.assistant__text .md li > :last-child {'), /margin-bottom:\s*0;/)
 
+  // Codex sets the reply's line box at 1.5× its size and opens a full em
+  // between blocks: tight lines inside a paragraph, air between them.
+  assert.match(tokensCss, /--leading-chat:\s*calc\(21px \* var\(--font-scale, 1\)\);/)
+  assert.match(extractBlock(streamCss, '.assistant__text .md > p {'), /margin:\s*0 0 1em;/)
+  const lists = extractBlock(streamCss, '.assistant__text .md ul,')
+  assert.match(lists, /margin:\s*0 0 0\.5em;/)
+  assert.match(lists, /padding-left:\s*1\.5em;/)
+  assert.match(extractBlock(streamCss, '.assistant__text .md li {'), /margin:\s*0;/)
+
+  // A reply table is ruled rows on the canvas, not a framed card: no outer
+  // box, no header fill, no vertical grid — one strong rule under the header
+  // and one hairline under each row, and the author's alignment kept.
   const table = extractBlock(streamCss, '.assistant__text .md table {')
-  assert.match(table, /border:\s*1px solid var\(--border-subtle\);/)
-  assert.match(table, /border-radius:\s*var\(--r-md\);/)
+  assert.match(table, /border:\s*0;/)
+  assert.match(table, /border-radius:\s*0;/)
   assert.match(table, /border-collapse:\s*separate;/)
   assert.match(table, /overflow-x:\s*auto;/)
 
@@ -327,14 +340,26 @@ test('assistant Markdown keeps nested lists, tables and inline code compact', ()
   assert.match(extractBlock(globalCss, '.md td {\n  line-height'), /overflow-wrap:\s*break-word;/)
 
   const cells = extractBlock(streamCss, '.assistant__text .md th,')
-  assert.match(cells, /padding:\s*var\(--sp-2\) var\(--sp-3\);/)
-  assert.match(cells, /border-right:\s*1px solid var\(--border-subtle\);/)
+  assert.match(cells, /padding:\s*var\(--sp-3\) var\(--sp-5\) var\(--sp-3\) 0;/)
+  assert.match(cells, /border:\s*0;/)
   assert.match(cells, /border-bottom:\s*1px solid var\(--border-subtle\);/)
-  assert.match(extractBlock(streamCss, '.assistant__text .md tbody tr:last-child td {'), /border-bottom:\s*0;/)
+  assert.doesNotMatch(cells, /border-right/, 'a ruled table has no vertical grid')
+  assert.match(extractBlock(streamCss, '.assistant__text .md th {'), /border-bottom:\s*1px solid var\(--border-default\);/)
+  const aligned = extractBlock(streamCss, ".assistant__text .md th[align='right'],")
+  assert.match(aligned, /text-align:\s*right;/)
+  assert.match(
+    extractBlock(streamCss, '.assistant__text .md tbody tr:last-child td {'),
+    /border-bottom:\s*0;/
+  )
 
   const inlineCode = extractBlock(streamCss, '.assistant__text .md :not(pre) > code {')
-  assert.match(inlineCode, /padding:\s*1px var\(--sp-1\);/)
+  assert.match(inlineCode, /padding:\s*1px var\(--sp-2\);/)
+  assert.match(inlineCode, /border:\s*0;/)
   assert.match(inlineCode, /background:\s*var\(--surface-sunken\);/)
+
+  const quote = extractBlock(streamCss, '.assistant__text .md blockquote {')
+  assert.match(quote, /padding:\s*var\(--sp-1\) 0 var\(--sp-1\) 1\.5em;/)
+  assert.match(quote, /color:\s*inherit;/)
 })
 
 test('the project and conversation action menus run at the compact menu density', () => {

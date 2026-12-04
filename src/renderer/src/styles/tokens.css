@@ -245,7 +245,9 @@
   /* 14 × 1.6, the leading StepCode's body text carries; MCode's 21px was 1.5. */
   --leading-body: calc(22.4px * var(--font-scale, 1));
   --leading-large: calc(24.89px * var(--font-scale, 1));
-  --leading-chat: calc(22.75px * var(--font-scale, 1));
+  /* Codex's reply leading is 14 × 1.5; the reply's own block gap carries the
+     air instead of the line box. */
+  --leading-chat: calc(21px * var(--font-scale, 1));
   --leading-dialog: calc(28px * var(--font-scale, 1));
   --leading-hero: calc(35px * var(--font-scale, 1));
   --leading-empty-title: calc(26px * var(--font-scale, 1));

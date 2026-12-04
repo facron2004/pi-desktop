@@ -1693,9 +1693,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   }
   passed.push('a reply can be copied as Markdown from its own row')
 
-  // A representative answer keeps the reading column compact: nested lists do
-  // not inherit a paragraph-sized tail, tables use a quiet frame, and inline
-  // code stays a mark rather than a badge.
+  // A representative answer keeps Codex's reading rhythm: 1.5 leading inside
+  // a paragraph, a full em between blocks, ruled tables without a frame, and
+  // inline code as a soft chip rather than a bordered badge.
   const outputStyleReply = [
     '# Output style audit',
     '',
@@ -1714,9 +1714,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     // A prose first column is what exposed the old rule: `width: 100%` plus a
     // pinned first column gave that sentence nearly the whole width and stacked
     // the short column one character per line.
-    '| 改动 | 收益 |',
-    '| --- | --- |',
-    '| competitorDailyChangeUniqueIndex 收进已有的 runStoreMigrationOnce（唯一索引持久存在，去重纯属冗余） | 启动 1190ms → 1370ms |',
+    '| 改动 | 收益 | 升幅 |',
+    '| --- | --- | ---: |',
+    '| competitorDailyChangeUniqueIndex 收进已有的 runStoreMigrationOnce（唯一索引持久存在，去重纯属冗余） | 启动 1190ms → 1370ms | 15% |',
     '',
     '```ts',
     "const answer = 'a deliberately long line that should scroll inside the code block instead of widening the conversation'",
@@ -1732,6 +1732,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   const outputBox = outputText.getBoundingClientRect()
   check(outputBox.width <= 740, `The reply reading column grew to ${Math.round(outputBox.width)}px`)
+  const outputParagraph = outputText.querySelector('.md p')
+  check(
+    getComputedStyle(outputParagraph).lineHeight === '21px',
+    `The reply line box is ${getComputedStyle(outputParagraph).lineHeight}, not Codex's 21px`
+  )
+  check(
+    getComputedStyle(outputParagraph).marginBottom === '14px',
+    `The reply paragraph gap is ${getComputedStyle(outputParagraph).marginBottom}, not one em`
+  )
   const nestedList = outputText.querySelector('li ul')
   check(nestedList, 'The nested list fixture is missing')
   check(
@@ -1740,9 +1749,19 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   const table = outputText.querySelector('table')
   const tableStyle = getComputedStyle(table)
-  check(tableStyle.borderRadius === '10px', 'The reply table lost its quiet rounded frame')
+  check(tableStyle.borderRadius === '0px', 'The reply table grew a rounded frame')
+  check(tableStyle.borderTopWidth === '0px', 'The reply table grew an outer box')
   check(tableStyle.borderCollapse === 'separate', 'The reply table returned to the heavy grid')
-  check(getComputedStyle(table.querySelector('td')).paddingLeft === '8px', 'The reply table cells are not compact')
+  const firstCell = table.querySelector('td')
+  check(
+    getComputedStyle(firstCell).paddingLeft === '0px' &&
+      getComputedStyle(firstCell).paddingRight === '16px',
+    'The reply table cells do not sit on the reading column with an open column gap'
+  )
+  check(
+    getComputedStyle(table.querySelector('th')).backgroundColor === 'rgba(0, 0, 0, 0)',
+    'The reply table header grew a filled bar'
+  )
   // A table takes the width of its data, not of the column, and its short column
   // keeps enough room to read: the old pinned first column starved it.
   const tableBox = table.getBoundingClientRect()
@@ -1754,21 +1773,31 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const proseColumns = [...proseTable.querySelectorAll('th')]
     .map((cell) => Math.round(cell.getBoundingClientRect().width))
   check(
-    proseColumns.length === 2 && proseColumns[1] >= 48,
+    proseColumns.length === 3 && proseColumns[1] >= 48,
     `A prose table starved its second column (${proseColumns.join('/')}px)`
+  )
+  // The right-aligned column keeps the alignment the Markdown author wrote.
+  check(
+    getComputedStyle(proseTable.querySelectorAll('th')[2]).textAlign === 'right',
+    'A right-aligned Markdown column rendered left-aligned'
   )
   check(
     proseTable.getBoundingClientRect().width <= outputBox.width + 1,
     'A prose table overflowed the reading column'
   )
   const inlineCode = outputText.querySelector('p code')
-  check(inlineCode && getComputedStyle(inlineCode).paddingLeft === '4px', 'Inline code grew back into a wide badge')
+  check(
+    inlineCode &&
+      getComputedStyle(inlineCode).paddingLeft === '6px' &&
+      getComputedStyle(inlineCode).borderTopWidth === '0px',
+    'Inline code grew back into a bordered badge'
+  )
   const codeBlock = outputText.querySelector('.code-block')
   check(codeBlock && codeBlock.getBoundingClientRect().width <= outputBox.width + 1, 'A code block widened the reply')
   check(document.documentElement.scrollWidth <= innerWidth + 1, 'The Markdown fixture overflowed the window')
   showStream('draft:stream-a')
   await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the style audit')
-  passed.push('assistant Markdown keeps compact nested lists, quiet tables and bounded code blocks')
+  passed.push('assistant Markdown keeps the Codex rhythm, ruled tables and chip-like inline code')
 
   // The File menu carries the Markdown export beside the HTML one, so the
   // capability is not launcher-only.

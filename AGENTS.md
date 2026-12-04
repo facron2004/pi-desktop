@@ -416,21 +416,31 @@ this button.
 **The answer's Markdown is spaced by the reply's own column, not by the shared
 `.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
 for `.assistant__text .md` only, so a reply reads as one document instead of a
-stack of panels: a nested list continues the item above it (`li > ul` / `li > ol`
-take `--sp-1` above and `--sp-2` below, and a list that ends its item adds no
-tail), a reply table carries its own frame — a 1px `--border-subtle` outline, an
-`--r-md` radius, `border-collapse: separate` and horizontal scroll on the table,
-`--sp-2`/`--sp-3` cells that keep only the separators they need, one
-`--surface-sunken` head — inline code stays a `1px`/`--sp-1` mark instead of the
-generic badge, and a quote keeps its `--sp-4` inset. Fenced code is deliberately
-excluded: `.code-block` already owns its surface, and a long line scrolls inside
-it instead of widening the reading column. `tests/ux-visual-wave2.test.ts` holds
-each declaration; `tests/ui-regressions.mjs` measures the painted result (a
-representative answer inside 740px, the nested list's tail, the table's 10px
-radius and 8px cell padding, the inline mark's 4px padding, a code block no wider
-than the column, and no window overflow), and
-`output/audit/check-output-style.mjs` re-measured it in dark at 900×800 and light
-at 1480×940.
+stack of panels, and it follows Codex's reading rhythm: the reply's line box is
+`--leading-chat` at 1.5× the chat size (21px), a paragraph opens the next block
+by a full em, and a list or quote closes at half an em. A nested list continues
+the item above it (`li > ul` / `li > ol` take `--sp-1` above and `--sp-2` below,
+and a list that ends its item adds no tail). A reply table is ruled rows on the
+canvas, not a framed card: no outer border, radius, header fill or vertical
+grid, one `--border-default` rule under the header and one `--border-subtle`
+hairline under each row, `--sp-3`/`--sp-5` cells that keep the first column at
+the text edge, and the alignment the Markdown author wrote (`align` from GFM)
+instead of the blanket left-aligned cell — a numeric column reads right-aligned
+because the table declares it. Inline code is a soft chip, not a bordered
+badge: `1px`/`--sp-2` padding, no border, `--surface-sunken` behind it. A quote
+keeps a `1.5em` inset and the reply's own ink rather than a muted colour.
+Fenced code is deliberately excluded: `.code-block` already owns its surface,
+and a long line scrolls inside it instead of widening the reading column.
+`tests/ux-visual-wave2.test.ts` holds each declaration; `tests/ui-regressions.mjs`
+measures the painted result (a representative answer inside 740px, the 21px line
+box and 14px paragraph gap, the nested list's tail, a table with no radius or
+outer border and a right-aligned declared column, the inline chip's 6px padding
+with no border, a code block no wider than the column, and no window overflow);
+`output/audit/check-output-style.mjs` re-measured the surface in dark at 900×800
+and light at 1480×940, and `output/audit/check-codex-prose.mjs` reports the
+Codex numbers themselves (21px line box, 14px paragraph gap, 6px borderless
+inline chip, zero-radius ruled table, right-aligned declared column) in either
+theme.
 
 **A conversation leaves as Markdown through the same projection.** The File
 menu's *Export as Markdown…* (and the launcher's matching entry, and the
