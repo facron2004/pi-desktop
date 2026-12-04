@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -26,6 +27,7 @@ import {
 import { useAppStore } from '../store/useAppStore'
 import { formatPlatformShortcut, keysFor } from '../lib/shortcuts'
 import { useT } from '../lib/i18n'
+import { getMusicSnapshot, subscribeMusic } from '../lib/music-player'
 import { tabIndexAfterClose } from '../lib/tab-focus'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -122,6 +124,13 @@ export const ToolPanel = memo(function ToolPanel({
 }) {
   const t = useT()
   const panelRef = useRef<HTMLElement>(null)
+  // One fact, so a playing track does not re-render the panel four times a
+  // second: the selector returns a boolean that stays equal between ticks.
+  const musicPlaying = useSyncExternalStore(
+    subscribeMusic,
+    () => getMusicSnapshot().playing && Boolean(getMusicSnapshot().currentPath),
+    () => false
+  )
   // The overlay keeps the focus trap but not Escape: a find box inside the
   // panel owns that key. The panel's own handler below closes it otherwise.
   // Focus the dialog container rather than the first focusable descendant,
@@ -527,6 +536,7 @@ export const ToolPanel = memo(function ToolPanel({
           {tabs.map((tab) => {
             const meta = tab.view ? TAB_BY_VIEW.get(tab.view) : null
             const Icon = meta?.icon ?? Plus
+            const live = tab.view === 'music' && musicPlaying
             return (
               <div
                 className="tool-panel__tab-shell"
@@ -557,12 +567,15 @@ export const ToolPanel = memo(function ToolPanel({
                   tabIndex={tab.id === active ? 0 : -1}
                   className="tool-panel__tab"
                   data-active={tab.id === active || undefined}
+                  data-playing={live || undefined}
                   title={t(meta?.description ?? 'New tab')}
+                  aria-label={live ? `${t(meta?.label ?? 'Music')} — ${t('playing')}` : undefined}
                   onClick={() => selectTab(tab)}
                   onKeyDown={(event) => handleTabKeyDown(event, tab)}
                 >
                   <Icon size={18} strokeWidth={1.7} />
                   <span className="tool-panel__tab-label">{t(meta?.label ?? 'New tab')}</span>
+                  {live ? <span className="tool-panel__tab-live" aria-hidden="true" /> : null}
                 </button>
                 <button
                   type="button"

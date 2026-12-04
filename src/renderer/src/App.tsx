@@ -60,6 +60,7 @@ import { OPEN_SIDE_CHAT_EVENT, type SideChatOpenRequest } from './lib/side-chat-
 import { useT } from './lib/i18n'
 import { dismissStartupScreen } from './lib/startup-screen'
 import { toggleTaskRail } from './lib/task-rail'
+import { useMusicMediaKeys } from './hooks/useMusicMediaKeys'
 import './styles/side-chat.css'
 
 const InspectorPanel = lazy(() => import('./components/InspectorPanel').then((m) => ({ default: m.InspectorPanel })))
@@ -281,6 +282,9 @@ export default function App() {
     window.addEventListener('resize', handleResize)
     return () => window.removeEventListener('resize', handleResize)
   }, [])
+
+  // Hardware media keys drive the one player even while its page is closed.
+  useMusicMediaKeys()
 
   useEffect(() => {
     // Owned by its own effect: the update check below re-runs whenever a run

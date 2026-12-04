@@ -262,7 +262,12 @@ export function MusicPanel() {
                   <Music size={20} strokeWidth={1.6} />
                 )}
               </div>
-              <div className="music__meta">
+              <div
+                className="music__meta"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+              >
                 <div className="music__title" title={track.path}>
                   {track.name}
                 </div>
@@ -282,11 +287,18 @@ export function MusicPanel() {
               className="music__range music__range--seek"
               type="range"
               min={0}
+              // One-second arrows: a 0.1s step made the keyboard's seek
+              // practically useless (forty presses for four seconds).
+              step={1}
               max={Math.max(player.duration, 0)}
-              step={0.1}
               value={player.duration > 0 ? Math.min(player.time, player.duration) : 0}
               disabled={!track || player.duration <= 0}
               aria-label={t('Seek')}
+              aria-valuetext={
+                player.duration > 0
+                  ? `${formatPlaybackTime(player.time)} / ${formatPlaybackTime(player.duration)}`
+                  : undefined
+              }
               onChange={(event) => seekMusic(Number(event.target.value))}
             />
             <span className="music__time">{player.duration > 0 ? formatPlaybackTime(player.duration) : '--:--'}</span>
@@ -379,6 +391,7 @@ export function MusicPanel() {
                 step={0.01}
                 value={player.muted ? 0 : player.volume}
                 aria-label={t('Volume')}
+                aria-valuetext={`${Math.round((player.muted ? 0 : player.volume) * 100)}%`}
                 onChange={(event) => setMusicVolume(Number(event.target.value))}
               />
             </div>

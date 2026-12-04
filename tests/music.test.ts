@@ -199,6 +199,35 @@ test('the player keeps playing through a rescan and walks the list', async () =>
     }
   }
   ;(globalThis as any).Audio = FakeAudio
+  // The OS media session is what hardware media keys and the Windows media
+  // overlay talk to. The mock records the handlers and the position readings so
+  // the test can press them like the OS would.
+  const mediaHandlers = new Map<string, (details?: any) => void>()
+  const positions: { duration: number; position: number; playbackRate: number }[] = []
+  const mediaSession = {
+    metadata: null as unknown,
+    playbackState: 'none',
+    setActionHandler: (name: string, handler: (details?: any) => void) => {
+      mediaHandlers.set(name, handler)
+    },
+    setPositionState: (state: { duration: number; position: number; playbackRate: number }) => {
+      positions.push(state)
+    }
+  }
+  ;(globalThis as any).MediaMetadata = class {
+    title: string | undefined
+    artist: string | undefined
+    album: string | undefined
+    constructor(init: { title?: string; artist?: string; album?: string }) {
+      this.title = init.title
+      this.artist = init.artist
+      this.album = init.album
+    }
+  }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { mediaSession },
+    configurable: true
+  })
 
   const player = await import('../src/renderer/src/lib/music-player')
   const first = { path: 'Album/First.mp3', name: 'First', size: 10 }
@@ -230,6 +259,36 @@ test('the player keeps playing through a rescan and walks the list', async () =>
 
   player.cycleMusicRepeat()
   assert.equal(player.getMusicSnapshot().repeat, 'all')
+
+  // The OS media session is wired: hardware media keys and the overlay's
+  // scrubber reach the same player the page does.
+  for (const name of [
+    'play',
+    'pause',
+    'nexttrack',
+    'previoustrack',
+    'stop',
+    'seekto',
+    'seekbackward',
+    'seekforward'
+  ]) {
+    assert.equal(typeof mediaHandlers.get(name), 'function', `the media session has no ${name} handler`)
+  }
+  const metadata = mediaSession.metadata as { title?: string; artist?: string; album?: string } | null
+  assert.equal(metadata?.title, second.name, 'the media session does not name the current track')
+  assert.equal(metadata?.artist, 'Album')
+  assert.equal(mediaSession.playbackState, 'playing')
+  assert.ok(positions.length > 0, 'the media session never learned where the track is')
+  assert.equal(positions.at(-1)?.duration, 30)
+  mediaHandlers.get('seekto')!({ seekTime: 12 })
+  assert.equal(player.getMusicSnapshot().time, 12)
+  mediaHandlers.get('seekforward')!({ seekOffset: 5 })
+  assert.equal(player.getMusicSnapshot().time, 17)
+  mediaHandlers.get('seekbackward')!({ seekOffset: 5 })
+  assert.equal(player.getMusicSnapshot().time, 12)
+  mediaHandlers.get('stop')!()
+  assert.equal(player.getMusicSnapshot().playing, false)
+
   player.clearMusicLibrary()
   assert.equal(player.getMusicSnapshot().folder, '')
   assert.equal(player.getMusicSnapshot().currentPath, null)

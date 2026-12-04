@@ -2905,6 +2905,50 @@ MCode's 640px default does not fit beside Pi's 280px task rail at the same
 window width. The comparison with the reference app is in
 [docs/mcode-tool-panel-alignment.md](docs/mcode-tool-panel-alignment.md).
 
+### The music page
+
+The player is a page of the tool panel, but its audio element is not: the element
+lives at module scope in `lib/music-player.ts` and the page renders its snapshot
+(`useSyncExternalStore`). Closing the page or the panel hides the controls; it
+must not stop the track. The folder is a setting because the main process serves
+the bytes over the private `pi-media` scheme — the renderer never receives a
+filesystem path it can read, and `src/main/music.ts` resolves every request
+inside the chosen folder (Range requests supported, no path escapes).
+
+**The page is a projection with one writer.** Scanning, playing, seeking, volume,
+mute, shuffle and repeat all go through the store's exports; the page holds only
+its query, its page size and which row has focus. `setMusicLibrary` keeps the
+playing track through a rescan of the same folder, starts a new folder paused,
+and forgets the element when the folder is cleared. The scan is capped and says
+when it stopped.
+
+**A desktop player is more than play and pause.** The audio element owns the
+snapshot:
+
+- `MediaSession` metadata names the current track (title, artist from the file's
+  folder, album from the chosen folder), and its handlers cover play, pause,
+  next, previous, stop and the overlay's scrubber (`seekto`, `seekbackward`,
+  `seekforward` with the platform's own offset). `setPositionState` follows
+  `timeupdate` once per whole second and is clamped to the duration.
+- Hardware media keys work with the page closed: `useMusicMediaKeys` listens on
+  the window and acts only when a track is loaded, so the app never swallows the
+  media keys of another player. `lib/music-keys.ts` is the one key table.
+- The launcher carries *Play/Pause music*, *Next music track* and *Previous
+  music track* while a track is loaded (the app's one keyboard door), and the
+  Music page tab wears an accent dot and speaks "Music — playing" while its page
+  is not in front: the panel can be showing another page while the track keeps
+  going.
+- The seek slider steps one second with the arrow keys (`step={1}`; a 0.1 step
+  made keyboard seeking useless) and both sliders carry `aria-valuetext`
+  ("0:12 / 3:45", "80%"). The now-playing title is a polite status region, so a
+  track change is announced.
+
+`tests/music.test.ts` drives the store and the media session;
+`tests/ux-music-wave6.test.ts` holds the keys, the launcher actions, the tab
+mark and the page's accessible names. `output/audit/check-music-wave6.mjs` boots
+the app on a folder of three WAVs and reports the page, the tab mark, the media
+keys, the OS session and the launcher.
+
 ## Image generation
 
 Image generation is part of the composer, not a tool-panel page. `/image` (or

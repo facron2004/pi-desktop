@@ -1,5 +1,5 @@
 import { musicTrackUrl, type MusicLibrary, type MusicTrack } from '@shared/music'
-import { trackAlbum } from './music-display'
+import { musicFolderName, trackAlbum } from './music-display'
 
 /**
  * The one audio element of the app, and the state the panel draws.
@@ -126,19 +126,35 @@ function ensureAudio(): HTMLAudioElement {
   element.preload = 'metadata'
   element.volume = snapshot.volume
   element.muted = snapshot.muted
-  element.addEventListener('play', () => patch({ playing: true, error: null }))
-  element.addEventListener('pause', () => patch({ playing: false, loading: false }))
-  element.addEventListener('timeupdate', () => patch({ time: element.currentTime }))
-  const readDuration = () =>
+  element.addEventListener('play', () => {
+    patch({ playing: true, error: null })
+    syncPlaybackState()
+  })
+  element.addEventListener('pause', () => {
+    patch({ playing: false, loading: false })
+    syncPlaybackState()
+  })
+  element.addEventListener('timeupdate', () => {
+    patch({ time: element.currentTime })
+    syncPositionState()
+    syncPlaybackState()
+  })
+  const readDuration = () => {
     patch({
       duration: Number.isFinite(element.duration) && element.duration > 0 ? element.duration : 0,
       loading: false
     })
+    syncPositionState(true)
+    syncPlaybackState()
+  }
   element.addEventListener('durationchange', readDuration)
   element.addEventListener('loadedmetadata', readDuration)
   element.addEventListener('waiting', () => patch({ loading: true }))
   element.addEventListener('canplay', () => patch({ loading: false }))
-  element.addEventListener('playing', () => patch({ playing: true, loading: false }))
+  element.addEventListener('playing', () => {
+    patch({ playing: true, loading: false })
+    syncPlaybackState()
+  })
   element.addEventListener('ended', () => handleTrackEnded())
   element.addEventListener('error', () => {
     // An empty source (a cleared library) is not a failed track.
@@ -152,15 +168,76 @@ function ensureAudio(): HTMLAudioElement {
 
 function bindMediaSession(): void {
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+  const session = navigator.mediaSession
+  if (!session) return
   try {
-    navigator.mediaSession.setActionHandler('play', () => {
+    session.setActionHandler('play', () => {
       if (!snapshot.playing) toggleMusicPlayback()
     })
-    navigator.mediaSession.setActionHandler('pause', () => pauseMusic())
-    navigator.mediaSession.setActionHandler('nexttrack', () => playNextTrack())
-    navigator.mediaSession.setActionHandler('previoustrack', () => playPreviousTrack())
+    session.setActionHandler('pause', () => pauseMusic())
+    session.setActionHandler('nexttrack', () => playNextTrack())
+    session.setActionHandler('previoustrack', () => playPreviousTrack())
+    // The OS panel's scrubber is part of "media keys" once a track has media
+    // metadata: without those handlers the overlay shows a bar that does
+    // nothing. Seeking goes through the same `seekMusic` the page's slider
+    // uses, so a pre-metadata seek is ignored rather than guessed.
+    session.setActionHandler('stop', () => pauseMusic())
+    session.setActionHandler('seekto', (details) => {
+      if (typeof details.seekTime === 'number') seekMusic(details.seekTime)
+    })
+    // The overlay's skip buttons carry their own offset (10s by default); use
+    // it when the platform sends one, so a reader's configured skip works.
+    const skip = (direction: 1 | -1) => (details?: { seekOffset?: number }) => {
+      const offset = typeof details?.seekOffset === 'number' ? details.seekOffset : 10
+      seekMusic(snapshot.time + direction * offset)
+    }
+    session.setActionHandler('seekbackward', skip(-1))
+    session.setActionHandler('seekforward', skip(1))
   } catch {
     /* A platform without media keys simply has none. */
+  }
+}
+
+/** The last whole second pushed to the OS; timeupdate fires several times a second. */
+let lastPositionSecond = -1
+
+/**
+ * Tell the OS media session where the track is.
+ *
+ * `setPositionState` throws when the position runs past the duration (a seek
+ * racing a short file), so the value is clamped and the call is guarded like
+ * every other media-session convenience: the page plays either way.
+ */
+function syncPositionState(force = false): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+  const session = navigator.mediaSession
+  if (!session || typeof session.setPositionState !== 'function') return
+  const duration = snapshot.duration
+  if (!(duration > 0)) return
+  const position = Math.max(0, Math.min(snapshot.time, duration))
+  if (!Number.isFinite(position)) return
+  const whole = Math.floor(position)
+  if (!force && whole === lastPositionSecond) return
+  try {
+    session.setPositionState({
+      duration,
+      position,
+      playbackRate: audio?.playbackRate ?? 1
+    })
+    lastPositionSecond = whole
+  } catch {
+    /* The overlay is a convenience, not part of playing. */
+  }
+}
+
+function syncPlaybackState(): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+  const session = navigator.mediaSession
+  if (!session) return
+  try {
+    session.playbackState = snapshot.playing ? 'playing' : 'paused'
+  } catch {
+    /* Some builds expose the session read-only. */
   }
 }
 
@@ -175,7 +252,8 @@ function updateMediaSession(): void {
     if (typeof MediaMetadata === 'undefined') return
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.name,
-      artist: trackAlbum(track) || 'Music'
+      artist: trackAlbum(track) || 'Music',
+      album: musicFolderName(snapshot.folder) || 'Music'
     })
   } catch {
     /* Artwork and metadata are a convenience, not part of playing. */
@@ -200,6 +278,7 @@ function loadTrack(path: string, autoplay: boolean): void {
   if (!track) return
   const element = ensureAudio()
   loadedPath = path
+  lastPositionSecond = -1
   writeStored(STORAGE.track, path)
   patch({
     currentPath: path,
@@ -242,7 +321,10 @@ export function setMusicLibrary(library: MusicLibrary | null): void {
     return
   }
   const folderChanged = snapshot.folder !== library.folder
-  if (folderChanged) stopElement()
+  if (folderChanged) {
+    stopElement()
+    lastPositionSecond = -1
+  }
 
   const paths = new Set(library.tracks.map((track) => track.path))
   let nextPath = snapshot.currentPath && paths.has(snapshot.currentPath) ? snapshot.currentPath : null
@@ -275,6 +357,7 @@ export function setMusicLibrary(library: MusicLibrary | null): void {
 /** Forget the folder and stop the element; the library itself lives in settings. */
 export function clearMusicLibrary(): void {
   stopElement()
+  lastPositionSecond = -1
   patch({
     folder: '',
     tracks: [],
@@ -287,6 +370,7 @@ export function clearMusicLibrary(): void {
     error: null
   })
   updateMediaSession()
+  syncPlaybackState()
 }
 
 /** Play one track from the list, loading it first when it is not the loaded one. */
@@ -331,6 +415,7 @@ export function seekMusic(seconds: number): void {
   try {
     element.currentTime = next
     patch({ time: next })
+    syncPositionState(true)
   } catch {
     /* Seeking before the metadata is read is ignored; the next drag works. */
   }

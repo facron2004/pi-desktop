@@ -10568,6 +10568,16 @@ button:focus-visible,
   -webkit-mask-image: linear-gradient(to right, black calc(100% - 48px), transparent calc(100% - 24px));
 }
 
+/* A page can be making sound while its tab is not in front: the Music tab
+   wears this dot so the reader knows the player is still going. */
+.tool-panel__tab-live {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .tool-panel__tab-count {
   flex: 0 0 auto;
   padding: 0 var(--sp-2);

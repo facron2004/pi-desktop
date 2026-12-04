@@ -1,5 +1,16 @@
 # 更新日志
 
+## 未发布 · UX Wave 6 音乐播放器成为桌面播放器
+
+在 Wave 5 的覆盖审计之后，这一轮沿「流程体验」补音乐页：它已经有页面、文件夹扫描和跨页面继续播放的音频元素，但缺少一个桌面播放器其余的契约。
+
+- **硬件媒体键**：新增 `lib/music-keys.ts`（MediaPlayPause / MediaPlay / MediaPause、上一首、下一首）与 `hooks/useMusicMediaKeys.ts`，在窗口级监听——面板收起到别的页面也能暂停、切歌；只有载入曲目后才响应，因此不会吞掉系统里其他播放器的媒体键。
+- **系统媒体会话补全**：`MediaSession` 的 `stop`、`seekto`、`seekbackward`、`seekforward`（使用平台给出的偏移量）接到同一个 `seekMusic`；`setPositionState` 随 `timeupdate` 每秒同步并按 duration 夹紧；metadata 补上 artist / album，`playbackState` 跟随播放状态。此前系统媒体浮层会显示一条拖不动的进度条。
+- **不打开面板也能控制播放**：有曲目时命令面板（`Ctrl+Shift+P`）多出「播放/暂停音乐」「下一首」「上一首」三条（Music 分组），可搜索、可键盘执行。
+- **播放中的 Music 页有标记**：面板切到其他页面时，Music 标签仍带 accent 圆点，并以 `aria-label="Music — playing"` 向读屏说明；页面内的当前曲目使用 `role="status"` 的礼貌播报区域，切歌会被读出。
+- **键盘跳转真正可用**：seek 滑杆的 `step` 从 0.1 秒改为 1 秒（此前按 40 次方向键才前进 4 秒），两个滑杆都带 `aria-valuetext`（`0:12 / 3:45`、`80%`）。
+- **工程**：新增 `tests/ux-music-wave6.test.ts`、`src/renderer/src/lib/music-keys.ts`、`src/renderer/src/hooks/useMusicMediaKeys.ts`，登记到 `tests/run.mjs`；`tests/music.test.ts` 增加 MediaSession 处理器、position state、metadata 与媒体会话 seek 的行为断言；AGENTS.md 新增「The music page」一节。本版验证：typecheck 通过、lint 0 error / 29 warning、2 261 项单元测试（2 254 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过；`output/audit/check-music-wave6.mjs` 在 3 个 WAV 的临时目录上实测：3 首曲目、媒体键暂停/恢复、下一首、切页后标签圆点与 aria-label、启动器三条播放命令全部通过。
+
 ## 未发布 · UX Wave 5 指针可达性与覆盖面审计
 
 Wave 4 合入之后，这一轮先做了一遍覆盖面审计：主界面、启动器、11 个设置页、会话树、快捷键表、搜索、两个桌面页、8 个工具面板页、侧边对话与模型选择器，共 32 个界面，在默认窗口和 125% 字号下都量未命名控件、未标注字段、悬空 ARIA、重名 id、未命名 listbox、隐藏焦点、指针目标尺寸与横向溢出。审计发现两处真实问题并已修掉。
