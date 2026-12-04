@@ -1880,8 +1880,19 @@ only when its assistant timestamp identifies one unambiguous sample. Older
 records can fall back to the matching turn's generation window. Session token
 totals can cover more history than the timed answers, so the speed calculation
 uses only output from the timed samples.
-`tests/session-metrics.test.ts` pins both readings: the window wins when it
-exists, and Pi's duration is the fallback.
+**The numerator is scoped to the run whose windows it divides.** A turn's
+visible answers can outlive one run: the app restarting while a goal keeps
+working reopens the conversation at the same prompt, so the transcript still
+holds the answers from the process that died while the new `run` starts its
+`generationMs` at zero. Counting all of them against the restarted window
+produced **1,449 tok/s** on a real goal. `runOutputSince` sums only completed
+assistant items stamped with the current `run.runId` (and after the latest user
+item, because a steer resets the windows without starting a new run); a
+transcript with no run identity — reopened, cold — keeps the whole turn,
+because its saved window was measured for that whole turn. Held TPS now tests
+that scoped output, so a restarted run with no answer of its own holds the
+previous turn's reading instead of borrowing the dead process's tokens.
+`tests/session-metrics.test.ts` pins the window, the run scope and the fallback.
 
 ## The session bar
 
@@ -3400,20 +3411,29 @@ state. There are four working modes — Default, Goal, Swarm and Plugin — plus
 Plan Mode, which is an approval gate over the others rather than a fifth
 loadout. The extension persists mode and goal in custom session entries, changes
 the active tool loadout and publishes the mode on `pi-desktop-mode` and the goal
-on `pi-desktop-goal` (JSON `{text,status,summary}`). `GoalBar` only projects that
-status and sends `/desktop-goal pause|resume|clear|edit` back through the store.
+on `pi-desktop-goal` (JSON `{text,status,summary,elapsedMs,runStartedAt}`). `GoalBar` only
+projects that status and sends `/desktop-goal pause|resume|clear|edit` back
+through the store.
 
 **The bar carries three controls and opens nothing.** Edit, pause/resume and
 delete are the whole actions row; there is no details popover and no fourth
 icon. The two extra readings sit on the bar's own line as text, never as a
-control: the run's clock after the objective, and a blocker's reason after it
+control: the goal's clock after the objective, and a blocker's reason after it
 (clipped, full text in its tooltip, because "blocked" with no reason is a dead
-end). The clock ticks while the round is live and holds the duration the store
-recorded once it settles, so a paused or blocked goal still says how long the
-round that stopped took; a goal restored from disk has no run behind it and
-shows no clock rather than one that started with the app. `goalElapsedMs` in
-`src/shared/goal-display.ts` is the rule, and `tests/goal-display.test.ts` pins
-it without a DOM.
+end). **The clock belongs to the goal, not to one process.** `agent_start` opens
+a segment in the goal entry (`runStartedAt`), `agent_settled` folds it into
+`elapsedMs`, and pause/complete close it at the moment the reader acted, so an
+open segment never ends up counted twice. Resuming continues the same total,
+and a goal restored after a restart arrives with its `elapsedMs` already on
+disk: if the process died mid-run, `session_start` closes the stale segment at
+the branch's last recorded activity, never at `Date.now()`, because the app was
+not running after that point. A goal written before the clock was durable has
+neither field and falls back to the transcript's last round; it shows no clock
+rather than one that started with the app. `goalRunElapsedMs` in
+`src/shared/goal-display.ts` is the rule (`goalElapsedMs` remains the store-run
+fallback for a process that predates it), and `tests/goal-display.test.ts` pins
+it without a DOM; `tests/task-modes.test.ts` covers settle, pause/resume, a
+restart with a closed clock and a restart mid-run.
 
 **The clock names the unit it has been running in.** `formatElapsed`
 (`src/renderer/src/lib/elapsed.ts`) prints days, hours, minutes and seconds, and
