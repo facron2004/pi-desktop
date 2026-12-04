@@ -876,6 +876,17 @@ the rename input keep their own keys, and rows without a client rect (folded
 away) are skipped. It is an addition to Tab order, not a roving tabindex: every
 row is still reachable by Tab.
 
+**`Ctrl+Alt+↑/↓` walks the conversations, not the focus.** The chord asks the
+sidebar for the neighbour (`pi:step-conversation`), and the sidebar answers from
+the rows it is actually drawing — project folds, pinned rows and the archived
+filter included — so the step follows the column, wrapping at both ends. When
+the active conversation is not mounted (its project is folded, or the column is
+on a filtered list that hides it), the sidebar falls back to the store's
+non-archived newest-first list, so the key is never inert. The list order lives
+in one pure function, `neighbourConversation` in `lib/conversation-nav.ts`
+(an absent active file starts at the first row going forward, the last going
+back); `tests/conversation-nav.test.ts` holds both sides and the shell's dispatch.
+
 **Opening a conversation reveals its row.** A selection made by the search
 dialog, a shortcut or the launcher expands the project that holds it — the
 `collapsedProjects` set loses that path — and scrolls the row into view once it

@@ -992,6 +992,18 @@ export default function App() {
         // and without this the only way back out was the pointer.
         !matches('toggle-terminal')
       ) return
+      // `Ctrl+Alt+↑/↓` walks the conversations the sidebar is drawing: the
+      // sidebar owns the row order (project folds, pins, the archived filter),
+      // so it answers the request rather than the shell guessing at a list.
+      if (matches('previous-chat') || matches('next-chat')) {
+        event.preventDefault()
+        window.dispatchEvent(
+          new CustomEvent('pi:step-conversation', {
+            detail: { step: matches('next-chat') ? 1 : -1 }
+          })
+        )
+        return
+      }
       if (matches('new-chat')) {
         event.preventDefault()
         void newChat()

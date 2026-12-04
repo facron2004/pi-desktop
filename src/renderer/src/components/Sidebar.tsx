@@ -42,6 +42,7 @@ import {
   writeCollapsedSidebarSections
 } from '../lib/sidebar-fold'
 import { liveConversationRows, type ConversationRow } from '../lib/live-sessions'
+import { neighbourConversation, type ConversationStep } from '../lib/conversation-nav'
 import { basename } from '../lib/path'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Popover } from './Popover'
@@ -373,6 +374,33 @@ export const Sidebar = memo(function Sidebar({
 
   useEffect(() => subscribeAvailableAppUpdate(setAppUpdate), [])
   useEffect(() => subscribeAppUpdateInstall(setInstall), [])
+
+  // `Ctrl+Alt+↑/↓` walks the conversations the column is drawing. The DOM is
+  // the order because the column can fold projects, pin rows and filter
+  // archived chats; a store list would disagree with what is on screen. When
+  // the active conversation is not mounted (its project is folded), the
+  // store's newest-first list answers instead, so the chord is never inert.
+  useEffect(() => {
+    const onStep = (event: Event) => {
+      const requested = (event as CustomEvent<{ step?: number } | undefined>).detail?.step
+      const step: ConversationStep = requested === -1 ? -1 : 1
+      const state = useAppStore.getState()
+      const active = state.activeSessionFile
+      const drawn = [...document.querySelectorAll<HTMLElement>('.session-item[data-session-file]')]
+        .map((node) => node.getAttribute('data-session-file') ?? '')
+        .filter(Boolean)
+      const listed = flatSessions(
+        state.sessions.filter((session) => !archivedFiles.has(archiveSessionKey(session.file)))
+      ).map((session) => session.file)
+      const files = active && drawn.includes(active) ? drawn : listed
+      const file = neighbourConversation(files, active, step)
+      if (!file) return
+      const target = state.sessions.find((session) => session.file === file)
+      if (target) void selectSession(target)
+    }
+    window.addEventListener('pi:step-conversation', onStep)
+    return () => window.removeEventListener('pi:step-conversation', onStep)
+  }, [archivedFiles, selectSession])
 
   // A record from another release is not this icon's business: the two can
   // disagree for a moment while a check replaces one with the other. Only a

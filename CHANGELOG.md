@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 8 键盘走遍会话
+
+`Alt+↑/↓` 只在当前会话里跳轮次，换会话只能靠指针或先打开命令面板；对一个长时间挂着多个会话的读者来说，这是最常用动作里唯一没有键盘门的一步。
+
+- **`Ctrl+Alt+↑/↓` 切换会话**：按侧栏**当前画出来的顺序**走——项目折叠、置顶行、归档筛选都算在内，首尾循环。侧栏自己回答这个请求（`pi:step-conversation` 事件），shell 不猜列表；当活动会话被折叠、不在 DOM 里时，回退到 store 的「非归档、最近更新」顺序，所以按键不会失效。
+- **一步到位**：`lib/conversation-nav.ts` 的纯函数决定下一会话（越界循环；列表里找不到当前会话时向前落在第一行、向后落在最后一行），`tests/conversation-nav.test.ts` 覆盖两端、未知当前、单条与空列表，并钉住 shell 的派发与侧栏的行遍历。
+- **可发现**：快捷键表与设置页从同一张 `SHORTCUTS` 表生成，新增两行「上一个 / 下一个对话」；`docs/user-guide.md` 与 `README.md` 的快捷键表同步。
+- **工程**：`tests/run.mjs` 登记 `tests/conversation-nav.test.ts`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 267 项单元测试（2 260 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过；`output/audit/check-conversation-keys.mjs` 用两个真实会话实测：侧栏画出 2 行，`Ctrl+Alt+↓` 7 ms 打开下一行、`Ctrl+Alt+↑` 6 ms 回到上一行，两次都等于侧栏顺序里的相邻行。
+
 ## 未发布 · UX Wave 7 冷启动的入口先回答
 
 每个可打开的对话框都是从入口包拆出去的懒加载块。第一次按 `Ctrl+Shift+P`、`Ctrl+,`、`Ctrl+Shift+T` 或 MCP 入口时，读者要等这个从未打开过的模块到达；这些 Suspense 边界原先写的是 `fallback={null}`，于是等待期间**没有任何反馈**——实测约 320 ms 里窗口看起来像是没收到按键。

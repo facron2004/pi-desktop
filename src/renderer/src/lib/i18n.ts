@@ -1328,6 +1328,8 @@ const zhCN: Record<string, string> = {
   'Focus the composer': '聚焦输入框',
   'Search the conversation': '搜索对话',
   'Search all conversations': '搜索全部对话',
+  'Go to the previous conversation': '上一个对话',
+  'Go to the next conversation': '下一个对话',
   'Switch to another project': '切换到另一个项目',
   'Open the command palette': '打开命令面板',
   'Show this shortcut list': '显示此快捷键列表',
