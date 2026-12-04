@@ -2912,6 +2912,17 @@ reading Show/Hide correctly at each step.
 `tests/launcher-panels-wave17.test.ts` holds the shell fields, the actions and
 the gate.
 
+**The two side surfaces also have chords.** `Ctrl+J` toggles the tools panel and
+`Ctrl+Alt+T` the task rail; both are in the one `SHORTCUTS` table (so the
+shortcut list and settings page show them) and both call the same handlers as
+the corner controls and the launcher actions (`togglePanelFromCorner`,
+`toggleTaskPanel`) — one door, three gestures. The keydown effect lists both
+handlers as dependencies, because the listener closes over the toggles.
+`output/audit/check-panel-chords.mjs` presses each chord twice against a
+conversation with items: the panel opens and closes again, the rail hides and
+comes back. `tests/shortcuts-panels-wave18.test.ts` holds the bindings, the
+labels and the wiring.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

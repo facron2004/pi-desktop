@@ -235,7 +235,8 @@ const suites = [
   'lazy-door.test.ts',
   'ux-drop-folder-wave14.test.ts',
   'launcher-actions-wave16.test.ts',
-  'launcher-panels-wave17.test.ts'
+  'launcher-panels-wave17.test.ts',
+  'shortcuts-panels-wave18.test.ts'
 ]
 const debug = process.argv.includes('--debug')
 // `node tests/run.mjs --only=tray` runs one suite while debugging it, with the

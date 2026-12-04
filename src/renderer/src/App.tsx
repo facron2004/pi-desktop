@@ -1185,6 +1185,18 @@ export default function App() {
         toggleSidebar()
         return
       }
+      // The two side surfaces had only their corner buttons; these chords are
+      // the same handlers, so the shortcuts list and the buttons cannot drift.
+      if (matches('toggle-tools-panel')) {
+        event.preventDefault()
+        togglePanelFromCorner()
+        return
+      }
+      if (matches('toggle-task-rail')) {
+        event.preventDefault()
+        toggleTaskPanel()
+        return
+      }
       // The conversation search had one door — a button in the sidebar head —
       // so a collapsed sidebar (or a reader without a pointer) could not reach
       // it. This chord opens the sidebar and asks it for the dialog.
@@ -1381,6 +1393,8 @@ export default function App() {
   }, [
     newChat,
     toggleSidebar,
+    togglePanelFromCorner,
+    toggleTaskPanel,
     openSettings,
     shortcutBindings,
     switchProject,

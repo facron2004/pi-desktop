@@ -20,6 +20,8 @@ export type ShortcutId =
   | 'toggle-sidebar'
   | 'toggle-side-chat'
   | 'toggle-terminal'
+  | 'toggle-tools-panel'
+  | 'toggle-task-rail'
   | 'focus-composer'
   | 'search-conversation'
   | 'search-chats'
@@ -61,6 +63,18 @@ export const SHORTCUTS: ShortcutEntry[] = [
   { id: 'open-settings', keys: ['Ctrl', ','], label: 'Open settings', group: 'Workspace' },
   { id: 'new-chat', keys: ['Ctrl', 'N'], label: 'Start a new conversation', group: 'Workspace' },
   { id: 'toggle-sidebar', keys: ['Ctrl', 'B'], label: 'Show or hide the sidebar', group: 'Workspace' },
+  {
+    id: 'toggle-tools-panel',
+    keys: ['Ctrl', 'J'],
+    label: 'Open or close the tools panel',
+    group: 'Workspace'
+  },
+  {
+    id: 'toggle-task-rail',
+    keys: ['Ctrl', 'Alt', 'T'],
+    label: 'Open or close the task status rail',
+    group: 'Workspace'
+  },
   { id: 'toggle-side-chat', keys: ['Ctrl', 'Shift', 'L'], label: 'Open or close side chat', group: 'Workspace' },
   { id: 'toggle-terminal', keys: ['Ctrl', '`'], label: 'Open or close the terminal', group: 'Workspace' },
   { id: 'focus-composer', keys: ['Ctrl', 'K'], label: 'Focus the composer', group: 'Workspace' },

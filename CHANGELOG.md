@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 18 两侧表面有了快捷键
+
+上一版把工具栏与任务状态栏放进启动器，但角落按钮和启动器仍是仅有的门；键盘读者要开合它们还是得打开启动器再搜索。这一版给两侧各配了一个 chord。
+
+- **`Ctrl+J` 开合工具栏、`Ctrl+Alt+T` 开合任务状态栏**：两条 chord 进入唯一 `SHORTCUTS` 表（快捷键弹窗与设置页自动显示），并调用与角落按钮、启动器命令**完全相同的 handler**（`togglePanelFromCorner`、`toggleTaskPanel`）——一扇门，三种手势。keydown effect 的依赖数组补上两个 toggle，避免闭包捕获旧状态。
+- **可发现**：README 与使用指南的快捷键表同步。
+- **实测**：`output/audit/check-panel-chords.mjs` 在有内容的会话上各按两次：工具栏打开后关闭；任务状态栏隐藏后恢复。
+- **工程**：新增 `tests/shortcuts-panels-wave18.test.ts`（chord 绑定、中文标签、App 接线与依赖），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 288 项单元测试（2 281 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 17 启动器也能开合两侧
 
 工具面板原本只有右下角切换按钮这一个门，任务栏只有标题栏里的小按钮，两者都没有快捷键。键盘读者（或不想找角落按钮的人）没有办法开合它们。
