@@ -2881,6 +2881,21 @@ refuses `React.lazy` anywhere in the renderer and names each converted surface;
 `tests/task-panel.test.ts` and `tests/workspace-panel.test.ts` still hold the
 chunks out of the entry bundle, now by matching `lazyDoor(`.
 
+**The palette lists the journeys the shell learnt.** `Ctrl+Alt+↑/↓` (walk the
+sidebar's conversations) and the project row's "show in the file manager" were
+chord- or hover-only knowledge; the launcher now carries *Go to the next /
+previous conversation* (with the bound chord as its hint, dispatching the same
+`pi:step-conversation` the shell forwards), *Show the project folder*
+(`shell.openInExplorer` on the active workspace) and *Copy the project path*.
+The first pair is filtered out while only one conversation exists — one row
+wraps to itself — and the project pair while no project is open, so the palette
+keeps advertising only what the current view can do.
+`output/audit/check-launcher-actions.mjs` drives it with two fixture
+conversations: next moves the view, previous brings it back, the row shows
+`Ctrl+Alt+↓`, the project-path row copies without an error toast, and the folder
+row is listed. `tests/launcher-actions-wave16.test.ts` pins the actions, the
+gates and the translations.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

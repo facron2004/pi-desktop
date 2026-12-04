@@ -1335,6 +1335,8 @@ const zhCN: Record<string, string> = {
   'Drop a folder to open it as a project': '拖入文件夹以打开项目',
   'That folder could not be opened': '无法打开该文件夹',
   'Choose a folder to open as a project.': '请选择一个文件夹作为项目打开。',
+  'Show the project folder': '在文件管理器中显示项目文件夹',
+  'Copy the project path': '复制项目路径',
   'Switch to another project': '切换到另一个项目',
   'Open the command palette': '打开命令面板',
   'Show this shortcut list': '显示此快捷键列表',

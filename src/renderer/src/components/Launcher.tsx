@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   AlertCircle,
+  ChevronDown,
+  ChevronUp,
   Copy,
   CopyPlus,
   Cpu,
@@ -233,6 +235,26 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
       run: () => runAppCommand('new')
     },
     {
+      id: 'next-conversation',
+      title: 'Go to the next conversation',
+      hint: chordOf('next-chat'),
+      group: 'Conversation',
+      icon: ChevronDown,
+      run: () => {
+        window.dispatchEvent(new CustomEvent('pi:step-conversation', { detail: { step: 1 } }))
+      }
+    },
+    {
+      id: 'previous-conversation',
+      title: 'Go to the previous conversation',
+      hint: chordOf('previous-chat'),
+      group: 'Conversation',
+      icon: ChevronUp,
+      run: () => {
+        window.dispatchEvent(new CustomEvent('pi:step-conversation', { detail: { step: -1 } }))
+      }
+    },
+    {
       id: 'rename',
       title: 'Rename this conversation',
       group: 'Conversation',
@@ -393,6 +415,29 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
       group: 'Project',
       icon: FolderOpen,
       run: () => openProjectDialog({ mode: 'create' })
+    },
+    {
+      id: 'reveal-project',
+      title: 'Show the project folder',
+      group: 'Project',
+      icon: FolderOpen,
+      run: () => {
+        if (workspace) void window.pi.shell.openInExplorer(workspace.path)
+      }
+    },
+    {
+      id: 'copy-project-path',
+      title: 'Copy the project path',
+      group: 'Project',
+      icon: Copy,
+      run: async () => {
+        if (!workspace) return
+        try {
+          await navigator.clipboard.writeText(workspace.path)
+        } catch {
+          showToast(t('The clipboard is not available'), 'error')
+        }
+      }
     },
     {
       id: 'sidebar',
@@ -623,6 +668,12 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
     if (action.id === 'branch') return hasMessages && hasForkTarget
     if (action.id === 'copy') return hasAssistantAnswer
     if (action.id === 'restart-runtime') return Boolean(workspace)
+    if (action.id === 'reveal-project' || action.id === 'copy-project-path') return Boolean(workspace)
+    // Walking the strip needs somewhere to walk to; one conversation wraps to
+    // itself, which is not an action worth offering.
+    if (action.id === 'next-conversation' || action.id === 'previous-conversation') {
+      return sessions.length > 1
+    }
     if (action.id === 'model-next' || action.id === 'model-previous') return models.length > 1
     if (action.id === 'thinking-next' || action.id === 'thinking-previous') {
       return thinkingLevels.length > 1
