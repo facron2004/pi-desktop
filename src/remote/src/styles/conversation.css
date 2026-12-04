@@ -232,6 +232,11 @@
 }
 .m-md h1 { font-size: 19px; }
 .m-md ul, .m-md ol { margin: 0 0 var(--m-sp-3); padding-left: 1.25em; }
+/* A tight bullet list is streamed as successive chunks so only the item being
+   written is re-parsed. Each chunk is its own list; without this the seam
+   would open a paragraph-sized gap between two items of one list. */
+.m-md > ul + ul { margin-top: 0; }
+.m-md > ul:has(+ ul) { margin-bottom: 0; }
 .m-md li { margin: var(--m-sp-1) 0; }
 .m-md li > ul, .m-md li > ol { margin: var(--m-sp-1) 0 var(--m-sp-1); }
 .m-md blockquote {

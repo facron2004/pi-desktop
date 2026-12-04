@@ -2,9 +2,12 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   appendStreamingMarkdown,
   OPEN_FENCE_FAST_PATH_CHARS,
+  indentedTailPage,
   parseOpenFenceTail,
+  parseOpenTableTail,
   splitSettledMarkdown,
   splitStreamingMarkdown,
+  type OpenTableTail,
   type StreamingMarkdownSplit
 } from '../../lib/streaming-markdown'
 import { advanceReveal } from '../../lib/streaming-reveal'
@@ -232,6 +235,18 @@ export const StreamingText = memo(function StreamingText({
     [split.tail]
   )
   const codeTail = openFence && !isMermaidLanguage(openFence.language) ? openFence : null
+  const openTable = useMemo(
+    () => (revealing && !codeTail ? parseOpenTableTail(split.tail) : null),
+    [revealing, codeTail, split.tail]
+  )
+  // Only while the block is still growing. A settled reply's last block also
+  // stays in the tail, and a fast path drawing it would be the final
+  // rendering: a table's cells would never be parsed as Markdown, and a long
+  // indented block would keep showing only its last page.
+  const indentedCode = useMemo(
+    () => (revealing && !codeTail && !openTable ? indentedTailPage(split.tail) : null),
+    [revealing, codeTail, openTable, split.tail]
+  )
 
   return (
     <div className="assistant__text" data-commentary={commentary || undefined}>
@@ -239,6 +254,12 @@ export const StreamingText = memo(function StreamingText({
         {finishedBlocks}
         {codeTail ? (
           <OpenFenceBlock code={codeTail.code} language={codeTail.language} streaming={revealing} />
+        ) : openTable ? (
+          <OpenTableBlock table={openTable} />
+        ) : indentedCode ? (
+          <pre>
+            <code>{indentedCode.code}</code>
+          </pre>
         ) : split.tail ? (
           <Markdown key="tail" bare streaming={revealing}>
             {split.tail}
@@ -246,5 +267,43 @@ export const StreamingText = memo(function StreamingText({
         ) : null}
       </div>
     </div>
+  )
+})
+
+const OpenTableBlock = memo(function OpenTableBlock({ table }: { table: OpenTableTail }) {
+  const rowSignature = `${table.rows.length}\u0000${table.rows[table.rows.length - 1]?.join('\u0001') ?? ''}`
+  const body = useMemo(
+    () => table.rows.map((row, index) => (
+      <tr key={index}>
+        {row.map((cell, cellIndex) => (
+          <td key={cellIndex} align={table.aligns[cellIndex]}>{cell}</td>
+        ))}
+      </tr>
+    )),
+    // The signature changes only when a row finishes, so a cell that is still
+    // being typed does not rebuild every finished row.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rowSignature]
+  )
+  return (
+    <table>
+      <thead>
+        <tr>
+          {table.header.map((cell, index) => (
+            <th key={index} align={table.aligns[index]}>{cell}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {body}
+        {table.live ? (
+          <tr>
+            {table.live.map((cell, index) => (
+              <td key={index} align={table.aligns[index]}>{cell}</td>
+            ))}
+          </tr>
+        ) : null}
+      </tbody>
+    </table>
   )
 })

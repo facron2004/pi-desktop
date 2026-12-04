@@ -2,8 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   appendStreamingMarkdown,
+  indentedTailPage,
   parseOpenFenceTail,
+  parseOpenTableTail,
   splitStreamingMarkdown,
+  streamingTailFastPath,
   type StreamingMarkdownSplit
 } from '../src/renderer/src/lib/streaming-markdown'
 
@@ -60,9 +63,24 @@ test('streaming markdown keeps blockquote paragraphs together', () => {
   const text = paragraph('Before') + quote + paragraph('After')
   const split = splitStreamingMarkdown(text)
   assert.equal(joined(split), text)
-  // The whole quote is one finished block; no boundary may fall between two
-  // of its quoted lines.
+  // Every quoted line is committed once the quote has ended. A boundary may
+  // fall between quoted paragraphs — the marker keeps the bar — but the quote
+  // is not left in the tail.
   assert.ok(split.blocks.join('').includes('> quoted line'))
+  assert.ok(!split.tail.includes('> quoted line'))
+})
+
+test('a long quote keeps only the paragraph still being written in the tail', () => {
+  const quote = Array.from({ length: 30 }, (_, index) => `> paragraph ${index} ${'word '.repeat(40).trim()}\n\n`).join('')
+  const text = `${quote}> still growing`
+  const split = splitStreamingMarkdown(text)
+  assert.equal(joined(split), text)
+  assert.ok(split.blocks.length > 0)
+  assert.ok(split.tail.startsWith('> paragraph 29') || split.tail.startsWith('> still growing'))
+  assert.ok(split.tail.length < quote.length / 5, `tail was ${split.tail.length} of ${quote.length}`)
+  const grown = appendStreamingMarkdown(split, ' more')
+  assert.deepEqual(grown.blocks.slice(0, split.blocks.length), split.blocks)
+  assert.equal(joined(grown), `${text} more`)
 })
 
 test('streaming markdown leaves reference-definition documents whole', () => {
@@ -134,6 +152,16 @@ test('a closed fence, or a fence after other text, stays with the Markdown path'
   assert.equal(parseOpenFenceTail(''), null)
 })
 
+test('a growing open fence keeps its code and still notices the closing line', () => {
+  const open = `\`\`\`log\n${Array.from({ length: 40 }, (_, index) => `line ${index}`).join('\n')}`
+  const first = parseOpenFenceTail(open)
+  assert.ok(first)
+  const grown = parseOpenFenceTail(`${open} more`)
+  assert.equal(grown?.code, `${first.code} more`)
+  assert.equal(grown?.language, 'log')
+  assert.equal(parseOpenFenceTail(`${open} more\n\`\`\``), null)
+})
+
 test('an opener line that is still arriving is not a fence yet', () => {
   // The info string could still grow (`ts` → `tsx`), so a code block rendered
   // from it would flicker its language label.
@@ -174,6 +202,143 @@ test('the info string keeps its first token, as react-markdown does', () => {
   // A backtick fence's info string cannot contain a backtick: that line is an
   // inline code span, so the text below is not a fence.
   assert.equal(parseOpenFenceTail('```a`b\ncontent\n'), null)
+})
+
+test('a live tail that Markdown would re-parse whole is named as a fast path', () => {
+  const fence = `\`\`\`log\n${'line of a streamed build log\n'.repeat(80)}`
+  assert.equal(streamingTailFastPath(fence).kind, 'fence')
+  assert.equal(streamingTailFastPath(`\`\`\`mermaid\n${'flowchart LR\n'.repeat(200)}`).kind, 'markdown')
+  const table = ['| name | value |', '| --- | ---: |', ...Array.from({ length: 8 }, (_, index) => `| row ${index} | ${index} |`)].join('\n')
+  assert.equal(streamingTailFastPath(table).kind, 'table')
+  const indented = Array.from({ length: 80 }, (_, index) => `    const value${index} = ${index}`).join('\n')
+  assert.equal(streamingTailFastPath(indented).kind, 'indented')
+  const longIndented = Array.from({ length: 400 }, (_, index) => `    const value${index} = ${index}`).join('\n')
+  const longPage = streamingTailFastPath(longIndented)
+  assert.equal(longPage.kind, 'indented')
+  if (longPage.kind === 'indented') {
+    assert.ok(longPage.hiddenLines > 0)
+    assert.ok(longPage.code.includes('const value399'))
+    assert.ok(!longPage.code.includes('const value0 = 0'))
+  }
+  assert.equal(streamingTailFastPath('a short paragraph').kind, 'markdown')
+})
+
+test('a long indented code tail is literal code, not a document to re-parse', () => {
+  const lines = Array.from({ length: 80 }, (_, index) => `    const value${index} = ${index}`)
+  const text = `${lines.join('\n')}\n    const still`
+  const block = indentedTailPage(text)
+  assert.ok(block)
+  assert.equal(block.hiddenLines, 0)
+  assert.equal(block.code.split('\n')[0], 'const value0 = 0')
+  assert.ok(block.code.endsWith('const still'))
+  const grown = indentedTailPage(`${text} more`)
+  assert.equal(grown?.code, `${block.code} more`)
+  const nextLine = indentedTailPage(`${text} more\n    const next`)
+  assert.equal(nextLine?.code, `${block.code} more\nconst next`)
+  assert.equal(indentedTailPage('    short\n'), null)
+  assert.equal(indentedTailPage(`${lines.join('\n')}\nnot code`), null)
+  assert.equal(
+    indentedTailPage(`${'    kept line of code\n'.repeat(80)}`)?.code.split('\n')[79],
+    'kept line of code'
+  )
+  // A long block is only its last page, and says how much came before it.
+  const long = indentedTailPage(Array.from({ length: 400 }, (_, index) => `    const v${index}`).join('\n'))
+  assert.ok(long)
+  assert.equal(long.hiddenLines, 280)
+  assert.equal(long.code.split('\n').length, 120)
+  assert.ok(long.code.startsWith('const v280'))
+})
+
+test('an open table tail keeps finished rows out of the live row', () => {
+  const lines = ['| name | value |', '| --- | ---: |']
+  for (let index = 0; index < 20; index += 1) lines.push(`| row ${index} | ${index} |`)
+  const text = `${lines.join('\n')}\n| still`
+  const table = parseOpenTableTail(text)
+  assert.ok(table)
+  assert.deepEqual(table.header, ['name', 'value'])
+  assert.deepEqual(table.aligns, ['left', 'right'])
+  assert.equal(table.rows.length, 20)
+  assert.deepEqual(table.rows[19], ['row 19', '19'])
+  // A live row is padded to the header's width, as GFM pads it.
+  assert.deepEqual(table.live, ['still', ''])
+  const grown = parseOpenTableTail(`${text} here`)
+  assert.equal(grown?.rows.length, table.rows.length)
+  assert.equal(grown?.rows, table.rows, 'a longer live cell must not rebuild the finished rows')
+  assert.deepEqual(grown?.rows[0], table.rows[0])
+  assert.deepEqual(grown?.live, ['still here', ''])
+  const next = parseOpenTableTail(`${text} here\n| row 20 | 20`)
+  assert.equal(next?.rows.length, 21)
+  assert.deepEqual(next?.rows[20], ['still here', ''])
+  assert.equal(next?.rows[0], table.rows[0])
+  assert.deepEqual(next?.live, ['row 20', '20'])
+  assert.equal(parseOpenTableTail('See the table:\n| a | b |\n| --- | --- |\n| 1 | 2 |\n'), null)
+  assert.equal(parseOpenTableTail('| a | b |\n| --- | --- |'), null)
+  assert.equal(parseOpenTableTail('| a \\| b | c |\n| --- | --- |\n| 1 | 2 |\n'), null)
+})
+
+test('a table fast path refuses the shapes GFM would not draw as a table', () => {
+  // The separator row's width is the header's: otherwise the text is not a
+  // table at all (GFM keeps it a paragraph).
+  assert.equal(parseOpenTableTail('| a | b | c |\n| --- | --- |\n| 1 | 2 | 3 |\n'), null)
+  // A line that opens another block ends the table instead of becoming a cell.
+  assert.equal(parseOpenTableTail('| a | b |\n| --- | --- |\n| 1 | 2 |\n# heading'), null)
+  assert.equal(parseOpenTableTail('| a | b |\n| --- | --- |\n| 1 | 2 |\n- item'), null)
+  assert.equal(parseOpenTableTail('| a | b |\n| --- | --- |\n| 1 | 2 |\n> quote'), null)
+  // Inline markup and entities are Markdown's to read; the fast path draws text.
+  assert.equal(parseOpenTableTail('| **a** | b |\n| --- | --- |\n| 1 | 2 |\n'), null)
+  assert.equal(parseOpenTableTail('| a | b |\n| --- | --- |\n| 1 | _em_ |\n'), null)
+  assert.equal(parseOpenTableTail('| a &amp; b | c |\n| --- | --- |\n| 1 | 2 |\n'), null)
+  assert.equal(parseOpenTableTail('| a | b |\n| --- | --- |\n| [link](https://x.y) | 2 |\n'), null)
+  // A row is padded to the header's width, as GFM pads it.
+  const padded = parseOpenTableTail('| a | b |\n| --- | --- |\n| 1 |')
+  assert.deepEqual(padded?.live, ['1', ''])
+})
+
+test('a table keeps no parse for a different string of the same length', () => {
+  const rows = Array.from({ length: 10 }, (_, index) => `| ${index} | ok |`)
+  const first = ['| id | status |', '| --- | --- |', ...rows].join('\n')
+  const second = first.replace('| 0 | ok |', '| 0 | NO |')
+  assert.equal(first.length, second.length)
+  assert.deepEqual(parseOpenTableTail(first)?.rows[0], ['0', 'ok'])
+  assert.deepEqual(parseOpenTableTail(second)?.rows[0], ['0', 'NO'])
+  // And an open fence re-reads a tail that was replaced, not extended.
+  assert.equal(parseOpenFenceTail('```ts\naaaaaaaaaaaaaaaaaaaa')?.code, 'aaaaaaaaaaaaaaaaaaaa')
+  assert.equal(parseOpenFenceTail('```ts\nbbbbbbbbbbbbbbbbbbbb')?.code, 'bbbbbbbbbbbbbbbbbbbb')
+})
+
+test('a tight list leaves only the item still being written in the tail', () => {
+  const items = Array.from({ length: 40 }, (_, index) => `- item ${index} ${'word '.repeat(12).trim()}`)
+  const text = `${items.join('\n')}\n`
+  const split = splitStreamingMarkdown(`${text}- still`)
+  assert.equal(joined(split), `${text}- still`)
+  assert.ok(split.blocks.length > 0)
+  assert.ok(split.tail.startsWith('- item 39') || split.tail.startsWith('- still'))
+  assert.ok(split.tail.length < text.length / 4, `tail was ${split.tail.length} of ${text.length}`)
+  // Committed items stay put when the live item grows.
+  const grown = appendStreamingMarkdown(split, ' growing')
+  assert.deepEqual(grown.blocks.slice(0, split.blocks.length), split.blocks)
+  assert.equal(joined(grown), `${text}- still growing`)
+})
+
+test('an ordered list is never cut, because its numbers depend on where it started', () => {
+  // Models write `1.` for every item often enough that a chunk starting at the
+  // next item restarted the list at 1 mid-answer. Whole list, one tail.
+  const items = Array.from({ length: 40 }, (_, index) => `1. item ${index} ${'word '.repeat(12).trim()}`)
+  const text = `${items.join('\n')}\n1. still`
+  const split = splitStreamingMarkdown(text)
+  assert.equal(joined(split), text)
+  assert.ok(!split.blocks.join('').includes('1. item'))
+})
+
+test('a nested item is not cut out of the list that holds it', () => {
+  const list = ['- parent', '  - child a', '  - child b', '  - child c', '  - child d']
+  // Two paragraphs so the document is long enough to be split at all.
+  const text = `${paragraph('Intro')}${paragraph('Intro again')}${list.join('\n')}\n  - child e`
+  const split = splitStreamingMarkdown(text)
+  assert.equal(joined(split), text)
+  // A chunk of its own has no parent, so the item would render at the top
+  // level; a nested item stays where its indentation means something.
+  assert.ok(split.tail.startsWith('- parent'), `tail was ${JSON.stringify(split.tail.slice(0, 40))}`)
 })
 
 test('streaming markdown does not prematurely split a loose list on a partial next marker', () => {

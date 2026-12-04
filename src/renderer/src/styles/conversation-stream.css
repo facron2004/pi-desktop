@@ -352,6 +352,20 @@
   margin-bottom: 0.85em;
 }
 
+/* A tight bullet list is streamed as successive chunks so only the item being
+   written is re-parsed. Each chunk is its own list; without this the seam
+   would open a paragraph-sized gap between two items of one list. An ordered
+   list is never chunked (its numbering cannot survive a cut), so there is no
+   `ol + ol` companion. A loose list is never chunked either, so a blank line
+   still separates. */
+.assistant__text .md > ul + ul {
+  margin-top: 0;
+}
+
+.assistant__text .md > ul:has(+ ul) {
+  margin-bottom: 0;
+}
+
 .assistant__text .md li {
   margin: 0.25em 0;
 }
@@ -435,6 +449,17 @@
 .assistant__text .md blockquote {
   margin-bottom: var(--sp-5);
   padding-left: var(--sp-4);
+}
+
+/* A long quote is streamed as successive paragraphs so only the one being
+   written is re-parsed. Each paragraph is its own quote; without this the
+   gap between them would read as two quotations. */
+.assistant__text .md > blockquote + blockquote {
+  margin-top: 0;
+}
+
+.assistant__text .md > blockquote:has(+ blockquote) {
+  margin-bottom: 0;
 }
 
 /* Activity stays on the document's column, with a guide only when opened.

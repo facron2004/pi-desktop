@@ -157,7 +157,7 @@ const AssistantRow = memo(function AssistantRow({
       </div>
       {item.blocks.map((block, index) => {
         const key = `${item.id}-${index}`
-        if (block.type === 'text') return <Markdown key={key} text={block.text} />
+        if (block.type === 'text') return <Markdown key={key} text={block.text} streaming={item.streaming} />
         if (block.type === 'thinking') return <ThinkingRow key={key} text={block.text} streaming={item.streaming} />
         if (block.type === 'image') return <div key={key} className="m-msg__image">图片</div>
         if (block.type === 'toolCall') {

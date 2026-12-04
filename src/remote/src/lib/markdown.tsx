@@ -7,11 +7,17 @@
  * and a link has to leave the app. So this is a small renderer rather than a
  * shared component, and it is the one place the phone turns text into blocks.
  */
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
-import { splitStreamingMarkdown } from '@renderer/lib/streaming-markdown'
+import {
+  splitStreamingMarkdown,
+  streamingTailFastPath,
+  type OpenTableTail,
+  type StreamingTailFastPath
+} from '@renderer/lib/streaming-markdown'
+import { lastLines, lineCountAfterAppend, countLines } from '@renderer/lib/log-output'
 import { copyText } from './mobile'
 
 const REMARK_PLUGINS = [remarkGfm]
@@ -62,6 +68,8 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
 
 interface MarkdownProps {
   text: string
+  /** Whether this answer is still being written. */
+  streaming?: boolean
 }
 
 /** One parsed piece of the answer. */
@@ -103,7 +111,7 @@ const MarkdownBody = memo(function MarkdownBody({ text }: MarkdownProps) {
   )
 })
 
-export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, streaming = false }: MarkdownProps) {
   // A streamed answer grows, and parsing the whole text again on every frame
   // is quadratic in its length: the phone paid 102 ms of parsing for a 5.6 KB
   // answer where the desktop's split paid 19 ms. The split keeps the finished
@@ -111,13 +119,102 @@ export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
   // desktop uses. react-markdown renders no wrapper of its own, so the blocks
   // stay direct children of `.m-md` and the answer looks exactly as it did.
   const split = useMemo(() => splitStreamingMarkdown(text), [text])
+  const tail = useMemo(
+    () => (streaming ? streamingTailFastPath(split.tail) : { kind: 'markdown' as const }),
+    [streaming, split.tail]
+  )
   return (
     <div className="m-md" data-md>
       {split.blocks.map((block, index) => (
         <MarkdownBody key={index} text={block} />
       ))}
-      {split.tail ? <MarkdownBody text={split.tail} /> : null}
+      <PhoneTail path={tail} text={split.tail} />
     </div>
+  )
+})
+
+/**
+ * A tail Markdown would re-parse whole on every frame. The phone draws the
+ * same shapes the desktop does: the open fence and indented code as text, the
+ * table as a table. A streaming log shows its last page, because the new lines
+ * are the ones being written.
+ *
+ * Only while the answer is streaming: a settled reply's last block is also in
+ * the tail, and a fast path drawing it would be the final rendering — a
+ * table's cells would never be parsed as Markdown, and an indented block would
+ * keep only its last page.
+ */
+function PhoneTail({ path, text }: { path: StreamingTailFastPath; text: string }) {
+  if (!text) return null
+  if (path.kind === 'fence') return <LiveCode code={path.code} language={path.language} />
+  if (path.kind === 'indented') return <LiveCode code={path.code} hiddenLines={path.hiddenLines} />
+  if (path.kind === 'table') return <PhoneTable table={path.table} />
+  return <MarkdownBody text={text} />
+}
+
+function LiveCode({ code, language, hiddenLines }: { code: string; language?: string; hiddenLines?: number }) {
+  const counted = useRef({ text: '', lines: 0 })
+  const lines = useMemo(() => {
+    if (hiddenLines !== undefined) return hiddenLines + Math.min(CODE_PAGE_LINES, countLines(code))
+    const previous = counted.current
+    const next = previous.text.length > 0
+      && code.length >= previous.text.length
+      && code.slice(previous.text.length - Math.min(32, previous.text.length), previous.text.length)
+        === previous.text.slice(-Math.min(32, previous.text.length))
+      ? lineCountAfterAppend(previous.text.endsWith('\n'), previous.lines, code.slice(previous.text.length))
+      : countLines(code)
+    counted.current = { text: code, lines: next }
+    return next
+  }, [code, hiddenLines])
+  const hidden = hiddenLines ?? Math.max(0, lines - CODE_PAGE_LINES)
+  const shown = hidden > 0 ? lastLines(code, CODE_PAGE_LINES) : code
+  return (
+    <div className="m-code" data-code-block data-language={language || 'text'}>
+      <div className="m-code__head">
+        <span className="m-code__lang">{language || 'code'}</span>
+      </div>
+      <pre className="m-code__body">
+        <code>{shown}</code>
+      </pre>
+      {hidden > 0 ? <div className="m-code__more">前面还有 {hidden} 行</div> : null}
+    </div>
+  )
+}
+
+const PhoneTable = memo(function PhoneTable({ table }: { table: OpenTableTail }) {
+  const signature = `${table.rows.length}\u0000${table.rows[table.rows.length - 1]?.join('\u0001') ?? ''}`
+  const body = useMemo(
+    () => table.rows.map((row, index) => (
+      <tr key={index}>
+        {row.map((cell, cellIndex) => (
+          <td key={cellIndex} align={table.aligns[cellIndex]}>{cell}</td>
+        ))}
+      </tr>
+    )),
+    // Finished rows stay mounted while the last cell is still being typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [signature]
+  )
+  return (
+    <table>
+      <thead>
+        <tr>
+          {table.header.map((cell, index) => (
+            <th key={index} align={table.aligns[index]}>{cell}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {body}
+        {table.live ? (
+          <tr>
+            {table.live.map((cell, index) => (
+              <td key={index} align={table.aligns[index]}>{cell}</td>
+            ))}
+          </tr>
+        ) : null}
+      </tbody>
+    </table>
   )
 })
 
