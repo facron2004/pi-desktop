@@ -2896,6 +2896,22 @@ conversations: next moves the view, previous brings it back, the row shows
 row is listed. `tests/launcher-actions-wave16.test.ts` pins the actions, the
 gates and the translations.
 
+**The palette can also open the two side surfaces.** The tools panel's only
+door was the corner toggle and the task rail's only door was its own title-bar
+button; neither had a chord. The launcher now carries *Show/Hide tools panel*
+and *Show/Hide task status*, and they call the **same handlers** the corner
+controls use (`togglePanel: togglePanelFromCorner`, `toggleRail:
+toggleTaskPanel`), so the two doors cannot disagree about what "open" means.
+The rail action is filtered out when the conversation has no items or a desk
+page owns the stage (`railAvailable: hasItems && !deskPage`), because the rail
+does not exist then. Titles flip with the state (`shell.panelOpen` /
+`shell.railOpen`). `output/audit/check-launcher-panels.mjs` drives one fixture
+conversation: the palette shows the panel (`data-drawer="open"`), hides it,
+then hides the rail (`data-open` gone) and shows it again, with the titles
+reading Show/Hide correctly at each step.
+`tests/launcher-panels-wave17.test.ts` holds the shell fields, the actions and
+the gate.
+
 ## The tool panel
 
 The right side panel is the workspace panel, aligned with MCode: a 46px strip

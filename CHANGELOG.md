@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 17 启动器也能开合两侧
+
+工具面板原本只有右下角切换按钮这一个门，任务栏只有标题栏里的小按钮，两者都没有快捷键。键盘读者（或不想找角落按钮的人）没有办法开合它们。
+
+- **两条启动器命令**：显示/隐藏工具栏、显示/隐藏任务状态；它们调用与角落按钮**同一批 handler**（`togglePanelFromCorner`、`toggleTaskPanel`），因此两扇门对「打开」的定义不会漂移。
+- **标题随状态翻转**：命令文字由 `panelOpen` / `railOpen` 决定（显示↔隐藏）。任务栏在会话没有内容、或由桌面页占据主舞台时不出现，对应命令也会被过滤掉（`railAvailable = hasItems && !deskPage`）。
+- **实测**：`output/audit/check-launcher-panels.mjs` 用一个有内容的会话验证：启动器显示工具栏 → `data-drawer="open"` 且面板出现；再次执行 → 面板关闭；任务栏初始打开，执行隐藏后 `data-open` 消失，再执行显示后恢复；每一步标题都正确显示 Show/Hide。
+- **工程**：新增 `tests/launcher-panels-wave17.test.ts`（shell 字段、命令、门控），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 286 项单元测试（2 279 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 16 启动器补上刚学会的路
 
 第 5、7 轮加的「键盘走遍会话 / 面板页」以及项目行的「在文件管理器中显示」，此前只存在于快捷键表与侧栏悬停里。这一版把启动器缺的几条路补上。

@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  ListTodo,
+  PanelRight,
   CopyPlus,
   Cpu,
   FileDiff,
@@ -112,6 +114,13 @@ export interface LauncherShell {
   openSettings: () => void
   openShortcuts: () => void
   openMarketplace: () => void
+  /** Whether the tools panel is on screen (and not concealed by maximize). */
+  panelOpen: boolean
+  togglePanel: () => void
+  /** Whether the task rail is open, and whether this conversation has one. */
+  railOpen: boolean
+  railAvailable: boolean
+  toggleRail: () => void
 }
 
 /**
@@ -448,6 +457,20 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
       run: () => shell.toggleSidebar()
     },
     {
+      id: 'toggle-panel',
+      title: shell.panelOpen ? 'Hide tools panel' : 'Show tools panel',
+      group: 'View',
+      icon: PanelRight,
+      run: () => shell.togglePanel()
+    },
+    {
+      id: 'toggle-rail',
+      title: shell.railOpen ? 'Hide task status' : 'Show task status',
+      group: 'View',
+      icon: ListTodo,
+      run: () => shell.toggleRail()
+    },
+    {
       id: 'side-chat',
       title: 'Toggle side chat',
       hint: chordOf('toggle-side-chat'),
@@ -674,6 +697,8 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
     if (action.id === 'next-conversation' || action.id === 'previous-conversation') {
       return sessions.length > 1
     }
+    // The rail only exists for a conversation that has something to show.
+    if (action.id === 'toggle-rail') return shell.railAvailable
     if (action.id === 'model-next' || action.id === 'model-previous') return models.length > 1
     if (action.id === 'thinking-next' || action.id === 'thinking-previous') {
       return thinkingLevels.length > 1

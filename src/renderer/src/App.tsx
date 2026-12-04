@@ -896,9 +896,29 @@ export default function App() {
       toggleSidebar,
       openSettings,
       openShortcuts,
-      openMarketplace
+      openMarketplace,
+      // The palette's toggles are the corner controls' own actions, so the two
+      // doors cannot disagree about what "open" means.
+      panelOpen: changesOpen && !panelConcealed,
+      togglePanel: togglePanelFromCorner,
+      railOpen: effectiveTaskRailOpen,
+      railAvailable: hasItems && !deskPage,
+      toggleRail: toggleTaskPanel
     }),
-    [sidebarOpen, toggleSidebar, openSettings, openShortcuts, openMarketplace]
+    [
+      sidebarOpen,
+      toggleSidebar,
+      openSettings,
+      openShortcuts,
+      openMarketplace,
+      changesOpen,
+      panelConcealed,
+      togglePanelFromCorner,
+      effectiveTaskRailOpen,
+      hasItems,
+      deskPage,
+      toggleTaskPanel
+    ]
   )
 
   // The sidebar lists disk sessions plus live threads, so a chat Pi has not
