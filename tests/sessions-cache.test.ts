@@ -55,6 +55,25 @@ import {
   EXTERNAL_CONTEXT_UNKNOWN_ENTRY
 } from '../src/main/memory/policy'
 
+/**
+ * Hold the event loop open for the duration of one awaited background call.
+ *
+ * `warmRemainingSessionSearchIndexes` paces its pages with an **unref'd** timer
+ * on purpose: a quit must not wait for the rest of the library. That is right
+ * for the app and wrong for a test that awaits the warm — with nothing else in
+ * the event loop, node exits under the pending timer and the test is cancelled
+ * ("Promise resolution is still pending but the event loop has already
+ * resolved"). Node 22 does; node 24, which this suite was written on, does not.
+ */
+async function withEventLoopHeld<T>(run: () => Promise<T>): Promise<T> {
+  const handle = setInterval(() => {}, 20)
+  try {
+    return await run()
+  } finally {
+    clearInterval(handle)
+  }
+}
+
 test('small legacy sessions with local tool calls need a current branch classification', async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'pi-session-context-check-'))
   const file = path.join(root, 'session.jsonl')
@@ -2296,7 +2315,7 @@ test('the pages after a launch warm build the rest of the library, so its first 
   configureSessionSearchIndex(indexDir)
   // What the launch left for the pages: the listing it already had.
   const metas = files.map((file, index) => ({ file, updatedAt: 4000 - index }))
-  await warmRemainingSessionSearchIndexes(metas, [root])
+  await withEventLoopHeld(() => warmRemainingSessionSearchIndexes(metas, [root]))
   const sidecars = readdirSync(indexDir).filter((name) => name.endsWith('.json'))
   assert.equal(sidecars.length, files.length, 'the pages built every sidecar')
   const readsBefore = getSessionSearchTextCacheStats().reads
@@ -2311,7 +2330,7 @@ test('the pages after a launch warm build the rest of the library, so its first 
   // A folder that is no longer the sidecar's own takes nothing from the pages.
   clearSessionCache()
   configureSessionSearchIndex(null)
-  await warmRemainingSessionSearchIndexes(metas, [root])
+  await withEventLoopHeld(() => warmRemainingSessionSearchIndexes(metas, [root]))
   assert.equal(
     readdirSync(indexDir).length,
     sidecars.length,
