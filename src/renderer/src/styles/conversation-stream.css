@@ -1646,6 +1646,14 @@
   margin-right: var(--sp-2);
 }
 
+/* Keep the colour transition on the resting icon selector so settling back
+   from `data-status='running'` eases to resting ink instead of snapping. */
+.tool--link .tool-link__icon,
+.tool > .tool__head .tool__icon,
+.process > .process__head .process__icon {
+  transition: color var(--dur-base) var(--ease);
+}
+
 /* A running tool row carries its cue on the icon: the tone glyph takes the
    accent and a soft halo breathes behind it, so the live row is found without
    reading it. The halo is not a surface — it stays inside the row's own
@@ -1655,7 +1663,6 @@
 .process[data-status='running'] > .process__head .process__icon {
   position: relative;
   color: var(--accent);
-  transition: color var(--dur-base) var(--ease);
 }
 
 .tool--link[data-status='running'] .tool-link__icon::before,
@@ -1757,6 +1764,20 @@
   color: var(--text-secondary);
 }
 
+/* A row that settles stops pulsing: keeping the opacity transition on the
+   resting selector lets opacity ease back to full instead of snapping when
+   the running/streaming attribute comes off. */
+.thinking .thinking__title,
+.process .process__label,
+.tool--link .tool-link__verb,
+.tool--link .tool-link__target,
+.tool > .tool__head .tool__name,
+.tool > .tool__head .tool__summary,
+.tool > .tool__head .tool__state,
+.run-status .run-status__activity-label {
+  transition: opacity var(--dur-base) var(--ease);
+}
+
 .thinking[data-streaming='true'] .thinking__title,
 .process[data-status='running'] .process__label,
 .tool--link[data-status='running'] .tool-link__verb,
@@ -1766,9 +1787,6 @@
 .tool[data-status='running'] > .tool__head .tool__state,
 .run-status[data-phase='tool_running'] .run-status__activity-label {
   animation: stream-running-pulse 1.6s ease-in-out infinite;
-  /* A row that settles stops pulsing: the opacity eases back to full instead
-     of snapping, the same softening the icon's colour transition gives. */
-  transition: opacity var(--dur-base) var(--ease);
 }
 
 /* The icons do not pulse with the text: a running row's icon already breathes
@@ -1777,6 +1795,20 @@
    visible at their resting ink so the state remains readable without
    movement. */
 @media (prefers-reduced-motion: reduce) {
+  .tool--link .tool-link__icon,
+  .tool > .tool__head .tool__icon,
+  .process > .process__head .process__icon,
+  .thinking .thinking__title,
+  .process .process__label,
+  .tool--link .tool-link__verb,
+  .tool--link .tool-link__target,
+  .tool > .tool__head .tool__name,
+  .tool > .tool__head .tool__summary,
+  .tool > .tool__head .tool__state,
+  .run-status .run-status__activity-label {
+    transition: none;
+  }
+
   .thinking[data-streaming='true'] .thinking__title,
   .process[data-status='running'] .process__label,
   .tool--link[data-status='running'] .tool-link__verb,

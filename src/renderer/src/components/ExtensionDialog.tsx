@@ -2,7 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ListChecks, MessageCircleQuestion, Pencil, TriangleAlert, X } from 'lucide-react'
 import { isSideSessionKey, PLAN_REVIEW_TITLE, type ExtensionUiRequest, type SessionMeta } from '@shared/types'
-import { draftKeyOf, useAppStore, type AppStore, type SessionThread } from '../store/useAppStore'
+import {
+  draftKeyOf,
+  extensionUiReceivedAt,
+  useAppStore,
+  type AppStore,
+  type SessionThread
+} from '../store/useAppStore'
 import { useAskDockHost } from '../lib/ask-dock'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
@@ -150,21 +156,24 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   const activeSessionPending = preferredSessionKey
     ? pendingSessions.find((entry) => entry.sessionKey === preferredSessionKey)
     : undefined
+  const selectedExplicit = selectedSessionKey
+    ? pendingSessions.find((entry) => entry.sessionKey === selectedSessionKey)
+    : undefined
   const selectedPending =
-    (selectedSessionKey
-      ? pendingSessions.find((entry) => entry.sessionKey === selectedSessionKey)
-      : undefined) ??
+    selectedExplicit ??
     activeSessionPending ??
     pendingSessions[0]
 
   // Only show the modal when the active conversation (or its open Side Chat)
   // is blocked, or while cycling inside an already-open modal across pending sessions.
-  const request = visibleUiRequest
-    ? (selectedPending?.request ?? visibleUiRequest)
-    : undefined
+  const request = selectedExplicit
+    ? selectedExplicit.request
+    : visibleUiRequest
+      ? (selectedPending?.request ?? visibleUiRequest)
+      : undefined
   const targetSessionKey = selectedPending?.sessionKey || preferredSessionKey
   const targetPendingCount =
-    selectedPending?.count ?? (visibleUiRequest ? 1 : 0)
+    selectedPending?.count ?? (request ? 1 : 0)
   const totalPendingCount = pendingSessions.reduce((sum, entry) => sum + entry.count, 0)
   const isSideTarget = Boolean(
     targetSessionKey && (isSideSessionKey(targetSessionKey) || targetSessionKey in sideParentByKey)
@@ -275,12 +284,10 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   }, [docked, isSideTarget])
 
   useEffect(() => {
-    if (!visibleUiRequest) {
-      setSelectedSessionKey(null)
-    } else if (selectedSessionKey && !pendingSessions.some((entry) => entry.sessionKey === selectedSessionKey)) {
+    if (selectedSessionKey && !pendingSessions.some((entry) => entry.sessionKey === selectedSessionKey)) {
       setSelectedSessionKey(null)
     }
-  }, [visibleUiRequest, selectedSessionKey, pendingSessions])
+  }, [selectedSessionKey, pendingSessions])
 
   useEffect(() => {
     if (!request) return
@@ -308,13 +315,18 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   }, [request?.id, request?.method, request?.prefill, request?.options, planReview])
 
   // Pi resolves the request on its own once the timeout expires, so the
-  // countdown has to run in the client too.
+  // countdown runs from arrival time (`receivedAt`) rather than mount time.
   useEffect(() => {
     if (!request?.timeout) {
       setRemaining(null)
       return
     }
-    const deadline = Date.now() + request.timeout
+    const existingReceivedAt = extensionUiReceivedAt.get(request.id)
+    const receivedAt = existingReceivedAt ?? Date.now()
+    if (existingReceivedAt === undefined) {
+      extensionUiReceivedAt.set(request.id, receivedAt)
+    }
+    const deadline = receivedAt + request.timeout
     const tick = () => {
       const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
       setRemaining(left)
@@ -334,9 +346,10 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   const timeoutNote = useMemo(() => {
     if (!request?.timeout) return null
     if (remaining === null) return t('Pi resolves this on its own')
-    return remaining > 0
-      ? `${t('Pi resolves this on its own in')} ${remaining} ${t('seconds')}`
-      : t('Pi is resolving this on its own')
+    if (remaining <= 0) return t('Pi is resolving this on its own')
+    return remaining === 1
+      ? t('Pi resolves this on its own in 1 second')
+      : `${t('Pi resolves this on its own in')} ${remaining} ${t('seconds')}`
   }, [request?.timeout, remaining, t])
 
   if (!request) return null
@@ -428,7 +441,13 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
       // be told to ignore them. Approvals and reviews keep the modal contract.
       aria-modal={docked ? undefined : true}
       aria-labelledby="extension-dialog-title"
-      aria-describedby={planReview ? 'extension-dialog-plan-note' : undefined}
+      aria-describedby={
+        planReview
+          ? 'extension-dialog-plan-note'
+          : request.message
+            ? 'extension-dialog-message'
+            : undefined
+      }
     >
       {showOrigin ? (
         <div className="modal__context">
@@ -700,13 +719,20 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
           aria-labelledby="extension-dialog-title"
           aria-describedby={request.message ? 'extension-dialog-message' : undefined}
           onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey) {
+              event.preventDefault()
+              submit()
+            }
+          }}
         />
       ) : null}
 
       <footer className="modal__foot">
         <span className="modal__note">{timeoutNote ?? ''}</span>
-        {planReview ? null : (
-          <button className="btn" onClick={() => void dismissUi(uiTarget)}>
+        {request.method === 'confirm' ? null : (
+          <button type="button" className="btn" onClick={() => void dismissUi(uiTarget)}>
             {t('Cancel')}
           </button>
         )}
@@ -714,6 +740,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
           <>
             <button
               ref={declineRef}
+              type="button"
               className="btn"
               onClick={() => {
                 if (planReview) void keepPlanning()
@@ -722,12 +749,13 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
             >
               {t(planReview ? 'Keep planning' : request.approval ? 'Deny' : 'No')}
             </button>
-            <button className="btn btn--primary" onClick={submit}>
+            <button type="button" className="btn btn--primary" onClick={submit}>
               {t(planReview ? 'Start implementation' : request.approval ? 'Approve' : 'Yes')}
             </button>
           </>
         ) : (
           <button
+            type="button"
             className="btn btn--primary"
             onClick={submit}
             disabled={request.method === 'select' && !selected && !custom.trim()}

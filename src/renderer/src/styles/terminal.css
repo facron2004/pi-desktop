@@ -536,6 +536,26 @@ transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast)
   margin-top: var(--sp-2);
 }
 
+/* An exited shell keeps scrollback readable, scrollable, and selectable by
+   docking its restart notice as a compact bottom strip instead of blurring
+   over the crash output. */
+.terminal__overlay--exited {
+  inset: auto 0 0 0;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-chrome);
+  backdrop-filter: none;
+}
+
+.terminal__overlay--exited .btn {
+  margin-top: 0;
+  margin-left: auto;
+}
+
 .terminal__notice-title {
   font-weight: 500;
   color: var(--text-muted);

@@ -4723,6 +4723,9 @@ async function searchSessionFile(
   // not mistake that for all of it.
   let readWholeFile = startOffset === 0
 
+  // Two rows from one conversation say enough about why it matched.
+  const maxHits = Math.min(remaining, 2)
+
   for await (const raw of readJsonlLines(file, maxBytes, startOffset, startOffset > 0, handle)) {
     if (shouldStop()) {
       readWholeFile = false
@@ -4730,6 +4733,24 @@ async function searchSessionFile(
     }
     const line = raw.trim()
     if (!line) continue
+    if (hits.length >= maxHits) {
+      // Message records after the hit cap are skipped, so `messages` is no
+      // longer the full conversation and must not populate the search cache.
+      readWholeFile = false
+      // Pi appends `session_info` renames at the end of a JSONL file. Keep
+      // scanning cheaply for tail renames without parsing message records.
+      if (!line.includes('"session_info"') && !line.includes('\\u')) continue
+      let record: Record<string, unknown>
+      try {
+        record = JSON.parse(line) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      if (record && typeof record === 'object' && record.type === 'session_info') {
+        if (typeof record.name === 'string' && record.name.trim()) name = record.name.trim()
+      }
+      continue
+    }
     // Skip toolResult, bashExecution, custom, compaction, etc. before JSON.parse.
     if (
       !line.includes('"session') &&
@@ -4789,22 +4810,62 @@ async function searchSessionFile(
       matchLength: match.matchLength,
       messageIndex
     })
-    // Two rows from one conversation say enough about why it matched.
-    if (hits.length >= Math.min(remaining, 2)) {
-      readWholeFile = false
-      break
-    }
   }
-  // The loop usually breaks before the file's last record, and Pi writes a
-  // rename as that last record, so a hit captured a name that had not been read
-  // yet: the search list showed the first prompt while the sidebar showed the
-  // title. Session-wide fields come from the finished scan.
+  // When a large-file direct fallback starts past byte 0, the scan skipped the
+  // session header (`sessionId`, `cwd`), first prompt (`preview`), and any
+  // earlier `session_info`. Hydrate them from the head of the same verified
+  // handle so hits stay grouped under their project with the real title.
+  if (hits.length > 0 && startOffset > 0 && !shouldStop()) {
+    const headBytes = Math.min(startOffset, MAX_META_HEAD_BYTES)
+    let headName: string | undefined
+    let headPreview = ''
+    for await (const raw of readJsonlLines(file, headBytes, 0, false, handle)) {
+      if (shouldStop()) break
+      const line = raw.trim()
+      if (!line) continue
+      if (
+        !line.includes('"session') &&
+        !line.includes('"user"') &&
+        !line.includes('\\u')
+      ) continue
+      let record: Record<string, unknown>
+      try {
+        record = JSON.parse(line) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      if (!record || typeof record !== 'object') continue
+      if (record.type === 'session') {
+        if (typeof record.id === 'string') sessionId = record.id
+        if (typeof record.cwd === 'string') cwd = record.cwd
+        continue
+      }
+      if (record.type === 'session_info') {
+        if (typeof record.name === 'string' && record.name.trim()) headName = record.name.trim()
+        continue
+      }
+      if (!headPreview && record.type === 'message') {
+        const message = record.message as { role?: string; content?: unknown } | undefined
+        if (message?.role === 'user') {
+          const text = searchableText(message.content)
+          if (text) headPreview = text.replace(/\s+/g, ' ').slice(0, 120)
+        }
+      }
+      // If a tail rename already supersedes head `session_info` records, stop
+      // once the header and first prompt are recovered.
+      if (cwd && headPreview && name) break
+    }
+    name ??= headName
+    if (headPreview) preview = headPreview
+  }
+  // Apply session-wide metadata recovered from the full scan (and head pass)
+  // to every hit so tail renames and head `cwd`/`preview` always win.
   return {
     hits: hits.map((hit) => ({
       ...hit,
       sessionId,
       name: name ?? hit.name,
-      preview: hit.preview || preview,
+      preview: preview || hit.preview,
       cwd: cwd || hit.cwd
     })),
     text: readWholeFile && messages.length ? { sessionId, name, preview, cwd, messages } : null

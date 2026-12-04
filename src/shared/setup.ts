@@ -1,9 +1,11 @@
 /** The contract between the setup window and the installer process. */
 
 export type SetupMode = 'install' | 'uninstall'
+export type SetupLocale = 'zh-CN' | 'en'
 
 export interface SetupInfo {
   mode: SetupMode
+  locale: SetupLocale
   version: string
   targetDir: string
   existing: boolean
@@ -34,6 +36,6 @@ export interface SetupBridge {
   onProgress(handler: (progress: SetupProgress) => void): () => void
   minimize(): void
   close(): void
-  launch(targetDir: string): Promise<void>
+  launch(targetDir: string): Promise<SetupResult>
   reveal(targetDir: string): Promise<void>
 }

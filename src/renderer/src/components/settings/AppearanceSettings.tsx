@@ -754,17 +754,35 @@ export function AppearanceSettings({
               {(close) => {
                 let lastGroup = ''
                 return (
-                  <div className="font-menu" role="listbox" aria-label={t('Font')}>
+                  <div
+                    className="font-menu"
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                      if (event.key === 'Escape' && fontQuery) {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        setFontQuery('')
+                        event.currentTarget.querySelector<HTMLInputElement>('.font-menu__search input')?.focus()
+                      }
+                    }}
+                  >
                     <div className="font-menu__search">
                       <Search size={13} />
                       <input
                         autoFocus
+                        data-escape-clears=""
                         value={fontQuery}
                         placeholder={t('Search fonts')}
                         aria-label={t('Search fonts')}
                         onChange={(event) => setFontQuery(event.target.value)}
                         onKeyDown={(event) => {
                           if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                          if (event.key === 'Escape' && fontQuery) {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            setFontQuery('')
+                            return
+                          }
                           if (event.key === 'ArrowDown') {
                             event.preventDefault()
                             event.currentTarget
@@ -773,7 +791,7 @@ export function AppearanceSettings({
                               ?.focus()
                             return
                           }
-                          if (event.key === 'Enter' && fontChoices.length === 1) {
+                          if (event.key === 'Enter' && fontChoices.length > 0) {
                             event.preventDefault()
                             void updateSettings({ fontFamily: fontChoices[0].value })
                             close()
@@ -791,7 +809,7 @@ export function AppearanceSettings({
                         </button>
                       ) : null}
                     </div>
-                    <div className="font-menu__list">
+                    <div className="font-menu__list" role="listbox" aria-label={t('Font')}>
                       {fontsLoading ? (
                         <div className="font-menu__empty" role="status">{t('Loading fonts…')}</div>
                       ) : null}

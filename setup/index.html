@@ -15,7 +15,7 @@
       --poster-sub-light: #ece7dc;
       --ink-light: #141416;
       --muted-light: #5d5b56;
-      --faint-light: #77746d;
+      --faint-light: #66635c;
       --line-light: rgba(20, 20, 22, 0.13);
       --line-strong-light: rgba(20, 20, 22, 0.28);
       --input-bg-light: #ffffff;
@@ -25,8 +25,10 @@
       --btn-primary-hover-light: #002090;
       --brand-blue-light: #002090;
       --brand-blue-hover-light: #001870;
-      --brand-coral-light: #cf4f3d;
-      --brand-coral-hover-light: #b13d2c;
+      --brand-blue-text-light: #002090;
+      --brand-coral-light: #b53a2a;
+      --brand-coral-hover-light: #982e20;
+      --brand-coral-text-light: #b53a2a;
       --brand-gold-light: #e4b135;
       --success-light: #15803d;
       --danger-bg-light: #fdf2f0;
@@ -36,7 +38,7 @@
       --poster-tile-bg-light: #fcfbf8;
       --poster-ready-bg-light: #fcfbf8;
       --poster-ready-ring1-light: rgba(0, 32, 144, 0.22);
-      --poster-ready-ring2-light: rgba(207, 79, 61, 0.42);
+      --poster-ready-ring2-light: rgba(181, 58, 42, 0.42);
       --switch-off-light: rgba(20, 20, 22, 0.22);
       --switch-on-light: #002090;
       --progress-track-light: rgba(20, 20, 22, 0.1);
@@ -49,7 +51,7 @@
       --poster-sub-dark: #0f1116;
       --ink-dark: #f2f0e9;
       --muted-dark: #a6a49d;
-      --faint-dark: #888680;
+      --faint-dark: #96948d;
       --line-dark: rgba(242, 240, 233, 0.12);
       --line-strong-dark: rgba(242, 240, 233, 0.26);
       --input-bg-dark: #0e1014;
@@ -57,25 +59,27 @@
       --btn-primary-bg-dark: #f2f0e9;
       --btn-primary-fg-dark: #131418;
       --btn-primary-hover-dark: #ffffff;
-      --brand-blue-dark: #3f6fe0;
-      --brand-blue-hover-dark: #5482ec;
-      --brand-coral-dark: #db5a48;
-      --brand-coral-hover-dark: #c44a39;
+      --brand-blue-dark: #2f5fd0;
+      --brand-blue-hover-dark: #254db0;
+      --brand-blue-text-dark: #6e9eff;
+      --brand-coral-dark: #b93c2b;
+      --brand-coral-hover-dark: #9f3021;
+      --brand-coral-text-dark: #f07b6b;
       --brand-gold-dark: #e4b135;
       --success-dark: #4ade80;
-      --danger-bg-dark: rgba(219, 90, 72, 0.14);
+      --danger-bg-dark: rgba(185, 60, 43, 0.18);
       --danger-ink-dark: #fca5a5;
-      --active-tile-bg-dark: rgba(63, 111, 224, 0.16);
+      --active-tile-bg-dark: rgba(47, 95, 208, 0.16);
       --poster-hero-bg-dark: #0c1f5c;
       --poster-tile-bg-dark: #141720;
       --poster-ready-bg-dark: #0f1116;
-      --poster-ready-ring1-dark: rgba(63, 111, 224, 0.34);
-      --poster-ready-ring2-dark: rgba(219, 90, 72, 0.45);
+      --poster-ready-ring1-dark: rgba(110, 158, 255, 0.34);
+      --poster-ready-ring2-dark: rgba(240, 123, 107, 0.45);
       --switch-off-dark: rgba(242, 240, 233, 0.22);
-      --switch-on-dark: #3f6fe0;
+      --switch-on-dark: #2f5fd0;
       --progress-track-dark: rgba(242, 240, 233, 0.11);
       --winbtn-hover-dark: rgba(242, 240, 233, 0.08);
-      --focus-dark: #5b9dff;
+      --focus-dark: #6e9eff;
 
       /* Active semantic tokens (light default + prefers-color-scheme fallback) */
       --paper: var(--paper-light);
@@ -93,8 +97,10 @@
       --btn-primary-hover: var(--btn-primary-hover-light);
       --brand-blue: var(--brand-blue-light);
       --brand-blue-hover: var(--brand-blue-hover-light);
+      --brand-blue-text: var(--brand-blue-text-light);
       --brand-coral: var(--brand-coral-light);
       --brand-coral-hover: var(--brand-coral-hover-light);
+      --brand-coral-text: var(--brand-coral-text-light);
       --brand-gold: var(--brand-gold-light);
       --success: var(--success-light);
       --danger-bg: var(--danger-bg-light);
@@ -135,8 +141,10 @@
         --btn-primary-hover: var(--btn-primary-hover-dark);
         --brand-blue: var(--brand-blue-dark);
         --brand-blue-hover: var(--brand-blue-hover-dark);
+        --brand-blue-text: var(--brand-blue-text-dark);
         --brand-coral: var(--brand-coral-dark);
         --brand-coral-hover: var(--brand-coral-hover-dark);
+        --brand-coral-text: var(--brand-coral-text-dark);
         --brand-gold: var(--brand-gold-dark);
         --success: var(--success-dark);
         --danger-bg: var(--danger-bg-dark);
@@ -172,8 +180,10 @@
         --btn-primary-hover: light-dark(var(--btn-primary-hover-light), var(--btn-primary-hover-dark));
         --brand-blue: light-dark(var(--brand-blue-light), var(--brand-blue-dark));
         --brand-blue-hover: light-dark(var(--brand-blue-hover-light), var(--brand-blue-hover-dark));
+        --brand-blue-text: light-dark(var(--brand-blue-text-light), var(--brand-blue-text-dark));
         --brand-coral: light-dark(var(--brand-coral-light), var(--brand-coral-dark));
         --brand-coral-hover: light-dark(var(--brand-coral-hover-light), var(--brand-coral-hover-dark));
+        --brand-coral-text: light-dark(var(--brand-coral-text-light), var(--brand-coral-text-dark));
         --brand-gold: light-dark(var(--brand-gold-light), var(--brand-gold-dark));
         --success: light-dark(var(--success-light), var(--success-dark));
         --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
@@ -533,9 +543,9 @@
       font-weight: 700;
       letter-spacing: 0.13em;
       text-transform: uppercase;
-      color: var(--brand-coral);
+      color: var(--brand-coral-text);
     }
-    .eyebrow--blue { color: var(--brand-blue); }
+    .eyebrow--blue { color: var(--brand-blue-text); }
     .eyebrow--muted { color: var(--muted); }
 
     h1 {
@@ -770,7 +780,7 @@
       letter-spacing: 0.08em;
       color: var(--faint);
     }
-    .phase-tile[data-state="active"] .phase-tile__tag { color: var(--brand-blue); }
+    .phase-tile[data-state="active"] .phase-tile__tag { color: var(--brand-blue-text); }
     .phase-tile[data-state="done"] .phase-tile__tag { color: var(--success); }
     .phase-tile__label {
       margin-top: 2px;
@@ -979,7 +989,7 @@
           <text x="50" y="103" fill="var(--muted)" font-size="9" font-family="'JetBrains Mono', Consolas, monospace">resources\</text>
           <text x="50" y="120" fill="var(--muted)" font-size="9" font-family="'JetBrains Mono', Consolas, monospace">install.json</text>
         </svg>
-        <div class="poster__caption">程序文件将整齐收纳于独立的「Pi Desktop」子目录，不散落污染上级目录。</div>
+        <div class="poster__caption" id="poster-location-caption">程序文件将整齐收纳于独立的「Pi Desktop」子目录，不散落污染上级目录。</div>
       </div>
 
       <!-- Poster: Progress -->
@@ -1018,7 +1028,7 @@
 
       <!-- Poster: Finish -->
       <div class="poster-view poster-view--finish" data-poster="finish">
-        <span class="poster__kicker" id="poster-finish-kicker" style="color: var(--brand-blue)">STATUS // READY</span>
+        <span class="poster__kicker" id="poster-finish-kicker" style="color: var(--brand-blue-text)">STATUS // READY</span>
         <div class="poster__compass">
           <div class="poster__ring-outer">
             <div class="poster__ring-inner">
@@ -1048,7 +1058,7 @@
 
       <!-- Poster: Uninstall -->
       <div class="poster-view poster-view--uninstall" data-poster="uninstall">
-        <span class="poster__kicker" style="color: #db5a48">DECONSTRUCT</span>
+        <span class="poster__kicker" style="color: #f07b6b">DECONSTRUCT</span>
         <svg viewBox="0 0 180 180" width="136" height="136" style="display: block; margin: 0 auto">
           <rect x="20" y="24" width="140" height="24" fill="none" stroke="rgba(255,255,255,0.42)" stroke-width="1.4" stroke-dasharray="5 3"/>
           <rect x="14" y="17" width="30" height="23" fill="#cf4f3d"/>
@@ -1056,7 +1066,7 @@
           <rect x="110" y="66" width="34" height="94" fill="none" stroke="#cf4f3d" stroke-width="1.4" stroke-dasharray="4 4"/>
           <line x1="22" y1="160" x2="158" y2="24" stroke="#cf4f3d" stroke-width="1.4" opacity="0.72"/>
         </svg>
-        <div style="font-size: 11px; line-height: 1.55; color: rgba(255, 255, 255, 0.6)">
+        <div id="poster-uninstall-caption" style="font-size: 11px; line-height: 1.55; color: rgba(255, 255, 255, 0.78)">
           仅在您明确勾选后才会清除本地设置与会话缓存。
         </div>
       </div>
@@ -1073,28 +1083,28 @@
 
           <dl class="meta-strip">
             <div class="meta-strip__cell">
-              <dt>Version</dt>
+              <dt id="meta-version-label">Version</dt>
               <dd class="mono" id="fact-version">0.0.0</dd>
             </div>
             <div class="meta-strip__cell">
-              <dt>Scope</dt>
-              <dd>仅当前用户</dd>
+              <dt id="meta-scope-label">Scope</dt>
+              <dd id="meta-scope-value">仅当前用户</dd>
             </div>
             <div class="meta-strip__cell">
-              <dt>Privilege</dt>
-              <dd>免管理员</dd>
+              <dt id="meta-privilege-label">Privilege</dt>
+              <dd id="meta-privilege-value">免管理员</dd>
             </div>
           </dl>
 
-          <div class="target-preview" title="默认安装位置">
-            <span class="target-preview__label">安装至</span>
+          <div class="target-preview" id="target-preview" title="默认安装位置">
+            <span class="target-preview__label" id="target-preview-label">安装至</span>
             <span class="target-preview__path" id="welcome-path"></span>
           </div>
         </div>
         <footer class="page__footer">
-          <button type="button" class="btn btn--text" data-action="cancel">取消</button>
+          <button type="button" class="btn btn--text" id="welcome-cancel-btn" data-action="cancel">取消</button>
           <div class="footer__actions">
-            <button type="button" class="btn btn--ghost" data-action="to-location">更改位置</button>
+            <button type="button" class="btn btn--ghost" id="welcome-location-btn" data-action="to-location">更改位置</button>
             <button type="button" class="btn btn--primary" id="welcome-primary-btn" data-action="quick-install">开始安装 →</button>
           </div>
         </footer>
@@ -1104,28 +1114,28 @@
       <section class="page page--compact" data-page="location">
         <div class="page__body">
           <p class="eyebrow eyebrow--blue">STEP 02 — DESTINATION</p>
-          <h1>选择安装目录</h1>
-          <p class="lede">将在所选文件夹内创建「Pi Desktop」子文件夹，并添加桌面与开始菜单快捷方式。</p>
+          <h1 id="location-title">选择安装目录</h1>
+          <p class="lede" id="location-lede">将在所选文件夹内创建「Pi Desktop」子文件夹，并添加桌面与开始菜单快捷方式。</p>
           <div class="field">
-            <label for="path-input" class="field-label">TARGET PATH</label>
+            <label for="path-input" class="field-label" id="path-label">TARGET PATH</label>
             <div class="path-row">
               <input class="path-input" id="path-input" type="text" spellcheck="false" aria-describedby="path-hint">
-              <button type="button" class="btn btn--ghost" data-action="browse">浏览…</button>
+              <button type="button" class="btn btn--ghost" id="browse-btn" data-action="browse">浏览…</button>
             </div>
             <p class="hint" id="path-hint">若路径已以 Pi Desktop 结尾则直接使用，不重复嵌套。安装完成后可在 Windows 设置中随时卸载。</p>
             <div class="error" id="install-error" role="alert"></div>
           </div>
         </div>
         <footer class="page__footer">
-          <button type="button" class="btn btn--text" data-action="back-welcome">← 返回</button>
+          <button type="button" class="btn btn--text" id="location-back-btn" data-action="back-welcome">← 返回</button>
           <div class="footer__actions">
-            <button type="button" class="btn btn--blue" data-action="install">执行安装 →</button>
+            <button type="button" class="btn btn--blue" id="location-install-btn" data-action="install">执行安装 →</button>
           </div>
         </footer>
       </section>
 
       <!-- Page 3: Progress -->
-      <section class="page page--compact" data-page="progress">
+      <section class="page page--compact" data-page="progress" tabindex="-1">
         <div class="page__body">
           <p class="eyebrow" id="progress-eyebrow">STEP 03 — INSTALLING</p>
           <h1 id="progress-title">正在部署文件</h1>
@@ -1140,15 +1150,15 @@
           <div class="phase-grid" id="phase-grid">
             <div class="phase-tile" data-phase-tile="copying" data-state="active">
               <div class="phase-tile__tag">ACTIVE</div>
-              <div class="phase-tile__label">01 文件复制</div>
+              <div class="phase-tile__label" id="phase-label-copying">01 文件复制</div>
             </div>
             <div class="phase-tile" data-phase-tile="shortcuts" data-state="wait">
               <div class="phase-tile__tag">WAIT</div>
-              <div class="phase-tile__label">02 快捷方式</div>
+              <div class="phase-tile__label" id="phase-label-shortcuts">02 快捷方式</div>
             </div>
             <div class="phase-tile" data-phase-tile="registry" data-state="wait">
               <div class="phase-tile__tag">WAIT</div>
-              <div class="phase-tile__label">03 系统注册</div>
+              <div class="phase-tile__label" id="phase-label-registry">03 系统注册</div>
             </div>
           </div>
         </div>
@@ -1167,16 +1177,17 @@
           <div class="finish-path" id="finish-path"></div>
           <div class="toggle-row" id="launch-row">
             <span class="toggle-row__label">
-              <strong>立即启动 Pi Desktop</strong>
-              <span>点击完成后直接打开工作台</span>
+              <strong id="launch-row-title">立即启动 Pi Desktop</strong>
+              <span id="launch-row-subtitle">点击完成后直接打开工作台</span>
             </span>
             <button type="button" class="switch" id="launch-toggle" role="switch" aria-checked="true" aria-label="立即启动 Pi Desktop"></button>
           </div>
+          <div class="error" id="finish-error" role="alert"></div>
         </div>
         <footer class="page__footer">
           <button type="button" class="btn btn--ghost" id="reveal-button" data-action="reveal">打开目录</button>
           <div class="footer__actions">
-            <button type="button" class="btn btn--primary" data-action="finish">完成</button>
+            <button type="button" class="btn btn--primary" id="finish-btn" data-action="finish">完成</button>
           </div>
         </footer>
       </section>
@@ -1185,19 +1196,19 @@
       <section class="page page--compact" data-page="uninstall">
         <div class="page__body">
           <p class="eyebrow">CAUTION — UNINSTALL</p>
-          <h1>卸载 Pi Desktop</h1>
-          <p class="lede">将移除应用程序、桌面与开始菜单快捷方式及安装记录。本地数据默认保留，以便之后重装。</p>
+          <h1 id="uninstall-title">卸载 Pi Desktop</h1>
+          <p class="lede" id="uninstall-lede">将移除应用程序、桌面与开始菜单快捷方式及安装记录。本地数据默认保留，以便之后重装。</p>
           <button type="button" class="checkbox-card" id="remove-data-row" role="checkbox" aria-checked="false">
             <span class="checkbox-box" id="remove-data-check" aria-hidden="true"></span>
             <span class="checkbox-card__text">
-              <strong>同时永久删除本地数据</strong>
-              <span>设置、模型配置与会话索引将被永久清空且无法恢复。</span>
+              <strong id="remove-data-title">同时永久删除本地数据</strong>
+              <span id="remove-data-desc">设置、模型配置与会话索引将被永久清空且无法恢复。</span>
             </span>
           </button>
           <div class="error" id="uninstall-error" role="alert"></div>
         </div>
         <footer class="page__footer">
-          <button type="button" class="btn btn--text" data-action="cancel">取消</button>
+          <button type="button" class="btn btn--text" id="uninstall-cancel-btn" data-action="cancel">取消</button>
           <div class="footer__actions">
             <button type="button" class="btn btn--danger" id="uninstall-btn" data-action="uninstall">确认卸载</button>
           </div>
@@ -1212,13 +1223,185 @@
     const phaseTiles = [...document.querySelectorAll('[data-phase-tile]')]
     const PHASE_ORDER = { copying: 0, shortcuts: 1, registry: 2, finishing: 3, done: 4 }
 
+    const STRINGS = {
+      'zh-CN': {
+        minimize: '最小化',
+        close: '关闭',
+        posterLocationCaption: '程序文件将整齐收纳于独立的「Pi Desktop」子目录，不散落污染上级目录。',
+        posterUninstallCaption: '仅在您明确勾选后才会清除本地设置与会话缓存。',
+        installTitle: '安装 Pi Desktop',
+        installLede: '为 Pi 编码智能体打造的原生桌面工作台。安静、专注，所有对话和项目只留在本机。',
+        upgradeTitle: '升级 Pi Desktop',
+        upgradeLede: '已检测到本机安装。更新将替换程序文件，保留所有项目、会话历史与设置。',
+        metaScope: '仅当前用户',
+        metaPrivilege: '免管理员',
+        defaultTargetTitle: '默认安装位置',
+        installTo: '安装至',
+        cancel: '取消',
+        changeLocation: '更改位置',
+        startInstall: '开始安装 →',
+        upgradeNow: '立即升级 →',
+        locationTitle: '选择安装目录',
+        locationLede: '将在所选文件夹内创建「Pi Desktop」子文件夹，并添加桌面与开始菜单快捷方式。',
+        browse: '浏览…',
+        pathHint: '若路径已以 Pi Desktop 结尾则直接使用，不重复嵌套。安装完成后可在 Windows 设置中随时卸载。',
+        back: '← 返回',
+        runInstall: '执行安装 →',
+        progressAria: '安装进度',
+        progressUpdating: '正在更新文件',
+        progressDeploying: '正在部署文件',
+        progressNote: '安装过程中请不要关闭此窗口。',
+        progressPreparing: '正在准备文件…',
+        phaseCopying: '01 文件复制',
+        phaseShortcuts: '02 快捷方式',
+        phaseRegistry: '03 系统注册',
+        finishUpdated: '更新完成',
+        finishInstalled: '安装完成',
+        finishSubtitle: 'Pi Desktop 已准备就绪，随时可以开始编码。',
+        launchTitle: '立即启动 Pi Desktop',
+        launchSubtitle: '点击完成后直接打开工作台',
+        revealFolder: '打开目录',
+        finish: '完成',
+        posterInstalled: '✓ 安装成功',
+        posterRemoved: '✓ 已移除',
+        uninstallTitle: '卸载 Pi Desktop',
+        uninstallLede: '将移除应用程序、桌面与开始菜单快捷方式及安装记录。本地数据默认保留，以便之后重装。',
+        removeDataTitle: '同时永久删除本地数据',
+        removeDataDesc: '设置、模型配置与会话索引将被永久清空且无法恢复。',
+        confirmUninstall: '确认卸载',
+        uninstallAndWipe: '卸载并清除数据',
+        uninstallingTitle: '正在卸载 Pi Desktop',
+        uninstallingNote: '正在移除快捷方式、注册记录与程序文件…',
+        uninstallingDetail: '正在移除应用文件…',
+        uninstalledDetail: '卸载完成',
+        uninstalledTitle: '已卸载',
+        uninstalledWithData: 'Pi Desktop 与本地数据已从这台电脑移除。',
+        uninstalledKeepData: 'Pi Desktop 已从这台电脑移除，本地数据已保留。',
+        chooseInstallDir: '请选择安装位置。',
+        installFailed: '安装失败，请重试。',
+        uninstallFailed: '卸载失败，请重试。',
+        launchFailed: '无法启动 Pi Desktop，请从安装目录手动打开。'
+      },
+      en: {
+        minimize: 'Minimize',
+        close: 'Close',
+        posterLocationCaption: 'Application files stay neatly inside a dedicated "Pi Desktop" subfolder without cluttering its parent.',
+        posterUninstallCaption: 'Local settings and conversation history are only deleted if you explicitly check the box.',
+        installTitle: 'Install Pi Desktop',
+        installLede: 'A native desktop workbench for the Pi coding agent. Quiet, focused, and local to your machine.',
+        upgradeTitle: 'Upgrade Pi Desktop',
+        upgradeLede: 'An existing installation was detected. Updating replaces application files while keeping all projects, chats, and settings.',
+        metaScope: 'Current user',
+        metaPrivilege: 'No admin',
+        defaultTargetTitle: 'Default install folder',
+        installTo: 'Install to',
+        cancel: 'Cancel',
+        changeLocation: 'Change folder',
+        startInstall: 'Install →',
+        upgradeNow: 'Upgrade now →',
+        locationTitle: 'Choose install folder',
+        locationLede: 'A "Pi Desktop" subfolder will be created inside the selected folder along with Desktop and Start Menu shortcuts.',
+        browse: 'Browse…',
+        pathHint: 'If the path already ends in Pi Desktop it will be used directly. You can uninstall anytime from Windows Settings.',
+        back: '← Back',
+        runInstall: 'Install now →',
+        progressAria: 'Installation progress',
+        progressUpdating: 'Updating files',
+        progressDeploying: 'Deploying files',
+        progressNote: 'Please keep this window open while installation is in progress.',
+        progressPreparing: 'Preparing files…',
+        phaseCopying: '01 Copy files',
+        phaseShortcuts: '02 Shortcuts',
+        phaseRegistry: '03 Register',
+        finishUpdated: 'Update complete',
+        finishInstalled: 'Installation complete',
+        finishSubtitle: 'Pi Desktop is ready. You can start coding right away.',
+        launchTitle: 'Launch Pi Desktop now',
+        launchSubtitle: 'Open the workbench as soon as you click Finish',
+        revealFolder: 'Open folder',
+        finish: 'Finish',
+        posterInstalled: '✓ Installed',
+        posterRemoved: '✓ Removed',
+        uninstallTitle: 'Uninstall Pi Desktop',
+        uninstallLede: 'Removes the application, Desktop and Start Menu shortcuts, and uninstall registry entries. Local data is kept by default.',
+        removeDataTitle: 'Permanently delete local data as well',
+        removeDataDesc: 'Settings, model configurations, and session indexes will be permanently erased and cannot be recovered.',
+        confirmUninstall: 'Uninstall',
+        uninstallAndWipe: 'Uninstall & erase data',
+        uninstallingTitle: 'Uninstalling Pi Desktop',
+        uninstallingNote: 'Removing shortcuts, registry entries, and application files…',
+        uninstallingDetail: 'Removing application files…',
+        uninstalledDetail: 'Uninstallation complete',
+        uninstalledTitle: 'Uninstalled',
+        uninstalledWithData: 'Pi Desktop and its local data have been removed from this computer.',
+        uninstalledKeepData: 'Pi Desktop has been removed from this computer. Your local data was kept.',
+        chooseInstallDir: 'Please choose an install folder.',
+        installFailed: 'Installation failed. Please try again.',
+        uninstallFailed: 'Uninstallation failed. Please try again.',
+        launchFailed: 'Could not launch Pi Desktop. Open it manually from the install folder.'
+      }
+    }
+
     const state = {
       info: null,
+      locale: 'zh-CN',
       activePage: 'welcome',
       targetDir: '',
       launchAfterInstall: true,
       removeUserData: false,
       busy: false
+    }
+
+    function t(key) {
+      const table = STRINGS[state.locale] || STRINGS['zh-CN']
+      return table[key] || STRINGS['zh-CN'][key] || key
+    }
+
+    function applyLocale(locale) {
+      state.locale = locale === 'en' ? 'en' : 'zh-CN'
+      document.documentElement.lang = state.locale
+      document.getElementById('minimize').setAttribute('aria-label', t('minimize'))
+      document.getElementById('close').setAttribute('aria-label', t('close'))
+      document.getElementById('poster-location-caption').textContent = t('posterLocationCaption')
+      document.getElementById('poster-uninstall-caption').textContent = t('posterUninstallCaption')
+      document.getElementById('welcome-title').textContent = t('installTitle')
+      document.getElementById('welcome-lede').textContent = t('installLede')
+      document.getElementById('meta-scope-value').textContent = t('metaScope')
+      document.getElementById('meta-privilege-value').textContent = t('metaPrivilege')
+      document.getElementById('target-preview').title = t('defaultTargetTitle')
+      document.getElementById('target-preview-label').textContent = t('installTo')
+      document.getElementById('welcome-cancel-btn').textContent = t('cancel')
+      document.getElementById('welcome-location-btn').textContent = t('changeLocation')
+      document.getElementById('welcome-primary-btn').textContent = t('startInstall')
+      document.getElementById('location-title').textContent = t('locationTitle')
+      document.getElementById('location-lede').textContent = t('locationLede')
+      document.getElementById('browse-btn').textContent = t('browse')
+      document.getElementById('path-hint').textContent = t('pathHint')
+      document.getElementById('location-back-btn').textContent = t('back')
+      document.getElementById('location-install-btn').textContent = t('runInstall')
+      document.getElementById('progress-bar').setAttribute('aria-label', t('progressAria'))
+      document.getElementById('progress-title').textContent = t('progressDeploying')
+      document.getElementById('progress-note').textContent = t('progressNote')
+      document.getElementById('progress-detail').textContent = t('progressPreparing')
+      document.getElementById('phase-label-copying').textContent = t('phaseCopying')
+      document.getElementById('phase-label-shortcuts').textContent = t('phaseShortcuts')
+      document.getElementById('phase-label-registry').textContent = t('phaseRegistry')
+      document.getElementById('finish-title').textContent = t('finishInstalled')
+      document.getElementById('finish-subtitle').textContent = t('finishSubtitle')
+      document.getElementById('launch-row-title').textContent = t('launchTitle')
+      document.getElementById('launch-row-subtitle').textContent = t('launchSubtitle')
+      document.getElementById('launch-toggle').setAttribute('aria-label', t('launchTitle'))
+      document.getElementById('reveal-button').textContent = t('revealFolder')
+      document.getElementById('finish-btn').textContent = t('finish')
+      document.getElementById('poster-finish-status').textContent = t('posterInstalled')
+      document.getElementById('uninstall-title').textContent = t('uninstallTitle')
+      document.getElementById('uninstall-lede').textContent = t('uninstallLede')
+      document.getElementById('remove-data-title').textContent = t('removeDataTitle')
+      document.getElementById('remove-data-desc').textContent = t('removeDataDesc')
+      document.getElementById('uninstall-cancel-btn').textContent = t('cancel')
+      document.getElementById('uninstall-btn').textContent = state.removeUserData
+        ? t('uninstallAndWipe')
+        : t('confirmUninstall')
     }
 
     function stepCodeFor(name) {
@@ -1230,6 +1413,22 @@
       return { welcome: '01 / 04', location: '02 / 04', progress: '03 / 04', finish: '04 / 04' }[name] || '01 / 04'
     }
 
+    function focusActiveStep(name) {
+      const target =
+        name === 'location'
+          ? document.getElementById('path-input')
+          : name === 'welcome'
+            ? document.getElementById('welcome-primary-btn')
+            : name === 'finish'
+              ? document.getElementById('finish-btn')
+              : name === 'uninstall'
+                ? document.getElementById('uninstall-btn')
+                : document.querySelector('[data-page="progress"]')
+      if (target && typeof target.focus === 'function' && !target.disabled) {
+        target.focus({ preventScroll: true })
+      }
+    }
+
     function show(name, animate = true) {
       const stage = document.querySelector('.stage')
       stage.toggleAttribute('data-animated', Boolean(animate))
@@ -1237,10 +1436,12 @@
       for (const page of pages) page.toggleAttribute('data-active', page.dataset.page === name)
       for (const poster of posters) poster.toggleAttribute('data-active', poster.dataset.poster === name)
       document.getElementById('topbar-step').textContent = stepCodeFor(name)
+      focusActiveStep(name)
     }
 
     function setError(id, message) {
       const box = document.getElementById(id)
+      if (!box) return
       box.textContent = message || ''
       box.toggleAttribute('data-visible', Boolean(message))
       if (id === 'install-error') {
@@ -1302,30 +1503,52 @@
       welcomePath.title = dir
     }
 
-    async function runInstall() {
-      const normalized = installPathFor(document.getElementById('path-input').value || state.targetDir)
+    async function runInstall(fromLocation = false) {
+      if (state.busy) return
+      const inputValue = document.getElementById('path-input').value
+      const rawChoice = fromLocation ? inputValue : (inputValue.trim() || state.targetDir)
+      const normalized = installPathFor(rawChoice)
+      if (!normalized) {
+        show('location')
+        setError('install-error', t('chooseInstallDir'))
+        return
+      }
       updateDisplayedPath(normalized)
       setError('install-error', '')
+      setError('finish-error', '')
       setBusy(true)
       document.getElementById('phase-grid').hidden = false
       document.getElementById('progress-eyebrow').textContent = 'STEP 03 — INSTALLING'
-      document.getElementById('progress-title').textContent = state.info && state.info.existing ? '正在更新文件' : '正在部署文件'
-      document.getElementById('progress-note').textContent = '安装过程中请不要关闭此窗口。'
+      document.getElementById('progress-title').textContent = state.info && state.info.existing
+        ? t('progressUpdating')
+        : t('progressDeploying')
+      document.getElementById('progress-note').textContent = t('progressNote')
       document.getElementById('poster-progress-kicker').textContent = 'ASSEMBLING'
-      setProgress(0, '正在准备文件…', 'copying')
+      setProgress(0, t('progressPreparing'), 'copying')
       show('progress')
 
-      const result = await window.setup.install(state.targetDir, state.launchAfterInstall)
-      setBusy(false)
-      if (!result.success) {
+      let result
+      try {
+        result = await window.setup.install(state.targetDir, state.launchAfterInstall)
+      } catch (error) {
         show('location')
-        setError('install-error', result.error || '安装失败，请重试。')
+        setError('install-error', (error && error.message) || t('installFailed'))
+        return
+      } finally {
+        setBusy(false)
+      }
+
+      if (!result || !result.success) {
+        show('location')
+        setError('install-error', (result && result.error) || t('installFailed'))
         return
       }
       if (result.targetDir) updateDisplayedPath(result.targetDir)
       document.getElementById('finish-eyebrow').textContent = 'STEP 04 — COMPLETE'
-      document.getElementById('finish-title').textContent = state.info && state.info.existing ? '更新完成' : '安装完成'
-      document.getElementById('finish-subtitle').textContent = 'Pi Desktop 已准备就绪，随时可以开始编码。'
+      document.getElementById('finish-title').textContent = state.info && state.info.existing
+        ? t('finishUpdated')
+        : t('finishInstalled')
+      document.getElementById('finish-subtitle').textContent = t('finishSubtitle')
       document.getElementById('finish-path').textContent = state.targetDir
       document.getElementById('finish-path').hidden = false
       document.getElementById('launch-row').hidden = false
@@ -1333,13 +1556,62 @@
       document.getElementById('poster-finish-kicker').textContent = 'STATUS // READY'
       document.getElementById('poster-finish-tag').textContent = 'VERIFIED'
       const readyStatus = document.getElementById('poster-finish-status')
-      readyStatus.textContent = '✓ 安装成功'
+      readyStatus.textContent = t('posterInstalled')
       readyStatus.removeAttribute('data-tone')
+      show('finish')
+    }
+
+    async function runUninstall() {
+      if (state.busy) return
+      setError('uninstall-error', '')
+      setError('finish-error', '')
+      setBusy(true)
+      document.getElementById('phase-grid').hidden = true
+      document.getElementById('progress-eyebrow').textContent = 'UNINSTALL — REMOVING'
+      document.getElementById('progress-title').textContent = t('uninstallingTitle')
+      document.getElementById('progress-note').textContent = t('uninstallingNote')
+      document.getElementById('poster-progress-kicker').textContent = 'REMOVING'
+      setProgress(35, t('uninstallingDetail'), 'removing')
+      show('progress')
+
+      let result
+      try {
+        result = await window.setup.uninstall(state.removeUserData)
+      } catch (error) {
+        show('uninstall')
+        setError('uninstall-error', (error && error.message) || t('uninstallFailed'))
+        return
+      } finally {
+        setBusy(false)
+      }
+
+      if (!result || !result.success) {
+        show('uninstall')
+        setError('uninstall-error', (result && result.error) || t('uninstallFailed'))
+        return
+      }
+      setProgress(100, t('uninstalledDetail'), 'done')
+      state.launchAfterInstall = false
+      document.getElementById('finish-eyebrow').textContent = 'UNINSTALL — COMPLETE'
+      document.getElementById('finish-title').textContent = t('uninstalledTitle')
+      document.getElementById('finish-subtitle').textContent = state.removeUserData
+        ? t('uninstalledWithData')
+        : t('uninstalledKeepData')
+      document.getElementById('finish-path').textContent = state.targetDir
+      document.getElementById('finish-path').hidden = false
+      document.getElementById('launch-row').hidden = true
+      document.getElementById('reveal-button').hidden = true
+      document.getElementById('poster-finish-kicker').textContent = 'STATUS // REMOVED'
+      document.getElementById('poster-finish-tag').textContent = 'CLEANED'
+      const readyStatus = document.getElementById('poster-finish-status')
+      readyStatus.textContent = t('posterRemoved')
+      readyStatus.setAttribute('data-tone', 'muted')
       show('finish')
     }
 
     async function loadInfo() {
       state.info = await window.setup.info()
+      applyLocale(state.info.locale)
       updateDisplayedPath(state.info.targetDir)
       document.getElementById('fact-version').textContent = state.info.version
       document.getElementById('poster-version-label').textContent = 'PI DESKTOP · v' + state.info.version
@@ -1355,9 +1627,9 @@
         document.getElementById('poster-dots').hidden = true
         document.getElementById('poster-upgrade-tag').hidden = false
         document.getElementById('welcome-eyebrow').textContent = 'STEP 01 — UPGRADE'
-        document.getElementById('welcome-title').textContent = '升级 Pi Desktop'
-        document.getElementById('welcome-lede').textContent = '已检测到本机安装。更新将替换程序文件，保留所有项目、会话历史与设置。'
-        document.getElementById('welcome-primary-btn').textContent = '立即升级 →'
+        document.getElementById('welcome-title').textContent = t('upgradeTitle')
+        document.getElementById('welcome-lede').textContent = t('upgradeLede')
+        document.getElementById('welcome-primary-btn').textContent = t('upgradeNow')
         if (state.info.installedVersion && state.info.installedVersion !== state.info.version) {
           const shift = document.getElementById('poster-ver-shift')
           shift.textContent = 'v' + state.info.installedVersion + ' → v' + state.info.version
@@ -1370,6 +1642,7 @@
     document.addEventListener('click', async (event) => {
       const target = event.target.closest('[data-action]')
       if (target) {
+        if (state.busy) return
         const action = target.dataset.action
         if (action === 'cancel') return window.setup.close()
         if (action === 'to-location') {
@@ -1383,83 +1656,87 @@
           return
         }
         if (action === 'browse') {
-          const picked = await window.setup.browse()
-          if (picked) {
-            updateDisplayedPath(installPathFor(picked))
-            setError('install-error', '')
+          setBusy(true)
+          try {
+            const picked = await window.setup.browse()
+            if (picked) {
+              updateDisplayedPath(installPathFor(picked))
+              setError('install-error', '')
+            }
+          } finally {
+            setBusy(false)
           }
           return
         }
-        if (action === 'quick-install' || action === 'install') {
-          await runInstall()
+        if (action === 'quick-install') {
+          await runInstall(false)
+          return
+        }
+        if (action === 'install') {
+          await runInstall(true)
           return
         }
         if (action === 'finish') {
-          if (state.launchAfterInstall) await window.setup.launch(state.targetDir)
-          window.setup.close()
+          setError('finish-error', '')
+          setBusy(true)
+          try {
+            if (state.launchAfterInstall) {
+              const launchResult = await window.setup.launch(state.targetDir)
+              if (launchResult && launchResult.success === false) {
+                setError('finish-error', launchResult.error || t('launchFailed'))
+                return
+              }
+            }
+            window.setup.close()
+          } catch (error) {
+            setError('finish-error', (error && error.message) || t('launchFailed'))
+          } finally {
+            setBusy(false)
+          }
           return
         }
         if (action === 'reveal') {
-          await window.setup.reveal(state.targetDir)
+          setBusy(true)
+          try {
+            await window.setup.reveal(state.targetDir)
+          } finally {
+            setBusy(false)
+          }
           return
         }
         if (action === 'uninstall') {
-          setError('uninstall-error', '')
-          setBusy(true)
-          document.getElementById('phase-grid').hidden = true
-          document.getElementById('progress-eyebrow').textContent = 'UNINSTALL — REMOVING'
-          document.getElementById('progress-title').textContent = '正在卸载 Pi Desktop'
-          document.getElementById('progress-note').textContent = '正在移除快捷方式、注册记录与程序文件…'
-          document.getElementById('poster-progress-kicker').textContent = 'REMOVING'
-          setProgress(35, '正在移除应用文件…', 'removing')
-          show('progress')
-
-          const result = await window.setup.uninstall(state.removeUserData)
-          setBusy(false)
-          if (!result.success) {
-            show('uninstall')
-            setError('uninstall-error', result.error || '卸载失败，请重试。')
-            return
-          }
-          setProgress(100, '卸载完成', 'done')
-          state.launchAfterInstall = false
-          document.getElementById('finish-eyebrow').textContent = 'UNINSTALL — COMPLETE'
-          document.getElementById('finish-title').textContent = '已卸载'
-          document.getElementById('finish-subtitle').textContent = state.removeUserData
-            ? 'Pi Desktop 与本地数据已从这台电脑移除。'
-            : 'Pi Desktop 已从这台电脑移除，本地数据已保留。'
-          document.getElementById('finish-path').textContent = state.targetDir
-          document.getElementById('finish-path').hidden = false
-          document.getElementById('launch-row').hidden = true
-          document.getElementById('reveal-button').hidden = true
-          document.getElementById('poster-finish-kicker').textContent = 'STATUS // REMOVED'
-          document.getElementById('poster-finish-tag').textContent = 'CLEANED'
-          const readyStatus = document.getElementById('poster-finish-status')
-          readyStatus.textContent = '✓ 已移除'
-          readyStatus.setAttribute('data-tone', 'muted')
-          show('finish')
+          await runUninstall()
           return
         }
       }
 
       if (event.target.closest('#launch-toggle')) {
+        if (state.busy) return
         state.launchAfterInstall = !state.launchAfterInstall
         document.getElementById('launch-toggle').setAttribute('aria-checked', String(state.launchAfterInstall))
         return
       }
 
       if (event.target.closest('#remove-data-row')) {
+        if (state.busy) return
         state.removeUserData = !state.removeUserData
         const row = document.getElementById('remove-data-row')
         row.setAttribute('aria-checked', String(state.removeUserData))
         document.getElementById('remove-data-check').textContent = state.removeUserData ? '✓' : ''
-        document.getElementById('uninstall-btn').textContent = state.removeUserData ? '卸载并清除数据' : '确认卸载'
+        document.getElementById('uninstall-btn').textContent = state.removeUserData
+          ? t('uninstallAndWipe')
+          : t('confirmUninstall')
       }
     })
 
     document.getElementById('minimize').addEventListener('click', () => window.setup.minimize())
-    document.getElementById('close').addEventListener('click', () => window.setup.close())
+    document.getElementById('close').addEventListener('click', () => {
+      if (!state.busy) window.setup.close()
+    })
 
+    document.getElementById('path-input').addEventListener('input', () => {
+      setError('install-error', '')
+    })
     document.getElementById('path-input').addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !state.busy) document.querySelector('[data-action="install"]').click()
     })

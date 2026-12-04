@@ -77,6 +77,7 @@ const TAB_BY_VIEW = new Map(TABS.map((entry) => [entry.view, entry]))
 const TOOL_PANEL_TABPANEL_ID = 'tool-panel-tabpanel'
 const MIN_PANEL_WIDTH = 360
 const MAX_PANEL_WIDTH = 760
+const DEFAULT_PANEL_WIDTH = 520
 const toolTabDomId = (id: string) => `tool-panel-tab-${id}`
 
 interface TabContextMenu {
@@ -425,7 +426,7 @@ export const ToolPanel = memo(function ToolPanel({
   const widthRef = useRef(width)
   const startResize = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!onResize) return
+      if (!onResize || event.button !== 0) return
       event.preventDefault()
       const handle = event.currentTarget
       const panel = handle.parentElement
@@ -461,6 +462,13 @@ export const ToolPanel = memo(function ToolPanel({
     [onResize, onResizeEnd, width]
   )
 
+  const resetWidth = useCallback(() => {
+    if (!onResize) return
+    widthRef.current = DEFAULT_PANEL_WIDTH
+    onResize(DEFAULT_PANEL_WIDTH)
+    onResizeEnd?.(DEFAULT_PANEL_WIDTH)
+  }, [onResize, onResizeEnd])
+
   const handleResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!onResize || event.nativeEvent.isComposing) return
     const step = event.shiftKey ? 48 : 16
@@ -491,18 +499,20 @@ export const ToolPanel = memo(function ToolPanel({
       tabIndex={overlay ? -1 : undefined}
       aria-label={t('Tools')}
     >
-      {onResize ? (
+      {onResize && !maximized ? (
         <div
           className="tool-panel__resizer"
           role="separator"
           aria-orientation="vertical"
           aria-label={t('Resize the panel')}
+          title={t('Double-click to reset width')}
           aria-valuemin={MIN_PANEL_WIDTH}
           aria-valuemax={MAX_PANEL_WIDTH}
           aria-valuenow={Math.round(width)}
           tabIndex={0}
           onKeyDown={handleResizeKeyDown}
           onPointerDown={startResize}
+          onDoubleClick={resetWidth}
         />
       ) : null}
       {/* The strip keeps its right corner empty: the shell pins the panel's one

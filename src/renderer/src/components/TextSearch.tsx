@@ -26,10 +26,21 @@ export function TextSearch({
   onClose: () => void
 }) {
   const t = useT()
+  // Wait for `settings.activeWorkspaceId` to catch up to `workspace.id` after
+  // a cross-project session switch so `fs:searchText` searches the new folder.
+  const workspaceSynced = useAppStore((state) => {
+    if (!root) return true
+    if (!state.workspace?.id) return false
+    if (state.settings.activeWorkspaceId === state.workspace.id) return true
+    if (state.settings.activeWorkspaceId === null) return false
+    const persisted = state.settings.workspaces.find((w) => w.id === state.settings.activeWorkspaceId)
+    return !persisted && state.settings.workspaces[0]?.id === state.workspace.id
+  })
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<TextSearchHit[]>([])
   const [truncated, setTruncated] = useState(false)
   const [status, setStatus] = useState<SearchStatus>('idle')
+  const [retryToken, setRetryToken] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const version = useRef(0)
   const trimmed = query.trim()
@@ -47,6 +58,7 @@ export function TextSearch({
     setHits([])
     setTruncated(false)
     setStatus('searching')
+    if (!workspaceSynced) return
     let requestStarted = false
     const timer = window.setTimeout(() => {
       requestStarted = true
@@ -72,7 +84,7 @@ export function TextSearch({
       // the project, so a cleared or closed search stops its old disk walk.
       if (requestStarted) void window.pi.fs.searchText('', HIT_LIMIT).catch(() => undefined)
     }
-  }, [trimmed, root])
+  }, [trimmed, root, workspaceSynced, retryToken])
 
   // The main process sorts the hits by path and then by line, so one pass over
   // the list groups them without changing the order of the files.
@@ -189,7 +201,14 @@ export function TextSearch({
       <div className="text-search__results">
         {status === 'error' ? (
           <div className="text-search__state" data-kind="error">
-            {t('The text search failed.')}
+            <span>{t('The text search failed.')}</span>{' '}
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => setRetryToken((count) => count + 1)}
+            >
+              {t('Try again')}
+            </button>
           </div>
         ) : null}
         {status === 'searching' ? (

@@ -1714,6 +1714,34 @@ export function lastAssistantText(items: ThreadItem[]): string {
 }
 
 /**
+ * Close a trailing unclosed CommonMark fenced code block so an aborted or
+ * partial turn cannot swallow later `## You` / `## Pi` sections in Markdown
+ * exports.
+ */
+function closeUnclosedCodeFence(text: string): string {
+  let openFence: { char: '`' | '~'; length: number } | null = null
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    if (!openFence) {
+      const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+      if (!match) continue
+      const marker = match[1]
+      const info = match[2]
+      const char = marker[0] as '`' | '~'
+      if (char === '`' && info.includes('`')) continue
+      openFence = { char, length: marker.length }
+    } else {
+      const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+      if (match && match[1][0] === openFence.char && match[1].length >= openFence.length) {
+        openFence = null
+      }
+    }
+  }
+  if (!openFence) return text
+  return `${text}\n${openFence.char.repeat(openFence.length)}`
+}
+
+/**
  * The whole conversation as plain text.
  *
  * Only the messages are written down — the tool calls are noise for whoever
@@ -1723,8 +1751,9 @@ export function transcriptOf(items: ThreadItem[]): string {
   const parts: string[] = []
   for (const item of items) {
     if (item.kind === 'user') {
-      if (!item.text.trim()) continue
-      parts.push(`## You\n\n${item.text.trim()}`)
+      const text = item.text.trim()
+      if (!text) continue
+      parts.push(`## You\n\n${closeUnclosedCodeFence(text)}`)
       continue
     }
     if (item.kind !== 'assistant') continue
@@ -1733,7 +1762,7 @@ export function transcriptOf(items: ThreadItem[]): string {
       .map((block) => block.text)
       .join('\n\n')
       .trim()
-    if (text) parts.push(`## Pi\n\n${text}`)
+    if (text) parts.push(`## Pi\n\n${closeUnclosedCodeFence(text)}`)
   }
   return parts.join('\n\n')
 }

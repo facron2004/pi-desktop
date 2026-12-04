@@ -47,7 +47,7 @@ function extFor(mime) {
   if (mime === 'image/png') return 'png';
   if (mime === 'image/jpeg') return 'jpg';
   if (mime === 'image/webp') return 'webp';
-  throw new Error('Unsupported image mime type');
+  throw new Error('Unsupported image type: ' + mime);
 }
 
 function inside(root, target) {
@@ -104,16 +104,16 @@ function clampN(value) {
 
 function requestSignal(signal) {
   const timeout = AbortSignal.timeout(120000);
-  if (!signal) return timeout;
+  if (!signal) return { signal: timeout, timeout: timeout };
   try {
-    return AbortSignal.any([timeout, signal]);
+    return { signal: AbortSignal.any([timeout, signal]), timeout: timeout };
   } catch {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal.aborted) controller.abort();
     else signal.addEventListener('abort', abort, { once: true });
     timeout.addEventListener('abort', abort, { once: true });
-    return controller.signal;
+    return { signal: controller.signal, timeout: timeout };
   }
 }
 
@@ -134,9 +134,10 @@ export default function (pi) {
     async execute(_id, params, signal) {
       let config;
       try { config = magpieConfig(); } catch { config = { baseUrl: 'http://127.0.0.1:3425/v1', apiKey: 'magpie' }; }
+      let timeoutSignal = null;
       try {
         const prompt = typeof params.prompt === 'string' ? params.prompt.trim() : '';
-        if (!prompt) throw new Error('prompt is required');
+        if (!prompt) throw new Error('Image prompt is required');
         const { cwd, dir, root } = outputDir();
         const modelParam = typeof params.model === 'string' && params.model.trim() ? params.model.trim() : '';
         const body = {
@@ -147,30 +148,52 @@ export default function (pi) {
           response_format: 'b64_json'
         };
         if (modelParam) body.model = modelParam;
-        const response = await fetch(config.baseUrl + '/images/generations', {
-          method: 'POST',
-          signal: requestSignal(signal),
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.apiKey },
-          body: JSON.stringify(body)
-        });
+        const req = requestSignal(signal);
+        timeoutSignal = req.timeout;
+        let response;
+        try {
+          response = await fetch(config.baseUrl + '/images/generations', {
+            method: 'POST',
+            signal: req.signal,
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.apiKey },
+            body: JSON.stringify(body)
+          });
+        } catch (error) {
+          if (signal && signal.aborted) throw new Error('Image generation was cancelled');
+          if (timeoutSignal.aborted || (error && error.name === 'TimeoutError')) {
+            throw new Error('Image generation timed out');
+          }
+          throw new Error('Could not reach the image gateway');
+        }
         if (!response.ok) {
           let detail = '';
-          try { detail = String(await response.text() || '').slice(0, 500); } catch {}
-          throw new Error('Image gateway HTTP ' + response.status + (detail ? ': ' + detail : ''));
+          try { detail = String(await response.text() || '').trim().slice(0, 500); } catch {}
+          if (config.apiKey && detail) detail = detail.split(config.apiKey).join('[redacted]');
+          throw new Error('Image generation failed (HTTP ' + response.status + ')' + (detail ? ': ' + detail : ''));
         }
-        const result = await response.json();
+        let result;
+        try {
+          result = await response.json();
+        } catch (error) {
+          if (signal && signal.aborted) throw new Error('Image generation was cancelled');
+          if (timeoutSignal.aborted || (error && error.name === 'TimeoutError')) {
+            throw new Error('Image generation timed out');
+          }
+          throw new Error('Image generation returned an invalid response');
+        }
         const items = result && Array.isArray(result.data) ? result.data.slice(0, 4) : [];
-        if (!items.length) throw new Error('The gateway returned no images');
+        if (!items.length) throw new Error('Image generation returned no images');
         const paths = [];
         const imageBlocks = [];
         for (let i = 0; i < items.length; i++) {
           const item = items[i] || {};
           const b64 = item.b64_json;
-          if (typeof b64 !== 'string' || !b64.trim()) throw new Error('An image item had no b64_json');
+          if (typeof b64 !== 'string' || !b64.trim()) throw new Error('Image generation returned an empty image');
           const mime = typeof item.mime_type === 'string' && item.mime_type.trim() ? item.mime_type.trim() : 'image/png';
-          if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp') throw new Error('Unsupported image mime type');
+          if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp') throw new Error('Unsupported image type: ' + mime);
           const bytes = Buffer.from(b64.trim(), 'base64');
-          if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw new Error('An image was empty or larger than 20 MiB');
+          if (!bytes.length) throw new Error('Image generation returned an empty image');
+          if (bytes.length > 20 * 1024 * 1024) throw new Error('Image generation returned an image that is too large');
           const ext = extFor(mime);
           const fileName = safeName(prompt) + '-' + Date.now() + '-' + (i + 1) + '-' + randomBytes(3).toString('hex') + '.' + ext;
           ensureOutputDir(cwd, root);
@@ -185,10 +208,20 @@ export default function (pi) {
         const usedModel = (result && typeof result.model === 'string' && result.model) || modelParam || '';
         return { content: [{ type: 'text', text: text }, ...imageBlocks], details: { paths: paths, model: usedModel } };
       } catch (error) {
-        let shortMessage = error && error.message ? String(error.message) : String(error);
+        let shortMessage;
+        if (signal && signal.aborted) {
+          shortMessage = 'Image generation was cancelled';
+        } else if ((timeoutSignal && timeoutSignal.aborted) || (error && error.name === 'TimeoutError')) {
+          shortMessage = 'Image generation timed out';
+        } else {
+          shortMessage = error && error.message ? String(error.message) : String(error);
+        }
         if (config.apiKey) shortMessage = shortMessage.split(config.apiKey).join('[redacted]');
         shortMessage = shortMessage.slice(0, 500);
-        return { content: [{ type: 'text', text: 'Image generation failed: ' + shortMessage }], isError: true };
+        const text = /^(Image generation|Could not reach the image gateway|Image prompt |Unsupported image type:|Output directory escapes the project|Refusing to write outside the project)/.test(shortMessage)
+          ? shortMessage
+          : 'Image generation failed: ' + shortMessage;
+        return { content: [{ type: 'text', text: text }], isError: true };
       }
     }
   });

@@ -51,13 +51,16 @@ export const ProjectSelector = memo(function ProjectSelector({
     const q = searchQuery.trim().toLowerCase()
     if (!q) return projects
     return projects.filter((p) => {
-      const name = basename(p.name).toLowerCase()
-      return name.includes(q) || p.path.toLowerCase().includes(q)
+      const name = p.name.toLowerCase()
+      return (
+        name.includes(q) || p.path.toLowerCase().includes(q) ||
+        Boolean(p.folders?.some((folder) => folder.toLowerCase().includes(q)))
+      )
     })
   }, [projects, searchQuery])
 
-  const displayName = workspace?.name
-    ? basename(workspace.name)
+  const displayName = workspace?.name?.trim()
+    ? workspace.name.trim()
     : workspace?.path
       ? basename(workspace.path)
       : noProject
@@ -241,7 +244,7 @@ export const ProjectSelector = memo(function ProjectSelector({
                   }}
                 >
                   <Folder size={13} strokeWidth={1.5} className="project-menu__icon" />
-                  <span className="project-menu__name">{basename(p.name)}</span>
+                  <span className="project-menu__name">{p.name}</span>
                   {isCurrent ? (
                     <Check size={13} strokeWidth={1.8} className="project-menu__check" />
                   ) : null}

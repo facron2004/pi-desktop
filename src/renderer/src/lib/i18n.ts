@@ -2593,7 +2593,35 @@ const zhCN: Record<string, string> = {
   'No music files in this folder.': '此文件夹中没有音乐文件。',
   'Show {count} more': '再显示 {count} 首',
   'The scan stopped early; some files are not listed.': '扫描提前结束，部分文件未列出。',
-  'The music folder cannot be a filesystem root.': '音乐文件夹不能是文件系统根目录。'
+  'The music folder cannot be a filesystem root.': '音乐文件夹不能是文件系统根目录。',
+  // Wave 4 controls, image generation, settings, browser/image/terminal, and dialog strings.
+  'Reference image': '参考图',
+  'Only image files can be added as references': '只能添加图片文件作为参考图',
+  'Could not reach the image gateway': '无法连接图片生成服务',
+  'Image generation timed out': '图片生成超时',
+  'Image generation was cancelled': '图片生成已取消',
+  'Output directory escapes the project': '输出目录超出了项目范围',
+  'Refusing to write outside the project': '拒绝向项目外写入文件',
+  'The gateway returned no images': '图片生成服务没有返回图片',
+  'Image generation failed': '图片生成失败',
+  'Could not update setting': '无法更新设置',
+  'No models configured yet': '尚未配置模型',
+  'Open Models settings': '打开模型设置',
+  'Set up a model provider in Settings to start chatting.': '在设置中配置模型提供商即可开始对话。',
+  'Copy URL': '复制链接',
+  'URL copied': '链接已复制',
+  'Reset zoom': '重置缩放',
+  'Stop loading': '停止加载',
+  'Copy image': '复制图片',
+  'Image copied': '图片已复制',
+  'Could not copy the image': '无法复制图片',
+  'Double-click to reset width': '双击重置宽度',
+  'Could not open the picture': '无法打开图片',
+  'Another project already uses this primary folder.': '另一个项目已使用该主文件夹。',
+  'Could not send your response': '无法发送回复',
+  'Pi resolves this on its own in 1 second': 'Pi 将在 1 秒后自动处理',
+  '1 second': '1 秒',
+  second: '秒'
 }
 
 export function translate(text: string, language: AppLanguage): string {
@@ -2749,11 +2777,27 @@ export function translate(text: string, language: AppLanguage): string {
   if (releaseCheckFailed) return `GitHub 版本检查失败（HTTP ${releaseCheckFailed[1]}）`
   const unsupportedImageType = /^Unsupported image type:\s*(.+)$/.exec(text)
   if (unsupportedImageType) return `不支持的图片类型：${unsupportedImageType[1]}`
-  const imageGenerationFailed = /^Image generation failed \(HTTP (\d+)\):\s*(.*)$/s.exec(text)
+  const imageGenerationFailed = /^Image generation failed \(HTTP (\d+)\)(?::\s*(.*))?$/s.exec(text)
   if (imageGenerationFailed) {
-    const detail = imageGenerationFailed[2].trim()
+    const detail = (imageGenerationFailed[2] ?? '').trim()
     return `图片生成失败（HTTP ${imageGenerationFailed[1]}）${detail ? `：${translate(detail, language)}` : ''}`
   }
+  const imageGatewayHttp = /^Image gateway HTTP (\d+)(?::\s*(.*))?$/s.exec(text)
+  if (imageGatewayHttp) {
+    const detail = (imageGatewayHttp[2] ?? '').trim()
+    return `图片生成服务返回 HTTP ${imageGatewayHttp[1]}${detail ? `：${translate(detail, language)}` : ''}`
+  }
+  const imageGenerationGeneric = /^Image generation failed:\s*(.*)$/s.exec(text)
+  if (imageGenerationGeneric) {
+    const detail = imageGenerationGeneric[1].trim()
+    if (!detail) return '图片生成失败'
+    const localized = detail === 'fetch failed' ? '无法连接图片生成服务' : translate(detail, language)
+    return `图片生成失败：${localized}`
+  }
+  const resolvesInSeconds = /^Pi resolves this on its own in (\d+) seconds?$/.exec(text)
+  if (resolvesInSeconds) return `Pi 将在 ${resolvesInSeconds[1]} 秒后自动处理`
+  const durationSeconds = /^(\d+) seconds?$/.exec(text)
+  if (durationSeconds) return `${durationSeconds[1]} 秒`
   const expectedCli = /^Expected Pi CLI (.+) after installation, but found (.+)\.$/.exec(text)
   if (expectedCli) return `安装后应为 Pi CLI ${expectedCli[1]}，实际为 ${expectedCli[2]}。`
   const couldNotLock = /^Could not lock this conversation:\s*(.+)$/.exec(text)

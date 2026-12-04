@@ -1462,6 +1462,39 @@ const modelRestoreAttempts = new Set<string>()
 const retryArmed = new Set<string>()
 /** Composer-focused sessions whose startup is only speculative until Send. */
 const prewarmOnlyRuntimes = new Set<string>()
+/**
+ * Arrival timestamps (`Date.now()`) keyed by `ExtensionUiRequest.id`.
+ *
+ * Kept at module scope so timed countdowns survive tab switches and queuing
+ * without changing the shared protocol type.
+ */
+export const extensionUiReceivedAt = new Map<string, number>()
+/** Grace period after Pi's dialog timeout before pruning the stale modal entry. */
+const EXTENSION_UI_TIMEOUT_GRACE_MS = 300
+const extensionUiExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function clearExtensionUiMeta(ids: Iterable<string>): void {
+  for (const id of ids) {
+    const timer = extensionUiExpiryTimers.get(id)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      extensionUiExpiryTimers.delete(id)
+    }
+    extensionUiReceivedAt.delete(id)
+  }
+}
+
+function clearThreadExtensionUiMeta(thread: Pick<SessionThread, 'uiRequest' | 'uiRequests'> | undefined): void {
+  if (!thread) return
+  const ids: string[] = []
+  if (thread.uiRequest?.id) ids.push(thread.uiRequest.id)
+  if (thread.uiRequests) {
+    for (const entry of thread.uiRequests) {
+      if (entry.id) ids.push(entry.id)
+    }
+  }
+  if (ids.length > 0) clearExtensionUiMeta(ids)
+}
 /** How long a conversation has to stay on screen before Pi is started for it. */
 const PREWARM_DELAY_MS = 1000
 /**
@@ -3332,23 +3365,31 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       ...(changesProject ? { workspace: targetWorkspace, git: undefined, pendingProject: undefined } : {}),
       ...projectThread(thread)
     })
-    // A Git read belongs to the project, so it starts as soon as that moved
-    // rather than at the end of the settings round trip.
-    if (changesProject) void get().refreshGit({ counts: false })
+    const patch = projectSettingsPatch(get(), session, targetWorkspace)
+    // A Git read belongs to the project. When the main process already points
+    // at this project, start right away; otherwise wait until `settings.patch`
+    // updates `activeWorkspaceId` so `git:status` does not reject a mismatch
+    // and blank out the branch and diff indicators. Skip line counts on this
+    // background switch; surfaces that show them ask via `ensureGitLineCounts`.
+    if (changesProject && !patch) void get().refreshGit({ counts: false })
     schedulePrewarm(targetFile, session.messageCount)
     if (get().sideChatOpen) void get().ensureSideChatForActiveMain()
     try {
-      const settingsPromise = (async () => {
-        const patch = projectSettingsPatch(get(), session, targetWorkspace)
-        if (!patch) return
-        const settings = await window.pi.settings.patch(patch.value, patch.baseline)
-        // The write is the project's, so only a newer *project* change may
-        // discard it. A view-only change (New chat, another conversation in
-        // the same folder) used to drop the answer and leave the store's
-        // `activeWorkspaceId` pointing at the project the reader had left.
-        if (projectToken !== projectEpoch) return
-        set({ settings })
-      })()
+      const settingsPromise = patch
+        ? (async () => {
+            const settings = await window.pi.settings.patch(patch.value, patch.baseline)
+            // The write is the project's, so only a newer *project* change may
+            // discard it. A view-only change (New chat, another conversation in
+            // the same folder) used to drop the answer and leave the store's
+            // `activeWorkspaceId` pointing at the project the reader had left.
+            if (projectToken !== projectEpoch) return
+            set({ settings })
+            if (changesProject) {
+              gitMutationSeq += 1
+              void get().refreshGit({ counts: false })
+            }
+          })()
+        : Promise.resolve()
       // Start hydration in parallel with project settings persistence: reading
       // the JSONL does not depend on `activeWorkspaceId`.
       const hydratePromise = shouldHydrate ? get().hydrateSession(targetFile) : Promise.resolve()
@@ -3566,10 +3607,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   async exportSession() {
-    const owner = viewKeyOf(get())
+    const state = get()
+    const owner = viewKeyOf(state)
+    const key = threadKey(owner)
+    const { items } = state.threads[key] ?? state
+    if (!items.some((item) => item.kind === 'user' || item.kind === 'assistant')) {
+      get().showToast('There is nothing to export yet', 'warning')
+      return
+    }
     try {
-      const key = await get().ensureRuntime(owner, 'session-export')
-      const result = await window.pi.sessions.exportHtml(key)
+      const liveKey = await get().ensureRuntime(owner, 'session-export')
+      const result = await window.pi.sessions.exportHtml(liveKey)
       if (result.cancelled) return
       const language = get().settings.language ?? 'en'
       const saved = translate('Exported {file}', language)
@@ -3652,6 +3700,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }
       const currentState = get()
       const threads = { ...currentState.threads }
+      clearThreadExtensionUiMeta(threads[file])
+      clearThreadExtensionUiMeta(threads[canonicalFile])
+      if (boundSideKey) clearThreadExtensionUiMeta(threads[boundSideKey])
       delete threads[file]
       delete threads[canonicalFile]
       if (boundSideKey) delete threads[boundSideKey]
@@ -3925,6 +3976,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const key = threadKey(sessionKey)
     if (!key) throw new Error('Missing conversation id')
     const isPrewarm = sourceAction === 'composer-focus'
+    const wasPrewarm = !isPrewarm && prewarmOnlyRuntimes.has(key)
     if (!isPrewarm) {
       prewarmOnlyRuntimes.delete(key)
       if (scheduledPrewarmKey === key) cancelScheduledPrewarm()
@@ -4004,6 +4056,12 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }
     }
     const liveKey = threadKey(key)
+    if (wasPrewarm) {
+      // Speculative prewarm skipped `refreshCommands` while the draft was
+      // untouched so no empty session was probed early. Once a real action
+      // adopts the warm process, read Pi's extension slash commands now.
+      void get().refreshCommands(liveKey)
+    }
     const pendingThinking = pendingThinkingSelections.get(liveKey) ?? pendingThinkingSelections.get(key)
     if (pendingThinking) {
       pendingThinkingSelections.delete(key)
@@ -5868,7 +5926,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       await tracedRpc(key, 'set_auto_compaction', { enabled }, undefined, 'set-auto-compaction')
       await get().refreshState(threadKey(owner))
     } catch (error) {
-      bindSet(set, get, owner)({ error: messageOf(error) })
+      const message = messageOf(error)
+      bindSet(set, get, owner)({ error: message })
+      get().showToast(message, 'error')
     }
   },
 
@@ -5879,7 +5939,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       await tracedRpc(key, 'set_auto_retry', { enabled }, undefined, 'set-auto-retry')
       await get().refreshState(threadKey(owner))
     } catch (error) {
-      bindSet(set, get, owner)({ error: messageOf(error) })
+      const message = messageOf(error)
+      bindSet(set, get, owner)({ error: message })
+      get().showToast(message, 'error')
     }
   },
 
@@ -6022,16 +6084,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           .catch(() => undefined as SessionStats | undefined)
       ])
       if (!isCurrentStateRefresh(key, request)) return
+      // A speculative start of a new chat announces the file it would write
+      // but has not written it: promoting the draft now would move the
+      // transcript and the unsent prompt onto a path no row can reopen, and
+      // writing `piState`/`models`/`thinkingLevels` onto `state.sessionFile`
+      // would strand them on a phantom key while the draft stays stale.
+      const speculativeDraft = prewarmOnlyRuntimes.has(threadKey(key)) && threadKey(key).startsWith('draft:')
       if (state?.sessionFile) {
-        // A speculative start of a new chat announces the file it would write
-        // but has not written it: promoting the draft now would move the
-        // transcript and the unsent prompt onto a path no row can reopen. The
-        // send itself returns a conversation that is already bound.
-        const speculativeDraft = prewarmOnlyRuntimes.has(threadKey(key)) && threadKey(key).startsWith('draft:')
         if (threadKey(key) !== state.sessionFile && !speculativeDraft) {
           rekeyThread(set, get, key, state.sessionFile)
         }
-        if (!isSideKeyInState(state.sessionFile, get()) && viewKeyOf(get()) === state.sessionFile) {
+        if (!speculativeDraft && !isSideKeyInState(state.sessionFile, get()) && viewKeyOf(get()) === state.sessionFile) {
           void get().rememberSession(state.sessionFile)
         }
       }
@@ -6039,7 +6102,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // An empty or failed model list is not a reason to forget the provider.
       // Pi reports nothing while its registry is still loading, and replacing
       // the list with [] is what clears the picker.
-      const owner = state?.sessionFile ?? key
+      const owner = !speculativeDraft && state?.sessionFile ? state.sessionFile : key
       const isSideOwner = isSideKeyInState(owner, get())
       const previousThread = bindGet(get, owner)()
       const nextModels = models && models.length > 0 ? models : previousThread.models
@@ -6480,6 +6543,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // Send over RPC before popping so a failed IPC leaves the dialog intact
       // for retry rather than silently leaving Pi waiting forever.
       await window.pi.runtime.respondUi(request.id, response, routeKey || request.ownerId)
+      clearExtensionUiMeta([request.id])
       const ownerKey = routeKey || threadKey(viewKeyOf(get()))
       if (ownerKey) {
         bindSet(set, get, ownerKey)((current) => {
@@ -6506,7 +6570,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         }))
       }
     } catch (error) {
-      set({ error: messageOf(error) })
+      const message = messageOf(error) || 'Could not send your response'
+      set({ error: message })
+      get().showToast(message, 'error')
     } finally {
       respondingUiIds.delete(request.id)
     }
@@ -8719,6 +8785,7 @@ function handleEvent(
           : aborted
             ? undefined
             : 'unread'
+      clearThreadExtensionUiMeta(state)
       set({
         isStreaming: false,
         cwdWait: undefined,
@@ -9219,6 +9286,10 @@ function handleExtensionUi(
     case 'confirm':
     case 'input':
     case 'editor': {
+      const now = Date.now()
+      if (!extensionUiReceivedAt.has(taggedRequest.id)) {
+        extensionUiReceivedAt.set(taggedRequest.id, now)
+      }
       // Queue blocking dialogs FIFO per thread so concurrent prompts (for
       // example from background sessions or sibling subagents) never drop.
       set((state) => {
@@ -9234,6 +9305,82 @@ function handleExtensionUi(
           run: { ...state.run, phase: phaseFor(state, 'waiting_approval') }
         }
       })
+      // Pi auto-resolves timed dialogs agent-side without emitting a cancel
+      // record. Prune the stale UI entry shortly after the deadline without
+      // sending a late `respondUi`, so the modal never sticks over the app.
+      if (
+        typeof taggedRequest.timeout === 'number' &&
+        Number.isFinite(taggedRequest.timeout) &&
+        taggedRequest.timeout > 0 &&
+        !extensionUiExpiryTimers.has(taggedRequest.id)
+      ) {
+        const receivedAt = extensionUiReceivedAt.get(taggedRequest.id) ?? now
+        const delay = Math.max(0, receivedAt + taggedRequest.timeout + EXTENSION_UI_TIMEOUT_GRACE_MS - Date.now())
+        const requestId = taggedRequest.id
+        const targetOwner = owner || taggedRequest.sessionKey || taggedRequest.ownerId
+        const timer = setTimeout(() => {
+          extensionUiExpiryTimers.delete(requestId)
+          extensionUiReceivedAt.delete(requestId)
+          const storeGet = realGet ?? get
+          const storeSet = realSet ?? set
+          const currentState = storeGet()
+          const candidateKey = targetOwner ? threadKey(targetOwner) : ''
+          let resolvedKey = ''
+          if (
+            candidateKey &&
+            currentState.threads[candidateKey] &&
+            pendingDialogsFor(currentState.threads[candidateKey], currentState.threads[candidateKey]?.uiRequest).some(
+              (entry) => entry.id === requestId
+            )
+          ) {
+            resolvedKey = candidateKey
+          } else {
+            for (const key in currentState.threads) {
+              const thread = currentState.threads[key]
+              if (pendingDialogsFor(thread, thread.uiRequest).some((entry) => entry.id === requestId)) {
+                resolvedKey = key
+                break
+              }
+            }
+          }
+          if (resolvedKey) {
+            bindSet(storeSet, storeGet, resolvedKey)((current) => {
+              const existing = pendingDialogsFor(storeGet().threads[resolvedKey], current.uiRequest)
+              if (!existing.some((entry) => entry.id === requestId)) return {}
+              const remaining = existing.filter((entry) => entry.id !== requestId)
+              return {
+                uiRequests: remaining,
+                uiRequest: remaining[0],
+                run:
+                  current.run.phase === 'waiting_approval'
+                    ? { ...current.run, phase: phaseAfterDialog(current, remaining.length) }
+                    : current.run
+              }
+            })
+          } else if (
+            (currentState.uiRequests ?? []).some((entry) => entry.id === requestId) ||
+            currentState.uiRequest?.id === requestId
+          ) {
+            storeSet((current) => {
+              const existing = current.uiRequests?.length
+                ? current.uiRequests
+                : current.uiRequest
+                  ? [current.uiRequest]
+                  : []
+              const remaining = existing.filter((entry) => entry.id !== requestId)
+              return {
+                uiRequests: remaining,
+                uiRequest: remaining[0],
+                run:
+                  current.run.phase === 'waiting_approval'
+                    ? { ...current.run, phase: phaseAfterDialog(current, remaining.length) }
+                    : current.run
+              }
+            })
+          }
+        }, delay)
+        extensionUiExpiryTimers.set(requestId, timer)
+      }
       break
     }
     case 'notify': {
@@ -9286,6 +9433,7 @@ function handleExtensionUi(
           ? (state.uiRequests?.length ? state.uiRequests : [state.uiRequest])
           : []
         if (typeof requestId !== 'string' || !queue.some((entry) => entry.id === requestId)) break
+        clearExtensionUiMeta([requestId])
         const sessionKey = taggedRequest.sessionKey || viewKeyOf(state)
         set((current) => {
           const currentQueue = current.uiRequest
