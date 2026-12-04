@@ -291,6 +291,51 @@
   color: var(--status-danger);
 }
 
+/* A folded turn keeps one quiet line about the work: the glyph of the work the
+   batch is mostly made of, then the same verb phrase the group head wears. It
+   is a caption, not a second disclosure — the run summary owns the toggle — so
+   it adds no Tab stop and paints no surface of its own. */
+.turn-activity {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--sp-2);
+  max-width: 100%;
+  min-height: var(--ctl-xs);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  color: var(--text-tertiary);
+}
+
+.turn-activity__icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
+}
+
+.turn-activity[data-status='error'] .turn-activity__icon {
+  color: var(--status-danger);
+}
+
+.turn-activity[data-status='aborted'] .turn-activity__icon {
+  color: var(--status-warning);
+}
+
+.turn-activity__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-activity__failure {
+  flex: 0 0 auto;
+  color: var(--status-danger);
+}
+
 /* A tool call that was named but never ran. It is not a success and it is
    not a failure either, so it reads as a third thing: a quiet, dashed row. */
 .tool[data-status='proposed'] > .tool__head .tool__icon {

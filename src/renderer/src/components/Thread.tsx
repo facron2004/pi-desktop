@@ -28,6 +28,7 @@ import { FileChangeSummary } from './FileChangeSummary'
 import { RunStatusRow } from './RunStatusRow'
 import { AssistantMessage } from './conversation/AssistantMessage'
 import { isLiveRunSummary, RunSummary } from './conversation/RunSummary'
+import { TurnActivity } from './conversation/TurnActivity'
 import { ErrorNotice, ThreadErrorBanner } from './conversation/ErrorNotice'
 import { GoalCompleteRow } from './conversation/GoalCompleteRow'
 import { ThreadEnvStoreProvider, useThreadEnv } from './conversation/ThreadEnvContext'
@@ -1694,6 +1695,12 @@ const ThreadTurnView = memo(function ThreadTurnView({
               />
             ) : null}
             {failed ? failureDetails : null}
+            {/* A folded turn keeps the one-line account of what it did, the
+                way Codex closes a roll with "Edited files · Ran commands".
+                The run summary above is the door into the full record; a
+                failure reason stays directly under that summary, so this
+                caption follows it rather than pushing it down. */}
+            {turn.tools.length > 0 && !processVisible ? <TurnActivity tools={turn.tools} /> : null}
             <AssistantMessage
               turn={turn}
               toolMap={toolMap}

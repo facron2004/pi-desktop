@@ -362,6 +362,41 @@ test('assistant Markdown follows the Codex reading rhythm, ruled tables and chip
   assert.match(quote, /color:\s*inherit;/)
 })
 
+test('a folded turn keeps one verb-phrase caption instead of its tool rows', () => {
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  const row = extractBlock(streamCss, '.turn-activity {')
+  assert.match(row, /display:\s*inline-flex;/)
+  assert.match(row, /align-self:\s*flex-start;/)
+  assert.match(row, /min-height:\s*var\(--ctl-xs\);/)
+  assert.match(row, /font-size:\s*var\(--text-small\);/)
+  assert.match(row, /color:\s*var\(--text-tertiary\);/)
+  assert.match(
+    extractBlock(streamCss, ".turn-activity[data-status='error'] .turn-activity__icon {"),
+    /color:\s*var\(--status-danger\);/
+  )
+  assert.match(
+    extractBlock(streamCss, ".turn-activity[data-status='aborted'] .turn-activity__icon {"),
+    /color:\s*var\(--status-warning\);/
+  )
+  assert.match(extractBlock(streamCss, '.turn-activity__failure {'), /color:\s*var\(--status-danger\);/)
+
+  // The caption is not a second disclosure: the run summary still owns the
+  // toggle, so this row is not a button and adds no Tab stop.
+  const activity = read('src/renderer/src/components/conversation/TurnActivity.tsx')
+  assert.match(activity, /activityHeadline\(tools, t\)/)
+  assert.match(activity, /className="turn-activity"/)
+  // A failed or never-run batch has no verb phrase; name its calls instead of
+  // falling back to the group head's generic "Activity".
+  assert.match(activity, /activity\.status === 'ok' \? activity\.label : activity\.summary \|\| activity\.label/)
+  assert.doesNotMatch(activity, /<button/)
+  assert.doesNotMatch(activity, /onToggle|aria-expanded/)
+
+  // Only a folded turn with tool calls wears it; an open process already has
+  // the real rows, and a live turn must not hide its progress behind a caption.
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  assert.match(thread, /turn\.tools\.length > 0 && !processVisible \? <TurnActivity tools=\{turn\.tools\} \/> : null/)
+})
+
 test('the project and conversation action menus run at the compact menu density', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
   // These two menus hang beside the row they act on; at the generic popover's

@@ -382,9 +382,19 @@ reason a run failed stays below its summary, including when the process is
 folded. With auto-fold enabled, opening a failed run shows its group summaries
 first. Each group can then be expanded to inspect the individual tool results.
 The same default decides the turn itself: a settled turn folds its whole
-process — commentary, tool groups and thinking — so what remains is the answer
-and the run summary, and the summary's chevron is the way back in. Only the
-reader's own toggle outranks it, and a live turn is always open.
+process — commentary, tool groups and thinking — so what remains is the answer,
+the run summary and one caption. `TurnActivity` wears the batch's tone glyph and
+the same verb phrase a group head uses ("Edited file · Ran command", from
+`activityHeadline` in `ToolGroup.tsx`), so a folded answer still says what the
+agent did. It is a caption, not a second disclosure: the summary's chevron is
+the only toggle, the caption adds no Tab stop, and it is drawn only while the
+process is folded (`processVisible` false) — an open or live turn shows the real
+rows instead. A failure reason keeps its place directly under the summary, so
+the caption follows the reason rather than pushing it down. Only the reader's
+own toggle outranks the default, and a live turn is always open. `tests/ux-visual-wave2.test.ts` holds the caption's stylesheet
+and its non-disclosure shape; `tests/ui-regressions.mjs` measures the painted
+result (the caption is present and folded, gone when the process opens, and back
+when it folds again).
 
 **An error notice is a flag, not a report.** A provider failure is often a
 paragraph, so the inline row and the thread banner are both clamped to two lines

@@ -2187,7 +2187,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'The settled edit and command have no process fold'
   )
   check(!streamBody().querySelector('.process__head'), 'The settled edit and command left their summary open')
+  // A folded turn keeps one verb-phrase caption, Codex's "Edited files · Ran
+  // commands", so the answer still says what the agent did. It is a caption,
+  // not a second disclosure: the run summary's own control owns the toggle.
+  const foldedActivity = () => streamBody().querySelector('.turn-activity')
+  check(
+    foldedActivity()?.textContent.includes('Edited file · Ran command'),
+    'A folded turn lost its one-line activity caption'
+  )
+  check(!foldedActivity()?.closest('button'), 'The activity caption is a second disclosure')
   settledSummary.click()
+  await until(() => !foldedActivity(), 'Opening the process left the folded activity caption behind')
   const mixedSummary = await until(
     () => [...streamBody().querySelectorAll('.process__head')].find((head) => head.textContent.includes('Edited file · Ran command')),
     'The finished edit and command did not share one action summary'
@@ -2197,6 +2207,12 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await until(() => streamBody().textContent.includes('STREAM_COMMAND_OUTPUT'), 'The command output did not expand')
   mixedSummary.click()
   await until(() => !streamBody().querySelector('.tool-link'), 'Refolding left a command or edit visible')
+  // Folding the group is not folding the turn: the run summary still owns the
+  // turn's disclosure, so the caption stays away until that control closes it.
+  check(!foldedActivity(), 'The caption returned while the turn process was still open')
+  document.querySelector('.run-outcome').click()
+  await until(() => !streamBody().querySelector('.process__head'), 'The run summary did not fold the process again')
+  await until(() => foldedActivity(), 'Refolding lost the activity caption')
 
   // Reopening a failed run keeps its reason in the conversation and its tool
   // output in the fold, with the first expansion showing the group summaries.
