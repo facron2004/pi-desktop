@@ -91,6 +91,34 @@ function validNonNegative(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
+/**
+ * Output produced by the answers of one run, after the latest prompt.
+ *
+ * `lastTurnOutput` spans everything since the last user message, and a run can
+ * begin in the middle of that span: the app restarting while a goal keeps
+ * working reopens the conversation at the same prompt, so the older answers are
+ * in the transcript while the restarted run's `generationMs` only covers its
+ * own. Dividing that total by the new windows reported a speed several times
+ * the model's (1,449 tok/s on a real goal). The numerator must cover exactly
+ * the answers whose windows the denominator sums.
+ *
+ * A steer keeps the run id and resets the windows at the new prompt, which is
+ * why the scan stops at the latest user item as well.
+ */
+function runOutputSince(
+  items: readonly ThreadItem[],
+  afterIndex: number,
+  runId: string
+): number {
+  let output = 0
+  for (let index = items.length - 1; index > afterIndex; index -= 1) {
+    const item = items[index]
+    if (item.kind !== 'assistant' || item.streaming || item.runId !== runId) continue
+    output += validNonNegative(item.usage?.output) ?? 0
+  }
+  return output
+}
+
 interface ItemsDigest {
   toolDurationsRef: Record<string, number> | undefined
   toolDurationsRev: number
@@ -277,6 +305,7 @@ export function sessionMetrics(
     cacheWrite,
     total,
     lastTurnOutput,
+    lastUserIndex,
     lastUserTimestamp,
     lastUserOrdinal,
     previousUserIndex,
@@ -446,8 +475,16 @@ export function sessionMetrics(
       ? legacyWindowMs
       : restoredWindowMs ?? 0
   // Older transcripts can still pair the turn's usage with its generation window.
-  const turnTps =
-    windowMs > 0 && lastTurnOutput > 0 ? round(lastTurnOutput / (windowMs / 1000)) : null
+  // The numerator is scoped to the run when the store knows which one it is:
+  // after a restart the transcript still holds the answers from the process
+  // that died, while `generationMs` starts again at zero. A transcript with no
+  // run identity (reopened, cold) keeps the whole turn as its scope, because
+  // its restored window was measured for that whole turn.
+  const runScopedOutput = run.runId !== undefined
+    ? runOutputSince(items, lastUserIndex, run.runId)
+    : undefined
+  const turnOutput = runScopedOutput ?? lastTurnOutput
+  const turnTps = windowMs > 0 && turnOutput > 0 ? round(turnOutput / (windowMs / 1000)) : null
   // A prompt does not produce tokens at the instant it is sent. Blanking the
   // reading there hid the speed of the turn that had just finished, so hold
   // that completed turn's value until this one has an answer of its own.
@@ -460,7 +497,7 @@ export function sessionMetrics(
     )
     : undefined) ?? 0
   const heldTps =
-    lastTurnOutput === 0 && previousTurnOutput > 0 && previousWindowMs > 0
+    turnOutput === 0 && previousTurnOutput > 0 && previousWindowMs > 0
       ? round(previousTurnOutput / (previousWindowMs / 1000))
       : null
 

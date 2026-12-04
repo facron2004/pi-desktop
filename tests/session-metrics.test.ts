@@ -459,6 +459,60 @@ test('TPS does not reuse a sample when another user message shares its timestamp
   assert.equal(metrics.tps, null)
 })
 
+test('TPS divides only the answers whose windows the current run timed', () => {
+  // A goal keeps working after an app restart, and the restarted run is a new
+  // run with a new generation window while the transcript still holds every
+  // answer from the same prompt. Dividing all of them by the new window is the
+  // 1,449 tok/s reading this bug produced.
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('before-restart-a', 80_000), timestamp: 2_000 },
+    { ...assistant('before-restart-b', 20_000), timestamp: 3_000 },
+    { ...assistant('after-restart', 1_000), timestamp: 4_000, runId: 'run-new' }
+  ]
+  const metrics = sessionMetrics(items, undefined, {
+    runId: 'run-new',
+    generationMs: 2_000,
+    settled: true
+  })
+  assert.equal(metrics.tps, 500, '1000 tokens of the restarted run over its own 2s, not 101000')
+
+  // Without a run identity the transcript is a reopened conversation, and its
+  // saved generation window was measured for the whole turn.
+  assert.equal(
+    sessionMetrics(items, undefined, {}, {
+      modelDurationsMs: {},
+      ttftDurationsMs: {},
+      toolDurationsMs: {},
+      runDurationsMs: {},
+      generationWindowMs: {}
+    }).tps,
+    null
+  )
+})
+
+test('TPS holds the previous reading until the restarted run has an answer of its own', () => {
+  const streaming: AssistantItem = {
+    ...assistant('after-restart', 0),
+    streaming: true,
+    usage: undefined,
+    timestamp: 4_000,
+    runId: 'run-new'
+  }
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('before-restart', 50_000), timestamp: 2_000 },
+    streaming
+  ]
+  const metrics = sessionMetrics(items, undefined, {
+    runId: 'run-new',
+    generationMs: 0,
+    messageGenerationBaseMs: 0,
+    messageGenerationStartedAt: 3_000
+  })
+  assert.equal(metrics.tps, null)
+})
+
 test('reopened conversations do not infer TTFT from message timestamps', () => {
   const items: ThreadItem[] = [
     { ...user('u1'), timestamp: 1_000 },
