@@ -138,6 +138,10 @@
   --border-default: rgba(255, 255, 255, 0.1);
   --border-strong: rgba(255, 255, 255, 0.17);
   --border-specular: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  /* The scrollbar thumb is a surface, not a rule: a step under the border
+     ramp, so a long column does not read as a line drawn down its edge. */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.09);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.16);
 
   /* ---- text ------------------------------------------------------ */
   --text-primary: #f2f4f8;
@@ -520,6 +524,10 @@
   --border-default: rgba(15, 23, 42, 0.12);
   --border-strong: rgba(15, 23, 42, 0.19);
   --border-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  /* Same step under the light border ramp: 0.19 painted a grey bar beside the
+     canvas, 0.10 lets the reading surface stay white. */
+  --scrollbar-thumb: rgba(15, 23, 42, 0.1);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.17);
 
   --text-primary: #242424;
   /* Near-black, not #000: pure black on the light canvas blooms. This is
@@ -623,6 +631,9 @@
   --border-default: rgba(15, 23, 42, 0.25);
   --border-strong: rgba(15, 23, 42, 0.38);
   --border: rgba(15, 23, 42, 0.25);
+  /* A contrast pass keeps the thumb lighter than a rule but still visible. */
+  --scrollbar-thumb: rgba(15, 23, 42, 0.26);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
 }
 
 :root[data-theme='dark'][data-tone='contrast'] {
@@ -637,6 +648,8 @@
   --border-default: rgba(255, 255, 255, 0.24);
   --border-strong: rgba(255, 255, 255, 0.32);
   --border: rgba(255, 255, 255, 0.24);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.24);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
 }
 
 @media (forced-colors: active) {
@@ -644,6 +657,8 @@
     --border-subtle: CanvasText;
     --border-default: CanvasText;
     --border-strong: CanvasText;
+    --scrollbar-thumb: CanvasText;
+    --scrollbar-thumb-hover: CanvasText;
     --focus-ring: Highlight;
   }
 }
@@ -715,14 +730,14 @@ select {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background: var(--scrollbar-thumb);
   border-radius: var(--r-sm);
   border: 3px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-tertiary);
+  background: var(--scrollbar-thumb-hover);
   background-clip: content-box;
 }
 

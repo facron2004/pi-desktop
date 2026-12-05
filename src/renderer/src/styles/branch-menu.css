@@ -107,7 +107,7 @@
 }
 
 .branch-menu__list::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background: var(--scrollbar-thumb);
   border-radius: var(--r-xs);
 }
 

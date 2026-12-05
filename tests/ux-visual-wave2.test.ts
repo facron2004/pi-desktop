@@ -559,3 +559,38 @@ test('custom scrollbars suppress Windows native arrow glyphs without leaving scr
     assert.doesNotMatch(text, /scrollbar-color\s*:/, `${rel} must not set scrollbar-color`)
   }
 })
+
+test('the scrollbar thumb is one soft token, a step under the border ramp', () => {
+  const tokensCss = read('src/renderer/src/styles/tokens.css')
+  // The reader asked for a lighter bar: 0.19 on the light canvas painted a grey
+  // line down the reading surface. Both themes sit a step under their border
+  // ramp, and a contrast pass (and forced colours) keep their own ink.
+  assert.match(tokensCss, /--scrollbar-thumb: rgba\(15, 23, 42, 0\.1\);/)
+  assert.match(tokensCss, /--scrollbar-thumb-hover: rgba\(15, 23, 42, 0\.17\);/)
+  assert.match(tokensCss, /--scrollbar-thumb: rgba\(255, 255, 255, 0\.09\);/)
+  assert.match(tokensCss, /--scrollbar-thumb: CanvasText;/)
+  assert.match(
+    tokensCss,
+    /::-webkit-scrollbar-thumb \{\s*background: var\(--scrollbar-thumb\);[\s\S]{0,120}?background-clip: content-box;/
+  )
+  assert.match(tokensCss, /::-webkit-scrollbar-thumb:hover \{\s*background: var\(--scrollbar-thumb-hover\);/)
+
+  // Every surface that draws its own bar paints the same token, never the
+  // border ramp: one thumb vocabulary across the app.
+  for (const [file, selector] of [
+    ['src/renderer/src/styles/branch-menu.css', '.branch-menu__list'],
+    ['src/renderer/src/styles/global.css', '.project-menu__list'],
+    ['src/renderer/src/styles/global.css', ':root .composer-ask .modal'],
+    ['src/renderer/src/styles/mermaid.css', '.mermaid-diagram__viewport']
+  ] as const) {
+    const block = read(file).split(`${selector}::-webkit-scrollbar-thumb`)[1]?.slice(0, 160) ?? ''
+    assert.match(block, /background: var\(--scrollbar-thumb\);/, `${file} does not use the shared thumb token for ${selector}`)
+  }
+  for (const file of listCssFiles(path.resolve(process.cwd(), 'src/renderer/src/styles'))) {
+    const text = readFileSync(file, 'utf8')
+    for (const block of text.split('::-webkit-scrollbar-thumb').slice(1)) {
+      assert.doesNotMatch(block.slice(0, 200), /background: var\(--border-strong\);/,
+        `${path.relative(process.cwd(), file)} paints a scrollbar thumb with the border ramp`)
+    }
+  }
+})

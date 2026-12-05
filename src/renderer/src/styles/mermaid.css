@@ -170,7 +170,7 @@
 .mermaid-diagram__viewport::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: var(--r-full);
-  background: var(--border-strong);
+  background: var(--scrollbar-thumb);
   background-clip: padding-box;
 }
 

@@ -5339,7 +5339,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .project-menu__list::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background: var(--scrollbar-thumb);
   border-radius: var(--r-xs);
 }
 
@@ -8248,7 +8248,7 @@ animation: fade var(--dur-fast) var(--ease);
 }
 
 :root .composer-ask .modal::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background: var(--scrollbar-thumb);
   border: 2px solid transparent;
   border-radius: var(--r-full);
   background-clip: padding-box;
