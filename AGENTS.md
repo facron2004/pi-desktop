@@ -2789,6 +2789,17 @@ switch lives in General → Project safety. `Ctrl+,` opens the dialog. Its
 from the single `SHORTCUTS` table in `lib/shortcuts.ts`, so a new chord needs
 adding in exactly one place and the launcher's Settings action shows its hint.
 
+**The shortcut list is ready to search when it opens.** The dialog exists mostly
+for lookup, but its search field had to be tabbed to. `ShortcutsList` focuses it
+on mount (inside an animation frame, so the dialog's own focus placement settles
+first) and only when `searchable` — the settings page's embedded copy keeps the
+page's focus. Escape clears the query without closing and keeps the field
+focused, and the empty state's Clear does the same. Measured with
+`output/audit/check-shortcut-focus.mjs`: `Ctrl+/` → active element is the field,
+typing `tools panel` narrows 42 rows to 1, Escape restores 42 with the field
+still focused. `tests/shortcut-search-focus-wave30.test.ts` holds the effect and
+the clear path.
+
 **Deleting one memory asks first, and quotes the line it is about to lose.**
 `MemorySettings` used to unlink an entry on the trash icon's click, with no
 undo anywhere — the store keeps one `memories.json`, so a mis-click was final.

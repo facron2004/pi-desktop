@@ -50,6 +50,15 @@ export function ShortcutsList({
   const [error, setError] = useState<{ id: ShortcutId; text: string } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
+  // Opening the shortcut list is usually a lookup: the field should already be
+  // the thing typing goes into, not the row after it. The frame delay lets the
+  // dialog's own focus placement settle first.
+  useEffect(() => {
+    if (!searchable) return
+    const frame = requestAnimationFrame(() => searchRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [searchable])
+
   const entries = useMemo(() => entriesForDisplay(sendShortcut), [sendShortcut])
 
   const filteredEntries = useMemo(

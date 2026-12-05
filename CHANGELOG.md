@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 30 快捷键列表打开即可搜索
+
+`Ctrl+/` 的快捷键弹窗几乎总是用来查东西，但搜索框要按 Tab 才进得去——弹窗打开后键盘焦点落在别处，读者得先摸一次 Tab。
+
+- **打开即聚焦搜索框**：`ShortcutsList` 在 mount 的下一帧把焦点交给搜索框（等弹窗自身的焦点安置完成），且只在 `searchable` 时执行——设置页内嵌的那份不抢页面焦点。
+- **Escape 清空但不关闭**，焦点留在搜索框；空状态的 Clear 同样把焦点还回去。
+- **实测**：`output/audit/check-shortcut-focus.mjs` 中 `Ctrl+/` 打开后 active element 即搜索框，输入 `tools panel` 把 42 行过滤到 1 行，Escape 恢复 42 行且焦点未丢（`escapeClearedAndKeptFocus: true`）。
+- **工程**：新增 `tests/shortcut-search-focus-wave30.test.ts`（聚焦 effect 与清空路径），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 301 项单元测试（2 294 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 29 视图菜单读成四组，而不是十九条
 
 上一轮把每个页面都放进 View 菜单后，它成了十九行的长列表——能找，但要一行行扫。分隔线现在把它切成四组：
