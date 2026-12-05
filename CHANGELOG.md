@@ -2,6 +2,15 @@
 
 ## v0.13.3 · 2026-12-05
 
+### UX Wave 38 目标模式每轮只报「已用时」
+
+目标模式里，没有用户消息而自动开始的一轮会在计时前写一句 *Continued automatically* 或 *Resumed goal*（「已自动继续」/「已恢复目标」），后面再接同一个时长——于是同一个目标的多轮读起来像两类事件，而且那句话描述的是「这一轮怎么开始的」，不是「这一轮花了多久」。
+
+- **每轮统一一个读数**：所有目标轮次（包括首轮与自动续跑）的摘要都读作 **已用时 N 秒**（英文 `Elapsed`），时长仍在旁边按 秒/分/时 自动格式化；不再出现续跑标语，也不再有一轮写「用时」、另一轮写别的话。
+- **清掉旧词条**：`Resumed goal` / `Continued automatically` 两条翻译与组件分支一并删除，防止它们再被别处引用。
+- **实测**：`node tests/run.mjs --only=goal-elapsed-row` 通过；`tests/ui-regressions.mjs` 在真实渲染器里读到手动恢复轮次的标签为 `Elapsed`，并断言页面上不再出现任一旧标语。
+- **工程**：新增 `tests/goal-elapsed-row-wave38.test.ts`，登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 313 项单元测试、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 本版把「界面上的每一块面、每一条动作」都补上了可发现性与键盘入口，并把一路审计插件市场得来的文案与错误处理修齐。二十个 wave 的细节保留在下面各节；没有协议、会话格式或设置迁移的变化，升级不需要迁移。
 
 - **快捷键覆盖全部页面与侧表面**：工具栏 `Ctrl+J`、任务状态栏 `Ctrl+Alt+T`、评审页 `Ctrl+Alt+R`、图片/集群 `Ctrl+Alt+I` / `Ctrl+Alt+S`、定时任务/插件市场 `Ctrl+Shift+S` / `Ctrl+Shift+M`，以及变更/项目文件/浏览器/音乐四条页面键；快捷键列表、设置页、启动器、View 菜单、面板起始卡片与页签 tooltip 都显示读者自己的绑定。

@@ -32,8 +32,8 @@ export interface RunSummaryProps {
   foldable?: boolean
   open?: boolean
   onToggle?: () => void
-  /** A Goal Mode round started without a user message. */
-  continuation?: 'automatic' | 'resumed'
+  /** Whether this turn is a Goal Mode round, whose reading is the elapsed time. */
+  goalRound?: boolean
 }
 
 /**
@@ -49,7 +49,7 @@ export const RunSummary = memo(function RunSummary({
   foldable = false,
   open = true,
   onToggle,
-  continuation
+  goalRound = false
 }: RunSummaryProps) {
   const t = useT()
   const language = useAppStore((state) => state.settings.language ?? 'en')
@@ -105,8 +105,12 @@ export const RunSummary = memo(function RunSummary({
       ? t('Failed')
       : isRunning
         ? t(liveLabel)
-        : continuation
-          ? t(continuation === 'resumed' ? 'Resumed goal' : 'Continued automatically')
+        : goalRound && duration !== undefined
+          // A Goal Mode round is read the same way whether Pi started it or it
+          // continued on its own: how long it took. The scheduler's own words
+          // described the scheduler, not the work, and printed the same clock
+          // under a different name.
+          ? t('Elapsed')
           : duration !== undefined
             ? t('Worked for')
             : t('Finished')

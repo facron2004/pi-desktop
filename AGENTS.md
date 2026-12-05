@@ -2872,6 +2872,18 @@ Measured with `output/audit/check-create-resource.mjs`: the toast reads
 *Open the created file*. `tests/create-toast-open-wave37.test.ts` holds the
 markup, the CSS hook and both translations.
 
+**A Goal Mode round's summary is a reading, not the scheduler's name for it.** A
+round that started without a user message used to print *Continued automatically*
+or *Resumed goal* next to the clock, so one goal's rounds read like two kinds of
+event: the first round said *Worked for*, every automatic one said something
+else, and the words described how the round was started rather than what it
+cost. Every goal round now wears one label — **Elapsed** (`已用时`) — with the
+turn's duration beside it ("已用时 7 秒"), the same reading the goal bar carries
+for the whole goal. `tests/goal-elapsed-row-wave38.test.ts` holds the label and
+refuses the retired slogans in both the component and the dictionary;
+`tests/ui-regressions.mjs` reads the manually resumed round's rendered label and
+refuses either slogan.
+
 **Every caught value reaches the screen through `errorText` or `errorTextOr`.**
 Twenty-odd surfaces used to write `cause instanceof Error ? cause.message :
 String(cause)` by hand — settings pages, the marketplace, scheduled tasks, the

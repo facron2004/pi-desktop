@@ -849,7 +849,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       'The completed row grew a control back')
     const threadInner = document.querySelector('.thread__inner')
     check(threadInner?.contains(goalDone), 'The completed row did not sit at the end of the conversation')
-    await until(() => [...document.querySelectorAll('.run-outcome__label')].some((label) => label.textContent.includes('Resumed goal')), 'The manually resumed round did not have its own summary')
+    await until(() => [...document.querySelectorAll('.run-outcome__label')].some((label) => label.textContent.includes('Elapsed')), 'The manually resumed round did not have its elapsed summary')
+    check(
+      ![...document.querySelectorAll('.run-outcome__label')].some((label) =>
+        /Continued automatically|Resumed goal/.test(label.textContent || '')
+      ),
+      'A Goal Mode round still wears a continuation slogan'
+    )
 
     const goalFile = store.getState().activeSessionFile
     const originalPrompt = await until(() => store.getState().forkTargets.find(({ text }) => text === goalFixture.original), 'Pi did not offer the original goal prompt for editing')

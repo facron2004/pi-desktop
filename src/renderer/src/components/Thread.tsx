@@ -1334,6 +1334,7 @@ export const Thread = memo(function Thread() {
                         )
                         : undefined
                   }
+                  goalRound={slice.agentMode === 'goal'}
                   isLastTurn={isLastTurn}
                   showWaitStatus={isLastTurn && transport === 'connected' && !retry && !cwdWait}
                   statusRow={
@@ -1415,6 +1416,8 @@ interface ThreadTurnViewProps {
   editing: boolean
   run: RunState
   runDurationMs?: number
+  /** Whether this turn is a Goal Mode round. */
+  goalRound: boolean
   /** The turn that is last in the conversation, where a run summary belongs. */
   isLastTurn: boolean
   showWaitStatus: boolean
@@ -1509,6 +1512,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   editing,
   run,
   runDurationMs,
+  goalRound,
   isLastTurn,
   showWaitStatus,
   statusRow
@@ -1691,7 +1695,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                 foldable={hasProcess}
                 open={processOpen}
                 onToggle={toggleProcess}
-                continuation={turn.roundBreak?.resumed ? 'resumed' : turn.roundBreak ? 'automatic' : undefined}
+                goalRound={goalRound}
               />
             ) : null}
             {failed ? failureDetails : null}

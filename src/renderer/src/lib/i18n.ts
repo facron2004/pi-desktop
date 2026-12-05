@@ -877,8 +877,6 @@ const zhCN: Record<string, string> = {
   Goal: '目标',
   'Run duration': '运行时长',
   'Clear goal': '清除目标',
-  'Continued automatically': '已自动继续',
-  'Resumed goal': '已恢复目标',
   Pause: '暂停',
   Resume: '恢复',
   'Mark complete': '标记完成',
