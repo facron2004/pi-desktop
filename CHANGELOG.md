@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 27 面板卡片与页签也报出各自的键
+
+面板起始页此前只有「侧聊」「终端」两张卡片带快捷键；后来拿到 chord 的六个页面（变更、项目文件、浏览器、音乐、图片、集群）在卡片上仍没有键。读者在选页面的地方，恰恰最该看到键。
+
+- **一张 view→shortcut 映射**：`ToolPanel.tsx` 的 `PAGE_SHORTCUT` 同时供起始页卡片（`keysFor` 读读者绑定）与已打开页签的 tooltip（`withChordHint`）使用；Review 没有 chord，卡片保持安静。
+- **实测**：`output/audit/check-panel-page-chords.mjs` 读到八张卡片的键：`Ctrl+Shift+E`、`Ctrl+Alt+B`、`Ctrl+Shift+R`、`Ctrl+Alt+S`、`Ctrl+Alt+I`、`Ctrl+Alt+M`、`Ctrl+Shift+L`、`` Ctrl+` ``；把文件页改为 `Ctrl+Shift+Y` 后，Files 卡片与页签标题（`Browse the project files (Ctrl + Shift + Y)`）同步跟随。
+- **工程**：新增 `tests/panel-chords-wave27.test.ts`（映射与两处调用），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 298 项单元测试（2 291 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 26 视图菜单成为所有页面的索引
 
 上一轮补了桌面页的 chord，但 View 菜单仍只列 Review changes / Project files / Browser / Music；Images、Swarm、定时任务、插件市场只能靠 chord 或调色板找到，菜单里看不见。

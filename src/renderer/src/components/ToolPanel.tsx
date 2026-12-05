@@ -25,7 +25,7 @@ import {
   X
 } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
-import { formatPlatformShortcut, keysFor } from '../lib/shortcuts'
+import { formatPlatformShortcut, keysFor, withChordHint, type ShortcutId } from '../lib/shortcuts'
 import { useT } from '../lib/i18n'
 import { getMusicSnapshot, subscribeMusic } from '../lib/music-player'
 import { adjacentTabId, tabIndexAfterClose } from '../lib/tab-focus'
@@ -76,6 +76,17 @@ const TABS: {
 ]
 
 const TAB_BY_VIEW = new Map(TABS.map((entry) => [entry.view, entry]))
+/** The chord each page answers to, so the cards and tabs can name it. */
+const PAGE_SHORTCUT: Partial<Record<Exclude<ToolPanelView, 'start'>, ShortcutId>> = {
+  'side-chat': 'toggle-side-chat',
+  terminal: 'toggle-terminal',
+  files: 'open-files',
+  browser: 'open-browser',
+  changes: 'open-changes',
+  music: 'open-music',
+  images: 'open-images',
+  swarm: 'open-swarm'
+}
 const TOOL_PANEL_TABPANEL_ID = 'tool-panel-tabpanel'
 const MIN_PANEL_WIDTH = 360
 const MAX_PANEL_WIDTH = 760
@@ -123,6 +134,12 @@ export const ToolPanel = memo(function ToolPanel({
   onMaximizedChange?: (maximized: boolean) => void
 }) {
   const t = useT()
+  const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
+  /** A tab names the chord that reopens its page. */
+  const tabTitle = (view: Exclude<ToolPanelView, 'start'> | null, text: string) => {
+    const id = view ? PAGE_SHORTCUT[view] : undefined
+    return id ? withChordHint(text, id, shortcutBindings) : text
+  }
   const panelRef = useRef<HTMLElement>(null)
   // One fact, so a playing track does not re-render the panel four times a
   // second: the selector returns a boolean that stays equal between ticks.
@@ -595,7 +612,7 @@ export const ToolPanel = memo(function ToolPanel({
                   className="tool-panel__tab"
                   data-active={tab.id === active || undefined}
                   data-playing={live || undefined}
-                  title={t(meta?.description ?? 'New tab')}
+                  title={tabTitle(tab.view, t(meta?.description ?? 'New tab'))}
                   aria-label={live ? `${t(meta?.label ?? 'Music')} — ${t('playing')}` : undefined}
                   onClick={() => selectTab(tab)}
                   onKeyDown={(event) => handleTabKeyDown(event, tab)}
@@ -801,12 +818,10 @@ function ToolStart({ onOpen }: { onOpen: (view: Exclude<ToolPanelView, 'start'>)
   const platform = useAppStore((state) => state.info?.platform)
   const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
   // Live shortcut cards wear the chords the user actually recorded.
-  const shortcutOf = (entry: (typeof TABS)[number]) =>
-    entry.view === 'terminal'
-      ? keysFor('toggle-terminal', shortcutBindings).join('+')
-      : entry.view === 'side-chat'
-        ? keysFor('toggle-side-chat', shortcutBindings).join('+')
-        : entry.shortcut
+  const shortcutOf = (entry: (typeof TABS)[number]) => {
+    const id = PAGE_SHORTCUT[entry.view]
+    return id ? keysFor(id, shortcutBindings).join('+') : entry.shortcut
+  }
   return (
     <div className="tool-start">
       <div className="tool-start__panel">

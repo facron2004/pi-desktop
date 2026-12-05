@@ -2982,6 +2982,19 @@ Measured with `output/audit/check-page-chords.mjs`: each chord selects its page
 `tests/page-chords-wave22.test.ts` holds the bindings, the handlers and the menu
 labels.
 
+**The panel's cards and tabs name their chords, from one map.** The start page
+had keys only for side chat and terminal; the six pages given chords later were
+cards without a key. `PAGE_SHORTCUT` in `ToolPanel.tsx` is the one
+view→shortcut map, and both the card's shortcut slot (`keysFor` against the
+reader's bindings) and an open tab's tooltip (`withChordHint`) read it — Review
+has no chord, so its card stays quiet. Rebind `open-files` and the Files card
+and tab both follow. Measured with
+`output/audit/check-panel-page-chords.mjs`: cards read `Ctrl+Shift+E`,
+`Ctrl+Alt+B`, `Ctrl+Shift+R`, `Ctrl+Alt+S`, `Ctrl+Alt+I`, `Ctrl+Alt+M`,
+`Ctrl+Shift+L`, `` Ctrl+` ``; after rebinding, the Files card reads
+`Ctrl+Shift+Y` and its tab title names the same key. `tests/panel-chords-wave27.test.ts`
+holds the map and both call sites.
+
 **The other two panel pages have chords as well.** Images (`Ctrl+Alt+I`) and
 Swarm (`Ctrl+Alt+S`) complete the strip: with Review changes, Project files,
 Browser, Music, Side chat and Terminal, every panel page now has a key of its
