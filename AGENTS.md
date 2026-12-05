@@ -2849,6 +2849,17 @@ and a second create with the same name is refused with *already exists*.
 `tests/create-copy-wave35.test.ts` holds the copy, the translation and the
 destination it has to match.
 
+**The install confirmation names the source being trusted.** The dialog asked
+*Install left-pad?* and warned that third-party code runs with full permissions,
+but never said what would be fetched. Both doors pass the exact install source
+as `ConfirmDialog`'s detail line: a marketplace card uses the entry's own
+`install` (`npm:…` / `git:github.com/…`), and the Create dialog builds it from
+its mode (`npm:<name>` or `git:github.com/<owner/repo>`). Measured with
+`output/audit/check-install-confirm.mjs` in Chinese: title *安装 left-pad？*,
+translated body, detail *npm:left-pad*, buttons *取消 / 安装*, and Cancel closes
+only the confirmation (the Create dialog stays open, nothing installs).
+`tests/install-confirm-source-wave36.test.ts` holds both call sites.
+
 **Every caught value reaches the screen through `errorText` or `errorTextOr`.**
 Twenty-odd surfaces used to write `cause instanceof Error ? cause.message :
 String(cause)` by hand — settings pages, the marketplace, scheduled tasks, the

@@ -481,6 +481,13 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
           body={t(
             'Third-party plugins and skills run with full system permissions. Only install sources you trust.'
           )}
+          // Say what will be fetched, not only what it is called: the reader is
+          // deciding whether to trust a source.
+          detail={
+            pendingInstall.mode === 'npm'
+              ? `npm:${pendingInstall.value}`
+              : `git:github.com/${pendingInstall.value}`
+          }
           confirmLabel="Install"
           onConfirm={() => void runPendingInstall(pendingInstall)}
           onCancel={() => setPendingInstall(null)}

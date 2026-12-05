@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 36 安装确认框说清楚要信任什么
+
+审计 npm / GitHub 安装模式（中文界面、隔离 profile）：确认框完整翻译（标题 `安装 left-pad？`、正文中文、按钮 `取消 / 安装`），Cancel 只关掉确认框、Create 对话框仍在、没有开始安装——行为正确。但确认框只显示**名字**，不显示将要获取的来源；读者在决定是否信任第三方代码时，最需要看到的恰恰是来源。
+
+- **两扇门都带上来源**：市场卡片用条目自己的 `install`（`npm:…` / `git:github.com/…`）；Create 对话框按模式生成 `npm:<name>` 或 `git:github.com/<owner/repo>`，作为 `ConfirmDialog` 的 detail 行。
+- **实测**：`output/audit/check-install-confirm.mjs` 读到 `detail: "npm:left-pad"`，其余中文文案与按钮不变；Cancel 后 Create 对话框仍在（`createDialogStillOpen: true`）。
+- **工程**：新增 `tests/install-confirm-source-wave36.test.ts`（两处接线），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 311 项单元测试（2 304 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 35 Create 菜单承诺的位置与代码一致
 
 本轮把 Create 流程完整跑了一遍（隔离 profile、真实渲染器）：选择三种模式都会打开对应表单；自定义创建后 toast 给出 `…\.pi\agent\extensions\probe-plugin.ts` 路径、对话框关闭；再次用同名创建被拒绝（`Plugin "probe-plugin" already exists.`）——流程本身没有缺陷。

@@ -1121,6 +1121,7 @@ export function Marketplace() {
           body={t(
             'Third-party plugins and skills run with full system permissions. Only install sources you trust.'
           )}
+          detail={pendingInstall.install}
           confirmLabel="Install"
           onConfirm={() => {
             const entry = pendingInstall
