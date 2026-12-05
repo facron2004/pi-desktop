@@ -2960,6 +2960,16 @@ concealed by a maximized layer). Measured with
 panel and the label flips to `Hide tools panel Ctrl+J`.
 `tests/menu-toggles-wave21.test.ts` holds the rows, chords and shell wiring.
 
+**The View menu reads as four groups, not nineteen rows.** Dividers now separate
+the side surfaces (sidebar, tools panel, task panel), the panel pages (side chat
+through terminal), the two desk pages (scheduled tasks, marketplace) and the
+conversation tools (session tree, search, compact). Terminal closes the page
+group — it is a page you open — and Compact joins the tree and search without a
+trailing section of its own. Measured with
+`output/audit/check-menu-groups.mjs`: three separators and group sizes 3 / 9 / 2 /
+3, with `Hide sidebar` first, `Terminal` last but one, `Scheduled tasks` after the
+second divider and `Compact` closing the menu.
+
 **The View menu is the index of every page, and every row names its chord.**
 After the page chords landed, the menu still listed only Review changes,
 Project files, Browser and Music; Images, Swarm, the scheduled tasks page and

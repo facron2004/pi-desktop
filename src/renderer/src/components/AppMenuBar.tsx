@@ -314,6 +314,12 @@ export const AppMenuBar = memo(function AppMenuBar({
             { label: t('Swarm'), onSelect: onOpenSwarm, shortcut: chord('open-swarm') },
             { label: t('Music'), onSelect: onOpenMusic, shortcut: chord('open-music') },
             {
+              label: t('Terminal'),
+              onSelect: onToggleTerminal,
+              shortcut: chord('toggle-terminal')
+            },
+            { separator: true },
+            {
               label: t('Scheduled tasks'),
               onSelect: onOpenScheduledTasks,
               shortcut: chord('open-scheduled')
@@ -322,11 +328,6 @@ export const AppMenuBar = memo(function AppMenuBar({
               label: t('Plugin and skill marketplace'),
               onSelect: onOpenMarketplace,
               shortcut: chord('open-marketplace')
-            },
-            {
-              label: t('Terminal'),
-              onSelect: onToggleTerminal,
-              shortcut: chord('toggle-terminal')
             },
             { separator: true },
             {
@@ -341,7 +342,6 @@ export const AppMenuBar = memo(function AppMenuBar({
               shortcut: chord('search-conversation'),
               disabled: !hasItems
             },
-            { separator: true },
             { label: t('Compact'), onSelect: onCompact, disabled: !canCompact }
           ]}
         />

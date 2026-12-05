@@ -32,6 +32,22 @@ test('the View menu lists the tools panel and both rail/panel chords', () => {
   assert.match(app, /onToggleTaskPanel=\{toggleTaskPanel\}/)
 })
 
+test('the View menu groups its rows into surfaces, pages, desk pages and conversation', () => {
+  const menu = read('src/renderer/src/components/AppMenuBar.tsx')
+  // Terminal closes the pages group; the desk pages follow it after a rule.
+  const terminal = menu.indexOf("label: t('Terminal')")
+  const scheduled = menu.indexOf("label: t('Scheduled tasks')")
+  const marketplace = menu.indexOf("label: t('Plugin and skill marketplace')")
+  const tree = menu.indexOf("label: t('Session tree')")
+  const compact = menu.indexOf("label: t('Compact')")
+  assert.ok(terminal > 0 && terminal < scheduled && scheduled < marketplace && marketplace < tree)
+  assert.match(menu.slice(terminal, scheduled), /\{ separator: true \},/)
+  assert.match(menu.slice(marketplace, tree), /\{ separator: true \},/)
+  // Compact belongs to the conversation group, not its own trailing section.
+  assert.ok(compact > tree)
+  assert.doesNotMatch(menu.slice(tree, compact), /\{ separator: true \},/)
+})
+
 test('the View menu lists the Review page beside its own chord', () => {
   const menu = read('src/renderer/src/components/AppMenuBar.tsx')
   assert.match(menu, /onOpenReview: \(\) => void/)
