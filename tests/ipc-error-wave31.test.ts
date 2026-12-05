@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { unwrapIpcError } from '../src/renderer/src/lib/ipc-error'
+import { unwrapIpcError, errorText, errorTextOr } from '../src/renderer/src/lib/ipc-error'
 import { describeCompactionFailure } from '../src/renderer/src/lib/compaction-error'
 
 /**
@@ -36,10 +36,43 @@ test('the compaction classifier still reads through the wrapper', () => {
   assert.equal(cancelled.benign, true)
 })
 
+test('errorText is the one conversion from a caught value to on-screen text', () => {
+  assert.equal(errorText(new Error('Error: boom')), 'boom')
+  assert.equal(
+    errorText(new Error("Error invoking remote method 'sessions:list': Error: disk full")),
+    'disk full'
+  )
+  assert.equal(errorText('plain string'), 'plain string')
+  assert.equal(errorTextOr(new Error('Error: nope'), 'fallback'), 'nope')
+  assert.equal(errorTextOr('not an error', 'fallback'), 'fallback')
+  assert.equal(errorTextOr(new Error(''), 'fallback'), 'fallback')
+})
+
+test('no renderer surface converts a caught value by hand any more', () => {
+  const root = path.resolve(process.cwd(), 'src/renderer/src')
+  const offenders: string[] = []
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const full = path.join(dir, name)
+      if (statSync(full).isDirectory()) {
+        walk(full)
+        continue
+      }
+      if (!/\.(ts|tsx)$/.test(name) || name === 'ipc-error.ts') continue
+      const text = readFileSync(full, 'utf8')
+      if (/instanceof Error \? [^:\n]{0,80}message : String\(/.test(text)) {
+        offenders.push(path.relative(root, full))
+      }
+    }
+  }
+  walk(root)
+  assert.deepEqual(offenders, [])
+})
+
 test('the marketplace banner and the classifier share the helper', () => {
   const marketplace = read('src/renderer/src/components/Marketplace.tsx')
-  assert.match(marketplace, /import \{ unwrapIpcError \} from '\.\.\/lib\/ipc-error'/)
-  assert.match(marketplace, /return unwrapIpcError\(cause instanceof Error \? cause\.message : String\(cause\)\)/)
+  assert.match(marketplace, /import \{ errorText \} from '\.\.\/lib\/ipc-error'/)
+  assert.match(marketplace, /function errorMessage\(cause: unknown\): string \{\n\s+return errorText\(cause\)\n\}/)
 
   const compaction = read('src/renderer/src/lib/compaction-error.ts')
   assert.match(compaction, /import \{ unwrapIpcError \} from '\.\/ipc-error'/)

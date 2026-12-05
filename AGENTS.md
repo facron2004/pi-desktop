@@ -2813,6 +2813,16 @@ catalog answered HTTP 403.* with a Retry.
 `tests/ipc-error-wave31.test.ts` holds the helper, the banner wiring and the
 classifier's shared path.
 
+**Every caught value reaches the screen through `errorText` or `errorTextOr`.**
+Twenty-odd surfaces used to write `cause instanceof Error ? cause.message :
+String(cause)` by hand — settings pages, the marketplace, scheduled tasks, the
+terminal, toasts, provider hooks, the app updater — and each one printed the IPC
+wrapper when the failure came back over the bridge. They all import the helper
+now: `errorText` for the general case, `errorTextOr` where a translated fallback
+stands in for a non-Error. `tests/ipc-error-wave31.test.ts` sweeps
+`src/renderer/src` and fails if any file except `ipc-error.ts` re-grows the
+hand-written conversion.
+
 **Deleting one memory asks first, and quotes the line it is about to lose.**
 `MemorySettings` used to unlink an entry on the trash icon's click, with no
 undo anywhere — the store keeps one `memories.json`, so a mis-click was final.

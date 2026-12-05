@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, FolderOpen, Loader2, Sparkles, Trash2 } from 'lucide-react'
 import type { MemoryEntry, MemoryKind, MemoryState } from '@shared/types'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import { basename, normalisePathKey } from '../lib/path'
 import {
   readCollapsedMemoryGroups,
@@ -81,7 +82,7 @@ export function MemorySettings() {
   const { groups: modelGroups } = useModelChoices()
 
   const errorTextOf = useCallback(
-    (error: unknown) => t(error instanceof Error ? error.message : String(error)),
+    (error: unknown) => t(errorText(error)),
     [t]
   )
 

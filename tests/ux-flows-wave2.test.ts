@@ -143,7 +143,7 @@ test('Finding 9: MemorySettings and McpDialog offer Try again on load errors, tr
   assert.match(memory, /loadError && !state \? \([\s\S]{0,360}?t\('Try again'\)/, 'MemorySettings must show error + Try again instead of empty state when load fails')
   assert.match(memory, /disabled=\{learning \|\| clearing \|\| deletingId !== null \|\| state\?\.generating === true\}/, 'MemorySettings delete must disable during clearing or active delete')
   assert.match(memory, /aria-label=\{`\$\{t\('Delete memory'\)\}: \$\{memoryPreview\(entry\.text\)\}`\}/, 'MemorySettings delete button must name the memory in aria-label')
-  assert.match(memory, /t\(error instanceof Error \? error\.message : String\(error\)\)/, 'MemorySettings must translate error messages via t()')
+  assert.match(memory, /t\(errorText\(error\)\)/, 'MemorySettings must translate error messages via t()')
 
   assert.match(mcp, /if \(!mountedRef\.current \|\| seq !== requestSeqRef\.current\) return/, 'McpDialog load must guard request sequence and unmount')
   assert.match(mcp, /disabled=\{state === 'loading'\}/, 'McpDialog Refresh must disable while loading')

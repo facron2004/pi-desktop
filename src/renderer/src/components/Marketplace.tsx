@@ -30,7 +30,7 @@ import type {
 import { formatDownloads, marketplaceEntryKeys } from '@shared/marketplace'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
-import { unwrapIpcError } from '../lib/ipc-error'
+import { errorText } from '../lib/ipc-error'
 import { useNow } from '../hooks/useNow'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -111,7 +111,7 @@ const KIND_LABELS: Record<MarketplaceKind, string> = {
 const PAGE_SIZE = 50
 
 function errorMessage(cause: unknown): string {
-  return unwrapIpcError(cause instanceof Error ? cause.message : String(cause))
+  return errorText(cause)
 }
 
 /** Collapse CLI output to one readable, truncated line for a card. */

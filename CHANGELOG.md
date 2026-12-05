@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 32 所有报错都走同一条「值变文字」规则
+
+上一轮修好了市场横幅里的 IPC 包装泄漏，但同样的手写转换散落在二十多处：设置页、定时任务、终端、toast、Provider 卡片、更新器——每一处在跨桥失败时都会把 `Error invoking remote method '…':` 读给用户。
+
+- **`errorText(cause)` 与 `errorTextOr(cause, fallback)`** 进入 [ipc-error.ts](src/renderer/src/lib/ipc-error.ts)：前者是「任意 catch 值 → 屏幕文字」的唯一转换（Error 取 message，其它取 String，随后剥掉 IPC 包装）；后者供设置页用翻译文案兜底，同时保留「非 Error 用 fallback」的原语义。
+- **统一替换**：`App`、`AppToast`、`useAppStore`、`useProviders`、`app-update`、`Marketplace`、`MemorySettings`、`ResourceManager`、`SettingsDialog`、`TerminalPanel`、`ScheduledTasksDialog`、`EditProjectDialog`、`CommitDialog`、`ImChannelSettings`、`RemoteAccessSettings` 全部改走 helper；Compaction 分类器继续复用 `unwrapIpcError`。
+- **实测**：`output/audit/check-marketplace-search.mjs` 仍读到限流横幅为纯原因文本；`tests/ipc-error-wave31.test.ts` 新增 `errorText`/`errorTextOr` 行为断言，并**扫描整个 `src/renderer/src`**，除 `ipc-error.ts` 外任何文件再出现手写转换即失败。
+- **工程**：typecheck 通过、lint 0 error / 29 warning、2 306 项单元测试（2 299 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 31 出错时的横幅只读原因，不读通道
 
 审计插件市场页时（真实渲染器、隔离 profile）发现：首次加载 46 张卡片正常；随后一次筛选请求被 GitHub 限流，页面保留了旧卡片并在横幅里显示——**但原文把 Electron 的 IPC 包装也读了出来**：`Error invoking remote method 'marketplace:piCatalog': Error: The Pi package catalog answered HTTP 403.`

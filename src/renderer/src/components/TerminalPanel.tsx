@@ -13,6 +13,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { normalizeFontScale } from '@shared/font-scale'
 import { MAX_TERMINAL_SESSIONS, type TerminalDataPayload } from '@shared/types'
 import { EarlyTerminalExits } from '../lib/terminal-startup'
+import { errorText } from '../lib/ipc-error'
 import {
   buildTerminalTheme,
   findTerminalUrlMatches,
@@ -456,7 +457,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
         const pending = pendingRequestRef.current
         pendingRequestRef.current = null
         if (pending) completeRequest(pending.seq, false)
-        const message = failure instanceof Error ? failure.message : String(failure)
+        const message = errorText(failure)
         // Keep one actionable error in the terminal instead of duplicating the
         // native backend message in a toast over the panel controls.
         setError(message)

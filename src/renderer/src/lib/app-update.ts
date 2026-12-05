@@ -6,6 +6,7 @@ import type {
   VersionCheckResult,
   VersionItemStatus
 } from '@shared/types'
+import { errorText } from './ipc-error'
 
 /** A newer app release found by a check. The sidebar button reads this. */
 export interface AvailableAppUpdate {
@@ -263,7 +264,7 @@ export function startAppUpdateDownload(
       }
       return result
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorText(error)
       if (epoch === installEpoch) publishInstall({ version, stage: 'error', percent: 0, error: message })
       return { success: false, error: message }
     }
@@ -335,9 +336,9 @@ export async function applyAppUpdate(): Promise<UpgradeResult | null> {
       percent: 100,
       ...(current.transferredBytes !== undefined ? { transferredBytes: current.transferredBytes } : {}),
       ...(current.totalBytes !== undefined ? { totalBytes: current.totalBytes } : {}),
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     })
-    return { success: false, error: error instanceof Error ? error.message : String(error) }
+    return { success: false, error: errorText(error) }
   }
 }
 

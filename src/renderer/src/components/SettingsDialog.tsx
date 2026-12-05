@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import { useAppStore } from '../store/useAppStore'
 import { searchSettings, type SettingsSearchResult } from '../lib/settings-search'
 import type { SettingsPage } from '../lib/settings-pages'
@@ -270,7 +271,7 @@ export function SettingsDialog({
         showToast(res.error ? `${t('Upgrade failed')}: ${t(res.error)}` : t('Upgrade failed'), 'error')
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = errorText(err)
       showToast(`${t('Upgrade failed')}: ${t(msg)}`, 'error')
     } finally {
       setUpgradingCli(false)

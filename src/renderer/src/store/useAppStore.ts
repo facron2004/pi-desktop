@@ -90,6 +90,7 @@ import { sessionMarkdown } from '../lib/session-markdown'
 import { accentInk, contrastRatio } from '../lib/accent-ink'
 import { trayConversations } from '../lib/tray-conversations'
 import { translate } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import { collectProjects, type Project } from '../lib/projects'
 import { APP_COMMANDS, normalizeAppCommandInput } from '../lib/app-commands'
 import { COMPACTION_EXTENSION_MANAGED_MESSAGE, compactionOwnedByExtension, describeCompactionFailure } from '../lib/compaction-error'
@@ -7214,7 +7215,7 @@ function localizedThinkingLevel(level: string, language: AppLanguage): string {
 }
 
 function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return errorText(error)
 }
 
 function rgbToHex(r: number, g: number, b: number): string {

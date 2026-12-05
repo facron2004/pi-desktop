@@ -18,6 +18,7 @@ import { useNow } from '../hooks/useNow'
 import { BranchMark } from './BranchMark'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
+import { errorTextOr } from '../lib/ipc-error'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import '../styles/commit-history.css'
 
@@ -404,7 +405,7 @@ export function CommitDialog({
         if (result.ok) onClose()
         else setError(result.error ?? t('Could not push branch'))
       } catch (cause) {
-        setError(cause instanceof Error && cause.message ? cause.message : t('Could not push branch'))
+        setError(errorTextOr(cause, t('Could not push branch')))
       } finally {
         setBusyAction(null)
       }
@@ -421,7 +422,7 @@ export function CommitDialog({
           try {
             await pushGit(expectedRoot)
           } catch (cause) {
-            showToast(cause instanceof Error && cause.message ? cause.message : t('Could not push branch'), 'error')
+            showToast(errorTextOr(cause, t('Could not push branch')), 'error')
           }
         }
         onClose()
@@ -430,7 +431,7 @@ export function CommitDialog({
         setError(result.error ?? t('The commit failed'))
       }
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : t('The commit failed'))
+      setError(errorTextOr(cause, t('The commit failed')))
     } finally {
       setBusyAction(null)
     }

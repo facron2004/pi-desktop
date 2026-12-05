@@ -16,6 +16,7 @@ import type { ManagedPackage, MarketplaceActionResult } from '@shared/marketplac
 import type { McpConfig } from '@shared/types'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import { subagentCalls } from '../lib/subagents'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -62,7 +63,7 @@ interface CreateResourceDialogProps {
 }
 
 function messageOf(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause)
+  return errorText(cause)
 }
 
 function shortOutput(output: string, limit = 220): string {

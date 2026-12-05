@@ -27,6 +27,7 @@ import { Popover } from './Popover'
 import { SettingsSelect, type SettingsSelectOption } from './settings/SettingsShared'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import { useNow } from '../hooks/useNow'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { DEFAULT_THINKING_LEVELS } from '../lib/thinking'
@@ -268,7 +269,7 @@ export function ScheduledTasksDialog() {
       setTasks(await window.pi.scheduledTasks.list())
       setError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     } finally {
       setLoading(false)
     }
@@ -454,7 +455,7 @@ export function ScheduledTasksDialog() {
       // clean, so the guard in the row handlers would let it through.
       if (blockedSwitch) runBlockedSwitch()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     } finally {
       setSaving(false)
     }
@@ -467,7 +468,7 @@ export function ScheduledTasksDialog() {
       setTasks(await action())
       return true
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
       return false
     } finally {
       setWorkingId(null)
@@ -492,7 +493,7 @@ export function ScheduledTasksDialog() {
     try {
       await window.pi.scheduledTasks.stopRun(task.id)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     } finally {
       setWorkingId(null)
     }

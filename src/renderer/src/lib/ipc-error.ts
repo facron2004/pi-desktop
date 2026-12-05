@@ -20,3 +20,23 @@ export function unwrapIpcError(raw: string): string {
   }
   return text
 }
+
+/**
+ * The text a caught value becomes on screen.
+ *
+ * One rule for every `catch`: an Error contributes its message, anything else
+ * its string form, and the transport wrapper is peeled either way. A surface
+ * that shows `cause.message` directly prints the channel the failure travelled
+ * through.
+ */
+export function errorText(cause: unknown): string {
+  return unwrapIpcError(cause instanceof Error ? cause.message : String(cause))
+}
+
+/**
+ * The same conversion, with a translated fallback when the caught value is not
+ * an Error (or carries no message): settings pages use this for "Could not …".
+ */
+export function errorTextOr(cause: unknown, fallback: string): string {
+  return cause instanceof Error && cause.message ? errorText(cause) : fallback
+}

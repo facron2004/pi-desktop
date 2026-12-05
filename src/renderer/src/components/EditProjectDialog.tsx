@@ -5,6 +5,7 @@ import { withNewProjectFirst } from '@shared/project-order'
 import type { Workspace } from '@shared/types'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
+import { errorTextOr } from '../lib/ipc-error'
 import { basename, normalisePathKey, samePath } from '../lib/path'
 import {
   addProjectFolder,
@@ -190,7 +191,7 @@ export function EditProjectDialog({
 
       onClose()
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : 'Could not save project')
+      setError(errorTextOr(cause, 'Could not save project'))
     } finally {
       setSaving(false)
     }

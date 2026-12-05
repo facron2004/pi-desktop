@@ -3,6 +3,7 @@ import QRCode from 'qrcode'
 import { Copy, RefreshCw, ShieldOff, Smartphone, Wifi } from 'lucide-react'
 import type { RemoteAccessStatus } from '@shared/types'
 import { REMOTE_ACCESS_WARNING, useT } from '../lib/i18n'
+import { errorTextOr } from '../lib/ipc-error'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Switch } from './Switch'
@@ -23,7 +24,7 @@ export function RemoteAccessSettings() {
       setStatus(await window.pi.remote.status())
       setPollError('')
     } catch (cause) {
-      setPollError(cause instanceof Error ? cause.message : t('Could not read remote access status'))
+      setPollError(errorTextOr(cause, t('Could not read remote access status')))
     }
   }, [t])
 
@@ -59,7 +60,7 @@ export function RemoteAccessSettings() {
       setStatus(next)
       setPollError('')
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : t('Could not change remote access'))
+      setActionError(errorTextOr(cause, t('Could not change remote access')))
     } finally {
       setBusy(false)
     }
@@ -73,7 +74,7 @@ export function RemoteAccessSettings() {
       setStatus(next)
       setPollError('')
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : t('Could not create a pairing code'))
+      setActionError(errorTextOr(cause, t('Could not create a pairing code')))
     } finally {
       setBusy(false)
     }
@@ -86,7 +87,7 @@ export function RemoteAccessSettings() {
       setStatus(await window.pi.remote.revokeDevice(id))
       setPollError('')
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : t('Could not remove the paired phone'))
+      setActionError(errorTextOr(cause, t('Could not remove the paired phone')))
     } finally {
       setBusy(false)
     }

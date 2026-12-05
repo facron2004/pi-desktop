@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { AlertTriangle, Check, X } from 'lucide-react'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import { useAppStore } from '../store/useAppStore'
 import { findSessionMeta } from './RunStatusRow'
 
@@ -115,7 +116,7 @@ export function AppToast() {
               )
           })
           .catch((error: unknown) => {
-            const reason = error instanceof Error ? error.message : String(error)
+            const reason = errorText(error)
             useAppStore
               .getState()
               .showToast(

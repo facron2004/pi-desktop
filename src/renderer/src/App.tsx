@@ -57,6 +57,7 @@ import {
   subscribeAvailableAppUpdate
 } from './lib/app-update'
 import { matchesAnyShortcut, withChordHint, type ShortcutId } from './lib/shortcuts'
+import { errorText } from './lib/ipc-error'
 import { isEditingField } from './lib/editing-field'
 import { activeConversationTitle } from './lib/live-sessions'
 import { OPEN_SIDE_CHAT_EVENT, type SideChatOpenRequest } from './lib/side-chat-context'
@@ -399,7 +400,7 @@ export default function App() {
       const state = useAppStore.getState()
       if (state.workspace && samePath(state.workspace.path, path)) return
       void switchProject(path).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorText(error)
         showToast(`${t('That folder could not be opened')}: ${message}`, 'error')
       })
     }

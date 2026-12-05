@@ -4,6 +4,7 @@ import type { ModelParameter, ProviderApi, ProviderModel, ProviderProbeResult, P
 import { mergeFetchedModels } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 
 export interface EditorModel extends ProviderModel {
   clientKey: string
@@ -276,7 +277,7 @@ export function useProviders() {
           : t(applied ? 'Provider saved and activated' : 'Provider saved for new conversations'), applyError ? 'warning' : 'info')
       }
     } catch (error) {
-      if (request.current === sequence) setError(t(error instanceof Error ? error.message : String(error)))
+      if (request.current === sequence) setError(t(errorText(error)))
     } finally {
       if (request.current === sequence) setBusy(null)
     }
@@ -293,7 +294,7 @@ export function useProviders() {
       setConfigured(current => current.filter(item => item.id !== provider.id))
       store.showToast(t('Provider removed'))
     } catch (cause) {
-      if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause))
+      if (mounted.current) setError(errorText(cause))
     } finally {
       if (mounted.current) setRemovingId(null)
     }

@@ -4,6 +4,7 @@ import type { ImChannelConfig, ImChannelStatus, RemoteWorkspace } from '@shared/
 import type { SessionMeta } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import { errorTextOr } from '../lib/ipc-error'
 import { Switch } from './Switch'
 import type { ImChannelKind } from '@shared/types'
 import '../styles/remote-access-settings.css'
@@ -92,7 +93,7 @@ export function ImChannelSettings() {
       setChannels(await window.pi.imChannels.status())
       setError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not read IM channel status'))
+      setError(errorTextOr(cause, t('Could not read IM channel status')))
     }
   }, [t])
 
@@ -161,7 +162,7 @@ export function ImChannelSettings() {
       setChannels(next)
       setEditing(null)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not save the channel'))
+      setError(errorTextOr(cause, t('Could not save the channel')))
     } finally {
       setBusy(false)
     }
@@ -191,7 +192,7 @@ export function ImChannelSettings() {
       })
       setChannels(next)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not change the channel'))
+      setError(errorTextOr(cause, t('Could not change the channel')))
     } finally {
       setBusy(false)
     }
@@ -204,7 +205,7 @@ export function ImChannelSettings() {
       setChannels(await window.pi.imChannels.remove(id))
       setConfirmRemove(null)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not remove the channel'))
+      setError(errorTextOr(cause, t('Could not remove the channel')))
     } finally {
       setBusy(false)
     }
@@ -227,7 +228,7 @@ export function ImChannelSettings() {
         ...current,
         [id]: {
           ok: false,
-          text: t(cause instanceof Error ? cause.message : 'Connection failed')
+          text: t(errorTextOr(cause, 'Connection failed'))
         }
       }))
     } finally {
