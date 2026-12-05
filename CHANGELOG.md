@@ -1,6 +1,15 @@
 # 更新日志
 
-## 未发布 · UX Wave 37 创建成功的提示能带你去看文件
+## v0.13.3 · 2026-12-05
+
+本版把「界面上的每一块面、每一条动作」都补上了可发现性与键盘入口，并把一路审计插件市场得来的文案与错误处理修齐。二十个 wave 的细节保留在下面各节；没有协议、会话格式或设置迁移的变化，升级不需要迁移。
+
+- **快捷键覆盖全部页面与侧表面**：工具栏 `Ctrl+J`、任务状态栏 `Ctrl+Alt+T`、评审页 `Ctrl+Alt+R`、图片/集群 `Ctrl+Alt+I` / `Ctrl+Alt+S`、定时任务/插件市场 `Ctrl+Shift+S` / `Ctrl+Shift+M`，以及变更/项目文件/浏览器/音乐四条页面键；快捷键列表、设置页、启动器、View 菜单、面板起始卡片与页签 tooltip 都显示读者自己的绑定。
+- **View 菜单成为所有页面的索引并分成四组**（侧表面 / 面板页 / 桌面页 / 会话工具，3 / 9 / 2 / 3），启动器同时列出两块桌面页并标出按键。
+- **插件市场**：创建流程端到端可用（三种模式各自的表单、自定义脚手架路径、同名拒绝），菜单承诺改为真实落点（agent 目录），成功 toast 带 **Open** 打开脚手架，安装确认框显示将信任的确切来源（`npm:…` / `git:github.com/…`）、限流横幅改成可行动的建议（「等一分钟再试」），Manage 空列表给出 **Browse the marketplace**，错误横幅不再泄露 Electron IPC 包装。
+- **工程**：`errorText`/`errorTextOr` 统一所有 catch 值的屏幕文字；新增二十余个测试文件，`npm test` 到 2 312 项；AGENTS.md 与 CHANGELOG 记录每条规则和实测读数。
+
+### UX Wave 37 创建成功的提示能带你去看文件
 
 自定义创建成功后的 toast 已经打印了脚手架的绝对路径，但一张会消失的卡片里只有路径、没有门——读者看到 `…\.pi\agent\extensions\probe-plugin.ts` 却只能自己去文件管理器里找。
 
@@ -8,7 +17,7 @@
 - **实测**：`output/audit/check-create-resource.mjs` 读到 toast 为 `Created <path> Open`，按钮 aria-label 为 *Open the created file*；同名二次创建仍被拒绝。
 - **工程**：新增 `tests/create-toast-open-wave37.test.ts`（标记、CSS 钩子、两条翻译），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 312 项单元测试（2 305 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 36 安装确认框说清楚要信任什么
+### UX Wave 36 安装确认框说清楚要信任什么
 
 审计 npm / GitHub 安装模式（中文界面、隔离 profile）：确认框完整翻译（标题 `安装 left-pad？`、正文中文、按钮 `取消 / 安装`），Cancel 只关掉确认框、Create 对话框仍在、没有开始安装——行为正确。但确认框只显示**名字**，不显示将要获取的来源；读者在决定是否信任第三方代码时，最需要看到的恰恰是来源。
 
@@ -16,7 +25,7 @@
 - **实测**：`output/audit/check-install-confirm.mjs` 读到 `detail: "npm:left-pad"`，其余中文文案与按钮不变；Cancel 后 Create 对话框仍在（`createDialogStillOpen: true`）。
 - **工程**：新增 `tests/install-confirm-source-wave36.test.ts`（两处接线），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 311 项单元测试（2 304 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 35 Create 菜单承诺的位置与代码一致
+### UX Wave 35 Create 菜单承诺的位置与代码一致
 
 本轮把 Create 流程完整跑了一遍（隔离 profile、真实渲染器）：选择三种模式都会打开对应表单；自定义创建后 toast 给出 `…\.pi\agent\extensions\probe-plugin.ts` 路径、对话框关闭；再次用同名创建被拒绝（`Plugin "probe-plugin" already exists.`）——流程本身没有缺陷。
 
@@ -26,7 +35,7 @@
 - **实测**：`output/audit/check-create-tabs.mjs` 读到三条菜单描述（自定义项为新文案），并确认每个模式打开自己的标签页（自定义 = 两个输入 + 文本域；npm / GitHub = 一个输入）。
 - **工程**：新增 `tests/create-copy-wave35.test.ts`（文案、翻译与 `createResource` 的落点互证），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 310 项单元测试（2 303 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 34 空的 Manage 列表给出下一步
+### UX Wave 34 空的 Manage 列表给出下一步
 
 审计插件市场的 Manage 视图（真实渲染器、隔离 profile）：Back to marketplace、Refresh、Plugins/Skills/MCP/Subagent 四个筛选与计数都在；但「没有安装任何插件」只是页面上的一句话，唯一能做的是点顶部返回。空状态应该在读者看的地方给出下一步。
 
@@ -34,7 +43,7 @@
 - **实测**：`output/audit/check-marketplace-manage.mjs` 读到 `No plugins are installed.Browse the marketplace`、按钮存在，点击后回到市场（`returnedToMarketplace: true`）；同时确认 Back to marketplace、Refresh 与四个筛选均在。
 - **工程**：新增 `tests/manage-empty-wave34.test.ts`（标记与翻译），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 309 项单元测试（2 302 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 33 被限流时，横幅告诉读者该做什么
+### UX Wave 33 被限流时，横幅告诉读者该做什么
 
 上一轮把横幅从 IPC 包装里救出来，它现在读作 *The Pi package catalog answered HTTP 403.* ——准确，但没用：Retry 就在旁边，读者需要知道的是「等一分钟再试」。本轮审计市场页时这条恰好被真实限流复现。
 
@@ -43,7 +52,7 @@
 - **实测**：`output/audit/check-marketplace-search.mjs` 在真实限流下读到 46 张卡片 + 友好横幅（`The package catalog is rate-limiting requests. Try again in a minute.Retry`）。
 - **工程**：新增 `tests/marketplace-rate-limit-wave33.test.ts`（映射、翻译、两条接线），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 308 项单元测试（2 301 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 32 所有报错都走同一条「值变文字」规则
+### UX Wave 32 所有报错都走同一条「值变文字」规则
 
 上一轮修好了市场横幅里的 IPC 包装泄漏，但同样的手写转换散落在二十多处：设置页、定时任务、终端、toast、Provider 卡片、更新器——每一处在跨桥失败时都会把 `Error invoking remote method '…':` 读给用户。
 
@@ -52,7 +61,7 @@
 - **实测**：`output/audit/check-marketplace-search.mjs` 仍读到限流横幅为纯原因文本；`tests/ipc-error-wave31.test.ts` 新增 `errorText`/`errorTextOr` 行为断言，并**扫描整个 `src/renderer/src`**，除 `ipc-error.ts` 外任何文件再出现手写转换即失败。
 - **工程**：typecheck 通过、lint 0 error / 29 warning、2 306 项单元测试（2 299 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 31 出错时的横幅只读原因，不读通道
+### UX Wave 31 出错时的横幅只读原因，不读通道
 
 审计插件市场页时（真实渲染器、隔离 profile）发现：首次加载 46 张卡片正常；随后一次筛选请求被 GitHub 限流，页面保留了旧卡片并在横幅里显示——**但原文把 Electron 的 IPC 包装也读了出来**：`Error invoking remote method 'marketplace:piCatalog': Error: The Pi package catalog answered HTTP 403.`
 
@@ -61,7 +70,7 @@
 - **实测**：`output/audit/check-marketplace-search.mjs` 在限流后读到 `cards: 46`、banner 为上面的纯原因文本（旧版本带完整 IPC 前缀）。
 - **工程**：新增 `tests/ipc-error-wave31.test.ts`（helper、横幅接线、分类器复用），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 304 项单元测试（2 297 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 30 快捷键列表打开即可搜索
+### UX Wave 30 快捷键列表打开即可搜索
 
 `Ctrl+/` 的快捷键弹窗几乎总是用来查东西，但搜索框要按 Tab 才进得去——弹窗打开后键盘焦点落在别处，读者得先摸一次 Tab。
 
@@ -70,7 +79,7 @@
 - **实测**：`output/audit/check-shortcut-focus.mjs` 中 `Ctrl+/` 打开后 active element 即搜索框，输入 `tools panel` 把 42 行过滤到 1 行，Escape 恢复 42 行且焦点未丢（`escapeClearedAndKeptFocus: true`）。
 - **工程**：新增 `tests/shortcut-search-focus-wave30.test.ts`（聚焦 effect 与清空路径），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 301 项单元测试（2 294 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 29 视图菜单读成四组，而不是十九条
+### UX Wave 29 视图菜单读成四组，而不是十九条
 
 上一轮把每个页面都放进 View 菜单后，它成了十九行的长列表——能找，但要一行行扫。分隔线现在把它切成四组：
 
@@ -79,7 +88,7 @@
 - **实测**：`output/audit/check-menu-groups.mjs` 读到 3 条分隔线、组大小 `3 / 9 / 2 / 3`：`Hide sidebar` 起头、`Terminal` 收页面组、`Scheduled tasks` 在第二条分隔线后、`Compact` 收尾。
 - **工程**：扩展 `tests/menu-toggles-wave21.test.ts`（顺序、分隔线、Compact 归属）。本版验证：typecheck 通过、lint 0 error / 29 warning、2 300 项单元测试（2 293 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 28 Review 页有了自己的键，面板再无空位
+### UX Wave 28 Review 页有了自己的键，面板再无空位
 
 上一轮面板卡片只剩 Review 一个空位——它是唯一没有 chord 的页面。越过它，「每块页面都有自己的键」这句话才完整。
 
@@ -87,7 +96,7 @@
 - **实测**：`output/audit/check-review-chord.mjs` 按下 chord 后 `data-view="review"`；Review 卡片读到 `Ctrl+Alt+R`；把 binding 改为 `Ctrl+Alt+G` 后，卡片与 View 菜单行都变为 `Ctrl+Alt+G`（`reboundFollowsBinding: true`）。
 - **工程**：扩展 `tests/panel-chords-wave27.test.ts`、`tests/page-chords-wave22.test.ts`、`tests/menu-toggles-wave21.test.ts`，并修正 `tests/desk-chords-wave24.test.ts` 中 keydown 依赖顺序的断言（新 opener 插在其间）；README 与使用指南快捷键表同步。本版验证：typecheck 通过、lint 0 error / 29 warning、2 299 项单元测试（2 292 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 27 面板卡片与页签也报出各自的键
+### UX Wave 27 面板卡片与页签也报出各自的键
 
 面板起始页此前只有「侧聊」「终端」两张卡片带快捷键；后来拿到 chord 的六个页面（变更、项目文件、浏览器、音乐、图片、集群）在卡片上仍没有键。读者在选页面的地方，恰恰最该看到键。
 
@@ -95,7 +104,7 @@
 - **实测**：`output/audit/check-panel-page-chords.mjs` 读到八张卡片的键：`Ctrl+Shift+E`、`Ctrl+Alt+B`、`Ctrl+Shift+R`、`Ctrl+Alt+S`、`Ctrl+Alt+I`、`Ctrl+Alt+M`、`Ctrl+Shift+L`、`` Ctrl+` ``；把文件页改为 `Ctrl+Shift+Y` 后，Files 卡片与页签标题（`Browse the project files (Ctrl + Shift + Y)`）同步跟随。
 - **工程**：新增 `tests/panel-chords-wave27.test.ts`（映射与两处调用），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 298 项单元测试（2 291 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 26 视图菜单成为所有页面的索引
+### UX Wave 26 视图菜单成为所有页面的索引
 
 上一轮补了桌面页的 chord，但 View 菜单仍只列 Review changes / Project files / Browser / Music；Images、Swarm、定时任务、插件市场只能靠 chord 或调色板找到，菜单里看不见。
 
@@ -103,7 +112,7 @@
 - **实测**：`output/audit/check-menu-toggles.mjs` 打开 View 菜单读到 16 行，其中 `Images Ctrl+Alt+I`、`Swarm Ctrl+Alt+S`、`Scheduled tasks Ctrl+Shift+S`、`Plugin and skill marketplace Ctrl+Shift+M`；点击 Images 行后 `data-view="images"`（`imagesOpened: true`）。
 - **工程**：扩展 `tests/menu-toggles-wave21.test.ts`（新行、props 类型、App 接线）。本版验证：typecheck 通过、lint 0 error / 29 warning、2 297 项单元测试（2 290 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 25 启动器列出两块桌面页并标出按键
+### UX Wave 25 启动器列出两块桌面页并标出按键
 
 上一版给定时任务与插件市场配了 chord，但启动器里只有市场一条，且不显示按键；定时任务在调色板里根本搜不到。
 
@@ -111,7 +120,7 @@
 - **实测**：`output/audit/check-launcher-desk.mjs` 打开启动器输入查询，读到两行提示分别为 `Ctrl+Shift+S`、`Ctrl+Shift+M`，点击后 `deskPage` 分别变为 `scheduled`、`marketplace`。
 - **工程**：扩展 `tests/desk-chords-wave24.test.ts`（启动器行、提示、shell 字段与依赖）。本版验证：typecheck 通过、lint 0 error / 29 warning、2 296 项单元测试（2 289 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 24 两块桌面页有了开合键
+### UX Wave 24 两块桌面页有了开合键
 
 定时任务与插件市场不在面板里，它们的唯一入口是侧栏底部两个按钮——键盘读者没有直达方式。而且这次先做了一次端到端审计：真实渲染器从「新建任务」填写标题与提示、点击创建，任务出现在列表与 `scheduledTasks.list()` 中，删除后两处都消失（`check-scheduled-create.mjs`：`pageOpened/listedInPage/persisted/removed/goneAfterRemove` 全为 true），流程本身没有发现缺陷。
 
@@ -120,7 +129,7 @@
 - **实测**：`output/audit/check-desk-chords.mjs` 读到 `Scheduled tasks (Ctrl + Shift + S)`、`Plugins & skills (Ctrl + Shift + M)`，两页各自打开后关闭（`deskPage` 回到 `null`）。
 - **工程**：新增 `tests/desk-chords-wave24.test.ts`（绑定、toggle、侧栏提示），登记到 `tests/run.mjs`；`tests/ui-regressions.mjs` 改为按侧栏行（`.sidebar__scheduled-entry button`）定位定时任务入口——标题现在带 chord，按精确 title 查找会静默点空（本轮就是这样发现并修好的）。README 与使用指南快捷键表同步。本版验证：typecheck 通过、lint 0 error / 29 warning、2 295 项单元测试（2 288 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 23 图片页与集群页也有了快捷键
+### UX Wave 23 图片页与集群页也有了快捷键
 
 上一版补齐了 View 菜单的四页，但面板条上还剩图片与集群两页只能靠点按。
 
@@ -129,7 +138,7 @@
 - **实测**：[check-page-chords.mjs](output/audit/check-page-chords.mjs) 扩展为六页，逐个读取 `data-view`，六次全部命中。
 - **工程**：扩展 `tests/page-chords-wave22.test.ts`；README 与使用指南快捷键表同步。本版验证：typecheck 通过、lint 0 error / 29 warning、2 293 项单元测试（2 286 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 22 视图菜单的四个页面有了快捷键
+### UX Wave 22 视图菜单的四个页面有了快捷键
 
 View 菜单里还有四行没有键——变更文件、项目文件、浏览器、音乐；打开它们只能靠菜单、启动器或面板页签，键盘读者没有一路直达。
 
@@ -137,7 +146,7 @@ View 菜单里还有四行没有键——变更文件、项目文件、浏览器
 - **实测**：`output/audit/check-page-chords.mjs` 逐个按下 chord，读取面板自己的 `data-view`：`files` / `changes` / `browser` / `music` 四次都命中。
 - **工程**：新增 `tests/page-chords-wave22.test.ts`（绑定、处理器、菜单提示），登记到 `tests/run.mjs`；README 与使用指南快捷键表同步。本版验证：typecheck 通过、lint 0 error / 29 warning、2 293 项单元测试（2 286 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 21 视图菜单列出三块侧表面
+### UX Wave 21 视图菜单列出三块侧表面
 
 菜单里的 View 早已给侧栏写了 `Ctrl+B`、终端写了 `Ctrl+``，但**工具栏在这一版之前根本没有菜单项**，任务面板的条目也不显示快捷键——读者只能在角落按钮和启动器之间寻找。
 
@@ -145,7 +154,7 @@ View 菜单里还有四行没有键——变更文件、项目文件、浏览器
 - **实测**：`output/audit/check-menu-toggles.mjs` 打开 View 菜单读到 `Hide sidebar Ctrl+B`、`Show tools panel Ctrl+J`、`Hide task panel Ctrl+Alt+T`；点击工具栏条目后面板打开，同一行变为 `Hide tools panel Ctrl+J`。
 - **工程**：新增 `tests/menu-toggles-wave21.test.ts`（菜单条目、chord、shell 接线），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 291 项单元测试（2 284 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 20 侧栏按钮也报出自己的快捷键
+### UX Wave 20 侧栏按钮也报出自己的快捷键
 
 上一版只给工具栏/任务栏角落按钮加了 chord 提示。侧栏里最常用的两个门——新聊天与设置——悬停时仍不显示快捷键。
 
@@ -154,7 +163,7 @@ View 菜单里还有四行没有键——变更文件、项目文件、浏览器
 - **实测**：`output/audit/check-sidebar-chords.mjs` 读到 `New chat (Ctrl + N)`（aria-label 为 `New chat`）、`Settings (Ctrl + ,)`；通过设置把新聊天改为 `Ctrl+Shift+N` 后，侧栏提示变为 `New chat (Ctrl + Shift + N)`（`reboundFollowsBinding: true`）。
 - **工程**：扩展 `tests/tooltip-chords-wave19.test.ts`（共享帮助函数的纯函数行为 + 侧栏接线），登记不变。本版验证：typecheck 通过、lint 0 error / 29 warning、2 290 项单元测试（2 283 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 19 按钮提示里写着它的快捷键
+### UX Wave 19 按钮提示里写着它的快捷键
 
 上一版给工具栏与任务状态栏配了 chord，但角落按钮的提示还只写「显示工具栏」。读者把指针悬停在按钮上时，最想知道的就是「有没有快捷键」。
 
@@ -163,7 +172,7 @@ View 菜单里还有四行没有键——变更文件、项目文件、浏览器
 - **实测**：`output/audit/check-tooltip-chords.mjs` 读到 `Show tools panel (Ctrl + J)`、`Hide task status (Ctrl + Alt + T)`；通过设置把工具栏快捷键改为 `Ctrl+Shift+J` 后，同一按钮的提示变为 `Show tools panel (Ctrl + Shift + J)`，aria-label 不变。
 - **工程**：新增 `tests/tooltip-chords-wave19.test.ts`（帮助函数与两处调用），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 289 项单元测试（2 282 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 18 两侧表面有了快捷键
+### UX Wave 18 两侧表面有了快捷键
 
 上一版把工具栏与任务状态栏放进启动器，但角落按钮和启动器仍是仅有的门；键盘读者要开合它们还是得打开启动器再搜索。这一版给两侧各配了一个 chord。
 
@@ -172,7 +181,7 @@ View 菜单里还有四行没有键——变更文件、项目文件、浏览器
 - **实测**：`output/audit/check-panel-chords.mjs` 在有内容的会话上各按两次：工具栏打开后关闭；任务状态栏隐藏后恢复。
 - **工程**：新增 `tests/shortcuts-panels-wave18.test.ts`（chord 绑定、中文标签、App 接线与依赖），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 288 项单元测试（2 281 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 17 启动器也能开合两侧
+### UX Wave 17 启动器也能开合两侧
 
 工具面板原本只有右下角切换按钮这一个门，任务栏只有标题栏里的小按钮，两者都没有快捷键。键盘读者（或不想找角落按钮的人）没有办法开合它们。
 
@@ -181,7 +190,7 @@ View 菜单里还有四行没有键——变更文件、项目文件、浏览器
 - **实测**：`output/audit/check-launcher-panels.mjs` 用一个有内容的会话验证：启动器显示工具栏 → `data-drawer="open"` 且面板出现；再次执行 → 面板关闭；任务栏初始打开，执行隐藏后 `data-open` 消失，再执行显示后恢复；每一步标题都正确显示 Show/Hide。
 - **工程**：新增 `tests/launcher-panels-wave17.test.ts`（shell 字段、命令、门控），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 286 项单元测试（2 279 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 16 启动器补上刚学会的路
+### UX Wave 16 启动器补上刚学会的路
 
 第 5、7 轮加的「键盘走遍会话 / 面板页」以及项目行的「在文件管理器中显示」，此前只存在于快捷键表与侧栏悬停里。这一版把启动器缺的几条路补上。
 
@@ -190,7 +199,7 @@ View 菜单里还有四行没有键——变更文件、项目文件、浏览器
 - **实测**：`output/audit/check-launcher-actions.mjs` 用两个真实会话验证：启动器搜索并执行「下一个会话」后视图切换、再执行「上一个会话」回到原会话；行内提示显示 `Ctrl+Alt+↓`；「复制项目路径」执行后没有错误 toast；「显示项目文件夹」在列表中可见（未点击，避免测试时真的弹出资源管理器）。
 - **工程**：新增 `tests/launcher-actions-wave16.test.ts`（命令 id、方向、chord 提示、门控与中文翻译），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 284 项单元测试（2 277 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 15 差异页也记得你读到哪个文件
+### UX Wave 15 差异页也记得你读到哪个文件
 
 Wave 11 让 Files 页记住打开的预览与滚动位置；同样的问题存在于「文件更改」页：未提交的 git 改动由 `ReviewView` 的 fallback 列出，选中的文件只存在组件 state 里——切到终端页再回来，视图会退回列表里的第一个文件。
 
@@ -198,7 +207,7 @@ Wave 11 让 Files 页记住打开的预览与滚动位置；同样的问题存�
 - **实测**：`output/audit/check-changes-memory.mjs` 在一个有两个修改文件（`a.txt` / `b.txt`）的真实仓库里选中 `b.txt`，切到终端页再切回「文件更改」：修复前回到 `a.txt`，修复后仍为 `b.txt`。
 - **工程**：`tests/panel-memory.test.ts` 增补两个作用域的纯函数测试与两处接线断言（共 5 项）。本版验证：typecheck 通过、lint 0 error / 29 warning、2 282 项单元测试（2 275 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 14 拖入文件夹即打开项目
+### UX Wave 14 拖入文件夹即打开项目
 
 打开项目原先只有三条路：项目选择器、启动器和项目对话框。桌面应用最老的手势——把文件夹拖进窗口——没有接。这一版补上了。
 
@@ -208,7 +217,7 @@ Wave 11 让 Files 页记住打开的预览与滚动位置；同样的问题存�
 - **实测**：`output/audit/check-drop-folder.mjs` 用一次真实形态的拖放（`Files` 项 + `text/uri-list`）验证：标记出现且文案正确、输入框拖放仍归输入框且标记收起、文件夹在 **24–41 ms** 内打开并写入项目列表、拖入普通文件保持当前项目并弹出拒绝提示、`https://` URI 不改变任何状态。
 - **工程**：新增 `lib/drop-path.ts` 与 `tests/ux-drop-folder-wave14.test.ts`（路径解析、窗口接线、主进程目录校验），登记到 `tests/run.mjs`；用户指南与 README 补充该手势。本版验证：typecheck 通过、lint 0 error / 29 warning、2 280 项单元测试（2 273 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 13 设置页与差异视图也走同一扇门
+### UX Wave 13 设置页与差异视图也走同一扇门
 
 Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还有 18 处 `React.lazy` 各自付同样的首挂载往返。实测设置对话框：外壳 **13 ms** 打开，内容却是 **323 ms** 才出现第一页，切到未加载过的「记忆」页再等 **329 ms**——读者看到的是一个空白设置面板。
 
@@ -216,7 +225,7 @@ Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还�
 - **其余懒加载面**同样接入：工具结果里的差异视图 `DiffView`（首次展开 diff 不再等 320 ms）、Mermaid 图（首个图直接出现）、TaskPanel 的提交 / 提交详情 / 提交历史对话框、侧栏项目图标选择器。
 - **工程**：`tests/lazy-door.test.ts` 扩展为「全渲染器不得再出现 `React.lazy`」并逐处断言；`tests/task-panel.test.ts` 与 `tests/workspace-panel.test.ts` 的「懒加载」断言改为 `lazyDoor(`，仍保证分块不回归进入口包。本版验证：typecheck 通过、lint 0 error / 29 warning、2 277 项单元测试（2 270 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 12 打开对话框不再等 React 的 suspense
+### UX Wave 12 打开对话框不再等 React 的 suspense
 
 上一版给对话框加了「先回答再加载」的胶囊，但那只治了没有反馈的问题：首次按 `Ctrl+Shift+P`、`Ctrl+,`、`Ctrl+Shift+T` 仍要等 **约 320 ms** 才看到对话框。现在这根因被找到并移除了。
 
@@ -226,7 +235,7 @@ Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还�
 - **实测冷打开**：Launcher **20 ms**、Settings **11 ms**、Session tree **11 ms**（此前 319–333 ms）；工具面板页面首开 **63–64 ms**（此前约 370 ms）。热打开仍是 11 ms，胶囊的 120 ms 延迟保证热打开不会闪出「Loading…」；只有真正从慢磁盘冷加载分块时才会看到它。
 - **工程**：新增 `tests/lazy-door.test.ts`（门的实现规则、全部表面走门、`React.lazy` 不得回归），登记到 `tests/run.mjs`；AGENTS.md 的对话框一节改写为完整根因与读数。本版验证：typecheck 通过、lint 0 error / 29 warning、2 277 项单元测试（2 270 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 11 页签记得你读到哪
+### UX Wave 11 页签记得你读到哪
 
 工具面板一次只画一页：切到终端页时文件页会整体卸载，于是**读过的文件、展开的目录、滚到的位置都没了**。上一版刚把页签做成真正可切换的标签页，这一版让它像一个标签页那样**记得状态**。
 
@@ -236,7 +245,7 @@ Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还�
 - **实测**：`output/audit/check-panel-memory.mjs` 在真实渲染器里展开 `src`、打开 3 000 行的 `src/big.js`、滚到 620，切到终端页再切回 Files：`expandedAfter: "true"`、`scrollRestored: 620`、`scrollKept: true`、树的展开记录已持久化（`treeRecorded: true`）。
 - **工程**：新增 `lib/panel-memory.ts` 与 `tests/panel-memory.test.ts`（记录/读取/淘汰、按项目存储、三处接线），登记到 `tests/run.mjs`；本版验证：typecheck 通过、lint 0 error / 29 warning、2 275 项单元测试（2 268 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 10 工具面板的页签像页签
+### UX Wave 10 工具面板的页签像页签
 
 工具面板的页已经有自己的关闭按钮，但两个所有标签页应用都有的手势它不认：**中键点击页签**不关闭，想换页得先把焦点移进页签条。对一个经常同时开着文件、改动、终端、浏览器几页的读者，这是每天都在用的动作。
 
@@ -246,7 +255,7 @@ Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还�
 - **实测**：`output/audit/check-page-tabs-wave10.mjs` 打开三个页（Terminal / New tab / Files），`Ctrl+Tab` 依次走到 New tab → Files → Terminal（回绕），`Ctrl+Shift+Tab` 回到 Files；中键点击当前页使页签数 3 → 2；终端里再开一个 shell 后中键点击一个 shell 页签，页签条消失（只剩一个 shell 时本就不显示），存活的终端面板数仍为 1。
 - **工程**：`lib/tab-focus.ts` 新增 `adjacentTabId`，`tests/tab-focus.test.ts` 增补纯函数与两处接线；本版验证：typecheck 通过、lint 0 error / 29 warning、2 272 项单元测试（2 265 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 9 会走的相对时间
+### UX Wave 9 会走的相对时间
 
 「刚刚」「2 分钟后」「1 小时前」这类相对时间原先在渲染时读一次 `Date.now()`，于是**页面开着不动就会冻住**：定时任务页会把一小时前已经跑过的任务一直写成「in 2 minutes」，开着的会话搜索对话框也一直写「just now」，直到别的原因触发重渲染。
 
@@ -255,7 +264,7 @@ Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还�
 - **实测**：`output/audit/check-now-tick.mjs` 在真实渲染器里写入一个「2 小时后运行」的定时任务，打开定时任务页读到 `(in 2 hours)`；把页面时钟推进 3 小时并触发可见性事件后，同一行变成 `(1 hour ago)`（`changed: true`）。
 - **工程**：新增 `tests/now-clock.test.ts`（纯函数读时钟、钩子的 tick/可见性/清理、六处界面接线），登记到 `tests/run.mjs`；AGENTS.md 的 Style 一节记录「相对时间是时钟读数」的规则。本版验证：typecheck 通过、lint 0 error / 29 warning、2 270 项单元测试（2 263 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
 
-## 未发布 · UX Wave 8 键盘走遍会话
+### UX Wave 8 键盘走遍会话
 
 `Alt+↑/↓` 只在当前会话里跳轮次，换会话只能靠指针或先打开命令面板；对一个长时间挂着多个会话的读者来说，这是最常用动作里唯一没有键盘门的一步。
 
@@ -264,7 +273,7 @@ Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还�
 - **可发现**：快捷键表与设置页从同一张 `SHORTCUTS` 表生成，新增两行「上一个 / 下一个对话」；`docs/user-guide.md` 与 `README.md` 的快捷键表同步。
 - **工程**：`tests/run.mjs` 登记 `tests/conversation-nav.test.ts`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 267 项单元测试（2 260 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过；`output/audit/check-conversation-keys.mjs` 用两个真实会话实测：侧栏画出 2 行，`Ctrl+Alt+↓` 7 ms 打开下一行、`Ctrl+Alt+↑` 6 ms 回到上一行，两次都等于侧栏顺序里的相邻行。
 
-## 未发布 · UX Wave 7 冷启动的入口先回答
+### UX Wave 7 冷启动的入口先回答
 
 每个可打开的对话框都是从入口包拆出去的懒加载块。第一次按 `Ctrl+Shift+P`、`Ctrl+,`、`Ctrl+Shift+T` 或 MCP 入口时，读者要等这个从未打开过的模块到达；这些 Suspense 边界原先写的是 `fallback={null}`，于是等待期间**没有任何反馈**——实测约 320 ms 里窗口看起来像是没收到按键。
 
@@ -273,7 +282,7 @@ Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还�
 - **动效与主题**：胶囊使用 `surface-overlay`、`border-strong`、`shadow-lg` 与 `--z-modal`；`prefers-reduced-motion` 下不淡入，不额外引入颜色字面量。
 - **工程**：新增 `tests/ux-doors-wave7.test.ts`（六个边界、120 ms 延迟、状态语义与样式；钉住扩展对话框仍为 `null`），登记到 `tests/run.mjs`；AGENTS.md 的 launcher 一节记录这条规则与两个读数。本版验证：typecheck 通过、lint 0 error / 29 warning、2 264 项单元测试（2 257 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过；`output/audit/check-door-feedback.mjs` 量得上述冷/热两组读数。
 
-## 未发布 · UX Wave 6 音乐播放器成为桌面播放器
+### UX Wave 6 音乐播放器成为桌面播放器
 
 在 Wave 5 的覆盖审计之后，这一轮沿「流程体验」补音乐页：它已经有页面、文件夹扫描和跨页面继续播放的音频元素，但缺少一个桌面播放器其余的契约。
 
@@ -284,7 +293,7 @@ Wave 12 把 App 里的懒加载表面换成了 `lazyDoor`，但组件内部还�
 - **键盘跳转真正可用**：seek 滑杆的 `step` 从 0.1 秒改为 1 秒（此前按 40 次方向键才前进 4 秒），两个滑杆都带 `aria-valuetext`（`0:12 / 3:45`、`80%`）。
 - **工程**：新增 `tests/ux-music-wave6.test.ts`、`src/renderer/src/lib/music-keys.ts`、`src/renderer/src/hooks/useMusicMediaKeys.ts`，登记到 `tests/run.mjs`；`tests/music.test.ts` 增加 MediaSession 处理器、position state、metadata 与媒体会话 seek 的行为断言；AGENTS.md 新增「The music page」一节。本版验证：typecheck 通过、lint 0 error / 29 warning、2 261 项单元测试（2 254 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过；`output/audit/check-music-wave6.mjs` 在 3 个 WAV 的临时目录上实测：3 首曲目、媒体键暂停/恢复、下一首、切页后标签圆点与 aria-label、启动器三条播放命令全部通过。
 
-## 未发布 · UX Wave 5 指针可达性与覆盖面审计
+### UX Wave 5 指针可达性与覆盖面审计
 
 Wave 4 合入之后，这一轮先做了一遍覆盖面审计：主界面、启动器、11 个设置页、会话树、快捷键表、搜索、两个桌面页、8 个工具面板页、侧边对话与模型选择器，共 32 个界面，在默认窗口和 125% 字号下都量未命名控件、未标注字段、悬空 ARIA、重名 id、未命名 listbox、隐藏焦点、指针目标尺寸与横向溢出。审计发现两处真实问题并已修掉。
 
@@ -293,7 +302,7 @@ Wave 4 合入之后，这一轮先做了一遍覆盖面审计：主界面、启�
 - **审计结果**：修复前只有指针目标不合格——主界面 2 处（并出现在每个背景层里）、Changes/Review 页 58 处；修复后 32 个界面在两种字号下全部为 0，其余检查（未命名控件、标签、ARIA 引用、重名 id、listbox 语义、隐藏焦点、横向溢出）也全部为 0。审计脚本是 `output/audit/check-ux-wave5.mjs`（工作区临时脚本，不提交）。
 - **工程**：新增 `tests/ux-targets-wave5.test.ts` 并登记到 `tests/run.mjs`，`tests/session-tree.test.ts` 增补叶子行断言，`tests/ux-flows-wave2.test.ts` 的旧断言改为新结构；AGENTS.md 的 Style 与 session tree 两节记录指针目标与叶子槽位的规则。本版验证：typecheck 通过、lint 0 error / 29 warning、2 255 项单元测试（2 248 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过、Wave 5 审计 32 / 32 界面为 0。
 
-## 未发布 · UX Wave 4 合入
+### UX Wave 4 合入
 
 UX Wave 4 此前已在 `ux/wave4-integrated` 完成并测试，但一直没有进入主线；本版把它合入，并补上一条列表交互规则（指针不动时不得抢走键盘高亮）。覆盖对话、终端、浏览器、图片查看器、设置、启动与持久化，全部是行为修复，没有协议变化。
 
