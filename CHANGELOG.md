@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 33 被限流时，横幅告诉读者该做什么
+
+上一轮把横幅从 IPC 包装里救出来，它现在读作 *The Pi package catalog answered HTTP 403.* ——准确，但没用：Retry 就在旁边，读者需要知道的是「等一分钟再试」。本轮审计市场页时这条恰好被真实限流复现。
+
+- **`describeMarketplaceError`**（[marketplace-error.ts](src/renderer/src/lib/marketplace-error.ts)）把 403 / 429 映射为 *The package catalog is rate-limiting requests. Try again in a minute.*（含中文翻译），其它失败保留自己的原因。
+- **两条失败路径都走它**：页面级错误横幅与「加载更多」的 toast；卡片仍保留已加载内容（限流时 46 张）。
+- **实测**：`output/audit/check-marketplace-search.mjs` 在真实限流下读到 46 张卡片 + 友好横幅（`The package catalog is rate-limiting requests. Try again in a minute.Retry`）。
+- **工程**：新增 `tests/marketplace-rate-limit-wave33.test.ts`（映射、翻译、两条接线），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 308 项单元测试（2 301 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 32 所有报错都走同一条「值变文字」规则
 
 上一轮修好了市场横幅里的 IPC 包装泄漏，但同样的手写转换散落在二十多处：设置页、定时任务、终端、toast、Provider 卡片、更新器——每一处在跨桥失败时都会把 `Error invoking remote method '…':` 读给用户。

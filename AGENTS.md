@@ -2813,6 +2813,16 @@ catalog answered HTTP 403.* with a Retry.
 `tests/ipc-error-wave31.test.ts` holds the helper, the banner wiring and the
 classifier's shared path.
 
+**A rate-limited catalog says what to do.** GitHub answers the catalog requests
+with 403 or 429 once the limit is reached; the banner already carried Retry, so
+the status alone was the useless half. `lib/marketplace-error.ts` turns those
+two statuses into *The package catalog is rate-limiting requests. Try again in
+a minute.* (translated) and leaves every other failure's own detail alone; both
+catalog failure paths — the page error and the "load more" toast — go through
+it. Measured with `output/audit/check-marketplace-search.mjs` against a real
+rate limit: 46 cards kept, banner reads the notice with Retry.
+`tests/marketplace-rate-limit-wave33.test.ts` holds the mapping and the wiring.
+
 **Every caught value reaches the screen through `errorText` or `errorTextOr`.**
 Twenty-odd surfaces used to write `cause instanceof Error ? cause.message :
 String(cause)` by hand — settings pages, the marketplace, scheduled tasks, the

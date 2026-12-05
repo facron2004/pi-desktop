@@ -243,7 +243,8 @@ const suites = [
   'desk-chords-wave24.test.ts',
   'panel-chords-wave27.test.ts',
   'shortcut-search-focus-wave30.test.ts',
-  'ipc-error-wave31.test.ts'
+  'ipc-error-wave31.test.ts',
+  'marketplace-rate-limit-wave33.test.ts'
 ]
 const debug = process.argv.includes('--debug')
 // `node tests/run.mjs --only=tray` runs one suite while debugging it, with the

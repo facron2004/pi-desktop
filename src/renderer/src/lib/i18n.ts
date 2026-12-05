@@ -1347,6 +1347,8 @@ const zhCN: Record<string, string> = {
   'Open scheduled tasks': '打开定时任务',
   'Open the plugin marketplace': '打开插件市场',
   'Open the review page': '打开评审页',
+  'The package catalog is rate-limiting requests. Try again in a minute.':
+    '包目录正在限流，请稍等一分钟再试。',
   'Switch to another project': '切换到另一个项目',
   'Open the command palette': '打开命令面板',
   'Show this shortcut list': '显示此快捷键列表',

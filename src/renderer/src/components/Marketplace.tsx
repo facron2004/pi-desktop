@@ -31,6 +31,7 @@ import { formatDownloads, marketplaceEntryKeys } from '@shared/marketplace'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
+import { describeMarketplaceError } from '../lib/marketplace-error'
 import { useNow } from '../hooks/useNow'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -544,9 +545,13 @@ export function Marketplace() {
         if (append) {
           failedAppendPage.current = nextPage
           setAppendFailed(true)
-          showToast('error', t('Could not load more packages'), truncateOutput(errorMessage(cause)))
+          showToast(
+            'error',
+            t('Could not load more packages'),
+            truncateOutput(describeMarketplaceError(errorMessage(cause)))
+          )
         } else {
-          setError(errorMessage(cause))
+          setError(describeMarketplaceError(errorMessage(cause)))
           setStatus('error')
         }
         return 'error'
