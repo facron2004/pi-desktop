@@ -786,7 +786,12 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
             </div>
             {packageRows.length === 0 ? (
               <div className="settings-empty">
-                {filter === 'skill' ? t('No skills are installed.') : t('No plugins are installed.')}
+                <span>
+                  {filter === 'skill' ? t('No skills are installed.') : t('No plugins are installed.')}
+                </span>
+                <button type="button" className="btn btn--sm" onClick={onBack}>
+                  {t('Browse the marketplace')}
+                </button>
               </div>
             ) : (
               <div className="settings-card-list">

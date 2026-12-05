@@ -2823,6 +2823,17 @@ it. Measured with `output/audit/check-marketplace-search.mjs` against a real
 rate limit: 46 cards kept, banner reads the notice with Retry.
 `tests/marketplace-rate-limit-wave33.test.ts` holds the mapping and the wiring.
 
+**An empty Manage list ends in an action.** The Manage page's plugin and skill
+sections used to read *No plugins are installed.* on an otherwise empty page;
+the only way to act was Back at the top. Both empty states now carry **Browse
+the marketplace**, wired to the page's own `onBack`, so the dead end offers the
+next step where the reader is looking. Measured with
+`output/audit/check-marketplace-manage.mjs`: the section reads
+`No plugins are installed.Browse the marketplace`, the button exists and returns
+to the catalog; the page also carries Back to marketplace, Refresh, and the
+Plugins / Skills / MCP / Subagent filters.
+`tests/manage-empty-wave34.test.ts` holds the markup and the translation.
+
 **Every caught value reaches the screen through `errorText` or `errorTextOr`.**
 Twenty-odd surfaces used to write `cause instanceof Error ? cause.message :
 String(cause)` by hand — settings pages, the marketplace, scheduled tasks, the

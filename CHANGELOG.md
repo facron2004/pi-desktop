@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 34 空的 Manage 列表给出下一步
+
+审计插件市场的 Manage 视图（真实渲染器、隔离 profile）：Back to marketplace、Refresh、Plugins/Skills/MCP/Subagent 四个筛选与计数都在；但「没有安装任何插件」只是页面上的一句话，唯一能做的是点顶部返回。空状态应该在读者看的地方给出下一步。
+
+- **空状态带操作**：插件与技能两个空区块各加一个 **Browse the marketplace** 按钮，调用页面自己的 `onBack`，直接回到目录。
+- **实测**：`output/audit/check-marketplace-manage.mjs` 读到 `No plugins are installed.Browse the marketplace`、按钮存在，点击后回到市场（`returnedToMarketplace: true`）；同时确认 Back to marketplace、Refresh 与四个筛选均在。
+- **工程**：新增 `tests/manage-empty-wave34.test.ts`（标记与翻译），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 309 项单元测试（2 302 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 33 被限流时，横幅告诉读者该做什么
 
 上一轮把横幅从 IPC 包装里救出来，它现在读作 *The Pi package catalog answered HTTP 403.* ——准确，但没用：Retry 就在旁边，读者需要知道的是「等一分钟再试」。本轮审计市场页时这条恰好被真实限流复现。
