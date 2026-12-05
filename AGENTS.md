@@ -2860,6 +2860,18 @@ translated body, detail *npm:left-pad*, buttons *取消 / 安装*, and Cancel cl
 only the confirmation (the Create dialog stays open, nothing installs).
 `tests/install-confirm-source-wave36.test.ts` holds both call sites.
 
+**The Create toast can open the scaffold it names.** The success toast already
+printed the absolute path of the new plugin; a path in a transient card is a
+fact without a door. `ToastState` carries an optional `openPath`, `finishCreate`
+passes the scaffold path into it, and the toast renders an **Open** button that
+calls `window.pi.shell.openPath` — with a translated label and a translated
+error toast when the shell refuses. (The app-level `AppToast` has the same
+`openPath` shape; the marketplace's page-local toast needed its own action.)
+Measured with `output/audit/check-create-resource.mjs`: the toast reads
+`Created <path> Open`, `toastOpenButton.label` is `Open` with aria-label
+*Open the created file*. `tests/create-toast-open-wave37.test.ts` holds the
+markup, the CSS hook and both translations.
+
 **Every caught value reaches the screen through `errorText` or `errorTextOr`.**
 Twenty-odd surfaces used to write `cause instanceof Error ? cause.message :
 String(cause)` by hand — settings pages, the marketplace, scheduled tasks, the

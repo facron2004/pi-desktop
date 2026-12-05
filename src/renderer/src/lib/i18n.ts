@@ -1350,6 +1350,8 @@ const zhCN: Record<string, string> = {
   'The package catalog is rate-limiting requests. Try again in a minute.':
     '包目录正在限流，请稍等一分钟再试。',
   'Browse the marketplace': '去市场看看',
+  'Open the created file': '打开已创建的文件',
+  'Could not open the created file': '无法打开已创建的文件',
   'Switch to another project': '切换到另一个项目',
   'Open the command palette': '打开命令面板',
   'Show this shortcut list': '显示此快捷键列表',

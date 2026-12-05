@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 37 创建成功的提示能带你去看文件
+
+自定义创建成功后的 toast 已经打印了脚手架的绝对路径，但一张会消失的卡片里只有路径、没有门——读者看到 `…\.pi\agent\extensions\probe-plugin.ts` 却只能自己去文件管理器里找。
+
+- **Toast 带 Open 动作**：页面内 toast 增加可选 `openPath`；自定义创建把脚手架路径传进去，toast 渲染 **Open** 按钮，调用 `window.pi.shell.openPath` 打开该文件；失败时用翻译后的错误提示替换。应用级 `AppToast` 本就有 `openPath`，页面内这份现在也有了同样的能力。
+- **实测**：`output/audit/check-create-resource.mjs` 读到 toast 为 `Created <path> Open`，按钮 aria-label 为 *Open the created file*；同名二次创建仍被拒绝。
+- **工程**：新增 `tests/create-toast-open-wave37.test.ts`（标记、CSS 钩子、两条翻译），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 312 项单元测试（2 305 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 36 安装确认框说清楚要信任什么
 
 审计 npm / GitHub 安装模式（中文界面、隔离 profile）：确认框完整翻译（标题 `安装 left-pad？`、正文中文、按钮 `取消 / 安装`），Cancel 只关掉确认框、Create 对话框仍在、没有开始安装——行为正确。但确认框只显示**名字**，不显示将要获取的来源；读者在决定是否信任第三方代码时，最需要看到的恰恰是来源。

@@ -1041,6 +1041,12 @@
   overflow-wrap: anywhere;
 }
 
+.marketplace-toast__open {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-left: var(--sp-1);
+}
+
 @keyframes marketplace-toast-in {
   from {
     opacity: 0;

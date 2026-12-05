@@ -247,7 +247,8 @@ const suites = [
   'marketplace-rate-limit-wave33.test.ts',
   'manage-empty-wave34.test.ts',
   'create-copy-wave35.test.ts',
-  'install-confirm-source-wave36.test.ts'
+  'install-confirm-source-wave36.test.ts',
+  'create-toast-open-wave37.test.ts'
 ]
 const debug = process.argv.includes('--debug')
 // `node tests/run.mjs --only=tray` runs one suite while debugging it, with the

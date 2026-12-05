@@ -80,6 +80,8 @@ interface ToastState {
   tone: ToastTone
   title: string
   note?: string
+  /** A path the toast can open, e.g. the scaffold a create just wrote. */
+  openPath?: string
 }
 
 const SORT_OPTIONS: { value: MarketplaceSort; label: string }[] = [
@@ -484,9 +486,12 @@ export function Marketplace() {
   const canRefresh = typeof catalog === 'function'
   const hasFilters = query.trim().length > 0 || mineOnly
 
-  const showToast = useCallback((tone: ToastTone, title: string, note?: string) => {
-    setToast({ id: Date.now(), tone, title, note })
-  }, [])
+  const showToast = useCallback(
+    (tone: ToastTone, title: string, note?: string, openPath?: string) => {
+      setToast({ id: Date.now(), tone, title, note, openPath })
+    },
+    []
+  )
 
   // Only the lines of the install this page started: a dialog run in another
   // window must not paint over this card.
@@ -800,7 +805,9 @@ export function Marketplace() {
   const finishCreate = (path?: string) => {
     setCreateOpen(false)
     if (path) {
-      showToast('success', t('Created'), path)
+      // The scaffold is a real file; the toast that names it should be able to
+      // take the reader to it.
+      showToast('success', t('Created'), path, path)
       // A local scaffold lives under the agent directory and is not a package
       // entry yet, so the package manager would show nothing for it.
       setView('marketplace')
@@ -817,6 +824,27 @@ export function Marketplace() {
         <strong>{toast.title}</strong>
         {toast.note ? <span>{toast.note}</span> : null}
       </div>
+      {toast.openPath ? (
+        <button
+          type="button"
+          className="btn btn--sm marketplace-toast__open"
+          aria-label={t('Open the created file')}
+          onClick={() => {
+            const target = toast.openPath!
+            void window.pi.shell
+              .openPath(target)
+              .then((failure) => {
+                if (!failure) return
+                showToast('error', t('Could not open the created file'), failure)
+              })
+              .catch((error: unknown) => {
+                showToast('error', t('Could not open the created file'), errorText(error))
+              })
+          }}
+        >
+          {t('Open')}
+        </button>
+      ) : null}
     </div>
   ) : null
 
