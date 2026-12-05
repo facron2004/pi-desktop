@@ -2800,6 +2800,19 @@ typing `tools panel` narrows 42 rows to 1, Escape restores 42 with the field
 still focused. `tests/shortcut-search-focus-wave30.test.ts` holds the effect and
 the clear path.
 
+**An IPC rejection reads as its reason, not its channel.** A failed marketplace
+catalog request reaches the renderer as `Error invoking remote method
+'marketplace:piCatalog': Error: …`; the banner used to print that wrapper
+verbatim. `lib/ipc-error.ts` owns `unwrapIpcError`, which peels Electron's
+prefix and any bare `Error:` prefix (up to four passes), and both the
+marketplace's `errorMessage` and the compaction classifier use it — the
+classifier had the same regex privately. Measured with
+`output/audit/check-marketplace-search.mjs` after GitHub rate-limited the
+catalog: the grid keeps its 46 cards and the banner reads *The Pi package
+catalog answered HTTP 403.* with a Retry.
+`tests/ipc-error-wave31.test.ts` holds the helper, the banner wiring and the
+classifier's shared path.
+
 **Deleting one memory asks first, and quotes the line it is about to lose.**
 `MemorySettings` used to unlink an entry on the trash icon's click, with no
 undo anywhere — the store keeps one `memories.json`, so a mis-click was final.

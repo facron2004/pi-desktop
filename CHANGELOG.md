@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 · UX Wave 31 出错时的横幅只读原因，不读通道
+
+审计插件市场页时（真实渲染器、隔离 profile）发现：首次加载 46 张卡片正常；随后一次筛选请求被 GitHub 限流，页面保留了旧卡片并在横幅里显示——**但原文把 Electron 的 IPC 包装也读了出来**：`Error invoking remote method 'marketplace:piCatalog': Error: The Pi package catalog answered HTTP 403.`
+
+- **一个共享的 `unwrapIpcError`**（`lib/ipc-error.ts`）：剥掉 `Error invoking remote method '…':` 与随后的 `Error:` 前缀（最多四轮），让读者看到真正的原因。Compaction 分类器原本私藏同一套正则，改为复用该 helper。
+- **市场横幅**改用该 helper：限流时仍保留已加载的卡片，横幅读作 *The Pi package catalog answered HTTP 403.* 并带 Retry。
+- **实测**：`output/audit/check-marketplace-search.mjs` 在限流后读到 `cards: 46`、banner 为上面的纯原因文本（旧版本带完整 IPC 前缀）。
+- **工程**：新增 `tests/ipc-error-wave31.test.ts`（helper、横幅接线、分类器复用），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 304 项单元测试（2 297 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 30 快捷键列表打开即可搜索
 
 `Ctrl+/` 的快捷键弹窗几乎总是用来查东西，但搜索框要按 Tab 才进得去——弹窗打开后键盘焦点落在别处，读者得先摸一次 Tab。

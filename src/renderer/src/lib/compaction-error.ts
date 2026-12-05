@@ -8,6 +8,8 @@
  * UI. `translate()` localises the English strings this module returns.
  */
 
+import { unwrapIpcError } from './ipc-error'
+
 export type CompactionFailure = {
   /** English UI text; `translate()` localises it. */
   message: string
@@ -55,28 +57,8 @@ const ALREADY_COMPACTED = /Already compacted/i
 const CANCELLED = /^Compaction (?:cancelled|aborted)\b/i
 /** Pi prefixes `compaction_end.errorMessage` before the underlying error. */
 const FAILURE_PREFIX = /^(?:auto-)?compaction failed:\s*/i
-/**
- * Electron's `ipcRenderer.invoke` rejection prefix. A failed `compact` RPC
- * reaches the renderer as
- * `Error invoking remote method 'runtime:request': Error: Compaction cancelled`
- * while the same reason arrives bare from a Pi event. The classifier has to
- * read the reason, not the channel it travelled through.
- */
-const IPC_PREFIX = /^Error invoking remote method '[^']*':\s*/i
-const ERROR_PREFIX = /^Error:\s*/i
 
 const MAX_DETAIL_LENGTH = 240
-
-/** Peel transport wrappers until the message stops changing. */
-function unwrapTransport(raw: string): string {
-  let text = raw.trim()
-  for (let pass = 0; pass < 4; pass += 1) {
-    const next = text.replace(IPC_PREFIX, '').replace(ERROR_PREFIX, '').trim()
-    if (next === text) break
-    text = next
-  }
-  return text
-}
 
 /** One line, bounded: a provider can answer with a whole JSON payload. */
 function detailOf(raw: string): string {
@@ -85,7 +67,7 @@ function detailOf(raw: string): string {
 }
 
 export function describeCompactionFailure(raw: string): CompactionFailure {
-  const text = unwrapTransport(raw)
+  const text = unwrapIpcError(raw)
   if (TIMEOUT.test(text)) return { message: COMPACTION_TIMEOUT_MESSAGE, benign: false }
   const detail = detailOf(text)
   if (NO_HISTORY.test(detail)) return { message: COMPACTION_NO_HISTORY_MESSAGE, benign: true }
