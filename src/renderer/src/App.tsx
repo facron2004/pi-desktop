@@ -729,6 +729,7 @@ export default function App() {
   const openMusic = useCallback(() => openInspector('music'), [openInspector])
   const openSwarm = useCallback(() => openInspector('swarm'), [openInspector])
   const openImages = useCallback(() => openInspector('images'), [openInspector])
+  const openReview = useCallback(() => openInspector('review'), [openInspector])
   const openSideChat = useCallback(
     (request?: Omit<SideChatOpenRequest, 'seq'> & { seq?: number }) => {
       setDeskPage(null)
@@ -1244,6 +1245,11 @@ export default function App() {
         openSwarm()
         return
       }
+      if (matches('open-review')) {
+        event.preventDefault()
+        openReview()
+        return
+      }
       // The two desk pages live beside the conversation, not in the panel; they
       // toggle, because a chord that could only open would leave no way back.
       if (matches('open-scheduled')) {
@@ -1460,6 +1466,7 @@ export default function App() {
     openMusic,
     openImages,
     openSwarm,
+    openReview,
     toggleScheduledTasks,
     toggleMarketplace,
     openSettings,
@@ -1624,6 +1631,7 @@ export default function App() {
         onExportConversation={handleExportConversation}
         onExportMarkdown={handleExportMarkdown}
         onOpenChanges={openChanges}
+        onOpenReview={openReview}
         onOpenFiles={openFiles}
         onOpenBrowser={openBrowser}
         onOpenImages={openImages}

@@ -32,6 +32,15 @@ test('the View menu lists the tools panel and both rail/panel chords', () => {
   assert.match(app, /onToggleTaskPanel=\{toggleTaskPanel\}/)
 })
 
+test('the View menu lists the Review page beside its own chord', () => {
+  const menu = read('src/renderer/src/components/AppMenuBar.tsx')
+  assert.match(menu, /onOpenReview: \(\) => void/)
+  assert.match(menu, /label: t\('Review'\), onSelect: onOpenReview, shortcut: chord\('open-review'\)/)
+
+  const app = read('src/renderer/src/App.tsx')
+  assert.match(app, /onOpenReview=\{openReview\}/)
+})
+
 test('the View menu also lists the other four pages, with their chords', () => {
   const menu = read('src/renderer/src/components/AppMenuBar.tsx')
   for (const [label, id, prop] of [

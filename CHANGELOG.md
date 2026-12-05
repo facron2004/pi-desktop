@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 28 Review 页有了自己的键，面板再无空位
+
+上一轮面板卡片只剩 Review 一个空位——它是唯一没有 chord 的页面。越过它，「每块页面都有自己的键」这句话才完整。
+
+- **`Ctrl+Alt+R` 打开评审页**：进入唯一 `SHORTCUTS` 表（快捷键弹窗与设置页可见），keydown effect 调用 `openReview`，View 菜单新增 *Review* 行（与 *Review changes* 并列），并加入 `PAGE_SHORTCUT` 映射，使面板 Review 卡片与页签 tooltip 都显示键。
+- **实测**：`output/audit/check-review-chord.mjs` 按下 chord 后 `data-view="review"`；Review 卡片读到 `Ctrl+Alt+R`；把 binding 改为 `Ctrl+Alt+G` 后，卡片与 View 菜单行都变为 `Ctrl+Alt+G`（`reboundFollowsBinding: true`）。
+- **工程**：扩展 `tests/panel-chords-wave27.test.ts`、`tests/page-chords-wave22.test.ts`、`tests/menu-toggles-wave21.test.ts`，并修正 `tests/desk-chords-wave24.test.ts` 中 keydown 依赖顺序的断言（新 opener 插在其间）；README 与使用指南快捷键表同步。本版验证：typecheck 通过、lint 0 error / 29 warning、2 299 项单元测试（2 292 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 27 面板卡片与页签也报出各自的键
 
 面板起始页此前只有「侧聊」「终端」两张卡片带快捷键；后来拿到 chord 的六个页面（变更、项目文件、浏览器、音乐、图片、集群）在卡片上仍没有键。读者在选页面的地方，恰恰最该看到键。

@@ -94,6 +94,7 @@ export const AppMenuBar = memo(function AppMenuBar({
   onExportMarkdown,
   onOpenChanges,
   onOpenFiles,
+  onOpenReview,
   onOpenBrowser,
   onOpenImages,
   onOpenSwarm,
@@ -124,6 +125,7 @@ export const AppMenuBar = memo(function AppMenuBar({
   onExportMarkdown: () => void
   onOpenChanges: () => void
   onOpenFiles: () => void
+  onOpenReview: () => void
   onOpenBrowser: () => void
   onOpenImages: () => void
   onOpenSwarm: () => void
@@ -305,6 +307,7 @@ export const AppMenuBar = memo(function AppMenuBar({
               shortcut: chord('toggle-side-chat')
             },
             { label: t('Review changes'), onSelect: onOpenChanges, shortcut: chord('open-changes') },
+            { label: t('Review'), onSelect: onOpenReview, shortcut: chord('open-review') },
             { label: t('Project files'), onSelect: onOpenFiles, shortcut: chord('open-files') },
             { label: t('Browser'), onSelect: onOpenBrowser, shortcut: chord('open-browser') },
             { label: t('Images'), onSelect: onOpenImages, shortcut: chord('open-images') },

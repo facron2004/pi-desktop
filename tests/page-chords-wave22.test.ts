@@ -23,13 +23,15 @@ test('every page chord is in the one shortcut table', () => {
   assert.deepEqual(chordsFor('open-music', {}), [['Ctrl', 'Alt', 'M']])
   assert.deepEqual(chordsFor('open-images', {}), [['Ctrl', 'Alt', 'I']])
   assert.deepEqual(chordsFor('open-swarm', {}), [['Ctrl', 'Alt', 'S']])
+  assert.deepEqual(chordsFor('open-review', {}), [['Ctrl', 'Alt', 'R']])
   for (const id of [
     'open-changes',
     'open-files',
     'open-browser',
     'open-music',
     'open-images',
-    'open-swarm'
+    'open-swarm',
+    'open-review'
   ] as const) {
     assert.ok(SHORTCUTS.find((entry) => entry.id === id)?.label, `${id} has no label`)
   }
@@ -39,6 +41,7 @@ test('every page chord is in the one shortcut table', () => {
   assert.equal(translate('Open the music player', 'zh-CN'), '打开音乐播放器')
   assert.equal(translate('Open the images page', 'zh-CN'), '打开图片页')
   assert.equal(translate('Open the swarm page', 'zh-CN'), '打开集群页')
+  assert.equal(translate('Open the review page', 'zh-CN'), '打开评审页')
 })
 
 test('the shell opens each page from its chord, and the menu prints it', () => {
@@ -49,7 +52,8 @@ test('the shell opens each page from its chord, and the menu prints it', () => {
     ['open-browser', 'openBrowser'],
     ['open-music', 'openMusic'],
     ['open-images', 'openImages'],
-    ['open-swarm', 'openSwarm']
+    ['open-swarm', 'openSwarm'],
+    ['open-review', 'openReview']
   ] as const) {
     assert.match(app, new RegExp(`matches\\('${id}'\\)`), `${id} is not handled`)
     assert.match(
@@ -59,7 +63,7 @@ test('the shell opens each page from its chord, and the menu prints it', () => {
     )
   }
   // The keydown effect closes over the openers.
-  assert.match(app, /openChanges,\n\s+openFiles,\n\s+openBrowser,\n\s+openMusic,\n\s+openImages,\n\s+openSwarm,/)
+  assert.match(app, /openChanges,\n\s+openFiles,\n\s+openBrowser,\n\s+openMusic,\n\s+openImages,\n\s+openSwarm,\n\s+openReview,/)
 
   const menu = read('src/renderer/src/components/AppMenuBar.tsx')
   for (const [label, id] of [

@@ -2995,6 +2995,14 @@ and tab both follow. Measured with
 `Ctrl+Shift+Y` and its tab title names the same key. `tests/panel-chords-wave27.test.ts`
 holds the map and both call sites.
 
+**Review was the one page without a chord; now every page has one.**
+`Ctrl+Alt+R` (`open-review`) opens the Review page, handled by `openReview` in
+the keydown effect, listed as a View-menu row beside *Review changes*, and
+mapped in `PAGE_SHORTCUT` so the panel's Review card and its tab tooltip name
+it. Measured with `output/audit/check-review-chord.mjs`: the chord selects
+`data-view="review"`, the card reads `Ctrl+Alt+R`, and after rebinding it to
+`Ctrl+Alt+G` both the card and the menu row follow.
+
 **The other two panel pages have chords as well.** Images (`Ctrl+Alt+I`) and
 Swarm (`Ctrl+Alt+S`) complete the strip: with Review changes, Project files,
 Browser, Music, Side chat and Terminal, every panel page now has a key of its

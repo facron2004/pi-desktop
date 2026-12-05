@@ -29,7 +29,7 @@ test('the shell toggles both pages from the key, and the sidebar prints the chor
   const app = read('src/renderer/src/App.tsx')
   assert.match(app, /matches\('open-scheduled'\)\)\s*\{\s*event\.preventDefault\(\)\s*toggleScheduledTasks\(\)/)
   assert.match(app, /matches\('open-marketplace'\)\)\s*\{\s*event\.preventDefault\(\)\s*toggleMarketplace\(\)/)
-  assert.match(app, /openSwarm,\n\s+toggleScheduledTasks,\n\s+toggleMarketplace,/)
+  assert.match(app, /openSwarm,\n\s+openReview,\n\s+toggleScheduledTasks,\n\s+toggleMarketplace,/)
 
   const sidebar = read('src/renderer/src/components/Sidebar.tsx')
   assert.match(

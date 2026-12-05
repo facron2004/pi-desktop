@@ -83,6 +83,7 @@ const PAGE_SHORTCUT: Partial<Record<Exclude<ToolPanelView, 'start'>, ShortcutId>
   files: 'open-files',
   browser: 'open-browser',
   changes: 'open-changes',
+  review: 'open-review',
   music: 'open-music',
   images: 'open-images',
   swarm: 'open-swarm'

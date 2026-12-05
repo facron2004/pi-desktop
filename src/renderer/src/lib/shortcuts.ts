@@ -30,6 +30,7 @@ export type ShortcutId =
   | 'open-swarm'
   | 'open-scheduled'
   | 'open-marketplace'
+  | 'open-review'
   | 'focus-composer'
   | 'search-conversation'
   | 'search-chats'
@@ -129,6 +130,12 @@ export const SHORTCUTS: ShortcutEntry[] = [
     id: 'open-marketplace',
     keys: ['Ctrl', 'Shift', 'M'],
     label: 'Open the plugin marketplace',
+    group: 'Workspace'
+  },
+  {
+    id: 'open-review',
+    keys: ['Ctrl', 'Alt', 'R'],
+    label: 'Open the review page',
     group: 'Workspace'
   },
   { id: 'toggle-side-chat', keys: ['Ctrl', 'Shift', 'L'], label: 'Open or close side chat', group: 'Workspace' },

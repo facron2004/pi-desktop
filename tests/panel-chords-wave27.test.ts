@@ -23,6 +23,7 @@ test('the panel derives each page chord from the one shortcut table', () => {
     ['files', 'open-files'],
     ['browser', 'open-browser'],
     ['changes', 'open-changes'],
+    ['review', 'open-review'],
     ['music', 'open-music'],
     ['images', 'open-images'],
     ['swarm', 'open-swarm']
