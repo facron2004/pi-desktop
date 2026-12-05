@@ -2834,6 +2834,21 @@ to the catalog; the page also carries Back to marketplace, Refresh, and the
 Plugins / Skills / MCP / Subagent filters.
 `tests/manage-empty-wave34.test.ts` holds the markup and the translation.
 
+**The create menu names the folder the scaffold lands in.** The custom option
+promised *Create a plugin or skill in this project*, while `createResource`
+(`src/main/marketplace.ts`) writes `agentDir/extensions/<name>.ts` or
+`agentDir/skills/<name>/SKILL.md` — a user-level file, not a project one. The
+description now reads *Create a plugin or skill in this app's agent folder*
+(translated), so the promise matches the destination. Measured with
+`output/audit/check-create-tabs.mjs`: the three menu descriptions read the agent
+folder line, and each option opens its own tab (`Create your own` → custom with
+two inputs and a textarea; npm/GitHub → one input). The create flow itself was
+audited end to end with `output/audit/check-create-resource.mjs`: a scaffold is
+written under the agent directory (the toast names the path), the dialog closes,
+and a second create with the same name is refused with *already exists*.
+`tests/create-copy-wave35.test.ts` holds the copy, the translation and the
+destination it has to match.
+
 **Every caught value reaches the screen through `errorText` or `errorTextOr`.**
 Twenty-odd surfaces used to write `cause instanceof Error ? cause.message :
 String(cause)` by hand — settings pages, the marketplace, scheduled tasks, the

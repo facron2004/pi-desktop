@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布 · UX Wave 35 Create 菜单承诺的位置与代码一致
+
+本轮把 Create 流程完整跑了一遍（隔离 profile、真实渲染器）：选择三种模式都会打开对应表单；自定义创建后 toast 给出 `…\.pi\agent\extensions\probe-plugin.ts` 路径、对话框关闭；再次用同名创建被拒绝（`Plugin "probe-plugin" already exists.`）——流程本身没有缺陷。
+
+但菜单文案与代码不一致：自定义项写着 *Create a plugin or skill in this project*，而 `createResource` 实际写入 **Pi agent 目录**（`agentDir/extensions` 或 `agentDir/skills`），属于用户级文件，不是项目文件。
+
+- **文案改为** *Create a plugin or skill in this app's agent folder*（中文「在应用的 agent 目录中创建插件或技能。」），与主进程的落点一致。
+- **实测**：`output/audit/check-create-tabs.mjs` 读到三条菜单描述（自定义项为新文案），并确认每个模式打开自己的标签页（自定义 = 两个输入 + 文本域；npm / GitHub = 一个输入）。
+- **工程**：新增 `tests/create-copy-wave35.test.ts`（文案、翻译与 `createResource` 的落点互证），登记到 `tests/run.mjs`。本版验证：typecheck 通过、lint 0 error / 29 warning、2 310 项单元测试（2 303 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 34 空的 Manage 列表给出下一步
 
 审计插件市场的 Manage 视图（真实渲染器、隔离 profile）：Back to marketplace、Refresh、Plugins/Skills/MCP/Subagent 四个筛选与计数都在；但「没有安装任何插件」只是页面上的一句话，唯一能做的是点顶部返回。空状态应该在读者看的地方给出下一步。

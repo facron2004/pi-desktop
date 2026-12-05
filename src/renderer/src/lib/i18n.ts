@@ -2136,7 +2136,8 @@ const zhCN: Record<string, string> = {
   'Could not open the npm page': '无法打开 npm 页面',
   Manage: '管理',
   'Create plugin or skill': '创建插件或技能',
-  'Create a plugin or skill in this project.': '在当前项目中新建插件或技能。',
+  "Create a plugin or skill in this app's agent folder.":
+    '在应用的 agent 目录中创建插件或技能。',
   'Clone a repository and install it.': '克隆仓库并安装。',
   'GitHub repository': 'GitHub 仓库',
   'npm package': 'npm 包',

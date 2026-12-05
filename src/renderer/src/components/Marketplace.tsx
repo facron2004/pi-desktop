@@ -56,7 +56,7 @@ const CREATE_OPTIONS: {
     mode: 'custom',
     icon: Plus,
     label: 'Create your own',
-    description: 'Create a plugin or skill in this project.'
+    description: "Create a plugin or skill in this app's agent folder."
   },
   {
     mode: 'npm',
