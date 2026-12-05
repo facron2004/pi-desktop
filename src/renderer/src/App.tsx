@@ -1626,6 +1626,10 @@ export default function App() {
         onOpenChanges={openChanges}
         onOpenFiles={openFiles}
         onOpenBrowser={openBrowser}
+        onOpenImages={openImages}
+        onOpenSwarm={openSwarm}
+        onOpenScheduledTasks={openScheduledTasks}
+        onOpenMarketplace={openMarketplace}
         onOpenMusic={openMusic}
         onToggleSideChat={toggleSideChat}
         onToggleTerminal={toggleTerminal}

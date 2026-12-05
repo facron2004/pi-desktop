@@ -2960,6 +2960,17 @@ concealed by a maximized layer). Measured with
 panel and the label flips to `Hide tools panel Ctrl+J`.
 `tests/menu-toggles-wave21.test.ts` holds the rows, chords and shell wiring.
 
+**The View menu is the index of every page, and every row names its chord.**
+After the page chords landed, the menu still listed only Review changes,
+Project files, Browser and Music; Images, Swarm, the scheduled tasks page and
+the marketplace were reachable by chord or palette but not visible here. All
+eight are rows now, each with `chord('open-…')`, and each calls the shell opener
+the page's other doors call (`openImages`, `openSwarm`, `openScheduledTasks`,
+`openMarketplace`). Measured with `output/audit/check-menu-toggles.mjs`: the
+rows read `Images Ctrl+Alt+I`, `Swarm Ctrl+Alt+S`, `Scheduled tasks
+Ctrl+Shift+S`, `Plugin and skill marketplace Ctrl+Shift+M`, and the Images row
+opens the images view (`data-view="images"`).
+
 **The four page rows of the View menu have chords too.** Review changes
 (`Ctrl+Shift+R`), Project files (`Ctrl+Shift+E`), Browser (`Ctrl+Alt+B`) and
 Music (`Ctrl+Alt+M`) were the only View rows without a key, so opening one meant

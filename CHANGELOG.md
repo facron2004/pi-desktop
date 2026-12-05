@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 · UX Wave 26 视图菜单成为所有页面的索引
+
+上一轮补了桌面页的 chord，但 View 菜单仍只列 Review changes / Project files / Browser / Music；Images、Swarm、定时任务、插件市场只能靠 chord 或调色板找到，菜单里看不见。
+
+- **四条新行**：Images（`Ctrl+Alt+I`）、Swarm（`Ctrl+Alt+S`）、Scheduled tasks（`Ctrl+Shift+S`）、Plugin and skill marketplace（`Ctrl+Shift+M`），全部带 chord 列，并调用与其它入口相同的 opener（`openImages` / `openSwarm` / `openScheduledTasks` / `openMarketplace`）。
+- **实测**：`output/audit/check-menu-toggles.mjs` 打开 View 菜单读到 16 行，其中 `Images Ctrl+Alt+I`、`Swarm Ctrl+Alt+S`、`Scheduled tasks Ctrl+Shift+S`、`Plugin and skill marketplace Ctrl+Shift+M`；点击 Images 行后 `data-view="images"`（`imagesOpened: true`）。
+- **工程**：扩展 `tests/menu-toggles-wave21.test.ts`（新行、props 类型、App 接线）。本版验证：typecheck 通过、lint 0 error / 29 warning、2 297 项单元测试（2 290 通过 / 0 失败 / 7 跳过）、`npm run build`、`npm run test:ui` 89 / 89 通过。
+
 ## 未发布 · UX Wave 25 启动器列出两块桌面页并标出按键
 
 上一版给定时任务与插件市场配了 chord，但启动器里只有市场一条，且不显示按键；定时任务在调色板里根本搜不到。

@@ -95,7 +95,11 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenChanges,
   onOpenFiles,
   onOpenBrowser,
+  onOpenImages,
+  onOpenSwarm,
   onOpenMusic,
+  onOpenScheduledTasks,
+  onOpenMarketplace,
   onToggleSideChat,
   onToggleTerminal,
   onOpenSessionTree,
@@ -121,7 +125,11 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenChanges: () => void
   onOpenFiles: () => void
   onOpenBrowser: () => void
+  onOpenImages: () => void
+  onOpenSwarm: () => void
   onOpenMusic: () => void
+  onOpenScheduledTasks: () => void
+  onOpenMarketplace: () => void
   onToggleSideChat: () => void
   onToggleTerminal: () => void
   onOpenSessionTree: () => void
@@ -299,7 +307,19 @@ export const AppMenuBar = memo(function AppMenuBar({
             { label: t('Review changes'), onSelect: onOpenChanges, shortcut: chord('open-changes') },
             { label: t('Project files'), onSelect: onOpenFiles, shortcut: chord('open-files') },
             { label: t('Browser'), onSelect: onOpenBrowser, shortcut: chord('open-browser') },
+            { label: t('Images'), onSelect: onOpenImages, shortcut: chord('open-images') },
+            { label: t('Swarm'), onSelect: onOpenSwarm, shortcut: chord('open-swarm') },
             { label: t('Music'), onSelect: onOpenMusic, shortcut: chord('open-music') },
+            {
+              label: t('Scheduled tasks'),
+              onSelect: onOpenScheduledTasks,
+              shortcut: chord('open-scheduled')
+            },
+            {
+              label: t('Plugin and skill marketplace'),
+              onSelect: onOpenMarketplace,
+              shortcut: chord('open-marketplace')
+            },
             {
               label: t('Terminal'),
               onSelect: onToggleTerminal,

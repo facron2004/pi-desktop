@@ -31,3 +31,22 @@ test('the View menu lists the tools panel and both rail/panel chords', () => {
   assert.match(app, /taskRailOpen=\{effectiveTaskRailOpen\}/)
   assert.match(app, /onToggleTaskPanel=\{toggleTaskPanel\}/)
 })
+
+test('the View menu also lists the other four pages, with their chords', () => {
+  const menu = read('src/renderer/src/components/AppMenuBar.tsx')
+  for (const [label, id, prop] of [
+    ['Images', 'open-images', 'onOpenImages'],
+    ['Swarm', 'open-swarm', 'onOpenSwarm'],
+    ['Scheduled tasks', 'open-scheduled', 'onOpenScheduledTasks'],
+    ['Plugin and skill marketplace', 'open-marketplace', 'onOpenMarketplace']
+  ] as const) {
+    assert.match(menu, new RegExp(`label: t\\('${label}'\\)[\\s\\S]{0,160}onSelect: ${prop}[\\s\\S]{0,160}shortcut: chord\\('${id}'\\)`))
+    assert.match(menu, new RegExp(`${prop}: \\(\\) => void`), `${prop} is not in the props type`)
+  }
+
+  const app = read('src/renderer/src/App.tsx')
+  assert.match(app, /onOpenImages=\{openImages\}/)
+  assert.match(app, /onOpenSwarm=\{openSwarm\}/)
+  assert.match(app, /onOpenScheduledTasks=\{openScheduledTasks\}/)
+  assert.match(app, /onOpenMarketplace=\{openMarketplace\}/)
+})
