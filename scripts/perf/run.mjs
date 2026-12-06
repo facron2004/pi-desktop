@@ -73,6 +73,47 @@ const CHECKS = [
     }
   },
   {
+    name: 'format-clock',
+    script: 'format-clock.mjs',
+    budget: '12 us per clock and 10x on a settings page, with the formatters built once',
+    baseline: '3.7-4.5 us cached (141 us when each call built its own); 3 formatters and 36x for 607 rows',
+    check: (data) => {
+      if (data.mismatches > 0) return `${data.mismatches} readings changed`
+      // A revert to `toLocale*` builds none through this binding — the cost
+      // is inside the spec call — so a zero means the cache is gone, not that
+      // it is faster.
+      if (data.formattersBuilt < 1 || data.formattersBuilt > 12) {
+        return `${data.formattersBuilt} formatters built`
+      }
+      if (data.perCallUs > 12) return `${data.perCallUs} us per call`
+      // A settings page's worth of rows, the shape the components used to run:
+      // one cached formatter per locale and shape against one per value.
+      const rows = data.rows
+      if (!rows) return 'the rows pass did not run'
+      if (rows.formattersBuilt > 4) return `${rows.formattersBuilt} formatters for ${rows.values} rows`
+      return rows.ratio >= 10 ? null : `${rows.ratio}x on ${rows.values} rows`
+    }
+  },
+  {
+    name: 'memory-store',
+    script: 'memory-store.mjs',
+    budget: 'a settled turn lists no rollout folder, and a rewrite costs no stat per note',
+    baseline: '0 folder listings and 7 stats per rewrite (206 before); the data a commit adds is 7.8 ms (33.7 before)',
+    check: (data) => {
+      const rewrite = data.rows.find((row) => row.label === 'note rewrite, again')
+      if (!rewrite) return 'the measured calls did not run'
+      // A rewrite cannot add a note, so the folder is not listed — which is
+      // what the 200-stat walk used to cost.
+      if (rewrite.rolloutListings !== 0) return `a note rewrite listed the rollout folder ${rewrite.rolloutListings} time(s)`
+      if (rewrite.stats > 20) return `${rewrite.stats} stats to rewrite one note`
+      // A ceiling, not a target: the lock alone costs 10-20 ms on a quiet
+      // machine and more on a loaded one, so only a return of the whole-folder
+      // work would cross this.
+      if (rewrite.ms > 120) return `${rewrite.ms} ms to rewrite one note`
+      return null
+    }
+  },
+  {
     name: 'streaming-markdown',
     script: 'streaming-markdown.mjs',
     budget: 'the split shape stays at least 2.5x cheaper than a whole-answer re-parse',
