@@ -4065,6 +4065,15 @@ store that cannot read it must fail the mark rather than proceed on a cached
 copy. `scripts/perf/memory-store.mjs` holds the counts — 0 folder listings and
 ≤ 20 stats per rewrite — and the check fails if either returns.
 
+**The JSON the memory store writes is compact, and its bytes are a per-turn
+cost.** The learning record is rewritten on every settled turn and the list on
+every turn that learned something, so the pretty printer's indentation was paid
+twice a turn: **289 KB → 205 KB** for a 2 000-row record, **76 KB → 59 KB** for a
+300-entry list (`scripts/perf/memory-store.mjs` reads the file the store wrote
+and the gate holds `ledgerKbWritten <= 230`; `writeJsonAtomic` is the one writer).
+The readable prose is the session notes, which are Markdown and keep their shape
+— do not grow the JSON writers back into a report.
+
 **A turn writes only what changed.** The extraction that finds nothing durable
 is the common turn, and `mergeUnlocked` used to rewrite `memories.json` (72 KB)
 and its summary for that: two writes, two renames and two `mkdir`s that changed

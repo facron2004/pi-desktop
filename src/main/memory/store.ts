@@ -222,7 +222,11 @@ function writeAtomic(file: string, value: string): void {
 }
 
 function writeJsonAtomic(file: string, value: unknown): void {
-  writeAtomic(file, JSON.stringify(value, null, 2))
+  // Compact on purpose: these are machine records (a 2 000-row learning record,
+  // the memory list), and the pretty printer spent 84 KB of every settled turn
+  // on indentation — bytes the next turn parses again. Readable prose lives in
+  // the session notes, which are Markdown.
+  writeAtomic(file, JSON.stringify(value))
 }
 
 function writeTextAtomic(file: string, value: string): void {

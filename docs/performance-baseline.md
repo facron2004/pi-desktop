@@ -63,6 +63,7 @@ under load, which is why the gate holds counts where a count exists.
 | formatting a settings page's rows (607 values) | one formatter per value (164.7 ms) | **3 formatters, 4.5 ms** (36x) | `format-clock.mjs` |
 | one settled turn's memory bookkeeping, a full record | the rollout folder listed with a `stat` per note on every rewrite (206 stats) | **0 listings, 7 stats**; a commit's data adds **7.8 ms** (33.7 before) | `memory-store.mjs` |
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
+| the learning record a settled turn rewrites | 289 KB pretty-printed | **205 KB compact** (84 KB less parsed and written a turn) | `memory-store.mjs` |
 | a settled answer's Markdown, rendered again (400 answers) | parsed on every render (400 parses, 318 ms) | **0 parses, 117 ms**, the kept tree | `markdown-cache.mjs` |
 | the 400-turn remount's long task | 331–403 ms | **128–150 ms** | `probe-remount-cost.mjs` |
 
@@ -1801,6 +1802,21 @@ was measured once, on an otherwise busy machine where noted.
   work itself, and only for the expanded case a reader reached through *Load
   all*: a page-per-frame mount would split the remaining task but lengthen the
   wall time of a mount nobody watches.
+- **The *Load all* chain is quadratic in the list it re-renders.** Every step
+  re-renders every mounted turn, so the walk costs `pages × turns`: with the
+  fold's 20-turn page it measured **786 ms for 400 turns and 3 269 ms for 800**
+  (`output/audit/probe-load-all.mjs`), with no long task in either — the page is
+  short, the count adds up. The obvious alternatives both lose: one commit for
+  the whole history measured **562 ms with a 457 ms long task** at 400 turns and
+  **1 631 ms with a 1 262 ms long task** at 800 (a single commit is the true
+  cost of mounting that many turns, and it is a freeze), while a 1-frame wait
+  and an 80-turn page each measured no better than the 2-frame 20-turn walk on
+  this machine (its readings swing by 2x between runs, so treat the shapes as
+  the finding). The shape of a fix is a list that does not re-render what it
+  already mounted: pages anchored at the end of the conversation and memoised,
+  with the ordinals a turn's duration is looked up by computed from its position
+  in the whole conversation rather than from the visible window (which is what
+  makes today's ordinals change whenever the window grows).
 - **The memory store's per-turn prune is done; its rewrite is not** (it was
   `src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the real
   module at its caps, alternated against an empty store
@@ -1813,7 +1829,7 @@ was measured once, on an otherwise busy machine where noted.
   | --- | --- | --- |
   | `commitExtraction` | 33.7 ms | **7.8 ms** |
   | its rollout prune, per rewrite | 206 stats | **7 stats** |
-  | `readLedger(true)`, 289 KB / 2 000 rows | 6.33 ms | 5.46 ms (unchanged) |
+  | `readLedger(true)`, 2 000 rows | 6.33 ms (289 KB pretty) | 5.46 ms (**205 KB compact**) |
 
   **A write that cannot add a file does not look at the folder.** Every settled
   turn rewrites its own session's note, and a rewrite cannot add one, so the
@@ -1864,13 +1880,24 @@ was measured once, on an otherwise busy machine where noted.
   disk churn and an antivirus's work on a reader's machine, where these are real
   files in the app's data folder.
 
+  **The record the turn rewrites is compact JSON.** It is machine data — 2 000
+  revision marks and the memory list — and the pretty printer spent 84 KB of a
+  settled turn purely on indentation: **289 KB before, 205 KB now** (measured by
+  `scripts/perf/memory-store.mjs`, which reads the file the store wrote), for
+  the same 2 000 rows. Every settled turn parses those bytes and writes them
+  again, so the saving is paid twice a turn; the readable prose is the session
+  notes, which are Markdown and keep their shape. The gate holds the size
+  (`ledgerKbWritten <= 230`), because a return to pretty-printing would not show
+  up in any count.
+
   What is left on this path is the rewrite that remains: `markProcessed` still
-  rewrites the whole 289 KB learning record, and a committing turn writes the
-  entries file (72 KB) and the summary. Moving those writes to the threadpool
-  was measured and did not help (see *Closed leads*): what they wait on is the
-  CPU, not the disk. A debounced write — the shape Codex uses — is what would
-  take the remaining ~10 ms off the turn's path, at the cost of durability for a
-  mark that only says "this revision was already considered".
+  rewrites the whole 205 KB learning record, and a committing turn writes the
+  entries file (59 KB compact, 76 KB pretty, at the 300-entry cap) and the
+  summary (8 KB). Moving those writes to the threadpool was measured and did not
+  help (see *Closed leads*): what they wait on is the CPU, not the disk. A
+  debounced write — the shape Codex uses — is what would take the remaining
+  ~10 ms off the turn's path, at the cost of durability for a mark that only
+  says "this revision was already considered".
 
 ## Closed leads
 

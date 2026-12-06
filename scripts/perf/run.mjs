@@ -97,8 +97,8 @@ const CHECKS = [
   {
     name: 'memory-store',
     script: 'memory-store.mjs',
-    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, and an extraction that found nothing writes only its note',
-    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; the data a commit adds is 7.8 ms (33.7 before)',
+    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, and an extraction that found nothing writes only its note; the learning record is compact JSON',
+    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed',
     check: (data) => {
       const rewrite = data.rows.find((row) => row.label === 'note rewrite, again')
       if (!rewrite) return 'the measured calls did not run'
@@ -110,6 +110,11 @@ const CHECKS = [
       // machine and more on a loaded one, so only a return of the whole-folder
       // work would cross this.
       if (rewrite.ms > 120) return `${rewrite.ms} ms to rewrite one note`
+      // The record is rewritten on every settled turn, so its bytes are a
+      // per-turn cost: 289 KB pretty-printed, 205 KB compact.
+      if (!(data.ledgerKbWritten <= 230)) {
+        return `the learning record is ${data.ledgerKbWritten} KB (289 before the compact format)`
+      }
       // The common settled turn found nothing durable: it records that in its
       // note and leaves the memory list and its summary untouched, and it does
       // not create folders that already exist. Counts, not milliseconds.

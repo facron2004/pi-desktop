@@ -146,7 +146,7 @@ function buildStore() {
       at: 1_700_000_000_000 + index
     }
   }
-  writeFileSync(store.ledgerFile, JSON.stringify({ version: 1, generation: 7, sessions }, null, 2), 'utf8')
+  writeFileSync(store.ledgerFile, JSON.stringify({ version: 1, generation: 7, sessions }), 'utf8')
   const entries = []
   for (let index = 0; index < MEMORIES; index += 1) {
     entries.push({
@@ -158,7 +158,7 @@ function buildStore() {
       updatedAt: 1_700_000_000_000 + index
     })
   }
-  writeFileSync(store.entriesFile, JSON.stringify({ version: 1, entries }, null, 2), 'utf8')
+  writeFileSync(store.entriesFile, JSON.stringify({ version: 1, entries }), 'utf8')
   for (let index = 0; index < MAX_ROLLOUT_NOTES; index += 1) {
     writeFileSync(
       path.join(store.rolloutDir, 'session-' + index + '.md'),
@@ -215,7 +215,21 @@ rows.push(await measure('note rewrite, again', () => store.commitExtraction(sess
 rows.push(await measure('empty commit', () => store.commitExtraction(session, emptyPayload, store.generation())))
 rows.push(await measure('empty commit, again', () => store.commitExtraction(session, emptyPayload, store.generation())))
 
+// The bytes the *store* writes, not the fixture's: the record is compact JSON
+// because each settled turn parses and rewrites it.
+const ledgerKbWritten = Math.round(statSync(store.ledgerFile).size / 1024)
 console.log(
-  JSON.stringify({ ledgerRows: LEDGER_ROWS, ledgerKb, memories: MEMORIES, notes: MAX_ROLLOUT_NOTES, rows }, null, 2)
+  JSON.stringify(
+    {
+      ledgerRows: LEDGER_ROWS,
+      ledgerKb,
+      ledgerKbWritten,
+      memories: MEMORIES,
+      notes: MAX_ROLLOUT_NOTES,
+      rows
+    },
+    null,
+    2
+  )
 )
 rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
