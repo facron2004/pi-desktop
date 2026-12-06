@@ -214,53 +214,41 @@ test('merge adds entries, dedupes exact and near-duplicate text, and refreshes t
  * The service runs an extraction after every settled turn and most turns find
  * nothing: rewriting `memories.json` and its summary for a list that did not
  * change was two writes, two renames and two `mkdir`s a turn. The note that
- * records the extraction is the only file such a turn writes.
+ * records the extraction is the only file such a turn writes. The files'
+ * identities are what says so: a write goes through a temporary file and a
+ * rename, so a rewrite would give the list a new inode and mtime even if its
+ * bytes were identical.
  */
 test('an extraction that finds nothing does not rewrite the memory list', async (t) => {
   const store = new MemoryStore(tempDir(t, 'noop-merge'))
   await store.merge([{ scope: 'global', kind: 'knowledge', text: 'The build runs in Node.' }])
-  const entriesBefore = readFileSync(store.entriesFile, 'utf8')
-  const summaryBefore = readFileSync(store.summaryFile, 'utf8')
+  const entriesBefore = statSync(store.entriesFile)
+  const summaryBefore = statSync(store.summaryFile)
+  const entriesText = readFileSync(store.entriesFile, 'utf8')
+  await delay(20)
 
-  const writes: string[] = []
-  const realWrite = fs.writeFileSync
-  const write = t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
-    writes.push(String(file))
-    return realWrite(String(file), ...rest)
-  })
-  syncBuiltinESMExports()
-  try {
-    const result = await store.commitExtraction(
-      'C:/proj/session-noop.jsonl',
-      { cwd: 'C:/proj', candidates: [] },
-      store.generation()
-    )
-    assert.deepEqual(result, { added: 0, total: 1 })
-    const emptyMerge = await store.merge([])
-    assert.deepEqual(emptyMerge, { added: 0, total: 1 })
-  } finally {
-    write.mock.restore()
-    syncBuiltinESMExports()
-  }
-  const rewroteList = writes.some(
-    (file) => file === store.entriesFile || file.startsWith(`${store.entriesFile}.`) ||
-      file === store.summaryFile || file.startsWith(`${store.summaryFile}.`)
+  const result = await store.commitExtraction(
+    'C:/proj/session-noop.jsonl',
+    { cwd: 'C:/proj', candidates: [] },
+    store.generation()
   )
-  assert.equal(rewroteList, false, 'the memory list or its summary was rewritten for no change')
-  assert.equal(readFileSync(store.entriesFile, 'utf8'), entriesBefore)
-  assert.equal(readFileSync(store.summaryFile, 'utf8'), summaryBefore)
+  assert.deepEqual(result, { added: 0, total: 1 })
+  const emptyMerge = await store.merge([])
+  assert.deepEqual(emptyMerge, { added: 0, total: 1 })
+
+  const entriesAfter = statSync(store.entriesFile)
+  assert.equal(entriesAfter.ino, entriesBefore.ino, 'the memory list was replaced for no change')
+  assert.equal(entriesAfter.mtimeMs, entriesBefore.mtimeMs, 'the memory list was rewritten for no change')
+  assert.equal(statSync(store.summaryFile).mtimeMs, summaryBefore.mtimeMs, 'the summary was rewritten for no change')
+  assert.equal(readFileSync(store.entriesFile, 'utf8'), entriesText)
 })
 
 test('a merged candidate still rewrites the list, and a transaction creates no folder it has', async (t) => {
   const store = new MemoryStore(tempDir(t, 'write-only-changes'))
   await store.merge([{ scope: 'global', kind: 'knowledge', text: 'The build runs in Node.' }])
+  const entriesBefore = statSync(store.entriesFile).mtimeMs
+  await delay(20)
 
-  const writes: string[] = []
-  const realWrite = fs.writeFileSync
-  const write = t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
-    writes.push(String(file))
-    return realWrite(String(file), ...rest)
-  })
   const mkdirs: string[] = []
   const realMkdir = fs.mkdirSync
   const mkdir = t.mock.method(fs, 'mkdirSync', (dir, ...rest) => {
@@ -274,14 +262,13 @@ test('a merged candidate still rewrites the list, and a transaction creates no f
     ])
     assert.equal(merged.added, 1)
   } finally {
-    write.mock.restore()
     mkdir.mock.restore()
     syncBuiltinESMExports()
   }
-  const rewroteList = writes.some(
-    (file) => file.startsWith(`${store.entriesFile}.`) || file.startsWith(`${store.summaryFile}.`)
+  assert.ok(
+    statSync(store.entriesFile).mtimeMs > entriesBefore,
+    'a learned memory was not written'
   )
-  assert.equal(rewroteList, true, 'a learned memory was not written')
   assert.deepEqual(mkdirs, [], 'a transaction created a folder that already existed')
 })
 
