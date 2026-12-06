@@ -214,6 +214,16 @@ rows.push(await measure('note rewrite, again', () => store.commitExtraction(sess
 // memory list (the entries file and its summary) for no change.
 rows.push(await measure('empty commit', () => store.commitExtraction(session, emptyPayload, store.generation())))
 rows.push(await measure('empty commit, again', () => store.commitExtraction(session, emptyPayload, store.generation())))
+// A settled turn as the service runs it: the commit records the revision in the
+// lock that already read the record, so the turn parses it once instead of
+// twice (commit for the generation check, then the mark).
+rows.push(
+  await measure('settled turn, one transaction', () =>
+    store.commitExtraction(session, emptyPayload, store.generation(), undefined, { stats: revision })
+  )
+)
+// The mark really landed: same file, same revision, so the next settle skips it.
+const settledMarked = store.wasProcessed(session, revision)
 
 // The bytes the *store* writes, not the fixture's: the record is compact JSON
 // because each settled turn parses and rewrites it.
@@ -226,6 +236,7 @@ console.log(
       ledgerKbWritten,
       memories: MEMORIES,
       notes: MAX_ROLLOUT_NOTES,
+      settledMarked,
       rows
     },
     null,

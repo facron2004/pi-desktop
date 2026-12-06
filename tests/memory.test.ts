@@ -273,6 +273,47 @@ test('a merged candidate still rewrites the list, and a transaction creates no f
 })
 
 /**
+ * The commit records the revision it read, in the lock it already holds.
+ *
+ * A settled turn used to take the store lock twice — once to commit the
+ * extraction, once to mark the revision — and the mark's transaction parsed the
+ * whole 205 KB learning record again for the generation check it repeats. The
+ * commit carries the mark instead, so the record is read once and the mark
+ * lands beside the commit or not at all.
+ */
+test('a committing turn records the revision in the same transaction', async (t) => {
+  const store = new MemoryStore(tempDir(t, 'commit-marks'))
+  const sessionFile = 'C:/proj/session-marked.jsonl'
+  const stats = { mtimeMs: 1_700_000_000_000, size: 4_096, identity: '1:42' }
+  const committed = await store.commitExtraction(
+    sessionFile,
+    { cwd: 'C:/proj', candidates: [] },
+    store.generation(),
+    undefined,
+    { stats }
+  )
+  assert.deepEqual(committed, { added: 0, total: 0, marked: true })
+  assert.equal(store.wasProcessed(sessionFile, stats), true, 'the commit did not record the revision')
+
+  // A stale generation is the one case that must commit nothing and mark nothing.
+  const staleStats = { ...stats, mtimeMs: stats.mtimeMs + 1 }
+  const stale = await store.commitExtraction(
+    sessionFile,
+    { cwd: 'C:/proj', candidates: [] },
+    store.generation() + 1,
+    undefined,
+    { stats: staleStats }
+  )
+  assert.equal(stale, null)
+  assert.equal(store.wasProcessed(sessionFile, staleStats), false, 'a refused commit recorded its revision')
+
+  // A commit asked without a mark records nothing, which is how the extractor
+  // is called by anything that marks separately.
+  await store.commitExtraction(sessionFile, { cwd: 'C:/proj', candidates: [] }, store.generation())
+  assert.equal(store.wasProcessed(sessionFile, staleStats), false)
+})
+
+/**
  * The folder cache is an optimization, not a proof that lasts forever: a store
  * whose folder is removed under it creates the folder again (the lock file
  * lives there) before the next write, instead of failing every turn until the

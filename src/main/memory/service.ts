@@ -293,7 +293,8 @@ export class MemoryService extends EventEmitter {
             deps: this.deps,
             shouldCommit,
             storeGeneration,
-            signal: attempt.controller.signal
+            signal: attempt.controller.signal,
+            revision: sourceStats
           })
           if (this.disposed) return { ok: false, added: 0, error: 'Memory service is shutting down' }
           if (lifecycleVersion !== this.lifecycleVersion) {
@@ -303,13 +304,18 @@ export class MemoryService extends EventEmitter {
             return { ok: true, added: 0, skipped: 'Conversation changed during memory generation' }
           }
           const error = outcome.error ? sanitizeMemoryError(outcome.error) : undefined
-          const recorded = await this.store.markProcessed(
-            file,
-            error ? 'error' : outcome.skipped,
-            error,
-            sourceStats,
-            storeGeneration
-          )
+          // A commit that ran already recorded the revision in its own lock: a
+          // second transaction would take the lock and parse the whole record
+          // again to write the same mark.
+          const recorded = !error && outcome.marked
+            ? true
+            : await this.store.markProcessed(
+                file,
+                error ? 'error' : outcome.skipped,
+                error,
+                sourceStats,
+                storeGeneration
+              )
           if (!recorded) {
             return { ok: true, added: 0, skipped: 'Memory was changed during generation' }
           }

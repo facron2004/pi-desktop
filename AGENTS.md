@@ -4073,6 +4073,20 @@ store that cannot read it must fail the mark rather than proceed on a cached
 copy. `scripts/perf/memory-store.mjs` holds the counts — 0 folder listings and
 ≤ 20 stats per rewrite — and the check fails if either returns.
 
+**A settled turn parses the record once, and its mark lands with its commit.**
+The extraction's commit and the revision mark used to be two transactions: the
+commit took the lock and read the record for the generation check, and the mark
+then took the lock again and parsed the same 205 KB record to write one record
+into it (measured: lock alone 1.4 ms, `readLedger(true)` 4.1 ms, the pair 26 ms
+against 18–24 for one transaction). `commitExtraction` now takes the revision
+(`mark`) and records it **in the lock that already parsed the record**, returning
+`marked: true`; the service then skips `markProcessed` and calls it only when
+there was no commit (a skipped conversation, an extraction error), so those
+paths keep the mark they always had. The mark is written only after the commit
+succeeded, so a refused commit records nothing (`tests/memory.test.ts`, "a
+committing turn records the revision in the same transaction"), and the gate
+holds one ledger read per settled turn (`settledMarked` proves the mark landed).
+
 **The JSON the memory store writes is compact, and its bytes are a per-turn
 cost.** The learning record is rewritten on every settled turn and the list on
 every turn that learned something, so the pretty printer's indentation was paid

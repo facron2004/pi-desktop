@@ -97,8 +97,8 @@ const CHECKS = [
   {
     name: 'memory-store',
     script: 'memory-store.mjs',
-    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, and an extraction that found nothing writes only its note; the learning record is compact JSON',
-    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed',
+    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, an extraction that found nothing writes only its note, the learning record is compact JSON, and a settled turn parses it once',
+    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 1 ledger read for the turn (2 before), 17.7 ms against 26.1',
     check: (data) => {
       const rewrite = data.rows.find((row) => row.label === 'note rewrite, again')
       if (!rewrite) return 'the measured calls did not run'
@@ -123,6 +123,15 @@ const CHECKS = [
       if (empty.writes !== 1) return `an empty commit wrote ${empty.writes} files`
       if (empty.renames !== 1) return `an empty commit renamed ${empty.renames} files`
       if (empty.mkdirs !== 0) return `an empty commit created ${empty.mkdirs} folders`
+      // A settled turn as the service runs it: the commit records the revision
+      // in the lock that already read the record for the generation check, so
+      // the turn parses and writes the record once instead of twice.
+      const settled = data.rows.find((row) => row.label === 'settled turn, one transaction')
+      if (!settled) return 'the merged settled turn did not run'
+      if (settled.ledgerReads !== 1) {
+        return `a settled turn parsed the learning record ${settled.ledgerReads} times`
+      }
+      if (data.settledMarked !== true) return 'the settled turn committed without recording its revision'
       return null
     }
   },
@@ -376,6 +385,10 @@ const CHECKS = [
       if (data.incremental.folderRealpaths !== 0) {
         return `a refresh resolved ${data.incremental.folderRealpaths} folder paths`
       }
+      // Guarded before its fields are read: a run that did not finish the large
+      // library must say so, not throw on `undefined` (which reads as a check
+      // failure with no reason).
+      if (!data.large) return 'the large library did not run'
       if (data.large.incrementalKnownPathCalls > 20) {
         return `a refresh of ${data.large.conversations} conversations formatted ${data.large.incrementalKnownPathCalls} paths`
       }

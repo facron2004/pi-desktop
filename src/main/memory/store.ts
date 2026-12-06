@@ -776,24 +776,19 @@ export class MemoryStore {
   ): Promise<boolean> {
     if (!stats) return Promise.resolve(false)
     const key = canonicalSessionFile(file)
-    return this.withLock(() => {
+    return this.withLock(async () => {
       const ledger = this.readLedger(true)
       if (expectedGeneration !== undefined && ledger.generation !== expectedGeneration) return false
       const previous = ledger.sessions[key] ?? ledger.sessions[file]
-      if (key !== file && file in ledger.sessions) delete ledger.sessions[file]
       const attempts = skipped === 'error'
         ? (previous && this.wasProcessed(file, stats, previous) ? previous.attempts ?? 0 : 0) + 1
         : 0
-      ledger.sessions[key] = {
-        mtimeMs: stats.mtimeMs,
-        size: stats.size,
-        ...(stats.identity ? { identity: stats.identity } : {}),
-        at: Date.now(),
-        ...(skipped ? { skipped } : {}),
-        ...(attempts ? { attempts } : {}),
-        ...(lastError && skipped === 'error' ? { lastError: sanitizeMemoryError(lastError) } : {})
-      }
-      this.writeLedger(ledger)
+      this.markLedger(ledger, file, stats, {
+        skipped,
+        attempts,
+        lastError: lastError && skipped === 'error' ? lastError : undefined
+      })
+      await this.writeLedger(ledger)
       return true
     })
   }
@@ -922,14 +917,45 @@ export class MemoryStore {
     sessionFile: string,
     payload: { cwd?: string; candidates: MemoryCandidate[]; raw?: string },
     expectedGeneration: number,
-    shouldCommit?: () => boolean
-  ): Promise<MergeResult | null> {
-    return this.withLock(() => {
-      if ((this.readLedger(true).generation ?? 0) !== expectedGeneration || (shouldCommit && !shouldCommit())) return null
+    shouldCommit?: () => boolean,
+    mark?: { stats: MemorySessionRevision }
+  ): Promise<(MergeResult & { marked?: boolean }) | null> {
+    return this.withLock(async () => {
+      const ledger = this.readLedger(true)
+      if ((ledger.generation ?? 0) !== expectedGeneration || (shouldCommit && !shouldCommit())) return null
       const entries = this.readEntries(true)
-      this.writeRolloutSummaryUnlocked(sessionFile, payload)
-      return this.mergeUnlocked(payload.candidates, entries)
+      await this.writeRolloutSummaryUnlocked(sessionFile, payload)
+      const result = await this.mergeUnlocked(payload.candidates, entries)
+      if (!mark) return result
+      // The revision is recorded in the lock that already parsed the record for
+      // the generation check: a second transaction would take the lock, parse
+      // the 205 KB record and write it back, for a mark that lands beside this
+      // one anyway.
+      this.markLedger(ledger, sessionFile, mark.stats)
+      await this.writeLedger(ledger)
+      return { ...result, marked: true }
     })
+  }
+
+  /** The ledger record a revision mark writes; the key it is stored under. */
+  private markLedger(
+    ledger: MemoryLedgerFile,
+    file: string,
+    stats: MemorySessionRevision,
+    mark: { skipped?: string; attempts?: number; lastError?: string } = {}
+  ): string {
+    const key = canonicalSessionFile(file)
+    if (key !== file && file in ledger.sessions) delete ledger.sessions[file]
+    ledger.sessions[key] = {
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      ...(stats.identity ? { identity: stats.identity } : {}),
+      at: Date.now(),
+      ...(mark.skipped ? { skipped: mark.skipped } : {}),
+      ...(mark.attempts ? { attempts: mark.attempts } : {}),
+      ...(mark.lastError ? { lastError: sanitizeMemoryError(mark.lastError) } : {})
+    }
+    return key
   }
 
   private async withLock<T>(action: () => T | Promise<T>): Promise<T> {

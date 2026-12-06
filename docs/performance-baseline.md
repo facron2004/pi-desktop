@@ -63,6 +63,7 @@ under load, which is why the gate holds counts where a count exists.
 | formatting a settings page's rows (607 values) | one formatter per value (164.7 ms) | **3 formatters, 4.5 ms** (36x) | `format-clock.mjs` |
 | one settled turn's memory bookkeeping, a full record | the rollout folder listed with a `stat` per note on every rewrite (206 stats) | **0 listings, 7 stats**; a commit's data adds **7.8 ms** (33.7 before) | `memory-store.mjs` |
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
+| one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, one read** (18–24 ms), the mark lands with its commit | `memory-store.mjs` |
 | the learning record a settled turn rewrites | 289 KB pretty-printed | **205 KB compact** (84 KB less parsed and written a turn) | `memory-store.mjs` |
 | a settled answer's Markdown, rendered again (400 answers) | parsed on every render (400 parses, 318 ms) | **0 parses, 117 ms**, the kept tree | `markdown-cache.mjs` |
 | the 400-turn remount's long task | 331–403 ms | **128–150 ms** | `probe-remount-cost.mjs` |
@@ -1903,7 +1904,23 @@ was measured once, on an otherwise busy machine where noted.
   (`ledgerKbWritten <= 230`), because a return to pretty-printing would not show
   up in any count.
 
-  What is left on this path is the rewrite that remains: `markProcessed` still
+  **A settled turn parses the record once.** The commit and the revision mark
+  were two transactions: the commit took the store lock and read the 205 KB
+  record for its generation check, then the mark took the lock again and parsed
+  the same record to write one revision into it. Measured on an otherwise idle
+  machine — the lock alone **1.4 ms**, `readLedger(true)` **4.1 ms**, the pair
+  **26 ms** against **18–24 ms** for one transaction, and the settled-turn row
+  in `scripts/perf/memory-store.mjs` is where that turn is measured now. The
+  commit takes the revision (`mark`) and records it **in the lock that already
+  parsed the record**, returning `marked: true`; the service skips
+  `markProcessed` then, and still calls it when there was no commit (a skipped
+  conversation, an extraction error), so those marks are unchanged. The mark is
+  written only after the commit succeeded — a refused commit records nothing
+  (`tests/memory.test.ts`, "a committing turn records the revision in the same
+  transaction") — and the gate holds one ledger read per settled turn, with
+  `settledMarked` proving the mark landed.
+
+  What is left on this path is the rewrite that remains: a settled turn still
   rewrites the whole 205 KB learning record, and a committing turn writes the
   entries file (59 KB compact, 76 KB pretty, at the 300-entry cap) and the
   summary (8 KB). Moving those writes to the threadpool was measured and did not

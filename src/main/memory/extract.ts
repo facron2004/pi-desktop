@@ -14,7 +14,7 @@ import {
   parseMemoryResponse,
   shouldLearnFromSession
 } from './prompt'
-import type { MemoryCandidate, MemoryStore } from './store'
+import type { MemoryCandidate, MemorySessionRevision, MemoryStore } from './store'
 
 export interface ExtractionRunArgs {
   prompt: string
@@ -43,6 +43,8 @@ export interface ExtractionOutcome {
   skipped?: string
   error?: string
   candidates?: MemoryCandidate[]
+  /** True when the commit also recorded the revision mark, in its own lock. */
+  marked?: boolean
 }
 
 const DEFAULT_TIMEOUT_MS = 180_000
@@ -87,6 +89,8 @@ export async function extractFromSession(
     shouldCommit?: () => boolean
     storeGeneration?: number
     signal?: AbortSignal
+    /** The revision this extraction read; the commit records it in its lock. */
+    revision?: MemorySessionRevision
   } = {}
 ): Promise<ExtractionOutcome> {
   const deps = options.deps ?? {}
@@ -189,9 +193,11 @@ export async function extractFromSession(
     sessionFile,
     { cwd, candidates, raw },
     storeGeneration,
-    options.shouldCommit
+    options.shouldCommit,
+    options.revision ? { stats: options.revision } : undefined
   )
   if (!committed) return { added: 0, skipped: 'Memory generation was cancelled' }
-  if (!candidates.length) return { added: 0, skipped: 'No durable memories found', candidates }
-  return { added: committed.added, candidates }
+  const marked = committed.marked ? { marked: true } : {}
+  if (!candidates.length) return { added: 0, skipped: 'No durable memories found', candidates, ...marked }
+  return { added: committed.added, candidates, ...marked }
 }
