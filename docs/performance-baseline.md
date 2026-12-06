@@ -418,7 +418,7 @@ A synthetic 400-turn conversation (1600 items) in the real app:
 | cold open | 216 ms |
 | hydrate over the bridge | 62 ms |
 | reveal the whole history (20 clicks) | 2756 ms |
-| leave and come back | 730–743 ms |
+| leave and come back | 730–743 ms (365–442 ms when the review machine re-ran the same probe; see the remount lead) |
 | DOM nodes with the history open | 15 201 |
 | jump to the top of the document | 9–12 ms |
 | JS heap | 43–58 MB |
@@ -1739,20 +1739,31 @@ Measured, written down, and not taken yet — so the next round starts from a
 number instead of walking the code again. Nothing here is a promise; each one
 was measured once, on an otherwise busy machine where noted.
 
-- **A 400-turn remount is one ~900 ms long task, and the profile says it is not
-  the DOM.** `output/audit/probe-remount-cost.mjs` measured the DOM factory at
+- **A 400-turn remount is one long task, and the profile says it is not the
+  DOM.** `output/audit/probe-remount-cost.mjs` measured the DOM factory at
   **23 ms** for 14 070 elements, layout already skipped by `content-visibility`
   (`content-visibility: visible` costs +350 ms), and the entry animation at most
   ~70 ms. `probe-remount-shape.mjs` prices the answer text at ~350 ms of the
-  900 and the bare per-turn structure at ~550 ms; `probe-remount-profile.mjs`
-  keeps a V8 CPU profile of the same task. The shape of a fix is a windowed
-  transcript, or a parse/answer-element cache for settled answers, not a
-  cheaper DOM factory. The clocks that used to be 131 ms of it are gone (one
-  cached `Intl.DateTimeFormat` per shape, above), and what is left of the same
-  long task is the markdown parse (`micromark-util-combine-extensions`
-  re-combining the extension list on every parse: **78 ms**), `applyScroll`'s
-  forced layout (**84 ms**), the DOM (`setAttribute` 50 ms, `appendChild` 21 ms)
-  and ~430 ms charged to `(program)`.
+  ~900 and the bare per-turn structure at ~550 ms. Re-measured on the review
+  machine the same probe reads **365–442 ms** of wall with one **331–403 ms**
+  long task; the clocks that used to be 131 ms of it are gone (one cached
+  `Intl.DateTimeFormat` per shape, above), and the machine is a different one,
+  so trust the shares below rather than the milliseconds.
+  `probe-remount-profile.mjs` (unminified build, so its times are inflated about
+  2x) splits what is left: **~15 % the markdown pipeline** (the largest single
+  name is `micromark-util-combine-extensions` re-combining the extension list on
+  every parse — 54 ms in that profile), **~13 % React and the DOM**
+  (`setAttribute` 40 ms, `appendChild` 16 ms, `workLoopSync` + `completeWork`
+  37 ms), **~10 % `applyScroll`** — which is the frame's own layout, hoisted
+  into the effect by the synchronous `scrollHeight` read, not extra work — and
+  **~23 % `(program)`**. The clock now reads 1 % where it was 12 %. The shape of
+  a fix is still a windowed transcript or a parse cache for settled answers, not
+  a cheaper DOM factory: `react-markdown` parses inside its own render, so a
+  cache means taking over its pipeline (`unified` + `remark-parse` +
+  `remark-rehype` + `hast-util-to-jsx-runtime`) and porting the components map,
+  and a page-per-frame mount only helps the expanded case a reader reached
+  through *Load all*. The floor is the per-answer parse and the components
+  around it.
 - **The memory store's per-turn prune is done; its rewrite is not** (it was
   `src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the real
   module at its caps, alternated against an empty store
@@ -1818,9 +1829,11 @@ was measured once, on an otherwise busy machine where noted.
 
   What is left on this path is the rewrite that remains: `markProcessed` still
   rewrites the whole 289 KB learning record, and a committing turn writes the
-  entries file (72 KB) and the summary. A debounced write — the shape Codex
-  uses — would take the remaining ~10 ms off the main thread, and costs
-  durability of a mark that only says "this revision was already considered".
+  entries file (72 KB) and the summary. Moving those writes to the threadpool
+  was measured and did not help (see *Closed leads*): what they wait on is the
+  CPU, not the disk. A debounced write — the shape Codex uses — is what would
+  take the remaining ~10 ms off the turn's path, at the cost of durability for a
+  mark that only says "this revision was already considered".
 
 ## Closed leads
 
@@ -1854,6 +1867,16 @@ closed with a reason, so they do not have to be re-opened.
 - **The thread LRU needs a byte bound**: it does not. The heap follows the
   content (6.1 MB → 8.9 MB for 650 turns across three conversations) and
   nothing accumulates on its own.
+- **Moving the memory store's writes to the threadpool** (the hope: the 289 KB
+  ledger rewrite blocks the main thread — and with it every window event and
+  IPC reply — for the ~4 ms it takes): it changes nothing. With the writes on
+  `fs/promises`, a 1 ms heartbeat saw the same gaps as the synchronous writes:
+  **23.7 → 22.2 ms** across three `markProcessed` calls, **10.9 → 11.7 ms**
+  across three empty commits, **15.6 → 15.6 ms** across three committing turns.
+  The path is CPU-bound (parse, clone and stringify of 2 000 records), and the
+  cached write itself is ~2 ms. Reverted; what those writes wait on is the CPU,
+  not the disk, so only a debounced/coalesced write can take it off the turn's
+  path.
 
 - **Bounding the change graph's topological walk with `--since`** (the read
   costs 4.2 µs per commit in the repository): it does not bound it. git still
