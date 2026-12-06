@@ -112,6 +112,32 @@ const CHECKS = [
     }
   },
   {
+    name: 'phone-cache',
+    script: 'remote-cache.mjs',
+    budget: 'a 60-frame burst saves the phone transcript once, at least 20x cheaper than writing every frame',
+    baseline: '1 write, 0.4 ms against 27–37 ms and 8.3 MB written at 138 KB (78–86x)',
+    check: (data) => {
+      const stored = data.stored
+      if (!stored) return 'the under-cap burst did not run'
+      // A count first: the cache is written once per burst, whatever the
+      // machine's load. The ratio is the backup for a busier shape.
+      if (stored.now.writes !== 1) return `${stored.now.writes} writes for one burst`
+      return stored.ratio >= 20 ? null : `${stored.ratio}x against the per-frame shape`
+    },
+    describe: (data) => {
+      const readings = Array.isArray(data.readings) ? data.readings : []
+      const over = readings.find((reading) => !reading.stored)
+      const parts = []
+      if (data.stored) {
+        parts.push(
+          `${data.stored.transcriptChars} chars: ${data.stored.old.writes} writes (${data.stored.old.writtenChars} chars) against ${data.stored.now.writes} (${data.stored.now.writtenChars} chars)`
+        )
+      }
+      if (over) parts.push(`over the cap: ${over.old.writes} writes against ${over.now.writes} (${over.ratio}x)`)
+      return parts.join('; ')
+    }
+  },
+  {
     name: 'search-index',
     script: 'search-index.mjs',
     budget: '800 ms to search an 8 MB conversation library, and a later query reads no file again',

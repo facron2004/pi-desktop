@@ -3844,6 +3844,17 @@ it.
   transcripts live in `localStorage` behind `lib/storage.ts`, which trims entries
   and refuses oversized transcripts. A phone with a full store must degrade to
   "works but forgets", never to a blank page.
+- **The phone's transcript cache is written once per burst.** `setConversationItems`
+  runs on every animation frame while an answer streams, and it used to write
+  `localStorage` there — one write parses the whole record, re-serializes the
+  conversation and rewrites every cached sibling: 0.65 ms/frame at a 47 KB
+  transcript, 2.13 ms at 113 KB. `storage.cacheTranscript` now records the newest
+  state and arms an 800 ms timer; `flushTranscriptCache` is the one door the
+  record is written through, and a hidden or unloaded page flushes what waits, so
+  a killed tab keeps the last text. The gate's `phone-cache` check holds the
+  count (one write per 60-frame burst) and the ratio (at least 20x), and
+  `tests/remote-storage-cache.test.ts` holds the cap, the eviction and the
+  hidden-page flush. Never write the cache from the frame path.
 - **The mobile API stays closed.** `/api/status`, `/api/activity` and
   `/api/session/name` are the only additions: the version a reader sees, what is
   moving, and the same rename the sidebar performs. No provider, settings,

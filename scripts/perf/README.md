@@ -32,6 +32,7 @@ nobody can run is not an instrument.
 | `file-diff.mjs` | one changed file's diff, twice, then after an edit and after a stage | the git processes each read starts, and that a kept reading is identical |
 | `file-search.mjs` | the `@` menu: one walk, then five keystrokes | how many walks the keystrokes cost (zero after the kept one) and what a forgotten list does |
 | `remote-stream.mjs` | the phone's own markdown component over a growing answer | ms per answer size |
+| `remote-cache.mjs` | the phone's transcript cache over a 60-frame burst | one write per burst (a count), and at least 20x cheaper than writing every frame |
 | `boot-window.mjs` | the launch, in four stages, over three launches | the hand-off, in ms and relative to the machine |
 | `long-session.mjs` | a 400-turn conversation | **DOM node counts** (deterministic; runs in the `ui` CI job) |
 | `session-scan.mjs` | whether the conversation index scan delays the warm | reported; a gap is a regression |

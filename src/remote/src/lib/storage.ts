@@ -129,24 +129,83 @@ export function saveSeen(seen: SeenMap): void {
   writeJson(STORAGE_KEYS.seen, seen)
 }
 
-/** The last transcript on screen, so an offline launch still shows something. */
-export function loadCachedTranscript(key: string): ThreadItem[] | null {
-  const cache = readJson<TranscriptCache>(STORAGE_KEYS.transcript, {})
-  const entry = cache[key]
-  return Array.isArray(entry?.items) && entry.items.length > 0 ? entry.items : null
+/**
+ * How long a transcript may wait in memory before it is written.
+ *
+ * The cache used to be written once per animation frame, and writing it means
+ * parsing the whole record, re-serializing the conversation and copying the
+ * result into `localStorage` — measured at 0.65 ms for a 47 KB transcript and
+ * 2.13 ms at 113 KB, every frame, on a phone. The store is the truth and this
+ * is only what an offline launch reads, so a burst of frames now costs at most
+ * one write, and the last text is at most this long behind when the tab dies.
+ */
+const TRANSCRIPT_WRITE_DELAY_MS = 800
+
+/** Transcripts waiting for the next write, newest state per conversation. */
+const pendingTranscripts = new Map<string, ThreadItem[]>()
+type TranscriptTimer = ReturnType<typeof globalThis.setTimeout>
+let transcriptFlushTimer: TranscriptTimer | null = null
+let lifecycleArmed = false
+
+/**
+ * Write what is waiting before the page goes away.
+ *
+ * A backgrounded tab stops painting, so the last frame's items would otherwise
+ * wait for a timer the OS may never run.
+ */
+function armTranscriptLifecycle(): void {
+  if (lifecycleArmed || typeof document === 'undefined') return
+  lifecycleArmed = true
+  const flush = () => flushTranscriptCache()
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush()
+  })
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', flush)
 }
 
-export function cacheTranscript(key: string, items: ThreadItem[]): void {
-  if (items.length === 0) return
-  const cache = readJson<TranscriptCache>(STORAGE_KEYS.transcript, {})
-  let serialized: string
-  try {
-    serialized = JSON.stringify(items)
-  } catch {
-    return
+function scheduleTranscriptFlush(): void {
+  armTranscriptLifecycle()
+  if (transcriptFlushTimer !== null) return
+  const timer = globalThis.setTimeout(() => {
+    transcriptFlushTimer = null
+    flushTranscriptCache()
+  }, TRANSCRIPT_WRITE_DELAY_MS)
+  // A held timer must not keep a headless run alive (the perf gate's node
+  // process); a browser timer is a number and has no `unref`.
+  ;(timer as unknown as { unref?: () => void }).unref?.()
+  transcriptFlushTimer = timer
+}
+
+/**
+ * Write every transcript waiting in memory, once.
+ *
+ * Exported for the lifecycle listeners above and for the perf gate: it is the
+ * one door the cache is written through, so a burst of `cacheTranscript` calls
+ * costs one parse, one serialization and one `setItem`.
+ */
+export function flushTranscriptCache(): void {
+  if (transcriptFlushTimer !== null) {
+    globalThis.clearTimeout(transcriptFlushTimer)
+    transcriptFlushTimer = null
   }
-  if (serialized.length > MAX_TRANSCRIPT_CHARS) return
-  cache[key] = { key, savedAt: Date.now(), items }
+  if (pendingTranscripts.size === 0) return
+  const waiting = [...pendingTranscripts]
+  pendingTranscripts.clear()
+  const cache = readJson<TranscriptCache>(STORAGE_KEYS.transcript, {})
+  let changed = false
+  for (const [key, items] of waiting) {
+    if (items.length === 0) continue
+    let serialized: string
+    try {
+      serialized = JSON.stringify(items)
+    } catch {
+      continue
+    }
+    if (serialized.length > MAX_TRANSCRIPT_CHARS) continue
+    cache[key] = { key, savedAt: Date.now(), items }
+    changed = true
+  }
+  if (!changed) return
   const keys = Object.keys(cache).sort((left, right) => cache[left].savedAt - cache[right].savedAt)
   for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_CACHED_TRANSCRIPTS))) {
     delete cache[stale]
@@ -154,7 +213,31 @@ export function cacheTranscript(key: string, items: ThreadItem[]): void {
   writeJson(STORAGE_KEYS.transcript, cache)
 }
 
+/** The last transcript on screen, so an offline launch still shows something. */
+export function loadCachedTranscript(key: string): ThreadItem[] | null {
+  // A conversation that has not been flushed yet is fresher than the record.
+  const waiting = pendingTranscripts.get(key)
+  if (waiting) return waiting.length > 0 ? waiting : null
+  const cache = readJson<TranscriptCache>(STORAGE_KEYS.transcript, {})
+  const entry = cache[key]
+  return Array.isArray(entry?.items) && entry.items.length > 0 ? entry.items : null
+}
+
+/**
+ * Remember the transcript a burst of frames produced.
+ *
+ * The call is cheap on purpose: it records the reference and arms the timer.
+ * The expensive half (serializing and writing) happens in
+ * `flushTranscriptCache`, once per burst instead of once per frame.
+ */
+export function cacheTranscript(key: string, items: ThreadItem[]): void {
+  if (items.length === 0) return
+  pendingTranscripts.set(key, items)
+  scheduleTranscriptFlush()
+}
+
 export function dropCachedTranscript(key: string): void {
+  pendingTranscripts.delete(key)
   const cache = readJson<TranscriptCache>(STORAGE_KEYS.transcript, {})
   if (!(key in cache)) return
   delete cache[key]

@@ -44,6 +44,7 @@ under load, which is why the gate holds counts where a count exists.
 | the phone's streaming frames, 60 frames of one answer | 6 000 row re-renders | **60** | 100x |
 | the phone's snapshot refresh | the whole transcript rebuilt | **only the rows that changed** | `session-state.ts` |
 | the phone's first render, a 100-message conversation | 149 ms | **80 ms** (one page of turns) | 1.9x |
+| the phone's transcript cache, one streamed answer | 60 writes (8.3 MB copied) | **1 write, 78x cheaper** | `remote-cache.mjs` |
 | the phone's activity poll when nothing changed | a few KB and 24 project listings | **a `304`, no body, no listing** | `remote-access.test.ts` |
 | the phone's home refresh, 24 projects | 26 requests, every project listed twice | **1 request, each project listed once** | `tests/remote-access.test.ts` |
 | the phone's first connection, 24 projects | the same 26 requests, in the background | **2 requests** (`/api/status` + `/api/home`) | `tests/remote-app.test.ts` |
@@ -488,6 +489,32 @@ hundred messages, and the fold saves the markdown parses the phone does not run:
 hundred messages render in **149 ms** on this machine against **80 ms** for the
 twenty-five a page holds, and a phone is several times slower than this machine.
 The gate holds the page at least 1.5x cheaper than the whole transcript.
+
+**A streamed answer saves the transcript once per burst, not once per frame.**
+The phone keeps the last transcript so an offline launch still shows something
+(`src/remote/src/lib/storage.ts`). `setConversationItems` wrote it on **every**
+store update — once per animation frame while an answer streams — and one write
+parses the whole record, re-serializes the conversation and copies the result
+into `localStorage`. Measured on one 47 KB transcript: **0.65 ms per call**
+(0.37 ms parsing the record, 0.32 ms rewriting it) and **2.13 ms at 113 KB**,
+6–13 % of a 60 fps frame on a desktop-class CPU — and a phone is slower still,
+with a real `setItem` also copying the string across a process boundary.
+
+`cacheTranscript` now only records the newest state and arms an 800 ms timer;
+`flushTranscriptCache` does one parse, one serialization and one write, and a
+page that goes hidden or is unloaded flushes what is waiting, so a killed tab
+keeps the last text. A 60-frame burst makes **one** write instead of 60:
+**0.3–0.4 ms against 27–37 ms** and **138 KB written against 8.3 MB** at 138 KB
+(**78–86x**); the 57 KB case is **0.2 ms against 9–11 ms** and **57 KB against
+3.45 MB** (**45–60x**). The cap itself got cheaper in kind: a transcript past
+`MAX_TRANSCRIPT_CHARS` was serialized in full on every frame just to decide it
+was too large — 728 KB of items was **79.91 ms of `JSON.stringify` per burst**,
+now **1.16 ms** and no write. `loadCachedTranscript` answers from memory while a
+burst is waiting, so a conversation opened inside the window still sees the
+newest text. The gate holds the count (`phone-cache`: one write per burst) and
+the ratio (at least 20x); `tests/remote-storage-cache.test.ts` holds the
+contract — one write per burst, the newest frame stored, the size cap, the
+three-conversation eviction, a failing serialization, and the hidden-page flush.
 
 **The home screen asks once.** Opening the phone's home screen (and every pull to
 refresh) used to take three endpoints and *N* more: `/api/workspaces`, one
@@ -1483,6 +1510,64 @@ picture listing with **no walk of its own**; a forgotten list walks again.
 Instrument: `scripts/perf/file-search.mjs` (2 400 files: the walk, five keystrokes,
 and a forgotten walk). `tests/file-search.test.ts` pins the same counts, the path
 matching, the skipped directories and the cancellation record.
+
+## Open leads
+
+Measured, written down, and not taken yet — so the next round starts from a
+number instead of walking the code again. Nothing here is a promise; each one
+was measured once, on an otherwise busy machine where noted.
+
+- **The phone's remote routes walk projects instead of reusing the kept
+  listing.** `listSessions` reuses `sessionListSnapshot` only for a *global*
+  listing that names the changed file, so `/api/home` and `/api/activity` walk
+  every project one after another, and `/api/session` re-walks the project to
+  resolve one id (`src/main/sessions.ts:3868`, `src/main/remote-access.ts:1141`,
+  `:1175`, `:1518`, `:1573`). Measured (`output/audit/hot-path-probe3.mjs`,
+  6 projects × 50 conversations): one project listing **14.1 ms**, all six
+  **79.7 ms** against **37.4 ms** for one global walk; at 4 800 conversations
+  (24 × 200) one project is **40–80 ms** and all projects **641 ms**. A paired
+  phone pays that after every settled turn, and `/api/activity`'s signature
+  includes the running set, so the post-turn poll is never a `304`. The fix is
+  an explicit reuse option on `listSessions` for project-scoped and hint-less
+  callers (the folder enumeration stays, and the 60 s staleness bound already
+  covers the rows), and one global listing for `/api/home` + `/api/activity`
+  instead of N sequential ones.
+- **The desktop's subagent stage re-projects every child item.** Every child
+  message arrives as a patched `tool_execution_update`, `subagentCallOf`
+  returns a new `messages` array, and `SubagentConversation` mints a new item
+  for every message, so `buildTurns` sees a first difference at zero and every
+  `SubagentTurn`/`ToolCard`/`UserMessage` re-renders. Measured
+  (`output/audit/hot-paths*.mjs`): **0 of 240 items and 0 of 60 turns keep
+  identity** after one child message; the projection is 0.084–0.29 ms, so the
+  work is the render half, once per child message — O(n²) over a child run. The
+  phone already has the fix shape (`reuseUnchangedItems` in
+  `src/remote/src/session-state.ts`).
+- **A 400-turn remount is one ~900 ms long task, and the profile says it is not
+  the DOM.** `output/audit/probe-remount-cost.mjs` measured the DOM factory at
+  **23 ms** for 14 070 elements, layout already skipped by `content-visibility`
+  (`content-visibility: visible` costs +350 ms), and the entry animation at most
+  ~70 ms. `probe-remount-shape.mjs` prices the answer text at ~350 ms of the
+  900 and the bare per-turn structure at ~550 ms; `probe-remount-profile.mjs`
+  keeps a V8 CPU profile of the same task. The shape of a fix is a windowed
+  transcript, or a parse/answer-element cache for settled answers, not a
+  cheaper DOM factory.
+- **`HoverTip` forces style and layout on every pointer move.** `onPointerMove`
+  calls `host.getClientRects()` whenever a tip host is engaged and the
+  MutationObserver's rAF path does it once per frame while streaming
+  (`src/renderer/src/components/HoverTip.tsx`, its pointer-move and observer
+  effects). Not measured in the built app; the cheap half is answering "is the
+  host still there" with `host.isConnected` on the pointer-move path and leaving
+  the rect check to the frame path.
+- **The memory store does a synchronous read/prune/rewrite after every eligible
+  turn** (`src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the
+  real module at its caps and alternated against an empty store
+  (`output/audit/hot-path-probe4.mjs`): `readLedger` **5.34 ms** against 0.52 ms,
+  `markProcessed` **21.4 ms** against 9.4 ms, `commitExtraction` **58.8 ms**
+  against 19.5 ms — a 12–39 ms main-thread stall per turn once the record is
+  full. A ledger kept in memory and validated with one `stat`, a debounced
+  write instead of a pretty-printed 289 KB rewrite, and a count-triggered prune
+  are the shape of the fix.
+
 ## Closed leads
 
 Each of these looked like a problem and was measured to be one. They are
@@ -1544,6 +1629,7 @@ times the measured headroom where only a number can be measured:
 | `streaming-markdown` | the split shape of a streamed answer stays incremental | at least 2.5x cheaper than a whole-answer re-parse (4.75x) |
 | `session-read` | reading a conversation off disk stays bounded, and a read after a turn extends the projection | 400 ms for 8 MB (141 ms), and 0 files read again by a later read (19 ms) |
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
+| `phone-cache` | the phone's transcript cache is written once per burst, not once per frame | 1 write for a 60-frame burst, and at least 20x cheaper than writing every frame (78x at 138 KB) |
 | `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (25 ms with the parallel candidate scan), and 0 files read by a later query (8 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
 | `file-search` | the `@` menu per keystroke | one walk answers the next queries (5 keystrokes: 0 walks, 3–4 ms each), and a forgotten list walks again |
@@ -1596,6 +1682,7 @@ node scripts/perf/store-update.mjs     # one store update, by transcript length
 node scripts/perf/extension-writes.mjs # the per-process extension files, before Pi starts
 node scripts/perf/draft-parse.mjs      # the composer draft snapshot
 node scripts/perf/remote-render.mjs    # the phone client's markdown cost
+node scripts/perf/remote-cache.mjs     # the phone's transcript cache, one burst against one write per frame
 node scripts/perf/change-graph.mjs     # what the change graph's read asks git, and what it costs
 node scripts/perf/usage-index.mjs      # the Usage page, and the index a launch reads back
 node scripts/perf/search-index-launch.mjs # a launch's content search over its sidecars
