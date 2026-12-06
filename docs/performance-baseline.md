@@ -1315,6 +1315,12 @@ refresh for one changed file reads **one** conversation, reuses the rest, and
 parses nothing, while a caller with no hint still checks all of them. The
 listing after a turn reads **no file** again, which is also a count.
 
+What is left is the memory extraction's **frequency**: it asks a model to
+read the conversation after every settled turn. Its prompt is bounded — the
+transcript is clipped to 26 000 characters (the opening request and the newest
+turns), about 6 500 tokens — so that cost is linear in the turns, not
+quadratic, and the read it needs is cheap now.
+
 ### The phone's listings are the same refresh
 
 The phone's read routes are project-scoped listings: the project page, every
@@ -1345,12 +1351,6 @@ resolves its folder and enumerates it (~9.5 ms repeated in the gate), so a
 24-project phone refresh pays that floor 24 times. One global listing with
 `reuse` answers every project at once — ~125–150 ms for 6 000 conversations in
 the same instrument — and is the next lead here.
-
-What is left is the memory extraction's **frequency**: it asks a model to
-read the conversation after every settled turn. Its prompt is bounded — the
-transcript is clipped to 26 000 characters (the opening request and the newest
-turns), about 6 500 tokens — so that cost is linear in the turns, not
-quadratic, and the read it needs is cheap now.
 
 ### The flat column mounts a page
 
