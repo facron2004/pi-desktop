@@ -5,6 +5,7 @@
  * and the unit tests check, so they live together instead of inside the
  * components that happen to paint them.
  */
+import { dateTimeFormat } from '@renderer/lib/intl'
 import type { ToolStatus } from '@renderer/lib/thread'
 
 const MINUTE = 60_000
@@ -12,7 +13,7 @@ const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
 export function formatClock(timestamp: number): string {
-  return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(timestamp)
+  return dateTimeFormat(undefined, 'time', { hour: '2-digit', minute: '2-digit' }).format(timestamp)
 }
 
 /** `今天 14:32` / `昨天 09:10` / `3月2日` — a row needs a day, not a clock. */
@@ -21,7 +22,7 @@ export function formatRowTime(timestamp: number, now = Date.now()): string {
   const startOfToday = new Date(now).setHours(0, 0, 0, 0)
   if (timestamp >= startOfToday) return formatClock(timestamp)
   if (timestamp >= startOfToday - DAY) return '昨天'
-  return new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' }).format(timestamp)
+  return dateTimeFormat(undefined, 'day-numeric', { month: 'numeric', day: 'numeric' }).format(timestamp)
 }
 
 export function formatRelative(timestamp: number, now = Date.now()): string {

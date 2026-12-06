@@ -5,6 +5,7 @@ import { readSessionViewSlice, useConversationScope, type SessionViewSlice } fro
 import { sessionMetrics } from '../lib/session-metrics'
 import { formatTokens } from '../lib/format'
 import { useT } from '../lib/i18n'
+import { formatNumber } from '../lib/intl'
 import { readSessionTiming } from '../lib/session-timing'
 import type { AssistantItem, ThreadItem } from '../lib/thread'
 import { ContextRing } from './ContextRing'
@@ -198,7 +199,7 @@ export const UsageBar = memo(function UsageBar({
               <Zap className="usage-bar__icon" size={12} aria-hidden="true" />
               {metrics.tps !== null ? (
                 <>
-                  <strong>{metrics.tps.toLocaleString()}</strong> {t('tok/s')}
+                  <strong>{formatNumber(metrics.tps)}</strong> {t('tok/s')}
                 </>
               ) : (
                 // The slot is kept, and the unit with it: a bare "—" after the

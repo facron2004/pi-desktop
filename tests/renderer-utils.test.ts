@@ -11,6 +11,7 @@ import {
   formatUsageTokens,
   isToday
 } from '../src/renderer/src/lib/format'
+import { dateTimeFormat, formatDefaultDateTime, formatNumber } from '../src/renderer/src/lib/intl'
 import { sortModelsByRecency } from '../src/renderer/src/lib/model-recency'
 import type { ModelInfo } from '../src/shared/types'
 import {
@@ -374,6 +375,79 @@ test('formatClock keeps today short and dates older messages', () => {
   // Within the year the date stays compact; an older year is spelled out.
   assert.ok(!formatClock(at(12), now).includes('2026'))
   assert.ok(formatClock(new Date(2025, 10, 12, 10, 46).getTime(), now).includes('2025'))
+})
+
+test('the clock reads exactly as the spec call it replaced, in both languages', () => {
+  // `formatClock` now formats through one cached `Intl.DateTimeFormat` per
+  // locale and shape (`scripts/perf/format-clock.mjs` holds the cost). The cache
+  // is an optimisation, not a second format: every shape still has to read as
+  // `Date#toLocaleTimeString`/`toLocaleDateString` print it, or a reopened
+  // conversation would show a different clock than the one it showed live.
+  const now = new Date(2026, 10, 13, 20, 55)
+  const cases = [
+    new Date(2026, 10, 13, 9, 5),
+    new Date(2026, 10, 12, 23, 59),
+    new Date(2026, 0, 4, 0, 0),
+    new Date(2025, 10, 12, 10, 46)
+  ]
+  for (const language of ['en', 'zh-CN'] as const) {
+    const locale = language === 'zh-CN' ? 'zh-CN' : undefined
+    const timeOf = (date: Date) =>
+      date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+    const dayOf = (date: Date, sameYear: boolean) =>
+      date.toLocaleDateString(locale, {
+        ...(sameYear ? {} : { year: 'numeric' }),
+        month: 'short',
+        day: 'numeric'
+      })
+    for (const date of cases) {
+      const sameDay =
+        date.getFullYear() === now.getFullYear() &&
+        date.getMonth() === now.getMonth() &&
+        date.getDate() === now.getDate()
+      const expected = sameDay
+        ? timeOf(date)
+        : `${dayOf(date, date.getFullYear() === now.getFullYear())} ${timeOf(date)}`
+      assert.equal(formatClock(date.getTime(), now, language), expected, `${language} ${date.toISOString()}`)
+    }
+  }
+})
+
+test('the shared Intl cache reads exactly as the spec calls it replaces', () => {
+  // `lib/intl.ts` is the only place the renderer builds a formatter
+  // (`scripts/lint.mjs` refuses one anywhere else), so these are the readings
+  // every surface goes through: a settings row, a calendar sheet, a grouped
+  // number and the default date-time. Each must equal the `toLocale*` call it
+  // replaced — the cache is a cost saving, not a second format.
+  const moment = new Date(2026, 11, 6, 19, 56, 12)
+  const options = { year: 'numeric', month: 'short', day: 'numeric' } as const
+  for (const locale of [undefined, 'en', 'zh-CN'] as const) {
+    assert.equal(
+      dateTimeFormat(locale, 'memory-date', options).format(moment),
+      moment.toLocaleDateString(locale, options),
+      `memory date (${locale ?? 'default'})`
+    )
+    assert.equal(
+      dateTimeFormat(locale, 'weekday-narrow', { weekday: 'narrow' }).format(moment),
+      moment.toLocaleDateString(locale, { weekday: 'narrow' }),
+      `weekday (${locale ?? 'default'})`
+    )
+    assert.equal(
+      formatDefaultDateTime(moment, locale),
+      moment.toLocaleString(locale),
+      `default date-time (${locale ?? 'default'})`
+    )
+    assert.equal(
+      formatNumber(4_354_048, locale),
+      (4_354_048).toLocaleString(locale),
+      `grouped number (${locale ?? 'default'})`
+    )
+  }
+  // One instance per shape: asking again returns the same formatter.
+  assert.equal(
+    dateTimeFormat('zh-CN', 'memory-date', options),
+    dateTimeFormat('zh-CN', 'memory-date', options)
+  )
 })
 
 test('isToday is a calendar-day test, not a 24-hour window', () => {

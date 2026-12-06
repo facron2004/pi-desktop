@@ -1,6 +1,7 @@
 import { Activity, Sigma } from 'lucide-react'
 import { useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
+import { formatNumber } from '../lib/intl'
 import { formatDuration, formatExactTokens } from '../lib/format'
 import type { SessionMetrics } from '../lib/session-metrics'
 
@@ -40,7 +41,7 @@ export function UsagePanel({
               metrics.subagentTaskCount > 0 ? t('Includes subagents') : ''
             ].filter(Boolean).join(' · ')}
           >
-            <strong>{metrics.totalTokens.toLocaleString()}</strong> tok
+            <strong>{formatNumber(metrics.totalTokens)}</strong> tok
           </span>
         </div>
         <div className="usage-panel__row">
@@ -117,7 +118,7 @@ export function GenerationPanel({ metrics }: { metrics: SessionMetrics }) {
         <div className="usage-panel__row">
           <span>{t('Output speed (TPS)')}</span>
           <span>
-            {metrics.tps !== null ? `${metrics.tps.toLocaleString()} ${t('tok/s')}` : '—'}
+            {metrics.tps !== null ? `${formatNumber(metrics.tps)} ${t('tok/s')}` : '—'}
           </span>
         </div>
       </div>

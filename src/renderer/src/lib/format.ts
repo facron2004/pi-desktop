@@ -1,4 +1,5 @@
 import type { AppLanguage } from '@shared/types'
+import { dateTimeFormat, formatNumber } from './intl'
 
 export function formatTokens(value: number | undefined | null): string {
   if (value === undefined || value === null || Number.isNaN(value)) return '—'
@@ -10,7 +11,7 @@ export function formatTokens(value: number | undefined | null): string {
 /** An exact count for a usage breakdown, e.g. "4,354,048 tok". */
 export function formatExactTokens(value: number | undefined | null): string {
   return typeof value === 'number' && Number.isFinite(value)
-    ? `${value.toLocaleString()} tok`
+    ? `${formatNumber(value)} tok`
     : '—'
 }
 /**
@@ -31,6 +32,8 @@ export function formatCost(value: number | undefined | null): string {
   return `$${value.toFixed(2)}`
 }
 
+
+
 /**
  * The clock beside a message. Today stays a short time; older messages carry
  * their date, so reopening an old transcript cannot make it read as if it
@@ -47,21 +50,23 @@ export function formatClock(
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return ''
   const locale = language === 'zh-CN' ? 'zh-CN' : undefined
-  const time = date.toLocaleTimeString(locale, {
+  const time = dateTimeFormat(locale, 'time', {
     hour: '2-digit',
     minute: '2-digit'
-  })
+  }).format(date)
   const isToday =
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate()
   if (isToday) return time
   const sameYear = date.getFullYear() === now.getFullYear()
-  const day = date.toLocaleDateString(locale, {
-    ...(sameYear ? {} : { year: 'numeric' }),
-    month: 'short',
-    day: 'numeric'
-  })
+  const day = dateTimeFormat(
+    locale,
+    sameYear ? 'day' : 'day-year',
+    sameYear
+      ? { month: 'short', day: 'numeric' }
+      : { year: 'numeric', month: 'short', day: 'numeric' }
+  ).format(date)
   return `${day} ${time}`
 }
 
@@ -95,13 +100,13 @@ export function formatDateTime(timestamp: number | undefined, language: AppLangu
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return ''
   const sameYear = date.getFullYear() === new Date().getFullYear()
-  return date.toLocaleString(language === 'zh-CN' ? 'zh-CN' : undefined, {
-    ...(sameYear ? {} : { year: 'numeric' }),
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit'
-  })
+  return dateTimeFormat(
+    language === 'zh-CN' ? 'zh-CN' : undefined,
+    sameYear ? 'full' : 'full-year',
+    sameYear
+      ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+      : { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+  ).format(date)
 }
 
 /** The compact numeric timestamp used by a conversation hover card: `2026-12-2 19:56`. */
@@ -149,10 +154,10 @@ export function formatRelativeTime(
   if (hours < 24) return language === 'zh-CN' ? `${hours} 小时前` : `${hours}h ago`
   const days = Math.floor(hours / 24)
   if (days < 7) return language === 'zh-CN' ? `${days} 天前` : `${days}d ago`
-  return new Date(timestamp).toLocaleDateString(language === 'zh-CN' ? 'zh-CN' : undefined, {
+  return dateTimeFormat(language === 'zh-CN' ? 'zh-CN' : undefined, 'day', {
     month: 'short',
     day: 'numeric'
-  })
+  }).format(new Date(timestamp))
 }
 
 /** A coarse bucket for grouping conversations by when they happened. */
@@ -169,10 +174,10 @@ export function formatDayBucket(
   if (age <= day) return 'Yesterday'
   if (age < day * 7) return 'Earlier this week'
   if (age < day * 30) return 'Earlier this month'
-  return new Date(timestamp).toLocaleDateString(language === 'zh-CN' ? 'zh-CN' : undefined, {
+  return dateTimeFormat(language === 'zh-CN' ? 'zh-CN' : undefined, 'month-year', {
     month: 'short',
     year: 'numeric'
-  })
+  }).format(new Date(timestamp))
 }
 
 export function formatDuration(ms: number | undefined): string {

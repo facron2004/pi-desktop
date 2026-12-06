@@ -18,6 +18,7 @@ import { useAppStore } from '../../store/useAppStore'
 /** Shared empty reading for a folded panel, so nothing is rebuilt while hidden. */
 const NO_DIFFS: DiffBlock[] = []
 import { useT } from '../../lib/i18n'
+import { formatNumber } from '../../lib/intl'
 
 const DiffView = lazyDoor(() => import('../DiffView').then((m) => ({ default: m.DiffView })))
 
@@ -302,7 +303,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
         <button type="button" className="tool__more" onClick={() => onFullChange?.(!full)}>
           {full
             ? t('Show less')
-            : `${t('Show')} ${(result.length - RESULT_PREVIEW).toLocaleString()} ${t('more characters')}`}
+            : `${t('Show')} ${formatNumber(result.length - RESULT_PREVIEW)} ${t('more characters')}`}
         </button>
       ) : null}
 

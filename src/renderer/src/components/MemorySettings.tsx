@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, FolderOpen, Loader2, Sparkles, Trash2 } from 'lucide-react'
 import type { MemoryEntry, MemoryKind, MemoryState } from '@shared/types'
 import { useT } from '../lib/i18n'
+import { dateTimeFormat } from '../lib/intl'
 import { errorText } from '../lib/ipc-error'
 import { basename, normalisePathKey } from '../lib/path'
 import {
@@ -32,11 +33,11 @@ interface MemoryGroup {
 /** A short, locale-aware date for a memory row. */
 function formatMemoryDate(timestamp: number, language: string): string {
   if (!timestamp) return ''
-  return new Date(timestamp).toLocaleDateString(language === 'zh-CN' ? 'zh-CN' : 'en', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric'
-  })
+  return dateTimeFormat(
+    language === 'zh-CN' ? 'zh-CN' : 'en',
+    'memory-date',
+    { year: 'numeric', month: 'short', day: 'numeric' }
+  ).format(new Date(timestamp))
 }
 
 /** One line of the memory, short enough to read inside a confirmation. */

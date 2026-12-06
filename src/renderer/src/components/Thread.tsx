@@ -10,6 +10,7 @@ import type { InspectorRequest, ModelInfo } from '@shared/types'
 import { collectChanges } from '../lib/changes'
 import { isEditingField } from '../lib/editing-field'
 import { formatClock, formatCost, formatExactTokens, formatTokens } from '../lib/format'
+import { formatNumber } from '../lib/intl'
 import { findMatches, splitSnippet, type SearchableChunk, type SearchHit } from '../lib/search'
 import { describeTool } from '../lib/tools'
 import { modelName } from '../lib/models'
@@ -1799,7 +1800,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                                     {t('Turn usage')}
                                   </span>
                                   <span>
-                                    <strong>{usage?.totalTokens.toLocaleString() ?? '—'}</strong> tok
+                                    <strong>{usage ? formatNumber(usage.totalTokens) : '—'}</strong> tok
                                   </span>
                                 </div>
                                 {model ? (

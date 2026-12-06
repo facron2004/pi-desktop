@@ -9,6 +9,7 @@ import {
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import { formatNumber } from '../lib/intl'
 import { ConfirmDialog } from './ConfirmDialog'
 import '../styles/diff-actions.css'
 
@@ -540,7 +541,7 @@ export const DiffView = memo(function DiffView({
               onClick={() => setLimitState({ diffs, limit: rowLimit + DIFF_ROW_STEP })}
             >
               <span className="diff__gap-label">
-                {t('Show more')} ({hiddenRows.toLocaleString()} {t('lines')})
+                {t('Show more')} ({formatNumber(hiddenRows)} {t('lines')})
               </span>
             </button>
           ) : null}
@@ -612,7 +613,7 @@ export const DiffView = memo(function DiffView({
             onClick={() => setLimitState({ diffs, limit: rowLimit + DIFF_ROW_STEP })}
           >
             <span className="diff__gap-label">
-              {t('Show more')} ({hiddenRows.toLocaleString()} {t('lines')})
+              {t('Show more')} ({formatNumber(hiddenRows)} {t('lines')})
             </span>
           </button>
         ) : null}

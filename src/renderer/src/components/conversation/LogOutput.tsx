@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useT } from '../../lib/i18n'
+import { formatNumber } from '../../lib/intl'
 import { splitLog } from '../../lib/log-output'
 
 export interface LogOutputProps {
@@ -97,8 +98,8 @@ export function LogOutput({ text, pageSize = 200, className, lineCount }: LogOut
       {tailView ? (
         <div className="log-output__actions">
           <span className="log-output__range">
-            {tailView.startLine.toLocaleString()}–{page.totalLines.toLocaleString()} /{' '}
-            {page.totalLines.toLocaleString()} {t('lines')}
+            {formatNumber(tailView.startLine)}–{formatNumber(page.totalLines)} /{' '}
+            {formatNumber(page.totalLines)} {t('lines')}
           </span>
           <button
             type="button"
@@ -119,8 +120,8 @@ export function LogOutput({ text, pageSize = 200, className, lineCount }: LogOut
             onClick={() => setPages((current) => current + 1)}
           >
             {page.hiddenLines > effectivePageSize
-              ? `${t('Show')} ${nextPage.toLocaleString()} ${t('of')} ${page.hiddenLines.toLocaleString()} ${t('more lines')}`
-              : `${t('Show')} ${nextPage.toLocaleString()} ${t('more lines')}`}
+              ? `${t('Show')} ${formatNumber(nextPage)} ${t('of')} ${formatNumber(page.hiddenLines)} ${t('more lines')}`
+              : `${t('Show')} ${formatNumber(nextPage)} ${t('more lines')}`}
           </button>
           <button
             type="button"

@@ -3,6 +3,7 @@ import { Calendar, ChevronLeft, ChevronRight, Clock } from 'lucide-react'
 import { Popover } from './Popover'
 import { useT } from '../lib/i18n'
 import { useAppStore } from '../store/useAppStore'
+import { dateTimeFormat } from '../lib/intl'
 
 /**
  * Date and time for a scheduled task.
@@ -43,12 +44,12 @@ export function DateTimeField({
     return Array.from({ length: 7 }, (_, index) => {
       const day = new Date(start)
       day.setDate(start.getDate() + index)
-      return new Intl.DateTimeFormat(locale, { weekday: 'narrow' }).format(day)
+      return dateTimeFormat(locale, 'weekday-narrow', { weekday: 'narrow' }).format(day)
     })
   }, [locale, mondayFirst])
-  const monthLabel = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(cursor)
+  const monthLabel = dateTimeFormat(locale, 'month-year-long', { year: 'numeric', month: 'long' }).format(cursor)
   const shown = mode === 'datetime'
-    ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(selected)
+    ? dateTimeFormat(locale, 'picked-moment', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(selected)
     : formatClock(selected.getHours(), selected.getMinutes())
 
   const commit = (next: Date) => {

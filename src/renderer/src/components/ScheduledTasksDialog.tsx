@@ -27,6 +27,7 @@ import { Popover } from './Popover'
 import { SettingsSelect, type SettingsSelectOption } from './settings/SettingsShared'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import { formatDefaultDateTime } from '../lib/intl'
 import { errorText } from '../lib/ipc-error'
 import { useNow } from '../hooks/useNow'
 import { rowIndexAfterKey } from '../lib/row-nav'
@@ -117,7 +118,7 @@ function scheduleFor(form: TaskForm): ScheduledTaskSchedule {
 
 function describeSchedule(task: ScheduledTask, t: (text: string) => string): string {
   if (task.schedule.kind === 'once') {
-    return `${t('Once')} · ${new Date(task.schedule.at).toLocaleString()}`
+    return `${t('Once')} · ${formatDefaultDateTime(new Date(task.schedule.at))}`
   }
   if (task.schedule.kind === 'daily') return `${t('Daily')} · ${task.schedule.time}`
   return `${t('Weekly on')} ${t(WEEKDAYS[task.schedule.weekday])} · ${task.schedule.time}`
@@ -144,7 +145,7 @@ function runStatusLabel(task: ScheduledTask, t: (text: string) => string, now = 
 }
 
 function formatDateTime(timestamp: number | undefined): string {
-  return timestamp ? new Date(timestamp).toLocaleString() : '—'
+  return timestamp ? formatDefaultDateTime(new Date(timestamp)) : '—'
 }
 
 const relativeTimeFormatters = new Map<AppLanguage, Intl.RelativeTimeFormat>()

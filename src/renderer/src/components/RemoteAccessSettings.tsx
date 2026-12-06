@@ -4,6 +4,7 @@ import { Copy, RefreshCw, ShieldOff, Smartphone, Wifi } from 'lucide-react'
 import type { RemoteAccessStatus } from '@shared/types'
 import { REMOTE_ACCESS_WARNING, useT } from '../lib/i18n'
 import { errorTextOr } from '../lib/ipc-error'
+import { formatDefaultDateTime } from '../lib/intl'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Switch } from './Switch'
@@ -180,7 +181,7 @@ export function RemoteAccessSettings() {
                 <div className="settings-item-row settings-item-row--agent" key={device.id}>
                   <div className="settings-item-row__info remote-access-device">
                     <Smartphone size={16} />
-                    <span><strong>{device.name}</strong><small>{new Date(device.pairedAt).toLocaleString()}</small></span>
+                    <span><strong>{device.name}</strong><small>{formatDefaultDateTime(new Date(device.pairedAt))}</small></span>
                   </div>
                   <button
                     type="button"

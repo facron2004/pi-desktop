@@ -4,6 +4,7 @@ import { CircleHelp } from 'lucide-react'
 import type { AggregatedUsageStats, DailyUsageStat, ModelUsageStat } from '@shared/types'
 import { formatCost, formatTokens, formatUsageTokens } from '../../lib/format'
 import { useT } from '../../lib/i18n'
+import { dateTimeFormat, formatNumber } from '../../lib/intl'
 import { useAppStore } from '../../store/useAppStore'
 import { Switch } from '../Switch'
 import { PageIntro, SettingsGroup, SettingsSelect } from './SettingsShared'
@@ -230,13 +231,13 @@ export function UsageSettings() {
       level: number
     }> = []
     const monthLabels: Array<{ week: number; label: string; fullLabel: string }> = []
-    const monthFormatter = new Intl.DateTimeFormat(locale, { month: 'short' })
-    const fullDateFormatter = new Intl.DateTimeFormat(locale, {
+    const monthFormatter = dateTimeFormat(locale, 'month-short', { month: 'short' })
+    const fullDateFormatter = dateTimeFormat(locale, 'day-long', {
       year: 'numeric',
       month: 'long',
       day: 'numeric'
     })
-    const weekdayFormatter = new Intl.DateTimeFormat(locale, { weekday: 'short' })
+    const weekdayFormatter = dateTimeFormat(locale, 'weekday-short', { weekday: 'short' })
     let rangeTokens = 0
     let activeDays = 0
 
@@ -258,7 +259,7 @@ export function UsageSettings() {
           monthLabels.push({
             week,
             label: monthFormatter.format(date),
-            fullLabel: new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(date)
+            fullLabel: dateTimeFormat(locale, 'month-year-long', { year: 'numeric', month: 'long' }).format(date)
           })
         }
         cells.push({ date, day, week, weekday, level: 0 })
@@ -384,7 +385,7 @@ export function UsageSettings() {
                 >
                   {heatmap.cells.map(({ date, day, week, weekday, level }) => {
                     const dateLabel = heatmap.fullDateFormatter.format(date)
-                    const description = `${dateLabel} · ${t('Total tokens')}: ${day.totalTokens.toLocaleString(heatmap.locale)} · ${t('Cache hit rate')}: ${cacheHitRate(day.cacheRead, day.input).toFixed(1)}%`
+                    const description = `${dateLabel} · ${t('Total tokens')}: ${formatNumber(day.totalTokens, heatmap.locale)} · ${t('Cache hit rate')}: ${cacheHitRate(day.cacheRead, day.input).toFixed(1)}%`
                     return (
                       <span
                         key={day.date}
