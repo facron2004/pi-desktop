@@ -17,6 +17,7 @@ nobody can run is not an instrument.
 | `draft-parse.mjs` | parsing the composer draft snapshot | ms for 2.9 MB |
 | `format-clock.mjs` | the clock beside every prompt, the transcript's other date formats, and a settings page's rows | us per call, the formatters a cold run builds (a revert to `toLocale*` builds none), the ratio against one formatter per value, and that every reading still matches the spec call |
 | `memory-store.mjs` | one settled turn's memory bookkeeping on a full store (a 289 KB learning record, 300 memories, 200 rollout notes) | the file reads and folder listings per turn (a count), and ms per call |
+| `subagent-projection.mjs` | one child update of the desktop's subagent stage, and a run of them (240 rows / 60 turns) | the rows and turns that keep their objects (239 of 240 and 59 of 60), and the turns one update rebuilds (1, against 60 before) |
 | `remote-render.mjs` | the phone client's markdown cost | ms for 400 messages |
 | `streaming-markdown.mjs` | a streamed answer: the split shape against a whole-answer re-parse | the ratio between the two |
 | `session-read.mjs` | reading a conversation off disk | ms for 1 / 8 / 24 MB |

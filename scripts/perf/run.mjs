@@ -114,6 +114,30 @@ const CHECKS = [
     }
   },
   {
+    name: 'subagent-projection',
+    script: 'subagent-projection.mjs',
+    budget: 'one child update keeps every row but the one that changed, and the turns those rows belong to',
+    baseline: '239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt (all 60 before); 99 turns rebuilt over 40 updates against 2 400',
+    check: (data) => {
+      const one = data.oneUpdate
+      if (!one) return 'the measured update did not run'
+      // The last row is the reply being written; everything before it is the
+      // same message parsed again, and must keep the object it had.
+      if (one.itemsKept < data.items - 1) return `${one.itemsKept} of ${data.items} rows kept`
+      if (one.turnsKept < data.turns - 1) return `${one.turnsKept} of ${data.turns} turns kept`
+      if (one.turnsRebuilt > 1) return `${one.turnsRebuilt} turns rebuilt by one row`
+      const sequence = data.sequence?.withReuse
+      if (!sequence) return 'the run did not run'
+      // A run of updates is where the O(n²) lived: a broken reuse rebuilds every
+      // turn on every update again.
+      const cap = data.sequence.withoutReuse.turnsRebuilt / 20
+      if (sequence.turnsRebuilt > cap) {
+        return `${sequence.turnsRebuilt} turns rebuilt over ${data.updates} updates against a cap of ${Math.round(cap)}`
+      }
+      return null
+    }
+  },
+  {
     name: 'streaming-markdown',
     script: 'streaming-markdown.mjs',
     budget: 'the split shape stays at least 2.5x cheaper than a whole-answer re-parse',

@@ -2036,6 +2036,25 @@ subagent stage asks for it; everything else keeps the counter ids the live
 reducer uses. `tests/subagents.test.ts` pins the re-projection, a growing child
 and a truncated window.
 
+**Equal ids keep the transcript mounted; equal rows keep it from rebuilding.** A
+stable id is not enough: a re-projection still made every row a new object, so
+`buildTurns` found its first difference at zero and rebuilt every turn of the
+child for one streamed reply — 60 turns a message, O(n²) over a run (2 400 turn
+rebuilds over 40 updates). `lib/reuse-items.ts` — `reuseUnchangedItems` and the
+rule for whether a row would draw the same, moved out of the phone's
+`session-state.ts` so both transcripts use one implementation — hands an
+unchanged row the object it had, and `SubagentConversation` runs it on every
+projection against the rows it drew last time. The turn builder already reuses
+every turn whose items are the same objects, so only the reply being written and
+the row that changed are rebuilt: **239 of 240 rows and 59 of 60 turns** keep
+their object after one update, against none before. The comparison is not free
+and is not a win in milliseconds on the JavaScript half; what it buys is the
+render. Keep the reuse in the projection, not in the components — a second row
+cache in a component is the same rule in a worse place.
+`scripts/perf/subagent-projection.mjs` holds the counts in the gate, and
+`tests/subagents.test.ts` holds that an edited row is never served from the
+cache.
+
 **The title bar must wear the same row the sidebar highlights.** The sidebar
 lists disk sessions *plus* live threads (`lib/live-sessions.ts`), because a chat
 Pi has not flushed to the session folder yet still has a first prompt. The

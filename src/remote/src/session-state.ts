@@ -2,10 +2,10 @@ import type { AgentMessage, ContentBlock, PiEvent } from '@shared/types'
 import {
   applyStreamEventBatch,
   itemsFromMessages,
-  type AssistantBlock,
   type AssistantItem,
   type ThreadItem
 } from '@renderer/lib/thread'
+import { reuseUnchangedItems } from '@renderer/lib/reuse-items'
 import { normalizePiEvent, type StreamEvent } from '@renderer/lib/stream-events'
 
 export type RemoteSendRequests = Record<string, number>
@@ -94,124 +94,6 @@ function assistantMatchesSnapshot(item: AssistantItem, message: AgentMessage): b
       && snapshot.id === block.id
       && snapshot.name === block.name
   })
-}
-
-/**
- * Whether a row would draw the same as it did before.
- *
- * A snapshot refresh re-projects the conversation, so every item is a new object
- * even when nothing about it changed. The row's key is its id (stable, because the
- * phone projects with an `idBase`) and its props are the item, so an unchanged row
- * should keep the object it had: React then leaves the DOM, the markdown parse and
- * the scroll position alone, and a refresh that changed one message repaints one
- * row.
- */
-export function sameRowContent(left: ThreadItem, right: ThreadItem): boolean {
-  if (left === right) return true
-  if (left.kind !== right.kind) return false
-  if (left.kind === 'user' && right.kind === 'user') {
-    return (
-      left.timestamp === right.timestamp &&
-      left.text === right.text &&
-      left.images.length === right.images.length &&
-      left.images.every(
-        (image, index) =>
-          image.data === right.images[index]?.data && image.mimeType === right.images[index]?.mimeType
-      )
-    )
-  }
-  if (left.kind === 'assistant' && right.kind === 'assistant') {
-    return (
-      left.timestamp === right.timestamp &&
-      left.streaming === right.streaming &&
-      left.blocks.length === right.blocks.length &&
-      left.blocks.every((block, index) => sameBlock(block, right.blocks[index]))
-    )
-  }
-  if (left.kind === 'tool' && right.kind === 'tool') {
-    return (
-      left.toolCallId === right.toolCallId &&
-      left.toolName === right.toolName &&
-      left.status === right.status &&
-      left.result === right.result &&
-      left.progress === right.progress &&
-      left.isError === right.isError &&
-      left.durationMs === right.durationMs &&
-      sameJson(left.args, right.args) &&
-      sameJson(left.details, right.details)
-    )
-  }
-  if (left.kind === 'notice' && right.kind === 'notice') {
-    return left.level === right.level && left.text === right.text
-  }
-  if (left.kind === 'roundBreak' && right.kind === 'roundBreak') {
-    return left.timestamp === right.timestamp && left.resumed === right.resumed
-  }
-  return false
-}
-
-/** JSON compare cap: a row whose arguments or details are larger is repainted. */
-const MAX_COMPARED_JSON_CHARS = 32 * 1024
-
-function sameJson(left: unknown, right: unknown): boolean {
-  if (left === right) return true
-  if (left === undefined || right === undefined) return false
-  if (typeof left !== 'object' || typeof right !== 'object') return false
-  try {
-    const leftText = JSON.stringify(left)
-    const rightText = JSON.stringify(right)
-    if (leftText === undefined || rightText === undefined) return false
-    if (leftText.length > MAX_COMPARED_JSON_CHARS || rightText.length > MAX_COMPARED_JSON_CHARS) {
-      return false
-    }
-    return leftText === rightText
-  } catch {
-    return false
-  }
-}
-
-function sameBlock(left: AssistantBlock, right: AssistantBlock | undefined): boolean {
-  if (!right || left.type !== right.type) return false
-  if (left.type === 'text') return right.type === 'text' && left.text === right.text
-  if (left.type === 'thinking') {
-    return right.type === 'thinking' && left.text === right.text && left.redacted === right.redacted
-  }
-  if (left.type === 'image') {
-    return right.type === 'image' && left.data === right.data && left.mimeType === right.mimeType
-  }
-  return (
-    right.type === 'toolCall' &&
-    left.id === right.id &&
-    left.name === right.name &&
-    left.argsText === right.argsText &&
-    sameJson(left.args, right.args)
-  )
-}
-
-/**
- * Give every row the object it had, when the row did not change.
- *
- * Ids are the alignment key: the phone projects with an `idBase`, so the same
- * message is the same id across snapshots even when the server's window slides.
- * A reused row keeps its `order`; nothing on the phone sorts by it (`order` is
- * only the counter a later live item continues from).
- */
-export function reuseUnchangedItems(
-  items: ThreadItem[],
-  previousItems: readonly ThreadItem[]
-): ThreadItem[] {
-  if (previousItems.length === 0 || items.length === 0) return items
-  const previousById = new Map<string, ThreadItem>()
-  for (const item of previousItems) previousById.set(item.id, item)
-  let reused = 0
-  const next = items.map((item) => {
-    const previous = previousById.get(item.id)
-    if (!previous || previous === item) return item
-    if (!sameRowContent(previous, item)) return item
-    reused += 1
-    return previous
-  })
-  return reused > 0 ? next : items
 }
 
 /** Rebuild the disk snapshot, then replay live events buffered while it loaded. */

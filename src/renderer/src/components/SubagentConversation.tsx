@@ -1,7 +1,8 @@
 import { AlertTriangle, ArrowLeft, Square } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SubagentTreeTask } from '../lib/subagents'
-import { itemsFromMessages, type UserItem } from '../lib/thread'
+import { projectReusableItems } from '../lib/reuse-items'
+import type { ThreadItem, UserItem } from '../lib/thread'
 import { buildTurns, type Turn } from '../lib/turns'
 import { formatDuration } from '../lib/format'
 import { useT } from '../lib/i18n'
@@ -170,12 +171,18 @@ export function SubagentConversation({
   const task = target.task
   // A live child's snapshot is re-parsed by every update, so `task.messages` is
   // a new array each time even when its content is unchanged. The projection is
-  // therefore given a namespace: equal messages keep equal ids, and React keeps
-  // the transcript mounted instead of rebuilding it on every child event.
+  // therefore given a namespace: equal messages keep equal ids, and the rows that
+  // did not change are given back the object they had — which is also what lets
+  // `buildTurns` reuse their turns instead of rebuilding the whole child
+  // transcript for one message (an O(n²) render over a child run).
+  const previousItems = useRef<ThreadItem[]>([])
   const items = useMemo(
-    () => itemsFromMessages(task.messages ?? [], { idBase: `subagent-${task.id}` }),
+    () => projectReusableItems(task.messages ?? [], previousItems.current, `subagent-${task.id}`),
     [task.id, task.messages]
   )
+  useEffect(() => {
+    previousItems.current = items
+  }, [items])
   const turns = useMemo(() => buildTurns(items), [items])
   const hasUserMessage = items.some((item) => item.kind === 'user')
   const { copied, copy } = useCopy()

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { applyEvent, itemsFromMessages, type ThreadItem, type ToolItem } from '../src/renderer/src/lib/thread'
+import { projectReusableItems } from '../src/renderer/src/lib/reuse-items'
+import { buildTurns } from '../src/renderer/src/lib/turns'
 import type { AgentMessage } from '../src/shared/types'
 import {
   subagentCalls,
@@ -284,12 +286,60 @@ test('two subagent transcripts never share ids, and a plain replay still mints f
   assert.notEqual(itemsFromMessages(childTranscript)[0]!.id, itemsFromMessages(childTranscript)[0]!.id)
 })
 
-test('the subagent panel projects its transcript with a namespace', () => {
-  // The wiring is the fix: a stable projection with no caller asking for it
-  // would still flicker. Held to the call site, like the other component rules.
+test('the subagent panel gives an unchanged row its own object back', () => {
+  // The wiring is the fix: a stable projection with no caller reusing it would
+  // still rebuild every turn. Held to the call site, like the other component
+  // rules.
   const source = readFileSync(
     path.resolve(process.cwd(), 'src/renderer/src/components/SubagentConversation.tsx'),
     'utf8'
   )
-  assert.match(source, /itemsFromMessages\(task\.messages \?\? \[\], \{ idBase: `subagent-\$\{task\.id\}` \}\)/)
+  assert.match(source, /projectReusableItems\(task\.messages \?\? \[\], previousItems\.current, `subagent-\$\{task\.id\}`\)/)
+})
+
+/* ------------------------------------------------------------------ *
+ * Reuse is what keeps the settled turns out of a child update
+ * ------------------------------------------------------------------ */
+
+const twoTurnTranscript = (reply: string): AgentMessage[] => [
+  ...childTranscript,
+  { role: 'user', timestamp: 5_000, content: 'Now write the fix.' },
+  { role: 'assistant', timestamp: 6_000, content: reply }
+]
+
+test('one child update keeps every row and turn it did not change', () => {
+  const idBase = 'subagent-batch:0'
+  const first = projectReusableItems(twoTurnTranscript('Writing.'), [], idBase)
+  const firstTurns = buildTurns(first)
+  assert.equal(firstTurns.length, 2)
+
+  // The child's reply streams: the last row changes, everything before it is the
+  // same message parsed again into new objects.
+  const next = projectReusableItems(twoTurnTranscript('Writing the fix now.'), first, idBase)
+  const nextTurns = buildTurns(next)
+
+  assert.equal(next.length, first.length)
+  assert.deepEqual(next.map((item) => item.id), first.map((item) => item.id), 'ids are stable')
+  for (let index = 0; index < first.length - 1; index += 1) {
+    assert.equal(next[index], first[index], `row ${index} should be the object it was`)
+  }
+  assert.notEqual(next.at(-1), first.at(-1), 'the row that changed is a new object')
+  // The settled turn is reused, so its components never render again; only the
+  // turn the streamed reply belongs to is rebuilt.
+  assert.equal(nextTurns[0], firstTurns[0], 'the settled turn was rebuilt')
+  assert.notEqual(nextTurns[1], firstTurns[1], 'the streaming turn must follow its reply')
+})
+
+test('a row whose content changed is never served from the cache', () => {
+  const idBase = 'subagent-batch:0'
+  const first = projectReusableItems(twoTurnTranscript('Writing.'), [], idBase)
+  // Same id (the timestamp names the user message), different text: reuse has to
+  // compare the content, not only the id.
+  const edited = twoTurnTranscript('Writing.')
+  edited[0] = { role: 'user', timestamp: 1_000, content: 'Inspect apps/api/src/schema' }
+  const next = projectReusableItems(edited, first, idBase)
+  assert.notEqual(next[0], first[0], 'an edited prompt kept its old row')
+  for (let index = 1; index < first.length; index += 1) {
+    assert.equal(next[index], first[index], `row ${index} should be the object it was`)
+  }
 })

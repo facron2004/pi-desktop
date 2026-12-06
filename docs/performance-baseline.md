@@ -334,6 +334,42 @@ list twice). The second one is the only one on a frame path: **0.066 ms per
 second of streaming** with 300 conversations, 0.6 ms with 3 000, 7.2 ms with
 30 000 — not worth a change.
 
+### A live child transcript reuses the rows that did not change
+
+The subagent stage draws a child transcript out of the tool result details, and
+every child event re-parses that payload: `task.messages` is a new array of new
+objects even when nothing in it changed. Re-projecting it named the rows the same
+way (content ids, `idBase`) but gave each a new object, so `buildTurns` found its
+first difference at zero and rebuilt every turn:
+
+| one child update, 240 rows / 60 turns | before | after |
+| --- | --- | --- |
+| rows that keep their object | 0 of 240 | **239 of 240** |
+| turns that keep their object | 0 of 60 | **59 of 60** |
+| turns rebuilt | 60 | **1** |
+| a 40-update run, turns rebuilt | 2 400 | **99** |
+
+The rule already existed on the phone (`reuseUnchangedItems`: same id, then
+compare what the row draws), so it moved to
+[`src/renderer/src/lib/reuse-items.ts`](src/renderer/src/lib/reuse-items.ts) and
+both transcripts use it. The projection in `SubagentConversation` compares the
+new rows against the ones it drew last time and hands back the old object when
+nothing changed; `buildTurns` then reuses every turn whose items are the same
+objects, and a memoised `SubagentTurn` never renders again. Only the reply being
+written and its turn are rebuilt.
+
+The row comparison is not free, and it is not a win in milliseconds on the
+JavaScript half alone: over those 40 updates the sequence costs 23.1 ms without
+the reuse and 23.2 ms with it — the comparison pays for the turn rebuilds it
+skips. The saving is in the half the instrument cannot see: React's rendering of
+the turns whose components are skipped. That is why the gate holds the counts
+(rows and turns kept, turns rebuilt) and not a wall-clock number.
+
+Instrument: `scripts/perf/subagent-projection.mjs` — one update on a settled
+child, then 40 updates of a growing reply, with the row reuse and without it.
+`tests/subagents.test.ts` holds the same outcome through `projectReusableItems`
+and `buildTurns`, including that an edited row is never served from the cache.
+
 ## Long conversations
 
 A synthetic 400-turn conversation (1600 items) in the real app:
@@ -1617,16 +1653,6 @@ was measured once, on an otherwise busy machine where noted.
   and `/api/activity` are already projections over a session list, so they can
   group the one walk by `cwd` instead. The per-project shape stays right for the
   project page and `resolveSession`, which need one project only.
-- **The desktop's subagent stage re-projects every child item.** Every child
-  message arrives as a patched `tool_execution_update`, `subagentCallOf`
-  returns a new `messages` array, and `SubagentConversation` mints a new item
-  for every message, so `buildTurns` sees a first difference at zero and every
-  `SubagentTurn`/`ToolCard`/`UserMessage` re-renders. Measured
-  (`output/audit/hot-paths*.mjs`): **0 of 240 items and 0 of 60 turns keep
-  identity** after one child message; the projection is 0.084–0.29 ms, so the
-  work is the render half, once per child message — O(n²) over a child run. The
-  phone already has the fix shape (`reuseUnchangedItems` in
-  `src/remote/src/session-state.ts`).
 - **A 400-turn remount is one ~900 ms long task, and the profile says it is not
   the DOM.** `output/audit/probe-remount-cost.mjs` measured the DOM factory at
   **23 ms** for 14 070 elements, layout already skipped by `content-visibility`
@@ -1752,6 +1778,9 @@ times the measured headroom where only a number can be measured:
 | `store-update` | the per-update transcript walk stays linear | 120 ns/item at the longest transcript (8 ns) |
 | `extension-writes` | the six per-process extension files stay cheap to write before Pi starts | 60 ms for 168 KB (15 ms) |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
+| `format-clock` | a format is one cached `Intl` formatter per locale and shape, not a construction per call | 12 us per clock with 9 formatters built on a cold run (4.05 us), 10x on a settings page (36–90x), and every reading still the `toLocale*` one |
+| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note | 0 listings and 20 stats or fewer per rewrite (7), and 120 ms or less for one note rewrite |
+| `subagent-projection` | a child update keeps the rows and turns it did not change | 239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt by one row, and 99 turns rebuilt over 40 updates against 2 400 |
 | `remote-render` | the phone client's markdown cost stays bounded | 3000 ms for 400 messages (563 ms) |
 | `streaming-markdown` | the split shape of a streamed answer stays incremental | at least 2.5x cheaper than a whole-answer re-parse (4.75x) |
 | `session-read` | reading a conversation off disk stays bounded, and a read after a turn extends the projection | 400 ms for 8 MB (141 ms), and 0 files read again by a later read (19 ms) |
