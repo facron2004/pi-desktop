@@ -63,6 +63,8 @@ under load, which is why the gate holds counts where a count exists.
 | formatting a settings page's rows (607 values) | one formatter per value (164.7 ms) | **3 formatters, 4.5 ms** (36x) | `format-clock.mjs` |
 | one settled turn's memory bookkeeping, a full record | the rollout folder listed with a `stat` per note on every rewrite (206 stats) | **0 listings, 7 stats**; a commit's data adds **7.8 ms** (33.7 before) | `memory-store.mjs` |
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
+| a settled answer's Markdown, rendered again (400 answers) | parsed on every render (400 parses, 318 ms) | **0 parses, 117 ms**, the kept tree | `markdown-cache.mjs` |
+| the 400-turn remount's long task | 331–403 ms | **128–150 ms** | `probe-remount-cost.mjs` |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
 the sections below say what each one protects and why it was built.
@@ -409,6 +411,47 @@ resolves style to answer, i.e. the same reflow.
 handler reads the flag and never calls `getClientRects`, the frame path watches
 the hiding attributes, and it keeps its box check.
 
+### A settled answer is parsed once, not on every render
+
+`react-markdown` builds a fresh `unified` processor and parses the whole
+document **inside its render**, so a re-render parses again. The comment in
+`Markdown.tsx` had it backwards — the constant plugin array is only an array —
+and the cost showed up twice: a reopened conversation re-parsed every settled
+answer (400 of them, on the remount below), and the in-thread search re-parsed
+every answer on screen on every keystroke.
+
+`lib/markdown-render.ts` is that same pipeline with the parse kept:
+`remark-parse` → the plugin set → `remark-rehype` → the raw-HTML/URL pass →
+`hast-util-to-jsx-runtime`, one processor per plugin set and the **hast tree
+cached per (plugin set, text)**. The tree is the post-transform one, which is
+idempotent (no `raw` nodes and only sanitised URLs survive the first pass), so
+the second render only builds elements from it. The cache keeps up to 1 000
+answers / 4 MB of their text; an answer over 200 000 characters is parsed again
+rather than kept, so one huge file cannot flush the rest.
+
+`scripts/perf/markdown-cache.mjs` renders the same 400 answers three ways:
+
+| 400 settled answers | ms | parses |
+| --- | --- | --- |
+| the first paint (cold cache) | 330 | **400** |
+| the remount (warm cache) | **117** | **0**, 400 reuses |
+| `react-markdown`, rendered again | 318 | 400 |
+
+The real app's 400-turn remount (`output/audit/probe-remount-cost.mjs`) followed:
+its **long task fell from 331–403 ms to 128–150 ms** and its wall from 365–442 ms
+to 150–367 ms, which is the parse plus the `unified` processor construction it
+also no longer builds.
+
+`tests/markdown-render.test.ts` compares the whole element tree — tags,
+attributes, text, in order — against `react-markdown`'s for a corpus of
+headings, lists, tables, fences, links, images, raw HTML, task lists,
+strikethrough, footnotes, CJK text and the unsafe-protocol case, and holds the
+counts: one parse for the same answer twice, a separate parse per plugin set,
+and no cache entry for a document over the ceiling.
+`tests/ui-regressions.mjs` then measures the painted result in the real
+renderer (links, tables, code blocks, file links and the search highlight), so
+the pipeline is held by both a structural and a painted check.
+
 ## Long conversations
 
 A synthetic 400-turn conversation (1600 items) in the real app:
@@ -418,7 +461,7 @@ A synthetic 400-turn conversation (1600 items) in the real app:
 | cold open | 216 ms |
 | hydrate over the bridge | 62 ms |
 | reveal the whole history (20 clicks) | 2756 ms |
-| leave and come back | 730–743 ms (365–442 ms when the review machine re-ran the same probe; see the remount lead) |
+| leave and come back | **150–367 ms** (730–743 ms before the clock cache; 365–442 ms before the parse cache, whose long task went 331–403 → 128–150 ms) |
 | DOM nodes with the history open | 15 201 |
 | jump to the top of the document | 9–12 ms |
 | JS heap | 43–58 MB |
@@ -1739,31 +1782,25 @@ Measured, written down, and not taken yet — so the next round starts from a
 number instead of walking the code again. Nothing here is a promise; each one
 was measured once, on an otherwise busy machine where noted.
 
-- **A 400-turn remount is one long task, and the profile says it is not the
-  DOM.** `output/audit/probe-remount-cost.mjs` measured the DOM factory at
-  **23 ms** for 14 070 elements, layout already skipped by `content-visibility`
-  (`content-visibility: visible` costs +350 ms), and the entry animation at most
-  ~70 ms. `probe-remount-shape.mjs` prices the answer text at ~350 ms of the
-  ~900 and the bare per-turn structure at ~550 ms. Re-measured on the review
-  machine the same probe reads **365–442 ms** of wall with one **331–403 ms**
-  long task; the clocks that used to be 131 ms of it are gone (one cached
-  `Intl.DateTimeFormat` per shape, above), and the machine is a different one,
-  so trust the shares below rather than the milliseconds.
+- **A 400-turn remount's parse is gone; what is left is React and the DOM.**
+  The remount used to be one long task with the markdown pipeline inside it:
   `probe-remount-profile.mjs` (unminified build, so its times are inflated about
-  2x) splits what is left: **~15 % the markdown pipeline** (the largest single
-  name is `micromark-util-combine-extensions` re-combining the extension list on
-  every parse — 54 ms in that profile), **~13 % React and the DOM**
-  (`setAttribute` 40 ms, `appendChild` 16 ms, `workLoopSync` + `completeWork`
-  37 ms), **~10 % `applyScroll`** — which is the frame's own layout, hoisted
-  into the effect by the synchronous `scrollHeight` read, not extra work — and
-  **~23 % `(program)`**. The clock now reads 1 % where it was 12 %. The shape of
-  a fix is still a windowed transcript or a parse cache for settled answers, not
-  a cheaper DOM factory: `react-markdown` parses inside its own render, so a
-  cache means taking over its pipeline (`unified` + `remark-parse` +
-  `remark-rehype` + `hast-util-to-jsx-runtime`) and porting the components map,
-  and a page-per-frame mount only helps the expanded case a reader reached
-  through *Load all*. The floor is the per-answer parse and the components
-  around it.
+  2x) charged **~15 %** to the markdown pipeline (largest single name:
+  `micromark-util-combine-extensions` re-combining the extension list on every
+  parse, 54 ms), **~13 %** to React and the DOM (`setAttribute` 40 ms,
+  `appendChild` 16 ms, `workLoopSync` + `completeWork` 37 ms), **~10 %** to
+  `applyScroll` — the frame's own layout, hoisted into the effect by the
+  synchronous `scrollHeight` read, not extra work — and **~23 %** to
+  `(program)`; the clock was 1 % where it had been 12 %. The parse is cached
+  now (one kept hast tree per answer, above), and the same probe reads the
+  remount as **128–150 ms of long task** (down from 331–403 ms) and **150–367
+  ms** of wall (down from 365–442 ms): the clock and the parse are no longer in
+  it, and the DOM factory was never the cost (23 ms for 14 070 elements;
+  `content-visibility: visible` still costs +232–315 ms, so the layout skip is
+  doing its work). What a bounded fix could still take is the per-turn React
+  work itself, and only for the expanded case a reader reached through *Load
+  all*: a page-per-frame mount would split the remaining task but lengthen the
+  wall time of a mount nobody watches.
 - **The memory store's per-turn prune is done; its rewrite is not** (it was
   `src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the real
   module at its caps, alternated against an empty store

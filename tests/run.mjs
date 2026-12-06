@@ -162,6 +162,7 @@ const suites = [
   'extension-notices.test.ts',
   'highlight-cache.test.ts',
   'highlight-languages.test.ts',
+  'markdown-render.test.ts',
   'hover-tip.test.ts',
   'sidebar-tip.test.ts',
   'wordmark.test.ts',

@@ -20,6 +20,7 @@ nobody can run is not an instrument.
 | `subagent-projection.mjs` | one child update of the desktop's subagent stage, and a run of them (240 rows / 60 turns) | the rows and turns that keep their objects (239 of 240 and 59 of 60), and the turns one update rebuilds (1, against 60 before) |
 | `remote-render.mjs` | the phone client's markdown cost | ms for 400 messages |
 | `streaming-markdown.mjs` | a streamed answer: the split shape against a whole-answer re-parse | the ratio between the two |
+| `markdown-cache.mjs` | a settled answer's parse: the first paint, the remount, and `react-markdown` rendering the same 400 answers again | the parses each pass costs (400 cold, **0** on the remount, 400 through `react-markdown`), the trees the cache keeps, and the ms each pass takes |
 | `session-read.mjs` | reading a conversation off disk | ms for 1 / 8 / 24 MB |
 | `search-index.mjs` | the sidebar's content search over a library | ms for a hit and for a miss, and the files a later query reads |
 | `mirror-stream.mjs` | the main process's live answer while it streams | the ratio against joining the answer on every delta |

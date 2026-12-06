@@ -157,6 +157,25 @@ const CHECKS = [
     }
   },
   {
+    name: 'markdown-cache',
+    script: 'markdown-cache.mjs',
+    budget: 'a remount reuses every parsed answer; a first paint parses each one once',
+    baseline: '400 answers: 400 parses cold, 0 parses warm',
+    check: (data) => {
+      const cold = data.rows?.find((row) => row.label.startsWith('cold'))
+      const warm = data.rows?.find((row) => row.label.startsWith('warm'))
+      const reference = data.rows?.find((row) => row.label.startsWith('react-markdown'))
+      if (!cold || !warm || !reference) return 'a pass did not run'
+      if (cold.parses !== data.answers) return `the first paint parsed ${cold.parses} of ${data.answers}`
+      if (cold.hits !== 0) return 'the first paint already had trees to reuse'
+      if (warm.parses !== 0) return `the remount parsed ${warm.parses} answers again`
+      if (warm.hits !== data.answers) return `the remount reused ${warm.hits} of ${data.answers}`
+      if (reference.parses !== data.answers) return 'react-markdown did not parse every answer'
+      if (warm.ms > cold.ms) return `the remount cost ${warm.ms} ms against the first paint's ${cold.ms} ms`
+      return null
+    }
+  },
+  {
     name: 'session-read',
     script: 'session-read.mjs',
     budget: '400 ms to read an 8 MB conversation',

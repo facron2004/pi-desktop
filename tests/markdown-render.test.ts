@@ -1,0 +1,148 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createElement, isValidElement, type ReactNode } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import {
+  getMarkdownRenderStats,
+  renderMarkdown,
+  resetMarkdownRenderCache
+} from '../src/renderer/src/lib/markdown-render'
+
+/**
+ * The pipeline has to draw exactly what `react-markdown` drew.
+ *
+ * `lib/markdown-render.ts` is that library's pipeline with the parse cached, so
+ * every difference between them is a rendering regression. The comparison is
+ * the element tree both of them return — tags, attributes and text, walked in
+ * order — with the same component objects on both sides, over a corpus of the
+ * constructs the transcript actually receives. The `node` prop is left out of
+ * the walk: both sides pass the hast node the element came from, and that tree
+ * is not what is painted.
+ */
+function paint(node: ReactNode): string {
+  if (node === null || node === undefined || node === false || node === true) return ''
+  if (typeof node === 'string' || typeof node === 'number') return JSON.stringify(String(node))
+  if (Array.isArray(node)) return `[${node.map((child) => paint(child)).join(',')}]`
+  if (!isValidElement(node)) return `?${String(node)}`
+  const { type, props } = node as { type: unknown; props: Record<string, unknown> }
+  const name =
+    typeof type === 'string'
+      ? type
+      : typeof type === 'function'
+        ? (type as { name?: string }).name || 'component'
+        : 'fragment'
+  const attributes = Object.keys(props)
+    .filter((key) => key !== 'children' && key !== 'node')
+    .sort()
+    .map((key) => {
+      const value = props[key]
+      return `${key}=${typeof value === 'function' ? 'fn' : JSON.stringify(value)}`
+    })
+    .join(',')
+  return `<${name} ${attributes}>${paint(props.children as ReactNode)}</${name}>`
+}
+const plugins = [remarkGfm]
+
+const components: Components = {
+  a: ({ href, children }) => createElement('a', { href, 'data-cls': 'link' }, children),
+  code: ({ className, children }) =>
+    createElement('code', { className, 'data-cls': 'code' }, children),
+  pre: ({ children }) => createElement('pre', { 'data-cls': 'pre' }, children),
+  table: ({ children }) => createElement('table', { 'data-cls': 'table' }, children),
+  img: ({ src, alt }) => createElement('img', { src, alt, 'data-cls': 'image' })
+}
+
+const corpus: Record<string, string> = {
+  'headings and emphasis':
+    '# Title\n\nA paragraph with **bold**, *italic* and `inline code`.\n\n## Second\n\n- one\n- two\n',
+  'ordered and nested lists':
+    '1. first\n2. second\n   - nested\n   - nested two\n3. third\n\n> a quote\n> over two lines\n',
+  table: '| left | center | right |\n| :--- | :---: | ---: |\n| a | b | c |\n| longer cell | 2 | 3 |\n',
+  'fenced code': '```ts\nconst a = 1\nconst b = 2\n```\n\nAfter the fence.\n',
+  'links and images':
+    'A [safe link](https://example.com/a?b=1) and a [relative one](./docs/a.md).\n\n[unsafe](javascript:alert(1))\n\n![alt text](https://example.com/i.png)\n',
+  'raw html': 'Before\n\n<div class="x">inside</div>\n\nAfter <b>bold html</b> inline.\n',
+  'gfm strikethrough and task list':
+    '~~struck~~ and a task list:\n\n- [x] done\n- [ ] not done\n\n- [ ] another\n',
+  'hard and soft breaks': 'line one\nline two\n\nline three  \nline four\n',
+  autolink: 'See <https://example.com> and <mailto:a@example.com>.\n',
+  'unicode and cjk': '一条中文回答，包含 `代码` 与 [链接](https://example.com/中文)。\n\n- 项目一\n- 项目二\n',
+  'empty document': '',
+  'only a fence': '```\nplain\n```\n',
+  'theoretical worst case': '`a` **b** _c_ [d](e) ![f](g) # h\n\n- i\n\n> j\n',
+  footnotes: 'A claim[^1].\n\n[^1]: The note.\n'
+}
+
+const draw = (text: string, pluginsUsed = plugins, componentsUsed = components) =>
+  paint(renderMarkdown(text, pluginsUsed, componentsUsed))
+
+const drawReference = (text: string, pluginsUsed = plugins, componentsUsed = components) =>
+  paint(
+    ReactMarkdown({ children: text, remarkPlugins: pluginsUsed, components: componentsUsed })
+  )
+
+test('the cached pipeline draws exactly what react-markdown drew', () => {
+  for (const [name, text] of Object.entries(corpus)) {
+    resetMarkdownRenderCache()
+    const painted = draw(text)
+    assert.equal(painted, drawReference(text), name)
+    if (text) assert.ok(painted.length > 10, `${name} painted nothing`)
+  }
+  // A few shapes have to be there for the comparison to mean anything.
+  assert.match(draw(corpus.table), /<table /)
+  assert.match(draw(corpus['fenced code']), /<code /)
+  assert.match(draw(corpus['links and images']), /href="https:\/\/example\.com\/a\?b=1"/)
+  // An unsafe protocol is refused by the policy on the first parse.
+  assert.match(draw(corpus['links and images']), /href=""/)
+})
+
+test('the same document is parsed once and reused', () => {
+  resetMarkdownRenderCache()
+  const first = draw(corpus.table)
+  const firstStats = getMarkdownRenderStats()
+  const second = draw(corpus.table)
+  const secondStats = getMarkdownRenderStats()
+  assert.equal(firstStats.parses, 1)
+  assert.equal(firstStats.hits, 0)
+  assert.equal(second, first, 'the second draw changed the document')
+  assert.equal(secondStats.parses, 1, 'the second draw parsed the document again')
+  assert.equal(secondStats.hits, 1)
+  assert.equal(secondStats.entries, 1)
+})
+
+test('a different plugin set is a different parse', () => {
+  resetMarkdownRenderCache()
+  const withGfm = draw(corpus.table, plugins)
+  const withoutGfm = draw(corpus.table, [])
+  assert.notEqual(withGfm, withoutGfm, 'the plugin set made no difference to the drawing')
+  assert.equal(getMarkdownRenderStats().parses, 2)
+  assert.equal(draw(corpus.table, plugins), withGfm, 'the cached draw changed with a second plugin set')
+  assert.equal(getMarkdownRenderStats().hits, 1)
+})
+
+test('a reopened transcript parses each answer once, not once per mount', () => {
+  resetMarkdownRenderCache()
+  const answers = Object.values(corpus).filter((text) => text.length > 0)
+  // The first mount: one parse each.
+  const painted = answers.map((text) => draw(text))
+  assert.equal(getMarkdownRenderStats().parses, answers.length)
+  // The remount: the same answers, drawn again from the kept trees.
+  const again = answers.map((text) => draw(text))
+  const stats = getMarkdownRenderStats()
+  assert.deepEqual(again, painted)
+  assert.equal(stats.parses, answers.length, 'the remount parsed the answers again')
+  assert.equal(stats.hits, answers.length)
+})
+
+test('a document too large to keep is drawn correctly and parsed again', () => {
+  resetMarkdownRenderCache()
+  // Over MAX_CACHEABLE_CHARS: one answer must not fill the cache.
+  const huge = `${Array.from({ length: 25_000 }, (_, index) => `- line ${index}`).join('\n')}\n`
+  assert.ok(huge.length > 200_000)
+  const first = draw(huge)
+  const second = draw(huge)
+  assert.equal(second, first)
+  assert.equal(getMarkdownRenderStats().parses, 2)
+  assert.equal(getMarkdownRenderStats().entries, 0)
+})

@@ -498,6 +498,27 @@ is gone), the time a call costs, the four formats compared with the `toLocale*`
 calls they replaced, and a settings page's rows (3 formatters and 36x for 607
 values).
 
+**A settled answer is parsed once, not once per render.** `react-markdown`
+parses inside its own render, so every re-render of a reply parsed it again — a
+reopened 400-turn conversation paid 400 parses for text that had not changed,
+and the in-thread search paid them again on every keystroke. `lib/markdown-render.ts`
+is that pipeline (`remark-parse` → the plugin set → `remark-rehype` → the
+raw-HTML/URL pass → `hast-util-to-jsx-runtime`) with one processor per plugin set
+and the hast tree **kept per (plugin set, text)**; a render after the first only
+builds elements from it. The kept tree is the post-transform one, which is
+idempotent (no `raw` nodes, only sanitised URLs), and the cache is bounded by
+answers and by their text (1 000 / 4 MB, a document over 200 000 characters is
+not kept). Do not render Markdown through `react-markdown` directly — use
+`Markdown`/`renderMarkdown` — and do not mint a plugin array per render: the
+set's identity is the cache key. Measured with `scripts/perf/markdown-cache.mjs`
+(400 answers: 330 ms and 400 parses cold, **117 ms and 0 parses** on a
+re-render, against `react-markdown`'s 318 ms and 400 parses) and in the real app
+(the 400-turn remount's long task went **331–403 → 128–150 ms**).
+`tests/markdown-render.test.ts` compares the element tree with `react-markdown`'s
+over a corpus (tables, fences, links, raw HTML, task lists, footnotes, CJK, an
+unsafe protocol) and holds the counts; `tests/ui-regressions.mjs` measures the
+painted result.
+
 **The answer's Markdown is spaced by the reply's own column, not by the shared
 `.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
 for `.assistant__text .md` only, so a reply reads as one document instead of a

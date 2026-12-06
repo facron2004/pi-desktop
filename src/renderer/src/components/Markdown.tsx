@@ -1,8 +1,8 @@
 import { createContext, Fragment, useContext, isValidElement, memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
-import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { renderMarkdown } from '../lib/markdown-render'
 import { Check, Code, Copy, Eye } from 'lucide-react'
 import { FileIcon } from './FileIcon'
 import type { InspectorRequest } from '@shared/types'
@@ -609,6 +609,27 @@ function remarkStripHtml(): (tree: MarkdownNode) => void {
 
 const REMARK_PLUGINS_STRIPPED = [remarkStripHtml, remarkGfm]
 
+type MarkdownPlugins = Parameters<typeof renderMarkdown>[1]
+
+/**
+ * The parsed document, rendered inside the boundary.
+ *
+ * `renderMarkdown` runs during this component's render, so a parser failure is
+ * caught by the same `ErrorBoundary` that catches a Markdown component's: the
+ * parse used to run inside `react-markdown`'s own render, which was inside it.
+ * `memo` keeps a parent re-render from asking for the element tree again; the
+ * parse behind it is cached separately (`lib/markdown-render.ts`).
+ */
+const MarkdownDocument = memo(function MarkdownDocument({
+  text,
+  plugins
+}: {
+  text: string
+  plugins: MarkdownPlugins
+}) {
+  return renderMarkdown(text, plugins, markdownComponents)
+})
+
 export const Markdown = memo(function Markdown({
   children,
   streaming = false,
@@ -623,24 +644,20 @@ export const Markdown = memo(function Markdown({
     if (!trimmed) return ''
     return children.toLowerCase().includes(trimmed.toLowerCase()) ? rawSearchQuery : ''
   }, [rawSearchQuery, children])
-  // The array identity is what ReactMarkdown memoises the parsed tree by, so
-  // each combination is one constant rather than a list minted per render.
+  // The plugin combinations are constants, and `renderMarkdown` keys its parsed
+  // tree on the set's identity: one parse per answer, however often the row
+  // renders again.
   const plugins = breaks
     ? REMARK_PLUGINS_BROKEN
     : stripHtml
       ? REMARK_PLUGINS_STRIPPED
       : REMARK_PLUGINS
-  const body = useMemo(
-    () => (
-      <SearchContext.Provider value={activeSearchQuery}>
-        <ImageResolverContext.Provider value={resolveImage ?? null}>
-          <ReactMarkdown remarkPlugins={plugins} components={markdownComponents}>
-            {children}
-          </ReactMarkdown>
-        </ImageResolverContext.Provider>
-      </SearchContext.Provider>
-    ),
-    [children, resolveImage, plugins, activeSearchQuery]
+  const body = (
+    <SearchContext.Provider value={activeSearchQuery}>
+      <ImageResolverContext.Provider value={resolveImage ?? null}>
+        <MarkdownDocument text={children} plugins={plugins} />
+      </ImageResolverContext.Provider>
+    </SearchContext.Provider>
   )
   return (
     <ErrorBoundary inline scope="Markdown" resetKey={children}>

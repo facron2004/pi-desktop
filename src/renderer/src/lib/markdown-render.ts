@@ -1,0 +1,196 @@
+/**
+ * The one Markdown pipeline, with the parse cached per answer.
+ *
+ * `react-markdown` builds a fresh `unified` processor and parses the whole
+ * document **on every render** 鈥?its comment about array identity is the array
+ * of plugins, not a cache. A reopened conversation renders every settled answer
+ * again, so a 400-turn remount paid the parse 400 times even though none of the
+ * text had changed; typing in the in-thread search paid it again for every
+ * answer on screen on every keystroke.
+ *
+ * This module is that pipeline, once: one processor per plugin set, and the
+ * **hast tree cached per (plugin set, text)** so a re-render skips tokenizing,
+ * remark plugins and `remark-rehype`, and only turns the tree into React
+ * elements. The tree kept is the `post`-transform output of `react-markdown`
+ * itself: raw HTML is turned into text and URLs are sanitised, and both are
+ * idempotent 鈥?a second pass only sees text nodes and safe URLs.
+ *
+ * `tests/markdown-render.test.ts` compares the whole element tree with
+ * `react-markdown`'s for a corpus of documents, and
+ * `scripts/perf/markdown-cache.mjs` holds the counts in the gate.
+ */
+import { unified, type PluggableList, type Processor } from 'unified'
+import remarkParse from 'remark-parse'
+import remarkRehype from 'remark-rehype'
+import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
+import { visit } from 'unist-util-visit'
+import { urlAttributes } from 'html-url-attributes'
+import { VFile } from 'vfile'
+import type { Root } from 'hast'
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
+import type { ReactElement } from 'react'
+import type { Components } from 'react-markdown'
+
+/** How many characters of cached trees the process keeps, and how many answers. */
+const MAX_CACHED_CHARS = 4_000_000
+const MAX_CACHED_TREES = 1_000
+/** A tree this large is parsed again rather than kept: one answer must not fill the cache. */
+const MAX_CACHEABLE_CHARS = 200_000
+
+/** The mdast鈫抙ast pipeline unified's generics describe for this stack. */
+type MarkdownProcessor = Processor<Root, Root, Root, undefined, undefined>
+
+const processors = new WeakMap<PluggableList, MarkdownProcessor>()
+const trees = new Map<string, { tree: Root; chars: number }>()
+let cachedChars = 0
+let parses = 0
+let hits = 0
+
+/** The renderer pipeline's counters, for the unit tests and the perf gate. */
+export function getMarkdownRenderStats(): {
+  parses: number
+  hits: number
+  entries: number
+  chars: number
+} {
+  return { parses, hits, entries: trees.size, chars: cachedChars }
+}
+
+/** Forget every parsed tree (tests). */
+export function resetMarkdownRenderCache(): void {
+  trees.clear()
+  cachedChars = 0
+  parses = 0
+  hits = 0
+}
+
+const pluginSetIds = new WeakMap<PluggableList, number>()
+let nextPluginSetId = 0
+
+function pluginSetId(plugins: PluggableList): number {
+  let id = pluginSetIds.get(plugins)
+  if (id === undefined) {
+    id = nextPluginSetId++
+    pluginSetIds.set(plugins, id)
+  }
+  return id
+}
+
+/**
+ * The processor for one plugin set.
+ *
+ * `unified` freezes a processor on its first run, so a second run of the same
+ * processor is safe; building it once removes the plugin registration (and the
+ * extension combination `remark-gfm` makes) from every parse but the first.
+ */
+function processorFor(remarkPlugins: PluggableList): MarkdownProcessor {
+  const existing = processors.get(remarkPlugins)
+  if (existing) return existing
+  const created = unified()
+    .use(remarkParse)
+    .use(remarkPlugins)
+    // The options `react-markdown` passes: raw HTML has to survive the
+    // mdast鈫抙ast step for `post` to turn it into text.
+    .use(remarkRehype, { allowDangerousHtml: true }) as unknown as MarkdownProcessor
+  processors.set(remarkPlugins, created)
+  return created
+}
+
+/** `react-markdown`'s default URL policy, without its `encode` step. */
+function defaultUrlTransform(value: string): string {
+  const colon = value.indexOf(':')
+  const questionMark = value.indexOf('?')
+  const numberSign = value.indexOf('#')
+  const slash = value.indexOf('/')
+  if (
+    colon === -1 ||
+    (slash !== -1 && colon > slash) ||
+    (questionMark !== -1 && colon > questionMark) ||
+    (numberSign !== -1 && colon > numberSign) ||
+    /^(https?|ircs?|mailto|xmpp)$/i.test(value.slice(0, colon))
+  ) {
+    return value
+  }
+  return ''
+}
+
+/**
+ * `react-markdown`'s `post`: neutralise raw HTML, sanitise URLs, then turn the
+ * hast tree into React elements.
+ *
+ * The tree is mutated in place, which is why it is safe to cache: after the
+ * first pass there are no `raw` nodes left and every URL already went through
+ * the policy, so running it again changes nothing.
+ */
+function post(tree: Root, components: Components | undefined): ReactElement {
+  visit(tree, (node, index, parent) => {
+    if (node.type === 'raw' && parent && typeof index === 'number') {
+      parent.children[index] = { type: 'text', value: node.value }
+      return index
+    }
+    if (node.type === 'element') {
+      for (const key of Object.keys(urlAttributes)) {
+        if (!Object.hasOwn(node.properties, key)) continue
+        const test = urlAttributes[key]
+        if (test !== null && !test.includes(node.tagName)) continue
+        const value = node.properties[key]
+        node.properties[key] = defaultUrlTransform(String(value || ''))
+      }
+    }
+  })
+
+  return toJsxRuntime(tree, {
+    Fragment,
+    components,
+    ignoreInvalidStyle: true,
+    jsx,
+    jsxs,
+    passKeys: true,
+    passNode: true
+  }) as ReactElement
+}
+
+/** The hast tree for one document, parsed once and kept for the next render. */
+function treeFor(text: string, remarkPlugins: PluggableList): Root {
+  const key = `${pluginSetId(remarkPlugins)}\u0000${text}`
+  const cached = trees.get(key)
+  if (cached) {
+    // Least recently used: refresh the insertion order of the hit.
+    trees.delete(key)
+    trees.set(key, cached)
+    hits += 1
+    return cached.tree
+  }
+  const processor = processorFor(remarkPlugins)
+  const file = new VFile({ value: text })
+  const tree = processor.runSync(processor.parse(file), file) as unknown as Root
+  parses += 1
+  if (text.length <= MAX_CACHEABLE_CHARS) {
+    trees.set(key, { tree, chars: text.length })
+    cachedChars += text.length
+    while (trees.size > MAX_CACHED_TREES || cachedChars > MAX_CACHED_CHARS) {
+      const oldest = trees.keys().next().value
+      if (oldest === undefined) break
+      const entry = trees.get(oldest)
+      if (entry) cachedChars -= entry.chars
+      trees.delete(oldest)
+    }
+  }
+  return tree
+}
+
+/**
+ * Render one Markdown document.
+ *
+ * The returned elements are new every call (React needs them), but the parse
+ * behind them is paid once per (plugin set, text) for the life of the process.
+ */
+export function renderMarkdown(
+  text: string,
+  remarkPlugins: PluggableList,
+  components: Components | undefined
+): ReactElement {
+  if (!text) return post({ type: 'root', children: [] }, components)
+  return post(treeFor(text, remarkPlugins), components)
+}
+
