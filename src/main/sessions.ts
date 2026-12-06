@@ -31,7 +31,7 @@ import type {
   TokenUsageMetrics,
   Usage
 } from '@shared/types'
-import { canonicalKnownPath, canonicalSessionFile } from './pi/session-file'
+import { canonicalChildPath, canonicalKnownPath, canonicalSessionFile } from './pi/session-file'
 
 /** What the canonical-path cache holds, for diagnostics and the perf gate. */
 export { getSessionPathCacheStats } from './pi/session-file'
@@ -3796,6 +3796,15 @@ let sessionListMetaChecks = 0
 let sessionListReused = 0
 /** Folder enumerations a listing ran, for the instruments and the gate. */
 let sessionListScans = 0
+/**
+ * Session folders whose canonical path had to be resolved with a `realpath`.
+ *
+ * A folder whose name came from the root's own `readdir` and whose entry is a
+ * real directory is below the root by construction; only a link needs the
+ * resolution. A listing of real folders therefore reads **0** — a count, not a
+ * time, which is what the gate holds (`session-list`).
+ */
+let sessionListFolderRealpaths = 0
 
 /** What the kept listing holds, for diagnostics and the perf gate. */
 export function getSessionListStats(): {
@@ -3804,13 +3813,15 @@ export function getSessionListStats(): {
   metaChecks: number
   reused: number
   scans: number
+  folderRealpaths: number
 } {
   return {
     entries: sessionListSnapshot?.entries.size ?? 0,
     sweptAt: sessionListSnapshot?.sweptAt ?? 0,
     metaChecks: sessionListMetaChecks,
     reused: sessionListReused,
-    scans: sessionListScans
+    scans: sessionListScans,
+    folderRealpaths: sessionListFolderRealpaths
   }
 }
 
@@ -4026,10 +4037,13 @@ async function listProjectsInRoot(
   // Direct `.jsonl` files in the root belong to a flat custom session directory
   // (`--session-dir`, `PI_CODING_AGENT_SESSION_DIR`): they are read once and
   // bucketed by the working directory their session record names, not once per
-  // project.
+  // project. The same read proves which root names are real directories, so a
+  // project's folder costs no filesystem call of its own.
   let directMetas: ListedSession[] = []
+  let realDirs = new Map<string, string>()
   try {
     const entries = await readdir(root, { withFileTypes: true })
+    realDirs = realDirectoryNames(entries)
     const directFiles = listedFiles(root, entries.filter((e) => e.isFile() || e.isSymbolicLink()))
     if (directFiles.length > 0) {
       directMetas = await readListedMetas(directFiles, {
@@ -4057,11 +4071,10 @@ async function listProjectsInRoot(
       const targetDir = await findWorkspaceSessionDir(root, cwd)
       if (targetDir) {
         try {
-          const [entries, real] = await Promise.all([
+          const [entries, identity] = await Promise.all([
             readdir(targetDir, { withFileTypes: true }),
-            realpath(targetDir)
+            sessionFolderIdentity(realRoot, targetDir, realDirs)
           ])
-          const dirVerified = isBelowDirectory(realRoot, real)
           const files = listedFiles(targetDir, entries)
           if (files.length > 0) {
             listed.push(
@@ -4069,8 +4082,8 @@ async function listProjectsInRoot(
                 root,
                 realRoot,
                 expectedCwd: cwd,
-                dirVerified,
-                realDir: dirVerified ? real : undefined,
+                dirVerified: identity.verified,
+                realDir: identity.verified ? identity.real : undefined,
                 reuse
               }))
             )
@@ -4122,6 +4135,10 @@ async function readListedMetas(
   }
 ): Promise<ListedSession[]> {
   const { root, realRoot, expectedCwd, dirVerified = false, realDir, reuse, onFresh } = options
+  // The folder's canonical form is resolved once: every file in it is a child of
+  // that path, and `canonicalKnownPath` on each child would resolve, parse and
+  // normalise the whole path again (54 ms for a 6 000-file listing).
+  const canonicalDir = realDir !== undefined ? canonicalKnownPath(realDir) : undefined
   // One file is one conversation. A link and its target share a canonical key
   // — the link's key is the resolved target — so the listing collapses them
   // to one row, and the real file has to be the name it keeps: `readdir`
@@ -4137,14 +4154,18 @@ async function readListedMetas(
       const index = next++
       const entry = ordered[index]!
       // The folder was resolved and checked below the root, and every name
-      // came from its own `readdir`: the canonical key of `realDir/name` is
-      // the name, written the way `canonicalSessionFile` would write it. No
-      // `realpath` is needed to know that, and a cold listing is mostly
-      // `realpath`s. A link is the exception — the walk proved the folder,
-      // not what the link points at — so it keeps the full gate, and its key
-      // is resolved the slow way, exactly as it was before.
-      const fast = dirVerified && realDir !== undefined && !entry.link
-      const key = fast ? canonicalKnownPath(path.join(realDir, path.basename(entry.file))) : undefined
+      // came from its own `readdir`: the canonical key of `canonicalDir/name`
+      // is the name, written the way `canonicalSessionFile` would write it. No
+      // `realpath` is needed to know that, and no per-file path formatting
+      // either — the folder's canonical form was computed once above. A link is
+      // the exception — the walk proved the folder, not what the link points
+      // at — so it keeps the full gate, and its key is resolved the slow way,
+      // exactly as it was before.
+      const key =
+        dirVerified && canonicalDir !== undefined && !entry.link
+          ? canonicalChildPath(canonicalDir, path.basename(entry.file))
+          : undefined
+      const fast = key !== undefined
       const kept =
         reuse && key !== undefined && !reuse.dirty.has(key) ? reuse.entries.get(key) : undefined
       let meta: SessionMeta | null
@@ -4169,6 +4190,58 @@ async function readListedMetas(
   const workerCount = Math.min(MAX_CONCURRENT_SESSION_META_READS, ordered.length)
   await Promise.all(Array.from({ length: workerCount }, () => worker()))
   return listed.filter((entry): entry is ListedSession => entry !== null)
+}
+
+/**
+ * The canonical path of a session folder, and whether the walk may trust it.
+ *
+ * A folder whose name came from the session root's own `readdir` and whose
+ * dirent said `isDirectory()` (a link is not one) is a real directory below the
+ * root by construction: no `realpath` is needed to know that. `knownRealDirs`
+ * carries exactly those names, so the ordinary folder costs no filesystem call
+ * at all; on Windows a `realpath` opens the folder
+ * (`GetFinalPathNameByHandle`), which made it the most expensive call a listing
+ * used to make once per project. A link (or an entry that is not a directory)
+ * keeps the full check — the root's proof says nothing about what a link points
+ * at — so it is resolved and compared against the root.
+ */
+async function sessionFolderIdentity(
+  realRoot: string,
+  dirPath: string,
+  knownRealDirs?: ReadonlyMap<string, string>
+): Promise<{ verified: boolean; real: string | undefined }> {
+  if (knownRealDirs) {
+    const name = knownRealDirs.get(path.basename(dirPath).toLowerCase())
+    if (name !== undefined) return { verified: true, real: path.join(realRoot, name) }
+  }
+  try {
+    const stats = await lstat(dirPath)
+    if (stats.isDirectory() && !stats.isSymbolicLink()) {
+      return { verified: true, real: path.join(realRoot, path.basename(dirPath)) }
+    }
+  } catch {
+    return { verified: false, real: undefined }
+  }
+  sessionListFolderRealpaths += 1
+  try {
+    const real = await realpath(dirPath)
+    return { verified: isBelowDirectory(realRoot, real), real }
+  } catch {
+    return { verified: false, real: undefined }
+  }
+}
+
+/** The root's real directories by lowercased name, from its own `readdir`. */
+function realDirectoryNames(
+  entries: readonly { name: string; isDirectory(): boolean }[]
+): Map<string, string> {
+  const dirs = new Map<string, string>()
+  for (const entry of entries) {
+    if (entry.isDirectory() && entry.name !== SIDE_CHAT_DIR_NAME) {
+      dirs.set(entry.name.toLowerCase(), entry.name)
+    }
+  }
+  return dirs
 }
 
 async function listSessionsInRoot(
@@ -4208,18 +4281,23 @@ async function listSessionsInRoot(
       }
     }
 
+    // The root's own entries are read first: the dirents prove which names are
+    // real directories (a link is not `isDirectory()`), so the project's folder
+    // needs no `stat` or `realpath` of its own, and the flat `.jsonl` files
+    // sitting in the root come from the same read.
+    const rootEntries = await readdir(root, { withFileTypes: true }).catch(() => [])
+    const realDirs = realDirectoryNames(rootEntries)
+
     const targetDir = await findWorkspaceSessionDir(root, cwd)
     if (targetDir) {
       let files: ListedFile[]
       let dirVerified = false
       let dirReal: string | undefined
       try {
-        const [entries, real] = await Promise.all([
-          readdir(targetDir, { withFileTypes: true }),
-          realpath(targetDir)
-        ])
-        dirVerified = isBelowDirectory(realRoot, real)
-        dirReal = dirVerified ? real : undefined
+        const entries = await readdir(targetDir, { withFileTypes: true })
+        const identity = await sessionFolderIdentity(realRoot, targetDir, realDirs)
+        dirVerified = identity.verified
+        dirReal = identity.verified ? identity.real : undefined
         files = listedFiles(targetDir, entries)
       } catch {
         files = []
@@ -4227,13 +4305,10 @@ async function listSessionsInRoot(
       if (files.length > 0) appendMetas(await readMetas(files, cwd, dirVerified, dirReal))
     }
 
-    let directFiles: ListedFile[]
-    try {
-      const entries = await readdir(root, { withFileTypes: true })
-      directFiles = listedFiles(root, entries.filter((e) => e.isFile() || e.isSymbolicLink()))
-    } catch {
-      directFiles = []
-    }
+    const directFiles = listedFiles(
+      root,
+      rootEntries.filter((entry) => entry.isFile() || entry.isSymbolicLink())
+    )
     if (directFiles.length > 0) appendMetas(await readMetas(directFiles, cwd, true, realRoot))
   } else {
     // Global listing across all workspaces. Directories are independent, so
@@ -4255,20 +4330,18 @@ async function listSessionsInRoot(
     const readDirectory = async (dir: string): Promise<ListedSession[]> => {
       const dirPath = path.join(root, dir)
       let files: ListedFile[]
-      let dirVerified: boolean
-      let dirReal: string | undefined
       try {
-        const [entries, real] = await Promise.all([
-          readdir(dirPath, { withFileTypes: true }),
-          realpath(dirPath)
-        ])
-        dirVerified = isBelowDirectory(realRoot, real)
-        dirReal = dirVerified ? real : undefined
-        files = listedFiles(dirPath, entries)
+        // The name came from the root's own `readdir` and its dirent said
+        // `isDirectory()` — a link is not one — so the folder is a real
+        // directory below the root by construction: it is enumerated without a
+        // `stat` or a `realpath` of its own. (On Windows a `realpath` opens the
+        // folder, and it was the most expensive call a warm listing made once
+        // per project.)
+        files = listedFiles(dirPath, await readdir(dirPath, { withFileTypes: true }))
       } catch {
         return []
       }
-      return await readMetas(files, undefined, dirVerified, dirReal)
+      return await readMetas(files, undefined, true, path.join(realRoot, dir))
     }
 
     const perDirectory: ListedSession[][] = new Array(workspaceDirs.length)

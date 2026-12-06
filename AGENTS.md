@@ -49,12 +49,18 @@ over its RPC protocol. It does **not** reimplement the agent — it is a protoco
    `lstat` and the handle's identity — not the full gate, which cost two
    `realpath`s and a synchronous `canonicalPath` per conversation. A **link**
    inside a folder stays on the full gate, because the folder proof is not a
-   proof about what the link points at. The fast path and the counts that hold
-   it are in `docs/performance-baseline.md` (a cold listing opens each
-   conversation once and resolves no path). **One file is one conversation**: a
-   link and its target share a canonical key, so a listing keeps one row, and
-   the real file names it — the links are read after the real files, because
-   `readdir` order would otherwise decide which name the row carries.
+   proof about what the link points at. The folder's own proof is its dirent: a
+   name from the root's `readdir` that says `isDirectory()` is a real directory
+   (a link is not one), so the listing enumerates it with no `stat`/`realpath`
+   of its own, and its files are keyed as children of its canonical form —
+   computed once with `canonicalKnownPath` — rather than by formatting every file
+   path (`canonicalChildPath`). The fast path and the counts that hold it are in
+   `docs/performance-baseline.md` (a listing keys its rows from the folder it
+   enumerated: no per-file path format, no folder `realpath`). **One file is one
+   conversation**: a link and its target share a canonical key, so a listing
+   keeps one row, and the real file names it — the links are read after the real
+   files, because `readdir` order would otherwise decide which name the row
+   carries.
 9. **Read workspace files through the verified handle.** `fs:read`, text search
    and image previews use `openWorkspaceFile()` and consume its same
    `FileHandle`; never reopen a path after checking it resolves inside the workspace.

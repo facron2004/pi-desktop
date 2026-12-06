@@ -321,8 +321,8 @@ const CHECKS = [
   {
     name: 'session-list',
     script: 'session-list.mjs',
-    budget: 'a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once without resolving a path, a launch answers its first listing from the saved index, a phone project listing answers from the kept one, the home screen answers every project from one listing, and a library larger than the old cache bounds stays warm',
-    baseline: '0 files read again, 1 conversation read and 0 parsed by the refresh (12 ms at 300, 134 ms at 6 000), 1 open and 0 realpaths per conversation, 0 files parsed on the launch after the index, 0 conversations read by the phone\'s project listing against 20 for the walk, 24 project listings replaced by 1 (151–183 ms against 508–545 ms for 24 projects of 60 conversations), and 0 files or paths again at 6 000 conversations',
+    budget: 'a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and keys its rows from the folder it enumerated, a launch answers its first listing from the saved index, a phone project listing answers from the kept one, the home screen answers every project from one listing, and a library larger than the old cache bounds stays warm',
+    baseline: '0 files read again, 1 conversation read and 0 parsed by the refresh (12 ms at 300, 134 ms at 6 000), 1 open and 0 realpaths per conversation, a handful of folder paths formatted and no folder realpath resolved for 300 and 6 000 conversations, 0 files parsed on the launch after the index, 0 conversations read by the phone\'s project listing against 20 for the walk, 24 project listings replaced by 1 (151–183 ms against 508–545 ms for 24 projects of 60 conversations), and 0 files or paths again at 6 000 conversations',
     check: (data) => {
       if (data.scansAfterAppend === undefined) return 'the listing did not run'
       const read = data.scansAfterAppend - data.scansBeforeAppend
@@ -334,6 +334,22 @@ const CHECKS = [
         return `a refresh read ${data.incremental.metaChecks} conversations for one changed file`
       }
       if (data.incremental.scans !== 0) return 'the changed conversation was parsed again'
+      // Keys come from the folder each row was enumerated from: a handful of
+      // folder paths, never one path a conversation, and no folder `realpath`.
+      if (data.coldKnownPathCalls > 12) return `a cold listing formatted ${data.coldKnownPathCalls} paths`
+      if (data.coldFolderRealpaths !== 0) return `a cold listing resolved ${data.coldFolderRealpaths} folder paths`
+      if (data.incremental.knownPathCalls > 12) {
+        return `a refresh formatted ${data.incremental.knownPathCalls} paths`
+      }
+      if (data.incremental.folderRealpaths !== 0) {
+        return `a refresh resolved ${data.incremental.folderRealpaths} folder paths`
+      }
+      if (data.large.incrementalKnownPathCalls > 20) {
+        return `a refresh of ${data.large.conversations} conversations formatted ${data.large.incrementalKnownPathCalls} paths`
+      }
+      if (data.large.incrementalFolderRealpaths !== 0) {
+        return `a refresh of ${data.large.conversations} conversations resolved ${data.large.incrementalFolderRealpaths} folder paths`
+      }
       if (data.fullMetaChecks !== data.sessions) {
         return `a full walk checked ${data.fullMetaChecks} of ${data.sessions} conversations`
       }

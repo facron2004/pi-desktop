@@ -27,6 +27,7 @@ under load, which is why the gate holds counts where a count exists.
 | --- | --- | --- | --- |
 | the first listing, 6 000 conversations | 13.9 s | **0.85 s** | 16x |
 | the listing after a turn, 6 000 conversations | 13.9 s | **0.13 s** | 105x |
+| the same refresh, keying each row from its folder | 128.5 ms | **57.8 ms** | 2.2x |
 | the refresh's payload after a turn, 6 000 conversations | every row again (≈1.8 MB) | **the rows that changed** (a delta) | `tests/session-delta.test.ts` |
 | the first listing, a mature 12-conversation library | — | **2.7 ms** (1 conversation read, 11 reused) | `session-list.mjs` |
 | the Usage page, 156 conversations / 251 MB | 1.9 s | **72–93 ms** | 20x |
@@ -1360,6 +1361,42 @@ read the conversation after every settled turn. Its prompt is bounded — the
 transcript is clipped to 26 000 characters (the opening request and the newest
 turns), about 6 500 tokens — so that cost is linear in the turns, not
 quadratic, and the read it needs is cheap now.
+
+### A listing keys its rows from the folder it enumerated
+
+The refresh walks the project folders (the contract above) and answers its rows
+from the kept listing — but every row still needed its canonical key, and that
+went through `canonicalKnownPath`, which resolves, parses and normalises a whole
+path per file. The key of a file directly inside a folder is the folder's
+canonical form plus the name, so the folder's is computed **once** and each file
+is one join and a case fold (`canonicalChildPath`). On the same machine, 6 000
+keys cost **54.2 ms** through the full formatter against **2.3 ms** as children.
+
+The folder's own identity needed a `realpath` per project too. It does not: the
+name came from the session root's own `readdir`, and a dirent that says
+`isDirectory()` is a real directory — a link is not one — so the folder is below
+the root by construction. A link (or a name that is not a directory) keeps the
+full check, resolved and compared against the root, exactly as before.
+
+| 6 000 conversations / 10 folders, alternating A/B in one process | before | after |
+| --- | --- | --- |
+| the refresh for one changed file, median of 8 | 128.5 ms | **57.8 ms** |
+| path formats, per file | **6 000** | **10** (one a folder) |
+| folder `realpath`s | **10** | **0** |
+| rows | 6 000 | **the same 6 000** |
+
+**2.2x** on the main-process stall after every settled turn in a large library,
+and the same shape makes a cold listing's keys proportional to folders instead of
+conversations. The project page and `resolveSession` still pay one folder check
+each, because they never read the root's own listing.
+
+Instrument: `scripts/perf/session-list.mjs`. The gate holds the **counts**: no
+per-file path formats (a handful of folder paths) and no folder `realpath` at 300
+or 6 000 conversations, with the same 1 conversation read and the same rows. The
+counts do not move with the runner's load. `tests/sessions-cache.test.ts` holds
+the child key against `canonicalKnownPath` on filesystem roots, nested folders
+and names whose case differs, a cold and a warm listing's format count, and that
+a session folder that is a link out of the root is still refused.
 
 ### The phone's listings are the same refresh
 

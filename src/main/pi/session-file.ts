@@ -22,6 +22,8 @@ const PATH_IDENTITY_CACHE_BYTES = 8 * 1024 * 1024
 let canonicalMisses = 0
 /** How many resolutions blocked the main thread on `lstatSync`/`realpathSync`. */
 let syncResolutions = 0
+/** How often a path was formatted with `canonicalKnownPath` (a listing's per-file key). */
+let knownPathCalls = 0
 
 interface CachedPathIdentity {
   dev: bigint
@@ -112,13 +114,33 @@ export function getSessionPathCacheStats(): {
   bytes: number
   misses: number
   syncResolutions: number
+  knownPathCalls: number
 } {
   return {
     entries: canonicalCache.entries.size,
     bytes: canonicalCache.bytes,
     misses: canonicalMisses,
-    syncResolutions
+    syncResolutions,
+    knownPathCalls
   }
+}
+
+/**
+ * The canonical key of a file directly inside a directory whose canonical form
+ * is already known.
+ *
+ * `canonicalKnownPath` resolves, parses and normalises the whole path on every
+ * call — 54 ms for the 6 000 files of one listing on the instrument's machine.
+ * A listing enumerates the files of a folder it has already resolved, so the
+ * folder's canonical form is computed **once** and each child is one join and a
+ * case fold: the same string `canonicalKnownPath` would return for the same
+ * file, at a fortieth of the cost. `tests/sessions-cache.test.ts` compares the
+ * two on filesystem roots, ordinary folders and names whose case differs.
+ */
+export function canonicalChildPath(canonicalDir: string, name: string): string {
+  const base = canonicalDir.endsWith('/') ? canonicalDir : `${canonicalDir}/`
+  const combined = `${base}${name}`
+  return process.platform === 'win32' ? combined.toLowerCase() : combined
 }
 
 /**
@@ -134,6 +156,7 @@ export function getSessionPathCacheStats(): {
  * form, so the two spellings have to agree exactly.
  */
 export function canonicalKnownPath(file: string): string {
+  knownPathCalls += 1
   const resolved = path.resolve(file)
   const slashNormalized = resolved.replace(/\\/g, '/')
   const normalizedRoot = path.parse(resolved).root.replace(/\\/g, '/')

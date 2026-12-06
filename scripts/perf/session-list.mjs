@@ -128,9 +128,14 @@ const time = async (task) => {
   return Number(process.hrtime.bigint() - started) / 1e6
 }
 
-const coldBefore = { verification: getSessionVerificationStats(), paths: getSessionPathCacheStats() }
+const coldBefore = { verification: getSessionVerificationStats(), paths: getSessionPathCacheStats(), list: getSessionListStats() }
 const cold = await time(() => listSessions(undefined, library))
-const coldAfter = { verification: getSessionVerificationStats(), paths: getSessionPathCacheStats() }
+const coldAfter = { verification: getSessionVerificationStats(), paths: getSessionPathCacheStats(), list: getSessionListStats() }
+// A listing keys each row from the folder it enumerated: these two counts say it
+// formats a handful of folder paths rather than one per conversation, and that
+// none of its folders needed a `realpath`.
+const coldKnownPathCalls = coldAfter.paths.knownPathCalls - coldBefore.paths.knownPathCalls
+const coldFolderRealpaths = coldAfter.list.folderRealpaths - coldBefore.list.folderRealpaths
 const warmBefore = getSessionVerificationStats()
 const warm = await time(() => listSessions(undefined, library))
 const warmAfter = getSessionVerificationStats()
@@ -171,18 +176,29 @@ appendFileSync(
   }) + '\n',
   'utf8'
 )
-const incrementalBefore = { list: getSessionListStats(), meta: getSessionMetaCacheStats() }
+const incrementalBefore = {
+  list: getSessionListStats(),
+  meta: getSessionMetaCacheStats(),
+  paths: getSessionPathCacheStats()
+}
 const incrementalStarted = process.hrtime.bigint()
 const incrementalList = await listSessions(undefined, library, { changed: [active] })
 const incrementalMs = Number(process.hrtime.bigint() - incrementalStarted) / 1e6
-const incrementalAfter = { list: getSessionListStats(), meta: getSessionMetaCacheStats() }
+const incrementalAfter = {
+  list: getSessionListStats(),
+  meta: getSessionMetaCacheStats(),
+  paths: getSessionPathCacheStats()
+}
 const incremental = {
   ms: Math.round(incrementalMs),
   metaChecks: incrementalAfter.list.metaChecks - incrementalBefore.list.metaChecks,
   reused: incrementalAfter.list.reused - incrementalBefore.list.reused,
   scans: incrementalAfter.meta.scans - incrementalBefore.meta.scans,
   listed: incrementalList.length,
-  changedMessageCount: incrementalList.find((meta) => meta.file === active)?.messageCount
+  changedMessageCount: incrementalList.find((meta) => meta.file === active)?.messageCount,
+  knownPathCalls: incrementalAfter.paths.knownPathCalls - incrementalBefore.paths.knownPathCalls,
+  folderRealpaths:
+    incrementalAfter.list.folderRealpaths - incrementalBefore.list.folderRealpaths
 }
 
 // A caller that cannot say what changed (a rename, a project switch) still
@@ -419,14 +435,23 @@ appendFileSync(
   }) + '\n',
   'utf8'
 )
-const largeIncrementalBefore = { list: getSessionListStats(), meta: getSessionMetaCacheStats() }
+const largeIncrementalBefore = {
+  list: getSessionListStats(),
+  meta: getSessionMetaCacheStats(),
+  paths: getSessionPathCacheStats()
+}
 const largeIncrementalStarted = process.hrtime.bigint()
 const largeIncrementalList = await listSessions(undefined, largeLibrary, { changed: [largeActive] })
 const largeIncrementalMs = Number(process.hrtime.bigint() - largeIncrementalStarted) / 1e6
-const largeIncrementalAfter = { list: getSessionListStats(), meta: getSessionMetaCacheStats() }
+const largeIncrementalAfter = {
+  list: getSessionListStats(),
+  meta: getSessionMetaCacheStats(),
+  paths: getSessionPathCacheStats()
+}
 
 const large = {
   conversations: LARGE_COUNT,
+  folders: LARGE_DIRS,
   coldMs: Math.round(largeCold),
   warmMs: Math.round(largeWarm),
   incrementalMs: Math.round(largeIncrementalMs),
@@ -436,6 +461,10 @@ const large = {
   incrementalListed: largeIncrementalList.length,
   incrementalFolderScans:
     largeIncrementalAfter.list.scans - largeIncrementalBefore.list.scans,
+  incrementalKnownPathCalls:
+    largeIncrementalAfter.paths.knownPathCalls - largeIncrementalBefore.paths.knownPathCalls,
+  incrementalFolderRealpaths:
+    largeIncrementalAfter.list.folderRealpaths - largeIncrementalBefore.list.folderRealpaths,
   indexedMs: Math.round(largeIndexed),
   indexedBytes: largeSnapshotBytes,
   indexedScans: largeSnapshotAfter.meta.scans - largeSnapshotBefore.meta.scans,
@@ -544,6 +573,8 @@ console.log(
     coldPathVerifications:
       coldAfter.verification.pathVerifications - coldBefore.verification.pathVerifications,
     coldSyncResolutions: coldAfter.paths.syncResolutions - coldBefore.paths.syncResolutions,
+    coldKnownPathCalls,
+    coldFolderRealpaths,
     warmOpens: warmAfter.fileOpens - warmBefore.fileOpens,
     incremental,
     fullMetaChecks,
@@ -581,6 +612,30 @@ assert.equal(
   'a cold listing must not resolve a path synchronously on the main thread'
 )
 assert.equal(warmAfter.fileOpens - warmBefore.fileOpens, 0, 'a warm listing must open no file')
+
+/**
+ * A listing keys its rows from the folder it enumerated.
+ *
+ * Counts, not times: a 300-conversation listing (3 folders) formats a handful of
+ * folder paths, never one per conversation, and none of its folders needed a
+ * `realpath` — the root's own `readdir` is the proof. A revert to
+ * `canonicalKnownPath` per file shows up as ~one call a conversation, and a
+ * revert to a folder `realpath` as ~one per project.
+ */
+assert.ok(
+  coldKnownPathCalls <= 12,
+  `a cold listing formatted ${coldKnownPathCalls} paths for ${COUNT} conversations`
+)
+assert.equal(coldFolderRealpaths, 0, `a cold listing resolved ${coldFolderRealpaths} folder paths`)
+assert.ok(
+  incremental.knownPathCalls <= 12,
+  `a refresh formatted ${incremental.knownPathCalls} paths for ${COUNT} conversations`
+)
+assert.equal(
+  incremental.folderRealpaths,
+  0,
+  `a refresh resolved ${incremental.folderRealpaths} folder paths`
+)
 
 /**
  * A refresh that names the one conversation it knows changed reads one.
@@ -711,6 +766,18 @@ assert.equal(
   large.incrementalFolderScans,
   1,
   `a refresh enumerated the project folders ${large.incrementalFolderScans} times`
+)
+// A count, not a time: one folder's canonical form per folder, never one path
+// a conversation. The refresh walks every root (the small fixture and the 6 000
+// one), so the bound is its folders plus the other root's.
+assert.ok(
+  large.incrementalKnownPathCalls <= 20,
+  `a refresh of ${LARGE_COUNT} conversations formatted ${large.incrementalKnownPathCalls} paths`
+)
+assert.equal(
+  large.incrementalFolderRealpaths,
+  0,
+  `a refresh of ${LARGE_COUNT} conversations resolved ${large.incrementalFolderRealpaths} folder paths`
 )
 console.log(
   `[session-list] PASS a listing after a turn extends the metadata instead of reading the file ` +

@@ -49,7 +49,7 @@ import {
   searchSessions,
   truncateHydratedToolOutputs
 } from '../src/main/sessions'
-import { canonicalKnownPath, canonicalSessionFile } from '../src/main/pi/session-file'
+import { canonicalChildPath, canonicalKnownPath, canonicalSessionFile } from '../src/main/pi/session-file'
 import {
   EXTERNAL_CONTEXT_CHECKED_ENTRY,
   EXTERNAL_CONTEXT_CLASSIFICATION_VERSION,
@@ -3994,4 +3994,99 @@ test('one listing answers several projects, and a warm one reads no file', async
   assert.deepEqual(missing, [])
   // No projects at all is an empty answer, not a walk.
   assert.deepEqual(await listSessionsForProjects([]), [])
+})
+
+/**
+ * A listing's row keys come from the folder it enumerated, not from formatting
+ * every path again.
+ *
+ * `canonicalKnownPath` resolves, parses and normalises a whole path — 54 ms for
+ * the 6 000 files of one listing — so the listing computes the folder's
+ * canonical form once and each file is a child of it. The two must produce the
+ * same string, or a row would be keyed differently from the one a look-up
+ * writes.
+ */
+test('a child key is exactly the path the full formatter would return', () => {
+  const folder = path.join(tmpdir(), 'pi-child-key', '--C--proj--')
+  const folders = [folder, path.join(folder, 'nested'), path.parse(tmpdir()).root]
+  const names = ['s.jsonl', 'Session.JSONL', 'a b.jsonl', '日本語.jsonl']
+  for (const dir of folders) {
+    const canonicalDir = canonicalKnownPath(dir)
+    for (const name of names) {
+      assert.equal(
+        canonicalChildPath(canonicalDir, name),
+        canonicalKnownPath(path.join(dir, name)),
+        `${dir} + ${name}`
+      )
+    }
+  }
+})
+
+test('a listing keys its rows from the folder, not one path at a time', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-known-paths-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/known-paths'))
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  for (let index = 0; index < 60; index += 1) {
+    writeCacheTestSession(path.join(workspace, `k-${index}.jsonl`), 'C:/known-paths', [['q', 'a']])
+  }
+
+  const coldBefore = getSessionPathCacheStats().knownPathCalls
+  assert.equal((await listSessions()).length, 60)
+  const coldCalls = getSessionPathCacheStats().knownPathCalls - coldBefore
+  assert.ok(coldCalls <= 4, `a cold listing formatted ${coldCalls} paths for 60 conversations`)
+
+  const warmBefore = getSessionPathCacheStats().knownPathCalls
+  const refreshed = await listSessions(undefined, undefined, {
+    changed: [path.join(workspace, 'k-0.jsonl')]
+  })
+  const warmCalls = getSessionPathCacheStats().knownPathCalls - warmBefore
+  assert.equal(refreshed.length, 60)
+  assert.ok(warmCalls <= 4, `a refresh formatted ${warmCalls} paths for 60 conversations`)
+})
+
+test('a session folder that is a link keeps the full gate and is not listed', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-folder-link-'))
+  const root = path.join(parent, 'sessions')
+  const outside = path.join(parent, 'outside')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(root, { recursive: true })
+  mkdirSync(outside, { recursive: true })
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  writeCacheTestSession(path.join(outside, 'escaped.jsonl'), 'C:/folder-link', [['q', 'a']])
+  const linkPath = path.join(root, encodeWorkspaceDir('C:/folder-link'))
+  try {
+    symlinkSync(outside, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+      t.skip(`directory links are unavailable (${code})`)
+      return
+    }
+    throw error
+  }
+
+  const before = getSessionListStats().folderRealpaths
+  const listed = await listSessions('C:/folder-link')
+  assert.deepEqual(listed, [], 'a folder link out of the root must not be listed')
+  assert.ok(
+    getSessionListStats().folderRealpaths - before >= 1,
+    'a folder link must keep the full check'
+  )
 })
