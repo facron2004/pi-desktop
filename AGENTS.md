@@ -779,16 +779,24 @@ that stop along with the focus. `output/audit/check-rail-tabs.mjs` measures it
 and `tests/session-rail.test.ts` pins the structure.
 
 **A folded history opens in one action, one page per frame.** The history row
-carries *Up N messages* — one 20-turn page, unchanged — and *Load all*, which
-walks the fold to zero with the same `HISTORY_PAGE_TURNS` per step and waits
-two animation frames between steps so React commits and the browser paints
-each page. Mounting 400 turns in one commit blocks the renderer for about a
-second (measured); the chain keeps every frame short and lets the row's count
-fall visibly. A session change or unmount cancels it through
-`loadAllHistoryToken`, because the chain writes the view state of the session
-it started in. Both controls disable while it runs and the row carries
-`aria-busy`; opening a hit or a jump still uses `expandHistory`, which writes
-zero at once because the reader is waiting for one specific turn.
+carries *Up N messages* — one `HISTORY_PAGE_TURNS` (20) page, unchanged — and
+*Load all*, which walks the fold to zero with `LOAD_ALL_PAGE_TURNS` (40) per
+step and **one** animation frame between steps. A step's cost is mostly fixed —
+a frame, plus reconciling the turns that are already mounted — so the walk
+costs `steps × fixed`, and the second frame per step the chain used to wait was
+belt-and-braces: React flushes a state update written inside a
+`requestAnimationFrame` callback before that frame paints. One commit for the
+whole history would freeze for about the same total (457 ms of long task at 400
+turns, 1 262 ms at 800, measured), so the chain keeps every frame short instead;
+at 40 turns and one frame it measures **448–465 ms for 400 turns and
+1 058–1 175 ms for 800** (`output/audit/probe-load-all.mjs`; the readings repeat
+within 1 % once the machine has settled — taken straight after a build they
+swing by 2x, which is what made an earlier attempt look worthless). A session
+change or unmount cancels the walk through `loadAllHistoryToken`, because the
+chain writes the view state of the session it started in. Both controls disable
+while it runs and the row carries `aria-busy`; opening a hit or a jump still
+uses `expandHistory`, which writes zero at once because the reader is waiting
+for one specific turn.
 
 Tests: `npm test` runs the reducer unit tests (`tests/thread.test.ts`,
 against the real RPC event shapes), `npm run test:e2e` spawns the bundled

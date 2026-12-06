@@ -45,6 +45,11 @@ import '../styles/conversation-stream.css'
 const VISIBLE_RECENT_TURNS = 3
 const MIN_HIDDEN_MESSAGES = 12
 const HISTORY_PAGE_TURNS = 20
+/**
+ * The page *Load all* walks with — twice the fold's, because a step's fixed
+ * cost (a frame, and reconciling what is already mounted) is paid per step.
+ */
+const LOAD_ALL_PAGE_TURNS = HISTORY_PAGE_TURNS * 2
 const SEARCH_INDEX_REFRESH_MS = 120
 const MAX_SEARCH_HITS = 50
 type SessionTurn = Turn & { user: UserItem }
@@ -494,9 +499,9 @@ export const Thread = memo(function Thread() {
         setLoadingAllHistory(false)
         return
       }
-      writeHistoryFirstVisibleTurn(key, Math.max(0, current - HISTORY_PAGE_TURNS))
+      writeHistoryFirstVisibleTurn(key, Math.max(0, current - LOAD_ALL_PAGE_TURNS))
       setHistoryViewVersion((version) => version + 1)
-      requestAnimationFrame(() => requestAnimationFrame(step))
+      requestAnimationFrame(step)
     }
     requestAnimationFrame(step)
   }, [sessionKey])

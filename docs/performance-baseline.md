@@ -462,18 +462,17 @@ A synthetic 400-turn conversation (1600 items) in the real app:
 | cold open | 216 ms |
 | hydrate over the bridge | 62 ms |
 | reveal the whole history (20 clicks) | 2756 ms |
+| *Load all* (one action) | **448–465 ms** (835 before; 3 269 on a loaded machine) |
 | leave and come back | **150–367 ms** (730–743 ms before the clock cache; 365–442 ms before the parse cache, whose long task went 331–403 → 128–150 ms) |
 | DOM nodes with the history open | 15 201 |
 | jump to the top of the document | 9–12 ms |
 | JS heap | 43–58 MB |
 
-The cost of the return is React creating the nodes, not layout: `.turn` already
-carries `content-visibility: auto`. It is not the Markdown either: parsing the
-400 settled answers through react-markdown costs **149 ms** of the 730 (0.37 ms
-each), so keeping the parsed answers would buy a fifth of the mount and leave
-the rest — React's own node creation — where it is. Moving that would mean a
-windowed transcript, and the transcript is a projection of the events (the
-fold already keeps the first view at 121 nodes).
+The cost of the return is React creating the nodes and the browser laying them
+out, not Markdown: the settled answers' parses are kept (one hast tree per
+answer, above), and the long task fell by the parse's share. `.turn` still
+carries `content-visibility: auto`, which is what keeps the layout of an
+offscreen turn off the frame.
 
 **The node counts are the gate.** A remount that takes 730 ms is a consequence
 of 15 201 DOM nodes, and node counts do not move with the runner's load — so
@@ -484,6 +483,35 @@ nodes (it costs 38). The first catches a broken fold, the second a turn that
 got heavier. The gate runs in the `ui` CI job, which already builds the app.
 
 Instrument: `scripts/perf/long-session.mjs`.
+
+### *Load all* walks a page per frame, and the page is 40 turns
+
+The history row's *Load all* cannot mount 400 turns in one commit: that is the
+true cost of the mount and it is a freeze (**457 ms** of long task at 400 turns,
+**1 262 ms** at 800 — measured by `output/audit/probe-load-all.mjs`). So the
+chain mounts a page, waits a frame, and repeats.
+
+What a step costs is mostly **fixed**: one frame, plus reconciling the turns
+that are already mounted. The walk therefore costs `steps × fixed`, and the two
+levers are the page size and the number of frames waited. Both used to be at
+their smallest: 20 turns (the fold's page) and **two** frames — the second was
+belt-and-braces, because React flushes the state update written inside a
+`requestAnimationFrame` callback before that frame paints. A 40-turn page and
+one frame per step:
+
+| *Load all*, the chain's wall | before (20 turns, two frames) | after (40 turns, one frame) |
+| --- | --- | --- |
+| 400 turns (20 → 10 steps) | 835–838 ms | **448–465 ms** |
+| 800 turns (40 → 20 steps) | 1 963–1 987 ms | **1 058–1 175 ms** |
+| long tasks during the walk | none | none (four to nine frames over 50 ms at 800 turns) |
+
+The readings repeat within 1 % once the machine has settled; taken straight
+after a build they swing by 2x, which is what made an earlier round's
+alternatives look worthless. A long animation frame reported the walk's time as
+almost no script: the fixed cost is the frame, not JavaScript. The 400-turn
+number is also what a *single* commit would freeze for, so the chain at this
+page size costs about the same total as the one commit and keeps every frame
+short.
 
 ### Memory across several conversations
 
@@ -1802,21 +1830,6 @@ was measured once, on an otherwise busy machine where noted.
   work itself, and only for the expanded case a reader reached through *Load
   all*: a page-per-frame mount would split the remaining task but lengthen the
   wall time of a mount nobody watches.
-- **The *Load all* chain is quadratic in the list it re-renders.** Every step
-  re-renders every mounted turn, so the walk costs `pages × turns`: with the
-  fold's 20-turn page it measured **786 ms for 400 turns and 3 269 ms for 800**
-  (`output/audit/probe-load-all.mjs`), with no long task in either — the page is
-  short, the count adds up. The obvious alternatives both lose: one commit for
-  the whole history measured **562 ms with a 457 ms long task** at 400 turns and
-  **1 631 ms with a 1 262 ms long task** at 800 (a single commit is the true
-  cost of mounting that many turns, and it is a freeze), while a 1-frame wait
-  and an 80-turn page each measured no better than the 2-frame 20-turn walk on
-  this machine (its readings swing by 2x between runs, so treat the shapes as
-  the finding). The shape of a fix is a list that does not re-render what it
-  already mounted: pages anchored at the end of the conversation and memoised,
-  with the ordinals a turn's duration is looked up by computed from its position
-  in the whole conversation rather than from the visible window (which is what
-  makes today's ordinals change whenever the window grows).
 - **The memory store's per-turn prune is done; its rewrite is not** (it was
   `src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the real
   module at its caps, alternated against an empty store
