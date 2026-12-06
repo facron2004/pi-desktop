@@ -150,7 +150,12 @@ test('#79-3: HoverTip rejects zero-sized/unrendered hosts, watches body disconne
   const hoverTip = read('src/renderer/src/components/HoverTip.tsx')
   assert.match(hoverTip, /currentHost\.getClientRects\(\)\.length === 0/)
   assert.match(hoverTip, /rect\.width === 0 && rect\.height === 0/)
-  assert.match(hoverTip, /disconnectObserver\.observe\(document\.body, \{ childList: true, subtree: true \}\)/)
+  // The body observer may watch more than the tree (the attributes that hide a
+  // host), but it must still watch the tree.
+  assert.match(
+    hoverTip,
+    /disconnectObserver\.observe\(document\.body, \{[\s\S]{0,160}?childList: true,[\s\S]{0,160}?subtree: true/
+  )
   assert.match(hoverTip, /const onPointerMove = \(event: PointerEvent\) => \{[\s\S]{0,200}?!host\.isConnected/)
   assert.match(hoverTip, /const onScroll = \(\) => \{[\s\S]{0,200}?if \(state\.host\) release\(state\.host\)/)
 })

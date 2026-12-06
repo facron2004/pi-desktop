@@ -373,6 +373,42 @@ child, then 40 updates of a growing reply, with the row reuse and without it.
 `tests/subagents.test.ts` holds the same outcome through `projectReusableItems`
 and `buildTurns`, including that an edited row is never served from the cache.
 
+### A pointer move over a tooltip host does not force layout
+
+`HoverTip` answers a native `title` with its own bubble, and its `onPointerMove`
+asked `host.getClientRects()` to notice a host that had gone. That call runs a
+synchronous reflow: on a layout-dirty document — a streamed transcript is dirty
+every frame — it is the browser's style and layout pass, run inside a pointer
+event.
+
+`output/audit/probe-tip-cost.mjs` drives the real app: it opens a 40-turn
+transcript, engages a title host with a `pointerover`, then dispatches 120
+`pointermove` events while toggling the scroll container's padding so every
+move sits on a dirty layout. It counts `getClientRects` calls and times each
+dispatch:
+
+| 120 dispatched pointer moves, layout dirty | before | after |
+| --- | --- | --- |
+| `getClientRects` calls from the handler | **120** | **0** |
+| median per move | **0.8 ms** | **0 ms** |
+| p95 / max per move | 1.8 / 3.1 ms | **0.1 / 0.2 ms** |
+
+The handler reads `isConnected` — a flag — and only updates the cursor now. The
+box check belongs to the frame path (the body `MutationObserver` that coalesces
+to one rAF), and that observer now also watches the `class`/`style`/`hidden`
+attributes: Chromium drops `pointerout` when a hovered node or its ancestor is
+hidden that way, so without the attribute watch a tip could outlive its host
+(the probe checks this: hiding the shell's root by style still dismisses the tip
+within a frame).
+
+`checkVisibility()` is **not** a cheap substitute for the rect check: it
+measured **0.5–1.1 ms** per call on a dirty document in the same probe — it
+resolves style to answer, i.e. the same reflow.
+
+`tests/hover-tip.test.ts` holds the contract without a browser: the pointer-move
+handler reads the flag and never calls `getClientRects`, the frame path watches
+the hiding attributes, and it keeps its box check.
+
 ## Long conversations
 
 A synthetic 400-turn conversation (1600 items) in the real app:
@@ -1717,13 +1753,6 @@ was measured once, on an otherwise busy machine where noted.
   re-combining the extension list on every parse: **78 ms**), `applyScroll`'s
   forced layout (**84 ms**), the DOM (`setAttribute` 50 ms, `appendChild` 21 ms)
   and ~430 ms charged to `(program)`.
-- **`HoverTip` forces style and layout on every pointer move.** `onPointerMove`
-  calls `host.getClientRects()` whenever a tip host is engaged and the
-  MutationObserver's rAF path does it once per frame while streaming
-  (`src/renderer/src/components/HoverTip.tsx`, its pointer-move and observer
-  effects). Not measured in the built app; the cheap half is answering "is the
-  host still there" with `host.isConnected` on the pointer-move path and leaving
-  the rect check to the frame path.
 - **The memory store's per-turn prune is done; its rewrite is not** (it was
   `src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the real
   module at its caps, alternated against an empty store

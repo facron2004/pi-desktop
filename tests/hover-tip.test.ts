@@ -180,3 +180,39 @@ test('HoverTip fast-paths icon controls and floating tips avoid backdrop-filter'
   assert.equal(hoverCss.includes('backdrop-filter'), false)
   assert.equal(sidebarCss.includes('backdrop-filter'), false)
 })
+
+/**
+ * A pointer move never forces layout.
+ *
+ * `onPointerMove` used to ask `host.getClientRects()`, which runs a synchronous
+ * reflow — measured in the app at 0.8 ms median, 3.1 ms at the tail, per event,
+ * while a streamed transcript was layout-dirty. The flag read answers the
+ * common case; the box check belongs to the frame path, which now also has to
+ * see a host hidden by a class/style flip, because the pointer path no longer
+ * notices it synchronously.
+ */
+test('a pointer move reads a flag, and the frame path sees a host hidden by a class', () => {
+  const component = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/HoverTip.tsx'), 'utf8')
+  const start = component.indexOf('const onPointerMove')
+  const end = component.indexOf('const onPointerOut', start)
+  assert.ok(start >= 0 && end > start, 'the pointer-move handler was not found')
+  const handler = component.slice(start, end)
+  // The rule is about code: the comment above the flag read is allowed to name
+  // the call it replaced.
+  const code = handler
+    .split('\n')
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .join('\n')
+  assert.match(code, /host\.isConnected/)
+  assert.equal(code.includes('getClientRects'), false, 'a pointer move forced layout')
+  assert.match(
+    component,
+    /attributes: true,\s*\n\s*attributeFilter: \['class', 'style', 'hidden'\]/,
+    'the frame path does not watch the attributes that hide a host'
+  )
+  assert.match(
+    component,
+    /disconnectFrame[\s\S]{0,600}?getClientRects\(\)\.length === 0/,
+    'the frame path lost its box check'
+  )
+})

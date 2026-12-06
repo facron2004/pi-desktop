@@ -1459,6 +1459,23 @@ hover card, the maximized panel and the floating panel at the minimum window,
 printing `defaultPrevented` (false before, true after, for each) plus where the
 keyboard lands after the drawer closes.
 
+**A pointer move over a tooltip host never forces layout.** `HoverTip`'s
+`onPointerMove` used `host.getClientRects()` to notice a host that had gone; that
+runs a synchronous reflow per pointer event, measured on the real app at
+**0.8 ms median and 3.1 ms at the tail per move** while the transcript was
+layout-dirty (`output/audit/probe-tip-cost.mjs`, 120 dispatched moves over a
+title host). The handler reads `isConnected` — a flag — and only updates the
+cursor now; the box check belongs to the frame path, the body `MutationObserver`
+that coalesces to one rAF. That observer also watches the `class`/`style`/
+`hidden` attributes, because Chromium drops `pointerout` when a hovered node or
+its ancestor is hidden that way, so the frame path is what dismisses it. After
+the change a dispatched move costs **0** (p95 0.1 ms) and calls no
+`getClientRects`, the tip still paints, and a host hidden by a style flip is
+gone within a frame. `checkVisibility()` is **not** a cheap substitute: it
+measured 0.5–1.1 ms on a dirty document — the same reflow.
+`tests/hover-tip.test.ts` holds the handler to the flag read, the frame path to
+the attribute watch, and the frame path to its box check.
+
 **App-wide chords stay out of a single-line field.** The window handler in
 `App.tsx` only steps aside for a modal and the launcher; a project rename is
 neither, so `Ctrl+N` while renaming used to start a new chat and throw the typed
