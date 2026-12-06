@@ -12,7 +12,7 @@
 //
 // Exits non-zero with one line per violation.
 
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -38,7 +38,11 @@ const BOM = Buffer.from([0xef, 0xbb, 0xbf])
 function walk(dir, files = []) {
   for (const name of readdirSync(dir).sort()) {
     const full = path.join(dir, name)
-    const st = statSync(full)
+    // `lstat`, not `stat`: a symlinked directory is not descended. A test
+    // artifact left a link at the root once and the walk followed it until
+    // the linter stopped finishing (`/.tmp-*` fixtures create one).
+    const st = lstatSync(full)
+    if (st.isSymbolicLink()) continue
     if (st.isDirectory()) {
       if (IGNORED_DIRS.has(name)) continue
       walk(full, files)
@@ -110,6 +114,38 @@ const rules = [
       if (/readline/.test(codeWithoutComments)) {
         const line = codeWithoutComments.slice(0, codeWithoutComments.indexOf('readline')).split('\n').length
         report(file, line, 'uses readline — the Pi protocol is split on bytes in rpc-client.ts, never with readline')
+      }
+    }
+  },
+  {
+    name: 'AGENTS.md: a formatter is cached, never built per call',
+    owns: (rel) =>
+      (/^src\/renderer\/src\/.*\.(ts|tsx)$/.test(rel) || /^src\/remote\/src\/.*\.(ts|tsx)$/.test(rel)) &&
+      rel !== 'src/renderer/src/lib/intl.ts',
+    check(file, text) {
+      // `Date#toLocaleTimeString` and `Number#toLocaleString` construct an
+      // `Intl` formatter on every call (about 0.3 ms each), and a transcript or a
+      // settings page formats hundreds of values per render: a 400-turn remount
+      // spent 131 ms of its 960 inside `formatClock` for that reason alone. Every
+      // format goes through `lib/intl.ts`, which keeps one instance per locale
+      // and shape.
+      const code = text
+        .split('\n')
+        .filter((line) => !/^\s*(\/\/|\/\*|\*)/.test(line))
+        .join('\n')
+      const forbidden = [
+        'new Intl.DateTimeFormat(',
+        'new Intl.NumberFormat(',
+        '.toLocaleString(',
+        '.toLocaleDateString(',
+        '.toLocaleTimeString('
+      ]
+      for (const call of forbidden) {
+        const at = code.indexOf(call)
+        if (at < 0) continue
+        const line = code.slice(0, at).split('\n').length
+        report(file, line, `builds a formatter per call (${call}) — use lib/intl.ts`)
+        return
       }
     }
   },
