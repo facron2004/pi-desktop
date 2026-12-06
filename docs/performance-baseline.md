@@ -57,6 +57,9 @@ under load, which is why the gate holds counts where a count exists.
 | an open command log, 100 000 lines, one page | walks the whole log | **stops at the page** | 485x |
 | a streamed tight list, 1 200 items / 95 KB | 2 769 ms re-parsed | **156 ms**, tail stays one item | 18x |
 | a streamed indented code block, 800 lines | 169 ms re-parsed | **4 ms**, drawn as text | 44x |
+| the clock beside every prompt, a 400-turn conversation | a fresh `Intl.DateTimeFormat` per message (131 ms of the remount) | **3.7 us a call**, one formatter per shape | `format-clock.mjs` |
+| formatting a settings page's rows (607 values) | one formatter per value (164.7 ms) | **3 formatters, 4.5 ms** (36x) | `format-clock.mjs` |
+| one settled turn's memory bookkeeping, a full record | the rollout folder listed with a `stat` per note on every rewrite (206 stats) | **0 listings, 7 stats**; a commit's data adds **7.8 ms** (33.7 before) | `memory-store.mjs` |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
 the sections below say what each one protects and why it was built.
@@ -1543,6 +1546,61 @@ Instrument: `scripts/perf/file-search.mjs` (2 400 files: the walk, five keystrok
 and a forgotten walk). `tests/file-search.test.ts` pins the same counts, the path
 matching, the skipped directories and the cancellation record.
 
+### A clock is formatted once, not 400 times
+
+`formatClock` prints the clock beside every prompt, and it went through
+`Date#toLocaleTimeString`, which builds a fresh `Intl.DateTimeFormat` on every
+call. One costs about 0.3 ms on Windows, so a 400-turn conversation paid for it
+400 times: `probe-remount-profile.mjs` charged **131 ms of a 960 ms remount** to
+`formatClock`, and the remount itself measured **1 045–1 119 ms**
+(`probe-remount-cost.mjs`, one long task of ~1 000 ms).
+
+The locale and the options are both fixed, so `format.ts` keeps one
+`Intl.DateTimeFormat` per locale and shape and formats with that. The string is
+identical: `toLocale*` is specified as exactly this construction and format.
+
+| a 400-turn remount | before | after |
+| --- | --- | --- |
+| wall, plain remount (two runs after) | 1 061 ms | **699 and 791 ms** |
+| its long task | ~1 000 ms | **638–719 ms** |
+| `formatClock` in the CPU profile | 131 ms | not sampled |
+| one clock, isolated | 141.6 us | **3.3–3.7 us** (38–43x) |
+
+The wall-clock gain is larger than the self time attributed to the function,
+because the Intl work it drove was partly charged to `(program)`.
+
+Instrument: `scripts/perf/format-clock.mjs`. The counted pass runs first, on a
+module whose cache is still empty, so the gate's **9 formatters** are what a cold
+run really builds (one per locale and shape); a second copy of the module carries
+the timed pass, because formatting through a counting subclass is not the cost a
+real call pays (**3.7 us** against a 12 us budget). It then compares all four
+formats — `formatClock`, `formatDateTime`, `formatRelativeTime`,
+`formatDayBucket` — with the `toLocale*` calls they replaced, 56 readings across
+two languages and today / this week / this month / an older year, so a cheaper
+format cannot print something else. Removing the cache turns it red:
+**3 950 formatters, 131 us a call**.
+
+**Once the clock had a cache, the rest of the renderer wanted one too.** The
+same construction was in the memory list (one per entry — up to 300 rows), the
+date picker (two per render), the usage calendar (one per month cell), the
+scheduled-task and paired-device rows (`toLocaleString()` each), and every
+grouped number in the transcript, the log viewer and the usage panel. They all go
+through `lib/intl.ts` now: one `Intl.DateTimeFormat`/`Intl.NumberFormat` per
+locale and shape, for the whole process. Measured: **607 formatted values cost
+3 formatters and 4.5 ms, against 164.7 ms building one each (36x)**.
+
+The sweep also caught a bug the old code hid: `new Intl.DateTimeFormat(locale, {})`
+resolves to *date* fields only, while `Date#toLocaleString()` keeps the clock —
+so a scheduled task's row would have lost the time it runs at. The shape is
+spelled out, and `tests/renderer-utils.test.ts` compares every cached reading
+with the `toLocale*` call it replaced, in the default locale and in both app
+languages.
+
+`scripts/lint.mjs` keeps it that way: outside `lib/intl.ts`, a renderer or phone
+source may not call `new Intl.DateTimeFormat`/`Intl.NumberFormat` or a
+`toLocale*String` method. Adding one turns `npm run lint` red with the file and
+line.
+
 ## Open leads
 
 Measured, written down, and not taken yet — so the next round starts from a
@@ -1577,7 +1635,12 @@ was measured once, on an otherwise busy machine where noted.
   900 and the bare per-turn structure at ~550 ms; `probe-remount-profile.mjs`
   keeps a V8 CPU profile of the same task. The shape of a fix is a windowed
   transcript, or a parse/answer-element cache for settled answers, not a
-  cheaper DOM factory.
+  cheaper DOM factory. The clocks that used to be 131 ms of it are gone (one
+  cached `Intl.DateTimeFormat` per shape, above), and what is left of the same
+  long task is the markdown parse (`micromark-util-combine-extensions`
+  re-combining the extension list on every parse: **78 ms**), `applyScroll`'s
+  forced layout (**84 ms**), the DOM (`setAttribute` 50 ms, `appendChild` 21 ms)
+  and ~430 ms charged to `(program)`.
 - **`HoverTip` forces style and layout on every pointer move.** `onPointerMove`
   calls `host.getClientRects()` whenever a tip host is engaged and the
   MutationObserver's rAF path does it once per frame while streaming
@@ -1585,15 +1648,52 @@ was measured once, on an otherwise busy machine where noted.
   effects). Not measured in the built app; the cheap half is answering "is the
   host still there" with `host.isConnected` on the pointer-move path and leaving
   the rect check to the frame path.
-- **The memory store does a synchronous read/prune/rewrite after every eligible
-  turn** (`src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the
-  real module at its caps and alternated against an empty store
-  (`output/audit/hot-path-probe4.mjs`): `readLedger` **5.34 ms** against 0.52 ms,
-  `markProcessed` **21.4 ms** against 9.4 ms, `commitExtraction` **58.8 ms**
-  against 19.5 ms — a 12–39 ms main-thread stall per turn once the record is
-  full. A ledger kept in memory and validated with one `stat`, a debounced
-  write instead of a pretty-printed 289 KB rewrite, and a count-triggered prune
-  are the shape of the fix.
+- **The memory store's per-turn prune is done; its rewrite is not** (it was
+  `src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the real
+  module at its caps, alternated against an empty store
+  (`output/audit/hot-path-probe4.mjs`): the rollout folder used to be listed
+  with a `stat` per note on every note write — 206 stats to learn that
+  rewriting one session's note added no file. It is counted in memory now, so a
+  rewrite costs 7:
+
+  | operation, data-dependent part | before | after |
+  | --- | --- | --- |
+  | `commitExtraction` | 33.7 ms | **7.8 ms** |
+  | its rollout prune, per rewrite | 206 stats | **7 stats** |
+  | `readLedger(true)`, 289 KB / 2 000 rows | 6.33 ms | 5.46 ms (unchanged) |
+
+  **A write that cannot add a file does not look at the folder.** Every settled
+  turn rewrites its own session's note, and a rewrite cannot add one, so the
+  listing (a `readdir`, a `stat` per note and a sort — 206 stats) is only paid by
+  a write that creates a note. That is also what keeps the **count** cap correct
+  with two instances: an instance that adds a note counts the folder rather than
+  its own memory of it, so neither can drift past **200** (`tests/memory.test.ts`
+  holds it with two stores interleaved, and the test fails on the counter-only
+  shape).
+
+  The **byte** cap is best-effort across instances, and honestly so: a rewrite
+  can grow a note without adding a file, and each instance counts only its own
+  writes. A rewrite therefore counts the folder again once its own view passes
+  half the budget (`ROLLOUT_BYTES_RECHECK`), which keeps the real total near the
+  cap rather than at it; a test that interleaves two stores past 8 MiB passes on
+  both the old and the new shape, so it was not kept — the count cap is the hard
+  bound, and with a note's model output capped at 20 000 characters the worst
+  case is bounded by 200 notes rather than by the byte total.
+
+  The **learning record is still read whole under the lock**, because a test
+  pins what that read means: with the file unreadable, the mark has to fail
+  rather than proceed on a cached copy (`tests/memory.test.ts`, "a memory file
+  read error leaves saved memories and learning records intact"). Caching the
+  read by version took `readLedger` to 2.57 ms and the commit's data to 3.9 ms,
+  and made that failure unreachable — a verified cache means no read — so it was
+  reverted. The count it would have saved is ~3.7 ms a turn against a safety
+  property that is worth more.
+
+  What is left on this path is the rewrite itself: `commitExtraction` still
+  writes the entries file (72 KB) and the summary on every commit, and
+  `markProcessed` still rewrites the whole record. A debounced write — the shape
+  Codex uses — would take the remaining ~10 ms off the main thread, and costs
+  durability of a mark that only says "this revision was already considered".
 
 ## Closed leads
 

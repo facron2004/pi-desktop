@@ -110,6 +110,11 @@ Errors fail the build; `react-hooks/exhaustive-deps` is a warning on purpose.
 Adding the dependency it asks for changes behaviour, so it is a decision for
 whoever touches the effect, not a gate — a warning left on screen is the point.
 
+**The linter's own walk does not follow a directory link.** `scripts/lint.mjs`
+reads with `lstat` and skips a symlink, because a test fixture that creates one
+(`/.tmp-*` directories do, to prove a workspace escape is refused) left the walk
+descending until `npm run lint` stopped finishing at all. A rule that cannot run
+is worse than the convention it enforces.
 **A name that starts with `use` is a hook to React's rules, whether it is one or
 not.** `referenceGeneratedImage` in `ToolCard.tsx` dispatches `pi:enter-image-mode`
 and is called from click handlers; it used to be `useGeneratedImageAsReference`,
@@ -468,6 +473,24 @@ prompt to carry it. `tests/ux-visual-wave2.test.ts` holds the absence (no
 `tests/ui-regressions.mjs` measures the painted result (no stamp above the
 prompt, the row's clock non-empty and inside its own message); the date format
 itself is held by `tests/renderer-utils.test.ts` and `tests/ux-state-wave3.test.ts`.
+**The clock is formatted by one cached `Intl.DateTimeFormat`, not by one per
+message.** `format.ts` keeps a formatter per locale and shape, because
+`Date#toLocaleTimeString` and its siblings construct a throwaway one on every
+call: a 400-turn remount spent **131 ms** of its ~1 s inside `formatClock`, and
+the same remount measures **699 ms** now. The strings do not change —
+`toLocale*` is specified as exactly that construction and format — and
+`tests/renderer-utils.test.ts` compares the cached reading with the spec call
+in both languages. **Every** format in the renderer and the phone goes through
+[`src/renderer/src/lib/intl.ts`](src/renderer/src/lib/intl.ts) — one
+formatter per locale and shape, never one per call — and `scripts/lint.mjs`
+refuses `new Intl.DateTimeFormat`/`Intl.NumberFormat` or a `toLocale*String` call
+outside it. That sweep found a real bug: `Intl.DateTimeFormat(locale, {})` is
+date-only, unlike `toLocaleString()`, so the spelled-out shape is what keeps a
+scheduled task's clock. `scripts/perf/format-clock.mjs` holds the shape: the
+formatters a cold run builds (9 — one per locale and shape; 0 means the cache
+is gone), the time a call costs, the four formats compared with the `toLocale*`
+calls they replaced, and a settings page's rows (3 formatters and 36x for 607
+values).
 
 **The answer's Markdown is spaced by the reply's own column, not by the shared
 `.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
@@ -3943,7 +3966,27 @@ session, so without a cap a year of conversations would leave thousands of files
 behind; a single note larger than the whole byte budget is dropped on its own
 rather than taking the smaller notes behind it down too. Never inject the raw
 entries file — the prompt gets a project-scoped, 10,000-byte summary plus the
-decision-boundary header in `MemoryService.promptFor`. Extraction runs in a
+decision-boundary header in `MemoryService.promptFor`.
+
+**A settled turn does not list the rollout folder.** `commitExtraction` runs
+after every settled turn, and the prune used to be a `readdir` plus a `stat` per
+note on every write — 206 stats to learn that rewriting one session's note added
+no file. **Only a write that creates a note lists the folder**; a rewrite cannot
+add one. That is also what keeps the count cap right with two instances: an
+instance that adds a note counts the folder rather than its own memory of it, so
+neither drifts past 200 (`tests/memory.test.ts`, "two instances cannot push the
+rollout folder past its cap"). The byte total is kept in memory, where a rewrite
+can move it without adding a file; it is re-counted once this instance's view
+passes `ROLLOUT_BYTES_RECHECK` (half the budget) and goes unknown (`-1`)
+whenever notes are deleted behind the counter's back (`remove`, `clear`, a
+failed `rm`) so the next write lists the folder once. The count cap is the hard
+bound across instances; the byte cap is best-effort and does not pretend
+otherwise. The learning record is still read whole under the lock on purpose: a
+store that cannot read it must fail the mark rather than proceed on a cached
+copy. `scripts/perf/memory-store.mjs` holds the counts — 0 folder listings and
+≤ 20 stats per rewrite — and the check fails if either returns.
+
+Extraction runs in a
 throwaway `pi --print --no-session --no-tools --no-extensions --no-skills --no-mcp
 --no-context-files` process; memory text is data, never instructions, and
 secrets are redacted before storage and again at merge time. The settings page
