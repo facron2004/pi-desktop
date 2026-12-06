@@ -519,6 +519,17 @@ over a corpus (tables, fences, links, raw HTML, task lists, footnotes, CJK, an
 unsafe protocol) and holds the counts; `tests/ui-regressions.mjs` measures the
 painted result.
 
+**The phone renders through the same door.** `src/remote/src/lib/markdown.tsx`
+draws its answers with `renderMarkdown` and its own components map
+(`PHONE_COMPONENTS`, exported for the audit), so a phone that reconnects and
+re-renders its transcript parses nothing: 400 answers re-render in **20–106 ms
+with 0 parses**, against 489–715 ms and 401 parses for the first paint
+(`scripts/perf/remote-render.mjs`, which renders the phone's own component and
+compares 6 corpus documents against `react-markdown` with the phone's
+components). The components object and the plugin array keep their identity —
+the plugin set is the cache key, so a list minted per render would be a new
+parser for every message.
+
 **The answer's Markdown is spaced by the reply's own column, not by the shared
 `.md` surface.** `conversation-stream.css` overrides the generic Markdown rules
 for `.assistant__text .md` only, so a reply reads as one document instead of a

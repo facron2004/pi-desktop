@@ -2,12 +2,13 @@
  * What the phone client pays to render a conversation.
  *
  * The remote web UI renders every item it holds: no windowing, no folding, and
- * every assistant text block goes through react-markdown. A long conversation
- * is therefore one markdown parse per message, on a phone, before the reader
- * sees anything.
+ * every assistant text block goes through the shared Markdown pipeline
+ * (`lib/markdown-render.ts`, one kept hast tree per answer). A long conversation
+ * is one parse per answer on a phone before the reader sees anything — and a
+ * phone that reconnects and re-renders the same transcript should parse nothing
+ * at all, which is the counted half of this instrument.
  *
- * This renders the same shape with the same plugins (react-markdown +
- * remark-gfm) and reports the cost per message count.
+ * Each size runs in its own process, so the "first" pass is genuinely cold.
  *
  *   node scripts/perf/remote-render.mjs
  */
@@ -25,6 +26,7 @@ const out = mkdtempSync(path.join(tmpdir(), 'remote-render-'))
 
 /* The entry is written as a real file: no nested template literals. */
 const entry = path.join(out, 'entry.tsx')
+const phoneMarkdown = path.join(root, 'src', 'remote', 'src', 'lib', 'markdown')
 writeFileSync(
   entry,
   [
@@ -32,6 +34,8 @@ writeFileSync(
     "import { renderToStaticMarkup } from 'react-dom/server'",
     "import ReactMarkdown from 'react-markdown'",
     "import remarkGfm from 'remark-gfm'",
+    `import { Markdown, PHONE_COMPONENTS } from ${JSON.stringify(phoneMarkdown)}`,
+    "import { getMarkdownRenderStats, renderMarkdown } from '@renderer/lib/markdown-render'",
     '',
     'const NL = String.fromCharCode(10)',
     'const TICK = String.fromCharCode(96)',
@@ -64,7 +68,7 @@ writeFileSync(
     '        createElement(',
     "          'div',",
     '          { key: index },',
-    '          createElement(ReactMarkdown, { remarkPlugins: [remarkGfm] }, block.text)',
+    '          createElement(Markdown, { text: block.text })',
     '        )',
     '      )',
     '    )',
@@ -73,7 +77,43 @@ writeFileSync(
     'const started = process.hrtime.bigint()',
     'const html = renderToStaticMarkup(tree)',
     'const ms = Number(process.hrtime.bigint() - started) / 1e6',
-    'process.stdout.write(JSON.stringify({ count, ms: Math.round(ms), htmlKb: Math.round(html.length / 1024) }))'
+    'const first = getMarkdownRenderStats()',
+    '// The reconnect: the same transcript rendered again, with nothing changed.',
+    'const againStarted = process.hrtime.bigint()',
+    'const again = renderToStaticMarkup(tree)',
+    'const againMs = Number(process.hrtime.bigint() - againStarted) / 1e6',
+    'const second = getMarkdownRenderStats()',
+    '// The phone used to draw each answer with react-markdown; the shared',
+    '// pipeline must draw the same thing with the phone\'s own components.',
+    'const CORPUS = [',
+    '  ["## Heading", "", "A paragraph with **bold**, *italic* and " + TICK + "code" + TICK + ".", "", "- one", "- two", ""].join(NL),',
+    '  ["| left | right |", "| --- | ---: |", "| a | 1 |", "| b | 2 |", ""].join(NL),',
+    '  [TICK + TICK + TICK + "js", "const value = 1", TICK + TICK + TICK, ""].join(NL),',
+    '  ["A [link](https://example.com/x?y=1) and an ![image](https://example.com/i.png).", ""].join(NL),',
+    '  ["<div class=\\"x\\">raw html</div>", "", "> a quote", ""].join(NL),',
+    '  ["- [x] done", "- [ ] not done", "", "~~struck~~", ""].join(NL)',
+    ']',
+    'let corpusMismatches = 0',
+    'for (const text of CORPUS) {',
+    '  const ours = renderToStaticMarkup(renderMarkdown(text, [remarkGfm], PHONE_COMPONENTS))',
+    '  const reference = renderToStaticMarkup(',
+    '    createElement(ReactMarkdown, { remarkPlugins: [remarkGfm], components: PHONE_COMPONENTS }, text)',
+    '  )',
+    '  if (ours !== reference) corpusMismatches += 1',
+    '}',
+    'process.stdout.write(',
+    '  JSON.stringify({',
+    '    count,',
+    '    ms: Math.round(ms),',
+    '    htmlKb: Math.round(html.length / 1024),',
+    '    firstParses: first.parses,',
+    '    againMs: Math.round(againMs),',
+    '    againParses: second.parses - first.parses,',
+    '    sameHtml: again === html,',
+    '    corpus: CORPUS.length,',
+    '    corpusMismatches',
+    '  })',
+    ')'
   ].join(String.fromCharCode(10)),
   'utf8'
 )
@@ -91,7 +131,16 @@ await esbuild.build({
   mainFields: ['module', 'main'],
   conditions: ['import', 'module', 'default'],
   // The entry lives in a temp folder, so the packages resolve from the repo.
-  nodePaths: [path.join(root, 'node_modules')]
+  nodePaths: [path.join(root, 'node_modules')],
+  // One React for the whole bundle: the phone module imports `react` for its
+  // hooks and the pipeline imports `react/jsx-runtime`, and two copies throw
+  // "Invalid hook call".
+  alias: {
+    '@renderer': path.join(root, 'src', 'renderer', 'src'),
+    '@shared': path.join(root, 'src', 'shared'),
+    react: path.join(root, 'node_modules', 'react'),
+    'react-dom': path.join(root, 'node_modules', 'react-dom')
+  }
 })
 
 const readings = []

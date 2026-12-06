@@ -66,6 +66,7 @@ under load, which is why the gate holds counts where a count exists.
 | one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, one read** (18–24 ms), the mark lands with its commit | `memory-store.mjs` |
 | the learning record a settled turn rewrites | 289 KB pretty-printed | **205 KB compact** (84 KB less parsed and written a turn) | `memory-store.mjs` |
 | a settled answer's Markdown, rendered again (400 answers) | parsed on every render (400 parses, 318 ms) | **0 parses, 117 ms**, the kept tree | `markdown-cache.mjs` |
+| the phone's transcript, re-rendered after a reconnect (400 answers) | parsed on every render (401 parses) | **0 parses**, 489–715 ms → 20–106 ms, same HTML | `remote-render.mjs` |
 | the 400-turn remount's long task | 331–403 ms | **128–150 ms** | `probe-remount-cost.mjs` |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
@@ -453,6 +454,24 @@ and no cache entry for a document over the ceiling.
 `tests/ui-regressions.mjs` then measures the painted result in the real
 renderer (links, tables, code blocks, file links and the search highlight), so
 the pipeline is held by both a structural and a painted check.
+
+**The phone draws through the same pipeline.** `src/remote/src/lib/markdown.tsx`
+renders its answers with `renderMarkdown` and its own components (a, pre, code,
+img — the phone's own shapes), so a phone that reconnects and re-renders the
+transcript parses nothing: the instrument renders the phone's real `Markdown`
+component and then the same tree again.
+
+| 400 answers, phone render (node) | first paint | the re-render after a reconnect |
+| --- | --- | --- |
+| time | 489–715 ms | **20–106 ms** |
+| parses | 401 | **0** |
+| HTML | — | identical |
+
+`scripts/perf/remote-render.mjs` also holds the equivalence: 6 corpus documents
+(tables, fences, links, raw HTML, quotes, task lists) are drawn through both
+pipelines with the phone's own components and compared as HTML — 0 differ — so
+the phone's markup is still what `react-markdown` drew. The phone bundle lost
+`react-markdown` (501 KB → 499.6 KB, gzip 154.6 KB).
 
 ## Long conversations
 

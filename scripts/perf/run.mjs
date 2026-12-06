@@ -561,8 +561,8 @@ const CHECKS = [
   {
     name: 'remote-render',
     script: 'remote-render.mjs',
-    budget: '3000 ms for 400 messages, and a folded page at least 1.5x cheaper than the whole transcript',
-    baseline: '563 ms for 400; a 25-message page against the 100-message transcript',
+    budget: '3000 ms for 400 messages, a folded page at least 1.5x cheaper than the whole transcript, a re-rendered transcript that parses nothing, and the phone\'s components drawing what react-markdown drew',
+    baseline: '715 ms for 400 (a re-render costs 106 ms and 0 parses); a 25-message page against the 100-message transcript; 0 of 6 corpus documents differ',
     check: (data) => {
       const largest = data.find((reading) => reading.count === 400)
       if (!largest) return 'the 400-message case did not run'
@@ -573,6 +573,13 @@ const CHECKS = [
       const page = data.find((reading) => reading.count === 25)
       const full = data.find((reading) => reading.count === 100)
       if (!page || !full) return 'the folded-page case did not run'
+      // The parse is kept per answer, so the pass after a reconnect re-renders
+      // the same transcript and parses nothing — a count, not a time.
+      if (largest.againParses !== 0) return `a re-render parsed ${largest.againParses} answers again`
+      if (largest.sameHtml !== true) return 'a re-render drew something else'
+      if (largest.corpusMismatches !== 0) {
+        return `${largest.corpusMismatches} of ${largest.corpus} documents differ from react-markdown`
+      }
       return page.ms * 1.5 <= full.ms ? null : `the page was only ${(full.ms / Math.max(1, page.ms)).toFixed(1)}x cheaper`
     }
   }

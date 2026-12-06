@@ -8,9 +8,10 @@
  * shared component, and it is the one place the phone turns text into blocks.
  */
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
-import ReactMarkdown from 'react-markdown'
+import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
+import { renderMarkdown } from '@renderer/lib/markdown-render'
 import {
   splitStreamingMarkdown,
   streamingTailFastPath,
@@ -72,43 +73,49 @@ interface MarkdownProps {
   streaming?: boolean
 }
 
+/**
+ * The phone's renderers.
+ *
+ * One map, defined once: `renderMarkdown` keeps the parsed tree per (plugin set,
+ * text), so the components object is not part of any cache key but the plugin
+ * array is — and both must keep their identity across renders. Exported so the
+ * audit (`scripts/perf/remote-render.mjs`) can draw a corpus through both
+ * pipelines with the phone's own components and compare the HTML.
+ */
+export const PHONE_COMPONENTS: Components = {
+  a({ href, children }) {
+    return (
+      <a href={href} target="_blank" rel="noreferrer noopener">
+        {children}
+      </a>
+    )
+  },
+  pre({ children }) {
+    // The `code` renderer below owns the block surface; a <pre> wrapper
+    // would add a second scroll box around the same text.
+    return <>{children}</>
+  },
+  code({ className, children }) {
+    const text = String(children ?? '').replace(/\n$/, '')
+    const language = /language-([\w+#.-]+)/.exec(className ?? '')?.[1] ?? ''
+    if (language || text.includes('\n')) {
+      return <CodeBlock code={text} language={language} />
+    }
+    return <code className="m-md__code">{children}</code>
+  },
+  img({ src, alt }) {
+    // `safeRemoteValue` replaces images with a text marker, so a live
+    // <img> here is a closed HTML body an extension wrote. Show where it
+    // pointed instead of fetching it with the phone's data plan.
+    return <span className="m-md__image">{alt || src ? `图片：${alt || src}` : '图片'}</span>
+  }
+}
+
 /** One parsed piece of the answer. */
 const MarkdownBody = memo(function MarkdownBody({ text }: MarkdownProps) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={REMARK_PLUGINS}
-      components={{
-        a({ href, children }) {
-          return (
-            <a href={href} target="_blank" rel="noreferrer noopener">
-              {children}
-            </a>
-          )
-        },
-        pre({ children }) {
-          // The `code` renderer below owns the block surface; a <pre> wrapper
-          // would add a second scroll box around the same text.
-          return <>{children}</>
-        },
-        code({ className, children }) {
-          const text = String(children ?? '').replace(/\n$/, '')
-          const language = /language-([\w+#.-]+)/.exec(className ?? '')?.[1] ?? ''
-          if (language || text.includes('\n')) {
-            return <CodeBlock code={text} language={language} />
-          }
-          return <code className="m-md__code">{children}</code>
-        },
-        img({ src, alt }) {
-          // `safeRemoteValue` replaces images with a text marker, so a live
-          // <img> here is a closed HTML body an extension wrote. Show where it
-          // pointed instead of fetching it with the phone's data plan.
-          return <span className="m-md__image">{alt || src ? `图片：${alt || src}` : '图片'}</span>
-        }
-      }}
-    >
-      {text}
-    </ReactMarkdown>
-  )
+  // The same door the desktop uses: the parse is kept per answer, so a phone
+  // that reconnects and re-renders its transcript parses nothing again.
+  return renderMarkdown(text, REMARK_PLUGINS, PHONE_COMPONENTS)
 })
 
 export const Markdown = memo(function Markdown({ text, streaming = false }: MarkdownProps) {
@@ -116,8 +123,8 @@ export const Markdown = memo(function Markdown({ text, streaming = false }: Mark
   // is quadratic in its length: the phone paid 102 ms of parsing for a 5.6 KB
   // answer where the desktop's split paid 19 ms. The split keeps the finished
   // blocks parsed once and re-parses only the live tail — the same shape the
-  // desktop uses. react-markdown renders no wrapper of its own, so the blocks
-  // stay direct children of `.m-md` and the answer looks exactly as it did.
+  // desktop uses. The renderer draws no wrapper of its own, so the blocks stay
+  // direct children of `.m-md` and the answer looks exactly as it did.
   const split = useMemo(() => splitStreamingMarkdown(text), [text])
   const tail = useMemo(
     () => (streaming ? streamingTailFastPath(split.tail) : { kind: 'markdown' as const }),
