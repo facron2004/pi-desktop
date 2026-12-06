@@ -34,6 +34,7 @@ import {
   getToolOutputStats,
   invalidateSessionCache,
   listSessions,
+  listSessionsForProjects,
   openSessionFile,
   parseLargeSessionMeta,
   parseSession,
@@ -3924,4 +3925,73 @@ test('a refresh that says what changed answers with the delta, not every row', a
     else process.env.PI_CODING_AGENT_SESSION_DIR = prior
     rmSync(parent, { recursive: true, force: true })
   }
+})
+
+/**
+ * The phone's home and activity answers list every project in one pass.
+ *
+ * `/api/home` and `/api/activity` answered with one `listSessions(project)` per
+ * workspace, and every call repeats the listing's fixed work — the sessions
+ * root's own `stat`, `realpath` and `readdir`, the folder resolution, and the
+ * folder's `realpath`. One call for every project shares that work, still
+ * enumerates each project's folder (a conversation another process added is
+ * found, and it is the only file read), and answers warm rows from the kept
+ * listing.
+ */
+test('one listing answers several projects, and a warm one reads no file', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-projects-listing-'))
+  const root = path.join(parent, 'sessions')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const projects = ['C:/multi-one', 'C:/multi-two', 'C:/multi-three']
+  for (const project of projects) {
+    const folder = path.join(root, encodeWorkspaceDir(project))
+    mkdirSync(folder, { recursive: true })
+    for (const name of ['alpha', 'beta']) {
+      writeCacheTestSession(path.join(folder, `${name}.jsonl`), project, [[`q ${name}`, `a ${name}`]])
+    }
+  }
+  // A project the caller did not ask for: its rows must not appear.
+  const otherFolder = path.join(root, encodeWorkspaceDir('C:/multi-other'))
+  mkdirSync(otherFolder, { recursive: true })
+  writeCacheTestSession(path.join(otherFolder, 'other.jsonl'), 'C:/multi-other', [['q', 'a']])
+  // The kept listing every route answers from.
+  assert.equal((await listSessions()).length, 7)
+
+  const scansBefore = getSessionListStats().scans
+  const cold = await listSessionsForProjects(projects)
+  assert.equal(cold.length, 6)
+  assert.equal(cold.some((meta) => meta.cwd === 'C:/multi-other'), false)
+  assert.equal(getSessionListStats().scans - scansBefore, 1, 'one listing, not one per project')
+
+  const before = getSessionListStats()
+  const warm = await listSessionsForProjects(projects, undefined, { reuse: true })
+  const after = getSessionListStats()
+  assert.equal(warm.length, 6)
+  assert.equal(after.metaChecks - before.metaChecks, 0, 'a warm listing read a conversation')
+  assert.equal(after.reused - before.reused, 6, 'every row came from the kept listing')
+
+  // The folders are still enumerated: a conversation another process added is
+  // listed, and reading it is the only read the listing pays.
+  const freshFile = path.join(root, encodeWorkspaceDir(projects[1]!), 'fresh.jsonl')
+  writeCacheTestSession(freshFile, projects[1]!, [['new question', 'new answer']])
+  const freshBefore = getSessionListStats()
+  const refreshed = await listSessionsForProjects(projects, undefined, { reuse: true })
+  assert.equal(getSessionListStats().metaChecks - freshBefore.metaChecks, 1, 'only the new conversation is read')
+  assert.equal(refreshed.length, 7)
+  assert.equal(refreshed.some((meta) => meta.file === freshFile), true)
+
+  // A project with no session folder contributes nothing, without failing the
+  // listing for the projects that do have one.
+  const missing = await listSessionsForProjects(['C:/multi-none'], undefined, { reuse: true })
+  assert.deepEqual(missing, [])
+  // No projects at all is an empty answer, not a walk.
+  assert.deepEqual(await listSessionsForProjects([]), [])
 })

@@ -1807,6 +1807,50 @@ test('GET /api/home answers the projects, their conversations and the runs in on
 })
 
 /**
+ * The home screen's wait is one listing, not one per project.
+ *
+ * `/api/home` and `/api/activity` answer every registered project at once, and
+ * they used to list one project at a time — each call repeating the sessions
+ * root's own stat/realpath/readdir and the folder resolution — so a 24-project
+ * home screen paid that fixed cost 24 times. They ask one listing for every
+ * project now; the rows are the same and each project's folder is still
+ * enumerated.
+ */
+test('the home and activity answers list every project once', async (t) => {
+  const h = remoteHarness(t)
+  const paths: string[] = []
+  for (let index = 0; index < 3; index += 1) {
+    const dir = path.join(h.userData, `home-order-${index}`)
+    mkdirSync(dir, { recursive: true })
+    writeRemoteSessionFile(h.sessionRoot, dir, `home-order-${index}-a`)
+    writeRemoteSessionFile(h.sessionRoot, dir, `home-order-${index}-b`)
+    paths.push(dir)
+  }
+  h.settings.workspaces = paths.map((dir, index) => ({ id: `home-order-${index}`, path: dir }))
+  // The kept listing a launch and every settled turn build.
+  assert.equal((await listSessions()).length, 6)
+
+  const beforeHome = getSessionListStats().scans
+  const home = await h.request({ url: '/api/home', token: h.token })
+  assert.equal(home.status, 200)
+  assert.equal(getSessionListStats().scans - beforeHome, 1, 'the home screen listed a project at a time')
+
+  const beforeActivity = getSessionListStats().scans
+  const activity = await h.request({ url: '/api/activity', token: h.token })
+  assert.equal(activity.status, 200)
+  assert.equal(getSessionListStats().scans - beforeActivity, 1, 'the activity poll listed a project at a time')
+
+  // Every project's conversations are still in the answer.
+  const body = JSON.parse(home.body) as { sessions: Record<string, { id: string }[]> }
+  for (let index = 0; index < 3; index += 1) {
+    assert.deepEqual(
+      body.sessions[`home-order-${index}`]?.map((session) => session.id).sort(),
+      [`home-order-${index}-a`, `home-order-${index}-b`]
+    )
+  }
+})
+
+/**
  * The phone's read routes answer from the kept listing.
  *
  * `/api/home`, the project page, `/api/activity` and every `resolveSession` are

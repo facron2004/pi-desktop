@@ -51,6 +51,7 @@ await esbuild.build({
 
 const {
   listSessions,
+  listSessionsForProjects,
   clearSessionCache,
   configureSessionIndexSnapshot,
   encodeWorkspaceDir,
@@ -444,6 +445,91 @@ const large = {
   bytes: largeAfter.meta.bytes
 }
 
+/* ------------------- the phone's home screen lists every project at once */
+
+/**
+ * `/api/home` and `/api/activity` answer every registered project at once, and
+ * they used to call the project listing once per project. Each of those calls
+ * repeats the listing's fixed work — the sessions root's own stat/realpath and
+ * readdir, the folder resolution, the folder's realpath — so a home screen with
+ * twenty-four projects paid it twenty-four times, one after another. One call
+ * for every project shares that work and still enumerates each folder.
+ *
+ * The count is the guard: twenty-four project listings are twenty-four
+ * listings, and the one call that replaces them is one. The time is evidence,
+ * measured moments apart on one machine.
+ */
+const HOME_PROJECTS = 24
+const HOME_CONVERSATIONS = 60
+const homeLibrary = path.join(out, 'home-projects')
+mkdirSync(homeLibrary, { recursive: true })
+const homeCwds = []
+for (let projectIndex = 0; projectIndex < HOME_PROJECTS; projectIndex += 1) {
+  const cwd = 'C:/home-project-' + projectIndex
+  homeCwds.push(cwd)
+  const folder = path.join(homeLibrary, encodeWorkspaceDir(cwd))
+  mkdirSync(folder, { recursive: true })
+  for (let conversation = 0; conversation < HOME_CONVERSATIONS; conversation += 1) {
+    writeFileSync(
+      path.join(folder, 'h-' + projectIndex + '-' + conversation + '.jsonl'),
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'h-' + projectIndex + '-' + conversation,
+          cwd,
+          timestamp: new Date().toISOString()
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'u-' + conversation,
+          parentId: null,
+          timestamp: Date.now(),
+          message: { role: 'user', content: 'home question' }
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'a-' + conversation,
+          parentId: 'u-' + conversation,
+          timestamp: Date.now(),
+          message: { role: 'assistant', content: 'home answer' }
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    )
+  }
+}
+// The kept listing a launch and every settled turn build.
+await listSessions(undefined, homeLibrary)
+
+const homeSequentialScansBefore = getSessionListStats().scans
+const homeSequentialStarted = process.hrtime.bigint()
+const homeSequentialRows = []
+for (const cwd of homeCwds) {
+  homeSequentialRows.push(...(await listSessions(cwd, homeLibrary, { reuse: true })))
+}
+const homeSequentialMs = Number(process.hrtime.bigint() - homeSequentialStarted) / 1e6
+const homeSequentialScans = getSessionListStats().scans - homeSequentialScansBefore
+
+const homeOneScansBefore = getSessionListStats().scans
+const homeOneStarted = process.hrtime.bigint()
+const homeOneRows = await listSessionsForProjects(homeCwds, homeLibrary, { reuse: true })
+const homeOneMs = Number(process.hrtime.bigint() - homeOneStarted) / 1e6
+const homeOneScans = getSessionListStats().scans - homeOneScansBefore
+
+const home = {
+  projects: HOME_PROJECTS,
+  conversations: HOME_CONVERSATIONS,
+  sequentialMs: Math.round(homeSequentialMs * 10) / 10,
+  oneMs: Math.round(homeOneMs * 10) / 10,
+  scansSequential: homeSequentialScans,
+  scansOne: homeOneScans,
+  rows: homeOneRows.length,
+  sameRows:
+    homeSequentialRows.map((meta) => meta.file).sort().join('\n') ===
+    homeOneRows.map((meta) => meta.file).sort().join('\n')
+}
+
 console.log(
   JSON.stringify({
     sessions: COUNT,
@@ -462,6 +548,7 @@ console.log(
     incremental,
     fullMetaChecks,
     projectReuse,
+    home,
     snapshot,
     scansBeforeAppend: scansBefore,
     scansAfterAppend: stats.scans,
@@ -528,6 +615,31 @@ assert.equal(projectReuse.fullChecks, PHONE_CONVERSATIONS, 'a project walk witho
 assert.equal(projectReuse.addedChecks, 1, 'a conversation another process added must be read')
 assert.equal(projectReuse.addedListed, PHONE_CONVERSATIONS + 1, 'the added conversation must be listed')
 assert.equal(projectReuse.removedListed, PHONE_CONVERSATIONS, 'the deleted conversation must be gone')
+
+/**
+ * One listing answers the home screen's projects, not one listing each.
+ *
+ * Counts, not times: the loop is one listing per project and the call that
+ * replaces it is one, which a fast runner cannot hide. The rows must be the
+ * same ones, or the home screen would show a different library than the project
+ * page. The time is evidence, measured moments apart on the same machine.
+ */
+assert.equal(
+  home.scansSequential,
+  HOME_PROJECTS,
+  `the loop listed ${home.scansSequential} of ${HOME_PROJECTS} projects`
+)
+assert.equal(home.scansOne, 1, `the home listing ran ${home.scansOne} times`)
+assert.equal(
+  home.rows,
+  HOME_PROJECTS * HOME_CONVERSATIONS,
+  `the home listing answered ${home.rows} rows`
+)
+assert.equal(home.sameRows, true, 'the one call answered different rows than the per-project listings')
+assert.ok(
+  home.oneMs < home.sequentialMs,
+  `the one call (${home.oneMs} ms) must beat ${HOME_PROJECTS} project listings (${home.sequentialMs} ms)`
+)
 
 /**
  * A launch's first listing answers from the index the last one wrote.
@@ -617,6 +729,9 @@ console.log(
     `a phone project listing reads ${projectReuse.metaChecks} of ${projectReuse.conversations} conversations ` +
     `in ${projectReuse.ms} ms (${projectReuse.againMs} ms repeated) against ${projectReuse.fullMs} ms for the walk ` +
     `(${projectReuse.reused} reused; the walk checks ${projectReuse.fullChecks}), ` +
+    `the home screen's ${HOME_PROJECTS} projects in ${home.oneMs} ms against ` +
+    `${home.sequentialMs} ms for one listing each (${home.scansOne} scan against ` +
+    `${home.scansSequential}, ${home.rows} rows), ` +
     `a second listing of ${LARGE_COUNT} conversations ` +
     `reads no file and resolves no path (${large.warmMs} ms warm, ${large.coldMs} ms cold)`
 )

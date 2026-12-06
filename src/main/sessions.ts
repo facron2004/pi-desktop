@@ -3943,6 +3943,234 @@ export async function listSessions(
   return results
 }
 
+/**
+ * List several projects' conversations in one pass.
+ *
+ * The phone's `/api/home` and `/api/activity` need every registered project at
+ * once — twenty-four at the cap — and each one used to call `listSessions(cwd)`
+ * in turn. Every one of those calls repeats the listing's fixed work: the
+ * sessions root's own `stat`, `realpath` and `readdir`, the folder resolution,
+ * and the folder's `realpath`. Measured on the gate's fixture (24 projects of
+ * 60 conversations, everything warm): **508–545 ms** for the loop, against
+ * **151–183 ms** for this one call.
+ *
+ * Rows are answered from the kept listing under the same staleness bound as
+ * `listSessions`, and each project's folder is still enumerated, so a
+ * conversation another Pi process added or deleted is found. The snapshot is
+ * not written: this listing saw only the projects it was asked for, and a merge
+ * would treat every other project's rows as gone. A caller that has to refresh
+ * the snapshot runs the global listing.
+ */
+export async function listSessionsForProjects(
+  cwds: readonly string[],
+  customRoot?: string,
+  options: { reuse?: boolean } = {}
+): Promise<SessionMeta[]> {
+  const wanted = [
+    ...new Set(
+      cwds
+        .filter((cwd): cwd is string => typeof cwd === 'string' && cwd.trim() !== '')
+        .map((cwd) => path.resolve(cwd))
+    )
+  ]
+  if (wanted.length === 0) return []
+  await awaitSessionIndexSnapshot()
+  const roots = resolveSessionRoots(customRoot)
+  const rootsKey = roots.join('\0')
+  const snapshot = sessionListSnapshot
+  const incremental =
+    options.reuse === true &&
+    snapshot !== null &&
+    snapshot.rootsKey === rootsKey &&
+    Date.now() - snapshot.sweptAt < SESSION_LIST_FULL_SWEEP_MS
+  const reuse: SessionListReuse | undefined =
+    incremental && snapshot
+      ? { entries: snapshot.entries, dirty: new Set(), seen: new Set() }
+      : undefined
+
+  const sessions = new Map<string, SessionMeta>()
+  sessionListScans += 1
+  for (const root of roots) {
+    for (const session of await listProjectsInRoot(wanted, root, reuse)) {
+      sessions.set(session.key, session.meta)
+    }
+  }
+  const results = [...sessions.values()]
+  results.sort((a, b) => b.updatedAt - a.updatedAt)
+  scheduleSessionIndexSnapshotSave()
+  return results
+}
+
+/**
+ * One root's conversations for several project folders.
+ *
+ * The root is resolved and enumerated once; each project's folder is resolved
+ * and read with the same worker pool the global listing gives its project
+ * folders, because these reads are latency-bound and the route awaits all of
+ * them before it can answer.
+ */
+async function listProjectsInRoot(
+  cwds: readonly string[],
+  root: string,
+  reuse?: SessionListReuse
+): Promise<ListedSession[]> {
+  let realRoot: string
+  try {
+    const rootStat = await stat(root)
+    if (!rootStat.isDirectory()) return []
+    realRoot = await realpath(root)
+  } catch {
+    return []
+  }
+
+  // Direct `.jsonl` files in the root belong to a flat custom session directory
+  // (`--session-dir`, `PI_CODING_AGENT_SESSION_DIR`): they are read once and
+  // bucketed by the working directory their session record names, not once per
+  // project.
+  let directMetas: ListedSession[] = []
+  try {
+    const entries = await readdir(root, { withFileTypes: true })
+    const directFiles = listedFiles(root, entries.filter((e) => e.isFile() || e.isSymbolicLink()))
+    if (directFiles.length > 0) {
+      directMetas = await readListedMetas(directFiles, {
+        root,
+        realRoot,
+        dirVerified: true,
+        realDir: realRoot,
+        reuse
+      })
+    }
+  } catch {
+    directMetas = []
+  }
+
+  const perProject: ListedSession[][] = new Array(cwds.length)
+  let next = 0
+  const worker = async () => {
+    while (next < cwds.length) {
+      const index = next++
+      const cwd = cwds[index]!
+      const listed: ListedSession[] = []
+      for (const entry of directMetas) {
+        if (pathsEqual(entry.meta.cwd, cwd)) listed.push(entry)
+      }
+      const targetDir = await findWorkspaceSessionDir(root, cwd)
+      if (targetDir) {
+        try {
+          const [entries, real] = await Promise.all([
+            readdir(targetDir, { withFileTypes: true }),
+            realpath(targetDir)
+          ])
+          const dirVerified = isBelowDirectory(realRoot, real)
+          const files = listedFiles(targetDir, entries)
+          if (files.length > 0) {
+            listed.push(
+              ...(await readListedMetas(files, {
+                root,
+                realRoot,
+                expectedCwd: cwd,
+                dirVerified,
+                realDir: dirVerified ? real : undefined,
+                reuse
+              }))
+            )
+          }
+        } catch {
+          /* a folder that cannot be read contributes no rows */
+        }
+      }
+      perProject[index] = listed
+    }
+  }
+  const workerCount = Math.min(MAX_CONCURRENT_WORKSPACE_DIRECTORIES, cwds.length)
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+
+  const results: ListedSession[] = []
+  const seen = new Set<string>()
+  for (const metas of perProject) {
+    for (const entry of metas) {
+      if (seen.has(entry.key)) continue
+      seen.add(entry.key)
+      results.push(entry)
+    }
+  }
+  return results
+}
+
+/**
+ * Read the metadata of the files a folder enumerated.
+ *
+ * `options.expectedCwd` keeps a folder's rows to the project that asked (a
+ * folder whose sessions were recorded under another working directory is not
+ * that project's listing), and `options.reuse` answers a row from the kept
+ * listing without opening it — the folder enumeration already ran, so the file
+ * list itself is the proof the row still exists.
+ *
+ * The folder has been resolved and checked below the root below; `dirVerified`
+ * says so, and every name came from that folder's own `readdir`.
+ */
+async function readListedMetas(
+  files: readonly ListedFile[],
+  options: {
+    root: string
+    realRoot: string
+    expectedCwd?: string
+    dirVerified?: boolean
+    realDir?: string
+    reuse?: SessionListReuse
+    onFresh?: (meta: SessionMeta) => void
+  }
+): Promise<ListedSession[]> {
+  const { root, realRoot, expectedCwd, dirVerified = false, realDir, reuse, onFresh } = options
+  // One file is one conversation. A link and its target share a canonical key
+  // — the link's key is the resolved target — so the listing collapses them
+  // to one row, and the real file has to be the name it keeps: `readdir`
+  // order would otherwise decide, and a row could point at the link on one
+  // listing and at the target on the next.
+  const ordered = files.some((entry) => entry.link)
+    ? [...files.filter((entry) => !entry.link), ...files.filter((entry) => entry.link)]
+    : files
+  const listed: (ListedSession | null)[] = new Array(ordered.length).fill(null)
+  let next = 0
+  const worker = async () => {
+    while (next < ordered.length) {
+      const index = next++
+      const entry = ordered[index]!
+      // The folder was resolved and checked below the root, and every name
+      // came from its own `readdir`: the canonical key of `realDir/name` is
+      // the name, written the way `canonicalSessionFile` would write it. No
+      // `realpath` is needed to know that, and a cold listing is mostly
+      // `realpath`s. A link is the exception — the walk proved the folder,
+      // not what the link points at — so it keeps the full gate, and its key
+      // is resolved the slow way, exactly as it was before.
+      const fast = dirVerified && realDir !== undefined && !entry.link
+      const key = fast ? canonicalKnownPath(path.join(realDir, path.basename(entry.file))) : undefined
+      const kept =
+        reuse && key !== undefined && !reuse.dirty.has(key) ? reuse.entries.get(key) : undefined
+      let meta: SessionMeta | null
+      if (kept) {
+        // Untouched since the last listing: no `lstat`, no open, no parse.
+        sessionListReused += 1
+        meta = kept
+      } else {
+        sessionListMetaChecks += 1
+        meta = await getSessionMeta(entry.file, root, realRoot, fast, key)
+        if (meta) onFresh?.(meta)
+      }
+      if (
+        meta === null ||
+        isSideSessionKey(meta.file) ||
+        (expectedCwd && !pathsEqual(meta.cwd, expectedCwd))
+      ) continue
+      if (key !== undefined && reuse) reuse.seen.add(key)
+      listed[index] = { meta, key: key ?? canonicalSessionFile(meta.file) }
+    }
+  }
+  const workerCount = Math.min(MAX_CONCURRENT_SESSION_META_READS, ordered.length)
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  return listed.filter((entry): entry is ListedSession => entry !== null)
+}
+
 async function listSessionsInRoot(
   cwd: string | undefined,
   root: string,
@@ -3959,60 +4187,13 @@ async function listSessionsInRoot(
   }
 
   const results: ListedSession[] = []
-  const readMetas = async (
+  const readMetas = (
     files: readonly ListedFile[],
     expectedCwd?: string,
     dirVerified = false,
     realDir?: string
-  ): Promise<ListedSession[]> => {
-    // One file is one conversation. A link and its target share a canonical key
-    // — the link's key is the resolved target — so the listing collapses them
-    // to one row, and the real file has to be the name it keeps: `readdir`
-    // order would otherwise decide, and a row could point at the link on one
-    // listing and at the target on the next.
-    const ordered = files.some((entry) => entry.link)
-      ? [...files.filter((entry) => !entry.link), ...files.filter((entry) => entry.link)]
-      : files
-    const listed: (ListedSession | null)[] = new Array(ordered.length).fill(null)
-    let next = 0
-    const worker = async () => {
-      while (next < ordered.length) {
-        const index = next++
-        const entry = ordered[index]!
-        // The folder was resolved and checked below the root, and every name
-        // came from its own `readdir`: the canonical key of `realDir/name` is
-        // the name, written the way `canonicalSessionFile` would write it. No
-        // `realpath` is needed to know that, and a cold listing is mostly
-        // `realpath`s. A link is the exception — the walk proved the folder,
-        // not what the link points at — so it keeps the full gate, and its key
-        // is resolved the slow way, exactly as it was before.
-        const fast = dirVerified && realDir !== undefined && !entry.link
-        const key = fast ? canonicalKnownPath(path.join(realDir, path.basename(entry.file))) : undefined
-        const kept =
-          reuse && key !== undefined && !reuse.dirty.has(key) ? reuse.entries.get(key) : undefined
-        let meta: SessionMeta | null
-        if (kept) {
-          // Untouched since the last listing: no `lstat`, no open, no parse.
-          sessionListReused += 1
-          meta = kept
-        } else {
-          sessionListMetaChecks += 1
-          meta = await getSessionMeta(entry.file, root, realRoot, fast, key)
-          if (meta) onFresh?.(meta)
-        }
-        if (
-          meta === null ||
-          isSideSessionKey(meta.file) ||
-          (expectedCwd && !pathsEqual(meta.cwd, expectedCwd))
-        ) continue
-        if (key !== undefined) reuse?.seen.add(key)
-        listed[index] = { meta, key: key ?? canonicalSessionFile(meta.file) }
-      }
-    }
-    const workerCount = Math.min(MAX_CONCURRENT_SESSION_META_READS, ordered.length)
-    await Promise.all(Array.from({ length: workerCount }, () => worker()))
-    return listed.filter((entry): entry is ListedSession => entry !== null)
-  }
+  ): Promise<ListedSession[]> =>
+    readListedMetas(files, { root, realRoot, expectedCwd, dirVerified, realDir, reuse, onFresh })
 
   if (cwd && cwd.trim()) {
     // Targeted workspace directory resolution (R3), plus direct `.jsonl` files

@@ -321,8 +321,8 @@ const CHECKS = [
   {
     name: 'session-list',
     script: 'session-list.mjs',
-    budget: 'a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once without resolving a path, a launch answers its first listing from the saved index, a phone project listing answers from the kept one, and a library larger than the old cache bounds stays warm',
-    baseline: '0 files read again, 1 conversation read and 0 parsed by the refresh (12 ms at 300, 134 ms at 6 000), 1 open and 0 realpaths per conversation, 0 files parsed on the launch after the index, 0 conversations read by the phone\'s project listing against 20 for the walk, and 0 files or paths again at 6 000 conversations',
+    budget: 'a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once without resolving a path, a launch answers its first listing from the saved index, a phone project listing answers from the kept one, the home screen answers every project from one listing, and a library larger than the old cache bounds stays warm',
+    baseline: '0 files read again, 1 conversation read and 0 parsed by the refresh (12 ms at 300, 134 ms at 6 000), 1 open and 0 realpaths per conversation, 0 files parsed on the launch after the index, 0 conversations read by the phone\'s project listing against 20 for the walk, 24 project listings replaced by 1 (151–183 ms against 508–545 ms for 24 projects of 60 conversations), and 0 files or paths again at 6 000 conversations',
     check: (data) => {
       if (data.scansAfterAppend === undefined) return 'the listing did not run'
       const read = data.scansAfterAppend - data.scansBeforeAppend
@@ -395,6 +395,20 @@ const CHECKS = [
       }
       if (data.projectReuse.removedListed !== data.projectReuse.conversations) {
         return `the project listing answered ${data.projectReuse.removedListed} rows after one file was deleted`
+      }
+      // The home screen's projects are one listing, not one listing a project.
+      // A count, because a count does not move with the runner's load.
+      if (!data.home) return 'the home listing did not run'
+      if (data.home.scansSequential !== data.home.projects) {
+        return `the loop listed ${data.home.scansSequential} of ${data.home.projects} projects`
+      }
+      if (data.home.scansOne !== 1) return `the home listing ran ${data.home.scansOne} times`
+      if (data.home.rows !== data.home.projects * data.home.conversations) {
+        return `the home listing answered ${data.home.rows} rows`
+      }
+      if (data.home.sameRows !== true) return 'the home listing answered different rows'
+      if (!(data.home.oneMs < data.home.sequentialMs)) {
+        return `the home listing took ${data.home.oneMs} ms against ${data.home.sequentialMs} ms`
       }
       return null
     }

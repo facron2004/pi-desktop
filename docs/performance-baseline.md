@@ -53,6 +53,7 @@ under load, which is why the gate holds counts where a count exists.
 | a 4 000-line diff that keeps every fifth line | 1.8 s | **10.7 ms**, same 3 200/3 200 | 160x |
 | the flat conversation column, 6 000 rows | every row mounted, and a filter mounted every match | **the first 40**, plus the one on screen | 150x |
 | the phone's per-turn listings, 120 conversations in a project | every conversation stat'ed, per project, per turn | **0 conversations read, the kept rows reused** | `session-list.mjs` |
+| the phone's home screen, 24 projects × 60 conversations | one project listing each (508–545 ms) | **one listing, 151–183 ms** | 3x |
 | opening a long source file, 8 000 lines | every line mounted | **the first 400**, until Show more | 23x |
 | an open command log, 100 000 lines, one page | walks the whole log | **stops at the page** | 485x |
 | a streamed tight list, 1 200 items / 95 KB | 2 769 ms re-parsed | **156 ms**, tail stays one item | 18x |
@@ -1385,11 +1386,32 @@ A conversation another process added is listed after the enumeration (the only
 read the listing pays: **1**), and a deleted one leaves no row. The counts are
 the gate (`session-list`); they do not move with the machine's load.
 
-What is left on this path is the per-project **floor**: a project listing still
-resolves its folder and enumerates it (~9.5 ms repeated in the gate), so a
-24-project phone refresh pays that floor 24 times. One global listing with
-`reuse` answers every project at once — ~125–150 ms for 6 000 conversations in
-the same instrument — and is the next lead here.
+**The per-project floor is what the home screen paid twenty-four times.** A
+project listing resolves its folder and enumerates it — the sessions root's own
+`stat`, `realpath` and `readdir`, `findWorkspaceSessionDir`, and the folder's
+`realpath` — and that fixed cost dominates a project with a few dozen
+conversations. `/api/home` and `/api/activity` called it once per registered
+project, one after another, so a 24-project home screen paid it 24 times:
+**508–545 ms** for 24 projects of 60 conversations on the gate's fixture.
+
+`listSessionsForProjects` answers every one of them in one call: the root is
+resolved and enumerated once, each project's folder is resolved and read with
+the worker pool the global listing gives its project folders, and rows are
+answered from the kept listing under the same 60 s bound. The snapshot is not
+written — this call saw only the projects it was asked for, and a merge would
+treat every other project's rows as gone; a caller that has to refresh the
+snapshot runs the global listing.
+
+| 24 projects × 60 conversations | one listing a project | one listing |
+| --- | --- | --- |
+| wall | 508–545 ms | **151–183 ms** |
+| listings run (a count) | **24** | **1** |
+| rows | 1 440 | **1 440, the same ones** |
+
+The gate holds the count and that the rows are identical to the per-project
+answers; the time is evidence, measured moments apart on the same machine. The
+project page and `resolveSession` still list one project at a time — they need
+one project, so sharing the call would buy them nothing.
 
 ### The flat column mounts a page
 
@@ -1643,16 +1665,6 @@ Measured, written down, and not taken yet — so the next round starts from a
 number instead of walking the code again. Nothing here is a promise; each one
 was measured once, on an otherwise busy machine where noted.
 
-- **The phone's home and activity answers still pay one folder enumeration per
-  project.** The routes now answer from the kept listing instead of walking every
-  conversation (see "The phone's listings are the same refresh"), but a project
-  listing still resolves and enumerates its own folder: **~9.5 ms repeated** in
-  the gate for 120 conversations, so a 24-project refresh pays that floor 24
-  times. One global listing with `reuse` answers every project at once —
-  **125–150 ms for 6 000 conversations** in the same instrument — and `/api/home`
-  and `/api/activity` are already projections over a session list, so they can
-  group the one walk by `cwd` instead. The per-project shape stays right for the
-  project page and `resolveSession`, which need one project only.
 - **A 400-turn remount is one ~900 ms long task, and the profile says it is not
   the DOM.** `output/audit/probe-remount-cost.mjs` measured the DOM factory at
   **23 ms** for 14 070 elements, layout already skipped by `content-visibility`
@@ -1792,7 +1804,7 @@ times the measured headroom where only a number can be measured:
 | `file-diff` | one changed file's diff | the first read starts git, a second read of an unchanged file starts none, and an edit or a stage reads again (2 processes / 358 ms once, 0 / 2 ms after) |
 | `commit-read` | opening a commit in the history | the first read starts the git processes it needs, re-opening it starts none, and the kept reading is identical (3 processes / 336 ms once, 0 / 0 ms after; a file inside it 4 then 0) |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |
-| `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, and 0 files and 0 paths read again by a second listing of 6 000 conversations |
+| `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, the phone's home screen answers every project from one listing, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, 1 listing for 24 projects against 24 (the same 1 440 rows), and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
 | `hydrate-payload` | a reopened conversation carries a preview of every long tool output, and the full text is read back exactly | every long result previewed (20 of 20), at least 8x smaller (31x), and the fetched text is the recorded one |
 | `tool-output-batch` | the rows that open together read their conversation once, and every row is the recorded text | 1 scan for 12 rows against 12 (8x), every text exact, an unknown id absent |

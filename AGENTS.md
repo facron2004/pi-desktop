@@ -897,9 +897,25 @@ once per turn and per reconnect. They pass `{ reuse: true }`: the listing answer
 from the kept one under the same 60 s bound, the folder enumeration still finds a
 conversation another process created or deleted, and a new conversation is read.
 The flag is opt-in — a rename, a delete, a project switch or a launch must see an
-append at once and keeps its walk. What remains per project is the folder's own
-enumeration, so `/api/home` and `/api/activity` are the candidates for one global
-reuse listing instead of N project ones.
+append at once and keeps its walk.
+
+**The home screen's projects are one listing, not one listing each.**
+`/api/home` and `/api/activity` answer every registered project at once — 24 at
+the cap — and each used to call the project listing in turn. A project listing's
+small conversations do not pay for its files; they pay for the listing's fixed
+work (the sessions root's own `stat`, `realpath` and `readdir`, the folder
+resolution, the folder's `realpath`), so 24 of them one after another measured
+**508–545 ms** on the gate's fixture. `listSessionsForProjects` resolves and
+enumerates the root once, reads each project's folder with the same worker pool
+the global listing uses, and answers rows from the kept listing: 24 projects ×
+60 conversations in **151–183 ms**, one listing instead of 24. It does **not**
+write the kept snapshot — it saw only the projects it was asked for, and a merge
+would treat every other project's rows as gone. The project page and
+`resolveSession` keep the per-project listing because they need one project; do
+not route them through the shared call to save a shape nobody pays for.
+`scripts/perf/session-list.mjs` holds the count (24 listings against 1, the same
+1 440 rows) in the gate, and `tests/remote-access.test.ts` holds that neither
+route lists a project at a time.
 
 **The list is one keyboard column.** ArrowUp/ArrowDown walk the rows that carry
 `data-sidebar-row` — project rows, conversation rows and archived group heads —
