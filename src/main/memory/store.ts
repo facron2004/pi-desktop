@@ -174,36 +174,59 @@ function readJson<T>(file: string, fallback: T, label: string, lockFile?: string
   }
 }
 
-function writeJsonAtomic(file: string, value: unknown): void {
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8')
-    renameSync(tmp, file)
-  } catch (error) {
+/**
+ * Directories this process has already created.
+ *
+ * A settled turn writes three or four files behind one store lock, and every
+ * write created its folder again (`mkdirSync(..., { recursive: true })`): the
+ * `mkdir` calls were ~3 ms of a turn that changed nothing. The cache is only an
+ * optimization — a write that hits `ENOENT` forgets the folder and retries
+ * once, so a folder removed under a running app heals exactly as it used to.
+ */
+const ensuredDirectories = new Set<string>()
+
+function ensureDirectory(dir: string): void {
+  if (ensuredDirectories.has(dir)) return
+  mkdirSync(dir, { recursive: true })
+  ensuredDirectories.add(dir)
+}
+
+/** Write a file beside its destination and rename it into place. */
+function writeAtomic(file: string, value: string): void {
+  const dir = path.dirname(file)
+  const attempt = (): void => {
+    ensureDirectory(dir)
+    const tmp = `${file}.${randomUUID()}.tmp`
     try {
-      rmSync(tmp, { force: true })
-    } catch {
-      /* a failed write may not have created the temporary file */
+      writeFileSync(tmp, value, 'utf8')
+      renameSync(tmp, file)
+    } catch (error) {
+      try {
+        rmSync(tmp, { force: true })
+      } catch {
+        /* a failed write may not have created the temporary file */
+      }
+      throw error
     }
-    throw error
+  }
+  try {
+    attempt()
+  } catch (error) {
+    // The folder was removed under a running app: forget the proof and let the
+    // second attempt create it again.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !ensuredDirectories.delete(dir)) {
+      throw error
+    }
+    attempt()
   }
 }
 
+function writeJsonAtomic(file: string, value: unknown): void {
+  writeAtomic(file, JSON.stringify(value, null, 2))
+}
+
 function writeTextAtomic(file: string, value: string): void {
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(tmp, value, 'utf8')
-    renameSync(tmp, file)
-  } catch (error) {
-    try {
-      rmSync(tmp, { force: true })
-    } catch {
-      /* a failed write may not have created the temporary file */
-    }
-    throw error
-  }
+  writeAtomic(file, value)
 }
 
 function memoryFileVersion(file: string): string | undefined {
@@ -446,8 +469,8 @@ export class MemoryStore {
   }
 
   ensure(): void {
-    mkdirSync(this.root, { recursive: true })
-    mkdirSync(this.rolloutDir, { recursive: true })
+    ensureDirectory(this.root)
+    ensureDirectory(this.rolloutDir)
   }
 
   readEntries(locked = false): MemoryEntry[] {
@@ -516,6 +539,10 @@ export class MemoryStore {
   private mergeUnlocked(candidates: MemoryCandidate[], entries = this.readEntries(true)): MergeResult {
     const now = Date.now()
     const newIds = new Set<string>()
+    // An extraction that finds nothing durable leaves the list exactly as it is:
+    // rewriting it would rewrite the entries file and its summary (each through a
+    // temporary file and a rename) for no change, and that is the common turn.
+    let changed = false
     for (const raw of candidates) {
       const candidate = sanitizeCandidate(raw)
       if (!candidate) continue
@@ -530,6 +557,7 @@ export class MemoryStore {
       if (existing) {
         existing.updatedAt = now
         if (candidate.source) existing.source = candidate.source
+        changed = true
         continue
       }
       const id = randomUUID()
@@ -545,8 +573,13 @@ export class MemoryStore {
         updatedAt: now
       })
       newIds.add(id)
+      changed = true
     }
     const written = enforceCaps(entries)
+    // A cap that had to trim is a change even when no candidate was merged.
+    if (!changed && written.length === entries.length) {
+      return { added: 0, total: written.length }
+    }
     this.writeEntries(written)
     writeTextAtomic(this.summaryFile, renderMemorySummary(written))
     // enforceCaps can drop a fresh entry when the store or its project is full;
@@ -687,7 +720,10 @@ export class MemoryStore {
       this.ledgerCache = undefined
       this.ledgerFileVersion = undefined
     }
-    return cloneLedger(ledger)
+    // The cache holds its own copy (and `writeLedger` refreshes it), so the
+    // caller owns the object it is handed: the second clone of 2 000 records
+    // per read was pure work.
+    return ledger
   }
 
   generation(): number {
@@ -894,10 +930,23 @@ export class MemoryStore {
 
   private async withLock<T>(action: () => T | Promise<T>): Promise<T> {
     this.ensure()
-    const release = await properLockfile.lock(this.entriesFile, {
-      realpath: false,
-      retries: { retries: 20, minTimeout: 10, maxTimeout: 100 }
-    })
+    const acquire = (): Promise<() => Promise<void>> =>
+      properLockfile.lock(this.entriesFile, {
+        realpath: false,
+        retries: { retries: 20, minTimeout: 10, maxTimeout: 100 }
+      })
+    let release: () => Promise<void>
+    try {
+      release = await acquire()
+    } catch (error) {
+      // The folders are remembered as created; if one was removed under the app
+      // the lock file cannot be created. Forget them and create the folders
+      // again, exactly as a transaction used to do on every call.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      ensuredDirectories.clear()
+      this.ensure()
+      release = await acquire()
+    }
     try {
       return await action()
     } finally {

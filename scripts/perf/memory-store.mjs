@@ -16,10 +16,17 @@
  *                           test pins that
  *   a note rewrite          lists the rollout folder **0** times (a rewrite
  *                           cannot add a file; the counters already know the
- *                           folder's size)
+ *                           folder's size) and writes **3** files (the note, the
+ *                           memory list and its summary)
+ *   an empty commit         writes **1** file (the note) and creates **0**
+ *                           folders: an extraction that found nothing durable
+ *                           does not rewrite the list it did not change, and a
+ *                           folder that exists is not created again
  *
  * A cold store still lists the folder once — that is what seeds the counter — so
- * the fixture is warmed before the measured calls.
+ * the fixture is warmed before the measured calls. The milliseconds are reported
+ * beside the counts; on a machine where the writes it removes are cached the
+ * count is what moves, which is why the gate holds the counts.
  *
  *   node scripts/perf/memory-store.mjs
  */
@@ -85,10 +92,13 @@ await esbuild.build({
 /* Count the file work before the bundle loads: it requires `node:fs` lazily. */
 
 const fs = require('node:fs')
-const counts = { ledgerReads: 0, rolloutListings: 0, stats: 0 }
+const counts = { ledgerReads: 0, rolloutListings: 0, stats: 0, writes: 0, renames: 0, mkdirs: 0 }
 const realReadFileSync = fs.readFileSync
 const realReaddirSync = fs.readdirSync
 const realStatSync = fs.statSync
+const realWriteFileSync = fs.writeFileSync
+const realRenameSync = fs.renameSync
+const realMkdirSync = fs.mkdirSync
 const watchedLedgers = new Set()
 const watchedRollouts = new Set()
 fs.readFileSync = function (file, ...rest) {
@@ -102,6 +112,18 @@ fs.readdirSync = function (dir, ...rest) {
 fs.statSync = function (file, ...rest) {
   counts.stats += 1
   return realStatSync.call(this, file, ...rest)
+}
+fs.writeFileSync = function (...args) {
+  counts.writes += 1
+  return realWriteFileSync.apply(this, args)
+}
+fs.renameSync = function (...args) {
+  counts.renames += 1
+  return realRenameSync.apply(this, args)
+}
+fs.mkdirSync = function (...args) {
+  counts.mkdirs += 1
+  return realMkdirSync.apply(this, args)
 }
 
 const { MemoryStore, MAX_ROLLOUT_NOTES } = require(bundlePath)
@@ -154,15 +176,21 @@ const session = 'C:/proj/session-active.jsonl'
 const candidates = Array.from({ length: 3 }, (_, index) => ({
   scope: 'project',
   kind: 'fact',
+  projectPath: 'C:/proj',
   text: 'The bundler configuration lives in the repository root, and entry ' + index + ' confirmed it.',
   evidence: 'the build output named bundler.config.ts'
 }))
 const payload = { cwd: 'C:/proj', candidates, raw: 'model output '.repeat(500) }
+/** What an extraction that found nothing durable sends (the common settled turn). */
+const emptyPayload = { cwd: 'C:/proj', candidates: [] }
 
 const reset = () => {
   counts.ledgerReads = 0
   counts.rolloutListings = 0
   counts.stats = 0
+  counts.writes = 0
+  counts.renames = 0
+  counts.mkdirs = 0
 }
 async function measure(label, task) {
   reset()
@@ -175,11 +203,17 @@ async function measure(label, task) {
 /* Cold calls seed the cache and the rollout counters; the readings follow. */
 await store.markProcessed(session, undefined, undefined, revision)
 await store.commitExtraction(session, payload, store.generation())
+// The empty commit's first call may create the note; the readings follow one.
+await store.commitExtraction(session, emptyPayload, store.generation())
 
 const rows = []
 rows.push(await measure('markProcessed', () => store.markProcessed(session, undefined, undefined, revision)))
 rows.push(await measure('note rewrite', () => store.commitExtraction(session, payload, store.generation())))
 rows.push(await measure('note rewrite, again', () => store.commitExtraction(session, payload, store.generation())))
+// The common turn: the model found nothing durable. It must not rewrite the
+// memory list (the entries file and its summary) for no change.
+rows.push(await measure('empty commit', () => store.commitExtraction(session, emptyPayload, store.generation())))
+rows.push(await measure('empty commit, again', () => store.commitExtraction(session, emptyPayload, store.generation())))
 
 console.log(
   JSON.stringify({ ledgerRows: LEDGER_ROWS, ledgerKb, memories: MEMORIES, notes: MAX_ROLLOUT_NOTES, rows }, null, 2)

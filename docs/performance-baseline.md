@@ -62,6 +62,7 @@ under load, which is why the gate holds counts where a count exists.
 | the clock beside every prompt, a 400-turn conversation | a fresh `Intl.DateTimeFormat` per message (131 ms of the remount) | **3.7 us a call**, one formatter per shape | `format-clock.mjs` |
 | formatting a settings page's rows (607 values) | one formatter per value (164.7 ms) | **3 formatters, 4.5 ms** (36x) | `format-clock.mjs` |
 | one settled turn's memory bookkeeping, a full record | the rollout folder listed with a `stat` per note on every rewrite (206 stats) | **0 listings, 7 stats**; a commit's data adds **7.8 ms** (33.7 before) | `memory-store.mjs` |
+| one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
 the sections below say what each one protects and why it was built.
@@ -1764,10 +1765,32 @@ was measured once, on an otherwise busy machine where noted.
   reverted. The count it would have saved is ~3.7 ms a turn against a safety
   property that is worth more.
 
-  What is left on this path is the rewrite itself: `commitExtraction` still
-  writes the entries file (72 KB) and the summary on every commit, and
-  `markProcessed` still rewrites the whole record. A debounced write — the shape
-  Codex uses — would take the remaining ~10 ms off the main thread, and costs
+  **A turn writes only what changed.** The common settled turn's extraction
+  finds nothing durable, and `mergeUnlocked` used to rewrite `memories.json`
+  (72 KB) and its summary for a list that did not change: two writes, two
+  renames and two folder creations a turn. A merge with nothing to merge now
+  returns before writing, and the folders a store needs are created once per
+  process (`ensureDirectory`) rather than before every write — kept honest by a
+  retry that recreates a folder removed under the app. The instrument prints the
+  counts beside the time:
+
+  | one settled turn, the fixture at its caps | before | after |
+  | --- | --- | --- |
+  | an empty extraction: files written | **3** | **1** (its note) |
+  | an empty extraction: folders created | **7** | **0** |
+  | a merge with candidates: files written | 3 | 3 (it changed) |
+  | the ledger read's clones of 2 000 records | 2 | **1** |
+
+  The wall time did not move on the gate's machine — the writes it removes are
+  cached there: alternating A/B in one process measured **22–26 ms either way**
+  — so the gate holds the counts, not a budget. What the counts stand for is
+  disk churn and an antivirus's work on a reader's machine, where these are real
+  files in the app's data folder.
+
+  What is left on this path is the rewrite that remains: `markProcessed` still
+  rewrites the whole 289 KB learning record, and a committing turn writes the
+  entries file (72 KB) and the summary. A debounced write — the shape Codex
+  uses — would take the remaining ~10 ms off the main thread, and costs
   durability of a mark that only says "this revision was already considered".
 
 ## Closed leads

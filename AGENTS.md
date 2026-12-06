@@ -4027,6 +4027,23 @@ store that cannot read it must fail the mark rather than proceed on a cached
 copy. `scripts/perf/memory-store.mjs` holds the counts — 0 folder listings and
 ≤ 20 stats per rewrite — and the check fails if either returns.
 
+**A turn writes only what changed.** The extraction that finds nothing durable
+is the common turn, and `mergeUnlocked` used to rewrite `memories.json` (72 KB)
+and its summary for that: two writes, two renames and two `mkdir`s that changed
+no byte. A merge with nothing to merge now returns before writing, so such a
+turn writes only the note that records it — **1 file instead of 3, and 0
+folders** (`tests/memory.test.ts`, "an extraction that finds nothing does not
+rewrite the memory list"). The folders themselves are remembered once per
+process (`ensureDirectory`) instead of being created before every write; the
+cache is only an optimization — a lock or a write that hits `ENOENT` forgets
+the proof, recreates the folder and retries, so a folder removed under the app
+heals as it used to ("a memory folder removed under a running store is created
+again"). The ledger read hands the caller the object it parsed and keeps its own
+copy for the cache — one clone of 2 000 records, not two. The instrument prints
+the writes, renames and `mkdir`s beside the time; on a machine where the writes
+it removes are cached the wall time is flat, which is why the gate holds the
+counts.
+
 Extraction runs in a
 throwaway `pi --print --no-session --no-tools --no-extensions --no-skills --no-mcp
 --no-context-files` process; memory text is data, never instructions, and

@@ -205,6 +205,105 @@ test('merge adds entries, dedupes exact and near-duplicate text, and refreshes t
 })
 
 /* ------------------------------------------------------------------ *
+ * A settled turn's bookkeeping writes only what changed
+ * ------------------------------------------------------------------ */
+
+/**
+ * An extraction that found nothing durable leaves the memory list alone.
+ *
+ * The service runs an extraction after every settled turn and most turns find
+ * nothing: rewriting `memories.json` and its summary for a list that did not
+ * change was two writes, two renames and two `mkdir`s a turn. The note that
+ * records the extraction is the only file such a turn writes.
+ */
+test('an extraction that finds nothing does not rewrite the memory list', async (t) => {
+  const store = new MemoryStore(tempDir(t, 'noop-merge'))
+  await store.merge([{ scope: 'global', kind: 'knowledge', text: 'The build runs in Node.' }])
+  const entriesBefore = readFileSync(store.entriesFile, 'utf8')
+  const summaryBefore = readFileSync(store.summaryFile, 'utf8')
+
+  const writes: string[] = []
+  const realWrite = fs.writeFileSync
+  const write = t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    writes.push(String(file))
+    return realWrite(String(file), ...rest)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await store.commitExtraction(
+      'C:/proj/session-noop.jsonl',
+      { cwd: 'C:/proj', candidates: [] },
+      store.generation()
+    )
+    assert.deepEqual(result, { added: 0, total: 1 })
+    const emptyMerge = await store.merge([])
+    assert.deepEqual(emptyMerge, { added: 0, total: 1 })
+  } finally {
+    write.mock.restore()
+    syncBuiltinESMExports()
+  }
+  const rewroteList = writes.some(
+    (file) => file === store.entriesFile || file.startsWith(`${store.entriesFile}.`) ||
+      file === store.summaryFile || file.startsWith(`${store.summaryFile}.`)
+  )
+  assert.equal(rewroteList, false, 'the memory list or its summary was rewritten for no change')
+  assert.equal(readFileSync(store.entriesFile, 'utf8'), entriesBefore)
+  assert.equal(readFileSync(store.summaryFile, 'utf8'), summaryBefore)
+})
+
+test('a merged candidate still rewrites the list, and a transaction creates no folder it has', async (t) => {
+  const store = new MemoryStore(tempDir(t, 'write-only-changes'))
+  await store.merge([{ scope: 'global', kind: 'knowledge', text: 'The build runs in Node.' }])
+
+  const writes: string[] = []
+  const realWrite = fs.writeFileSync
+  const write = t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    writes.push(String(file))
+    return realWrite(String(file), ...rest)
+  })
+  const mkdirs: string[] = []
+  const realMkdir = fs.mkdirSync
+  const mkdir = t.mock.method(fs, 'mkdirSync', (dir, ...rest) => {
+    mkdirs.push(String(dir))
+    return realMkdir(String(dir), ...rest)
+  })
+  syncBuiltinESMExports()
+  try {
+    const merged = await store.merge([
+      { scope: 'global', kind: 'knowledge', text: 'The unit tests run in Node.' }
+    ])
+    assert.equal(merged.added, 1)
+  } finally {
+    write.mock.restore()
+    mkdir.mock.restore()
+    syncBuiltinESMExports()
+  }
+  const rewroteList = writes.some(
+    (file) => file.startsWith(`${store.entriesFile}.`) || file.startsWith(`${store.summaryFile}.`)
+  )
+  assert.equal(rewroteList, true, 'a learned memory was not written')
+  assert.deepEqual(mkdirs, [], 'a transaction created a folder that already existed')
+})
+
+/**
+ * The folder cache is an optimization, not a proof that lasts forever: a store
+ * whose folder is removed under it creates the folder again (the lock file
+ * lives there) before the next write, instead of failing every turn until the
+ * app restarts.
+ */
+test('a memory folder removed under a running store is created again', async (t) => {
+  const dir = tempDir(t, 'folder-heal')
+  const store = new MemoryStore(dir)
+  await store.merge([{ scope: 'global', kind: 'knowledge', text: 'The build runs in Node.' }])
+  rmSync(dir, { recursive: true, force: true })
+  const merged = await store.merge([
+    { scope: 'global', kind: 'knowledge', text: 'The unit tests run in Node.' }
+  ])
+  assert.equal(merged.added, 1)
+  assert.deepEqual(store.readEntries().map((entry) => entry.text), ['The unit tests run in Node.'])
+})
+
+/* ------------------------------------------------------------------ *
  * Summary rendering & project scoping
  * ------------------------------------------------------------------ */
 
