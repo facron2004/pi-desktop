@@ -1,0 +1,187 @@
+/**
+ * What one settled turn costs the memory store.
+ *
+ * `MemoryService` schedules an extraction after every settled turn, and both
+ * halves of its bookkeeping were synchronous file work on a full store: the
+ * learning record (`state.json`, one row per conversation ever considered,
+ * capped at 2 000) was re-read, parsed, deep-cloned and rewritten whole for
+ * every mark, and the rollout folder was listed with a `stat` per note every
+ * time a note was rewritten — 200 stats to learn that no file was added.
+ *
+ * The checks are counts, because a count does not move with the machine:
+ *
+ *   markProcessed, repeat   reads the learning record **once** — the read is not
+ *                           cached: a store that cannot read the record must fail
+ *                           the mark rather than proceed on a cached copy, and a
+ *                           test pins that
+ *   a note rewrite          lists the rollout folder **0** times (a rewrite
+ *                           cannot add a file; the counters already know the
+ *                           folder's size)
+ *
+ * A cold store still lists the folder once — that is what seeds the counter — so
+ * the fixture is warmed before the measured calls.
+ *
+ *   node scripts/perf/memory-store.mjs
+ */
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+// Inside the repository, unlike the other instruments: a bundle in the system
+// temp folder cannot resolve `proper-lockfile` from this project's node_modules.
+const outDir = path.join(root, 'output', 'audit')
+mkdirSync(outDir, { recursive: true })
+const out = mkdtempSync(path.join(outDir, 'memory-store-'))
+const bundlePath = path.join(out, 'memory-store.cjs')
+
+// `output/` is not in version control, so the Electron stub this bundle needs is
+// written here rather than borrowed from another probe: a gate that only runs on
+// the machine that built it is not a gate.
+const stubPath = path.join(out, 'electron-stub.cjs')
+writeFileSync(
+  stubPath,
+  [
+    '/** The tiniest stand-in for `electron`: this bundle only needs the app\'s module path at load. */',
+    'const path = require("node:path")',
+    'exports.app = {',
+    '  getAppPath: () => process.env.PI_AUDIT_APP_PATH || path.resolve(__dirname, "..", "..", ".."),',
+    '  getPath: (name) => path.join(process.env.TEMP || "/tmp", "pi-audit-" + name),',
+    '  getName: () => "pi-desktop-audit",',
+    '  isPackaged: false',
+    '}',
+    'exports.ipcMain = { handle() {}, on() {}, removeHandler() {} }',
+    'exports.BrowserWindow = class {}',
+    'exports.dialog = {}',
+    'exports.Notification = class { static isSupported() { return false } }',
+    'exports.shell = {}',
+    'exports.screen = {}',
+    'exports.nativeTheme = { on() {}, shouldUseDarkColors: false }',
+    'exports.Menu = { buildFromTemplate: () => ({}), setApplicationMenu() {} }',
+    'exports.Tray = class {}',
+    'exports.nativeImage = { createFromPath: () => ({}) }',
+    'exports.session = { defaultSession: { webRequest: { onBeforeRequest() {} } } }',
+    ''
+  ].join('\n'),
+  'utf8'
+)
+
+const esbuild = require('esbuild')
+await esbuild.build({
+  entryPoints: [path.join(root, 'src', 'main', 'memory', 'store.ts')],
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  outfile: bundlePath,
+  logLevel: 'warning',
+  alias: {
+    '@shared': path.join(root, 'src', 'shared'),
+    electron: stubPath
+  }
+})
+
+/* Count the file work before the bundle loads: it requires `node:fs` lazily. */
+
+const fs = require('node:fs')
+const counts = { ledgerReads: 0, rolloutListings: 0, stats: 0 }
+const realReadFileSync = fs.readFileSync
+const realReaddirSync = fs.readdirSync
+const realStatSync = fs.statSync
+const watchedLedgers = new Set()
+const watchedRollouts = new Set()
+fs.readFileSync = function (file, ...rest) {
+  if (watchedLedgers.has(String(file))) counts.ledgerReads += 1
+  return realReadFileSync.call(this, file, ...rest)
+}
+fs.readdirSync = function (dir, ...rest) {
+  if (watchedRollouts.has(String(dir))) counts.rolloutListings += 1
+  return realReaddirSync.call(this, dir, ...rest)
+}
+fs.statSync = function (file, ...rest) {
+  counts.stats += 1
+  return realStatSync.call(this, file, ...rest)
+}
+
+const { MemoryStore, MAX_ROLLOUT_NOTES } = require(bundlePath)
+
+const LEDGER_ROWS = 2_000
+const MEMORIES = 300
+
+function buildStore() {
+  const rootDir = mkdtempSync(path.join(out, 'memory-'))
+  const store = new MemoryStore(rootDir)
+  watchedLedgers.add(store.ledgerFile)
+  watchedRollouts.add(store.rolloutDir)
+  mkdirSync(store.rolloutDir, { recursive: true })
+  const sessions = {}
+  for (let index = 0; index < LEDGER_ROWS; index += 1) {
+    sessions['C:/proj/session-' + index + '.jsonl'] = {
+      mtimeMs: 1_700_000_000_000 + index,
+      size: 1024,
+      identity: '1:' + index,
+      at: 1_700_000_000_000 + index
+    }
+  }
+  writeFileSync(store.ledgerFile, JSON.stringify({ version: 1, generation: 7, sessions }, null, 2), 'utf8')
+  const entries = []
+  for (let index = 0; index < MEMORIES; index += 1) {
+    entries.push({
+      id: 'entry-' + index,
+      scope: 'project',
+      kind: 'fact',
+      text: 'The build reads its bundler configuration from the repository root, entry ' + index + '.',
+      projectPath: 'C:/proj',
+      updatedAt: 1_700_000_000_000 + index
+    })
+  }
+  writeFileSync(store.entriesFile, JSON.stringify({ version: 1, entries }, null, 2), 'utf8')
+  for (let index = 0; index < MAX_ROLLOUT_NOTES; index += 1) {
+    writeFileSync(
+      path.join(store.rolloutDir, 'session-' + index + '.md'),
+      ['# Session memory', '', '- session: C:/proj/session-' + index + '.jsonl', '- cwd: C:/proj', '- learned_at: 2026-01-01T00:00:00.000Z', '', 'No durable memories were found.', ''].join('\n'),
+      'utf8'
+    )
+  }
+  return store
+}
+
+const store = buildStore()
+const ledgerKb = Math.round(statSync(store.ledgerFile).size / 1024)
+const revision = { mtimeMs: Date.now(), size: 4096, identity: '1:active' }
+const session = 'C:/proj/session-active.jsonl'
+const candidates = Array.from({ length: 3 }, (_, index) => ({
+  scope: 'project',
+  kind: 'fact',
+  text: 'The bundler configuration lives in the repository root, and entry ' + index + ' confirmed it.',
+  evidence: 'the build output named bundler.config.ts'
+}))
+const payload = { cwd: 'C:/proj', candidates, raw: 'model output '.repeat(500) }
+
+const reset = () => {
+  counts.ledgerReads = 0
+  counts.rolloutListings = 0
+  counts.stats = 0
+}
+async function measure(label, task) {
+  reset()
+  const started = process.hrtime.bigint()
+  await task()
+  const ms = Number(process.hrtime.bigint() - started) / 1e6
+  return { label, ...counts, ms: Number(ms.toFixed(1)) }
+}
+
+/* Cold calls seed the cache and the rollout counters; the readings follow. */
+await store.markProcessed(session, undefined, undefined, revision)
+await store.commitExtraction(session, payload, store.generation())
+
+const rows = []
+rows.push(await measure('markProcessed', () => store.markProcessed(session, undefined, undefined, revision)))
+rows.push(await measure('note rewrite', () => store.commitExtraction(session, payload, store.generation())))
+rows.push(await measure('note rewrite, again', () => store.commitExtraction(session, payload, store.generation())))
+
+console.log(
+  JSON.stringify({ ledgerRows: LEDGER_ROWS, ledgerKb, memories: MEMORIES, notes: MAX_ROLLOUT_NOTES, rows }, null, 2)
+)
+rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

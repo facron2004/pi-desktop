@@ -1990,6 +1990,86 @@ test('the rollout notes keep the newest and drop the oldest past the cap', () =>
   assert.deepEqual(selectRolloutNotesToPrune([], { files: 1, bytes: 1 }), [])
 })
 
+/**
+ * Two instances share one folder, and each counts only what it wrote. The write
+ * that can break the count cap is the one that adds a note, so that write lists
+ * the folder; a write that only rewrites an existing note keeps the cap by
+ * construction. This is the case a single cold store never exercises.
+ */
+test('two instances cannot push the rollout folder past its cap', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-memory-rollout-race-'))
+  try {
+    const alpha = new MemoryStore(root)
+    const beta = new MemoryStore(root)
+    alpha.ensure()
+    // A folder an earlier run left at the cap: neither instance wrote these, so
+    // a counter that only adds what it wrote knows nothing about them.
+    for (let index = 0; index < MAX_ROLLOUT_NOTES; index += 1) {
+      writeFileSync(
+        path.join(alpha.rolloutDir, `seed-${String(index).padStart(3, '0')}.md`),
+        '# Session memory\n',
+        'utf8'
+      )
+    }
+
+    // Each instance writes a note that did not exist, alternating so neither can
+    // absorb the other's count. Seven notes against a full folder is enough: a
+    // pile of writes past the cap would only pay for the same listing seven times.
+    for (let index = 0; index < 4; index += 1) {
+      await alpha.writeRolloutSummary(path.join(root, `alpha-${index}.jsonl`), { candidates: [] })
+      if (index < 3) {
+        await beta.writeRolloutSummary(path.join(root, `beta-${index}.jsonl`), { candidates: [] })
+      }
+    }
+
+    const files = readdirSync(alpha.rolloutDir).filter((name) => name.endsWith('.md'))
+    assert.ok(
+      files.length <= MAX_ROLLOUT_NOTES,
+      `the rollout folder grew past its cap: ${files.length} notes`
+    )
+    // Whichever instance wrote last, the folder still holds the new notes and
+    // every file it holds is a whole note rather than a partial write.
+    assert.ok(files.includes('alpha-3.md'), 'the newest note was pruned away')
+    assert.ok(files.includes('beta-2.md'), 'the other instance pruned the newest note away')
+    for (const name of files) {
+      assert.ok(readFileSync(path.join(alpha.rolloutDir, name), 'utf8').startsWith('# Session memory'))
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+/** A rewrite of a note that already exists cannot add a file, so it must not walk the folder. */
+test('rewriting a rollout note does not list the folder', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-memory-rollout-rewrite-'))
+  const store = new MemoryStore(root)
+  try {
+    store.ensure()
+    for (let index = 0; index < 20; index += 1) {
+      writeFileSync(path.join(store.rolloutDir, `seed-${index}.md`), '# Session memory\n', 'utf8')
+    }
+    // The first write counts the folder; the second is a plain rewrite. A named
+    // ESM import of `readdirSync` is a binding rather than a property read, so
+    // the mock reaches the store only after the builtin's exports are re-synced
+    // — without that, the assertion below passes whether the walk happens or
+    // not, and a test that cannot fail is worse than none.
+    await store.writeRolloutSummary(path.join(root, 'session-a.jsonl'), { candidates: [] })
+    const list = t.mock.method(fs, 'readdirSync')
+    syncBuiltinESMExports()
+    const before = list.mock.callCount()
+    await store.writeRolloutSummary(path.join(root, 'session-a.jsonl'), { candidates: [] })
+    assert.equal(
+      list.mock.callCount(),
+      before,
+      'rewriting an existing rollout note walked the folder again'
+    )
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('writing one rollout note prunes the folder back to its cap', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'pi-memory-rollout-cap-'))
   const store = new MemoryStore(root)

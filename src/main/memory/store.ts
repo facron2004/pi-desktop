@@ -31,6 +31,13 @@ export const MAX_SUMMARY_CHARS = 8000
  */
 export const MAX_ROLLOUT_NOTES = 200
 export const MAX_ROLLOUT_BYTES = 8 * 1024 * 1024
+/**
+ * When a rewrite has moved the counted total this far, the folder is counted
+ * again. Two instances each count only their own writes, so without a recheck
+ * point below the cap the *real* total could pass `MAX_ROLLOUT_BYTES` while both
+ * believed they were inside it.
+ */
+export const ROLLOUT_BYTES_RECHECK = MAX_ROLLOUT_BYTES / 2
 
 /**
  * Which rollout notes to delete so the folder stays inside its limits.
@@ -416,6 +423,19 @@ export class MemoryStore {
   private ledgerFileVersion: string | undefined
   private entriesCache: MemoryEntry[] | undefined
   private entriesFileVersion: string | undefined
+  /**
+   * The bytes this store believes the rollout folder holds, or `-1` when it has
+   * not counted the folder yet in this process.
+   *
+   * Only the byte total needs counting: a note that does not exist yet is the
+   * only write that can add a file, and that one lists the folder. The total is
+   * the looser cap and another instance can enlarge notes this one never wrote,
+   * so a rewrite re-lists the folder once this instance's view passes
+   * `ROLLOUT_BYTES_RECHECK` — half the budget. The real total can then never be
+   * more than the recheck point plus what one instance added since, which is
+   * still inside the cap.
+   */
+  private rolloutBytes = -1
 
   constructor(root: string) {
     this.root = path.resolve(root)
@@ -547,6 +567,9 @@ export class MemoryStore {
       // available to retry.
       writeTextAtomic(this.summaryFile, renderMemorySummary(remaining))
       for (const source of rolloutSources) this.updateRolloutAfterRemoval(source, remaining)
+      // A removal deletes notes behind the counter's back; the next write lists
+      // the folder once to re-seed it.
+      this.rolloutBytes = -1
       ledger.generation = (ledger.generation ?? 0) + 1
       this.writeLedger(ledger)
       this.writeEntries(remaining)
@@ -619,6 +642,7 @@ export class MemoryStore {
       this.entriesFileVersion = memoryFileVersion(this.entriesFile)
       rmSync(this.rolloutDir, { recursive: true, force: true })
       mkdirSync(this.rolloutDir, { recursive: true })
+      this.rolloutBytes = 0
     })
   }
 
@@ -779,8 +803,34 @@ export class MemoryStore {
       const raw = redactSecrets(payload.raw.trim()).slice(0, 20_000)
       lines.push('## Model output', '', '```text', raw, '```', '')
     }
-    writeTextAtomic(file, lines.join('\n'))
-    this.pruneRolloutSummaries()
+    const text = lines.join('\n')
+    const previousBytes = statSafeSize(file)
+    writeTextAtomic(file, text)
+    this.noteRolloutWrite(previousBytes, Buffer.byteLength(text, 'utf8'))
+  }
+
+  /**
+   * Keep the folder inside its caps, and pay for the listing only when a write
+   * can have moved it.
+   *
+   * A prune is a `readdir`, a `stat` per note and a sort — about 200 stats.
+   * Every settled turn rewrites its own session's note, which cannot add a file,
+   * so listing the folder on that write was the memory path's second-largest
+   * cost after the ledger rewrite. The counters are seeded by one listing per
+   * process, so a folder left over the cap by an earlier run is still bounded.
+   */
+  private noteRolloutWrite(previousBytes: number | undefined, bytes: number): void {
+    // A note that did not exist is the only write that can add a file, so it is
+    // the one that pays for the listing. That is also the write that keeps the
+    // count cap honest when another instance wrote notes this one never counted:
+    // counting in memory only bounds the bytes, where a rewrite can move the
+    // total without adding a file.
+    if (previousBytes === undefined || this.rolloutBytes < 0) {
+      this.pruneRolloutSummaries()
+      return
+    }
+    this.rolloutBytes += bytes - previousBytes
+    if (this.rolloutBytes > ROLLOUT_BYTES_RECHECK) this.pruneRolloutSummaries()
   }
 
   /**
@@ -803,14 +853,27 @@ export class MemoryStore {
             return { file, mtimeMs: 0, size: 0 }
           }
         })
-      for (const file of selectRolloutNotesToPrune(notes)) {
+      const doomed = new Set(selectRolloutNotesToPrune(notes))
+      let keptBytes = 0
+      let removedAll = true
+      for (const note of notes) {
+        if (!doomed.has(note.file)) {
+          keptBytes += note.size
+          continue
+        }
         try {
-          rmSync(file, { force: true })
+          rmSync(note.file, { force: true })
         } catch {
           /* a note another reader still has open is pruned next time */
+          removedAll = false
         }
       }
+      // Seeded here rather than only when already known: this is the write that
+      // counts the folder, including the one that seeds it. A removal that
+      // failed leaves the total unknown, so the next write lists again.
+      this.rolloutBytes = removedAll ? keptBytes : -1
     } catch (error) {
+      this.rolloutBytes = -1
       console.error('[pi-desktop] could not prune the memory rollout notes:', error)
     }
   }
@@ -863,6 +926,16 @@ function statSafe(file: string): MemorySessionRevision | undefined {
     return stat.isFile()
       ? { mtimeMs: stat.mtimeMs, size: stat.size, identity: `${stat.dev}:${stat.ino}` }
       : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The bytes a note already has on disk, or `undefined` when it is new. */
+function statSafeSize(file: string): number | undefined {
+  try {
+    const stats = statSync(file)
+    return stats.isFile() ? stats.size : undefined
   } catch {
     return undefined
   }
