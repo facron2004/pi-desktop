@@ -3841,21 +3841,29 @@ export interface SessionListDelta {
  * last listing, validated by the staleness bound above. A caller that cannot
  * name what changed omits it and gets a full walk, which is also what a launch
  * and a project switch do.
+ *
+ * `options.reuse` lets a caller that cannot name what changed — the phone's
+ * read routes, which list a project (or every project) after each settled
+ * turn — answer from that same kept listing within the same staleness bound.
+ * The folder enumeration still runs, so a conversation another Pi process
+ * added or deleted is found; an *append* is discovered by the next walk the
+ * bound bounds. A caller that must see such an append at once (a launch, a
+ * rename, a delete, a project switch) leaves the flag off and pays the walk.
  */
 export async function listSessions(
   cwd: string | undefined,
   customRoot: string | undefined,
-  options: { changed?: readonly string[]; delta: true }
+  options: { changed?: readonly string[]; reuse?: boolean; delta: true }
 ): Promise<SessionListDelta>
 export async function listSessions(
   cwd?: string,
   customRoot?: string,
-  options?: { changed?: readonly string[] }
+  options?: { changed?: readonly string[]; reuse?: boolean }
 ): Promise<SessionMeta[]>
 export async function listSessions(
   cwd?: string,
   customRoot?: string,
-  options: { changed?: readonly string[]; delta?: boolean } = {}
+  options: { changed?: readonly string[]; reuse?: boolean; delta?: boolean } = {}
 ): Promise<SessionMeta[] | SessionListDelta> {
   // The index written by an earlier launch is what makes the first listing of
   // this one warm; it is awaited here rather than at start-up so a caller that
@@ -3866,8 +3874,7 @@ export async function listSessions(
   const global = cwd === undefined || cwd.trim() === ''
   const snapshot = sessionListSnapshot
   const incremental =
-    global &&
-    options.changed !== undefined &&
+    ((global && options.changed !== undefined) || options.reuse === true) &&
     snapshot !== null &&
     snapshot.rootsKey === rootsKey &&
     Date.now() - snapshot.sweptAt < SESSION_LIST_FULL_SWEEP_MS
@@ -3924,7 +3931,9 @@ export async function listSessions(
   const results = [...sessions.values()]
   results.sort((a, b) => b.updatedAt - a.updatedAt)
   scheduleSessionIndexSnapshotSave()
-  if (wantDelta && incremental) {
+  // A delta describes the global listing a caller already holds; a project
+  // listing with `reuse` still answers the whole project.
+  if (wantDelta && incremental && global) {
     return {
       changed: [...fresh.values()],
       removed,

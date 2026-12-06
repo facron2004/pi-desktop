@@ -1138,7 +1138,7 @@ export class RemoteAccessService {
         // hide the others from the home screen.
         const listed = await this.awaitWorkspaceAction(device.id, workspace, async () => {
           try {
-            return await listSessions(workspace.path)
+            return await listSessions(workspace.path, undefined, { reuse: true })
           } catch {
             return []
           }
@@ -1172,7 +1172,9 @@ export class RemoteAccessService {
     if (request.method === 'GET' && workspaceSessions) {
       const workspaceId = decodeURIComponent(workspaceSessions[1])
       const workspace = this.getWorkspace(workspaceId)
-      const listed = await this.awaitWorkspaceAction(device.id, workspace, () => listSessions(workspace.path))
+      const listed = await this.awaitWorkspaceAction(device.id, workspace, () =>
+        listSessions(workspace.path, undefined, { reuse: true })
+      )
       const sessions = listed.map((session) => this.projectSession(session))
       this.requireActiveDevice(device.id)
       this.requireActiveWorkspace(workspace.id, workspace.path)
@@ -1515,7 +1517,13 @@ export class RemoteAccessService {
   private async resolveSession(workspaceId: string, sessionId: string): Promise<SessionRef> {
     if (!sessionId) throw new HttpError(400, 'Conversation id is required.')
     const workspace = this.getWorkspace(workspaceId)
-    const session = (await listSessions(workspace.path)).find((item) => item.id === sessionId)
+    // The phone asks this after every settle and every reconnect, so it answers
+    // from the kept listing: the file it names is still read below, from its
+    // verified handle, so the conversation's content is never stale — only the
+    // row that finds it is reused.
+    const session = (await listSessions(workspace.path, undefined, { reuse: true })).find(
+      (item) => item.id === sessionId
+    )
     if (!session) throw new HttpError(404, 'Conversation not found in this project.')
     return { workspaceId: workspace.id, sessionId: session.id, cwd: workspace.path, file: session.file }
   }
@@ -1570,7 +1578,7 @@ export class RemoteAccessService {
       this.requireActiveDevice(deviceId)
       let sessions: SessionMeta[]
       try {
-        sessions = await listSessions(workspace.path)
+        sessions = await listSessions(workspace.path, undefined, { reuse: true })
       } catch {
         sessions = []
       }
@@ -1880,7 +1888,9 @@ export class RemoteAccessService {
       const file = await rekey.promise
       let newSessionId: string | null = null
       if (file) {
-        const listed = await this.awaitWorkspaceAction(deviceId, workspace, () => listSessions(workspace.path))
+        const listed = await this.awaitWorkspaceAction(deviceId, workspace, () =>
+          listSessions(workspace.path, undefined, { reuse: true })
+        )
         newSessionId = listed.find((session) => pathKey(session.file) === pathKey(file))?.id ?? null
       }
       this.requireActiveDevice(deviceId)

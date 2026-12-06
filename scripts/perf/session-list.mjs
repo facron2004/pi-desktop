@@ -53,6 +53,7 @@ const {
   listSessions,
   clearSessionCache,
   configureSessionIndexSnapshot,
+  encodeWorkspaceDir,
   flushSessionIndexSnapshot,
   getSessionListStats,
   getSessionMetaCacheStats,
@@ -188,6 +189,122 @@ const incremental = {
 const fullBefore = getSessionListStats()
 await listSessions(undefined, library)
 const fullMetaChecks = getSessionListStats().metaChecks - fullBefore.metaChecks
+
+/* ------------------- the phone's project listing answers from the kept one */
+
+/**
+ * `/api/home`, the project page, `/api/activity` and every `resolveSession` are
+ * project-scoped listings, and they run after every settled turn and every
+ * reconnect. A caller that cannot name the file that changed used to pay one
+ * `lstat` per conversation; `reuse` lets it answer from the last full walk
+ * within the same staleness bound, while the folder enumeration still finds a
+ * conversation another Pi process added or deleted. The flag is the caller's
+ * choice: without it the same project listing walks every file.
+ */
+const PHONE_PROJECTS = 3
+const PHONE_CONVERSATIONS = 120
+const phoneLibrary = path.join(out, 'phone-projects')
+mkdirSync(phoneLibrary, { recursive: true })
+const phoneCwd = 'C:/phone-project-0'
+for (let projectIndex = 0; projectIndex < PHONE_PROJECTS; projectIndex += 1) {
+  const cwd = 'C:/phone-project-' + projectIndex
+  const folder = path.join(phoneLibrary, encodeWorkspaceDir(cwd))
+  mkdirSync(folder, { recursive: true })
+  for (let conversation = 0; conversation < PHONE_CONVERSATIONS; conversation += 1) {
+    writeFileSync(
+      path.join(folder, 'p-' + projectIndex + '-' + conversation + '.jsonl'),
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'p-' + projectIndex + '-' + conversation,
+          cwd,
+          timestamp: new Date().toISOString()
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'u-' + conversation,
+          parentId: null,
+          timestamp: Date.now(),
+          message: { role: 'user', content: 'phone question' }
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'a-' + conversation,
+          parentId: 'u-' + conversation,
+          timestamp: Date.now(),
+          message: { role: 'assistant', content: 'phone answer' }
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    )
+  }
+}
+// The desktop's own global listing is what keeps the rows (a launch and every
+// settled turn run it); the phone's routes then answer from it.
+await listSessions(undefined, phoneLibrary)
+const phoneReuseBefore = getSessionListStats()
+const phoneReuseStarted = process.hrtime.bigint()
+const phoneListed = await listSessions(phoneCwd, phoneLibrary, { reuse: true })
+const phoneReuseMs = Number(process.hrtime.bigint() - phoneReuseStarted) / 1e6
+const phoneReuseAfter = getSessionListStats()
+// The same call again: the first one may be paying the folder's own first
+// touch (a `stat` and a `readdir` on a path this process has not seen).
+const phoneReuseAgainStarted = process.hrtime.bigint()
+const phoneReuseAgainList = await listSessions(phoneCwd, phoneLibrary, { reuse: true })
+const phoneReuseAgainMs = Number(process.hrtime.bigint() - phoneReuseAgainStarted) / 1e6
+const phoneReuseAgainAfter = getSessionListStats()
+const phoneFullBefore = getSessionListStats()
+const phoneFullStarted = process.hrtime.bigint()
+await listSessions(phoneCwd, phoneLibrary)
+const phoneFullMs = Number(process.hrtime.bigint() - phoneFullStarted) / 1e6
+const phoneFullChecks = getSessionListStats().metaChecks - phoneFullBefore.metaChecks
+// The enumeration still runs: a conversation another process added is read, and
+// a deleted one leaves no row.
+const phoneFolder = path.join(phoneLibrary, encodeWorkspaceDir(phoneCwd))
+const phoneAdded = path.join(phoneFolder, 'added.jsonl')
+writeFileSync(
+  phoneAdded,
+  [
+    JSON.stringify({ type: 'session', version: 3, id: 'added', cwd: phoneCwd, timestamp: new Date().toISOString() }),
+    JSON.stringify({
+      type: 'message',
+      id: 'u',
+      parentId: null,
+      timestamp: Date.now(),
+      message: { role: 'user', content: 'new phone question' }
+    }),
+    JSON.stringify({
+      type: 'message',
+      id: 'a',
+      parentId: 'u',
+      timestamp: Date.now(),
+      message: { role: 'assistant', content: 'new phone answer' }
+    })
+  ].join('\n') + '\n',
+  'utf8'
+)
+const phoneAddedBefore = getSessionListStats()
+const phoneAddedList = await listSessions(phoneCwd, phoneLibrary, { reuse: true })
+const phoneAddedChecks = getSessionListStats().metaChecks - phoneAddedBefore.metaChecks
+rmSync(phoneAdded)
+const phoneRemovedList = await listSessions(phoneCwd, phoneLibrary, { reuse: true })
+const projectReuse = {
+  conversations: PHONE_CONVERSATIONS,
+  listed: phoneListed.length,
+  metaChecks: phoneReuseAfter.metaChecks - phoneReuseBefore.metaChecks,
+  reused: phoneReuseAfter.reused - phoneReuseBefore.reused,
+  ms: Math.round(phoneReuseMs * 10) / 10,
+  againMs: Math.round(phoneReuseAgainMs * 10) / 10,
+  againChecks: phoneReuseAgainAfter.metaChecks - phoneReuseAfter.metaChecks,
+  againReused: phoneReuseAgainAfter.reused - phoneReuseAfter.reused,
+  againListed: phoneReuseAgainList.length,
+  fullMs: Math.round(phoneFullMs * 10) / 10,
+  fullChecks: phoneFullChecks,
+  addedChecks: phoneAddedChecks,
+  addedListed: phoneAddedList.length,
+  removedListed: phoneRemovedList.length
+}
 
 /* ------------------------------------- the next launch's first listing */
 
@@ -344,6 +461,7 @@ console.log(
     warmOpens: warmAfter.fileOpens - warmBefore.fileOpens,
     incremental,
     fullMetaChecks,
+    projectReuse,
     snapshot,
     scansBeforeAppend: scansBefore,
     scansAfterAppend: stats.scans,
@@ -390,6 +508,26 @@ assert.equal(incremental.reused, incremental.listed - 1, 'every other conversati
 assert.equal(incremental.scans, 0, 'the changed conversation must be extended, not parsed again')
 assert.equal(incremental.changedMessageCount, 2 * ACTIVE_TURNS + 2, 'the changed row carries the new turn')
 assert.equal(fullMetaChecks, COUNT, 'a full walk must check every conversation')
+
+/**
+ * The phone's project listing answers from the kept listing.
+ *
+ * A count, not a time: a project listing that cannot name the file that changed
+ * reads no conversation when it is allowed to reuse the last full walk, and the
+ * folder enumeration is what finds a conversation another process added or
+ * deleted. Without the flag the same listing checks every file — the walk is
+ * still there for the callers that must see an append at once.
+ */
+assert.equal(projectReuse.metaChecks, 0, `a project listing read ${projectReuse.metaChecks} conversations`)
+assert.equal(projectReuse.reused, PHONE_CONVERSATIONS, 'the project rows must come from the kept listing')
+assert.equal(projectReuse.againChecks, 0, `a repeated project listing read ${projectReuse.againChecks} conversations`)
+assert.equal(projectReuse.againReused, PHONE_CONVERSATIONS, 'a repeated project listing must reuse every row')
+assert.equal(projectReuse.againListed, PHONE_CONVERSATIONS, 'a repeated project listing must answer every row')
+assert.equal(projectReuse.listed, PHONE_CONVERSATIONS)
+assert.equal(projectReuse.fullChecks, PHONE_CONVERSATIONS, 'a project walk without the flag must check every file')
+assert.equal(projectReuse.addedChecks, 1, 'a conversation another process added must be read')
+assert.equal(projectReuse.addedListed, PHONE_CONVERSATIONS + 1, 'the added conversation must be listed')
+assert.equal(projectReuse.removedListed, PHONE_CONVERSATIONS, 'the deleted conversation must be gone')
 
 /**
  * A launch's first listing answers from the index the last one wrote.
@@ -476,6 +614,9 @@ console.log(
     `(${large.indexedScans} parsed), a refresh of that library for one changed conversation reads ` +
     `${large.incrementalMetaChecks} in ${large.incrementalMs} ms (warm walk ${large.warmMs} ms, ` +
     `${large.incrementalFolderScans} folder enumeration), ` +
-    `and a second listing of ${LARGE_COUNT} conversations ` +
+    `a phone project listing reads ${projectReuse.metaChecks} of ${projectReuse.conversations} conversations ` +
+    `in ${projectReuse.ms} ms (${projectReuse.againMs} ms repeated) against ${projectReuse.fullMs} ms for the walk ` +
+    `(${projectReuse.reused} reused; the walk checks ${projectReuse.fullChecks}), ` +
+    `a second listing of ${LARGE_COUNT} conversations ` +
     `reads no file and resolves no path (${large.warmMs} ms warm, ${large.coldMs} ms cold)`
 )

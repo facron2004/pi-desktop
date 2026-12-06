@@ -52,6 +52,7 @@ under load, which is why the gate holds counts where a count exists.
 | a wholly rewritten file's line diff, 4 000 lines | 3.1 s, then nothing | **5.7 ms**, the replacement | 540x |
 | a 4 000-line diff that keeps every fifth line | 1.8 s | **10.7 ms**, same 3 200/3 200 | 160x |
 | the flat conversation column, 6 000 rows | every row mounted, and a filter mounted every match | **the first 40**, plus the one on screen | 150x |
+| the phone's per-turn listings, 120 conversations in a project | every conversation stat'ed, per project, per turn | **0 conversations read, the kept rows reused** | `session-list.mjs` |
 | opening a long source file, 8 000 lines | every line mounted | **the first 400**, until Show more | 23x |
 | an open command log, 100 000 lines, one page | walks the whole log | **stops at the page** | 485x |
 | a streamed tight list, 1 200 items / 95 KB | 2 769 ms re-parsed | **156 ms**, tail stays one item | 18x |
@@ -1314,6 +1315,37 @@ refresh for one changed file reads **one** conversation, reuses the rest, and
 parses nothing, while a caller with no hint still checks all of them. The
 listing after a turn reads **no file** again, which is also a count.
 
+### The phone's listings are the same refresh
+
+The phone's read routes are project-scoped listings: the project page, every
+`resolveSession` (`/api/session`, every POST, every reconnect), and `/api/home`
+and `/api/activity`, which list every registered project. None of them can name
+the file that changed, so each one used to be a **full walk** — one `lstat` a
+conversation — after every settled turn and every reconnect.
+
+`listSessions` now takes `options.reuse`: a caller that cannot name the file
+still answers from the kept listing, under the same 60 s bound. The folder
+enumeration stays (that is how a conversation another Pi process created or
+deleted is found), and a *new* conversation is read while the known ones are
+reused. The flag is opt-in on purpose: a launch, a rename, a delete and a
+project switch keep their walk, because those must see an append at once.
+
+| 120 conversations in one project | walk (no flag) | reuse |
+| --- | --- | --- |
+| conversations read | **120** | **0** |
+| rows reused | 0 | **120** |
+| repeated listing | 35.2 ms | **9.5 ms** |
+
+A conversation another process added is listed after the enumeration (the only
+read the listing pays: **1**), and a deleted one leaves no row. The counts are
+the gate (`session-list`); they do not move with the machine's load.
+
+What is left on this path is the per-project **floor**: a project listing still
+resolves its folder and enumerates it (~9.5 ms repeated in the gate), so a
+24-project phone refresh pays that floor 24 times. One global listing with
+`reuse` answers every project at once — ~125–150 ms for 6 000 conversations in
+the same instrument — and is the next lead here.
+
 What is left is the memory extraction's **frequency**: it asks a model to
 read the conversation after every settled turn. Its prompt is bounded — the
 transcript is clipped to 26 000 characters (the opening request and the newest
@@ -1517,21 +1549,16 @@ Measured, written down, and not taken yet — so the next round starts from a
 number instead of walking the code again. Nothing here is a promise; each one
 was measured once, on an otherwise busy machine where noted.
 
-- **The phone's remote routes walk projects instead of reusing the kept
-  listing.** `listSessions` reuses `sessionListSnapshot` only for a *global*
-  listing that names the changed file, so `/api/home` and `/api/activity` walk
-  every project one after another, and `/api/session` re-walks the project to
-  resolve one id (`src/main/sessions.ts:3868`, `src/main/remote-access.ts:1141`,
-  `:1175`, `:1518`, `:1573`). Measured (`output/audit/hot-path-probe3.mjs`,
-  6 projects × 50 conversations): one project listing **14.1 ms**, all six
-  **79.7 ms** against **37.4 ms** for one global walk; at 4 800 conversations
-  (24 × 200) one project is **40–80 ms** and all projects **641 ms**. A paired
-  phone pays that after every settled turn, and `/api/activity`'s signature
-  includes the running set, so the post-turn poll is never a `304`. The fix is
-  an explicit reuse option on `listSessions` for project-scoped and hint-less
-  callers (the folder enumeration stays, and the 60 s staleness bound already
-  covers the rows), and one global listing for `/api/home` + `/api/activity`
-  instead of N sequential ones.
+- **The phone's home and activity answers still pay one folder enumeration per
+  project.** The routes now answer from the kept listing instead of walking every
+  conversation (see "The phone's listings are the same refresh"), but a project
+  listing still resolves and enumerates its own folder: **~9.5 ms repeated** in
+  the gate for 120 conversations, so a 24-project refresh pays that floor 24
+  times. One global listing with `reuse` answers every project at once —
+  **125–150 ms for 6 000 conversations** in the same instrument — and `/api/home`
+  and `/api/activity` are already projections over a session list, so they can
+  group the one walk by `cwd` instead. The per-project shape stays right for the
+  project page and `resolveSession`, which need one project only.
 - **The desktop's subagent stage re-projects every child item.** Every child
   message arrives as a patched `tool_execution_update`, `subagentCallOf`
   returns a new `messages` array, and `SubagentConversation` mints a new item

@@ -19,7 +19,7 @@ import {
   RemoteAccessService,
   safeRemoteValue
 } from '../src/main/remote-access'
-import { encodeWorkspaceDir, getSessionListStats } from '../src/main/sessions'
+import { encodeWorkspaceDir, getSessionListStats, listSessions } from '../src/main/sessions'
 import { MAX_REMOTE_MESSAGE_CHARS, MAX_REMOTE_SESSION_NAME_CHARS } from '../src/shared/types'
 
 function attachOpenTestStream(
@@ -1804,6 +1804,55 @@ test('GET /api/home answers the projects, their conversations and the runs in on
   assert.equal(perProject.status, 200)
   const listed = (JSON.parse(perProject.body) as { sessions: { id: string }[] }).sessions.map((session) => session.id).sort()
   assert.deepEqual(home.sessions['home-busy']?.map((session) => session.id).sort(), listed)
+})
+
+/**
+ * The phone's read routes answer from the kept listing.
+ *
+ * `/api/home`, the project page, `/api/activity` and every `resolveSession` are
+ * project-scoped listings and they run after every settled turn and every
+ * reconnect, so each one used to stat every conversation in the project. The
+ * desktop already keeps a listing (a launch and every settled turn fill it), so
+ * the routes now ask for it within the same 60 s bound; the folder enumeration
+ * still runs, which is how a conversation another process added is found, and
+ * the file itself is still read from disk where the route needs its content.
+ */
+test('phone project routes answer from the kept listing instead of walking it', async (t) => {
+  const h = remoteHarness(t)
+  const workspacePath = path.join(h.userData, 'reuse-workspace')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'reuse-one', path: workspacePath }]
+  for (const id of ['one', 'two', 'three']) writeRemoteSessionFile(h.sessionRoot, workspacePath, id)
+
+  // What the desktop does: a global listing, which is the one the kept rows
+  // are built from. (A launch and every settled turn run it.)
+  assert.equal((await listSessions()).length, 3)
+
+  const before = getSessionListStats()
+  const project = await h.request({ url: '/api/workspaces/reuse-one/sessions', token: h.token })
+  const home = await h.request({ url: '/api/home', token: h.token })
+  const activity = await h.request({ url: '/api/activity', token: h.token })
+  const session = await h.request({
+    url: '/api/session?workspaceId=reuse-one&sessionId=two',
+    token: h.token
+  })
+  const after = getSessionListStats()
+  assert.equal(project.status, 200)
+  assert.equal(home.status, 200)
+  assert.equal(activity.status, 200)
+  assert.equal(session.status, 200)
+  assert.equal(after.metaChecks - before.metaChecks, 0, 'the phone routes walked the project')
+
+  // The enumeration still runs: a conversation another process added is listed,
+  // and reading it is the only read the listing pays.
+  writeRemoteSessionFile(h.sessionRoot, workspacePath, 'four')
+  const freshBefore = getSessionListStats()
+  const refreshed = await h.request({ url: '/api/workspaces/reuse-one/sessions', token: h.token })
+  assert.equal(getSessionListStats().metaChecks - freshBefore.metaChecks, 1)
+  const ids = (JSON.parse(refreshed.body) as { sessions: { id: string }[] }).sessions
+    .map((row) => row.id)
+    .sort()
+  assert.deepEqual(ids, ['four', 'one', 'three', 'two'])
 })
 
 test('POST /api/session/name renames through the verified session file', async (t) => {

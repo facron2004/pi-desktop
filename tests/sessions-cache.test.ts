@@ -641,6 +641,68 @@ test('an incremental refresh notices conversations added and removed', async (t)
 })
 
 /**
+ * The phone's project listing answers from the kept listing.
+ *
+ * `/api/home`, `/api/activity`, the project page and every `resolveSession` are
+ * project-scoped listings, and they run after every settled turn and every
+ * reconnect. A caller that cannot name the file that changed used to pay one
+ * `lstat` per conversation; `reuse` lets it answer from the last full walk
+ * within the same staleness bound, and the folder enumeration still finds a
+ * conversation another process added or deleted. The flag is opt-in: a rename
+ * or a project switch keeps its walk, because those must see an append at once.
+ */
+test('a project listing can answer from the kept listing, and still sees files come and go', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-project-reuse-'))
+  const root = path.join(parent, 'sessions')
+  const one = path.join(root, encodeWorkspaceDir('C:/phone-one'))
+  const two = path.join(root, encodeWorkspaceDir('C:/phone-two'))
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(one, { recursive: true })
+  mkdirSync(two, { recursive: true })
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  const files: string[] = []
+  for (const name of ['alpha', 'beta', 'gamma']) {
+    const file = path.join(one, `${name}.jsonl`)
+    writeCacheTestSession(file, 'C:/phone-one', [[`question ${name}`, `answer ${name}`]])
+    files.push(file)
+    writeCacheTestSession(path.join(two, `${name}.jsonl`), 'C:/phone-two', [[`q ${name}`, `a ${name}`]])
+  }
+  // A full walk is what gives the project listings something to reuse.
+  assert.equal((await listSessions()).length, 6)
+
+  const before = getSessionListStats()
+  const listed = await listSessions('C:/phone-one', undefined, { reuse: true })
+  const after = getSessionListStats()
+  assert.deepEqual(listed.map((meta) => meta.id).sort(), ['alpha', 'beta', 'gamma'])
+  assert.equal(after.metaChecks - before.metaChecks, 0, 'a project listing must read no conversation')
+  assert.equal(after.reused - before.reused, 3, 'its three rows come from the kept listing')
+
+  // Without the flag the same call checks every conversation: the shortcut is
+  // the caller's decision, not a change to what a walk means.
+  const strictBefore = getSessionListStats()
+  await listSessions('C:/phone-one')
+  assert.equal(getSessionListStats().metaChecks - strictBefore.metaChecks, 3, 'a project walk still checks every file')
+
+  // The enumeration is what finds a conversation another process added, and a
+  // deleted one leaves no row.
+  rmSync(files[1]!)
+  writeCacheTestSession(path.join(one, 'delta.jsonl'), 'C:/phone-one', [['new', 'answer']])
+  const changedBefore = getSessionListStats()
+  const refreshed = await listSessions('C:/phone-one', undefined, { reuse: true })
+  assert.equal(getSessionListStats().metaChecks - changedBefore.metaChecks, 1, 'only the new conversation is read')
+  assert.equal(refreshed.some((meta) => meta.id === 'beta'), false, 'the deleted one is gone')
+  assert.equal(refreshed.some((meta) => meta.id === 'delta'), true, 'the new one is listed')
+  assert.equal(refreshed.length, 3, 'the project still has three conversations')
+})
+
+/**
  * The append point travels with the index, so the first turn after a launch
  * extends the conversation instead of reading it again.
  *

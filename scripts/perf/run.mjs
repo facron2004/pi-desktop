@@ -256,8 +256,8 @@ const CHECKS = [
   {
     name: 'session-list',
     script: 'session-list.mjs',
-    budget: 'a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once without resolving a path, a launch answers its first listing from the saved index, and a library larger than the old cache bounds stays warm',
-    baseline: '0 files read again, 1 conversation read and 0 parsed by the refresh (12 ms at 300, 134 ms at 6 000), 1 open and 0 realpaths per conversation, 0 files parsed on the launch after the index, and 0 files or paths again at 6 000 conversations',
+    budget: 'a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once without resolving a path, a launch answers its first listing from the saved index, a phone project listing answers from the kept one, and a library larger than the old cache bounds stays warm',
+    baseline: '0 files read again, 1 conversation read and 0 parsed by the refresh (12 ms at 300, 134 ms at 6 000), 1 open and 0 realpaths per conversation, 0 files parsed on the launch after the index, 0 conversations read by the phone\'s project listing against 20 for the walk, and 0 files or paths again at 6 000 conversations',
     check: (data) => {
       if (data.scansAfterAppend === undefined) return 'the listing did not run'
       const read = data.scansAfterAppend - data.scansBeforeAppend
@@ -309,6 +309,28 @@ const CHECKS = [
         return `a refresh read ${data.large.incrementalMetaChecks} of ${data.large.conversations} conversations for one changed file`
       }
       if (data.large.incrementalScans !== 0) return 'the changed conversation was parsed again'
+      // A count: the phone's project listing (home, activity, the project page,
+      // every resolveSession) cannot name the changed file, so it answers from
+      // the kept listing; the walk without the flag is still the walk.
+      if (!data.projectReuse) return 'the phone project listing did not run'
+      if (data.projectReuse.metaChecks !== 0) {
+        return `a phone project listing read ${data.projectReuse.metaChecks} of ${data.projectReuse.conversations} conversations`
+      }
+      if (data.projectReuse.reused !== data.projectReuse.conversations) {
+        return `the phone project listing reused ${data.projectReuse.reused} of ${data.projectReuse.conversations} rows`
+      }
+      if (data.projectReuse.fullChecks !== data.projectReuse.conversations) {
+        return `a project walk without the flag checked ${data.projectReuse.fullChecks} of ${data.projectReuse.conversations} files`
+      }
+      if (data.projectReuse.addedChecks !== 1) {
+        return `a conversation another process added cost ${data.projectReuse.addedChecks} reads`
+      }
+      if (data.projectReuse.addedListed !== data.projectReuse.conversations + 1) {
+        return `the project listing answered ${data.projectReuse.addedListed} rows after one file was added`
+      }
+      if (data.projectReuse.removedListed !== data.projectReuse.conversations) {
+        return `the project listing answered ${data.projectReuse.removedListed} rows after one file was deleted`
+      }
       return null
     }
   },

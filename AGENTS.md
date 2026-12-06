@@ -862,10 +862,21 @@ passes that to `sessions:list`; the main process reads that one conversation
 new and removed files, and returns the rest as it was — one conversation read
 and 6 000 reused, against a 0.69 s walk. The hint is an optimization, never the
 truth: a caller that does not name a file (the launch, a rename, a delete, a
-project switch, the phone's listing) gets a full walk, and the kept listing is
-dropped after 60 s so an append from another Pi process cannot stay stale. Do
-not add a second cache of the list — `getSessionListStats()` reads this one, and
+project switch) gets a full walk, and the kept listing is dropped after 60 s so
+an append from another Pi process cannot stay stale. Do not add a second cache
+of the list — `getSessionListStats()` reads this one, and
 `scripts/perf/session-list.mjs` holds the counts in the gate.
+
+**The phone's read routes are the same refresh.** A project listing is what
+`/api/home`, `/api/activity`, the project page and every `resolveSession` do, and
+they cannot name the file that changed, so they used to walk every conversation
+once per turn and per reconnect. They pass `{ reuse: true }`: the listing answers
+from the kept one under the same 60 s bound, the folder enumeration still finds a
+conversation another process created or deleted, and a new conversation is read.
+The flag is opt-in — a rename, a delete, a project switch or a launch must see an
+append at once and keeps its walk. What remains per project is the folder's own
+enumeration, so `/api/home` and `/api/activity` are the candidates for one global
+reuse listing instead of N project ones.
 
 **The list is one keyboard column.** ArrowUp/ArrowDown walk the rows that carry
 `data-sidebar-row` — project rows, conversation rows and archived group heads —
