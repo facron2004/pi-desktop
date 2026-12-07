@@ -442,6 +442,26 @@ test('the reader\'s message is Codex\'s compact neutral bubble', () => {
   assert.doesNotMatch(bubble, /--accent-soft/, 'the prompt must not borrow the accent surface')
   const text = extractBlock(globalCss, '.user-msg__bubble .md {')
   assert.match(text, /line-height: var\(--leading-user\);/)
+
+  // A picture the reader sent is drawn as the picture, in a bounded thumbnail.
+  // A fixed mark standing in for it hid the one thing the bubble is for: what
+  // was attached. One picture keeps its own shape inside the box; several are
+  // square tiles.
+  const strip = extractBlock(globalCss, '.user-msg__images {')
+  assert.match(strip, /justify-content: flex-start;/)
+  const tile = extractBlock(globalCss, '.user-msg__images .lightbox-trigger {')
+  assert.match(tile, /width: 104px;/)
+  assert.match(tile, /overflow: hidden;/)
+  const single = extractBlock(globalCss, ".user-msg__images[data-count='1'] .lightbox-trigger {")
+  assert.match(single, /max-width: 100%;/)
+  assert.match(single, /max-height: 220px;/)
+  const attached = extractBlock(globalCss, '.user-msg__images .lightbox-trigger img {')
+  assert.match(attached, /object-fit: cover;/)
+  const messageItem = read('src/renderer/src/components/MessageItem.tsx')
+  assert.match(messageItem, /className="user-msg__images" data-count=\{item\.images\.length\}/)
+  assert.doesNotMatch(messageItem, /^\s+compact$/m, 'the attachment must be drawn, not replaced by a mark')
+  const lightbox = read('src/renderer/src/components/Lightbox.tsx')
+  assert.doesNotMatch(lightbox, /lightbox-trigger--compact/, 'the compact attachment mark came back')
 })
 
 test('a prompt carries its own moment, and nothing repeats it above', () => {

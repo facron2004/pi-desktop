@@ -216,3 +216,28 @@ test('a pointer move reads a flag, and the frame path sees a host hidden by a cl
     'the frame path lost its box check'
   )
 })
+
+/**
+ * A tooltip is a label, not a card: the light theme shows the inverse sheet
+ * (near-black, white ink) and the dark theme lifts one step off the canvas
+ * instead of inverting into an invisible black pill.
+ */
+test('the tooltip bubble consumes the inverted tip pair from the token layer', () => {
+  const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/hover-tip.css'), 'utf8')
+  const tokens = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/tokens.css'), 'utf8')
+  assert.match(css, /background: var\(--tip-surface\)/, 'the bubble does not use the tip surface')
+  assert.match(css, /color: var\(--tip-ink\)/, 'the bubble does not use the tip ink')
+  assert.match(css, /box-shadow: var\(--tip-shadow\)/, 'the bubble does not use the tip elevation')
+  assert.match(css, /border: 1px solid var\(--tip-border\)/, 'the bubble still draws the floating-layer hairline')
+  assert.doesNotMatch(css, /background: var\(--surface-overlay\)/, 'the bubble went back to the card surface')
+
+  const lightAt = tokens.indexOf(':root[data-theme=\'light\']')
+  assert.ok(lightAt > 0, 'the light theme block was not found')
+  const dark = tokens.slice(0, lightAt)
+  const light = tokens.slice(lightAt)
+  assert.match(dark, /--tip-surface: #2c3038;/, 'the dark tooltip is not one step above the overlay')
+  assert.match(dark, /--tip-ink: #f6f7fa;/, 'the dark tooltip lost its light ink')
+  assert.match(light, /--tip-surface: #1b1b1b;/, 'the light tooltip is not the inverse sheet')
+  assert.match(light, /--tip-ink: #ffffff;/, 'the light tooltip is not white ink')
+  assert.match(tokens, /--tip-surface: Canvas;/, 'a forced palette does not own the tooltip fill')
+})

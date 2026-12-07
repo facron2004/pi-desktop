@@ -952,19 +952,21 @@ test('editing a repeated live prompt uses the matching saved entry instead of an
       ...(ambiguous ? [{ role: 'user', content: 'Same prompt', timestamp: 200, entryId: 'ambiguous' }] : [])
     ]
   })
-  let rewind: unknown
+  const prompts: (string | undefined)[] = []
   bridge.runtime.request = async (command, ...args) => {
     if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind', source: 'extension' }] }
-    if (command === 'prompt') rewind = args[0]?.message
+    if (command === 'prompt') prompts.push(args[0]?.message as string | undefined)
     return originalRequest(command, ...args)
   }
 
   await useAppStore.getState().editMessageFrom(prompt)
-  assert.equal(rewind, undefined, 'identical text and timestamps are ambiguous')
+  assert.deepEqual(prompts, [], 'identical text and timestamps are ambiguous')
   ambiguous = false
   await useAppStore.getState().editMessageFrom(prompt)
-  assert.equal(rewind, '/desktop-rewind chosen')
-  assert.equal(useAppStore.getState().drafts[ownerId]?.text, 'Same prompt')
+  // A turn with no answer is re-run in the conversation it belongs to: the
+  // rewind, then the edited prompt itself, on the same session.
+  assert.deepEqual(prompts, ['/desktop-rewind chosen', 'Same prompt'])
+  assert.equal(useAppStore.getState().drafts[ownerId]?.text ?? '', '')
 })
 
 test('rewinding a compacted conversation keeps the saved transcript before the edited entry', async () => {
@@ -1007,56 +1009,34 @@ test('rewinding a compacted conversation keeps the saved transcript before the e
   assert.equal(state.drafts[ownerId]?.text, 'Revise this question')
 })
 
-test('edits in two conversations retain independent undo actions across a switch', async () => {
-  const first = 'undo-edit-first.jsonl'
-  const second = 'undo-edit-second.jsonl'
-  const firstUndoStarted = Promise.withResolvers<void>()
-  const finishFirstUndo = Promise.withResolvers<void>()
-  const undoOwners: (string | undefined)[] = []
+test('editing a dead turn re-runs it in its own conversation, never in a new one', async () => {
+  const first = 'dead-edit-first.jsonl'
+  const second = 'dead-edit-second.jsonl'
   bridge.sessions.hydrate = async () => ({
     messages: [{ role: 'user', content: 'Original prompt', timestamp: 100, entryId: 'original' }],
     historyTruncated: false
   })
+  const prompts: (string | undefined)[] = []
   bridge.runtime.request = async (command, ...args) => {
     if (command === 'get_commands') return {
-      commands: [{ name: 'desktop-rewind', source: 'extension' }, { name: 'desktop-undo-rewind', source: 'extension' }]
+      commands: [{ name: 'desktop-rewind', source: 'extension' }]
     }
-    if (command !== 'prompt') return originalRequest(command, ...args)
-    if (args[0]?.message === '/desktop-undo-rewind') {
-      const owner = args[3]
-      undoOwners.push(owner)
-      if (owner === first) {
-        firstUndoStarted.resolve()
-        await finishFirstUndo.promise
-      }
-    }
-    return { disposition: 'handled' }
+    if (command === 'prompt') prompts.push(args[0]?.message as string | undefined)
+    return originalRequest(command, ...args)
   }
 
   for (const owner of [first, second]) {
     await useAppStore.getState().selectSession(session(owner))
-    assert.equal(useAppStore.getState().rewindUndo, undefined)
+    const before = prompts.length
     await useAppStore.getState().editMessageFrom('original', 'Original prompt')
-    assert.ok(useAppStore.getState().rewindUndo)
+    assert.equal(useAppStore.getState().activeSessionFile, owner, 'the edit moved the conversation to another session')
+    assert.equal(useAppStore.getState().rewindUndo, undefined, 'a turn with no answer is re-run, not recalled')
+    assert.deepEqual(
+      prompts.slice(before),
+      ['/desktop-rewind original', 'Original prompt'],
+      'the edited prompt did not run again on the session it came from'
+    )
   }
-  await useAppStore.getState().selectSession(session(first))
-  const restoring = useAppStore.getState().undoRewind()
-  try {
-    assert.equal(await Promise.race([firstUndoStarted.promise.then(() => true), restoring.then(() => false)]), true)
-    await useAppStore.getState().selectSession(session(second))
-    await useAppStore.getState().undoRewind()
-    assert.deepEqual(undoOwners, [first])
-  } finally {
-    finishFirstUndo.resolve()
-    await restoring
-  }
-
-  assert.ok(useAppStore.getState().rewindUndo, 'finishing the other undo leaves this one available')
-  await useAppStore.getState().undoRewind()
-  assert.deepEqual(undoOwners, [first, second])
-  assert.equal(useAppStore.getState().rewindUndo, undefined)
-  await useAppStore.getState().selectSession(session(first))
-  assert.equal(useAppStore.getState().rewindUndo, undefined)
 })
 
 test('cancelling a queued undo keeps the edit available for retry', async () => {

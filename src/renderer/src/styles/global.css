@@ -2602,36 +2602,55 @@ transition: background var(--dur-fast) var(--ease);
   display: none;
 }
 
-/* A picture the reader attached is a mark in the bubble, not a preview: the
-   bubble is where the prompt is read, and a pasted screenshot at 190px pushed
-   the text it belongs to off the screen. The mark is one fixed size whatever
-   the picture is, and the click still opens the whole picture. */
+/* A picture the reader sent is shown as the picture, not as a mark: the bubble
+   is where they check what they attached, and an icon of a picture told them
+   nothing about it. The thumbnail is bounded — a wide screenshot may not push
+   the prompt it belongs to off the screen — and the click still opens the whole
+   picture. One picture keeps its own shape inside that box; several are square
+   tiles, so a strip of screenshots reads as a strip. */
 .user-msg__images {
   display: flex;
   gap: var(--sp-2);
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   margin-bottom: var(--sp-2);
 }
 
-.user-msg__images .lightbox-trigger--compact {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
+.user-msg__images .lightbox-trigger {
+  display: block;
+  width: 104px;
+  height: 104px;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--r-sm);
+  overflow: hidden;
   background: var(--surface-sunken);
-  color: var(--text-muted);
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-.user-msg__images .lightbox-trigger--compact:hover,
-.user-msg__images .lightbox-trigger--compact:focus-visible {
-  background: var(--bg-hover);
-  color: var(--text);
+.user-msg__images[data-count='1'] .lightbox-trigger {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 220px;
+}
+
+.user-msg__images .lightbox-trigger img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+/* One picture fills the bubble's width up to the height cap instead of
+   sitting inside a box sized by a cap it does not honour: the picture and the
+   bubble are then the same width, with no dead space beside the shot. */
+.user-msg__images[data-count='1'] .lightbox-trigger img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
 }
 
 /* assistant message */
@@ -4091,6 +4110,14 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .composer__rewind-undo:hover,
 .composer__rewind-undo:focus-visible {
   background: var(--bg-hover);
+}
+
+/* Attached pictures and files are part of the message being written, not a
+   notification above it: they sit on the box's own surface, with no sunken band
+   and no hairline between them and the text. Only the queued-prompt band draws
+   that divider, because a queued message is a second thing waiting to be sent. */
+.composer__attachments-row {
+  padding: var(--sp-3) var(--sp-4) 0;
 }
 
 .composer__queue {
@@ -8209,13 +8236,28 @@ animation: fade var(--dur-fast) var(--ease);
    read as a settings sheet on top of the box. */
 .composer-ask {
   display: block;
-  /* A little air above the card, so it does not sit against the last line. */
-  margin: var(--sp-3) 0 var(--sp-2);
+  /* The pane sits flush on the box it is the top half of; it is not a card. */
+  margin: 0;
 }
 
 /* The slot is empty at rest, and an empty row would hold the box off the floor. */
 .composer-ask:empty {
   display: none;
+}
+
+/* Codex's question is the bottom pane, not a card over the app: the question and
+   its choices are the top half of the box the reader types in. The pane and the
+   input share one border and one elevation — the shadow moves to the stack,
+   because a shadow on either half would draw the seam between them. */
+.composer-stack:has(.composer-ask:not(:empty)) {
+  border-radius: var(--composer-radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.composer-stack:has(.composer-ask:not(:empty)) .composer {
+  border-top: 0;
+  border-radius: 0 0 var(--composer-radius) var(--composer-radius);
+  box-shadow: none;
 }
 
 /* `:root` outranks the shared sheet rule in `ui-polish.css` without raising the
@@ -8224,8 +8266,8 @@ animation: fade var(--dur-fast) var(--ease);
    of text, and the inset makes that read at a glance. */
 :root .composer-ask .modal {
   width: 100%;
-  max-width: min(100%, 560px);
-  margin-inline: auto;
+  max-width: 100%;
+  margin-inline: 0;
   /* Never taller than most of the window: what the answer is about is above it.
      Past this, the card itself scrolls — one thin bar at the card's edge, not
      a second scrollbar inside the question. */
@@ -8234,9 +8276,10 @@ animation: fade var(--dur-fast) var(--ease);
   overflow-y: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--border);
-  border-radius: var(--composer-radius);
+  border-bottom: 0;
+  border-radius: var(--composer-radius) var(--composer-radius) 0 0;
   background: var(--surface-raised);
-  box-shadow: var(--shadow-md);
+  box-shadow: none;
 }
 
 :root .composer-ask .modal::-webkit-scrollbar {
@@ -8305,8 +8348,8 @@ animation: fade var(--dur-fast) var(--ease);
 /* 16/25 — the question is the card's subject, not a dialog's headline.
    A paragraph drops the headline weight so it reads as the question. */
 :root .composer-ask .modal__title {
-  font-size: var(--text-large);
-  line-height: 1.65;
+  font-size: var(--text-body);
+  line-height: 1.45;
   font-weight: 500;
   letter-spacing: normal;
 }
@@ -8329,26 +8372,17 @@ animation: fade var(--dur-fast) var(--ease);
   padding-right: 0;
 }
 
-/* The 24px close control sits on the head's first line, beside the title. */
-:root .composer-ask .modal__close {
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  margin-top: -2px;
-  border-radius: var(--r-full);
-  color: var(--text-tertiary);
+/* The pane's actions are the box's own small controls, not a dialog's footer. */
+:root .composer-ask .modal__foot {
+  justify-content: flex-end;
+  padding: var(--sp-2) var(--sp-4) var(--sp-4);
 }
 
-:root .composer-ask .modal__close:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-:root .composer-ask .modal__close:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
+:root .composer-ask .modal__foot .btn {
+  height: 30px;
+  min-height: 30px;
+  padding-inline: var(--sp-4);
+  font-size: var(--text-small);
 }
 
 /* Choices stay in the card's one scroll. Their own scroller was a second bar. */
@@ -8357,9 +8391,17 @@ animation: fade var(--dur-fast) var(--ease);
   min-height: 0;
   max-height: none;
   overflow: visible;
-  gap: var(--sp-1);
-  margin: var(--sp-2) 0 0;
+  gap: 0;
+  margin: var(--sp-1) 0 0;
+  padding: 0 var(--sp-2) var(--sp-2);
+}
+
+/* The pane is a form at the input's density, not a dialog's list: one 36px row
+   per choice, the row itself the target. */
+:root .composer-ask .modal__option {
+  min-height: 36px;
   padding: var(--sp-1) var(--sp-3);
+  font-weight: 400;
 }
 
 :root .composer-ask .modal__answer {
@@ -8373,14 +8415,17 @@ animation: fade var(--dur-fast) var(--ease);
   border-radius: var(--r-full);
 }
 
+/* The picked row is a quiet grey wash, Codex's selected line, and its number
+   stays a number: the accent belongs to Send, not to a list the reader is
+   reading. */
 :root .composer-ask .modal__option[data-active='true'] {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  background: var(--bg-active);
+  border-color: var(--border-subtle);
 }
 
 :root .composer-ask .modal__option[data-active='true'] .modal__option-mark {
-  background: var(--accent);
-  color: var(--accent-contrast);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
 }
 
 /* The typed answer is the docked card's other picked row: the accent wash and
@@ -8388,27 +8433,26 @@ animation: fade var(--dur-fast) var(--ease);
    words both show exactly one answer. */
 :root .composer-ask .modal__answer:focus-within,
 :root .composer-ask .modal__answer[data-active='true'] {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  background: var(--bg-active);
+  border-color: var(--border-subtle);
 }
 
 :root .composer-ask .modal__answer[data-active='true'] .modal__option-mark {
-  background: var(--accent);
-  color: var(--accent-contrast);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
 }
 
-/* The inline question glyph, aligned to the title's first line. Its box ends
-   where a row's number chip ends, and the title it hands off to starts on the
-   same column as the option labels: the card reads as two columns — marks and
-   words — the way the rows below it already do. */
+/* The inline question glyph, aligned to the title's first line. The pane is a
+   form: the glyph marks the question the way the transcript's ask row does,
+   and the title follows it on one text column. */
 :root .composer-ask .modal__ask-mark {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
   width: 18px;
   height: 15px;
-  /* The title's first line is ~26px; a 15px glyph centres on it. */
-  margin-top: 6px;
+  /* The title's first line is ~20px; a 15px glyph centres on it. */
+  margin-top: 3px;
   color: var(--text-tertiary);
 }
 

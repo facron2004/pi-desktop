@@ -21,6 +21,9 @@
   color: var(--text-muted);
 }
 
+/* The icon sits to the left of the words and is only drawn for the exceptional
+   states — working, writing, running tools, retrying and compacting carry
+   none — so the label keeps the same text edge either way. */
 .run-status__icon {
   position: absolute;
   right: calc(100% + var(--sp-2));
@@ -30,10 +33,6 @@
   width: 16px;
   height: 16px;
   color: var(--text-tertiary);
-}
-
-.run-status[data-phase='tool_running'] .run-status__icon {
-  color: var(--text-secondary);
 }
 
 /* The agent cannot move until the dialog is answered, so the line is the
@@ -48,10 +47,6 @@
 
 .run-status[data-transport='disconnected'] .run-status__icon {
   color: var(--status-warning);
-}
-
-.run-status[data-compacting]:not([data-transport='disconnected']) .run-status__icon {
-  color: var(--text-secondary);
 }
 
 .run-status__label {
@@ -659,8 +654,8 @@
   flex: 0 0 auto;
 }
 
-/* The head's icon is a glyph slot of its own so the running halo has a box to
-   breathe behind; the caret beside it keeps its own alignment. */
+/* The head's icon is a glyph slot of its own so a running row's accent ink has
+   a box of its own; the caret beside it keeps its own alignment. */
 .process__icon {
   display: inline-grid;
   place-items: center;
@@ -1607,44 +1602,15 @@
 }
 
 /* ------------------------------------------------------------------ *
- * The live glyph
+ * The live row's ink
  *
- * One breathing accent dot is the whole "in progress" vocabulary: the run
- * summary, the run status line and the thinking row wear it as a dot, and a
- * running tool row wears it as a halo behind its icon. Everything shares the
- * pulse rhythm above, so a live conversation moves as one thing rather than
- * a page of unrelated animations. Nothing spins — a still dot that breathes
- * reads as alive without the machinery of a busy cursor.
+ * A live row used to carry a glyph of its own: a breathing accent dot on the
+ * run summary, the run status line and the thinking row, and a soft halo that
+ * breathed behind a running row's icon. A page with three marks moving at
+ * once read as a busy app rather than a working one, so the state is carried
+ * by the words (and by their ellipsis) alone, and the running icon keeps only
+ * its accent ink — a still cue you read, not a pulse you watch.
  * ------------------------------------------------------------------ */
-.live-dot {
-  display: inline-block;
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--r-full);
-  background: var(--accent);
-  animation: live-dot-breathe 1.6s ease-in-out infinite;
-}
-
-@keyframes live-dot-breathe {
-  0%,
-  100% {
-    opacity: 0.4;
-    transform: scale(0.82);
-  }
-
-  50% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-/* The dot sits in the reading column beside words. The run summary's row has
-   no flex gap, so the dot carries its own; the thinking head already gaps its
-   children, so there the dot only rides along. */
-.run-outcome > .live-dot {
-  margin-right: var(--sp-2);
-}
 
 /* Keep the colour transition on the resting icon selector so settling back
    from `data-status='running'` eases to resting ink instead of snapping. */
@@ -1654,45 +1620,13 @@
   transition: color var(--dur-base) var(--ease);
 }
 
-/* A running tool row carries its cue on the icon: the tone glyph takes the
-   accent and a soft halo breathes behind it, so the live row is found without
-   reading it. The halo is not a surface — it stays inside the row's own
-   height and never paints a band across the column. */
+/* A running row carries its cue on the icon: the tone glyph takes the accent,
+   so the live row is found without reading it. There is no halo — the circle
+   that used to breathe behind it was the loudest motion in the stream. */
 .tool--link[data-status='running'] .tool-link__icon,
 .tool[data-status='running'] > .tool__head .tool__icon,
 .process[data-status='running'] > .process__head .process__icon {
-  position: relative;
   color: var(--accent);
-}
-
-.tool--link[data-status='running'] .tool-link__icon::before,
-.tool[data-status='running'] > .tool__head .tool__icon::before,
-.process[data-status='running'] > .process__head .process__icon::before {
-  content: '';
-  position: absolute;
-  inset: -4px;
-  border-radius: var(--r-full);
-  background: var(--accent-soft);
-  animation: live-halo-breathe 1.6s ease-in-out infinite;
-}
-
-/* The card's icon slot is larger than the link's, so its halo is inset less to
-   keep the two diameters close. */
-.tool[data-status='running'] > .tool__head .tool__icon::before {
-  inset: -2.5px;
-}
-
-@keyframes live-halo-breathe {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: scale(0.86);
-  }
-
-  50% {
-    opacity: 1;
-    transform: scale(1);
-  }
 }
 
 /* A live label keeps its words steady and only its ellipsis moves: three dots
@@ -1789,11 +1723,9 @@
   animation: stream-running-pulse 1.6s ease-in-out infinite;
 }
 
-/* The icons do not pulse with the text: a running row's icon already breathes
-   through its halo, and the two motions together would make the row flicker.
-   Under reduced motion everything live holds still — the dot and the halo stay
-   visible at their resting ink so the state remains readable without
-   movement. */
+/* A running row's icon does not pulse with its text: the accent ink already
+   marks the row, and two motions in one line would make it flicker. Under
+   reduced motion the text holds still as well. */
 @media (prefers-reduced-motion: reduce) {
   .tool--link .tool-link__icon,
   .tool > .tool__head .tool__icon,
@@ -1818,13 +1750,5 @@
   .tool[data-status='running'] > .tool__head .tool__state,
   .run-status[data-phase='tool_running'] .run-status__activity-label {
     animation: none;
-  }
-
-  .live-dot,
-  .tool--link[data-status='running'] .tool-link__icon::before,
-  .tool[data-status='running'] > .tool__head .tool__icon::before,
-  .process[data-status='running'] > .process__head .process__icon::before {
-    animation: none;
-    opacity: 0.9;
   }
 }

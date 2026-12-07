@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertTriangle, Check, Download, FolderOpen, Image as ImageIcon, ImagePlus, X } from 'lucide-react'
+import { AlertTriangle, Check, Download, FolderOpen, ImagePlus, X } from 'lucide-react'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useConversationScope } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
@@ -32,8 +32,7 @@ export function ImageButton({
   inline,
   title,
   filePath,
-  onUseAsReference,
-  compact
+  onUseAsReference
 }: {
   src: string
   alt?: string
@@ -45,12 +44,6 @@ export function ImageButton({
   filePath?: string
   /** Hand this picture to the composer as a reference image. */
   onUseAsReference?: () => void
-  /**
-   * Draw a small mark instead of the picture. The transcript is for reading
-   * text, so a picture the reader attached is a fixed-size icon there; the
-   * click still opens the whole picture.
-   */
-  compact?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const t = useT()
@@ -58,7 +51,7 @@ export function ImageButton({
     <>
       <button
         type="button"
-        className={compact ? 'lightbox-trigger lightbox-trigger--compact' : 'lightbox-trigger'}
+        className="lightbox-trigger"
         onClick={(event) => {
           // Markdown can wrap a picture in a link; opening the lightbox is the
           // whole point of the click, so the link does not also open.
@@ -71,7 +64,7 @@ export function ImageButton({
         aria-label={t('Open the image')}
         title={title ?? t('Open the image')}
       >
-        {compact ? <ImageIcon size={14} aria-hidden="true" /> : <img src={src} alt={alt ?? ''} draggable={false} />}
+        <img src={src} alt={alt ?? ''} draggable={false} loading="lazy" decoding="async" />
       </button>
       {open ? (
         <Lightbox

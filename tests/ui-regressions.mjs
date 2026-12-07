@@ -630,24 +630,16 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
         questionFixture.options.map((_, index) => String(index + 1)).join('|'),
         'The question options are no longer numbered')
       check(Boolean(choice.querySelector('.modal__answer-input')), 'The question lost its own-words answer line')
-      check(cardBox.bottom <= composerBox.top + 1, `The question card is not above the input box (${cardBox.bottom} > ${composerBox.top})`)
-      // The card is a compact sheet centred on the box, not a second column of
-      // the same width: it narrows to its own reading width and stays on axis.
-      // What holds at every window size is that it fits inside the box; the
-      // inset below the reading width can only exist when the box is wider than
-      // that, which the pinned viewport above guarantees but a deliberately
-      // narrow run (`PI_DESKTOP_UI_SIZE=880x572`) must still pass.
+      // The question is the input's top half, Codex's bottom pane: the pane ends
+      // where the box begins, shares its width and sits on its axis. There is no
+      // gap and no inset — the two halves are one sheet.
+      check(Math.abs(cardBox.bottom - composerBox.top) <= 1,
+        `The question pane is not flush on the input box (${cardBox.bottom} vs ${composerBox.top})`)
       const cardWidth = choice.offsetWidth
-      check(cardWidth <= composerEl.offsetWidth,
-        `The question card overflows the input box (${cardWidth} > ${composerEl.offsetWidth})`)
-      check(cardWidth <= 560, `The question card did not shrink (${cardWidth}px)`)
-      if (composerEl.offsetWidth > 560) {
-        check(cardWidth < composerEl.offsetWidth,
-          `The question card is not narrower than the input box (${cardWidth} of ${composerEl.offsetWidth})`)
-      }
-      const centredOffset = (cardBox.left - composerBox.left) - (composerEl.offsetWidth - cardWidth) / 2
-      check(Math.abs(centredOffset) <= 2,
-        `The question card is not centred on the input box (${centredOffset.toFixed(1)}px off, ${cardWidth} of ${composerEl.offsetWidth})`)
+      check(Math.abs(cardWidth - composerEl.offsetWidth) <= 1,
+        `The question pane is not the input box's width (${cardWidth} of ${composerEl.offsetWidth})`)
+      check(Math.abs(cardBox.left - composerBox.left) <= 1,
+        `The question pane is not on the input box's axis (${cardBox.left} vs ${composerBox.left})`)
       check(store.getState().run.phase === 'waiting_approval', 'Pi did not pause while waiting for an answer')
       if (round === 'cancel') {
         const cancel = [...choice.querySelectorAll('.modal__foot button')].find((button) => button.textContent.trim() === 'Cancel')
@@ -937,9 +929,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const liveThinking = await until(thinkingHead, 'Readable streamed thinking has no disclosure')
     check(liveThinking.textContent.trim() === 'Thinking content' && liveThinking.querySelectorAll('svg').length === 1,
       'The thinking header has extra text or icons')
-    // While the reasoning streams, the row wears the same live dot as the run
-    // summary; a settled thinking row carries none.
-    check(Boolean(liveThinking.querySelector('.live-dot')), 'The streaming thinking row lost its live dot')
+    // A live row carries no glyph of its own: the words and their ellipsis say
+    // the work is going, and the breathing dot that used to sit here was
+    // retired. A settled thinking row carries none either.
+    check(!liveThinking.querySelector('.live-dot'), 'The streaming thinking row grew a live dot back')
     check(liveThinking.getAttribute('aria-expanded') === 'false' && !document.querySelector('.thinking__body'),
       'The thinking body was visible by default')
     liveThinking.click()
@@ -957,7 +950,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const thinkingSummary = await until(() => document.querySelector('.run-outcome'), 'The settled turn has no run summary')
     thinkingSummary.click()
     const settledThinking = await until(thinkingHead, 'Reopening the run summary did not restore the thinking row')
-    check(!settledThinking.querySelector('.live-dot'), 'A settled thinking row kept its live dot')
+    check(!settledThinking.querySelector('.live-dot'), 'A settled thinking row grew a live dot')
     if (!document.querySelector('.thinking__body')) settledThinking.click()
     await until(() => thinkingSteps().join('\n\n') === joinedThinking,
       'The thought fold did not survive the tool call with both fragments in order')
@@ -2177,9 +2170,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   showStream(waitDraft, waitItems, { ...slowRun, phase: 'retrying' })
   store.setState({ retry: { attempt: 1, maxAttempts: 3, delayMs: 60_000, retryAt: Date.now() + 60_000 } })
   await until(() => document.querySelector('.run-status[data-phase="retrying"]'), 'The retry status did not appear')
+  // A live status line says its state in words; it carries no icon of its own,
+  // so a breathing dot cannot come back beside the retry label.
   check(
-    Boolean(document.querySelector('.run-status[data-phase="retrying"] .run-status__icon .live-dot')),
-    'The retry status lost its live dot'
+    Boolean(document.querySelector('.run-status[data-phase="retrying"] .run-status__label')),
+    'The retry status lost its label'
+  )
+  check(
+    !document.querySelector('.run-status[data-phase="retrying"] .live-dot'),
+    'The retry status grew a live dot back'
   )
   check(waitSummary() && !waitSummary().textContent.toLowerCase().includes('waiting for model response'), 'The model wait status conflicted with a retry')
   passed.push('the live summary shows request preparation and model waiting until the first output or retry')
@@ -2205,13 +2204,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   })
   await until(() => document.querySelector('.run-outcome[data-running="true"]'), 'Live elapsed summary did not render')
   check(document.querySelector('.run-outcome').textContent.includes('Working'), 'Live elapsed summary claimed the run was finished')
-  // The live summary carries the breathing dot, the one glyph every live
-  // surface shares; a settled summary has none.
-  const liveDot = document.querySelector('.run-outcome[data-running="true"] .live-dot')
-  check(Boolean(liveDot), 'The live run summary lost its live dot')
+  // The live summary is words — its label and its clock — with no glyph
+  // breathing beside them; the breathing dot and the halo behind a running
+  // row's icon were retired together, because a page that moves in three
+  // places reads as a busy app rather than a working one.
   check(
-    getComputedStyle(liveDot).animationName === 'live-dot-breathe',
-    'The live run summary dot does not breathe'
+    !document.querySelector('.run-outcome[data-running="true"] .live-dot'),
+    'The live run summary grew a breathing dot back'
   )
   check(streamBody().textContent.includes('STREAM_PROGRESS'), 'The live partial progress disappeared')
   check(!document.querySelector('.run-status'), 'A routine working status repeated below the live output')
@@ -2243,26 +2242,32 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     getComputedStyle(commandRow.querySelector('.tool-link__verb')).animationName === 'stream-running-pulse',
     'The command row lost its running pulse state'
   )
-  // The running row's cue is on its icon: the accent colour and a breathing
-  // halo — the icon itself must not pulse with the text, or the row would
-  // flicker twice in one rhythm.
+  // The running row's cue is its icon's accent ink — a still mark. There is no
+  // halo behind it, and the icon itself must not pulse with the text, or the
+  // row would flicker twice in one rhythm.
   const commandIcon = commandRow.querySelector('.tool-link__icon')
   const commandIconStyles = getComputedStyle(commandIcon)
   const commandHalo = getComputedStyle(commandIcon, '::before')
+  const accentInk = (() => {
+    const probe = document.createElement('span')
+    probe.style.color = 'var(--accent)'
+    commandIcon.appendChild(probe)
+    const value = getComputedStyle(probe).color
+    probe.remove()
+    return value
+  })()
   check(
     commandIconStyles.animationName === 'none',
-    'A running row pulses its icon with the text instead of letting the halo breathe'
+    'A running row pulses its icon with the text instead of leaving the ink still'
   )
-  check(
-    commandHalo.content !== 'none' && commandHalo.animationName === 'live-halo-breathe',
-    'A running row lost the breathing halo behind its icon'
-  )
+  check(commandHalo.content === 'none', 'A running row grew a halo back behind its icon')
+  check(commandIconStyles.color === accentInk, 'A running row lost its accent ink')
   check(!document.querySelector('.run-status'), 'A tool status repeated below the live output')
 
   showStream('draft:stream-replay', streamItems, { phase: 'idle', turns: 0, settled: true })
   await until(() => document.querySelector('.run-outcome[data-foldable="true"]'), 'Replayed turn lost its process fold without saved timing')
   check(Boolean(document.querySelector('.run-outcome__meta')), 'Replayed turn lost its worked-for duration')
-  check(!document.querySelector('.run-outcome .live-dot'), 'A settled run summary kept its live dot')
+  check(!document.querySelector('.run-outcome .live-dot'), 'A settled run summary grew a live dot')
   // A replayed turn is folded like a live one that just settled: the reply
   // stays on screen, the commentary and the tool summaries wait behind the fold.
   check(streamBody().textContent.includes('STREAM_FINAL'), 'Replayed turn lost its reply')
@@ -3639,6 +3644,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const previewTrigger = await until(
     () => document.querySelector('.user-msg__images .lightbox-trigger'),
     'The message image did not render'
+  )
+  // The picture is the picture. An icon standing in for the attachment told the
+  // reader nothing about what they had sent, so the bubble draws a real <img>
+  // inside a bounded thumbnail: wide enough to recognise, small enough that it
+  // cannot push the prompt off the screen.
+  const previewImage = await until(
+    () => {
+      const image = previewTrigger.querySelector('img')
+      return image && image.naturalWidth > 0 ? image : null
+    },
+    'The message attachment was drawn as a mark instead of the picture'
+  )
+  const previewImageBox = previewImage.getBoundingClientRect()
+  check(
+    previewImageBox.width > 40 && previewImageBox.width <= 424 && previewImageBox.height <= 220,
+    `The message thumbnail is not the bounded picture: ${previewImageBox.width}x${previewImageBox.height}`
+  )
+  check(
+    previewTrigger.querySelector('svg') === null,
+    'The message attachment fell back to the picture mark'
   )
   previewTrigger.click()
   await until(() => document.querySelector('.lightbox'), 'The image preview did not open')

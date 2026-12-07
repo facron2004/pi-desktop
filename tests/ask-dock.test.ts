@@ -131,14 +131,24 @@ test('the dock rests on the composer and never dims the window', () => {
   const css = read('src/renderer/src/styles/global.css')
   assert.match(css, /\.composer-ask:empty \{\s*display: none;/, 'an empty dock would hold a row open')
   assert.match(css, /:root \.composer-ask \.modal \{\s*width: 100%;/, 'a docked card keeps the modal width')
-  // A question is a paragraph of choices, not a second column: the card narrows
-  // to its own reading width and stays centred on the box.
+  // Codex's question is the bottom pane, not a card over the app: the pane takes
+  // the input's whole width, sits flush on it and carries no elevation of its
+  // own — the stack behind the two halves owns the shadow.
   assert.match(
     css,
-    /:root \.composer-ask \.modal \{[^}]*max-width: min\(100%, 560px\)/,
-    'the docked card is not the compact sheet'
+    /:root \.composer-ask \.modal \{[^}]*max-width: 100%/,
+    'the docked pane is narrower than the input box'
   )
-  assert.match(css, /:root \.composer-ask \.modal \{[^}]*margin-inline: auto/, 'the docked card is not centred on the box')
+  assert.match(
+    css,
+    /:root \.composer-ask \.modal \{[^}]*border-radius: var\(--composer-radius\) var\(--composer-radius\) 0 0/,
+    'the pane does not join the input box'
+  )
+  assert.match(
+    css,
+    /\.composer-stack:has\(\.composer-ask:not\(:empty\)\) \.composer \{[^}]*border-top: 0/,
+    'the input still draws its own edge under the question'
+  )
   // The card wears the input's own surface and radius, one elevation step up,
   // and a dialog's banner rule is taken away: it is a card on the box, not a
   // sheet over the app.
@@ -156,10 +166,17 @@ test('the dock rests on the composer and never dims the window', () => {
     /:root \.composer-ask \.modal__title\[data-long='true'\] \{[^}]*font-weight:\s*400/,
     'a long question is still set as a bold headline'
   )
+  // The picked row is Codex's quiet grey wash: the accent belongs to Send, not
+  // to a list the reader is still reading.
   assert.match(
     css,
-    /:root \.composer-ask \.modal__option\[data-active='true'\] \.modal__option-mark \{[^}]*color:\s*var\(--accent-contrast\)/,
-    'the picked number chip is not filled with the accent'
+    /:root \.composer-ask \.modal__option\[data-active='true'\] \{[^}]*background: var\(--bg-active\)/,
+    'the picked row is not the quiet selection wash'
+  )
+  assert.doesNotMatch(
+    css,
+    /:root \.composer-ask \.modal__option\[data-active='true'\] \.modal__option-mark \{[^}]*var\(--accent/,
+    'the picked number chip still fills with the accent'
   )
   assert.match(
     css,

@@ -12,7 +12,7 @@ export interface CaptureContext {
  * Make the measurement environment as fixed as the window it measures in.
  *
  * The renderer regression suite compares rendered animation names — the live
- * dot's `live-dot-breathe`, the running row's `stream-running-pulse` — and the
+ * label's `ellipsis-dot`, a running row's `stream-running-pulse` — and the
  * system accessibility preference changes them: a runner that reports
  * `prefers-reduced-motion: reduce` computes `animation: none` for every one of
  * them, so the checks fail on a machine whose only difference is a power plan.

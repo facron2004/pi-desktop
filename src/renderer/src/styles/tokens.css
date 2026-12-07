@@ -153,6 +153,18 @@
   --text-tertiary: #868e9e;
   --text-disabled: #747984;
 
+  /* ---- floating tips --------------------------------------------- *
+   * A tooltip is the one surface that inverts its theme: in the light theme it
+   * is a near-black sheet with white ink (Codex's tooltip), and in the dark
+   * theme it sits one elevation step above the overlay so it still reads as a
+   * layer over the canvas without turning into an invisible black-on-black
+   * pill. Never tint it with the accent: a tooltip is a label, not intent. */
+  --tip-surface: #2c3038;
+  --tip-ink: #f6f7fa;
+  --tip-ink-muted: rgba(246, 247, 250, 0.68);
+  --tip-border: rgba(255, 255, 255, 0.14);
+  --tip-shadow: 0 18px 48px -12px rgba(0, 0, 0, 0.55);
+
   /* ---- accent ---------------------------------------------------- *
    * Electric blue for intent: selection, focus and the primary action all
    * read as the same decision.                                       */
@@ -540,6 +552,15 @@
   --text-tertiary: #666666;
   --text-disabled: #767676;
 
+  /* The light theme's tooltip is the inverse sheet: near-black, white ink, no
+     visible border (the fill is the edge) and a soft shadow to lift it off a
+     white canvas. The mono/path variant keeps a slightly muted white. */
+  --tip-surface: #1b1b1b;
+  --tip-ink: #ffffff;
+  --tip-ink-muted: rgba(255, 255, 255, 0.72);
+  --tip-border: transparent;
+  --tip-shadow: 0 12px 32px -10px rgba(15, 23, 42, 0.32);
+
   --accent: #292929;
   --accent-text: var(--accent);
   --accent-hover: #111111;
@@ -660,6 +681,12 @@
     --scrollbar-thumb: CanvasText;
     --scrollbar-thumb-hover: CanvasText;
     --focus-ring: Highlight;
+    /* A forced palette owns the fills; the tip keeps the system's own pair. */
+    --tip-surface: Canvas;
+    --tip-ink: CanvasText;
+    --tip-ink-muted: CanvasText;
+    --tip-border: CanvasText;
+    --tip-shadow: none;
   }
 }
 

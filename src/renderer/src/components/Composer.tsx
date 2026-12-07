@@ -1922,7 +1922,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
           ) : null}
 
           {images.length > 0 && !image ? (
-            <div className="composer__queue">
+            <div className="composer__attachments-row">
               <div className="composer__attachments">
                 {images.map((image, index) => (
                   <span className="composer__attachment" key={image.id}>
@@ -1947,7 +1947,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
           ) : null}
 
           {files.length > 0 ? (
-            <div className="composer__queue">
+            <div className="composer__attachments-row">
               <div className="composer__attachments composer__attachments--files">
                 {files.map((file) => (
                   <span className="composer__file" key={file.id} title={file.path}>

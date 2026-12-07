@@ -20,7 +20,6 @@ import { stripImageAnnotations } from '../lib/message-text'
 import { readProcessOpen, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
-import { LiveDot } from './conversation/LiveIndicator'
 import { SideChatRefChip } from './side-chat/SideChatRefChip'
 
 export const UserMessage = memo(function UserMessage({
@@ -52,13 +51,14 @@ export const UserMessage = memo(function UserMessage({
             </div>
           ) : null}
           {item.images.length > 0 ? (
-            <div className="user-msg__images">
+            <div className="user-msg__images" data-count={item.images.length}>
               {item.images.map((image, index) => (
                 <ImageButton
                   key={`${item.id}-${index}`}
-                  // A fixed mark, not the picture: the bubble is where the
-                  // prompt is read, and the attachment opens on click.
-                  compact
+                  // The picture itself, not a mark: the bubble is where the
+                  // reader checks what they sent. The strip bounds the
+                  // thumbnail so it cannot push the prompt off the screen, and
+                  // the click still opens the whole picture.
                   src={`data:${image.mimeType};base64,${image.data}`}
                   alt="attachment"
                   inline={{ data: image.data, mimeType: image.mimeType }}
@@ -209,7 +209,6 @@ export const ThinkingBlock = memo(
           onClick={toggle}
         >
           <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
-          {streaming ? <LiveDot /> : null}
           <span className="thinking__title">{t('Thinking content')}</span>
         </button>
         {open ? (

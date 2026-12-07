@@ -34,9 +34,9 @@ import type { ToolSummaryTone } from './tool-renderers'
  * opens a folder while `grep` searches text — so a long trace reads as a
  * sequence of different work rather than a pile of identical cards. The state
  * is the icon's other half: while the call runs the same glyph takes the
- * accent and breathes (see the live halo in `conversation-stream.css`), and
- * when it settles it returns to quiet ink, so what ran and what is running
- * stay distinguishable without reading a word.
+ * accent ink (see the running rules in `conversation-stream.css`), and when it
+ * settles it returns to quiet ink, so what ran and what is running stay
+ * distinguishable without reading a word.
  */
 
 const NAME_ICONS: Record<string, LucideIcon> = {

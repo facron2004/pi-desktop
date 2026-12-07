@@ -78,8 +78,8 @@ export const ProcessTrail = memo(function ProcessTrail({
         aria-expanded={open}
         onClick={toggleOpen}
       >
-        {/* The icon sits in its own span so the running halo can breathe
-            behind it: a pseudo-element cannot hang off an <svg>. */}
+        {/* The icon sits in its own span so the slot owns the size and the
+            running row's accent ink, instead of the <svg> carrying both. */}
         <span className="process__icon" aria-hidden="true">
           <Icon size={14} />
         </span>

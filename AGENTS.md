@@ -464,8 +464,23 @@ light / #414141 dark), borderless, a uniform `--bubble-radius` (16px) with an
 `tests/ux-visual-wave2.test.ts` holds the tokens and declarations;
 `tests/ui-regressions.mjs` measures the painted bubble (no border, a 16px
 radius, the fixed-gray surface, the 18px line box and the 456px cap). The cap
-belongs to the bubble, not to the message column: an image strip may still use
-the reading width.
+belongs to the bubble: the picture strip inside it is a bounded thumbnail, so a
+screenshot never widens the prompt.
+
+**A picture the reader sent is shown as the picture.** `.user-msg__images` in
+`MessageItem.tsx` draws the attachment itself through `ImageButton` — the click
+still opens the lightbox — instead of a mark standing in for it. The mark was a
+24px icon that said only "an image is attached somewhere", so a prompt that was
+mostly a screenshot read as a broken picture. The thumbnail is bounded: one
+picture fills the bubble's width up to a 220px height cap (`data-count='1'`, so
+the picture and the bubble are the same width), several become 104px square
+tiles with `object-fit: cover`, and the bubble's 456px cap still holds the strip.
+The bounds are the contract — the mark existed because a pasted screenshot at
+190px pushed the text it belonged to off the screen, so a thumbnail larger than
+the box is a regression, not a bigger picture. `tests/ux-visual-wave2.test.ts` holds the declarations and
+`tests/ui-regressions.mjs` measures the painted attachment (a real `<img>`,
+wider than 40px and no larger than the box, with no icon in its place, and the
+click still opens the preview).
 
 **A prompt carries its own moment, and only once.** The prompt row prints its
 own clock (`user-msg__time` in `MessageItem.tsx`, `formatClock` with the dated
@@ -631,25 +646,23 @@ sentence that breathes reads as a blinking error, and the dots are the part that
 actually means "still going". `tests/run-state.test.ts` holds the splitter and
 the reduced-motion stop.
 
-**The live glyph is one breathing accent dot, worn wherever work is going.**
-`LiveDot` (`components/conversation/LiveIndicator.tsx`) is a 6px accent dot that
-breathes (`live-dot-breathe`, 1.6s — the pulse rhythm, not the ellipsis rhythm).
-The live run summary wears it before its label, the run status line wears it in
-its icon slot for every phase that is still going (working, writing, running
-tools, retrying, compacting — the exceptional states keep their own glyphs:
-`Hand`, `X`, `AlertTriangle`, `Clock`, `Check`), and the thinking row wears it
-beside its caret while it streams. A running tool row wears the same signal as a
-**halo**: the tone icon takes the accent and a soft `--accent-soft` circle
-breathes behind it (`.tool--link[data-status='running'] .tool-link__icon::before`
-and friends, including the bash card and the process head, whose icon is wrapped
-in a span because a pseudo-element cannot hang off an `<svg>`). It is a dot, not
-a spinner — the stream's rule that text pulses and nothing spins is unchanged,
-and the icon itself must not pulse with the text (two motions in one row would
-flicker); settling eases back through a colour/opacity transition instead of
-snapping. Under `prefers-reduced-motion` the dot and halo hold still at their
-resting ink. `tests/ui-regressions.mjs` holds the dot on the live summary, the
-retry status and the streaming thinking row, the halo on a running command row,
-and that a settled summary and thinking row carry neither.
+**A live row is words, not a mark.** The stream used to carry one shared "in
+progress" glyph: a 6px accent dot that breathed on the live run summary, the run
+status line and the streaming thinking row, and a soft `--accent-soft` halo that
+breathed behind a running tool row's icon (`.tool--link[data-status='running']
+.tool-link__icon::before` and friends, including the bash card and the process
+head, whose icon is wrapped in a span). It was retired for being motion for its
+own sake — three marks breathing at once on one page of work read as a busy app
+rather than a working one. A live row now says its state in words and in its
+ellipsis (`LabelWithEllipsis`), and the one still cue a running row carries is
+the accent ink on its icon (`.tool--link[data-status='running'] … { color:
+var(--accent) }`, easing back through a colour transition when it settles). The
+run status line keeps its exceptional glyphs (`Hand`, `X`, `AlertTriangle`,
+`Clock`, `Check`) and draws no icon at all for working, writing, running tools,
+retrying and compacting. Text still pulses; nothing breathes and nothing spins.
+`tests/ui-regressions.mjs` holds the absence: no `.live-dot` anywhere, no halo
+behind a running command row's icon, the accent ink still there, and the text
+pulse still running.
 
 **The flat column mounts a page.** The listing no longer walks the library on
 every turn, so painting it became the expensive half: the single list mounted
@@ -712,9 +725,9 @@ caller passes the `summarizeTool` tone so the registry never re-derives it.
 `toneIconOf(tone)` is the batch form: `ProcessTrail`'s head and `ToolGroup` draw
 the glyph of the work the batch is mostly made of, so a pen-headed group is
 edits and a prompt-headed group is commands before their labels are read. The
-state is the glyph's other half: running takes the accent and breathes (the halo
-above), settled returns to quiet ink, error and aborted keep `CircleAlert` and
-`Ban`. Keep the vocabulary in that one file — no component keeps a second icon
+state is the glyph's other half: running takes the accent ink (still — the halo
+above is gone), settled returns to quiet ink, error and aborted keep `CircleAlert`
+and `Ban`. Keep the vocabulary in that one file — no component keeps a second icon
 table. `tests/tool-icons.test.ts` pins the mapping and the wiring.
 
 **The caption under the composer wears one glyph per reading, and only glyphs a
@@ -750,14 +763,15 @@ reads as two columns — marks and words — the way the rows below it already d
 The modal form of a question (another conversation's, a covered column) keeps
 its tile and draws the same speech-bubble glyph, so one question is one drawing
 everywhere. **Exactly one row of the card is ever the answer:** a picked option
-carries the accent wash and its chip fills with the accent; a typed answer
-carries the same wash and its pencil chip fills the same way
-(`modal__answer[data-active]`, written by the component and answered by the
-stylesheet) — typing clears the picked option, so the two states never overlap.
+carries the quiet `--bg-active` wash (the accent belongs to Send, not to a list
+the reader is reading); a typed answer carries the same wash and lifts its
+pencil chip (`modal__answer[data-active]`, written by the component and answered
+by the stylesheet) — typing clears the picked option, so the two states never
+overlap.
 An unpicked row lifts its number chip while the pointer is on it
 (`:not([data-active='true']):hover`), or the chip's grey disappears into the
-row's own hover grey. `output/audit/check-ask-card.mjs` prints the two columns,
-the glyph, and the typed-answer state.
+row's own hover grey. `output/audit/check-ask-card.mjs` prints the columns, the
+glyph, the pane's box against the input, and the typed-answer state.
 
 Manual context compaction refreshes session state and keeps the transcript.
 Pi's `compaction_end` supplies the notice. The `get_messages` response is the
@@ -864,6 +878,19 @@ The transcript keeps the saved history before the edited entry, including
 messages and tool results older than the model's most recent compaction.
 `forkFrom` stays for the session-tree fork action only.
 
+**A turn with no answer is re-run, not recalled.** An edit whose turn produced
+no assistant block, tool or shell output — a provider that died before the
+first token, a lost process, an app that sat on a run that never answered — is
+re-sent on the session it was just rewound on (`editMessageFrom` → `send`),
+instead of waiting for a second press in the composer. Recalling such a turn was
+the bug: the reader was left with an empty conversation, the prompt alone in a
+composer with no history behind it, and the only way out was a new chat — which
+wrote a second session JSONL while the first stayed behind. The re-send keeps
+the conversation on its own file (and refuses when the rewind moved the view to
+a different session). `rewindUndo` is not offered for it: the branch that was
+left had no answer to restore. A turn that *did* answer keeps the recall flow
+— prompt in the composer, undo available until it is sent.
+
 **An edit can be taken back.** The rewind first appends a
 `pi-desktop-rewind-source` marker to the branch it is about to leave and writes
 that marker's id into the `pi-desktop-rewind` entry, because the old tip may be
@@ -874,8 +901,9 @@ positions, not transcript rows. The undo is only offered while the conversation
 still ends on the rewind marker — sending a prompt from the rewound branch
 moves the branch on, and going back would silently drop that message — and the
 renderer keeps that window in `rewindUndo` (per conversation, cleared by
-`sendPrompt`), showing it as a row above the composer. A cancelled or refused
-navigation puts the leaf back where it found it before throwing.
+`sendPrompt`), showing it as a row above the composer. A re-run turn (no answer
+behind it) is sent immediately, so it never opens that window. A cancelled or
+refused navigation puts the leaf back where it found it before throwing.
 
 A hot conversation is renamed with `set_session_name` on its own process. A cold
 one gets a single `session_info` line appended to its JSONL, and only when no
@@ -1516,6 +1544,22 @@ measured 0.5–1.1 ms on a dirty document — the same reflow.
 `tests/hover-tip.test.ts` holds the handler to the flag read, the frame path to
 the attribute watch, and the frame path to its box check.
 
+**A tooltip is the one surface that inverts its theme.** The bubble that replaces
+the OS `title` (`.hover-tip`, `HoverTip`) is the light theme's inverse sheet —
+near-black fill (`--tip-surface` #1b1b1b), white ink (`--tip-ink`), no visible
+border (the fill is the edge) and a soft `--tip-shadow` — because a light grey
+bubble on a white page read as another card on the page rather than as a label,
+and a hint has to be the loudest ink on screen for the second it is up. The dark
+theme cannot invert (a black pill on the #16181d canvas disappears), so there it
+sits one elevation step above the overlay (`#2c3038`, a 14% white hairline, a
+deeper shadow) and keeps the light ink; the path/mono variant takes
+`--tip-ink-muted`, because the old `--text-secondary` was unreadable on black.
+Never tint a tooltip with the accent or with a preset's surface: it is a label,
+not intent, and the pair lives in the token layer (`--tip-*` in `tokens.css`,
+`forced-colors` maps it to `Canvas`/`CanvasText`). `tests/hover-tip.test.ts`
+holds the pair and the rule that the bubble consumes it — a return to
+`.modal`'s surface-overlay + strong-hairline look fails there.
+
 **App-wide chords stay out of a single-line field.** The window handler in
 `App.tsx` only steps aside for a modal and the launcher; a project rename is
 neither, so `Ctrl+N` while renaming used to start a new chat and throw the typed
@@ -1861,36 +1905,36 @@ card floated in the middle of the window, away from the box the reader types in.
 The card now **docks on the composer**: same column, directly above the input,
 and nothing is dimmed or blurred.
 
-Its shape is DSH's ask card, not this app's dialog sheet
-(`@deepseek-ai/dsh-client-ui-user-questions`, `QuestionComposer`). The first
-version rode on `.modal`'s anatomy — a banner with an icon tile, a 20px dialog
-headline, a tinted footer — and on the wide composer it read as a settings sheet
-parked on top of the box. The docked card therefore borrows the input's own
-surface and radius (the raised surface, `--surface-chrome` in the light theme,
-`--composer-radius` 20px, `--shadow-md` one elevation step above the box, no
-banner rule and no tinted footer) and keeps the question's anatomy: a 16px/500
-title row with a 24px close control in the corner, numbered 40px option rows
-(the chip is the option's number, a circle, so the list reads as choices before
-one is picked; on the docked card the picked row is an 8% accent wash and the
-chip fills with the accent, the same decision as Send — a `--bg-active` slab
-read as a grey bar), a card capped at `min(64vh, 560px)`, and a quiet footer
-carrying the timeout note and Cancel/Send. It is a **sheet, not a column**: the
-card is `max-width: min(100%, 560px)` and `margin-inline: auto`, so it sits
-centred on the box it rests on instead of stretching to the composer's width.
-A question longer than 80 characters is body copy (`font-weight: 400`), not a
-bold headline. The card scrolls as **one** piece — a thin bar on the card's own
-edge, the footer stuck to the bottom — and only once the question and its
-choices together pass the cap. Capping the title block at `min(30vh, 200px)`
-put a scrollbar inside a paragraph that still fitted, inset beside the close
-control, and that bar read as a broken frame. The scroll-to-latest control
-lifts 52px while the card is open: left on the thread's floor, its running
-ellipsis sat on the card's top edge. Those overrides live in one block under
-"The question dock" in `global.css`; the numbered rows start from the shared
-`.modal__option` rules, so a modal question from another conversation still
-reads as a list of choices, and the docked card only retints the picked row.
-The list stays one Tab stop, so its focus ring is drawn on the row the keyboard
-is on rather than around the whole list — a box around the list drew a second
-frame inside the card and read as a layout bug.
+Its shape is **Codex's bottom pane**, not a dialog and not a card parked on the
+box: the question is the **top half of the composer**, one sheet with the input.
+The pane takes the composer's whole width (`max-width: 100%`, no `margin-inline`
+centring), sits flush on the input (`margin: 0`, the input gives up the edge they
+share — `border-top: 0` and square top corners), and carries no elevation of its
+own: the shadow belongs to `.composer-stack`, because a shadow on either half
+would draw the seam between them. There is **no close control** on the pane; the
+footer's Cancel and Escape are the way out, the way a composer has one door and
+not two. Its anatomy keeps the question's own vocabulary: a body-size title row
+with the inline glyph (`modal__ask-mark`), numbered 36px option rows (the chip is
+the option's number, a circle, so the list reads as choices before one is
+picked), a `min(64vh, 560px)` cap, and a quiet footer carrying the timeout note
+and small Cancel/Send controls. **The picked row is a quiet grey wash**
+(`--bg-active` with a `--border-subtle` hairline, the chip back to `--bg-hover`
+and `--text-secondary`): the accent belongs to Send, not to a list the reader is
+reading — an 8% accent wash and an accent-filled chip made the pane read as a
+dialog banner. A question longer than 80 characters is body copy
+(`font-weight: 400`), not a bold headline. The pane scrolls as **one** piece — a
+thin bar on its own edge, the footer stuck to the bottom — and only once the
+question and its choices together pass the cap. Capping the title block at
+`min(30vh, 200px)` put a scrollbar inside a paragraph that still fitted, inset
+beside the close control, and that bar read as a broken frame. The
+scroll-to-latest control lifts 52px while the pane is open: left on the
+thread's floor, its running ellipsis sat on the pane's top edge. Those overrides
+live in one block under "The question dock" in `global.css`; the numbered rows
+start from the shared `.modal__option` rules, so a modal question from another
+conversation still reads as a list of choices, and the docked pane only retints
+the picked row. The list stays one Tab stop, so its focus ring is drawn on the
+row the keyboard is on rather than around the whole list — a box around the list
+drew a second frame inside the pane and read as a layout bug.
 
 **The choices are a convenience, not the only door.** Below the list the card
 carries a row of the same shape whose label is a field

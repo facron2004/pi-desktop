@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUpRight, ListChecks, MessageCircleQuestion, Pencil, TriangleAlert, X } from 'lucide-react'
+import { ArrowUpRight, ListChecks, MessageCircleQuestion, Pencil, TriangleAlert } from 'lucide-react'
 import { isSideSessionKey, PLAN_REVIEW_TITLE, type ExtensionUiRequest, type SessionMeta } from '@shared/types'
 import {
   draftKeyOf,
@@ -546,20 +546,6 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
             </p>
           ) : null}
         </div>
-        {/* A docked card sits where the reader types, so it carries its own
-            close control the way a composer does; the footer keeps the labelled
-            Cancel beside Send. */}
-        {docked ? (
-          <button
-            type="button"
-            className="modal__close"
-            aria-label={t('Cancel')}
-            title={t('Cancel')}
-            onClick={() => void dismissUi(uiTarget)}
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-        ) : null}
       </header>
 
       {planReview && request.message ? (

@@ -1310,6 +1310,7 @@ const zhCN: Record<string, string> = {
   'Editing hid the messages after it': '编辑已暂时隐藏其后的消息',
   'Undo edit': '撤销编辑',
   'Message recalled for editing': '消息已取回，可以编辑',
+  'Message re-sent in this conversation': '消息已在原会话中重新发送',
   'The messages the edit had removed are back': '已恢复被隐藏的消息',
   'Wait for the current turn to finish before undoing the edit': '等当前这轮结束后再撤销编辑',
   'There is nothing to undo': '没有可撤销的编辑',

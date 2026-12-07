@@ -23,7 +23,6 @@ import { basename, normalisePathKey } from '../lib/path'
 import { isRateLimitError } from '../lib/provider-error'
 import { monotonicNow } from '../lib/session-timing'
 import { LabelWithEllipsis } from './AnimatedEllipsis'
-import { LiveDot } from './conversation/LiveIndicator'
 
 export function findSessionMeta(
   sessionKey: string,
@@ -233,12 +232,7 @@ export const RunStatusRow = memo(function RunStatusRow({
   }
 
   const effectivePhase = waitingCwd ? 'queued' : run.phase
-  const statusIcon = renderStatusIcon(
-    effectivePhase,
-    transport,
-    Boolean(retry),
-    Boolean(compacting)
-  )
+  const statusIcon = renderStatusIcon(effectivePhase, transport)
 
   return (
     <div
@@ -300,20 +294,15 @@ export const RunStatusRow = memo(function RunStatusRow({
 
 function renderStatusIcon(
   phase: RunState['phase'],
-  transport: 'connected' | 'disconnected',
-  retrying: boolean,
-  compacting: boolean
+  transport: 'connected' | 'disconnected'
 ) {
   if (transport === 'disconnected') return <AlertTriangle size={13} />
   if (phase === 'aborting') return <X size={13} />
   if (phase === 'waiting_approval') return <Hand size={13} />
-  // A run that is still going — working, writing, running tools, retrying,
-  // compacting — wears the live dot, the same glyph the run summary carries,
-  // so every live line of the stream reads as one state.
-  if (compacting || retrying || phase === 'retrying') return <LiveDot />
   if (phase === 'queued') return <Clock size={13} />
   if (phase === 'idle') return <Check size={13} />
-  if (phase === 'working' || phase === 'generating' || phase === 'tool_running') return <LiveDot />
+  // Routine work wears no icon: a run that is still going is said by its words,
+  // and a mark that breathes beside every live line was motion for its own sake.
   return null
 }
 

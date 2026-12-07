@@ -6780,6 +6780,25 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       get().showToast('This message cannot be edited', 'warning')
       return
     }
+    // A turn that never produced anything — the provider died, the process was
+    // lost, or the app sat on a live run that never answered — has nothing to
+    // recall: emptying the conversation and putting the prompt back in the
+    // composer left the reader with a dead conversation and no way back (and a
+    // new chat meant a second session file). Editing such a turn re-runs the
+    // prompt in the conversation it belongs to, on the same session.
+    const editedUserId = user?.id ?? (typeof target === 'string'
+      ? state.items.find((item): item is UserItem => item.kind === 'user' && item.entryId === target)?.id
+      : undefined)
+    let deadTurn = false
+    if (editedUserId) {
+      const userIndex = state.items.findIndex((item) => item.kind === 'user' && item.id === editedUserId)
+      deadTurn = userIndex >= 0
+      for (let index = userIndex + 1; deadTurn && index < state.items.length; index += 1) {
+        const item = state.items[index]
+        if (item.kind === 'user') break
+        if (item.kind === 'assistant' || item.kind === 'tool' || item.kind === 'bash') deadTurn = false
+      }
+    }
     set({ forking: true })
     try {
       // Read the branch before moving its leaf. A match by entry ID gives
@@ -6845,6 +6864,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         messages: history.messages.slice(0, editIndex),
         historyTruncated: history.historyTruncated
       } : undefined)
+      // The rewind is done, so the branch behind the prompt is gone; a dead
+      // turn has no reason to wait for a second press. Send the edited prompt
+      // here, on the session that was just rewound, so the conversation (and
+      // its JSONL) continues instead of a new one being born from the edit.
+      if (deadTurn && (prompt || images.length > 0) && threadKey(viewKeyOf(get())) === key) {
+        const sent = await get().send(prompt, images)
+        if (sent) {
+          get().showToast('Message re-sent in this conversation')
+          return
+        }
+      }
       if (images.length > 0) {
         const previous = get().drafts[key] ?? { text: '', images: [] }
         get().updateDraft(key, {
