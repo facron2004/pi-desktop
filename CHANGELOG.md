@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.13.5 · 2026-12-07
+
+### UX Wave 40 该看见的看见，该安静的安静
+
+本版是一轮界面版本：补上两处「该看见的没看见」、退掉一处「不该闪的在闪」、把一条没有回答的轮次留在它自己的会话里，再把两个浮层摆回它们该在的位置——发出去的图片在气泡里显示成图片本身、运行中的呼吸圆点与图标光环一起退场、编辑一条没有回答的轮次会直接在原会话重跑、提问卡片变成输入框的上半部分、system tooltip 改成反色的标签。没有协议、会话格式或设置迁移的变化，升级不需要迁移。
+
+- **发出去的图片显示成图片**：`MessageItem` 以前把用户消息的附件画成一个固定 24px 的图片图标，只表示「这里有个附件」，所以一条基本就是截图的 prompt 看起来像张坏图。现在附件直接用 `ImageButton` 画图（点击仍打开灯箱）：一张图按自身比例铺满气泡宽度、最高 220px（图和气泡同宽，不留空档），多张图变成 104×104 的方形缩略图，气泡 456px 上限不变，再大的截图也顶不掉文字。`Lightbox` 的 `compact` 标记分支随之删除（退回那枚图标会失败在 `tests/ux-visual-wave2.test.ts` 与 `tests/ui-regressions.mjs`），缩略图带 `loading="lazy" decoding="async"`，长会话不会一次解码全部历史图片。
+- **运行中的行是文字，不是标记**：实时行原本共享一个 6px 的呼吸圆点（运行摘要、运行状态行、流式思考行），运行中的工具行还在图标背后加一圈呼吸光环；三处一起动，让整页读起来是「忙」而不是「在工作」。`LiveDot` 与光环一起退场：运行状态用文字和省略号说话，运行中的行只留图标上的 accent 墨色（静止，落定时用颜色过渡回归），异常相位保留 Hand / X / 警示 / 时钟 / 勾选图形，运行状态行对 working / writing / tool_running / retrying / compacting 不再画图标。文字脉冲与省略号保留——它们才是「还在进行」的提示。
+- **提问卡片是输入框的上半部分**：`desktop_ask_user` 的卡片此前是一个盖在输入框上的抽屉——和输入框各有一条边、各自投影，中间那道接缝把它读成一个对话框。现在是 Codex 的 bottom pane：整宽、与输入框同一条边（输入框让出上边框与上方圆角），投影只挂在 `.composer-stack` 上，卡片自己没有关闭按钮（footer 的取消与 Escape 是唯一出口）；标题降到正文字号，选项是 36px 的行，选中的行用安静的灰色水洗（`--bg-active`，accent 留给发送），超过 80 个字符的提问按正文而不是粗体标题读。
+- **tooltip 是唯一反色的浮层**：替换 OS `title` 的气泡以前用浮层表面加一条强边框，在浅色主题里读起来像页面上的另一张卡片。现在 `--tip-*` 一对 token 定义它的两套：浅色主题是反色纸（近黑底 #1b1b1b、白字、无可见边框、软投影），深色主题不能再反色（黑药丸在 #16181d 上会消失），所以它比 overlay 高一级（#2c3038 加 14% 白 hairline）；`forced-colors` 映射到 `Canvas` / `CanvasText`，正文路径用 `--tip-ink-muted`（旧的 `--text-secondary` 在黑色上读不清）。
+- **没有回答的一轮，编辑后直接在原会话重跑**：一条 provider 在第一个 token 前就断掉、进程丢失、或应用停在一轮永远没有回答的运行上的消息，此前「编辑」只把 prompt 取回输入框：对话被清空、`rewindUndo` 也没有内容可撤销，读者唯一的路是开一个新会话——于是同一段对话变成两个 JSONL。现在这类轮次在 rewind 之后由 `editMessageFrom` 直接在**原来的会话**里重发（判据是这条用户消息之后没有任何 assistant / tool / bash 产出），并提示 *Message re-sent in this conversation*；真正有过回答的轮次保留原来的取回 + 撤销窗口。`tests/session-concurrency.test.ts` 钉住两条路径（同一会话、不出现 `rewindUndo`）。
+- **输入框里的附件不再借队列的分隔带**：图片与文件附件原本复用 `.composer__queue` 的包装，于是它们在输入框上沿画出一条分隔线和下凹底色——那是「排队等待发送的消息」的样子，不是正在写的这条消息的一部分。附件改用自己的 `.composer__attachments-row`（只留内边距，没有分隔线、没有底色），队列仍保留自己的带子。
+- **工程**：`tests/ui-regressions.mjs` 改为断言「附件画的是真 `<img>`、宽于图标且不超过边界、点击仍开预览」，并改为断言「没有 `.live-dot`、运行行图标没有光环、accent 墨色与文字脉冲仍在」；`tests/ux-visual-wave2.test.ts` 钉住缩略图的一段声明与「附件必须画图、不许退回标记」；`tests/ask-dock.test.ts`、`tests/hover-tip.test.ts` 覆盖新的提问卡片与 tooltip 一对 token；`tests/session-concurrency.test.ts` 覆盖死轮重跑。本版验证：`npm run lint` 0 error / 29 warning；`npm run typecheck` 通过；单元测试 **2 345 项**（2 338 通过 / 0 失败 / 7 跳过）；`npm run build` 通过；`npm run dist` 产出的 x64 包通过 `scripts/verify-package.cjs`。真实渲染器回归由 CI 执行；发布标签之后发布工作流再跑一遍 lint / typecheck / 单元测试，并在 runner 上重新打包与校验产物。
+
 ## v0.13.4 · 2026-12-07
 
 ### 性能 Wave 39：一次解析、一次格式化、一次写入
