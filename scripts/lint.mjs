@@ -141,11 +141,16 @@ const rules = [
         '.toLocaleTimeString('
       ]
       for (const call of forbidden) {
-        const at = code.indexOf(call)
-        if (at < 0) continue
-        const line = code.slice(0, at).split('\n').length
-        report(file, line, `builds a formatter per call (${call}) — use lib/intl.ts`)
-        return
+        // Every hit is reported, not just the first: a file with two formatters
+        // used to pass once the first one was fixed.
+        let from = 0
+        for (let hits = 0; hits < 8; hits += 1) {
+          const at = code.indexOf(call, from)
+          if (at < 0) break
+          from = at + call.length
+          const line = code.slice(0, at).split('\n').length
+          report(file, line, `builds a formatter per call (${call}) — use lib/intl.ts`)
+        }
       }
     }
   },

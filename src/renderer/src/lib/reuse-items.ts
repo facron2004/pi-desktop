@@ -128,6 +128,10 @@ export function reuseUnchangedItems(
   const next = items.map((item) => {
     const previous = previousById.get(item.id)
     if (!previous || previous === item) return item
+    // A snapshot window that slid keeps the same ids in new positions: a reused
+    // row must still stand where the new projection puts it (`order` is what
+    // `buildTurns` uses to place an orphan tool under the turn it belongs to).
+    if (previous.order !== item.order) return item
     if (!sameRowContent(previous, item)) return item
     reused += 1
     return previous

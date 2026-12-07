@@ -384,6 +384,10 @@ export class PiRuntime extends EventEmitter {
       if (this.generation !== generation) return
       if (event.type === 'agent_start') this.aborting = false
       if (event.type === 'agent_settled') {
+        // The abort is over once the run settles. A stop on a streaming run
+        // settles without a new `agent_start`, so leaving the flag set would
+        // auto-reject every later approval and dialog until the next prompt.
+        this.aborting = false
         this.pendingApprovalIds.clear()
         this.pendingUiRequestIds.clear()
         this.pendingSubagentEditor = undefined

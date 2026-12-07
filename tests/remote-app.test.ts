@@ -221,7 +221,20 @@ test('the service worker never caches the API and stays inside its origin', () =
   assert.match(source, /\/api\//, 'the API is named explicitly')
   assert.match(source, /startsWith\('\/api\/'\)/, 'API requests are passed straight through')
   assert.match(source, /request\.method\s*!==\s*'GET'/, 'writes are never served from a cache')
-  assert.doesNotMatch(source, /caches\.put\(request/, 'nothing is cached by request URL')
+  // The old check matched `caches.put(request`, which the worker never writes
+  // (it uses `cache.put(...)`), so it could never fail. What matters is that no
+  // cache write comes before the API bypass, and that the shell is only kept
+  // from a successful page.
+  const apiBypass = source.indexOf("startsWith('/api/')")
+  const firstCacheWrite = source.indexOf('cache.put(')
+  assert.ok(apiBypass >= 0, 'the API is named explicitly')
+  assert.ok(firstCacheWrite > apiBypass, 'no cache write happens before the API bypass')
+  const shellWrite = source.indexOf("cache.put('/', copy)")
+  const shellGuard = source.lastIndexOf('response.ok', shellWrite)
+  assert.ok(
+    shellWrite > 0 && shellGuard > 0 && shellWrite - shellGuard < 200,
+    'the shell is only kept from a successful page'
+  )
   assert.doesNotMatch(source, /^import |^export /m, 'a classic worker, not a module the page must opt into')
   assert.match(source, /skipWaiting/, 'a new shell takes over without an app-store style update dance')
 })

@@ -4211,7 +4211,7 @@ async function sessionFolderIdentity(
   knownRealDirs?: ReadonlyMap<string, string>
 ): Promise<{ verified: boolean; real: string | undefined }> {
   if (knownRealDirs) {
-    const name = knownRealDirs.get(path.basename(dirPath).toLowerCase())
+    const name = knownRealDirs.get(foldDirName(path.basename(dirPath)))
     if (name !== undefined) return { verified: true, real: path.join(realRoot, name) }
   }
   try {
@@ -4231,14 +4231,24 @@ async function sessionFolderIdentity(
   }
 }
 
-/** The root's real directories by lowercased name, from its own `readdir`. */
+/**
+ * A folder name's lookup key.
+ *
+ * Case is folded only where the filesystem folds it: on a case-sensitive volume
+ * `Chats` and `chats` are two folders, and folding would let one prove the other.
+ */
+function foldDirName(name: string): string {
+  return process.platform === 'win32' ? name.toLowerCase() : name
+}
+
+/** The root's real directories by lookup name, from its own `readdir`. */
 function realDirectoryNames(
   entries: readonly { name: string; isDirectory(): boolean }[]
 ): Map<string, string> {
   const dirs = new Map<string, string>()
   for (const entry of entries) {
     if (entry.isDirectory() && entry.name !== SIDE_CHAT_DIR_NAME) {
-      dirs.set(entry.name.toLowerCase(), entry.name)
+      dirs.set(foldDirName(entry.name), entry.name)
     }
   }
   return dirs

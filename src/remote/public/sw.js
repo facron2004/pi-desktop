@@ -47,8 +47,13 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone()
-          caches.open(CACHE).then((cache) => cache.put('/', copy)).catch(() => undefined)
+          // A refused page (remote access turned off, a rejected Host header) is
+          // not the app shell: keeping it would show that error on the next
+          // offline start.
+          if (response.ok) {
+            const copy = response.clone()
+            caches.open(CACHE).then((cache) => cache.put('/', copy)).catch(() => undefined)
+          }
           return response
         })
         .catch(async () => {
