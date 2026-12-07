@@ -1,5 +1,22 @@
 # 更新日志
 
+## v0.13.4 · 2026-12-07
+
+### 性能 Wave 39：一次解析、一次格式化、一次写入
+
+本版把「每帧都做」或「每次刷新都做」的四件事改成「发生一次只做一次」：Markdown 解析、Intl 格式化器、会话列表的路径键、记忆库的写入。二十个 perf 提交的实测读数与不变量记录在 [docs/performance-baseline.md](docs/performance-baseline.md)；没有协议、会话格式或设置迁移的变化，升级不需要迁移。发布前做了一轮完整 code review，修掉的问题列在本节末尾。
+
+- **一条回复只解析一次 Markdown**：`react-markdown` 在每次 render 里新建 processor 并重解析整篇文档，所以重开的 400 轮会话付 400 次解析，会话内搜索每敲一个键再付一次。`lib/markdown-render.ts` 接管这条流水线（`remark-parse` → 插件 → `remark-rehype` → raw HTML/URL 处理 → `hast-util-to-jsx-runtime`），每个插件集一个 processor，hast 树按（插件集，文本）缓存，且缓存的是**变换后**的树（无 raw 节点、URL 已净化，二次处理幂等）。400 条回复：首次 330 ms / 400 次解析，重挂载 **117 ms / 0 次解析**（`react-markdown` 同场 318 ms / 400 次解析）；真实应用里 400 轮重挂载的长任务 **331–403 ms → 128–150 ms**。手机端改走同一条门（`PHONE_COMPONENTS` 提到模块常量），400 条回复重渲染 489–715 ms/401 次解析 → **20–106 ms/0 次解析**，且 6 篇语料与旧管线逐字节一致。
+- **所有时钟、日期与分组数字共用一个格式化器**：`toLocale*` 每次调用都会构造一个 `Intl` 实例（Windows 上约 0.3 ms），一条 transcript 一次重渲染要格式化几百个值。`lib/intl.ts` 按 locale 与形状各留一个实例：607 个值 **164.7 ms → 4.5 ms**（3 个格式化器），400 轮重挂载 1 061 ms → 699–791 ms。同一轮扫出一个真实缺陷：`Intl.DateTimeFormat(locale, {})` 只有日期、与 `toLocaleString()` 不同，定时任务的「什么时候跑」曾因此丢时间——现在几个默认形状把字段写全，单测与 `toLocale*` 对读。`scripts/lint.mjs` 从此拒绝在 `lib/intl.ts` 之外手写 `new Intl.*` 或 `toLocale*String`。
+- **会话列表按目录取键，不再逐文件格式化路径**：每轮落定后的刷新里，每条会话都要自己的 canonical key，`canonicalKnownPath` 会对整条路径 resolve/parse/归一化——6 000 个文件 54.2 ms——而每个项目目录还要一次 `realpath`。文件是已枚举目录的子项，所以目录的 canonical 形式只算一次、每个文件只是一次 join 加大小写折叠；目录本身也不必 `realpath`：名字来自会话根自己的 `readdir`，dirent 说 `isDirectory()` 的就是真目录（链接不是）。链接仍走完整检查。6 000 条会话的刷新 **128.5 ms → 57.8 ms**，路径格式化 6 000 → 10，目录 realpath 10 → 0（门禁在回退时报 “a cold listing formatted 303 paths”）。
+- **手机端：一次列出所有项目，burst 只写一次缓存**：`/api/home` 与 `/api/activity` 一次回答 24 个项目的会话，原本逐个项目调列表，每个都付列表的固定成本，实测 **508–545 ms → 151–183 ms**（同样的 1 440 行，一次列举代替 24 次）。项目的读路由（项目页、`/api/session`、每次 reconnect）改为从保留的列表回答（同一个 60 s 界；目录枚举仍在，所以别的 Pi 进程新建/删除的会话仍能被发现）。流式回答的离线 transcript 缓存从「每帧写一次」改为「一个 burst 写一次」：60 帧 **27–37 ms → 0.4 ms**、写入 8.3 MB → 138 KB；超上限的会话从 79.91 ms → 1.16 ms 且不再序列化。
+- **记忆库只写变化**：多数轮次没有可记的内容，却仍重写 72 KB 的 `memories.json` 与摘要，并且每次写入都 `mkdir` 一遍。现在空合并直接返回（一个轮次写 1 个文件、0 次建目录，此前 3 个文件、7 次 `mkdir`），目录每进程只建一次（遇 `ENOENT` 忘掉证明、重建、重试）；学习记录与记忆列表改成紧凑 JSON，一轮落定省下 84 KB 缩进（289 → 205 KB、76 → 59 KB）；抽取的提交与版本标记合并进同一个锁事务，205 KB 的记录一轮只解析一次（26 ms → 18–24 ms）；改写自己的 note 时不再列举 rollout 目录（省掉一次 readdir 加约 200 次 stat）。
+- **Load all 每帧走 40 轮，而不是每两帧 20 轮**：一次 400 轮的 commit 会冻住约 457 ms，所以它按页走；一步的成本主要是固定的一帧加已挂载行的重建。400 轮 **835–838 ms → 448–465 ms**，800 轮 **1 963–1 987 ms → 1 058–1 175 ms**，两次都没有超过 50 ms 的长任务。
+- **子代理更新只重建变化的行**：运行中子任务每次更新都带一份重新解析的 `messages`，整条 transcript 于是每行都是新对象、`buildTurns` 从第一处不同开始全量重建。复用规则移到 `lib/reuse-items.ts` 供桌面与手机共用：一次更新在 240 行、60 轮的子任务上保留 239 行与 59 轮、只重建 1 轮；40 次更新重建 99 轮，而此前是 2 400 轮。
+- **指针掠过 tooltip 宿主不再强制排版**：`getClientRects()` 在 pointermove 里触发同步 reflow（实测中位 0.8 ms、尾部 3.1 ms），现在只读 `isConnected`；「宿主是否还在」交给每帧一次、合并到单个 rAF 的 MutationObserver，它同时观察 class/style/hidden，所以被属性隐藏的宿主仍会在一帧内收起气泡。
+- **发布前的 code review 修复**：`aborting` 在 `agent_settled` 时清除（停止一轮后，下一次输入前的权限对话框与扩展对话框不再被静默拒绝）；lint 的格式化器规则报告文件内**每一处**而不是第一处；会话目录名只在大小写不敏感的文件系统上折叠；手机快照窗口滑动时，复用行要求 `order` 一致；Service Worker 只把成功响应当作应用外壳缓存（远程访问关闭时的错误页不会再被离线启动读到）；发布流程不再为 draft/prerelease 改写 README 下载链接，推送 README 前 rebase 并重试（发布作业要跑十来分钟，默认分支可能已前进）；`package-lock.json` 补齐 8 个新增直接依赖（此前锁文件根清单与 `package.json` 不一致，`npm ci` 靠传递依赖凑巧通过）。有一个 P2 留到下一版：切换目标模式后，已落定的轮次因为 memo 不比较 `goalRound` 而保留旧摘要；直接补这个比较会让目标结束后（扩展把模式切回 `default`）的历史目标轮改读「Worked for」，与「目标轮读 Elapsed」的约定冲突——正确做法是让摘要看「这一轮是不是目标轮」而不是当前模式，改动面比本版合适。
+- **工程**：新增 `scripts/perf/markdown-cache.mjs`、`format-clock.mjs`、`memory-store.mjs`、`remote-render.mjs`、`remote-cache.mjs`、`subagent-projection.mjs` 与 `tests/markdown-render.test.ts`、`remote-storage-cache.test.ts`、`hover-tip.test.ts` 等；`tests/markdown-render.test.ts` 用 13 篇语料逐元素对比 `react-markdown` 的输出。本版验证：`npm run lint` 0 error / 29 warning；`npm run typecheck` 通过；单元测试 2 344 项（2 337 通过 / 0 失败 / 7 跳过）；`npm run build` 通过；`npm run dist` 产出的 x64 包通过 `scripts/verify-package.cjs`（asar 版本 0.13.4、renderer 211 个文件、remote 14 个文件、21 995 个 asar 条目）。真实渲染器回归与性能门禁由 CI 执行。
+
 ## v0.13.3 · 2026-12-05
 
 ### UX Wave 38 目标模式每轮只报「已用时」
