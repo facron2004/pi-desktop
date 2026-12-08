@@ -1735,39 +1735,15 @@ export default function App() {
             ) : (
               <span className="titlebar__title" title={title}>{title}</span>
             )}
-            {/* The project and the branch are not repeated here. SessionBar
-                already carries both — with a project menu that can switch and a
-                BranchMenu that can act — so a second copy in the header was two
-                things to keep in sync and had no room to say what it was. The
-                header keeps the conversation's name and the app's actions. */}
-          </div>
-          <div className="titlebar__actions no-drag">
-            {/* The side chat is a page of the tool panel, so the toolbar owns
-                its door. A second button up here was a control for a panel
-                whose own strip already lists it — and it put a chat action in
-                the row that only carries the window's own controls. */}
-            {!deskPage && hasItems ? (
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={effectiveTaskRailOpen ? t('Hide task status') : t('Show task status')}
-                title={withChord(
-                  effectiveTaskRailOpen ? t('Hide task status') : t('Show task status'),
-                  'toggle-task-rail'
-                )}
-                aria-pressed={effectiveTaskRailOpen}
-                onClick={toggleTaskPanel}
-              >
-                <ListTodo size={16} strokeWidth={1.6} aria-hidden="true" />
-              </button>
-            ) : null}
+            {/* The actions for this conversation sit with its name, not at the
+                far end of the bar with the window controls. */}
             {!deskPage && hasItems ? (
               <Popover
                 align="right"
                 width={220}
                 renderTrigger={({ open, toggle }) => (
                   <button
-                    className="icon-btn"
+                    className="icon-btn no-drag"
                     type="button"
                     aria-label={t('More actions')}
                     title={t('More actions')}
@@ -1821,6 +1797,32 @@ export default function App() {
                   )}
                 </Popover>
               ) : null}
+            {/* The project and the branch are not repeated here. SessionBar
+                already carries both — with a project menu that can switch and a
+                BranchMenu that can act — so a second copy in the header was two
+                things to keep in sync and had no room to say what it was. The
+                header keeps the conversation's name and the app's actions. */}
+          </div>
+          <div className="titlebar__actions no-drag">
+            {/* The side chat is a page of the tool panel, so the toolbar owns
+                its door. A second button up here was a control for a panel
+                whose own strip already lists it — and it put a chat action in
+                the row that only carries the window's own controls. */}
+            {!deskPage && hasItems ? (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={effectiveTaskRailOpen ? t('Hide task status') : t('Show task status')}
+                title={withChord(
+                  effectiveTaskRailOpen ? t('Hide task status') : t('Show task status'),
+                  'toggle-task-rail'
+                )}
+                aria-pressed={effectiveTaskRailOpen}
+                onClick={toggleTaskPanel}
+              >
+                <ListTodo size={16} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            ) : null}
             </div>
         </div>
 
