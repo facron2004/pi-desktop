@@ -1034,10 +1034,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     await until(() => railSection('Background tasks')?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command,
       'The quiet shell command did not appear by name while running')
     check(Date.now() - liveCommand.startedAt >= 2000, 'A shell command appeared during its grace period')
-    await until(() => !railSection('Background tasks') && store.getState().items.some((item) =>
-      item.toolCallId === 'ui-background-command' && item.status === 'ok'
-    ), 'Finishing the real shell command did not clear its row')
-    passed.push('background tasks show a quiet live shell command by name and remove it on exit')
+    // A finished command keeps its row and wears how it ended: the list is the
+    // conversation's record of what it ran, not a live-only feed.
+    const settledRow = await until(() => {
+      const row = railSection('Background tasks')?.querySelector('.task-panel__task[data-status="ok"]')
+      return row?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command ? row : undefined
+    }, 'Finishing the real shell command did not settle its row')
+    check(!settledRow.querySelector('.task-panel__dot'), 'A finished command still wears the live dot')
+    check(Boolean(settledRow.querySelector('.task-panel__task-state')), 'A finished command has no state mark')
+    check(
+      store.getState().items.some((item) => item.toolCallId === 'ui-background-command' && item.status === 'ok'),
+      'The finished command left the conversation'
+    )
+    passed.push('background tasks keep the shell command after it exits, wearing how it ended')
+    // The section scrolls inside a bounded window instead of growing with the run.
+    const commandList = railSection('Background tasks')?.querySelector('.task-panel__list--commands')
+    check(Boolean(commandList), 'The background list is not the bounded one')
+    check(
+      Number.parseFloat(getComputedStyle(commandList).maxHeight) <= 180,
+      'The background list has no bounded height'
+    )
 
     await store.getState().newChat()
     await store.getState().send('UI_TREE_PARENT delegate the two independent checks', [])
