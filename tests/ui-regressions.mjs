@@ -2817,7 +2817,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   filesCard.click()
   await until(() => document.querySelector('.file-workspace'), 'Files page did not render')
   const firstTab = document.querySelector('.tool-panel__tab-shell')
-  const tabWidth = firstTab?.getBoundingClientRect().width ?? 0
+  // A tab sits at its 160px cap, and a subpixel layout can land a hair over
+  // it (160.000 06 on the CI runner): the check is the size, not the float.
+  const tabWidth = Math.round(firstTab?.getBoundingClientRect().width ?? 0)
   check(tabWidth >= 120 && tabWidth <= 160, `A page tab is not MCode-sized: ${tabWidth}`)
   check(firstTab?.getBoundingClientRect().height === 30, 'A page tab is not 30px high')
   check(document.querySelector('.tool-panel__tabs')?.getBoundingClientRect().height === 46, 'The panel header is not 46px high')
