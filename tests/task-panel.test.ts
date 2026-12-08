@@ -126,14 +126,14 @@ test('a live shell command is listed by command name after a two-second grace pe
     tool({ id: 'b1', toolName: 'bash', args: { command: bashCommand }, startedAt: 10 }),
     tool({ id: 'p1', toolName: 'powershell', args: { command: 'pnpm test' }, startedAt: 12 })
   ]), [
-    { id: 'b1', command: bashCommand, label: 'npm run build', visibleAt: 2010 },
-    { id: 'p1', command: 'pnpm test', label: 'pnpm test', visibleAt: 2012 }
+    { id: 'b1', command: bashCommand, label: 'npm run build', status: 'running', visibleAt: 2010 },
+    { id: 'p1', command: 'pnpm test', label: 'pnpm test', status: 'running', visibleAt: 2012 }
   ])
 })
 
-test('background commands omit proposed, finished and non-shell tools', () => {
+test('the list keeps finished shell commands and omits proposed and non-shell tools', () => {
   const command = { command: 'npm run build' }
-  assert.deepEqual(listBackgroundCommands([
+  const listed = listBackgroundCommands([
     tool({ id: 'proposed', toolName: 'bash', args: command, status: 'proposed' }),
     tool({ id: 'completed', toolName: 'bash', args: command, status: 'ok', startedAt: 10 }),
     tool({ id: 'failed', toolName: 'powershell', args: command, status: 'error', startedAt: 10 }),
@@ -141,7 +141,14 @@ test('background commands omit proposed, finished and non-shell tools', () => {
     tool({ id: 'missing-command', toolName: 'bash', startedAt: 11 }),
     tool({ id: 'g1', toolName: 'grep', args: { pattern: 'TODO' }, startedAt: 11 }),
     tool({ id: 's1', toolName: 'subagent', args: { task: 'Verify startup' }, startedAt: 11 })
-  ]), [])
+  ])
+  // A finished command keeps its row and says how it ended; a call that never
+  // ran, a command with nothing to show and a non-shell tool are not tasks.
+  assert.deepEqual(listed.map((entry) => [entry.id, entry.status]), [
+    ['completed', 'ok'],
+    ['failed', 'error'],
+    ['stopped', 'aborted']
+  ])
 })
 
 test('subagent rows preserve child identities, titles and separate outcomes in one parallel call', () => {

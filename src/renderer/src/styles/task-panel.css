@@ -271,6 +271,30 @@
   background: var(--text-tertiary);
 }
 
+/* A finished command keeps its row and wears how it ended — a check, an alert or
+   a bar — because the list is the conversation's record of what it ran, not a
+   live-only feed: the row used to disappear the moment the command stopped. */
+.task-panel__task-state {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--text-faint);
+}
+
+.task-panel__task[data-status='ok'] .task-panel__task-state {
+  color: var(--status-success);
+}
+
+.task-panel__task[data-status='error'] .task-panel__task-state {
+  color: var(--status-danger);
+}
+
+.task-panel__task[data-status='aborted'] .task-panel__task-state {
+  color: var(--text-faint);
+}
+
 .task-panel__task[data-status='completed'] .task-panel__dot {
   background: var(--status-success);
 }

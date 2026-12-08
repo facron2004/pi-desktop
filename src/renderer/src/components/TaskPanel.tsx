@@ -1,6 +1,6 @@
 import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
-import { ChevronRight, FileDiff, GitBranch, GitCommitHorizontal } from 'lucide-react'
+import { Ban, Check, ChevronRight, CircleAlert, FileDiff, GitBranch, GitCommitHorizontal } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
@@ -97,6 +97,14 @@ const TaskSection = memo(function TaskSection({
   )
 })
 
+/** The word a background command's state wears, in its mark's label and tooltip. */
+const BACKGROUND_COMMAND_LABEL: Record<BackgroundCommand['status'], string> = {
+  running: 'Running',
+  ok: 'Completed',
+  error: 'Failed',
+  aborted: 'Stopped'
+}
+
 const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands }: {
   commands: readonly BackgroundCommand[]
 }) {
@@ -113,15 +121,36 @@ const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands }
 
   const visible = commands.filter(({ visibleAt }) => visibleAt <= now)
   if (!visible.length) return null
-  const running = t('Running')
   return (
     <TaskSection title={t('Background tasks')} meta={<span className="task-panel__count">{visible.length}</span>}>
       <ul className="task-panel__list">
-        {visible.map(({ id, command, label }) => (
-          <li key={id} className="task-panel__task" data-status="running">
-            <div className="task-panel__task-line" title={command}>
+        {visible.map(({ id, command, label, status }) => (
+          <li key={id} className="task-panel__task" data-status={status}>
+            {/* The row is the conversation's record of the command, so its
+                state is the mark it wears: a live dot while it runs, then the
+                outcome — the list used to drop the row the moment it ended. */}
+            <div
+              className="task-panel__task-line"
+              title={`${command} · ${t(BACKGROUND_COMMAND_LABEL[status])}`}
+            >
               <span className="task-panel__task-label">{label}</span>
-              <span className="task-panel__dot" role="img" aria-label={running} />
+              {status === 'running' ? (
+                <span className="task-panel__dot" role="img" aria-label={t('Running')} />
+              ) : (
+                <span
+                  className="task-panel__task-state"
+                  role="img"
+                  aria-label={t(BACKGROUND_COMMAND_LABEL[status])}
+                >
+                  {status === 'ok' ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : status === 'error' ? (
+                    <CircleAlert size={12} aria-hidden="true" />
+                  ) : (
+                    <Ban size={12} aria-hidden="true" />
+                  )}
+                </span>
+              )}
             </div>
           </li>
         ))}
