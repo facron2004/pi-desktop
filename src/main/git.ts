@@ -42,6 +42,9 @@ export function getGitStats(): { spawns: number; cachedReads: number } {
 const STATUS_TIMEOUT_MS = 10_000
 const COMMIT_TIMEOUT_MS = 120_000
 /** Untracked files larger than this are counted as one line instead of read. */
+/** The change graph reads one window; the dialog pages up to this many commits. */
+const MAX_CHANGE_GRAPH_COMMITS = 2_000
+
 const MAX_UNTRACKED_BYTES = 512 * 1024
 const MAX_UNTRACKED_STATS = 60
 /** How much of either side of a review diff is sent to the renderer. */
@@ -786,10 +789,13 @@ export function orderParentsAfterChildren(commits: readonly GitCommit[]): GitCom
  *
  * The log and the labels are independent reads, so they start together: on
  * Windows a `git` process costs more to start than the work it does here.
- */
-export async function readChangeGraph(root: string, limit = 50): Promise<GitCommit[]> {
+ */export async function readChangeGraph(root: string, limit = 50): Promise<GitCommit[]> {
   if (!root) return []
-  const count = Math.min(Math.max(limit, 1), 100)
+  // The window is the reader's: the dialog starts at one page and asks for more
+  // as it scrolls, up to this ceiling. The ordering walk below is quadratic in
+  // the window, which is a few million steps at the ceiling — the price of
+  // reaching a repository's older history at all.
+  const count = Math.min(Math.max(limit, 1), MAX_CHANGE_GRAPH_COMMITS)
   const cacheKey = repoCacheKey(root)
   const gitDir = await gitDirectoryFor(root)
   if (gitDir) {

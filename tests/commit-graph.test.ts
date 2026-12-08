@@ -9,12 +9,18 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import type { GitCommit } from '@shared/types'
 import {
   COMMIT_GRAPH_LANE_INSET,
   COMMIT_GRAPH_LANE_STEP,
+  COMMIT_GRAPH_MAX,
+  COMMIT_GRAPH_PAGE,
   commitGraphLaneX,
   commitGraphWidth,
+  growCommitGraphLimit,
+  hasOlderCommits,
   layoutCommitGraph
 } from '../src/renderer/src/lib/commit-graph'
 
@@ -153,4 +159,30 @@ test('a parent never precedes its child in a topo-ordered log', () => {
     for (const edge of row.outgoing) assert.ok(edge.lane >= 0)
     for (const edge of row.through) assert.ok(edge.lane !== row.lane)
   }
+})
+
+test('the graph asks for older commits one page at a time', () => {
+  // A repository's history is longer than one window; the dialog widens the
+  // same read a page per press instead of stopping at the first window.
+  assert.equal(growCommitGraphLimit(COMMIT_GRAPH_PAGE), COMMIT_GRAPH_PAGE * 2)
+  assert.equal(growCommitGraphLimit(COMMIT_GRAPH_MAX - 10), COMMIT_GRAPH_MAX)
+  assert.equal(growCommitGraphLimit(COMMIT_GRAPH_MAX), COMMIT_GRAPH_MAX)
+  // A window that is not a number falls back to one page rather than NaN.
+  assert.equal(growCommitGraphLimit(Number.NaN), COMMIT_GRAPH_PAGE * 2)
+  // The footer is offered only while the window may still hide commits.
+  assert.equal(hasOlderCommits(COMMIT_GRAPH_PAGE, COMMIT_GRAPH_PAGE), true)
+  assert.equal(hasOlderCommits(COMMIT_GRAPH_PAGE - 1, COMMIT_GRAPH_PAGE), false)
+  assert.equal(hasOlderCommits(COMMIT_GRAPH_MAX, COMMIT_GRAPH_MAX), false)
+})
+
+test('the dialog and the read agree on the paged window', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommitHistoryDialog.tsx'), 'utf8')
+  assert.match(dialog, /useState\(COMMIT_GRAPH_PAGE\)/)
+  assert.match(dialog, /changeGraph\(limit, expectedRoot\)/)
+  assert.match(dialog, /hasOlderCommits\(commits.length, limit\)/)
+  assert.match(dialog, /className="change-graph__more"/)
+  assert.match(dialog, /onScroll=\{onRowsScroll\}/)
+  const main = readFileSync(path.resolve(process.cwd(), 'src/main/git.ts'), 'utf8')
+  assert.match(main, /MAX_CHANGE_GRAPH_COMMITS = 2_000/)
+  assert.match(main, /Math.min\(Math.max\(limit, 1\), MAX_CHANGE_GRAPH_COMMITS\)/)
 })

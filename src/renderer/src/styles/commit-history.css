@@ -411,6 +411,21 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   outline: none;
 }
 
+/* The end of the window is a door, not a wall: a repository's older history is
+   one page further, and scrolling to the bottom asks for it as well. */
+.change-graph__more {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  padding: var(--sp-2);
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface-overlay);
+}
+
+.change-graph__more .btn {
+  min-width: 148px;
+}
+
 .change-graph__row {
   height: var(--change-graph-row, 42px);
   cursor: pointer;

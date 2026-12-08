@@ -7,6 +7,31 @@ export const COMMIT_GRAPH_LANE_STEP = 12
 /** Left edge of the first lane. */
 export const COMMIT_GRAPH_LANE_INSET = 12
 
+/**
+ * How many commits the dialog reads at first, and per "load more".
+ *
+ * The graph used to stop at one window of 50, so a repository with real history
+ * froze at the bottom of the list: the reader could not reach a commit from a
+ * month ago. Each press of the footer adds a page, and the read stays one call
+ * (the lanes are laid out over the whole window, so re-reading with a bigger
+ * one keeps every line continuous).
+ */
+export const COMMIT_GRAPH_PAGE = 50
+
+/** The ceiling of one read: five pages past the first, about 2 000 commits. */
+export const COMMIT_GRAPH_MAX = 2_000
+
+/** The next window after `current`: one page, never past the read's ceiling. */
+export function growCommitGraphLimit(current: number): number {
+  const base = Number.isFinite(current) ? Math.max(1, Math.floor(current)) : COMMIT_GRAPH_PAGE
+  return Math.min(base + COMMIT_GRAPH_PAGE, COMMIT_GRAPH_MAX)
+}
+
+/** Whether the graph may still have older commits behind the window it read. */
+export function hasOlderCommits(loaded: number, limit: number): boolean {
+  return loaded >= limit && limit < COMMIT_GRAPH_MAX
+}
+
 /** One edge of the graph: a lane column and the colour its line wears. */
 export interface CommitGraphEdge {
   lane: number

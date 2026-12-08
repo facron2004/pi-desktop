@@ -4,9 +4,12 @@ import type { AppLanguage, GitCommit as GitCommitEntry } from '@shared/types'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { formatClock, formatCommitMoment } from '../lib/format'
 import {
+  COMMIT_GRAPH_PAGE,
   COMMIT_GRAPH_ROW_HEIGHT,
   commitGraphLaneX,
   commitGraphWidth,
+  growCommitGraphLimit,
+  hasOlderCommits,
   layoutCommitGraph,
   type CommitGraphRow
 } from '../lib/commit-graph'
@@ -16,8 +19,6 @@ import { useAppStore } from '../store/useAppStore'
 import { CommitDetailDialog } from './CommitDetailDialog'
 import '../styles/commit-history.css'
 
-/** How many commits the change graph reads back across every ref. */
-const HISTORY_LIMIT = 50
 /** The lane palette in tokens.css; lanes cycle through it as they are opened. */
 const LANE_COLORS = 6
 /** The graph column never gets narrower than its header needs. */
@@ -148,6 +149,10 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   const [detailHash, setDetailHash] = useState<string | null>(null)
   const requestId = useRef(0)
   const copyTimer = useRef<number | null>(null)
+  // The window the graph has read. A repository's older history is one page
+  // further: the footer's press (or scrolling to the end) widens the same read,
+  // so the lanes stay one continuous drawing.
+  const [limit, setLimit] = useState(COMMIT_GRAPH_PAGE)
 
   const loadHistory = useCallback(async () => {
     if (!expectedRoot) return
@@ -155,7 +160,7 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     setLoading(true)
     setError(false)
     try {
-      const list = await window.pi.git.changeGraph(HISTORY_LIMIT, expectedRoot)
+      const list = await window.pi.git.changeGraph(limit, expectedRoot)
       if (request !== requestId.current) return
       setCommits(list)
       // The newest commit answers on the detail strip until the reader picks
@@ -170,11 +175,25 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     } finally {
       if (request === requestId.current) setLoading(false)
     }
-  }, [expectedRoot])
+  }, [expectedRoot, limit])
 
   useEffect(() => {
     void loadHistory()
   }, [loadHistory])
+
+  /** The window may still hide older commits; the footer and the end of the list ask for them. */
+  const canLoadOlder = Boolean(commits && hasOlderCommits(commits.length, limit))
+  const loadOlder = useCallback(() => {
+    if (loading) return
+    setLimit((current) => growCommitGraphLimit(current))
+  }, [loading])
+  /** Scrolling to the end is the same request as the footer's press. */
+  const onRowsScroll = (event: React.UIEvent<HTMLUListElement>) => {
+    if (!canLoadOlder) return
+    const rows = event.currentTarget
+    if (rows.scrollTop + rows.clientHeight < rows.scrollHeight - 160) return
+    loadOlder()
+  }
 
   useEffect(() => {
     return () => {
@@ -282,6 +301,7 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
           role="listbox"
           aria-label={t('Change graph')}
           onKeyDown={onListKeyDown}
+          onScroll={onRowsScroll}
         >
           {commits.map((commit, index) => {
             const active = commit.fullHash === selected
@@ -324,6 +344,19 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
             )
           })}
         </ul>
+        {canLoadOlder ? (
+          <div className="change-graph__more">
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={loadOlder}
+              aria-busy={loading || undefined}
+              title={t('Load more')}
+            >
+              {loading ? t('Reading recent commits…') : t('Load more')}
+            </button>
+          </div>
+        ) : null}
       </div>
       {selectedCommit ? (
         <div className="change-graph__detail">
