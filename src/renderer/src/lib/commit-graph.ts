@@ -32,6 +32,17 @@ export function hasOlderCommits(loaded: number, limit: number): boolean {
   return loaded >= limit && limit < COMMIT_GRAPH_MAX
 }
 
+/**
+ * What a click on a row does to the detail strip below the list.
+ *
+ * One press brings the picked commit's detail up; pressing the same row again
+ * puts it away, so the strip can be dismissed without giving up the selection
+ * the keyboard column is standing on. Any other row opens its own detail.
+ */
+export function detailOpenAfterPick(open: boolean, clicked: string, selected: string | null): boolean {
+  return selected === clicked ? !open : true
+}
+
 /** One edge of the graph: a lane column and the colour its line wears. */
 export interface CommitGraphEdge {
   lane: number

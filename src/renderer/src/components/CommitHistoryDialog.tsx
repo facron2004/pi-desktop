@@ -8,6 +8,7 @@ import {
   COMMIT_GRAPH_ROW_HEIGHT,
   commitGraphLaneX,
   commitGraphWidth,
+  detailOpenAfterPick,
   growCommitGraphLimit,
   hasOlderCommits,
   layoutCommitGraph,
@@ -145,6 +146,9 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
+  // The strip below the list: a press on a row opens it, a second press on the
+  // same row puts it away without moving the keyboard column off that commit.
+  const [detailOpen, setDetailOpen] = useState(true)
   const [copied, setCopied] = useState<string | null>(null)
   const [detailHash, setDetailHash] = useState<string | null>(null)
   const requestId = useRef(0)
@@ -243,6 +247,12 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     showToast(t('Added to the composer'))
   }
 
+  /** A press opens this row’s detail; the picked row pressed again puts it away. */
+  const pickCommit = (hash: string) => {
+    setDetailOpen(detailOpenAfterPick(detailOpen, hash, selected))
+    setSelected(hash)
+  }
+
   const onListKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return
     const target = event.target
@@ -262,7 +272,11 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     event.preventDefault()
     rows[next].focus()
     const key = rows[next].dataset.commitRow
-    if (key) setSelected(key)
+    if (key) {
+      setSelected(key)
+      // Walking the column opens what it lands on: the reader is browsing.
+      setDetailOpen(true)
+    }
   }
 
   const body = !git?.isRepo ? (
@@ -314,7 +328,7 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
                 data-commit-row={commit.fullHash}
                 data-selected={active || undefined}
                 className="change-graph__row"
-                onClick={() => setSelected(commit.fullHash)}
+                onClick={() => pickCommit(commit.fullHash)}
                 onDoubleClick={() => setDetailHash(commit.hash)}
               >
                 <GraphCell row={graphRows[index]} width={laneWidth} />
@@ -358,7 +372,7 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
           </div>
         ) : null}
       </div>
-      {selectedCommit ? (
+      {selectedCommit && detailOpen ? (
         <div className="change-graph__detail">
           <div className="change-graph__detail-head">
             <h3 className="change-graph__detail-title" title={selectedCommit.subject}>

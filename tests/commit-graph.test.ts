@@ -19,6 +19,7 @@ import {
   COMMIT_GRAPH_PAGE,
   commitGraphLaneX,
   commitGraphWidth,
+  detailOpenAfterPick,
   growCommitGraphLimit,
   hasOlderCommits,
   layoutCommitGraph
@@ -185,4 +186,31 @@ test('the dialog and the read agree on the paged window', () => {
   const main = readFileSync(path.resolve(process.cwd(), 'src/main/git.ts'), 'utf8')
   assert.match(main, /MAX_CHANGE_GRAPH_COMMITS = 2_000/)
   assert.match(main, /Math.min\(Math.max\(limit, 1\), MAX_CHANGE_GRAPH_COMMITS\)/)
+})
+
+test('a press opens a commit\'s detail, a second press puts it away', () => {
+  // The strip is a disclosure, not a permanent panel: one press shows the
+  // picked commit, pressing the same row again hides it, and the keyboard
+  // column stays on that row so Tab and the arrows keep their place.
+  assert.equal(detailOpenAfterPick(true, 'a', 'a'), false)
+  assert.equal(detailOpenAfterPick(false, 'a', 'a'), true)
+  // A different row always opens its own detail.
+  assert.equal(detailOpenAfterPick(false, 'b', 'a'), true)
+  assert.equal(detailOpenAfterPick(true, 'b', 'a'), true)
+  // The first press on an unselected column opens it too.
+  assert.equal(detailOpenAfterPick(true, 'a', null), true)
+})
+
+test('the dialog toggles its detail strip and keeps the keyboard column', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommitHistoryDialog.tsx'), 'utf8')
+  assert.match(dialog, /const \[detailOpen, setDetailOpen\] = useState\(true\)/)
+  assert.match(dialog, /const pickCommit = \(hash: string\) => \{/)
+  assert.match(dialog, /setDetailOpen\(detailOpenAfterPick\(detailOpen, hash, selected\)\)/)
+  assert.match(dialog, /onClick=\{\(\) => pickCommit\(commit\.fullHash\)\}/)
+  // The strip is drawn only while the disclosure is open.
+  assert.match(dialog, /\{selectedCommit && detailOpen \? \(/)
+  // Walking the list with the arrows opens what it lands on.
+  assert.match(dialog, /setSelected\(key\)[\s\S]{0,160}?setDetailOpen\(true\)/)
+  // Enter still opens the full commit dialog rather than the strip.
+  assert.match(dialog, /setDetailHash\(commit\.hash\)/)
 })

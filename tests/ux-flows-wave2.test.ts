@@ -160,7 +160,9 @@ test('Finding 10: CommitDetailDialog, CommitHistoryDialog, SessionTreeDialog, an
   assert.match(detail, /const refresh = useCallback\(async \(\) => \{\s*setDiffs\(\{\}\)/, 'CommitDetailDialog refresh must clear cached diffs')
   assert.match(detail, /onClick=\{\(\) => void refresh\(\)\}/, 'CommitDetailDialog header Refresh must call refresh()')
 
-  assert.match(history, /window\.pi\.git\.changeGraph\(HISTORY_LIMIT, expectedRoot\)/, 'CommitHistoryDialog must pass expectedRoot to git.changeGraph')
+  // The read must carry the root it was opened for; the window is the dialog's
+  // own state now (it grows a page per press), so only the root is pinned here.
+  assert.match(history, /window\.pi\.git\.changeGraph\([A-Za-z_$][\w$]*, expectedRoot\)/, 'CommitHistoryDialog must pass expectedRoot to git.changeGraph')
   assert.match(history, /The recent commits could not be read\.[\s\S]{0,180}?t\('Try again'\)/, 'CommitHistoryDialog must render inline Try again on error')
   assert.match(history, /showToast\(t\('The clipboard is not available'\), 'error'\)/, 'CommitHistoryDialog must toast clipboard errors')
   assert.match(history, /copied === key \? <Check size=\{12\} \/> : <Copy size=\{12\} \/>/, 'CommitHistoryDialog must swap Copy icon to Check on copy')
