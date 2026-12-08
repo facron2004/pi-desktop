@@ -146,9 +146,10 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
-  // The strip below the list: a press on a row opens it, a second press on the
-  // same row puts it away without moving the keyboard column off that commit.
-  const [detailOpen, setDetailOpen] = useState(true)
+  // The strip below the list starts closed: opening the graph shows the history,
+  // not one commit. A press on a row answers that commit; pressing the picked
+  // row again puts the strip away without moving the keyboard column.
+  const [detailOpen, setDetailOpen] = useState(false)
   const [copied, setCopied] = useState<string | null>(null)
   const [detailHash, setDetailHash] = useState<string | null>(null)
   const requestId = useRef(0)
@@ -264,19 +265,16 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
       setDetailHash(commit.hash)
       return
     }
-    // The arrows move between rows and select the one they land on; selecting
-    // is not opening — Enter (or the detail strip) is what opens a commit.
+    // The arrows move between rows and select the one they land on; the detail
+    // strip is the reader's own press to open, so walking the list never draws
+    // it (Enter still opens the whole commit).
     const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-commit-row]')]
     const next = rowIndexAfterKey(event.key, rows.indexOf(target), rows.length)
     if (next === undefined) return
     event.preventDefault()
     rows[next].focus()
     const key = rows[next].dataset.commitRow
-    if (key) {
-      setSelected(key)
-      // Walking the column opens what it lands on: the reader is browsing.
-      setDetailOpen(true)
-    }
+    if (key) setSelected(key)
   }
 
   const body = !git?.isRepo ? (
@@ -358,19 +356,6 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
             )
           })}
         </ul>
-        {canLoadOlder ? (
-          <div className="change-graph__more">
-            <button
-              type="button"
-              className="btn btn--sm"
-              onClick={loadOlder}
-              aria-busy={loading || undefined}
-              title={t('Load more')}
-            >
-              {loading ? t('Reading recent commits…') : t('Load more')}
-            </button>
-          </div>
-        ) : null}
       </div>
       {selectedCommit && detailOpen ? (
         <div className="change-graph__detail">

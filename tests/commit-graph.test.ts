@@ -181,8 +181,10 @@ test('the dialog and the read agree on the paged window', () => {
   assert.match(dialog, /useState\(COMMIT_GRAPH_PAGE\)/)
   assert.match(dialog, /changeGraph\(limit, expectedRoot\)/)
   assert.match(dialog, /hasOlderCommits\(commits.length, limit\)/)
-  assert.match(dialog, /className="change-graph__more"/)
+  // Older commits arrive by scrolling; there is no "load more" control to press.
   assert.match(dialog, /onScroll=\{onRowsScroll\}/)
+  assert.doesNotMatch(dialog, /change-graph__more/, 'a load-more control came back')
+  assert.doesNotMatch(dialog, /t\('Load more'\)/, 'a load-more control came back')
   const main = readFileSync(path.resolve(process.cwd(), 'src/main/git.ts'), 'utf8')
   assert.match(main, /MAX_CHANGE_GRAPH_COMMITS = 2_000/)
   assert.match(main, /Math.min\(Math.max\(limit, 1\), MAX_CHANGE_GRAPH_COMMITS\)/)
@@ -201,16 +203,18 @@ test('a press opens a commit\'s detail, a second press puts it away', () => {
   assert.equal(detailOpenAfterPick(true, 'a', null), true)
 })
 
-test('the dialog toggles its detail strip and keeps the keyboard column', () => {
+test('the dialog opens with no detail and toggles it from a press', () => {
   const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommitHistoryDialog.tsx'), 'utf8')
-  assert.match(dialog, /const \[detailOpen, setDetailOpen\] = useState\(true\)/)
+  // Opening the graph shows the history, not a commit: nothing is answered
+  // until the reader presses a row.
+  assert.match(dialog, /const \[detailOpen, setDetailOpen\] = useState\(false\)/)
   assert.match(dialog, /const pickCommit = \(hash: string\) => \{/)
   assert.match(dialog, /setDetailOpen\(detailOpenAfterPick\(detailOpen, hash, selected\)\)/)
   assert.match(dialog, /onClick=\{\(\) => pickCommit\(commit\.fullHash\)\}/)
   // The strip is drawn only while the disclosure is open.
   assert.match(dialog, /\{selectedCommit && detailOpen \? \(/)
-  // Walking the list with the arrows opens what it lands on.
-  assert.match(dialog, /setSelected\(key\)[\s\S]{0,160}?setDetailOpen\(true\)/)
+  // Walking the list with the arrows only selects: the press is the door.
+  assert.doesNotMatch(dialog, /setDetailOpen\(true\)/, 'an arrow key opened the detail strip')
   // Enter still opens the full commit dialog rather than the strip.
   assert.match(dialog, /setDetailHash\(commit\.hash\)/)
 })
