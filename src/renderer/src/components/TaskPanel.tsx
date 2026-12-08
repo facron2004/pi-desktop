@@ -1,4 +1,4 @@
-import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
 import { Ban, Check, ChevronRight, CircleAlert, FileDiff, GitBranch, GitCommitHorizontal } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
@@ -120,11 +120,22 @@ const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands }
   }, [next])
 
   const visible = commands.filter(({ visibleAt }) => visibleAt <= now)
+  // The list is bounded, so a new command must not land out of sight below the
+  // fold. It follows while the reader has not scrolled back up.
+  const listRef = useRef<HTMLUListElement>(null)
+  const visibleCount = visible.length
+  useEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const fromBottom = list.scrollHeight - list.scrollTop - list.clientHeight
+    if (fromBottom > 40) return
+    list.scrollTop = list.scrollHeight
+  }, [visibleCount])
   if (!visible.length) return null
   return (
     <TaskSection title={t('Background tasks')} meta={<span className="task-panel__count">{visible.length}</span>}>
-      <ul className="task-panel__list">
-        {visible.map(({ id, command, label, status }) => (
+      <ul className="task-panel__list task-panel__list--commands" ref={listRef}>
+      {visible.map(({ id, command, label, status }) => (
           <li key={id} className="task-panel__task" data-status={status}>
             {/* The row is the conversation's record of the command, so its
                 state is the mark it wears: a live dot while it runs, then the

@@ -225,6 +225,15 @@
   list-style: none;
 }
 
+/* The background list keeps every command the conversation ran, so it scrolls
+   inside a bounded window instead of pushing the rest of the rail off screen:
+   six rows of 28px plus the 1px gaps between them. */
+.task-panel__list--commands {
+  max-height: 173px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .task-panel__task-line {
   display: flex;
   align-items: center;

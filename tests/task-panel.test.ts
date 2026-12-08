@@ -254,3 +254,19 @@ test('extractPlan keeps stable object identity across prose deltas and the subag
   assert.match(subagentStage, /subagentTaskTool\(/)
   assert.equal(/useAppStore\(\s*\(?state\)?\s*=>\s*state\.threads\s*\)/.test(subagentStage), false)
 })
+
+test('the background list scrolls inside a bounded window and follows the newest row', () => {
+  const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/task-panel.css'), 'utf8')
+  // Six 28px rows plus the 1px gaps: the section scrolls instead of pushing the
+  // rest of the rail off screen.
+  assert.match(css, /\.task-panel__list--commands \{[^}]*max-height: 173px;/, 'the list has no bounded height')
+  assert.match(css, /\.task-panel__list--commands \{[^}]*overflow-y: auto;/, 'the bounded list does not scroll')
+  const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  assert.match(
+    panel,
+    /className="task-panel__list task-panel__list--commands" ref=\{listRef\}/,
+    'the background list is not the bounded one'
+  )
+  // A new command must not land out of sight below the fold.
+  assert.match(panel, /list\.scrollTop = list\.scrollHeight/, 'the list does not follow its newest row')
+})
