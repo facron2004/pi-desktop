@@ -8,12 +8,14 @@
  *
  *   node tests/run.mjs
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { planTestRetry } from '../scripts/test-retry.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -257,7 +259,8 @@ const suites = [
   'create-copy-wave35.test.ts',
   'install-confirm-source-wave36.test.ts',
   'create-toast-open-wave37.test.ts',
-  'goal-elapsed-row-wave38.test.ts'
+  'goal-elapsed-row-wave38.test.ts',
+  'test-retry.test.ts'
 ]
 const debug = process.argv.includes('--debug')
 // `node tests/run.mjs --only=tray` runs one suite while debugging it, with the
@@ -366,11 +369,52 @@ try {
     // force-exit is about imports, not tests: a library that leaves a pending handle
     // (`react-dom/server.browser` does) must not hold the whole run open after its
     // suite has already reported.
-    execFileSync(process.execPath, ['--test', '--test-concurrency=4', '--test-timeout=180000', '--test-force-exit', ...built], {
-      stdio: 'inherit',
-      env: childEnv,
-      timeout: 15 * 60_000
-    })
+    //
+    // Output is captured instead of inherited so a suite process that dies at
+    // startup can be told apart from a failing test (`scripts/test-retry.mjs`).
+    // The runner pipes the same bytes back out either way, so the CI log is
+    // unchanged.
+    const args = ['--test', '--test-concurrency=4', '--test-timeout=180000', '--test-force-exit']
+    const run = (files) =>
+      spawnSync(process.execPath, [...args, ...files], {
+        encoding: 'utf8',
+        env: childEnv,
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: 15 * 60_000
+      })
+    const emit = (result) => {
+      if (result.stdout) process.stdout.write(result.stdout)
+      if (result.stderr) process.stderr.write(result.stderr)
+    }
+    let result = run(built)
+    emit(result)
+    if (result.status !== 0) {
+      const plan = planTestRetry(`${result.stdout ?? ''}\n${result.stderr ?? ''}`)
+      const timedOut = result.error?.code === 'ETIMEDOUT' || result.signal === 'SIGTERM'
+      if (plan.retry && !timedOut) {
+        const targets =
+          plan.retry === 'all'
+            ? built
+            : built.filter((file) =>
+                plan.files.some((name) => path.basename(file) === name.split(/[\\/]/).pop())
+              )
+        if (targets.length > 0) {
+          const names = targets.map((file) => path.basename(file)).join(', ')
+          process.stdout.write(
+            `\n[test] a suite process died before reporting a test (${names}); rerunning it once\n`
+          )
+          result = run(targets)
+          emit(result)
+          if (result.status === 0) {
+            process.stdout.write('[test] the rerun passed; the first attempt was a runner hiccup\n')
+          }
+        }
+      }
+      if (result.status !== 0) {
+        if (result.error) process.stderr.write(`[test] ${result.error.message}\n`)
+        process.exitCode = result.status || 1
+      }
+    }
   }
 } finally {
   rmSync(out, { recursive: true, force: true })

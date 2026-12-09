@@ -870,6 +870,16 @@ runs with `--test-timeout` plus `--test-force-exit`: a hung test fails on its
 own, and a library that leaves a pending handle cannot hold the run open after
 its suite has reported.
 
+**A suite that dies before reporting a test is rerun once.** `tests/run.mjs`
+captures the child's TAP instead of inheriting it. A `not ok` whose name is a
+`*.test.mjs` file, with no named test failure beside it, means that child never
+ran its tests — the Windows runner occasionally cannot spawn one more worker
+while three other suites are running — so that file (or the whole invocation,
+when there is no TAP at all) is run once more, and the build stays green when
+the rerun passes. A named test failure is never retried, and neither is a mix of
+both: `scripts/test-retry.mjs` holds the split and `tests/test-retry.test.ts`
+pins it.
+
 **The renderer suite measures in a pinned window.** Several checks in
 `tests/ui-regressions.mjs` are geometry — the question card against the box it
 rests on, a chip against the bar it sits in — and those numbers move with the
