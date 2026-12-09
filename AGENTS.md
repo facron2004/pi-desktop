@@ -291,11 +291,15 @@ block, no screenshot over 16 KB, and no child transcript.
 opened (not only when "show more" is pressed — a screenshot-only row has no such
 control), and the subagent stage asks for the same row when the reader opens a
 task; the store patches the same item (`result`, `details`) so the row fills in
-where it stands. **Rows that open together share one scan**: the store collects
+where it stands. **Rows that open together share one read**: the store collects
 the ids of a conversation for 40 ms and sends them as one batch, because the
 rows' text lives in the same file and a read per row made a reopened
 conversation with several expanded rows pay for each one (16 rows on the largest
-real conversation: 1.5 s of reads against 191 ms). **Live events are never
+real conversation: 1.5 s of reads against 191 ms). `getToolOutputStats()` counts
+the two things separately: `calls` is the request (one per row, one per batch —
+the regression the gate refuses) and `scans` the physical passes over the file,
+which is one for a tail-window hit and two when the read falls back to the head
+for an id it did not find. **Live events are never
 shortened**: the stream is the conversation's truth, and this is only the copy a
 *reopened* conversation is given. `markTruncatedToolOutputs` in
 `lib/thread.ts` carries the mark; `scripts/perf/hydrate-payload.mjs` and

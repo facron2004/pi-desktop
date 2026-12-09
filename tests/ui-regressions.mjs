@@ -1046,7 +1046,18 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   check(!errorBanner.querySelector('.thread-error-banner__copy'), 'The error banner still carries a copy action')
   check(!errorBanner.querySelector('.thread-error-banner__ask-side'), 'The error banner still offers a Side Chat diagnosis')
-  check(errorBanner.querySelectorAll('button').length === 1, 'The error banner grew actions beside its text')
+  // Recovery is not a report: the banner's only controls are the two doors a
+  // failure leaves a reader — restart this conversation's Pi, or dismiss it.
+  const bannerActions = [...errorBanner.querySelectorAll('.thread-error-banner__actions button')].map(
+    (button) => (button.textContent ?? '').trim() || (button.getAttribute('aria-label') ?? '')
+  )
+  const outsideActions = errorBanner.querySelectorAll('button').length - bannerActions.length
+  check(outsideActions === 0, 'The error banner grew an action outside its recovery pair')
+  check(
+    bannerActions.length <= 2 && bannerActions.every((label) => label === 'Try again' || label === 'Dismiss'),
+    `The error banner carries an action that is not recovery (${bannerActions.join(', ')})`
+  )
+  check(bannerActions.includes('Dismiss'), 'The error banner cannot be dismissed')
   const bannerText = errorBanner.querySelector('.thread-error-banner__text')
   check(
     Number.parseFloat(getComputedStyle(bannerText).webkitLineClamp) === 2,
@@ -3566,10 +3577,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // reader can take them back to the editor or discard them. A queue that can
   // only be emptied by stopping the turn makes the reader throw work away.
   const queueBefore = store.getState().queue
-  store.setState({ queue: { steering: ['UI_QUEUED_STEER_610'], followUp: ['UI_QUEUED_FOLLOW_UP_610'] } })
+  store.setState({
+    queue: {
+      steering: ['UI_QUEUED_STEER_610'],
+      followUp: ['UI_QUEUED_FOLLOW_UP_610', 'UI_QUEUED_FOLLOW_UP_611']
+    }
+  })
   await until(
     () => document.querySelectorAll('.composer__queue-item').length === 2,
     'Queued prompts did not render'
+  )
+  // A steering message is already in the agent's hands: it belongs in the
+  // conversation, not parked above the box next to the follow-ups.
+  const queueText = document.querySelector('.composer__queue')?.textContent ?? ''
+  check(
+    queueText.includes('UI_QUEUED_FOLLOW_UP_610') && queueText.includes('UI_QUEUED_FOLLOW_UP_611'),
+    'A queued follow-up did not render'
+  )
+  check(
+    !queueText.includes('UI_QUEUED_STEER_610'),
+    'An interjection was parked in the queue card instead of the conversation'
   )
   const queueActions = [...document.querySelectorAll('.composer__queue-action')]
   check(queueActions.length === 2, 'The queued prompts have no recall or discard control')

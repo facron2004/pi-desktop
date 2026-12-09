@@ -112,11 +112,11 @@ const singles = await time(async () => {
   for (const id of ids) answers.push(await readToolOutput(file, id, [sessions]))
   return answers
 })
-const afterSingles = getToolOutputStats().scans
+const afterSingles = getToolOutputStats()
 
 // The batch: the door the rows that open together use.
 const batch = await time(() => readToolOutputs(file, ids, [sessions]))
-const afterBatch = getToolOutputStats().scans
+const afterBatch = getToolOutputStats()
 
 const singlesMatch = singles.value.every((entry, index) => entry?.text === textOf(index))
 const batchMatch = ids.every((id, index) => batch.value[id]?.text === textOf(index))
@@ -129,9 +129,11 @@ console.log(
       outputChars: OUTPUT_CHARS,
       sourceMb,
       singleMs: Math.round(singles.ms),
-      singleScans: afterSingles,
+      singleCalls: afterSingles.calls,
+      singleScans: afterSingles.scans,
       batchMs: Math.round(batch.ms),
-      batchScans: afterBatch - afterSingles,
+      batchCalls: afterBatch.calls - afterSingles.calls,
+      batchScans: afterBatch.scans - afterSingles.scans,
       speedup: Math.round((singles.ms / Math.max(1, batch.ms)) * 10) / 10,
       singlesMatch,
       batchMatch,
@@ -144,20 +146,24 @@ console.log(
 rmSync(out, { recursive: true, force: true })
 
 /**
- * The batch is one scan, every row is the recorded text, and an id the file does
- * not hold is simply absent.
+ * The batch is one request, every row is the recorded text, and an id the file
+ * does not hold is simply absent.
  *
- * The counts are the gate: a scan per row is what made ten expanded rows pay ten
- * times for the same file.
+ * `calls` is the gate — a request per row is what made ten expanded rows pay ten
+ * times for the same file — while `scans` counts the physical passes over the
+ * file (a tail window that misses falls back to the head, so a batch may pass
+ * twice and a single row may too).
  */
-assert.equal(afterSingles, TURNS, `the single door scanned ${afterSingles} times, not ${TURNS}`)
-assert.equal(afterBatch - afterSingles, 1, 'the batch did not read the conversation once')
+assert.equal(afterSingles.calls, TURNS, `the single door was used ${afterSingles.calls} times, not ${TURNS}`)
+assert.equal(afterBatch.calls - afterSingles.calls, 1, 'the batch did not ask for the conversation once')
+assert.ok(afterBatch.scans - afterSingles.scans <= 2, 'the batch passed over the file more than twice')
 assert.equal(singlesMatch, true, 'a single read did not return the recorded text')
 assert.equal(batchMatch, true, 'a batch read did not return every recorded text')
 assert.equal(Object.keys(missing).length, 0, 'an id the file does not hold came back')
 assert.ok(batch.ms * 3 <= singles.ms, `the batch won ${(singles.ms / batch.ms).toFixed(1)}x, not 3x`)
 console.log(
   `[tool-output-batch] PASS ${TURNS} expanded rows read the conversation once ` +
-    `(${Math.round(batch.ms)} ms) instead of ${TURNS} times (${Math.round(singles.ms)} ms, ` +
+    `(${Math.round(batch.ms)} ms, ${afterBatch.scans - afterSingles.scans} pass(es)) instead of ${TURNS} ` +
+    `times (${Math.round(singles.ms)} ms, ${afterSingles.scans} pass(es), ` +
     `${(singles.ms / batch.ms).toFixed(1)}x) and every text is the recorded one`
 )

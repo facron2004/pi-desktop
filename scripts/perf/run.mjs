@@ -342,8 +342,13 @@ const CHECKS = [
     baseline: '12 expanded rows read once (18 ms) instead of 12 times (140 ms, 8x), every text exact',
     check: (data) => {
       if (data.turns === undefined) return 'the batch case did not run'
-      if (data.singleScans !== data.turns) return `the single door scanned ${data.singleScans} times`
-      if (data.batchScans !== 1) return `the batch scanned ${data.batchScans} times`
+      // `calls` is the door: one request per row that opens alone, one for the
+      // rows that open together. `scans` counts physical passes over the file
+      // (a tail window that misses falls back to the head), so it is a ceiling
+      // here, not the invariant.
+      if (data.singleCalls !== data.turns) return `the single door was used ${data.singleCalls} times`
+      if (data.batchCalls !== 1) return `the batch asked ${data.batchCalls} times`
+      if (data.batchScans > 2) return `the batch passed over the file ${data.batchScans} times`
       if (data.batchMatch !== true) return 'the batch did not return every recorded text'
       if (data.missingIds !== 0) return 'an id the file does not hold came back'
       return data.speedup >= 3 ? null : `${data.speedup}x`

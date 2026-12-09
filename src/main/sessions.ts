@@ -3118,11 +3118,20 @@ export function truncateHydratedToolOutputs(
   return { messages: result, truncated }
 }
 
-/** How many tool-output reads have scanned a conversation file. */
+/** How many times a conversation file was physically passed over. */
 let toolOutputScans = 0
 
-export function getToolOutputStats(): { scans: number } {
-  return { scans: toolOutputScans }
+/** How many tool-output reads were asked for (one per row, or one per batch). */
+let toolOutputCalls = 0
+
+/**
+ * What the tool-output doors did: `calls` counts requests (one per row that
+ * opens on its own, one per batch), `scans` counts the physical passes over a
+ * file — a batch that falls back from the tail window to the head of a large
+ * file costs two. For diagnostics and the perf gate.
+ */
+export function getToolOutputStats(): { calls: number; scans: number } {
+  return { calls: toolOutputCalls, scans: toolOutputScans }
 }
 
 export interface ToolOutputRecord {
@@ -3151,6 +3160,7 @@ export async function readToolOutputs(
     )
   )
   if (wanted.size === 0) return {}
+  toolOutputCalls += 1
   const opened = await openSessionFile(file, sessionRoots)
   if (!opened) return {}
   try {

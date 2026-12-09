@@ -993,9 +993,15 @@ with a loading mark, and patches each row when the map arrives.
 | another | 30 MB | 24 | 624 ms | **113 ms** | 5.5x |
 
 Instrument: `scripts/perf/tool-output-batch.mjs` builds a 5.7 MB conversation
-with 12 long results and measures both doors: 12 scans and 140 ms against
-**1 scan and 18 ms** (8x), every text the recorded one, and an id the file does
-not hold simply absent from the map. The gate holds the counts.
+with 12 long results and measures both doors: 12 requests (15 physical passes)
+and 165 ms against **1 request, 2 passes and 26 ms** (6.4x), every text the
+recorded one, and an id the file does not hold simply absent from the map. The
+gate holds two counts, because they answer different questions:
+`getToolOutputStats().calls` is the **door** (one request per row that opens on
+its own, one for a batch — a request per row is the regression this guards),
+while `.scans` is the **physical passes** over the file: a read scans the
+tail window first and falls back to the head for ids it did not find, so a
+batch on a large conversation may pass twice, and so may a single row.
 
 ### The sidebar's content search
 
@@ -2032,7 +2038,7 @@ times the measured headroom where only a number can be measured:
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, the phone's home screen answers every project from one listing, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, 1 listing for 24 projects against 24 (the same 1 440 rows), and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
 | `hydrate-payload` | a reopened conversation carries a preview of every long tool output, and the full text is read back exactly | every long result previewed (20 of 20), at least 8x smaller (31x), and the fetched text is the recorded one |
-| `tool-output-batch` | the rows that open together read their conversation once, and every row is the recorded text | 1 scan for 12 rows against 12 (8x), every text exact, an unknown id absent |
+| `tool-output-batch` | the rows that open together read their conversation once, and every row is the recorded text | 1 request for 12 rows against 12 (6.4x, 2 physical passes against 15), every text exact, an unknown id absent |
 | `search-index-launch` | a launch's content search scans no conversation its sidecars already hold, the query after it opens no sidecar, and the warm makes the first query read none | 0 conversations scanned (44 ms against 200 ms while building), 0 sidecars opened by the next query (11 ms), a warm of 8 sidecars in 85 ms and a first query of 5 ms with 0 conversations read |
 
 One more gate runs beside them, in the `ui` job that already builds the app:
