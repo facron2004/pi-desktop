@@ -159,7 +159,8 @@ const MAX_CONCURRENT_WORKSPACE_DIRECTORIES = 4
 /** The usage cache keeps per-message projections, so it is bounded by source bytes. */
 const MAX_USAGE_CACHE_SOURCE_BYTES = 32 * 1024 * 1024
 const MAX_CACHED_SESSION_MESSAGE_FILES = 12
-const MAX_CACHED_SESSION_MESSAGE_BYTES = 16 * 1024 * 1024
+const MAX_CACHED_SESSION_MESSAGE_BYTES = MAX_SESSION_BYTES
+const TOOL_OUTPUT_TAIL_FIRST_BYTES = 4 * 1024 * 1024
 
 interface SessionHeader {
   type: 'session'
@@ -318,6 +319,7 @@ const sessionMessagesCache = new Map<
     identity: string
     mtime: number
     size: number
+    cacheBytes: number
     append?: ConversationAppendState
   }
 >()
@@ -1671,8 +1673,46 @@ export function invalidateSessionCache(file?: string): void {
 function deleteCachedSessionMessages(key: string): void {
   const cached = sessionMessagesCache.get(key)
   if (!cached) return
-  sessionMessagesCacheBytes -= cached.size
+  sessionMessagesCacheBytes -= cached.cacheBytes
   sessionMessagesCache.delete(key)
+}
+
+/**
+ * An estimate of what one parsed record costs the main process.
+ *
+ * `JSON.parse` output is acyclic, so the walk never needs a depth cap: cutting
+ * it off at a fixed depth made a subagent's child transcript — five containers
+ * deep, at `details.results[].messages` — count as 64 bytes, and the cache then
+ * held conversations it believed were tiny while they were tens of megabytes.
+ * The explicit stack keeps the walk from recursing once per level, which a
+ * crafted file could otherwise turn into a deep recursion. The estimate only
+ * has to be right in the direction that keeps memory bounded.
+ */
+function estimateValueBytes(root: unknown): number {
+  let total = 0
+  const stack: unknown[] = [root]
+  while (stack.length > 0) {
+    const value = stack.pop()
+    if (typeof value === 'string') {
+      total += value.length
+      continue
+    }
+    if (value === null || typeof value !== 'object') {
+      total += 16
+      continue
+    }
+    if (Array.isArray(value)) {
+      total += 32
+      for (let index = 0; index < value.length; index += 1) stack.push(value[index])
+      continue
+    }
+    total += 64
+    for (const [entryKey, entryValue] of Object.entries(value)) {
+      total += entryKey.length
+      stack.push(entryValue)
+    }
+  }
+  return total
 }
 
 function cacheSessionMessages(
@@ -1683,11 +1723,13 @@ function cacheSessionMessages(
 ): void {
   const key = canonicalSessionFile(file)
   deleteCachedSessionMessages(key)
-  if (!fileStats.identity || !conversation.messages.length || fileStats.size > MAX_CACHED_SESSION_MESSAGE_BYTES) return
+  if (!fileStats.identity || !conversation.messages.length) return
+  const cacheBytes = Math.max(1, estimateValueBytes(conversation.messages))
+  if (cacheBytes > MAX_CACHED_SESSION_MESSAGE_BYTES) return
 
   while (
     sessionMessagesCache.size >= MAX_CACHED_SESSION_MESSAGE_FILES ||
-    sessionMessagesCacheBytes + fileStats.size > MAX_CACHED_SESSION_MESSAGE_BYTES
+    sessionMessagesCacheBytes + cacheBytes > MAX_CACHED_SESSION_MESSAGE_BYTES
   ) {
     const oldestKey = sessionMessagesCache.keys().next().value
     if (!oldestKey) break
@@ -1699,9 +1741,10 @@ function cacheSessionMessages(
     identity: fileStats.identity,
     mtime: fileStats.mtimeMs,
     size: fileStats.size,
+    cacheBytes,
     ...(append ? { append } : {})
   })
-  sessionMessagesCacheBytes += fileStats.size
+  sessionMessagesCacheBytes += cacheBytes
 }
 
 export function getSessionCacheSize(): number {
@@ -2012,13 +2055,20 @@ export async function flushSessionIndexSnapshot(): Promise<void> {
 
 /**
  * How the conversation itself was read: extended from the records Pi appended,
- * or read from the file. For diagnostics and tests.
+ * or read from the file — and how much the kept copies are estimated to cost.
+ * For diagnostics and tests.
  */
-export function getSessionConversationCacheStats(): { entries: number; appends: number; reads: number } {
+export function getSessionConversationCacheStats(): {
+  entries: number
+  appends: number
+  reads: number
+  bytes: number
+} {
   return {
     entries: sessionMessagesCache.size,
     appends: sessionConversationAppends,
-    reads: sessionConversationReads
+    reads: sessionConversationReads,
+    bytes: sessionMessagesCacheBytes
   }
 }
 
@@ -2793,10 +2843,6 @@ export async function readSessionConversation(
     return { messages: [], externalContext: false, contextChecked: false, historyTruncated: false }
   }
   const identity = fileIdentity(fileStats)
-  if (fileStats.size > MAX_SESSION_BYTES) {
-    deleteCachedSessionMessages(canonicalSessionFile(file))
-  }
-
   const key = canonicalSessionFile(file)
   const cached = sessionMessagesCache.get(key)
   if (
@@ -2813,7 +2859,9 @@ export async function readSessionConversation(
       historyTruncated: Boolean(cached.historyTruncated) || fileStats.size > MAX_SESSION_BYTES
     }
   }
-  if (cached) {
+  if (fileStats.size > MAX_SESSION_BYTES) {
+    deleteCachedSessionMessages(key)
+  } else if (cached) {
     // The file grew: Pi appended a turn. When the appended records continue the
     // same branch, the projection is extended instead of read again. A file
     // over the reader's window cannot be extended: the window moves, and the
@@ -3112,32 +3160,56 @@ export async function readToolOutputs(
       [...wanted].map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
     )
     const found = new Map<string, ToolOutputRecord>()
-    toolOutputScans += 1
-    for await (const raw of readJsonlLines(opened.target, stats.size, 0, false, opened.handle)) {
-      if (!matcher.test(raw)) continue
-      try {
-        const record = JSON.parse(raw) as {
-          type?: string
-          message?: { role?: string; toolCallId?: string; content?: unknown; details?: unknown }
+    const scanRange = async (startOffset: number, byteLimit: number): Promise<void> => {
+      // Counted per physical pass: a batch that has to fall back to the head of
+      // a large file costs two, and the perf gate must see that.
+      toolOutputScans += 1
+      for await (const raw of readJsonlLines(opened.target, byteLimit, startOffset, false, opened.handle)) {
+        if (!matcher.test(raw)) continue
+        try {
+          const record = JSON.parse(raw) as {
+            type?: string
+            message?: { role?: string; toolCallId?: string; content?: unknown; details?: unknown }
+          }
+          if (record?.type !== 'message' || record.message?.role !== 'toolResult') continue
+          const id = record.message.toolCallId
+          if (typeof id !== 'string' || !wanted.has(id) || found.has(id)) continue
+          const text = extractText(record.message.content)
+          const details = record.message.details
+          const carried =
+            details !== undefined && Buffer.byteLength(JSON.stringify(details), 'utf8') <= MAX_TOOL_DETAILS_BYTES
+              ? details
+              : undefined
+          found.set(id, {
+            text: text.slice(0, MAX_TOOL_OUTPUT_CHARS),
+            totalChars: text.length,
+            ...(carried === undefined ? {} : { details: carried })
+          })
+          if (found.size === wanted.size) break
+        } catch {
+          /* a torn line is not the result */
         }
-        if (record?.type !== 'message' || record.message?.role !== 'toolResult') continue
-        const id = record.message.toolCallId
-        if (typeof id !== 'string' || !wanted.has(id) || found.has(id)) continue
-        const text = extractText(record.message.content)
-        const details = record.message.details
-        const carried =
-          details !== undefined && Buffer.byteLength(JSON.stringify(details), 'utf8') <= MAX_TOOL_DETAILS_BYTES
-            ? details
-            : undefined
-        found.set(id, {
-          text: text.slice(0, MAX_TOOL_OUTPUT_CHARS),
-          totalChars: text.length,
-          ...(carried === undefined ? {} : { details: carried })
-        })
-        if (found.size === wanted.size) break
-      } catch {
-        /* a torn line is not the result */
       }
+    }
+
+    // Recent tool rows live near the tail, so scan a newline-aligned tail window
+    // first and only read the earlier bytes for ids that were not found there.
+    let splitOffset: number | null = null
+    if (stats.size > TOOL_OUTPUT_TAIL_FIRST_BYTES) {
+      const nl = await findPreviousNewline(
+        opened.target,
+        stats.size - TOOL_OUTPUT_TAIL_FIRST_BYTES,
+        opened.handle
+      )
+      if (nl !== null) splitOffset = nl + 1
+    }
+    if (splitOffset !== null && splitOffset < stats.size) {
+      await scanRange(splitOffset, stats.size - splitOffset)
+      if (found.size < wanted.size && splitOffset > 0) {
+        await scanRange(0, splitOffset)
+      }
+    } else {
+      await scanRange(0, stats.size)
     }
     return Object.fromEntries(found)
   } catch {
@@ -3188,7 +3260,8 @@ export async function readSessionHeadMessages(file: string, handle?: FileHandle)
   const cached = sessionMessagesCache.get(key)
   if (
     cached && cached.identity === identity &&
-    cached.mtime === fileStats.mtimeMs && cached.size === fileStats.size
+    cached.mtime === fileStats.mtimeMs && cached.size === fileStats.size &&
+    !cached.historyTruncated && fileStats.size <= MAX_SESSION_BYTES
   ) {
     return cached.messages
   }
@@ -3555,7 +3628,7 @@ export async function parseSession(
   // Decouple background metadata scans (listSessions, startupScan) from
   // evicting active conversations out of the 12-entry sessionMessagesCache.
   if (cacheMessages) {
-    if (stats.size <= MAX_CACHED_SESSION_MESSAGE_BYTES) {
+    if (stats.size <= MAX_SESSION_BYTES) {
       const externalContext = hasExternalContext(branch)
       const contextChecked = !hasExternalContextUnknown(branch) && (
         hasExternalContextChecked(branch) || !hasLocalToolCall(branch)

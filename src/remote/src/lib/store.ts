@@ -44,6 +44,7 @@ export interface ConversationState {
   error: string
   sending: boolean
   stopping: boolean
+  answeringDialog: boolean
   updatedAt: number
 }
 
@@ -81,6 +82,7 @@ function emptyConversation(): ConversationState {
     error: '',
     sending: false,
     stopping: false,
+    answeringDialog: false,
     updatedAt: 0
   }
 }
@@ -121,6 +123,7 @@ export interface AppStore {
 
   conversations: Record<string, ConversationState>
   drafts: Record<string, string>
+  startConversationErrors: Record<string, string>
 
   toast: string
   sheet: SheetKind
@@ -230,6 +233,7 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     conversations: {},
     drafts: {},
+    startConversationErrors: {},
 
     toast: '',
     sheet: null,
@@ -329,6 +333,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         activityEtag: '',
         conversations: {},
         drafts: {},
+        startConversationErrors: {},
         sheet: null,
         toast: ''
       })
@@ -623,7 +628,18 @@ export const useAppStore = create<AppStore>((set, get) => {
       const drafts = { ...get().drafts }
       if (text) drafts[key] = text
       else delete drafts[key]
-      set({ drafts })
+      if (key.startsWith('new/')) {
+        const workspaceId = key.slice('new/'.length)
+        if (get().startConversationErrors[workspaceId]) {
+          const nextErrors = { ...get().startConversationErrors }
+          delete nextErrors[workspaceId]
+          set({ drafts, startConversationErrors: nextErrors })
+        } else {
+          set({ drafts })
+        }
+      } else {
+        set({ drafts })
+      }
       if (draftTimer) clearTimeout(draftTimer)
       draftTimer = setTimeout(() => {
         draftTimer = undefined
@@ -655,6 +671,11 @@ export const useAppStore = create<AppStore>((set, get) => {
       const trimmed = text.trim()
       if (!token || !trimmed) return null
       const draftKey = `new/${workspaceId}`
+      if (get().startConversationErrors[workspaceId]) {
+        const nextErrors = { ...get().startConversationErrors }
+        delete nextErrors[workspaceId]
+        set({ startConversationErrors: nextErrors })
+      }
       try {
         const result = await api.startMessage(token, workspaceId, trimmed)
         get().setDraft(draftKey, '')
@@ -666,7 +687,13 @@ export const useAppStore = create<AppStore>((set, get) => {
         get().showToast('已发送，对话还在创建中')
         return null
       } catch (cause) {
-        get().showToast(report(cause, '无法开始新对话。'))
+        const message = report(cause, '无法开始新对话。')
+        if (get().token) {
+          set((state) => ({
+            startConversationErrors: { ...state.startConversationErrors, [workspaceId]: message }
+          }))
+        }
+        get().showToast(message)
         return null
       }
     },
@@ -688,8 +715,10 @@ export const useAppStore = create<AppStore>((set, get) => {
     async answerDialog(workspaceId, sessionId, response) {
       const token = get().token
       const key = conversationKey(workspaceId, sessionId)
-      const dialog = get().conversations[key]?.dialog
-      if (!token || !dialog) return
+      const current = get().conversations[key]
+      const dialog = current?.dialog
+      if (!token || !dialog || current?.answeringDialog) return
+      get().patchConversation(key, { answeringDialog: true })
       try {
         await api.dialog(token, workspaceId, sessionId, dialog.id, response)
         get().patchConversation(key, { dialog: null })
@@ -700,6 +729,8 @@ export const useAppStore = create<AppStore>((set, get) => {
           return
         }
         get().patchConversation(key, { error: report(cause, '无法发送回答。') })
+      } finally {
+        get().patchConversation(key, { answeringDialog: false })
       }
     },
 

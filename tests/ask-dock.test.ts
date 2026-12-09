@@ -227,35 +227,149 @@ test('the transcript shows a typed answer instead of a missing one', () => {
     args: { question: 'Which scope?', options: ['A', 'B'] },
     details
   } as unknown as Parameters<typeof askQuestionDetail>[0])
+  const plain = (label: string, chosen = false) => ({ value: label, label, recommended: false, chosen })
   assert.deepEqual(askQuestionDetail(item(undefined)), {
     question: 'Which scope?',
-    options: ['A', 'B'],
+    options: [plain('A'), plain('B')],
     answer: null,
     custom: false,
-    answered: false
+    answered: false,
+    recommended: null
   })
   assert.deepEqual(askQuestionDetail(item({ question: 'Which scope?', options: ['A', 'B'], answer: 'B' })), {
     question: 'Which scope?',
-    options: ['A', 'B'],
+    options: [plain('A'), plain('B', true)],
     answer: 'B',
     custom: false,
-    answered: true
+    answered: true,
+    recommended: null
   })
   // A typed answer is not one of the rows, so it carries its own reading.
   assert.deepEqual(
     askQuestionDetail(item({ question: 'Which scope?', options: ['A', 'B'], answer: 'Both, in that order', custom: true })),
-    { question: 'Which scope?', options: ['A', 'B'], answer: 'Both, in that order', custom: true, answered: true }
+    {
+      question: 'Which scope?',
+      options: [plain('A'), plain('B')],
+      answer: 'Both, in that order',
+      custom: true,
+      answered: true,
+      recommended: null
+    }
   )
   // A record written before the flag existed still reads as typed: the answer
   // matches no offered label.
   assert.equal(askQuestionDetail(item({ question: 'Which scope?', options: ['A', 'B'], answer: 'Neither' }))?.custom, true)
   assert.deepEqual(askQuestionDetail(item({ question: 'Which scope?', options: ['A', 'B'], answer: null })), {
     question: 'Which scope?',
-    options: ['A', 'B'],
+    options: [plain('A'), plain('B')],
     answer: null,
     custom: false,
-    answered: true
+    answered: true,
+    recommended: null
   })
+})
+
+test('the record keeps the recommendation apart from the choice it marks', () => {
+  const item = (details: unknown, options: string[]) => ({
+    toolName: 'desktop_ask_user',
+    args: { question: 'Which scope?', options },
+    details
+  } as unknown as Parameters<typeof askQuestionDetail>[0])
+  const options = ['Whole workspace (Recommended)', 'Current module']
+  // A pending call reads the marker off the arguments, which is also what the
+  // card draws while the question is live.
+  assert.deepEqual(askQuestionDetail(item(undefined, options))?.options, [
+    { value: options[0], label: 'Whole workspace', recommended: true, chosen: false },
+    { value: options[1], label: 'Current module', recommended: false, chosen: false }
+  ])
+  assert.equal(askQuestionDetail(item(undefined, options))?.recommended, 'Whole workspace')
+  // Taking the advised row: the record says both things — this was the
+  // recommendation, and this is what was chosen — and the label loses the
+  // marker the model wrote.
+  assert.deepEqual(askQuestionDetail(item({ question: 'Which scope?', options, answer: options[0] })), {
+    question: 'Which scope?',
+    options: [
+      { value: options[0], label: 'Whole workspace', recommended: true, chosen: true },
+      { value: options[1], label: 'Current module', recommended: false, chosen: false }
+    ],
+    answer: 'Whole workspace',
+    custom: false,
+    answered: true,
+    recommended: 'Whole workspace'
+  })
+  // Going another way keeps the recommendation visible: the record must not
+  // claim the reader took the advised path.
+  const other = askQuestionDetail(item({ question: 'Which scope?', options, answer: options[1] }))
+  assert.equal(other?.recommended, 'Whole workspace')
+  assert.deepEqual(other?.options.map((option) => option.chosen), [false, true])
+  // The tool records the recommendation as its own field (with the labels
+  // already clean), which is the shape a new call writes: the record reads it
+  // without needing a marker in any option.
+  const recorded = askQuestionDetail(item({
+    question: 'Which scope?',
+    options: ['Whole workspace', 'Current module'],
+    answer: 'Current module',
+    recommended: 'Whole workspace'
+  }, ['Whole workspace', 'Current module']))
+  assert.deepEqual(recorded?.options, [
+    { value: 'Whole workspace', label: 'Whole workspace', recommended: true, chosen: false },
+    { value: 'Current module', label: 'Current module', recommended: false, chosen: true }
+  ])
+  assert.equal(recorded?.recommended, 'Whole workspace')
+})
+
+test('the card wears the model’s recommendation as a tag on the row it advised', () => {
+  const dialog = read('src/renderer/src/components/ExtensionDialog.tsx')
+  // The marker is read off the offer, not required of it: a question without
+  // one keeps the first row picked, exactly as before.
+  assert.match(dialog, /askChoiceOf\(option\)\.recommended/, 'the card no longer looks for the advised row')
+  assert.match(
+    dialog,
+    /setSelected\(advised \?\? options\[0\] \?\? null\)/,
+    'the card does not open on the row it was advised to pick'
+  )
+  // The row's text is the choice itself; the marker becomes a tag of its own.
+  assert.match(
+    dialog,
+    /className="modal__option-label">\{choice\.label\}/,
+    'the row prints the marker as part of the label'
+  )
+  assert.match(
+    dialog,
+    /className="modal__option-rec">\{t\('Recommended choice'\)\}/,
+    'the advised row carries no tag'
+  )
+  // The answer Pi receives stays the exact string it asked about, marker and all.
+  assert.match(
+    dialog,
+    /setSelected\(choice\.value\)/,
+    'picking a row stopped answering with the option’s own string'
+  )
+  const css = read('src/renderer/src/styles/global.css')
+  assert.match(css, /\.modal__option-rec \{[^}]*flex: 0 0 auto/, 'the tag could be squeezed by a long choice')
+  assert.doesNotMatch(
+    css,
+    /\.modal__option-rec \{[^}]*margin-left: auto/,
+    'the tag floats to the row’s far edge instead of following the choice'
+  )
+  assert.match(css, /\.modal__option-rec \{[^}]*color: var\(--text-tertiary\)/, 'the tag competes with the row it marks')
+})
+
+test('a question row says what was answered, and the record keeps the whole offer', () => {
+  const card = read('src/renderer/src/components/ToolCard.tsx')
+  assert.match(card, /const asked = askQuestionDetail\(item\)/, 'the row no longer reads the question it carries')
+  assert.match(card, /className="tool-link__answer"/, 'the row stopped carrying the answer')
+  assert.match(card, /asked\?\.answered && asked\.answer/, 'the row would print an answer before one exists')
+  const panel = read('src/renderer/src/components/conversation/ToolResultPanel.tsx')
+  assert.match(panel, /className="tool__question-label">\{option\.label\}/, 'the record prints the raw marker as a choice')
+  assert.match(
+    panel,
+    /className="tool__question-rec">\{t\('Recommended choice'\)\}/,
+    'the record dropped the recommendation it was asked with'
+  )
+  const css = read('src/renderer/src/styles/conversation-stream.css')
+  assert.match(css, /\.tool-link__answer \{[^}]*text-overflow: ellipsis/, 'the answer could push the row’s state away')
+  assert.match(css, /\.tool-link__answer \{[^}]*font-family: var\(--font-ui\)/, 'the answer is set as a path')
 })
 
 test('a question about the conversation on screen docks on its composer', () => {

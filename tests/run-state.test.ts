@@ -1168,7 +1168,7 @@ test('run timing samples are validated, deduplicated and never replaced by rende
   }
 })
 
-test('P04e — a steer starts a fresh TPS window inside the same run', async () => {
+test('P04e — a steer keeps accumulating its round, and the settle records it on the round prompt', async () => {
   const previous = useAppStore.getState()
   const originalNow = Date.now
   const performanceDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance')
@@ -1199,7 +1199,9 @@ test('P04e — a steer starts a fresh TPS window inside the same run', async () 
     now = 2_000
     emit({ type: 'message_start', message: { role: 'user', content: 'Steer prompt', timestamp: 2_000 } })
     assert.equal(useAppStore.getState().run.runId, runId, 'the steer remains in the same run')
-    assert.equal(useAppStore.getState().run.generationMs, 0)
+    // The interjection continues the round: its window keeps the answer that
+    // came before it, so the reopened turn's TPS covers what it actually spent.
+    assert.equal(useAppStore.getState().run.generationMs, 300)
 
     emit({ type: 'turn_start' })
     emit({ type: 'message_start', message: { role: 'assistant', content: [] } })
@@ -1207,12 +1209,14 @@ test('P04e — a steer starts a fresh TPS window inside the same run', async () 
     emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'steered answer' } })
     monotonic = 10_800
     emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'steered answer' }] } })
-    assert.equal(useAppStore.getState().run.generationMs, 300)
+    assert.equal(useAppStore.getState().run.generationMs, 600)
 
     emit({ type: 'agent_settled', aborted: false })
     const timings = readSessionTiming(sessionKey)
-    assert.equal(timings.generationWindowMs['user:1:2000'], 300)
-    assert.equal(timings.generationWindowMs['user:0:1000'], undefined)
+    // The round's own prompt is the anchor `Thread` and `sessionMetrics` look up
+    // when the conversation is reopened; a key on the interjection is never read.
+    assert.equal(timings.generationWindowMs['user:0:1000'], 600)
+    assert.equal(timings.generationWindowMs['user:1:2000'], undefined)
   } finally {
     if (sessionKey) forgetSessionTiming(sessionKey)
     Date.now = originalNow
@@ -1272,9 +1276,13 @@ test('TPS pairs completed message usage with its generation time across streamed
     emit({ type: 'message_end', message: { role: 'assistant', content: 'Second answer', usage: usage(120) } })
     assert.equal(speed(), 90, '180 tokens over 2s of generation; the tool gap is excluded')
 
+    // A steer continues the round rather than starting one: the window keeps the
+    // generation it already measured, so the reopened turn's TPS covers the whole
+    // round (the interjection's own answer adds to it). The next assistant
+    // message takes a fresh base, so its reading is still its own.
     emit({ type: 'message_start', message: { role: 'user', content: 'Steer prompt', timestamp: 2_000 } })
-    assert.equal(useAppStore.getState().run.messageGenerationBaseMs, 0)
-    assert.equal(speed(), null, 'a new prompt cannot inherit the previous prompt\'s speed')
+    assert.equal(useAppStore.getState().run.messageGenerationBaseMs, 1_000)
+    assert.equal(speed(), 90, 'a held interjection is not a new prompt to measure')
   } finally {
     forgetSessionTiming(useAppStore.getState().activeSessionFile ?? useAppStore.getState().draftId)
     if (descriptor) Object.defineProperty(globalThis, 'performance', descriptor)

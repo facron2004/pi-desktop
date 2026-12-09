@@ -133,6 +133,7 @@ import {
   readChangeGraph,
   readCommitDetail,
   readCommitFileDiff,
+  readCommitPatch,
   readCommitWorktreeDiff,
   readFileDiff,
   readLog,
@@ -2419,13 +2420,29 @@ export function registerIpc(context: IpcContext): void {
     readPatch(await gitWorktreeRoot(context, expectedRoot), file)
   )
 
-  ipcMain.handle('git:commitDetail', (_event, hash: string) =>
-    readCommitDetail(workspaceRoot(context), hash)
-  )
+  ipcMain.handle('git:commitDetail', async (_event, hash: string, expectedRoot?: unknown) => {
+    const root =
+      expectedRoot !== undefined
+        ? await gitWorktreeRoot(context, expectedRoot)
+        : (await resolveGitWorktreeRoot(workspaceRoot(context))) ?? workspaceRoot(context)
+    return readCommitDetail(root, hash, { includePatch: false })
+  })
 
-  ipcMain.handle('git:commitFileDiff', (_event, hash: string, file: string) =>
-    readCommitFileDiff(workspaceRoot(context), hash, file)
-  )
+  ipcMain.handle('git:commitPatch', async (_event, hash: string, expectedRoot?: unknown) => {
+    const root =
+      expectedRoot !== undefined
+        ? await gitWorktreeRoot(context, expectedRoot)
+        : (await resolveGitWorktreeRoot(workspaceRoot(context))) ?? workspaceRoot(context)
+    return readCommitPatch(root, hash)
+  })
+
+  ipcMain.handle('git:commitFileDiff', async (_event, hash: string, file: string, expectedRoot?: unknown) => {
+    const root =
+      expectedRoot !== undefined
+        ? await gitWorktreeRoot(context, expectedRoot)
+        : (await resolveGitWorktreeRoot(workspaceRoot(context))) ?? workspaceRoot(context)
+    return readCommitFileDiff(root, hash, file)
+  })
 
   ipcMain.handle('git:commitWorktreeDiff', async (_event, hash: string, file: string) =>
     readCommitWorktreeDiff(await gitWorktreeRoot(context), hash, file)

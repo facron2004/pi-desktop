@@ -92,7 +92,11 @@ export const UserMessage = memo(function UserMessage({
   return (
     <div
       className="user-msg"
-      data-pending={item.pending ? 'true' : undefined}
+      // An interjection that Pi is holding reads as sent: the agent has it and
+      // will read it at its next step, and the composer is already empty. Only
+      // a prompt still on its way to Pi (a folder waiting behind another
+      // conversation) is the bubble that has to admit it has not arrived.
+      data-pending={item.pending && !item.steering ? 'true' : undefined}
       data-editing={editing ? 'true' : undefined}
     >
       <div className="user-msg__content">
@@ -176,8 +180,10 @@ export const UserMessage = memo(function UserMessage({
           <div className="user-msg__actions">
             {/* A prompt that Pi has not taken yet can be waiting for another
                 conversation's run in the same folder. Saying so keeps the empty
-                composer from reading as "nothing was sent". */}
-            {item.pending ? (
+                composer from reading as "nothing was sent". An interjection is
+                not that: Pi holds it for the run it interrupted, so it carries
+                the moment it was written. */}
+            {item.pending && !item.steering ? (
               <span className="user-msg__pending" role="status">
                 {t('Waiting to send')}
               </span>

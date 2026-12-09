@@ -89,7 +89,12 @@ const questionFixture = {
     custom: 'UI_QUESTION_CUSTOM Answer in my own words'
   },
   question: 'Which report should I prepare?',
-  options: ['Summary only', 'Summary and verification'],
+  // The first choice carries the model's own recommendation, exactly as the
+  // ask tool's instructions tell it to write one: the card must tag that row
+  // and show the choice without the marker.
+  options: ['Summary only (Recommended)', 'Summary and verification'],
+  choices: ['Summary only', 'Summary and verification'],
+  recommended: 'Recommended choice',
   prematureFile: 'should-wait-for-an-answer.txt',
   reply: 'Report choice applied',
   customAnswer: 'A one-page summary with the failing cases first',
@@ -601,8 +606,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       // the label element rather than in the row's whole text.
       const optionLabels = [...options.querySelectorAll('[role="option"]')]
         .map((option) => (option.querySelector('.modal__option-label')?.textContent ?? option.textContent).trim())
-      check(optionLabels.join('|') === questionFixture.options.join('|'),
-        'The dialog did not show the model’s choices')
+      check(optionLabels.join('|') === questionFixture.choices.join('|'),
+        'The dialog did not show the model’s choices without their recommendation markers')
       // A question is answered from the box it is about, so it docks on the
       // composer instead of covering the window: the transcript above it stays
       // readable, and nothing dims the app behind it. The card's own entry
@@ -629,6 +634,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
         .map((mark) => mark.textContent.trim()).join('|') ===
         questionFixture.options.map((_, index) => String(index + 1)).join('|'),
         'The question options are no longer numbered')
+      // The choice the model advised opens picked and wears a tag saying so:
+      // answering is one key away, and the recommendation is not read as part
+      // of the choice's own sentence.
+      const advisedRows = [...options.querySelectorAll('[role="option"]')].filter((row) =>
+        row.querySelector('.modal__option-rec'))
+      check(advisedRows.length === 1, `The question tagged ${advisedRows.length} rows as recommended`)
+      check(advisedRows[0]?.querySelector('.modal__option-rec')?.textContent.trim() === questionFixture.recommended,
+        'The advised row does not say it is the recommendation')
+      check(advisedRows[0]?.getAttribute('aria-selected') === 'true' &&
+        advisedRows[0]?.querySelector('.modal__option-label')?.textContent.trim() === questionFixture.choices[0],
+        'The question did not open on the advised choice')
       check(Boolean(choice.querySelector('.modal__answer-input')), 'The question lost its own-words answer line')
       // The question is the input's top half, Codex's bottom pane: the pane ends
       // where the box begins, shares its width and sits on its axis. There is no
@@ -674,13 +690,30 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
         }, 'The choice list did not receive keyboard focus')
         focusedOptions.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
         await until(() => focusedOptions.querySelector('[aria-selected="true"] .modal__option-label')?.textContent.trim() ===
-          questionFixture.options[1], 'Keyboard navigation did not select the second option')
+          questionFixture.choices[1], 'Keyboard navigation did not select the second option')
         focusedOptions.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
         await until(() => !choice.isConnected && !store.getState().isStreaming && store.getState().items.some((item) =>
           item.kind === 'assistant' && item.blocks.some((block) => block.type === 'text' && block.text.includes(questionFixture.reply))
         ), 'The selected answer did not resume the requesting conversation')
         check(store.getState().items.some((item) => item.kind === 'tool' && item.toolName === 'desktop_ask_user' &&
           item.details?.answer === questionFixture.options[1]), 'The conversation did not record the selected option')
+        // The row that asked the question carries the decision as well: the
+        // answer is half of the exchange, and a row that stops at the question
+        // makes the reader open the card to learn what was decided. A settled
+        // turn folds its whole process, so the row is mounted again by opening
+        // the fold — the same path a reader takes to re-read it.
+        const answeredRow = await until(() => {
+          const chip = document.querySelector('.tool-link__answer')
+          if (chip) return chip
+          const fold = document.querySelector('.run-outcome[aria-expanded="false"]') ??
+            document.querySelector('.process__head[aria-expanded="false"]')
+          fold?.click()
+          return null
+        }, 'The question row did not carry its answer')
+        check(answeredRow.textContent.includes(questionFixture.choices[1]),
+          `The question row did not summarise the answer (${answeredRow.textContent})`)
+        check(Boolean(answeredRow.querySelector('.tool-link__answer-mark')),
+          'The answer is not marked apart from the question it answers')
       }
       check(store.getState().agentMode === mode, 'The question changed the conversation’s mode')
       await store.getState().newChat()

@@ -118,6 +118,7 @@ const suites = [
   'session-concurrency.test.ts',
   'rpc-client.test.ts',
   'extension-dialog-protocol.test.ts',
+  'ask-choice.test.ts',
   'ask-dock.test.ts',
   'side-chat-doors.test.ts',
   'usage-line.test.ts',

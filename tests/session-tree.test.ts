@@ -318,3 +318,16 @@ test('a leaf row draws its chevron as decoration, not as a disabled button', () 
   assert.match(css, /\.session-tree__chevron--leaf \{\s*cursor: default;/, 'the leaf slot is not styled as decoration')
   assert.doesNotMatch(css, /\.session-tree__chevron:disabled/, 'the stylesheet still has a disabled-chevron rule')
 })
+
+test('SessionTreeDialog offers inline clear-filter recovery on empty search results and Welcome gates missing-provider banner on probe success', () => {
+  const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const tree = read('src/renderer/src/components/SessionTreeDialog.tsx')
+  assert.match(
+    tree,
+    /!view\.matched \? \(\s*<div className="session-tree__state">[\s\S]{0,500}?t\('Clear the filter'\)/
+  )
+
+  const welcome = read('src/renderer/src/components/Welcome.tsx')
+  assert.match(welcome, /const \[providerProbeFailed, setProviderProbeFailed\] = useState\(false\)/)
+  assert.match(welcome, /!providerProbeFailed && !providerProbeHasModels && models\.length === 0/)
+})

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ListChecks, MessageCircleQuestion, Pencil, TriangleAlert } from 'lucide-react'
 import { isSideSessionKey, PLAN_REVIEW_TITLE, type ExtensionUiRequest, type SessionMeta } from '@shared/types'
+import { askChoiceOf } from '@shared/ask-choice'
 import {
   draftKeyOf,
   extensionUiReceivedAt,
@@ -227,6 +228,16 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   const planRef = useRef<HTMLDivElement>(null)
   const planReview = request?.method === 'confirm' && request.title === PLAN_REVIEW_TITLE
 
+  // A choice is drawn from its own words: the model marks the one it advises by
+  // ending that label with `(Recommended)` (there is nowhere else in a select's
+  // option string to put a recommendation), and the row shows the marker as a
+  // tag of its own instead of as part of the sentence. The value Pi is answered
+  // with stays the exact string it asked about.
+  const choices = useMemo(
+    () => (request?.options ?? []).map((option) => ({ value: option, ...askChoiceOf(option) })),
+    [request?.options]
+  )
+
   const uiTarget = targetSessionKey
     ? { sessionKey: targetSessionKey, requestId: request?.id }
     : request?.id
@@ -311,7 +322,12 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
     if (!request) return
     setValue(request.method === 'editor' ? (request.prefill ?? '') : '')
     setCustom('')
-    setSelected(request.options?.length ? request.options[0] : null)
+    // The row the model advised opens picked, exactly as Codex preselects the
+    // first choice: the reader may answer with one press, and nothing is
+    // submitted until they do.
+    const options = request.options ?? []
+    const advised = options.find((option) => askChoiceOf(option).recommended)
+    setSelected(advised ?? options[0] ?? null)
     const frame = requestAnimationFrame(() => {
       if (planReview && planRef.current) {
         planRef.current.focus({ preventScroll: true })
@@ -655,28 +671,33 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
               }
             }}
           >
-            {(request.options ?? []).map((option, index) => (
+            {choices.map((choice, index) => (
               <button
-                key={option}
+                key={choice.value}
                 type="button"
                 id={`extension-option-${index}`}
                 role="option"
                 tabIndex={-1}
-                aria-selected={selected === option}
+                aria-selected={selected === choice.value}
                 className="modal__option"
-                data-active={selected === option}
+                data-active={selected === choice.value}
+                data-recommended={choice.recommended || undefined}
                 onClick={() => {
-                  setSelected(option)
+                  setSelected(choice.value)
                   setCustom('')
                   optionsRef.current?.focus({ preventScroll: true })
                 }}
-                onDoubleClick={() => void respondUi({ value: option }, uiTarget)}
+                onDoubleClick={() => void respondUi({ value: choice.value }, uiTarget)}
               >
                 {/* The leading chip is the option's number, not a tick: the list
                     reads as a set of choices (and as a keyboard hint) even before
                     one is picked, and the picked row carries the selection. */}
                 <span className="modal__option-mark" aria-hidden="true">{index + 1}</span>
-                <span className="modal__option-label">{option}</span>
+                <span className="modal__option-label">{choice.label}</span>
+                {/* The model's own recommendation, kept out of the sentence it
+                    was written into: a tag says "advised" without making the
+                    choice read as "…(Recommended)". */}
+                {choice.recommended ? <span className="modal__option-rec">{t('Recommended choice')}</span> : null}
               </button>
             ))}
           </div>

@@ -209,7 +209,7 @@ export const RunStatusRow = memo(function RunStatusRow({
       transport === 'connected' &&
       run.phase === 'tool_running'
   )
-  const running = Boolean(compacting) || run.phase !== 'idle' || transport === 'disconnected'
+  const running = (Boolean(compacting) || run.phase !== 'idle') && transport === 'connected'
   const elapsedSince = compacting?.startedMonotonicAt ?? run.startedMonotonicAt
   const elapsedSinceWall = compacting?.startedAt ?? run.startedAt
   const elapsedStart = elapsedSince ?? elapsedSinceWall

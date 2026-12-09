@@ -113,6 +113,10 @@ export interface LauncherShell {
   railOpen: boolean
   railAvailable: boolean
   toggleRail: () => void
+  /** False while Settings replaces the whole window. */
+  conversationAvailable?: boolean
+  /** False when the titlebar is replaced by subagent breadcrumbs or a desk page. */
+  renameAvailable?: boolean
 }
 
 /**
@@ -642,7 +646,9 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
 
   // Keep the palette focused on actions the open session can currently perform.
   const filtered = actions.filter((action) => {
-    if (action.id === 'branch') return hasMessages && hasForkTarget
+    if (action.id === 'branch') {
+      return hasMessages && hasForkTarget && shell.conversationAvailable !== false
+    }
     if (action.id === 'copy') return hasAssistantAnswer
     if (action.id === 'restart-runtime') return Boolean(workspace)
     if (action.id === 'reveal-project' || action.id === 'copy-project-path') return Boolean(workspace)
@@ -653,6 +659,7 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
     }
     // The rail, sidebar, and tools panel toggles are omitted while Settings
     // replaces the workspace columns.
+    if (action.id === 'rename') return hasMessages && shell.renameAvailable !== false
     if (action.id === 'sidebar') return shell.sidebarAvailable !== false
     if (action.id === 'toggle-panel') return shell.panelAvailable !== false
     if (action.id === 'toggle-rail') return shell.railAvailable
@@ -660,7 +667,10 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
     if (action.id === 'thinking-next' || action.id === 'thinking-previous') {
       return thinkingLevels.length > 1
     }
-    return !MESSAGE_ACTION_IDS.has(action.id) || hasMessages
+    if (MESSAGE_ACTION_IDS.has(action.id)) {
+      return hasMessages && shell.conversationAvailable !== false
+    }
+    return true
   })
   return attentionActions.length > 0 ? [...attentionActions, ...filtered] : filtered
 }

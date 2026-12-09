@@ -448,10 +448,17 @@ when it folds again).
 **An error notice is a flag, not a report.** A provider failure is often a
 paragraph, so the inline row and the thread banner are both clamped to two lines
 (`-webkit-line-clamp: 2`) and keep the whole message in their tooltip. Neither
-carries actions beside the text: the copy button and the Side Chat diagnosis were
-removed, because a row that grows past two lines pushes the answer it belongs to
-off the screen — and the message is still one click away by selecting it, or in
-the side-chat panel the reader opens themselves.
+carries a copy button or a Side Chat diagnosis — those were removed, because a
+row that grows past two lines pushes the answer it belongs to off the screen —
+and the message is still one click away by selecting it, or in the side-chat
+panel the reader opens themselves. What the banner does carry is **recovery**,
+not reading material: `Try again` (restart the conversation's Pi, the same door
+the composer's own restart button opens) offered while there is no live run to
+stop — the process failed, the transport is gone, or the run settled with the
+error still on screen — and `Dismiss`. The welcome screen's startup banner is the
+same shape (retry + dismiss); a control that changes the thing it is about
+(starts the retry) stays mounted and disables instead of disappearing under the
+keyboard.
 
 **A failed startup offers Try again.** The welcome screen's error banner carries
 a `Try again` button beside Dismiss; it calls `bootstrap()` again. A retry clears
@@ -515,6 +522,33 @@ the box is a regression, not a bigger picture. `tests/ux-visual-wave2.test.ts` h
 `tests/ui-regressions.mjs` measures the painted attachment (a real `<img>`,
 wider than 40px and no larger than the box, with no icon in its place, and the
 click still opens the preview).
+
+**An interjection is not a queued prompt, and it is not another round.** Pi's
+`steer` behavior holds a message sent during a run and hands it to the agent
+after the current turn's tool calls, before the next model call — so the reader
+who types into a working conversation expects to see their words *in that
+conversation*, not parked above the box. `sendPrompt` therefore writes the
+bubble into the transcript the moment Pi answers `disposition: 'queued'` for a
+steer, marked `pending` + `steering`; Pi's later `message_start` replaces that
+bubble through `findPendingUser` instead of adding a second copy, and
+`dropUndeliveredSteers` on `agent_settled` removes one the run never delivered
+(a stop or a crash drops Pi's queue). The composer's queue card (`composer__queue`)
+lists **follow-ups only**: those genuinely wait for the run to end, while a
+steering message is already handed over. `MessageItem` keeps a held interjection
+looking sent (its clock, no "Waiting to send", no dimming).
+`lib/turns.ts` folds `steering` user items into the turn they interrupted, and
+`lib/session-metrics.ts` counts rounds the same way: `turnCount` skips **delivered**
+steering items in the transcript (a held one — `pending` — is not in Pi's session
+yet, so Pi's own `userMessages` does not count it either) **and** subtracts them
+from that total, so the usage line does not go from "1 轮" to "2 轮" because the
+reader said one extra thing, and does not read "0 轮" while a first turn runs.
+The settle-time timing records are keyed by the same anchors: `runUser` and its
+ordinal are taken from the settled transcript, so a reopened turn finds its
+"Worked for" duration and its generation window.
+`tests/session-concurrency.test.ts` holds the bubble, the echo and the
+undelivered case; `tests/session-metrics.test.ts` holds the round count (delivered,
+held and a second real prompt); `tests/ux-chat-wave1.test.ts` holds the composer
+and bubble markup.
 
 **A prompt carries its own moment, and only once.** The prompt row prints its
 own clock (`user-msg__time` in `MessageItem.tsx`, `formatClock` with the dated
@@ -823,6 +857,39 @@ An unpicked row lifts its number chip while the pointer is on it
 row's own hover grey. `output/audit/check-ask-card.mjs` prints the columns, the
 glyph, the pane's box against the input, and the typed-answer state.
 
+**A question recommends a choice in the label, because a select has nowhere else
+to put it.** Pi's `select` hands the client bare strings, so the ask tool tells
+the model what Codex tells its own model: put the choice you would make first
+and end that label with `(Recommended)`. `src/shared/ask-choice.ts` is the one
+rule for that marker (`askChoiceOf` / `askChoiceLabel`) — the card, the
+transcript's record and the phone all go through it, so they can never disagree
+about what counts as a recommendation or what the choice itself says.
+`desktop_ask_user` runs inside Pi and cannot import it, so `task-modes.ts`
+interpolates `RECOMMENDED_MARKER_SOURCE` into the extension it generates: one
+pattern, two engines, never a re-typed copy. The card opens on the advised row (a
+question without a marker keeps the first row picked) and draws the marker as a
+`Recommended choice` tag on that row instead of letting it sit inside the
+sentence; the record keeps the tag after the answer, because it is what says
+whether the reader took the advised path or went another way. The *answer* is
+always the exact string Pi offered: the marker is display only, and
+`desktop_ask_user` strips it from what it records and from what it tells the
+model, so a transcript never reads "… (Recommended)" as the reader's words —
+while a typed answer is recorded exactly as written, never mapped back onto an
+option. Two choices that differ only by the marker are one choice and are
+refused, and so is a second marker (one question has one recommendation).
+`tests/ask-choice.test.ts`, `tests/ask-dock.test.ts` and
+`tests/task-modes.test.ts` hold the reading, the markup and the round trip;
+`tests/ui-regressions.mjs` measures the painted tag and the prescribed row.
+
+**A question's row says what was answered.** The row is the exchange, so it
+carries both halves: the verb and the question, then the decision
+(`tool-link__answer`, the answer asked for in the row's own UI face, ellipsized,
+never a control of its own). Opening the card still shows everything — every
+choice, the recommendation and which one was taken — and a typed answer appears
+there under `Custom answer`. The reply *after* an answer is the model's, so it is
+asked for in the tool's own guidelines: open with the decision in one line, then
+do the work, and never repeat the options.
+
 Manual context compaction refreshes session state and keeps the transcript.
 Pi's `compaction_end` supplies the notice. The `get_messages` response is the
 compacted model context, so using it here would remove older messages and tool
@@ -908,6 +975,29 @@ on a screen nobody is looking at. A deliberately narrow run still passes —
 the card is gated on the box being that wide, and the invariant checked at every
 size is that the card fits inside the box. `tests/window-state.test.ts` pins the
 override (taken verbatim, the clamp it skips, and the values it refuses).
+
+**A folder claim cannot outlive its conversation.** Prompts and bash commands in
+different conversations claim the same working directory in `shared` mode, so
+they run together; a Git write claims it `exclusive`. A write that cannot claim
+the folder waits in the supervisor's FIFO queue and the thread shows
+`CwdWaitState` (the row names the conversation ahead of it). The release is the
+only thing that ends that wait, so it has two properties: it always runs for a
+**conversation** once that conversation stops writing, running and stopping, and
+a cross-process lease that cannot be removed from disk is **retried** rather
+than dropped (`cwdReleaseRetries`, `CWD_RELEASE_RETRY_MS`) — the in-process claim
+stays until the lease it stands for is gone, because a window that kept running
+against a lease it failed to clear would be exactly the overlap the gate exists
+to prevent. One drain pass runs at a time (`draining` / `drainAgain`) and it
+polls whether or not a cross-process registry is configured, so the only other
+drain is no longer somebody else's release; two interleaved passes would hand
+the same prompt to Pi twice. A throw inside a pass is logged and rescheduled
+rather than escaping: both call sites are timers, and an unhandled rejection
+quits the app (`app-main` installs that handler) while the queue would be left
+with no timer at all. On the renderer side a `message_start` for a user message
+clears `cwdWait` too — a prompt in the thread is proof the wait is over, even
+when the clear event was missed while the conversation was off screen.
+`tests/session-concurrency.test.ts` holds the stale-UI clear;
+`tests/multi-rpc-stress.test.ts` holds the queue's single pass.
 
 ## The session tree
 
@@ -1874,7 +1964,7 @@ open a new turn for it, so the run read as two rolls — a second 用时 line an
 second token count under a second answer — for one piece of work. UserItem
 now carries steering, set where the message arrives (live: the run id already
 has items; replayed: the user record follows a toolResult, which is what a
-steer looks like on disk), uildTurns folds such a message into the current
+steer looks like on disk), buildTurns folds such a message into the current
 turn as Turn.steers instead of starting a turn, and AssistantMessage draws
 each bubble where it landed (order) among the rows. One turn therefore carries
 one RunSummary and one usageForTurn reading for the whole run, and the
@@ -4519,6 +4609,20 @@ loads the child's permission extension, and routes its approval requests through
 the parent conversation's live permission dialog. It reads Pi's JSONL with
 `StringDecoder` (never `readline`) and returns the child's final text and usage.
 
+**The permission gate protects what was approved without freezing it.** After the
+reader allows a tool call, the generated extension (permissionExtension in
+src/main/pi/permissions.ts) makes every approved value non-writable and pins
+event.input on the event, but leaves the objects **extensible**. Freezing them
+outright looked safer and broke the most important tool in the app: Pi and other
+extensions add fields to a tool's input *after* the approval hook runs —
+million-context-pi injects a default timeout into every bash call — and the
+assignment threw Cannot add property timeout, object is not extensible, so
+every bash call failed before it ran (the model then fell back to powershell
+and said bash was broken). A later hook may now add a field; it still cannot
+rewrite command, path or any approved value, and it cannot swap event.input
+itself. tests/permissions.test.ts holds both halves (an added field survives,
+an approved value does not change), and the model-facing consequence is the same
+input the reader saw.
 The delegation contract is part of the generated source, not a renderer concern:
 
 - `promptSnippet` plus `promptGuidelines` teach the model when to delegate and

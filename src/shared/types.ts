@@ -1835,10 +1835,12 @@ export interface PiDesktopBridge {
     fileDiff(file: string, expectedRoot?: string): Promise<GitFileDiff>
     /** Unified patch of the whole working tree, or of one file. */
     patch(file?: string, expectedRoot?: string): Promise<GitPatch>
-    /** Metadata, file list and patch of one commit. */
-    commitDetail(hash: string): Promise<GitCommitDetail | null>
+    /** Metadata and file list of one commit (patch loaded lazily on copy). */
+    commitDetail(hash: string, expectedRoot?: string): Promise<GitCommitDetail | null>
+    /** Unified patch of one commit, loaded on demand for copying. */
+    commitPatch(hash: string, expectedRoot?: string): Promise<GitPatch | null>
     /** Both sides of one file as they were in one commit. */
-    commitFileDiff(hash: string, file: string): Promise<GitCommitFileDiff | null>
+    commitFileDiff(hash: string, file: string, expectedRoot?: string): Promise<GitCommitFileDiff | null>
     /** Both sides of one file between a commit and the file on disk. */
     commitWorktreeDiff(hash: string, file: string): Promise<GitCommitFileDiff | null>
     /** Apply a unified patch to the working tree, optionally in reverse. */

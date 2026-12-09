@@ -340,3 +340,14 @@ test('the background list scrolls inside a bounded window and follows the newest
   // A new command must not land out of sight below the fold.
   assert.match(panel, /list\.scrollTop = list\.scrollHeight/, 'the list does not follow its newest row')
 })
+
+test('background command rows jump to the command in Thread and scroll-follow tracks latestVisibleId and threadKey', () => {
+  const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  const thread = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'), 'utf8')
+
+  assert.match(panel, /const latestVisibleId = visible\[visible\.length - 1\]\?\.id \?\? null/)
+  assert.match(panel, /\[visibleCount, latestVisibleId, threadKey\]/)
+  assert.match(panel, /className="task-panel__task-line task-panel__task-action"[\s\S]{0,180}?onClick=\{\(\) => onOpenCommand\(id\)\}/)
+  assert.match(panel, /new CustomEvent\('pi:reveal-tool-call', \{ detail: \{ toolId \} \}\)/)
+  assert.match(thread, /window\.addEventListener\('pi:reveal-tool-call', onRevealToolCall\)/)
+})

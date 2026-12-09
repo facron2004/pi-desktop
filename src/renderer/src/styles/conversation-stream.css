@@ -728,12 +728,11 @@
 }
 
 .tool-link__toggle {
-  display: inline-grid;
-  grid-auto-flow: column;
-  align-content: center;
+  display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 100%;
   min-width: 0;
   min-height: var(--ctl-xs);
   padding: 0;
@@ -743,6 +742,7 @@
 .tool-link__icon {
   display: inline-grid;
   place-items: center;
+  flex: 0 0 auto;
   width: 14px;
   height: 14px;
   color: var(--text-tertiary);
@@ -750,12 +750,15 @@
 
 .tool-link__toggle:hover,
 .tool-link__toggle:hover .tool-link__verb,
-.tool-link__toggle:hover .tool-link__icon {
+.tool-link__toggle:hover .tool-link__icon,
+.tool-link__toggle:hover .tool-link__target {
   color: var(--text-primary);
 }
 
 .tool-link__verb {
   align-self: baseline;
+  flex: 0 0 auto;
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   font-size: var(--text-small);
@@ -826,6 +829,28 @@
 
 .tool-link__state[data-state='aborted'] {
   color: var(--status-warning);
+}
+
+/* The answer a question got, on the row that asked it. The decision is the
+   other half of the exchange, and a row that stops at the question makes the
+   reader open the card to learn what happened. It is the reader's words rather
+   than a path, so it is set in the UI face, and it ellipsizes instead of
+   pushing the time and the state off the row. */
+.tool-link__answer {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-link__answer-mark {
+  margin-right: 1px;
+  color: var(--text-faint);
 }
 
 .tool-link > svg {

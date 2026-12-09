@@ -951,6 +951,16 @@
   font-size: var(--text-assist);
 }
 
+.scheduled-tasks__error > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.scheduled-tasks__error--detail {
+  margin-bottom: 16px;
+}
+
 .scheduled-tasks__hint svg {
   flex: 0 0 auto;
   color: var(--accent);

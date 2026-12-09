@@ -243,17 +243,16 @@ export const AppMenuBar = memo(function AppMenuBar({
           items={[
             { label: t('New chat'), onSelect: onNewChat, shortcut: chord('new-chat') },
             { label: `${t('New project')}…`, onSelect: onNewProject },
-            { label: `${t('Open project folder')}…`, onSelect: onNewProject },
             { separator: true },
             {
               label: `${t('Export conversation')}…`,
               onSelect: onExportConversation,
-              disabled: !hasItems
+              disabled: !hasItems || settingsOpen
             },
             {
               label: `${t('Export as Markdown')}…`,
               onSelect: onExportMarkdown,
-              disabled: !hasItems
+              disabled: !hasItems || settingsOpen
             }
           ]}
         />
@@ -337,15 +336,15 @@ export const AppMenuBar = memo(function AppMenuBar({
               label: t('Session tree'),
               onSelect: onOpenSessionTree,
               shortcut: chord('session-tree'),
-              disabled: !hasItems
+              disabled: !hasItems || settingsOpen
             },
             {
               label: t('Search conversation'),
               onSelect: onSearchConversation,
               shortcut: chord('search-conversation'),
-              disabled: !hasItems
+              disabled: !hasItems || settingsOpen
             },
-            { label: t('Compact'), onSelect: onCompact, disabled: !canCompact }
+            { label: t('Compact'), onSelect: onCompact, disabled: !canCompact || settingsOpen }
           ]}
         />
         <MenuGroup

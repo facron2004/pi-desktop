@@ -135,11 +135,30 @@ export function permissionExtension(
   return `export default function (pi) {
     let pending = Promise.resolve();
     const ownedTools = new Map(Object.entries(${JSON.stringify(ownedTools)}));
-    function freeze(value, seen = new WeakSet()) {
+    // The values the reader approved must not change. A container, though, has
+    // to stay extensible: Pi and other extensions add fields to a tool's input
+    // after this hook (a bash tool without a timeout gets one injected, for
+    // instance), and freezing the object made that harmless write throw
+    // "Cannot add property timeout, object is not extensible" — every bash call
+    // in the app failed before it ran. So each approved value is made
+    // non-writable while the objects and arrays around them accept new items.
+    function protect(value, seen = new WeakSet()) {
       if (!value || typeof value !== 'object' || seen.has(value)) return;
       seen.add(value);
-      for (const child of Object.values(value)) freeze(child, seen);
-      if (!Object.isFrozen(value)) Object.freeze(value);
+      const keys = Array.isArray(value)
+        ? Array.from({ length: value.length }, (_, index) => index)
+        : Object.keys(value);
+      for (const key of keys) {
+        protect(value[key], seen);
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor || !descriptor.configurable) continue;
+        Object.defineProperty(value, key, {
+          value: descriptor.value,
+          writable: false,
+          enumerable: descriptor.enumerable,
+          configurable: false
+        });
+      }
     }
     function sourcePathOf(name) {
       // The first registration wins here, so a squatted name resolves to the
@@ -161,9 +180,22 @@ export function permissionExtension(
           if (typeof toolSource === 'string') approval.toolSource = toolSource;
           const allowed = await ctx.ui.confirm(${JSON.stringify(title)}, JSON.stringify(approval));
           if (allowed && !ctx.signal?.aborted) {
-            // Later extension hooks run after this approval and can mutate tool inputs.
-            freeze(event.input);
-            Object.freeze(event);
+            // Later extension hooks run after this approval: they may add to the
+            // input, but what the reader approved cannot be rewritten, and the
+            // object itself cannot be swapped for another one. An input that
+            // cannot be protected is not an approval at all, so the call is
+            // refused instead of running on a promise that no longer holds.
+            try {
+              protect(event.input);
+              Object.defineProperty(event, 'input', {
+                value: event.input,
+                writable: false,
+                enumerable: true,
+                configurable: false
+              });
+            } catch {
+              return { block: true, reason: 'The approved tool input could not be protected', terminate: true };
+            }
             return;
           }
         } catch {}

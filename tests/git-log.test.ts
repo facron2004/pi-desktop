@@ -14,7 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { GitCommit } from '../src/shared/types'
-import { orderParentsAfterChildren, readChangeGraph, readLog } from '../src/main/git'
+import { getGitStats, orderParentsAfterChildren, readChangeGraph, readLog } from '../src/main/git'
 
 function fixture(): {
   root: string
@@ -242,7 +242,43 @@ test('the graph honours its limit', async () => {
     assert.equal(graph.length, 2)
     assert.equal(graph[0].subject, 'three')
     assert.equal(graph[1].subject, 'two')
+
+    // Growing/shrinking pages under the same ref signature preserve cached page counts,
+    // and concurrent uncached calls coalesce.
+    const beforeCoalesce = getGitStats().spawns
+    const [g1, g2] = await Promise.all([readChangeGraph(root, 3), readChangeGraph(root, 3)])
+    assert.equal(g1.length, 3)
+    assert.deepEqual(g1, g2)
+    const coalesceSpawns = getGitStats().spawns - beforeCoalesce
+
+    const beforeSmallerPage = getGitStats().spawns
+    const smallerAgain = await readChangeGraph(root, 2)
+    assert.equal(getGitStats().spawns - beforeSmallerPage, 0, 'caching larger page must preserve prior page sizes')
+    assert.equal(smallerAgain.length, 2)
+    assert.ok(coalesceSpawns <= 3, `concurrent readChangeGraph should coalesce spawns (saw ${coalesceSpawns})`)
   } finally {
     cleanup()
   }
+})
+
+test('ordering handles 2000 out-of-order commits in topological order', () => {
+  const count = 2000
+  const hash = (i: number) => i.toString(16).padStart(40, '0')
+  const commits: GitCommit[] = []
+  // Emit oldest/parents first with reversed timestamps to stress the heap sort.
+  for (let i = 0; i < count; i += 1) {
+    commits.push({
+      hash: hash(i).slice(0, 7),
+      fullHash: hash(i),
+      subject: `c-${i}`,
+      author: 'a',
+      date: (count - i) * 1000,
+      parents: i > 0 ? [hash(i - 1)] : [],
+      refs: []
+    })
+  }
+  const ordered = orderParentsAfterChildren(commits)
+  assert.equal(ordered.length, count)
+  assert.equal(ordered[0].fullHash, hash(count - 1))
+  assert.equal(ordered[count - 1].fullHash, hash(0))
 })

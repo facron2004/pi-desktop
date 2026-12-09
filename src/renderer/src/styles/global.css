@@ -1499,6 +1499,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   min-width: 0;
 }
 
+.titlebar__identity > .popover-wrap {
+  flex: 0 0 auto;
+}
+
 /* No .titlebar__context / __project / __branch / __separator here: the project
    and the branch live in the session bar, which can also act on them. A second
    copy in the header is two things to keep in sync. */
@@ -3325,6 +3329,23 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   width: 12px;
   height: 12px;
   color: var(--accent-text);
+}
+
+/* The choice the model advised wears the same tag here as it did on the card
+   that asked it: after the answer, the tag is what says whether the reader took
+   the recommended path or went another way. It follows the label, exactly as on
+   the card. */
+.tool__question-rec {
+  flex: 0 0 auto;
+  padding-left: var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+
+.tool__question-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .tool__question-none {
@@ -8335,6 +8356,24 @@ animation: fade var(--dur-fast) var(--ease);
 
 .modal__option-label {
   min-width: 0;
+}
+
+/* The advised choice wears a tag of its own instead of carrying "(Recommended)"
+   inside its sentence: the row still reads as the choice itself, and the tag is
+   a note right after it. It follows the words rather than floating to the row's
+   far edge — a tag pinned to the right margin read as a third column of the
+   list instead of as a remark about the choice beside it. The accent stays on
+   Send, so the tag is a quiet pill. */
+.modal__option-rec {
+  flex: 0 0 auto;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-full);
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  line-height: var(--leading-assist);
+  white-space: nowrap;
 }
 
 .modal__input {

@@ -4,7 +4,7 @@ import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import type { AssistantItem, ToolItem, UserItem } from '../lib/thread'
 import type { Turn } from '../lib/turns'
-import { buildTurns, changedTurnsFrom, replyMarkdownOf, roundMetadataForTurns, usageForTurn, userMetadataForTurns } from '../lib/turns'
+import { buildTurns, changedTurnsFrom, isGoalTurn, replyMarkdownOf, roundMetadataForTurns, usageForTurn, userMetadataForTurns } from '../lib/turns'
 import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { InspectorRequest, ModelInfo } from '@shared/types'
 import { collectChanges } from '../lib/changes'
@@ -17,7 +17,7 @@ import { modelName } from '../lib/models'
 import { scrollBehavior } from '../lib/motion'
 import { applyScroll, readScrollMemory, rememberScrollMemory, rememberScrollPosition, scrollKeyOf, scrollTopForTurnTop } from '../lib/scroll-memory'
 import { readSessionTiming, roundTimingDuration, userTimingDuration } from '../lib/session-timing'
-import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleTurn, writeProcessOpen } from '../lib/view-state'
+import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleTurn, writeProcessOpen, writeToolOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
 import { matchesAnyShortcut } from '../lib/shortcuts'
 import { SearchContext, useSearchQuery } from '../lib/search-context'
@@ -243,6 +243,7 @@ export const Thread = memo(function Thread() {
   const submitMessageEdit = useAppStore((state) => state.submitMessageEdit)
   const t = useT()
   const stopSession = useAppStore((state) => state.stopSession)
+  const restartSession = useAppStore((state) => state.restartSession)
   const dismissSessionError = useAppStore((state) => state.dismissSessionError)
   const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -285,6 +286,12 @@ export const Thread = memo(function Thread() {
     () => dismissSessionError(scopeKey || undefined),
     [dismissSessionError, scopeKey]
   )
+  const retryThreadSession = useCallback(
+    () => void restartSession(scopeKey || undefined),
+    [restartSession, scopeKey]
+  )
+  const [revealedTool, setRevealedTool] = useState<{ turnId: string; toolId: string; seq: number } | null>(null)
+  const revealedToolSeqRef = useRef(0)
   /**
    * Open the in-place editor on a sent prompt.
    *
@@ -1059,6 +1066,82 @@ export const Thread = memo(function Thread() {
     return () => window.removeEventListener(JUMP_MAIN_TURN_EVENT, onJumpMainTurn)
   }, [jumpToTurn, isMainSurface])
 
+  const revealToolElement = useCallback(
+    (turnId: string, toolId: string) => {
+      const container = scrollRef.current
+      if (!container) return
+      // A settled turn folds its process, and the rows only mount when the fold
+      // opens: open the group the row belongs to, then look again next frame.
+      const step = (attempt: number) => {
+        const node = Array.from(container.querySelectorAll<HTMLElement>('[data-tool-id]')).find(
+          (candidate) => candidate.dataset.toolId === toolId
+        )
+        if (node) {
+          const closedToggle = node.querySelector<HTMLButtonElement>('[aria-expanded="false"]')
+          if (closedToggle) closedToggle.click()
+          stickRef.current = false
+          setAtBottom(false)
+          node.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
+          flashTurn(node)
+          return
+        }
+        const turnNode = Array.from(container.querySelectorAll<HTMLElement>('[data-turn]')).find(
+          (candidate) => candidate.dataset.turn === turnId
+        )
+        if (!turnNode) return
+        const closedFolds = attempt < 2
+          ? [...turnNode.querySelectorAll<HTMLElement>('.process__head[aria-expanded="false"]')]
+          : []
+        if (closedFolds.length > 0) {
+          for (const fold of closedFolds) fold.click()
+          requestAnimationFrame(() => step(attempt + 1))
+          return
+        }
+        stickRef.current = false
+        setAtBottom(false)
+        placeTurn(turnNode, 'center')
+        flashTurn(turnNode)
+      }
+      step(0)
+    },
+    [flashTurn, placeTurn]
+  )
+
+  useEffect(() => {
+    if (!isMainSurface) return
+    const onRevealToolCall = (event: Event) => {
+      const toolId = (event as CustomEvent<{ toolId?: string } | undefined>).detail?.toolId
+      if (!toolId) return
+      const turnIndex = turnsRef.current.findIndex((turn) => turn.tools.some((tool) => tool.id === toolId))
+      if (turnIndex < 0) return
+      const targetTurn = turnsRef.current[turnIndex]
+      const turnId = targetTurn.id
+      writeProcessOpen(sessionKeyRef.current, `turn-${turnId}`, true)
+      writeToolOpen(sessionKeyRef.current, toolId, true)
+      setRevealedTool({ turnId, toolId, seq: ++revealedToolSeqRef.current })
+      if (turnIndex < firstVisibleTurnRef.current) {
+        expandHistory()
+      }
+    }
+    window.addEventListener('pi:reveal-tool-call', onRevealToolCall)
+    return () => window.removeEventListener('pi:reveal-tool-call', onRevealToolCall)
+  }, [expandHistory, isMainSurface])
+
+  useEffect(() => {
+    if (!revealedTool) return
+    const turnIndex = turnsRef.current.findIndex((turn) => turn.id === revealedTool.turnId)
+    if (turnIndex < 0 || turnIndex < firstVisibleTurn) return
+    const sequence = revealedTool.seq
+    const frame = requestAnimationFrame(() => {
+      revealToolElement(revealedTool.turnId, revealedTool.toolId)
+      // One request, one reveal. The request stays otherwise, and every later
+      // streamed frame would re-scroll the reader's viewport back to this row
+      // (and re-open a fold they had just closed).
+      setRevealedTool((current) => (current?.seq === sequence ? null : current))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [revealedTool, firstVisibleTurn, revealToolElement])
+
   const scrollToBottom = () => {
     const node = scrollRef.current
     if (!node) return
@@ -1421,6 +1504,7 @@ export const Thread = memo(function Thread() {
                         : undefined
                   }
                   goalRound={slice.agentMode === 'goal'}
+                  revealTool={revealedTool?.turnId === turn.id ? revealedTool : undefined}
                   isLastTurn={isLastTurn}
                   showWaitStatus={isLastTurn && transport === 'connected' && !retry && !cwdWait}
                   statusRow={
@@ -1461,7 +1545,19 @@ export const Thread = memo(function Thread() {
         <GoalCompleteRow />
 
         {error ? (
-          <ThreadErrorBanner message={error} onDismiss={dismissThreadError} />
+          <ThreadErrorBanner
+            message={error}
+            // A settled run is the other way an error is left on screen with no
+            // run to stop: a crash that revived, then settled, leaves its
+            // message on an otherwise idle conversation, so retry stays offered.
+            onRetry={
+              slice.status.phase !== 'ready' || transport === 'disconnected' || run.settled
+                ? retryThreadSession
+                : undefined
+            }
+            retrying={slice.status.phase === 'starting'}
+            onDismiss={dismissThreadError}
+          />
         ) : null}
       </div>
       </ThreadRevealContext.Provider>
@@ -1519,6 +1615,8 @@ interface ThreadTurnViewProps {
   runDurationMs?: number
   /** Whether this turn is a Goal Mode round. */
   goalRound: boolean
+  /** Reveals a command/tool row inside this turn when picked from the task rail. */
+  revealTool?: { turnId: string; toolId: string; seq: number }
   /** The turn that is last in the conversation, where a run summary belongs. */
   isLastTurn: boolean
   showWaitStatus: boolean
@@ -1584,7 +1682,7 @@ function equalThreadTurnViewProps(
   if (previous.isLastTurn !== next.isLastTurn) return false
   if (
     next.isLastTurn &&
-    (previous.run !== next.run || previous.statusRow !== next.statusRow || previous.showWaitStatus !== next.showWaitStatus)
+    (previous.run !== next.run || previous.statusRow !== next.statusRow || previous.showWaitStatus !== next.showWaitStatus || previous.goalRound !== next.goalRound)
   ) return false
 
   return (
@@ -1599,7 +1697,8 @@ function equalThreadTurnViewProps(
     previous.onCancelEdit === next.onCancelEdit &&
     previous.onSubmitEdit === next.onSubmitEdit &&
     previous.editing === next.editing &&
-    previous.runDurationMs === next.runDurationMs
+    previous.runDurationMs === next.runDurationMs &&
+    previous.revealTool === next.revealTool
   )
 }
 
@@ -1618,6 +1717,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   run,
   runDurationMs,
   goalRound,
+  revealTool,
   isLastTurn,
   showWaitStatus,
   statusRow
@@ -1674,6 +1774,9 @@ const ThreadTurnView = memo(function ThreadTurnView({
           : undefined
   const replySettled = lastAssistant && !lastAssistant.streaming && (!isLastTurn || run.settled)
   const liveTail = isLastTurn && !run.settled
+  // Recomputed, not latched: a turn that was live while the reader briefly
+  // switched to Goal Mode must not settle as an "Elapsed" goal round.
+  const effectiveGoalRound = isGoalTurn(turn) || (liveTail && goalRound)
   const { autoFoldProcess, workspacePath, language } = useThreadEnv()
   const clockLanguage = language === 'zh-CN' ? 'zh-CN' : 'en'
   const processId = `turn-${turn.id}`
@@ -1681,6 +1784,9 @@ const ThreadTurnView = memo(function ThreadTurnView({
     `${threadKey}\0${processId}`,
     () => readProcessOpen(threadKey, processId)
   )
+  useEffect(() => {
+    if (revealTool?.turnId === turn.id) setManualProcessOpen(true)
+  }, [revealTool, turn.id, setManualProcessOpen])
   const query = useSearchQuery().trim().toLowerCase()
   const searchMatch = Boolean(query) && findMatches(searchableChunks([turn], workspacePath), query, 1).length > 0
   const failed = outcome?.outcome === 'failed'
@@ -1802,7 +1908,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                 foldable={hasProcess}
                 open={processOpen}
                 onToggle={toggleProcess}
-                goalRound={goalRound}
+                goalRound={effectiveGoalRound}
               />
             ) : null}
             {failed ? failureDetails : null}

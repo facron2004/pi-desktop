@@ -218,3 +218,11 @@ test('the dialog opens with no detail and toggles it from a press', () => {
   // Enter still opens the full commit dialog rather than the strip.
   assert.match(dialog, /setDetailHash\(commit\.hash\)/)
 })
+
+test('Space toggles the inline detail strip, scroll pagination shows a status row, and failed reloads keep loaded commits', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommitHistoryDialog.tsx'), 'utf8')
+
+  assert.match(dialog, /if \(event\.key === ' '\) \{[\s\S]{0,140}?pickCommit\(hash\)/)
+  assert.match(dialog, /loading && canLoadOlder \? \([\s\S]{0,120}?role="status"/)
+  assert.match(dialog, /if \(commitsRef\.current && commitsRef\.current\.length > 0\)/)
+})

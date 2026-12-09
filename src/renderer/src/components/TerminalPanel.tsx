@@ -5,7 +5,8 @@ import {
   useImperativeHandle,
   useMemo,
   useRef,
-  useState
+  useState,
+  type MutableRefObject
 } from 'react'
 import { Copy, Eraser, Plus, RotateCcw, SquareTerminal, X } from 'lucide-react'
 import { Terminal as XTerm, type ILink } from '@xterm/xterm'
@@ -83,6 +84,7 @@ interface TerminalPaneProps {
   onRequestHandled: (seq: number) => void
   /** The shell name, once the PTY reports it, for the tab label. */
   onLabel: (label: string) => void
+  skipAutoFocusRef: MutableRefObject<boolean>
 }
 
 /**
@@ -93,7 +95,7 @@ interface TerminalPaneProps {
  * shared screen. The pane owns nothing but its own process and viewport.
  */
 const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function TerminalPane(
-  { active, cwd, shell, request, onRequestHandled, onLabel },
+  { active, cwd, shell, request, onRequestHandled, onLabel, skipAutoFocusRef },
   ref
 ) {
   const t = useT()
@@ -113,6 +115,9 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
   const pendingRequestRef = useRef<TerminalRunRequest | null>(null)
   const handledRequestRef = useRef(0)
   const unavailableRef = useRef(false)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null)
   const onLabelRef = useRef(onLabel)
   onLabelRef.current = onLabel
 
@@ -223,6 +228,14 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       () => completeRequest(request.seq, false)
     )
   }, [completeRequest])
+
+  const resizePty = useCallback((id: string | null, cols: number, rows: number) => {
+    if (!id || cols <= 0 || rows <= 0) return
+    const previous = lastSizeRef.current
+    if (previous && previous.cols === cols && previous.rows === rows) return
+    lastSizeRef.current = { cols, rows }
+    void window.pi.terminal.resize(id, cols, rows)
+  }, [])
 
   // Create the shell and the screen together. The xterm instance is created
   // first so the first PTY write already knows the viewport size.
@@ -391,6 +404,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     const offExit = window.pi.terminal.onExit((payload) => {
       if (payload.id === sessionRef.current) {
         sessionRef.current = null
+        lastSizeRef.current = null
         unavailableRef.current = true
         setExited(payload.exitCode)
       } else if (awaitingCreate && sessionRef.current === null) {
@@ -414,7 +428,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
         return
       }
       const id = sessionRef.current
-      if (id) void window.pi.terminal.resize(id, term.cols, term.rows)
+      resizePty(id, term.cols, term.rows)
     }
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(resizeFrame)
@@ -432,6 +446,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
         }
         const earlyExit = pendingExits.takeFor(info.id)
         sessionRef.current = earlyExit ? null : info.id
+        lastSizeRef.current = earlyExit ? null : { cols: term.cols, rows: term.rows }
         unavailableRef.current = earlyExit !== undefined
         onLabelRef.current(info.shell)
         if (earlyExit) setExited(earlyExit.exitCode)
@@ -448,7 +463,12 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
           if (earlyExit) completeRequest(pending.seq, false)
           else sendRequest(info.id, pending)
         }
-        term.focus()
+        // A pointer that opened or switched a terminal hands it the keyboard;
+        // only a keyboard navigation (arrows inside the tab strip) keeps the
+        // focus on the tab it moved to.
+        if (activeRef.current && !skipAutoFocusRef.current) {
+          term.focus()
+        }
       })
       .catch((failure: unknown) => {
         awaitingCreate = false
@@ -475,12 +495,13 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       linkProvider.dispose()
       const id = sessionRef.current
       sessionRef.current = null
+      lastSizeRef.current = null
       if (id) void window.pi.terminal.kill(id)
       term.dispose()
       termRef.current = null
       fitRef.current = null
     }
-  }, [cwd, shell, restartKey, completeRequest, sendRequest])
+  }, [cwd, shell, restartKey, completeRequest, resizePty, sendRequest, skipAutoFocusRef])
 
   // The app theme, preset, custom colors, or contrast tone can change without restarting the shell.
   useEffect(() => {
@@ -504,8 +525,8 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       return
     }
     const id = sessionRef.current
-    if (id) void window.pi.terminal.resize(id, term.cols, term.rows)
-  }, [fontScale])
+    resizePty(id, term.cols, term.rows)
+  }, [fontScale, resizePty])
 
   // A hidden pane measured 0×0; when it comes back in front it has to learn its
   // real size and take the keyboard again.
@@ -519,12 +540,18 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       }
       const term = termRef.current
       if (!term) return
-      term.focus()
+      // The activation effect runs for a pointer that picked this terminal as
+      // well as for a keyboard switch: only the latter asks to keep the tab
+      // strip's focus (`skipAutoFocusRef`), so a click lands the caret in the
+      // shell rather than on the button it pressed.
+      const keepTabFocus = skipAutoFocusRef.current
+      skipAutoFocusRef.current = false
+      if (!keepTabFocus) term.focus()
       const id = sessionRef.current
-      if (id) void window.pi.terminal.resize(id, term.cols, term.rows)
+      resizePty(id, term.cols, term.rows)
     })
     return () => cancelAnimationFrame(frame)
-  }, [active])
+  }, [active, resizePty, skipAutoFocusRef])
 
   // A command handed over from the transcript is typed into the shell.
   useEffect(() => {
@@ -700,6 +727,7 @@ export function TerminalPanel({
   const assignedSequenceRef = useRef(0)
   const paneApis = useRef(new Map<string, TerminalPaneHandle>())
   const tabStripRef = useRef<HTMLDivElement | null>(null)
+  const skipAutoFocusRef = useRef(false)
   const heightRef = useRef(height)
   const draggingRef = useRef(false)
 
@@ -799,9 +827,14 @@ export function TerminalPanel({
       }
       const focusIndex = tabIndexAfterClose(index, next.length)
       if (focusIndex < 0) return
+      skipAutoFocusRef.current = true
       requestAnimationFrame(() => {
         const tabsInStrip = tabStripRef.current?.querySelectorAll<HTMLElement>('[role="tab"]')
-        tabsInStrip?.[focusIndex]?.focus()
+        const target = tabsInStrip?.[focusIndex] ?? null
+        // A strip that no longer holds that tab must not leave the flag armed:
+        // the next activation would silently refuse the keyboard.
+        if (target) target.focus()
+        else skipAutoFocusRef.current = false
       })
     },
     [tabs, activeKey, assignedRequest, embedded, onRequestHandled, onClose]
@@ -991,6 +1024,7 @@ export function TerminalPanel({
                       ? (index + 1) % tabsDom.length
                       : (index - 1 + tabsDom.length) % tabsDom.length
               const nextTab = tabs[next]
+              skipAutoFocusRef.current = true
               if (nextTab) setActiveKey(nextTab.key)
               tabsDom[next]?.focus()
             }}
@@ -1018,6 +1052,9 @@ export function TerminalPanel({
                   tabIndex={tab.key === activeKey ? 0 : -1}
                   className="terminal__tab-main"
                   title={labelTitle}
+                  onPointerDown={() => {
+                    skipAutoFocusRef.current = false
+                  }}
                   onClick={() => setActiveKey(tab.key)}
                 >
                   <SquareTerminal size={18} className="terminal__tab-icon" />
@@ -1070,6 +1107,7 @@ export function TerminalPanel({
               request={tab.key === assignedRequest?.key ? assignedRequest.request : null}
               onRequestHandled={onRequestHandled}
               onLabel={(label) => setTabLabel(tab.key, label)}
+              skipAutoFocusRef={skipAutoFocusRef}
             />
           </div>
         ))}

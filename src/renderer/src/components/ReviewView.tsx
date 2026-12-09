@@ -445,8 +445,13 @@ export function ReviewView({
               <button
                 className="icon-btn"
                 onClick={() => {
-                  if (filterOpen) setFilter('')
-                  setFilterOpen((value) => !value)
+                  if (filterOpen) {
+                    setFilter('')
+                    setFilterOpen(false)
+                  } else {
+                    setFilesOpen(true)
+                    setFilterOpen(true)
+                  }
                 }}
                 aria-label={t('Filter the working tree')}
                 title={t('Filter the working tree')}

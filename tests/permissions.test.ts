@@ -244,13 +244,19 @@ test('the real extension serializes confirmations and blocks denied or aborted t
   assert.equal(JSON.parse(approvalMessages[0]).cwd, ctx.cwd, 'approval uses Pi’s current working directory')
   answers[0](true)
   assert.equal(await first, undefined)
-  assert.equal(Object.isFrozen(event), true)
-  assert.equal(Object.isFrozen(event.input), true)
-  assert.equal(Object.isFrozen(event.input.options), true)
+  // The event stays open (Pi and other extensions add fields to it), but its
+  // input cannot be swapped and every approved value is read-only. Freezing the
+  // objects outright is what used to break a bash call that gets a default
+  // timeout injected after approval.
+  assert.equal(Object.isFrozen(event), false, 'the tool event must stay extensible')
+  assert.equal(Object.isFrozen(event.input), false, 'the tool input must accept added fields')
+  assert.equal(Object.isFrozen(event.input.options), false)
   assert.equal(Reflect.set(event.input, 'path', 'outside.txt'), false)
   assert.equal(event.input.path, 'notes.txt', 'later hooks cannot change the approved operation')
   assert.equal(Reflect.set(event.input.options, 'encoding', 'binary'), false)
   assert.equal(Reflect.set(event, 'input', { path: 'outside.txt' }), false)
+  assert.equal(Reflect.set(event.input, 'timeout', 60), true, 'an added field is what a later hook needs')
+  assert.equal(event.input.timeout, 60)
   await new Promise<void>((resolve) => setImmediate(resolve))
   assert.equal(answers.length, 2)
   answers[1](false)
@@ -261,4 +267,113 @@ test('the real extension serializes confirmations and blocks denied or aborted t
   assert.equal(await call({ toolName: 'computer', input: { action: 'screenshot' } }, ctx), undefined)
   assert.equal(await call({ toolName: 'generate_image', input: { prompt: 'lighthouse' } }, ctx), undefined)
   assert.equal(answers.length, 2, 'Computer Use and image generation do not open another confirmation')
+})
+
+type ToolCallHandler = (event: { toolName: string; input: Record<string, unknown> }, ctx: unknown) => Promise<unknown> | unknown
+
+function loadApprovalExtension(): ToolCallHandler {
+  const source = permissionExtension('Approve this tool call')
+  assert.doesNotMatch(source, /Object\.freeze\(event\)/, 'the approval hook still freezes the tool event')
+  const factory = new Function(`${source.replace('export default', 'return')}`)() as (pi: unknown) => void
+  const handlers: ToolCallHandler[] = []
+  const pi = {
+    on: (name: string, handler: ToolCallHandler) => {
+      if (name === 'tool_call') handlers.push(handler)
+    },
+    getAllTools: () => [] as { name: string; sourceInfo?: { path?: string } }[],
+    ui: { setStatus: () => {} }
+  }
+  factory(pi)
+  assert.equal(handlers.length, 1, 'the extension did not register one tool_call hook')
+  return handlers[0]
+}
+
+/**
+ * A tool's input outlives the approval hook: Pi and other extensions add fields
+ * to it afterwards (a bash tool without a timeout gets one injected). Freezing
+ * it made that write throw — every bash call in the app failed with "Cannot add
+ * property timeout, object is not extensible" — while what the reader approved
+ * still has to stay unchangeable.
+ */
+test('an approved tool input can gain fields but cannot be rewritten', async () => {
+  const handler = loadApprovalExtension()
+  const event = {
+    toolName: 'bash',
+    input: { command: 'echo hi', nested: { path: 'notes.txt' } }
+  }
+  const ctx = { hasUI: true, cwd: process.cwd(), signal: undefined, ui: { confirm: async () => true } }
+  await handler(event, ctx)
+
+  // A later extension injects a default the model did not supply.
+  event.input.timeout = 60
+  assert.equal(event.input.timeout, 60, 'an added field did not survive')
+  event.input.nested.extra = true
+  assert.equal(event.input.nested.extra, true)
+
+  // The approved values themselves are fixed.
+  assert.equal(Object.getOwnPropertyDescriptor(event.input, 'command')?.writable, false)
+  assert.equal(Object.getOwnPropertyDescriptor(event.input.nested as object, 'path')?.writable, false)
+  assert.throws(() => {
+    event.input.command = 'rm -rf /'
+  }, 'an approved command could be rewritten')
+  assert.throws(() => {
+    ;(event.input.nested as { path: string }).path = 'elsewhere'
+  }, 'an approved nested value could be rewritten')
+})
+
+test('a denied tool call leaves its input alone', async () => {
+  const handler = loadApprovalExtension()
+  const event = { toolName: 'bash', input: { command: 'echo hi' } }
+  const ctx = { hasUI: true, cwd: process.cwd(), signal: undefined, ui: { confirm: async () => false } }
+  const answer = (await handler(event, ctx)) as { block?: boolean } | undefined
+  assert.equal(answer?.block, true)
+  event.input.timeout = 60
+  assert.equal(event.input.timeout, 60)
+  assert.equal(Object.getOwnPropertyDescriptor(event.input, 'command')?.writable, true)
+})
+
+test('an approved list can grow but its items cannot be rewritten', async () => {
+  const handler = loadApprovalExtension()
+  const event = {
+    toolName: 'read',
+    input: { path: 'notes.txt', paths: ['a.txt', 'b.txt'] }
+  }
+  const ctx = { hasUI: true, cwd: process.cwd(), signal: undefined, ui: { confirm: async () => true } }
+  await handler(event, ctx)
+
+  // A later hook appends a path this reader never saw: the list has to accept
+  // it, exactly as the input object accepts an injected field.
+  ;(event.input.paths as string[]).push('c.txt')
+  assert.deepEqual(event.input.paths, ['a.txt', 'b.txt', 'c.txt'])
+  assert.equal(Object.isFrozen(event.input.paths), false, 'the approved list was frozen outright')
+  // The items that were approved are still fixed.
+  assert.equal(Object.getOwnPropertyDescriptor(event.input.paths as string[], 0)?.writable, false)
+  assert.throws(() => {
+    ;(event.input.paths as string[])[0] = 'elsewhere.txt'
+  }, 'an approved list item could be rewritten')
+})
+
+test('an approval whose input cannot be protected refuses the call', async () => {
+  // An input that cannot be walked must not run: "allowed" is only a promise
+  // that the values the reader saw will not change afterwards. The proxy stays
+  // serialisable enough to quote in the dialog, but throws when the protection
+  // walks its own property descriptors — the hook refuses either way (the
+  // protect guard, or the outer catch), and the generated source keeps both.
+  const source = permissionExtension('Approve this tool call')
+  assert.match(
+    source,
+    /catch \{[\s\S]{0,200}?block: true, reason: 'The approved tool input could not be protected'/,
+    'a failure to protect no longer refuses the call'
+  )
+  const handler = loadApprovalExtension()
+  const hostile = new Proxy({ command: 'echo hi' }, {
+    getOwnPropertyDescriptor() {
+      throw new Error('unreadable input')
+    }
+  })
+  const event = { toolName: 'bash', input: hostile as Record<string, unknown> }
+  const ctx = { hasUI: true, cwd: process.cwd(), signal: undefined, ui: { confirm: async () => true } }
+  const answer = (await handler(event, ctx)) as { block?: boolean; reason?: string } | undefined
+  assert.equal(answer?.block, true, 'the call ran on an input the approval could not protect')
+  assert.match(answer?.reason ?? '', /could not be protected|did not approve/)
 })

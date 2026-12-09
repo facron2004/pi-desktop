@@ -460,6 +460,7 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
                 />
                 {query ? (
                   <button
+                    type="button"
                     className="icon-btn"
                     onClick={() => {
                       setQuery('')
@@ -474,6 +475,7 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
               </div>
               <div className="session-tree__nav">
                 <button
+                  type="button"
                   className="icon-btn"
                   onClick={() => jumpTip(-1)}
                   disabled={tips.length === 0}
@@ -483,6 +485,7 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
                   <ChevronUp size={14} />
                 </button>
                 <button
+                  type="button"
                   className="icon-btn"
                   onClick={() => jumpTip(1)}
                   disabled={tips.length === 0}
@@ -535,7 +538,19 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
               </button>
             </div>
           ) : !view.matched ? (
-            <div className="session-tree__state">{t('No entries match')}</div>
+            <div className="session-tree__state">
+              <span>{t('No entries match')}</span>
+              <button
+                type="button"
+                className="btn btn--sm session-tree__retry"
+                onClick={() => {
+                  setQuery('')
+                  filterRef.current?.focus()
+                }}
+              >
+                {t('Clear the filter')}
+              </button>
+            </div>
           ) : rows.length === 0 ? (
             <div className="session-tree__state">{t('This conversation has no messages yet.')}</div>
           ) : (

@@ -53,6 +53,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
   const [filter, setFilter] = useState('')
   /** Read the commit's side against the file on disk instead of its parent. */
   const [worktreeMode, setWorktreeMode] = useState(false)
+  const [copyingPatch, setCopyingPatch] = useState(false)
   const requestRef = useRef(0)
   const hashRef = useRef(currentHash)
   hashRef.current = currentHash
@@ -88,6 +89,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
     setOpen(null)
     setDiffs({})
     setFilter('')
+    setCopyingPatch(false)
     void load(currentHash)
   }, [currentHash, load])
 
@@ -189,14 +191,33 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
   }, [detail, showToast, t])
 
   const copyPatch = useCallback(async () => {
-    if (!detail) return
+    if (!detail || copyingPatch) return
+    setCopyingPatch(true)
     try {
-      await navigator.clipboard.writeText(detail.patch)
+      let patch = detail.patch
+      if (!patch && detail.files.length > 0 && typeof window.pi.git.commitPatch === 'function') {
+        const loaded = await window.pi.git.commitPatch(detail.hash)
+        if (!loaded) {
+          showToast(t('The commit could not be read.'), 'error')
+          return
+        }
+        patch = loaded.text
+        if (hashRef.current === currentHash) {
+          setDetail((previous) =>
+            previous && previous.hash === detail.hash
+              ? { ...previous, patch: loaded.text, truncated: loaded.truncated }
+              : previous
+          )
+        }
+      }
+      await navigator.clipboard.writeText(patch)
       showToast(t('The patch was copied'))
     } catch {
       showToast(t('The clipboard is not available'), 'error')
+    } finally {
+      setCopyingPatch(false)
     }
-  }, [detail, showToast, t])
+  }, [copyingPatch, currentHash, detail, showToast, t])
 
   const files = detail?.files ?? []
 
@@ -287,7 +308,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
               onClick={() => void copyPatch()}
               title={t('Copy the patch')}
               aria-label={t('Copy the patch')}
-              disabled={!detail}
+              disabled={!detail || copyingPatch}
             >
               <ClipboardCopy size={13} />
             </button>

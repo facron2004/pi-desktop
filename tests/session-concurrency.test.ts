@@ -37,9 +37,12 @@ const rekeyListeners = new Set<(change: RekeyPayload) => void>()
 const statusListeners = new Set<(payload: { ownerId: string; status: RuntimeStatus }) => void>()
 const queueListeners = new Set<(payload: RuntimeQueueEvent) => void>()
 const notificationListeners = new Set<(payload: { sessionKey: string; reply?: string }) => void>()
+const sessionChangedListeners = new Set<(payload: { file: string; name: string }) => void>()
 const emit = (payload: EventPayload) => eventListeners.forEach(handler => handler(payload))
 const rekey = (change: RekeyPayload) => rekeyListeners.forEach(handler => handler(change))
+const emitStatus = (payload: { ownerId: string; status: RuntimeStatus }) => statusListeners.forEach(handler => handler(payload))
 const emitQueue = (payload: RuntimeQueueEvent) => queueListeners.forEach(handler => handler(payload))
+const emitSessionChanged = (payload: { file: string; name: string }) => sessionChangedListeners.forEach(handler => handler(payload))
 function subscribe<T>(listeners: Set<T>, handler: T): () => void {
   listeners.add(handler)
   return () => { listeners.delete(handler) }
@@ -79,6 +82,8 @@ const bridge = {
   },
   sessions: {
     list: async () => [],
+    onChanged: (handler: (payload: { file: string; name: string }) => void) =>
+      subscribe(sessionChangedListeners, handler),
     exportHtml: async (_owner: string): Promise<SessionExportResult> => ({ cancelled: true }),
     exportMarkdown: async (owner: string, markdown: string): Promise<SessionExportResult> => {
       exportMarkdownCalls.push({ owner, markdown })
@@ -302,6 +307,60 @@ test('worktree submission sends its first prompt to the newly opened checkout', 
   assert.equal(useAppStore.getState().workspace?.path, target)
   assert.equal(ensureCalls.at(-1)?.cwd, target)
   assert.equal(calls.find(({ command }) => command === 'prompt')?.key, useAppStore.getState().draftId)
+})
+
+test('an interjection stands in the conversation while Pi holds it', async () => {
+  await useAppStore.getState().newChat()
+  const owner = useAppStore.getState().draftId!
+  const send = (event: PiEvent) => emit({ ownerId: owner, event })
+  send({ type: 'agent_start' })
+  send({ type: 'turn_start' })
+  const prompt = { role: 'user', content: 'Start the report', timestamp: 1 }
+  send({ type: 'message_start', message: prompt })
+  send({ type: 'message_end', message: prompt })
+  // The run is working and the reader interjects: Pi holds the message for the
+  // next step of the run it interrupted.
+  bridge.runtime.request = async (command, ...args) =>
+    command === 'prompt' ? { disposition: 'queued' } : originalRequest(command, ...args)
+  assert.equal(await useAppStore.getState().send('Add the failures first', []), true)
+
+  const users = () => useAppStore.getState().items.filter((item) => item.kind === 'user')
+  assert.equal(users().length, 2, 'the interjection is not in the conversation')
+  const held = users().at(-1)
+  assert.ok(held?.kind === 'user')
+  assert.equal(held.text, 'Add the failures first')
+  assert.equal(held.pending, true, 'the bubble claims a record Pi has not written yet')
+  // `steering` is what folds it into the turn it interrupted instead of opening
+  // a second round in the transcript.
+  assert.equal(held.steering, true, 'the interjection would read as a new turn')
+
+  // Pi reads it at the next step and echoes it: the standing bubble becomes the
+  // record instead of a second copy appearing beside it.
+  const interjection = { role: 'user', content: 'Add the failures first', timestamp: 2 }
+  send({ type: 'message_start', message: interjection })
+  assert.equal(users().length, 2, 'the echo made a second bubble')
+  const delivered = users().at(-1)
+  assert.ok(delivered?.kind === 'user')
+  assert.equal(delivered.pending, undefined)
+  assert.equal(delivered.steering, true)
+})
+
+test('an interjection the run never delivers leaves with it', async () => {
+  await useAppStore.getState().newChat()
+  const owner = useAppStore.getState().draftId!
+  const send = (event: PiEvent) => emit({ ownerId: owner, event })
+  send({ type: 'agent_start' })
+  send({ type: 'turn_start' })
+  send({ type: 'message_start', message: { role: 'user', content: 'Start the report', timestamp: 1 } })
+  bridge.runtime.request = async (command, ...args) =>
+    command === 'prompt' ? { disposition: 'queued' } : originalRequest(command, ...args)
+  assert.equal(await useAppStore.getState().send('Add the failures first', []), true)
+
+  // Stopped before Pi reached its next step: the queue it dropped goes with it.
+  send({ type: 'agent_settled', aborted: true })
+  const users = useAppStore.getState().threads[owner].items.filter((item) => item.kind === 'user')
+  assert.deepEqual(users.map((item) => item.kind === 'user' && item.text), ['Start the report'],
+    'a message the model never read stayed in the transcript')
 })
 
 test('a send stays with its draft when the view changes during startup', async () => {
@@ -1931,6 +1990,35 @@ test('a native notification reply continues its own conversation in the backgrou
   assert.equal(useAppStore.getState().activeSessionFile, background.file)
 })
 
+/**
+ * The folder queue's clear event can be missed — the queue drops an entry while
+ * the conversation is off screen, or the thread is rekeyed as the prompt lands.
+ * A prompt in the conversation is proof the wait is over, so the row must not
+ * keep saying it is waiting on another conversation.
+ */
+test('a prompt that lands in the thread clears a stale folder-queue wait', async () => {
+  const queued = session('cwd-wait-stale.jsonl')
+  await useAppStore.getState().selectSession(queued)
+  emitQueue({
+    ownerId: queued.file,
+    queued: true,
+    position: 1,
+    holderOwnerId: 'other.jsonl',
+    holderCwd: queued.cwd,
+    cwd: queued.cwd
+  })
+  assert.ok(useAppStore.getState().threads[queued.file]?.cwdWait, 'the wait was not recorded')
+
+  emit({
+    ownerId: queued.file,
+    event: {
+      type: 'message_start',
+      message: { role: 'user', content: [{ type: 'text', text: '已经开始了' }], timestamp: 10 }
+    }
+  })
+  await tick()
+  assert.equal(useAppStore.getState().threads[queued.file]?.cwdWait, undefined, 'a started prompt left the row waiting')
+})
 test('fork rekey creates a fresh transcript while keeping the parent intact', async () => {
   await useAppStore.getState().selectSession(session('fork-parent.jsonl'))
   emit({ ownerId: 'fork-parent.jsonl', event: { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'parent msg' }], timestamp: 1 } } })
@@ -2519,4 +2607,82 @@ test('a toast holds while it has attention and resumes its clock on release', as
   assert.equal(useAppStore.getState().toast?.text, 'Hold me')
   t.mock.timers.tick(1)
   assert.equal(useAppStore.getState().toast, undefined)
+})
+
+test('non-zero exit preserves diagnostic error, selectSession revives settled dead status, and restartSession reboots runtime', async () => {
+  await useAppStore.getState().selectSession(session('crash-a.jsonl'))
+  emitStatus({ ownerId: 'crash-a.jsonl', status: { phase: 'stopped', cwd: '', error: 'Pi exited with code 1' } })
+
+  let state = useAppStore.getState()
+  assert.equal(state.status.phase, 'stopped')
+  assert.equal(state.transport, 'disconnected')
+  assert.equal(state.error, 'Pi exited with code 1')
+
+  // Switching away and returning revives settled dead runtime status for cold compose while keeping diagnostic visibility.
+  await useAppStore.getState().selectSession(session('other-b.jsonl'))
+  await useAppStore.getState().selectSession(session('crash-a.jsonl'))
+  state = useAppStore.getState()
+  assert.equal(state.status.phase, 'ready')
+  assert.equal(state.transport, 'connected')
+  assert.equal(state.error, 'Pi exited with code 1')
+
+  // Simulate another unexpected stop, then recover explicitly via restartSession.
+  emitStatus({ ownerId: 'crash-a.jsonl', status: { phase: 'stopped', cwd: '', error: 'Segmentation fault' } })
+  ensureCalls.length = 0
+  await useAppStore.getState().restartSession('crash-a.jsonl')
+  state = useAppStore.getState()
+  assert.equal(ensureCalls.length, 1)
+  assert.equal(ensureCalls[0]?.sessionKey, 'crash-a.jsonl')
+  assert.equal(ensureCalls[0]?.trace?.sourceAction, 'manual-restart')
+  assert.equal(state.error, undefined)
+  assert.equal(state.status.phase, 'ready')
+  assert.equal(state.transport, 'connected')
+})
+
+test('session renames use incremental list deltas and concurrent incremental refreshes preserve all changed keys', async () => {
+  const originalList = bridge.sessions.list
+  const listCalls: Array<unknown> = []
+  const gate = Promise.withResolvers<void>()
+  let holdFirstDelta = false
+  try {
+    const rowA = session('A.jsonl')
+    const rowB = session('B.jsonl')
+    useAppStore.setState({ sessions: [rowA, rowB] })
+    await useAppStore.getState().selectSession(rowA)
+
+    bridge.sessions.list = (async (_cwd?: string, options?: { changed?: string[]; delta?: boolean }) => {
+      listCalls.push(options ?? null)
+      if (holdFirstDelta && options?.changed?.includes('A.jsonl')) {
+        await gate.promise
+      }
+      if (options?.delta) {
+        const changed = (options.changed ?? []).map((file) => session(file))
+        return { changed, removed: [], total: 2 }
+      }
+      return [rowA, rowB]
+    }) as typeof bridge.sessions.list
+
+    emitSessionChanged({ file: 'A.jsonl', name: 'Renamed A' })
+    await tick()
+    emit({ ownerId: 'A.jsonl', event: { type: 'session_info_changed', name: 'Renamed A 2' } })
+    await tick()
+
+    assert.equal(listCalls.length >= 2, true)
+    assert.deepEqual(listCalls[0], { changed: ['A.jsonl'], delta: true })
+    assert.deepEqual(listCalls[1], { changed: ['A.jsonl'], delta: true })
+
+    listCalls.length = 0
+    holdFirstDelta = true
+    const first = useAppStore.getState().refreshSessions({ incremental: true, changed: ['A.jsonl'] })
+    const second = useAppStore.getState().refreshSessions({ incremental: true, changed: ['B.jsonl'] })
+    assert.equal(listCalls.length, 1)
+    gate.resolve()
+    await Promise.all([first, second])
+    assert.deepEqual(listCalls, [
+      { changed: ['A.jsonl'], delta: true },
+      { changed: ['B.jsonl'], delta: true }
+    ])
+  } finally {
+    bridge.sessions.list = originalList
+  }
 })

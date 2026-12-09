@@ -757,8 +757,10 @@ export default function App() {
    * bindings or macOS/Windows modifier keys.
    */
   const searchConversation = useCallback(() => {
-    window.dispatchEvent(new CustomEvent('pi:search-conversation'))
-  }, [])
+    if (useAppStore.getState().deskPage === 'settings') return
+    if (useAppStore.getState().deskPage) setDeskPage(null)
+    requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('pi:search-conversation')))
+  }, [setDeskPage])
   const closeChanges = useCallback(() => {
     // A close the reader aimed at (the panel's own X, Escape, its last page, the
     // chord that opened it) removes the control that held the keyboard, and the
@@ -988,7 +990,9 @@ export default function App() {
       togglePanel: togglePanelFromCorner,
       railOpen: effectiveTaskRailOpen,
       railAvailable: hasItems && !deskPage,
-      toggleRail: toggleTaskPanel
+      toggleRail: toggleTaskPanel,
+      conversationAvailable: deskPage !== 'settings',
+      renameAvailable: !deskPage && !subagentSelection
     }),
     [
       sidebarOpen,
@@ -1003,6 +1007,7 @@ export default function App() {
       effectiveTaskRailOpen,
       hasItems,
       deskPage,
+      subagentSelection,
       toggleTaskPanel
     ]
   )
@@ -1037,10 +1042,15 @@ export default function App() {
 
   const canRename = Boolean(hasItems || activeSessionFile || sessionName)
 
+  useEffect(() => {
+    if (deskPage || subagentSelection) setRenaming(false)
+  }, [deskPage, subagentSelection])
+
   const startRename = useCallback(() => {
+    if (deskPage || subagentSelection || !(hasItems || activeSessionFile || sessionName)) return
     setDraft(sessionName || conversationTitle || '')
     setRenaming(true)
-  }, [sessionName, conversationTitle])
+  }, [deskPage, subagentSelection, hasItems, activeSessionFile, sessionName, conversationTitle])
 
   const handleSaveRename = useCallback(() => {
     setRenaming(false)
@@ -1628,14 +1638,18 @@ export default function App() {
           openMarketplace()
           break
         case 'session-tree':
-          if (useAppStore.getState().items.length > 0) handleOpenSessionTree()
+          if (useAppStore.getState().deskPage !== 'settings' && useAppStore.getState().items.length > 0) {
+            handleOpenSessionTree()
+          }
           break
         case 'search-conversation':
-          if (useAppStore.getState().items.length > 0) searchConversation()
+          if (useAppStore.getState().deskPage !== 'settings' && useAppStore.getState().items.length > 0) {
+            searchConversation()
+          }
           break
         case 'compact': {
           const current = useAppStore.getState()
-          if (current.items.length > 0 && current.status.phase === 'ready' && !current.run.compaction) {
+          if (current.deskPage !== 'settings' && current.items.length > 0 && current.status.phase === 'ready' && !current.run.compaction) {
             handleCompact()
           }
           break
@@ -1831,7 +1845,7 @@ export default function App() {
                 far end of the bar with the window controls. */}
             {!deskPage && hasItems ? (
               <Popover
-                align="right"
+                align="left"
                 width={220}
                 renderTrigger={({ open, toggle }) => (
                   <button
@@ -1849,18 +1863,20 @@ export default function App() {
               >
                 {(close) => (
                   <div role="menu" aria-label={t('More actions')}>
-                    <button
-                      className="popover__item"
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        close()
-                        startRename()
-                      }}
-                    >
-                      <Pencil size={15} />
-                      {t('Rename conversation')}
-                    </button>
+                    {!subagentSelection ? (
+                      <button
+                        className="popover__item"
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          close()
+                          startRename()
+                        }}
+                      >
+                        <Pencil size={15} />
+                        {t('Rename conversation')}
+                      </button>
+                    ) : null}
                     <button
                       className="popover__item"
                       type="button"

@@ -633,6 +633,26 @@
 
 .m-dialog-card__option:active { background: var(--m-accent-soft); border-color: var(--m-accent); }
 .m-dialog-card__option:disabled { opacity: 0.55; }
+
+/* The advised choice: the row reads as the choice, and a tag says why it is
+   listed first. The marker is not part of the words. */
+.m-dialog-card__option[data-recommended] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--m-sp-3);
+}
+
+.m-dialog-card__option-label {
+  min-width: 0;
+}
+
+.m-dialog-card__option-rec {
+  flex: 0 0 auto;
+  color: var(--m-text-dim);
+  font-size: var(--m-fs-caption);
+  white-space: nowrap;
+}
 .m-dialog-card__option--muted { color: var(--m-text-dim); }
 
 .m-dialog-card__form { margin-top: var(--m-sp-3); }

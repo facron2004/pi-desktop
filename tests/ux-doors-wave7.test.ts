@@ -147,3 +147,22 @@ test('Launcher copy-project-path confirms with toast, gates invisible settings t
     assert.ok(app.includes(menuCase), `App onMenuAction missing ${menuCase}`)
   }
 })
+
+test('Wave 4 titlebar More actions alignment, rename guards, and Settings/Launcher thread gating hold', () => {
+  const app = read('src/renderer/src/App.tsx')
+  const css = read('src/renderer/src/styles/global.css')
+  const menuBar = read('src/renderer/src/components/AppMenuBar.tsx')
+  const launcher = read('src/renderer/src/components/Launcher.tsx')
+
+  assert.match(css, /\.titlebar__identity > \.popover-wrap \{\s*flex: 0 0 auto;/)
+  assert.match(app, /<Popover\s+align="left"\s+width=\{220\}/)
+  assert.match(app, /if \(deskPage \|\| subagentSelection\) setRenaming\(false\)/)
+  assert.match(app, /if \(deskPage \|\| subagentSelection \|\| !\(hasItems \|\| activeSessionFile \|\| sessionName\)\) return/)
+  assert.match(app, /\{!subagentSelection \? \(\s*<button[\s\S]{0,500}?t\('Rename conversation'\)/)
+  assert.match(app, /conversationAvailable:\s*deskPage !== 'settings'/)
+  assert.match(app, /renameAvailable:\s*!deskPage && !subagentSelection/)
+
+  assert.doesNotMatch(menuBar, /Open project folder/)
+  assert.match(menuBar, /label: t\('Search conversation'\),[\s\S]{0,120}?disabled: !hasItems \|\| settingsOpen/)
+  assert.match(launcher, /if \(action\.id === 'rename'\) return hasMessages && shell\.renameAvailable !== false/)
+})

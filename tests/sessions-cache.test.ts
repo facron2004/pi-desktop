@@ -4090,3 +4090,145 @@ test('a session folder that is a link keeps the full gate and is not listed', as
     'a folder link must keep the full check'
   )
 })
+
+test('readSessionConversation caches unchanged sessions over 16 MB and readToolOutputs scans tail-first with head fallback', async (t) => {
+  clearSessionCache()
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-large-cache-tool-'))
+  const root = path.join(parent, 'sessions')
+  const project = path.join(parent, 'project')
+  const workspace = path.join(root, encodeWorkspaceDir(project))
+  t.after(() => {
+    clearSessionCache()
+    rmSync(parent, { recursive: true, force: true })
+  })
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(project, { recursive: true })
+
+  // 17 MB on disk due to an inactive branch; active branch is compact -> must hit sessionMessagesCache.
+  const largeFile = path.join(workspace, 'over-16mb.jsonl')
+  const deadBranchPayload = 'z'.repeat(17 * 1024 * 1024)
+  writeFileSync(
+    largeFile,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'large-cache', cwd: project }),
+      JSON.stringify({
+        type: 'message',
+        id: 'dead-u',
+        parentId: null,
+        message: { role: 'user', content: deadBranchPayload, timestamp: 1 }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'live-u',
+        parentId: null,
+        message: { role: 'user', content: 'active question', timestamp: 2 }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'live-a',
+        parentId: 'live-u',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'active answer' }], timestamp: 3 }
+      })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+  const readsBefore = getSessionConversationCacheStats().reads
+  const firstRead = await readSessionConversation(largeFile)
+  assert.equal(firstRead.messages.length, 2)
+  assert.equal(getSessionConversationCacheStats().reads - readsBefore, 1)
+  const secondRead = await readSessionConversation(largeFile)
+  assert.equal(getSessionConversationCacheStats().reads - readsBefore, 1, 'unchanged >16MB file must hit cache')
+  assert.strictEqual(secondRead.messages, firstRead.messages)
+
+  // Tail-first readToolOutputs on a >4 MB file finds both tail-only and head fallback tool calls cleanly.
+  const toolFile = path.join(workspace, 'tail-tools.jsonl')
+  const spacer = 'p'.repeat(4_600_000)
+  writeFileSync(
+    toolFile,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'tail-tools', cwd: project }),
+      JSON.stringify({
+        type: 'message',
+        id: 'tr-early',
+        parentId: null,
+        message: { role: 'toolResult', toolCallId: 'call-early', toolName: 'read', content: [{ type: 'text', text: 'early-output' }] }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'spacer-msg',
+        parentId: 'tr-early',
+        message: { role: 'assistant', content: [{ type: 'text', text: spacer }], timestamp: 4 }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'tr-late',
+        parentId: 'spacer-msg',
+        message: { role: 'toolResult', toolCallId: 'call-late', toolName: 'read', content: [{ type: 'text', text: 'late-output' }] }
+      })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+  const scansStart = getToolOutputStats().scans
+  const tailOnly = await readToolOutputs(toolFile, ['call-late'], [root])
+  assert.equal(getToolOutputStats().scans - scansStart, 1)
+  assert.equal(tailOnly['call-late']?.text, 'late-output')
+
+  const headFallback = await readToolOutputs(toolFile, ['call-early', 'call-late'], [root])
+  // Counted per physical pass: the tail window found `call-late` but not the
+  // early one, so this batch read the file twice (the number the perf gate
+  // holds to "one pass per batch").
+  assert.equal(getToolOutputStats().scans - scansStart, 3)
+  assert.equal(headFallback['call-early']?.text, 'early-output')
+  assert.equal(headFallback['call-late']?.text, 'late-output')
+})
+
+/**
+ * A conversation's cost is measured where its bytes actually are.
+ *
+ * A subagent result keeps its child transcript at `details.results[].messages`,
+ * five containers deep — the part AGENTS.md names as most of a reopened
+ * conversation's payload. A depth-capped estimate counted it as 64 bytes, so
+ * the cache held conversation after conversation it believed were tiny.
+ */
+test('the conversation cache measures a deep child transcript', async (t) => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'pi-session-deep-cache-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+  const file = path.join(workspace, 'deep.jsonl')
+  const childText = 'c'.repeat(4000)
+  const childMessages = Array.from({ length: 60 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    content: [{ type: 'text', text: `${index}:${childText}` }]
+  }))
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'deep', cwd: workspace }),
+      JSON.stringify({
+        type: 'message',
+        id: 'child-result',
+        parentId: null,
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call-child',
+          toolName: 'subagent',
+          content: [{ type: 'text', text: 'child finished' }],
+          details: { results: [{ messages: childMessages }] }
+        }
+      })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+  clearSessionCache()
+  const before = getSessionConversationCacheStats()
+  const read = await readSessionConversation(file)
+  assert.equal(read.messages.length, 1)
+  const after = getSessionConversationCacheStats()
+  assert.equal(after.entries, 1)
+  // The 240 KB child transcript is below the depth cut it used to disappear
+  // behind, so the accounting has to see at least its own text.
+  const childBytes = childMessages.reduce((total, message) => total + String(message.content[0]?.text ?? '').length, 0)
+  assert.ok(
+    after.bytes - before.bytes >= childBytes,
+    `the cache counted ${after.bytes - before.bytes} bytes for a ${childBytes}-byte child transcript`
+  )
+})

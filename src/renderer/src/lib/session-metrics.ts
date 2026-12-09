@@ -136,6 +136,8 @@ interface ItemsDigest {
   previousUserOrdinal: number | undefined
   userTimestampCounts: Map<number, number>
   transcriptTurnCount: number
+  /** User messages that were interjections, folded into the turn they hit. */
+  steeringTurnCount: number
   toolItemCount: number
   knownToolTimeMs: number
   timedToolCalls: number
@@ -178,6 +180,7 @@ function summarizeItems(
   let previousUserOrdinal: number | undefined
   const userTimestampCounts = new Map<number, number>()
   let transcriptTurnCount = 0
+  let steeringTurnCount = 0
   let toolItemCount = 0
   let knownToolTimeMs = 0
   let timedToolCalls = 0
@@ -194,6 +197,24 @@ function summarizeItems(
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
     if (item.kind === 'user') {
+      // An interjection is the reader's words handed to the run already going:
+      // it continues the turn above it (the transcript folds it in, see
+      // `lib/turns.ts`), so it is not another round and it does not close the
+      // previous turn's output accounting either. Only the timestamp is kept,
+      // so a hydrated row can still be identified against a repeated send.
+      //
+      // Only a **delivered** interjection counts: while Pi still holds it
+      // (`pending`), it is not in its session yet, so `stats.userMessages` does
+      // not include it either — subtracting it there would print "0 rounds"
+      // under a first turn that is running.
+      if (item.steering) {
+        // Only a delivered interjection is subtracted from Pi's own total: a
+        // held one (`pending`) is not in its session yet and is not counted
+        // there either. Neither kind is a round of its own.
+        if (!item.pending) steeringTurnCount += 1
+        userTimestampCounts.set(item.timestamp, (userTimestampCounts.get(item.timestamp) ?? 0) + 1)
+        continue
+      }
       if (lastUserIndex >= 0) {
         previousTurnOutput = currentTurnMissingOutput ? 0 : currentTurnCompletedOutput
       }
@@ -274,6 +295,7 @@ function summarizeItems(
     previousUserOrdinal,
     userTimestampCounts,
     transcriptTurnCount,
+    steeringTurnCount,
     toolItemCount,
     knownToolTimeMs,
     timedToolCalls,
@@ -313,6 +335,7 @@ export function sessionMetrics(
     previousUserOrdinal,
     userTimestampCounts,
     transcriptTurnCount,
+    steeringTurnCount,
     toolItemCount,
     knownToolTimeMs,
     timedToolCalls,
@@ -352,7 +375,15 @@ export function sessionMetrics(
   const hitBase = cacheReadTokens + inputTokens + cacheWriteTokens
   const cacheHitPercent = hitBase > 0 ? round((cacheReadTokens / hitBase) * 100) : null
 
-  const turnCount = stats?.userMessages ?? transcriptTurnCount
+  // A round is a prompt the reader wrote, not every user message: an
+  // interjection is handed to the run it interrupted and the transcript folds it
+  // into that turn, so it must not read as a second round. Pi's own total counts
+  // it as a user message, which is why the visible build subtracts the
+  // interjections it can see. (A transcript loaded from the middle of a long
+  // session cannot see the older ones; the count is then at most high by those.)
+  const turnCount = stats?.userMessages !== undefined
+    ? Math.max(0, stats.userMessages - steeringTurnCount)
+    : transcriptTurnCount
   const stepCount = stats?.toolCalls ?? toolItemCount
   const toolTimeMs = stepCount === 0 && toolItemCount === 0
     ? 0

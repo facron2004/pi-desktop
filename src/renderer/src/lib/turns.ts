@@ -39,6 +39,17 @@ export interface TurnRoundMetadata {
   timestampCounts: ReadonlyMap<number, number>
 }
 
+/**
+ * Whether a turn is a Goal Mode round from its own items (continuation break
+ * or `desktop_goal_finish` tool call), independent of live `agentMode`.
+ */
+export function isGoalTurn(turn: Turn): boolean {
+  return (
+    Boolean(turn.roundBreak) ||
+    turn.tools.some((tool) => tool.toolName === 'desktop_goal_finish')
+  )
+}
+
 /** Sum a turn only when every assistant request reported token usage. */
 export function usageForTurn(turn: Turn): Usage | undefined {
   if (turn.assistants.length === 0 || turn.assistants.some((assistant) => !assistant.usage)) {

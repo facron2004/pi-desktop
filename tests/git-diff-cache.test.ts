@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'no
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { getGitStats, readFileDiff } from '../src/main/git'
+import { getGitStats, readCommitDetail, readCommitFileDiff, readCommitPatch, readFileDiff } from '../src/main/git'
 
 /**
  * A file's worktree diff is kept while HEAD, the index and the file are unchanged.
@@ -89,6 +89,49 @@ test('a file diff is read once, and an edit or a stage reads it again', async ()
     const afterCommit = await readCost(() => readFileDiff(root, file))
     assert.ok(afterCommit.spawns > 0, 'a commit did not invalidate the reading')
     assert.ok(afterCommit.value.newText.includes('six'))
+  } finally {
+    cleanup()
+  }
+})
+
+test('commit metadata skips eager patch generation, loads commit patches lazily, and coalesces concurrent commit reads', async () => {
+  const { root, git, cleanup } = fixture()
+  try {
+    const file = path.join(root, 'tracked.txt')
+    writeFileSync(file, 'one\ntwo\nthree\nfour\n')
+    git('add', 'tracked.txt')
+    git('commit', '-qm', 'second')
+    const hash = git('rev-parse', 'HEAD').trim()
+
+    const beforeDetail = await readCost(() =>
+      Promise.all([
+        readCommitDetail(root, hash, { includePatch: false }),
+        readCommitDetail(root, hash, { includePatch: false })
+      ])
+    )
+    assert.equal(beforeDetail.spawns, 2, 'includePatch: false runs 2 git show spawns shared by concurrent callers')
+    assert.equal(beforeDetail.value[0]?.patch, '')
+    assert.deepEqual(beforeDetail.value[0], beforeDetail.value[1])
+    assert.equal(beforeDetail.value[0]?.files[0]?.path, 'tracked.txt')
+
+    const firstPatch = await readCost(() =>
+      Promise.all([readCommitPatch(root, hash), readCommitPatch(root, hash)])
+    )
+    assert.equal(firstPatch.spawns, 1, 'lazy commit patch coalesces concurrent callers into 1 spawn')
+    assert.match(firstPatch.value[0]?.text ?? '', /\+four/)
+
+    const cachedPatch = await readCost(() => readCommitPatch(root, hash))
+    assert.equal(cachedPatch.spawns, 0, 'repeated commit patch hits commitCache')
+    assert.equal(cachedPatch.value?.text, firstPatch.value[0]?.text)
+
+    const concurrentFileDiff = await readCost(() =>
+      Promise.all([
+        readCommitFileDiff(root, hash, 'tracked.txt'),
+        readCommitFileDiff(root, hash, 'tracked.txt')
+      ])
+    )
+    assert.equal(concurrentFileDiff.spawns, 4, 'concurrent readCommitFileDiff calls coalesce into one read')
+    assert.equal(concurrentFileDiff.value[0]?.newText, 'one\ntwo\nthree\nfour\n')
   } finally {
     cleanup()
   }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Type } from 'typebox'
 import { AGENT_MODES } from '@shared/types'
 import {
+  ANSWER_SUMMARY_GUIDELINE,
   PROGRESS_COMMENTARY_GUIDELINE,
   taskModesExtension,
   type TaskModeSeed
@@ -255,6 +256,39 @@ test('a user question takes an answer written in the reader’s own words', asyn
   })
   assert.match(result.content[0].text, /The user answered: Just the auth module, skip the fixtures/)
   assert.equal(result.terminate, undefined)
+})
+
+test('a question carries the recommendation without letting it into the answer', async () => {
+  // Pi's select hands the client bare strings, so the model says which choice
+  // it advises by ending that label with "(Recommended)". The card draws the
+  // marker as a tag, and everything the agent gets back is the clean choice —
+  // the transcript and the model's next turn must not read "… (Recommended)"
+  // as if the reader had typed it.
+  const f = fixture()
+  f.emit('session_start')
+  const question = 'Which scope should the plan cover?'
+  const offered = ['Whole workspace (Recommended)', 'Current module']
+  f.select('Whole workspace (Recommended)')
+  const result = await f.askUser(question, offered)
+  assert.deepEqual(f.selections, [{ question, options: offered, signal: undefined }])
+  assert.deepEqual(result.details, {
+    question,
+    options: ['Whole workspace', 'Current module'],
+    answer: 'Whole workspace',
+    recommended: 'Whole workspace'
+  })
+  assert.equal(result.content[0].text, 'The user selected: Whole workspace')
+  // Two choices that differ only by the marker are one choice.
+  await assert.rejects(() => f.askUser('Which?', ['A (Recommended)', ' A ']), /distinct/i)
+})
+
+test('the question tool says where the recommendation goes and how the exchange closes', () => {
+  const f = fixture()
+  const guidelines = f.toolGuidelines('desktop_ask_user').join('\n')
+  assert.match(guidelines, /\(Recommended\)/, 'the model is never told how to mark the choice it advises')
+  assert.match(guidelines, /first/i, 'the recommendation is not asked for first')
+  assert.match(guidelines, /own words/i, 'the model is not told the card already takes a typed answer')
+  assert.match(guidelines, /one line/i, 'nothing asks the reply after an answer to open with the decision')
 })
 
 test('a user question holds the other tool calls and duplicate questions in its batch', async () => {  const f = fixture()
@@ -1569,14 +1603,24 @@ test('every mode carries the visible step-commentary guideline without duplicati
 
   const promptGuidelines: string[] = []
   assert.equal(f.emit('before_agent_start', { systemPromptOptions: { promptGuidelines } }), undefined)
-  assert.deepEqual(promptGuidelines, [PROGRESS_COMMENTARY_GUIDELINE])
+  assert.deepEqual(promptGuidelines, [PROGRESS_COMMENTARY_GUIDELINE, ANSWER_SUMMARY_GUIDELINE])
 
   await f.modeCommand('plan')
   const planEvent = f.emit('before_agent_start', { systemPromptOptions: { promptGuidelines } }) as {
     message: { customType: string }
   }
   assert.equal(planEvent.message.customType, 'desktop-plan-context')
-  assert.deepEqual(promptGuidelines, [PROGRESS_COMMENTARY_GUIDELINE])
+  // A second turn adds neither guideline a second time.
+  assert.deepEqual(promptGuidelines, [PROGRESS_COMMENTARY_GUIDELINE, ANSWER_SUMMARY_GUIDELINE])
+})
+
+test('a settled turn is asked to close on its conclusion, not on its steps', () => {
+  // Codex's own logs: of 95 settled answers every one opens with the object and
+  // the change already made, 90 carry the evidence, and the last paragraph
+  // names what is not verified (docs/research/codex-ask-user.md §5).
+  assert.match(ANSWER_SUMMARY_GUIDELINE, /first line says what is now true/i, 'the conclusion is not asked for first')
+  assert.match(ANSWER_SUMMARY_GUIDELINE, /not verified/i, 'nothing asks the answer to name what is still open')
+  assert.match(ANSWER_SUMMARY_GUIDELINE, /do not replay the tool steps/i, 'the guideline does not forbid replaying the steps')
 })
 
 

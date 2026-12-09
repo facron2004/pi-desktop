@@ -14,11 +14,18 @@ import { isPathWithin } from './workspace-files'
 
 const MAX_COLS = 500
 const MAX_ROWS = 300
+const OUTPUT_BATCH_MS = 8
 const OUTPUT_HIGH_WATER_BYTES = 256 * 1024
 const OUTPUT_LOW_WATER_BYTES = 64 * 1024
+const OUTPUT_BATCH_FLUSH_BYTES = OUTPUT_LOW_WATER_BYTES
 const OUTPUT_HIGH_WATER_CHUNKS = 1024
 const OUTPUT_LOW_WATER_CHUNKS = 256
 const TERMINAL_TREE_KILL_TIMEOUT_MS = 5_000
+
+interface PendingOutputBatch {
+  bytes: number
+  chunks: number
+}
 
 interface Session {
   process: pty.IPty
@@ -26,8 +33,12 @@ interface Session {
   realCwd: string
   shell: string
   nextOutputSequence: number
-  pendingOutput: Map<number, number>
+  pendingOutput: Map<number, PendingOutputBatch>
   pendingOutputBytes: number
+  pendingOutputChunks: number
+  queuedOutput: string[]
+  queuedOutputBytes: number
+  queuedOutputTimer?: ReturnType<typeof setTimeout>
   outputPaused: boolean
   closing: boolean
 }
@@ -114,22 +125,48 @@ export class TerminalManager {
       nextOutputSequence: 0,
       pendingOutput: new Map(),
       pendingOutputBytes: 0,
+      pendingOutputChunks: 0,
+      queuedOutput: [],
+      queuedOutputBytes: 0,
       outputPaused: false,
       closing: false
     }
     this.sessions.set(id, session)
 
-    processHandle.onData((data) => {
-      if (session.closing || this.sessions.get(id) !== session) return
+    const flushQueued = (): void => {
+      if (session.queuedOutputTimer !== undefined) {
+        clearTimeout(session.queuedOutputTimer)
+        session.queuedOutputTimer = undefined
+      }
+      if (session.queuedOutput.length === 0) return
+      if (session.closing || this.sessions.get(id) !== session) {
+        session.queuedOutput = []
+        session.queuedOutputBytes = 0
+        return
+      }
+      const chunks = session.queuedOutput.length
+      const bytes = session.queuedOutputBytes
+      const data = chunks === 1 ? session.queuedOutput[0] : session.queuedOutput.join('')
+      session.queuedOutput = []
+      session.queuedOutputBytes = 0
       const sequence = ++session.nextOutputSequence
-      const bytes = Buffer.byteLength(data, 'utf8')
-      session.pendingOutput.set(sequence, bytes)
+      session.pendingOutput.set(sequence, { bytes, chunks })
       session.pendingOutputBytes += bytes
+      session.pendingOutputChunks += chunks
       this.send('terminal:data', { id, data, sequence })
+    }
+
+    processHandle.onData((data) => {
+      if (session.closing || this.sessions.get(id) !== session || !data) return
+      const bytes = Buffer.byteLength(data, 'utf8')
+      session.queuedOutput.push(data)
+      session.queuedOutputBytes += bytes
+
+      const totalBytes = session.pendingOutputBytes + session.queuedOutputBytes
+      const totalChunks = session.pendingOutputChunks + session.queuedOutput.length
       if (
         !session.outputPaused &&
-        (session.pendingOutputBytes >= OUTPUT_HIGH_WATER_BYTES ||
-          session.pendingOutput.size >= OUTPUT_HIGH_WATER_CHUNKS)
+        (totalBytes >= OUTPUT_HIGH_WATER_BYTES || totalChunks >= OUTPUT_HIGH_WATER_CHUNKS)
       ) {
         session.outputPaused = true
         try {
@@ -138,13 +175,37 @@ export class TerminalManager {
           session.outputPaused = false
         }
       }
+
+      if (session.queuedOutputBytes >= OUTPUT_BATCH_FLUSH_BYTES) {
+        flushQueued()
+      } else if (session.queuedOutputTimer === undefined) {
+        session.queuedOutputTimer = setTimeout(() => {
+          session.queuedOutputTimer = undefined
+          flushQueued()
+        }, OUTPUT_BATCH_MS)
+        session.queuedOutputTimer.unref?.()
+      }
     })
     processHandle.onExit(({ exitCode, signal }) => {
+      if (!session.closing && this.sessions.get(id) === session) {
+        flushQueued()
+      } else {
+        this.clearQueuedOutput(session)
+      }
       this.sessions.delete(id)
       this.send('terminal:exit', { id, exitCode, signal })
     })
 
     return { id, pid: processHandle.pid, shell: shell.label, cwd }
+  }
+
+  private clearQueuedOutput(session: Session): void {
+    if (session.queuedOutputTimer !== undefined) {
+      clearTimeout(session.queuedOutputTimer)
+      session.queuedOutputTimer = undefined
+    }
+    session.queuedOutput = []
+    session.queuedOutputBytes = 0
   }
 
   write(id: string, data: string): boolean {
@@ -161,14 +222,15 @@ export class TerminalManager {
   acknowledgeOutput(id: string, sequence: number): void {
     const session = this.sessions.get(id)
     if (!session || session.closing) return
-    const bytes = session.pendingOutput.get(sequence)
-    if (bytes === undefined) return
+    const batch = session.pendingOutput.get(sequence)
+    if (batch === undefined) return
     session.pendingOutput.delete(sequence)
-    session.pendingOutputBytes -= bytes
+    session.pendingOutputBytes -= batch.bytes
+    session.pendingOutputChunks -= batch.chunks
     if (
       session.outputPaused &&
-      session.pendingOutputBytes <= OUTPUT_LOW_WATER_BYTES &&
-      session.pendingOutput.size <= OUTPUT_LOW_WATER_CHUNKS
+      session.pendingOutputBytes + session.queuedOutputBytes <= OUTPUT_LOW_WATER_BYTES &&
+      session.pendingOutputChunks + session.queuedOutput.length <= OUTPUT_LOW_WATER_CHUNKS
     ) {
       session.outputPaused = false
       try {
@@ -195,6 +257,7 @@ export class TerminalManager {
     const session = this.sessions.get(id)
     if (!session) return Promise.resolve()
     session.closing = true
+    this.clearQueuedOutput(session)
     const stopTask = Promise.resolve().then(async () => {
       const pid = session.process.pid
       // Close the tree while its shell still exists. ConPTY's own cleanup

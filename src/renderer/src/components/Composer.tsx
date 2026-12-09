@@ -8,6 +8,7 @@ import {
   Loader2,
   Network,
   Plus,
+  RotateCcw,
   Sparkles,
   Square,
   Trash2,
@@ -329,6 +330,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   // session of its own, instead of reaching into whichever chat is displayed.
   const draftKeyOrNothing = draftKey || (isMainSurface ? undefined : '')
   const submitComposerDraft = useAppStore((state) => state.submitComposerDraft)
+  const restartSession = useAppStore((state) => state.restartSession)
   const stop = useAppStore((state) => state.stop)
   const stopSession = useAppStore((state) => state.stopSession)
   const isStreaming = slice.isStreaming
@@ -416,6 +418,9 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   // so a second click cannot race the first one's restore.
   const [clearingQueue, setClearingQueue] = useState(false)
   const [discardQueueOpen, setDiscardQueueOpen] = useState(false)
+  // A restart is in flight: the button stays on screen (disabled) until the
+  // process answers, so a keyboard user does not lose their place mid-press.
+  const [restartingPi, setRestartingPi] = useState(false)
 
   const draft = draftKey ? draftEntry : fallbackDraft
   const text = draft?.text ?? ''
@@ -718,6 +723,12 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const mentionCaret = useRef<number | null>(null)
 
   const canCompose = status.phase === 'ready' || status.phase === 'starting'
+  const canRestartPi =
+    !canCompose &&
+    !isStreaming &&
+    status.phase !== 'starting' &&
+    (status.phase === 'error' || Boolean(workspace) || slice.hasDialogue || Boolean(status.error)) &&
+    (isMainSurface || Boolean(draftKey))
   const hasContent = composerHasDraftContent({
     command,
     text,
@@ -1810,10 +1821,12 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       ? `${mentionListId}-option-${mentionIndex}`
       : undefined
 
-  const pendingQueue = [
-    ...queue.steering.map((value) => ({ kind: 'steer' as const, text: value })),
-    ...queue.followUp.map((value) => ({ kind: 'followUp' as const, text: value }))
-  ]
+  // Only a follow-up is parked for the reader: Pi delivers it when this run
+  // ends, so it has to be visible where it waits. An interjection is not
+  // waiting — Pi holds it for the current turn's next step and the transcript
+  // draws the reader's own bubble where it landed, so a second card above the
+  // box would only look like a queue the message is stuck in.
+  const pendingQueue = queue.followUp.map((value) => ({ kind: 'followUp' as const, text: value }))
 
   /**
    * Take back or discard what is waiting in Pi's queue without stopping the
@@ -1954,9 +1967,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
             <div className="composer__queue">
               {pendingQueue.map((entry, index) => (
                 <div className="composer__queue-item" data-kind={entry.kind} key={index}>
-                  <span className="composer__queue-tag">
-                    {entry.kind === 'steer' ? t('Steer') : t('Queue')}
-                  </span>
+                  <span className="composer__queue-tag">{t('Queue')}</span>
                   <span className="composer__queue-text">{entry.text}</span>
                   {index === 0 ? (
                     <div className="composer__queue-actions">
@@ -2340,6 +2351,26 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
               sessionKey={isMainSurface ? undefined : draftKey || undefined}
               rememberDefaults={isMainSurface ? undefined : false}
             />
+
+            {(canRestartPi || restartingPi) ? (
+              <button
+                type="button"
+                className="btn btn--sm composer__restart"
+                // The press starts the retry; the control stays mounted and
+                // disabled while it runs, so the keyboard keeps its place
+                // instead of falling back to the page when it disappears.
+                disabled={restartingPi}
+                onClick={() => {
+                  setRestartingPi(true)
+                  void restartSession(draftKeyOrNothing).finally(() => setRestartingPi(false))
+                }}
+                aria-label={t('Try again')}
+                title={t('Try again')}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>{t('Try again')}</span>
+              </button>
+            ) : null}
 
             {isStreaming && (!hasContent || submitting) ? (
               <button

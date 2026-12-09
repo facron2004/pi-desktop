@@ -154,6 +154,8 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   const [detailHash, setDetailHash] = useState<string | null>(null)
   const requestId = useRef(0)
   const copyTimer = useRef<number | null>(null)
+  const commitsRef = useRef(commits)
+  commitsRef.current = commits
   // The window the graph has read. A repository's older history is one page
   // further: the footer's press (or scrolling to the end) widens the same read,
   // so the lanes stay one continuous drawing.
@@ -175,12 +177,16 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
       )
     } catch {
       if (request !== requestId.current) return
-      setError(true)
-      setCommits(undefined)
+      if (commitsRef.current && commitsRef.current.length > 0) {
+        showToast(t('The recent commits could not be read.'), 'error')
+      } else {
+        setError(true)
+        setCommits(undefined)
+      }
     } finally {
       if (request === requestId.current) setLoading(false)
     }
-  }, [expectedRoot, limit])
+  }, [expectedRoot, limit, showToast, t])
 
   useEffect(() => {
     void loadHistory()
@@ -263,6 +269,13 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
       if (!commit) return
       event.preventDefault()
       setDetailHash(commit.hash)
+      return
+    }
+    if (event.key === ' ') {
+      const hash = target.dataset.commitRow
+      if (!hash) return
+      event.preventDefault()
+      pickCommit(hash)
       return
     }
     // The arrows move between rows and select the one they land on; the detail
@@ -356,6 +369,11 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
             )
           })}
         </ul>
+        {loading && canLoadOlder ? (
+          <div className="change-graph__state" role="status">
+            {t('Reading recent commits…')}
+          </div>
+        ) : null}
       </div>
       {selectedCommit && detailOpen ? (
         <div className="change-graph__detail">

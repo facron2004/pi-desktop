@@ -246,3 +246,10 @@ test('DiffView/ReviewView gap toggling, BrowserView listener re-attach, ToolPane
   assert.match(mermaid, /export const MermaidDiagram = memo\(/)
   assert.equal(mermaid.includes('Math.abs(scale - computeFit())'), false)
 })
+
+test('ReviewView unfolds the changed-files sidebar when opening Filter the working tree', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const review = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/ReviewView.tsx'), 'utf8')
+  assert.match(review, /setFilesOpen\(true\)\s*setFilterOpen\(true\)/)
+})

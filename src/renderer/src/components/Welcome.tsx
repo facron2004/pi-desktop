@@ -33,29 +33,37 @@ export function Welcome({ children }: { children?: ReactNode }) {
   )
   const [catalogLoaded, setCatalogLoaded] = useState(() => models.length > 0)
   const [providerProbeHasModels, setProviderProbeHasModels] = useState(() => models.length > 0)
+  const [providerProbeFailed, setProviderProbeFailed] = useState(false)
 
   useEffect(() => {
     if (models.length > 0) {
       setCatalogLoaded(true)
       setProviderProbeHasModels(true)
+      setProviderProbeFailed(false)
       return
     }
     const list = window.pi?.providers?.list
     if (typeof list !== 'function') {
       setCatalogLoaded(true)
       setProviderProbeHasModels(false)
+      setProviderProbeFailed(false)
       return
     }
     let cancelled = false
+    setProviderProbeFailed(false)
     void list()
       .then((profiles) => {
         if (cancelled) return
         const configured = Array.isArray(profiles) ? modelsFromProfiles(profiles).length > 0 : false
         setProviderProbeHasModels(configured)
+        setProviderProbeFailed(false)
         setCatalogLoaded(true)
       })
       .catch(() => {
-        if (!cancelled) setCatalogLoaded(true)
+        if (!cancelled) {
+          setProviderProbeFailed(true)
+          setCatalogLoaded(true)
+        }
       })
     return () => {
       cancelled = true
@@ -110,7 +118,7 @@ export function Welcome({ children }: { children?: ReactNode }) {
           </div>
         ) : null}
 
-        {!error && status !== 'starting' && catalogLoaded && !providerProbeHasModels && models.length === 0 ? (
+        {!error && status !== 'starting' && catalogLoaded && !providerProbeFailed && !providerProbeHasModels && models.length === 0 ? (
           <div
             className="welcome__onboarding"
             role="status"

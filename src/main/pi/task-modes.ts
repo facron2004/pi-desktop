@@ -1,5 +1,6 @@
 /** The modes Settings can seed into a process: Plan Mode on or off. */
 import { AGENT_MODES, ASK_USER_TOOL_NAME, GOAL_CONTINUE_CUSTOM_TYPE, GOAL_STATUS_KEY, PLAN_REVIEW_TITLE, TASK_MODE_STATUS_KEY } from '@shared/types'
+import { RECOMMENDED_MARKER_SOURCE } from '@shared/ask-choice'
 import {
   EXTERNAL_CONTEXT_ENTRY,
   EXTERNAL_CONTEXT_CHECKED_ENTRY,
@@ -21,6 +22,20 @@ export type TaskModeSeed = 'default' | 'plan'
  */
 export const PROGRESS_COMMENTARY_GUIDELINE =
   "Before calling tools—both at the start of a turn and before each new step after tool results—write a brief one-sentence progress note in plain text (in the user's language) explaining what you are about to do. Never run a chain of tool calls silently without visible text commentary."
+
+/**
+ * Tells the model how a turn closes, so a settled answer reads as an answer.
+ *
+ * Codex's own logs are the evidence (docs/research/codex-ask-user.md §4.2/§5):
+ * of 95 settled answers every one opens with the object and the change already
+ * made, 90 carry a link to the evidence, and the last paragraph names what is
+ * not verified — and its instructions say the final answer must be
+ * self-contained because the commentary above it is collapsed. This app folds a
+ * settled turn's whole process the same way, so the answer is what the reader
+ * is left with.
+ */
+export const ANSWER_SUMMARY_GUIDELINE =
+  "Close a settled turn with the conclusion: the first line says what is now true — what changed, with the key number, file or command that proves it — then only the sections the reader needs, and a last line naming what is not verified or still open (in the user's language). The reply is the reader's first look at the work and must stand on its own, because the process above it is folded away: never open with a greeting, 'Done', 'I will' or a restatement of the request, and do not replay the tool steps."
 
 /**
  * Runs inside Pi so mode state, tool selection and goal continuation belong to the session.
@@ -54,6 +69,7 @@ export default function (pi) {
   const todoTool = 'desktop_todo';
   const swarmTools = ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_disband'];
   const progressGuideline = ${JSON.stringify(PROGRESS_COMMENTARY_GUIDELINE)};
+  const answerGuideline = ${JSON.stringify(ANSWER_SUMMARY_GUIDELINE)};
   const externalContextEntry = ${JSON.stringify(EXTERNAL_CONTEXT_ENTRY)};
   const externalContextCheckedEntry = ${JSON.stringify(EXTERNAL_CONTEXT_CHECKED_ENTRY)};
   const externalContextClassificationVersion = ${JSON.stringify(EXTERNAL_CONTEXT_CLASSIFICATION_VERSION)};
@@ -69,6 +85,28 @@ export default function (pi) {
   const readTools = new Set(['read', 'grep', 'find', 'ls']);
   const waitForPlanFeedback = 'The user chose to keep planning. Wait for their next message before doing more research or submitting a revised plan.';
   const waitForAnswer = 'No option was selected. Wait for the user to reply before continuing with this decision.';
+  // A question's options carry the model's own recommendation as a marker in
+  // the label ("… (Recommended)"): Pi's select hands the client bare strings, so
+  // there is nowhere else to put it, and the card draws it as a tag on the row.
+  // What is recorded — and what the model is told back — is the clean choice,
+  // with the recommendation kept as a fact of its own, so the marker never
+  // travels into the transcript or into the model's next turn. The pattern is
+  // interpolated from shared/ask-choice.ts (this source runs inside Pi and
+  // cannot import it), so one rule serves both sides.
+  const markerSource = ${JSON.stringify(RECOMMENDED_MARKER_SOURCE)};
+  function askChoice(option) {
+    const text = String(option || '').trim();
+    const marker = new RegExp(markerSource, 'i').exec(text);
+    if (!marker) return { label: text, recommended: false };
+    const label = text.slice(0, marker.index).trim();
+    // A label that is only the marker says nothing once stripped: it keeps its
+    // text and recommends nothing.
+    if (!label) return { label: text, recommended: false };
+    return { label, recommended: true };
+  }
+  function askChoiceLabel(option) {
+    return askChoice(option).label;
+  }
   // Kept out of the restored loadout and added back only while the setting is on.
   // Plan Mode never receives it.
   const managedTools = new Set([finishTool, exitPlanTool, subagentTool, computerTool, todoTool, questionTool, ...swarmTools]);
@@ -648,6 +686,13 @@ export default function (pi) {
         return { systemPrompt: String(event?.systemPrompt || '') + '\\n\\n' + content };
       }
     }
+    // The answer's own shape travels with the commentary's: one turn is a live
+    // narration and a settled conclusion, and the second half is asked for here
+    // because no tool owns it. An image run asks for one short sentence and Plan
+    // Mode for a plan document, so neither is told to open with a conclusion.
+    if (mode !== 'plan' && !imageRunActive && Array.isArray(guidelines) && !guidelines.includes(answerGuideline)) {
+      guidelines.push(answerGuideline);
+    }
     if (mode === 'plan') return { message: {
       customType: planContextType, display: false,
       content: 'Plan Mode is active. Inspect the relevant code with read-only tools. If a decision needs user input, use ' + questionTool + ' with clear options and wait for the choice. Once the plan is ready, show the complete Markdown in the visible reply with the goal, ordered checkbox steps, affected areas, verification, and any material risks. Then submit that same Markdown in one exit_plan_mode call on its own. Approval restores the implementation tools. If the user keeps planning, wait for their next message before revising or submitting again.'
@@ -715,10 +760,14 @@ export default function (pi) {
 
   pi.registerTool({
     name: questionTool, label: 'Ask the user',
-    description: 'Ask for a decision that is needed to continue. Show one question with 2 to 5 distinct choices and wait for the user to select one; the user may also answer in their own words instead.',
+    description: 'Ask for a decision that is needed to continue. Show one question with 2 to 5 distinct choices and wait for the user to select one; the user may also answer in their own words instead. Put the choice you advise first and end its label with "(Recommended)".',
     promptSnippet: 'Ask the user to decide between concrete options in a dialog',
     promptGuidelines: [
-      'Use ' + questionTool + ' on its own when a material ambiguity remains after checking the available context. Write in the user’s language and give choices that describe distinct outcomes. The user may pick a choice or reply in their own words — both are the answer, so use it to proceed. Plan and operation approvals have their own controls.'
+      'Use ' + questionTool + ' on its own when a material ambiguity remains after checking the available context. Write in the user’s language and give choices that describe distinct outcomes. The user may pick a choice or reply in their own words — both are the answer, so use it to proceed. Plan and operation approvals have their own controls.',
+      'Put the choice you would make first and end that label with "(Recommended)". The card draws the marker as a Recommended tag on that row and opens with it picked, so the reader can answer with one key. Never add an "Other" choice: the card already carries a line for answering in the reader’s own words.',
+      'Write each choice as one short sentence saying what it does and what it costs — "Switch the API and the worker, leave the desktop app on SQLite" — not a bare noun. Two to four choices is usually enough.',
+      'Never write a multiple-choice question as prose in a reply: the choices belong in this tool, so the card can take the answer and the transcript can record it. A plain-text question gets a typed answer only.',
+      'After the answer arrives, open your next visible reply with the decision in one line — using the choice the user actually made, not the one you recommended — then continue the work. Do not repeat the options, and do not ask the same question twice.'
     ],
     parameters: Type.Object({
       question: Type.String({ minLength: 1, maxLength: 400 }),
@@ -728,26 +777,45 @@ export default function (pi) {
     executionMode: 'sequential',
     async execute(_id, input, signal, _onUpdate, ctx) {
       const question = input.question.trim();
-      const options = input.options.map(option => option.trim());
+      // The card is offered the labels as written (markers included) so it can
+      // tag the advised row; everything after this point reads the clean label.
+      const offered = input.options.map(option => option.trim());
+      const choices = offered.map(askChoice);
+      const options = choices.map(choice => choice.label);
       if (!question) throw new Error('A question is required');
-      if (options.some(option => !option) || new Set(options).size !== options.length) {
+      if (offered.some(option => !option) || new Set(options).size !== options.length) {
         throw new Error('Provide distinct nonempty options');
       }
-      const unanswered = { question, options, answer: null };
+      // The recommendation is a fact of the record, not a word in a label: the
+      // transcript has to say whether the reader took the advised path after the
+      // words on the row no longer say which choice was advised. Exactly one
+      // choice is the recommendation — the card tags every marked row, so a
+      // second marker would make the card and the record disagree.
+      const advised = choices.filter(choice => choice.recommended).length;
+      if (advised > 1) throw new Error('Mark one recommended option');
+      const advisedIndex = choices.findIndex(choice => choice.recommended);
+      const recommendation = advisedIndex === -1 ? {} : { recommended: options[advisedIndex] };
+      const unanswered = { question, options, answer: null, ...recommendation };
       if (!ctx.hasUI) {
         return { content: [{ type: 'text', text: 'Ask this question and list its options in the visible reply, then wait for the user.' }], details: unanswered, isError: true };
       }
-      const answer = signal?.aborted ? undefined : await ctx.ui.select(question, options, { signal });
+      const answer = signal?.aborted ? undefined : await ctx.ui.select(question, offered, { signal });
       const picked = typeof answer === 'string' ? answer.trim() : '';
+      // Only a string the card was offered is a pick; anything else is the
+      // reader's own words, recorded exactly as typed. Mapping a typed answer
+      // back through the marker would turn "the option's words (Recommended)"
+      // into a selection and lose what the reader actually wrote.
+      const pickedOption = offered.includes(picked);
+      const label = pickedOption ? askChoiceLabel(picked) : picked;
       // The choices are a convenience, not the only door: the card carries a line
       // for answering in the reader's own words, and the select's value is
       // whatever they submitted. A reply that is not one of the labels is still an
       // answer — dropping it would silently ignore what the user typed.
       if (!signal?.aborted && picked) {
-        if (options.includes(picked)) {
-          return { content: [{ type: 'text', text: 'The user selected: ' + picked }], details: { question, options, answer: picked } };
+        if (pickedOption && options.includes(label)) {
+          return { content: [{ type: 'text', text: 'The user selected: ' + label }], details: { question, options, answer: label, ...recommendation } };
         }
-        return { content: [{ type: 'text', text: 'The user answered: ' + picked }], details: { question, options, answer: picked, custom: true } };
+        return { content: [{ type: 'text', text: 'The user answered: ' + picked }], details: { question, options, answer: picked, custom: true, ...recommendation } };
       }
       if (!signal?.aborted) {
         questionDismissed = true;

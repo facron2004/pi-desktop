@@ -2427,3 +2427,20 @@ test('re-enabling a paused recurring task advances past stale occurrences instea
     rmSync(userData, { recursive: true, force: true })
   }
 })
+
+test('ScheduledTasksDialog exposes action errors on Run history, offers retry on load error, avoids nested rule labels, and recovers empty filters', () => {
+  const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ScheduledTasksDialog.tsx'), 'utf8')
+  const detailScrollIdx = source.indexOf('<div className="scheduled-detail__scroll">')
+  const recordsIdx = source.indexOf("detailTab === 'records'", detailScrollIdx)
+  const detailErrorIdx = source.indexOf('scheduled-tasks__error--detail', detailScrollIdx)
+  assert.ok(detailScrollIdx > 0 && recordsIdx > detailScrollIdx)
+  assert.ok(
+    detailErrorIdx > detailScrollIdx && detailErrorIdx < recordsIdx,
+    'detail action error alert must mount above detailTab split so Run history surfaces errors too'
+  )
+  assert.match(source, /scheduled-tasks__error[\s\S]{0,200}?role="alert"/)
+  assert.match(source, /onClick=\{\(\) => void load\(\)\}[\s\S]{0,60}?t\('Try again'\)/)
+  assert.match(source, /onClick=\{\(\) => setStatusFilter\('all'\)\}[\s\S]{0,60}?t\('Show all'\)/)
+  assert.doesNotMatch(source, /<label className="scheduled-detail__rule-row">/)
+  assert.match(source, /if \(blockedSwitch\) \{\s*unsavedRef\.current\?\.querySelector/)
+})

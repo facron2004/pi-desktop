@@ -310,3 +310,21 @@ test('the phone asks for the home screen once, with the old road kept for an old
   // The single answer fills the same three slices the separate reads did.
   assert.match(store, /const value = home\.value[\s\S]*?workspaces: value\.workspaces[\s\S]*?sessions: value\.sessions[\s\S]*?activity: value\.activity/)
 })
+
+test('remote conversation guards duplicate dialog submits, resets paging per thread, and surfaces new-chat failures inline', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  const conversationView = read('src/remote/src/views/ConversationView.tsx')
+  const projectView = read('src/remote/src/views/ProjectView.tsx')
+
+  assert.match(store, /answeringDialog: boolean/)
+  assert.match(store, /if \(!token \|\| !dialog \|\| current\?\.answeringDialog\) return/)
+  assert.match(store, /patchConversation\(key, \{ answeringDialog: true \}\)/)
+  assert.match(store, /startConversationErrors:\s*Record<string, string>/)
+
+  assert.match(conversationView, /busy=\{Boolean\(conversation\?\.answeringDialog\)\}/)
+  assert.match(conversationView, /olderState\.key === key \? olderState\.pages : 0/)
+  assert.match(conversationView, /if \(windowKeyRef\.current !== key\)/)
+  assert.match(conversationView, /setOlderState\(\{ key, pages: 0 \}\)/)
+
+  assert.match(projectView, /startError[\s\S]{0,160}?className="m-conv__error" role="alert"/)
+})

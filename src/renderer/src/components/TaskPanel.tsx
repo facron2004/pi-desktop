@@ -4,7 +4,7 @@ import { Ban, Check, ChevronRight, CircleAlert, FileDiff, GitBranch, GitCommitHo
 import type { InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
-import { PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
+import { draftKeyOf, PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { changedFilePaths } from '../lib/changes'
 import { relativePath, resolveAgainst } from '../lib/path'
@@ -105,8 +105,10 @@ const BACKGROUND_COMMAND_LABEL: Record<BackgroundCommand['status'], string> = {
   aborted: 'Stopped'
 }
 
-const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands }: {
+const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands, threadKey, onOpenCommand }: {
   commands: readonly BackgroundCommand[]
+  threadKey: string
+  onOpenCommand: (toolId: string) => void
 }) {
   const t = useT()
   const [now, setNow] = useState(Date.now)
@@ -121,28 +123,41 @@ const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands }
 
   const visible = commands.filter(({ visibleAt }) => visibleAt <= now)
   // The list is bounded, so a new command must not land out of sight below the
-  // fold. It follows while the reader has not scrolled back up.
+  // fold. It follows while the reader has not scrolled back up, including once
+  // the 60-row finished window fills (`latestVisibleId` keeps advancing), and
+  // resets cleanly when switching conversations.
   const listRef = useRef<HTMLUListElement>(null)
+  const previousThreadRef = useRef(threadKey)
   const visibleCount = visible.length
+  const latestVisibleId = visible[visible.length - 1]?.id ?? null
   useEffect(() => {
     const list = listRef.current
+    const threadChanged = previousThreadRef.current !== threadKey
+    previousThreadRef.current = threadKey
     if (!list) return
-    const fromBottom = list.scrollHeight - list.scrollTop - list.clientHeight
-    if (fromBottom > 40) return
+    if (!threadChanged) {
+      const fromBottom = list.scrollHeight - list.scrollTop - list.clientHeight
+      if (fromBottom > 40) return
+    }
     list.scrollTop = list.scrollHeight
-  }, [visibleCount])
+  }, [visibleCount, latestVisibleId, threadKey])
   if (!visible.length) return null
   return (
     <TaskSection title={t('Background tasks')} meta={<span className="task-panel__count">{visible.length}</span>}>
       <ul className="task-panel__list task-panel__list--commands" ref={listRef}>
-      {visible.map(({ id, command, label, status }) => (
+      {visible.map(({ id, command, label, status }) => {
+          const description = `${command} · ${t(BACKGROUND_COMMAND_LABEL[status])}`
+          return (
           <li key={id} className="task-panel__task" data-status={status}>
             {/* The row is the conversation's record of the command, so its
                 state is the mark it wears: a live dot while it runs, then the
                 outcome — the list used to drop the row the moment it ended. */}
-            <div
-              className="task-panel__task-line"
-              title={`${command} · ${t(BACKGROUND_COMMAND_LABEL[status])}`}
+            <button
+              type="button"
+              className="task-panel__task-line task-panel__task-action"
+              title={description}
+              aria-label={`${label} · ${t(BACKGROUND_COMMAND_LABEL[status])}`}
+              onClick={() => onOpenCommand(id)}
             >
               <span className="task-panel__task-label">{label}</span>
               {status === 'running' ? (
@@ -162,9 +177,10 @@ const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands }
                   )}
                 </span>
               )}
-            </div>
+            </button>
           </li>
-        ))}
+          )
+        })}
       </ul>
     </TaskSection>
   )
@@ -284,6 +300,7 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
 }) {
   const t = useT()
   const activeToolsRevision = useAppStore((state) => state.activeToolsRevision)
+  const threadKey = useAppStore((state) => draftKeyOf(state))
   const git = useAppStore((state) => state.git)
   const workspacePath = useAppStore((state) => state.workspace?.path)
   const refreshGit = useAppStore((state) => state.refreshGit)
@@ -356,6 +373,10 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
     )
   }, [])
 
+  const openCommand = useCallback((toolId: string) => {
+    window.dispatchEvent(new CustomEvent('pi:reveal-tool-call', { detail: { toolId } }))
+  }, [])
+
   const openFile = useCallback((file: Deliverable) => {
     const target = file.target ?? file.path
     // A picture is not worth reading as text: the Images page draws it. The
@@ -408,7 +429,11 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
           ) : null}
         </TaskSection>
 
-        <BackgroundTasksSection commands={backgroundCommands} />
+        <BackgroundTasksSection
+          commands={backgroundCommands}
+          threadKey={threadKey}
+          onOpenCommand={openCommand}
+        />
 
         {subagents.length > 0 ? (
           <TaskSection

@@ -199,17 +199,24 @@ export const ToolResultPanel = memo(function ToolResultPanel({
           {question.question ? <p className="tool__question-text">{question.question}</p> : null}
           {question.options.length ? (
             <ul className="tool__question-options">
-              {question.options.map((option) => {
-                const chosen = question.answer === option
-                return (
-                  <li key={option} className="tool__question-option" data-answer={chosen || undefined}>
-                    <span className="tool__question-mark" aria-hidden="true">
-                      {chosen ? <Check size={11} /> : null}
-                    </span>
-                    <span>{option}</span>
-                  </li>
-                )
-              })}
+              {question.options.map((option) => (
+                <li
+                  key={option.value}
+                  className="tool__question-option"
+                  data-answer={option.chosen || undefined}
+                >
+                  <span className="tool__question-mark" aria-hidden="true">
+                    {option.chosen ? <Check size={11} /> : null}
+                  </span>
+                  <span className="tool__question-label">{option.label}</span>
+                  {/* The recommendation the model wrote is part of the record:
+                      after the answer it is what says the reader took the
+                      advised path — or did not. */}
+                  {option.recommended ? (
+                    <span className="tool__question-rec">{t('Recommended choice')}</span>
+                  ) : null}
+                </li>
+              ))}
             </ul>
           ) : null}
           {question.answered && !question.answer ? (

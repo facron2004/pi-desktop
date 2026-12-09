@@ -24,6 +24,7 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
   const sessions = useAppStore((state) => state.sessions[workspaceId])
   const loading = useAppStore((state) => state.sessionsLoading[workspaceId] === true)
   const error = useAppStore((state) => state.sessionsError[workspaceId] ?? '')
+  const startError = useAppStore((state) => state.startConversationErrors[workspaceId] ?? '')
   const activity = useAppStore((state) => state.activity)
   const activityLoading = useAppStore((state) => state.activityLoading)
   const seenAt = useAppStore((state) => state.seenAt)
@@ -143,6 +144,11 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
               新建对话
             </button>
           )}
+          {startError ? (
+            <p className="m-conv__error" role="alert">
+              {startError}
+            </p>
+          ) : null}
         </div>
 
         {error && rows.length === 0 ? (

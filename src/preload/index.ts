@@ -334,10 +334,12 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('git:commit', message, includeUnstaged, expectedRoot),
     fileDiff: (file: string, expectedRoot?: string): Promise<GitFileDiff> => ipcRenderer.invoke('git:fileDiff', file, expectedRoot),
     patch: (file?: string, expectedRoot?: string): Promise<GitPatch> => ipcRenderer.invoke('git:patch', file, expectedRoot),
-    commitDetail: (hash: string): Promise<GitCommitDetail | null> =>
-      ipcRenderer.invoke('git:commitDetail', hash),
-    commitFileDiff: (hash: string, file: string): Promise<GitCommitFileDiff | null> =>
-      ipcRenderer.invoke('git:commitFileDiff', hash, file),
+    commitDetail: (hash: string, expectedRoot?: string): Promise<GitCommitDetail | null> =>
+      ipcRenderer.invoke('git:commitDetail', hash, expectedRoot),
+    commitPatch: (hash: string, expectedRoot?: string): Promise<GitPatch | null> =>
+      ipcRenderer.invoke('git:commitPatch', hash, expectedRoot),
+    commitFileDiff: (hash: string, file: string, expectedRoot?: string): Promise<GitCommitFileDiff | null> =>
+      ipcRenderer.invoke('git:commitFileDiff', hash, file, expectedRoot),
     commitWorktreeDiff: (hash: string, file: string): Promise<GitCommitFileDiff | null> =>
       ipcRenderer.invoke('git:commitWorktreeDiff', hash, file),
     applyPatch: (patch: string, reverse: boolean, expectedRoot: string): Promise<GitCommitResult> =>

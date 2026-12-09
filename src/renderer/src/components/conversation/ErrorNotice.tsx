@@ -31,6 +31,8 @@ export function ErrorNotice({ message, title }: ErrorNoticeProps) {
 export interface ThreadErrorBannerProps {
   /** The error text shown to the reader. */
   message: string
+  onRetry?: () => void
+  retrying?: boolean
   onDismiss?: () => void
 }
 
@@ -42,7 +44,7 @@ export interface ThreadErrorBannerProps {
  * thread stylesheet already carries. It is clamped like the inline notice: two
  * lines of error and a way to dismiss it.
  */
-export function ThreadErrorBanner({ message, onDismiss }: ThreadErrorBannerProps) {
+export function ThreadErrorBanner({ message, onRetry, retrying = false, onDismiss }: ThreadErrorBannerProps) {
   const t = useT()
   return (
     <div className="thread-error-banner" role="alert">
@@ -50,16 +52,29 @@ export function ThreadErrorBanner({ message, onDismiss }: ThreadErrorBannerProps
         <CircleAlert size={16} className="thread-error-banner__icon" aria-hidden="true" />
         <span className="thread-error-banner__text" title={t(message)}>{t(message)}</span>
       </div>
-      {onDismiss ? (
+      {onRetry || onDismiss ? (
         <div className="thread-error-banner__actions">
-          <button
-            className="icon-btn thread-error-banner__dismiss"
-            onClick={onDismiss}
-            aria-label={t('Dismiss')}
-            title={t('Dismiss')}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
+          {onRetry ? (
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={retrying}
+              onClick={onRetry}
+            >
+              {t('Try again')}
+            </button>
+          ) : null}
+          {onDismiss ? (
+            <button
+              type="button"
+              className="icon-btn thread-error-banner__dismiss"
+              onClick={onDismiss}
+              aria-label={t('Dismiss')}
+              title={t('Dismiss')}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

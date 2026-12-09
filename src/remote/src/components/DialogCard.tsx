@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { MessageCircleQuestion } from 'lucide-react'
+import { askChoiceOf } from '@shared/ask-choice'
 import type { RemoteDialogRequest } from '@shared/types'
 import { confirmDialogActions } from '../session-state'
 import type { DialogResponse } from '../lib/api'
@@ -18,6 +19,10 @@ interface DialogCardProps {
  * including Cancel — sends something, because a dialog with no answer blocks the
  * agent forever. A `confirm` is resolved through the same helper the old phone
  * page used, so a "Deny"/"取消" first option is never answered as confirmed.
+ *
+ * A choice's `(Recommended)` marker is the model's, not part of the choice: the
+ * row shows the words and a tag, and the answer still sends the string as Pi
+ * offered it, marker included.
  */
 export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
   const [text, setText] = useState(dialog.prefill ?? '')
@@ -38,18 +43,23 @@ export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
 
       {dialog.method === 'select' && dialog.options ? (
         <div className="m-dialog-card__options">
-          {dialog.options.map((option, index) => (
-            <button
-              key={`${index}:${option}`}
-              type="button"
-              className="m-dialog-card__option"
-              data-dialog-option
-              disabled={busy}
-              onClick={() => onAnswer({ value: option })}
-            >
-              {option}
-            </button>
-          ))}
+          {dialog.options.map((option, index) => {
+            const choice = askChoiceOf(option)
+            return (
+              <button
+                key={`${index}:${option}`}
+                type="button"
+                className="m-dialog-card__option"
+                data-dialog-option
+                data-recommended={choice.recommended || undefined}
+                disabled={busy}
+                onClick={() => onAnswer({ value: option })}
+              >
+                <span className="m-dialog-card__option-label">{choice.label}</span>
+                {choice.recommended ? <span className="m-dialog-card__option-rec">推荐</span> : null}
+              </button>
+            )
+          })}
           <button type="button" className="m-dialog-card__option m-dialog-card__option--muted" disabled={busy} onClick={() => onAnswer({ cancelled: true })}>
             取消
           </button>

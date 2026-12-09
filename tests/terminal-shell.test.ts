@@ -131,14 +131,60 @@ test('terminal output pauses the PTY until the renderer acknowledges buffered da
 
   for (let index = 0; index < 1024; index += 1) emitData('x')
   assert.equal(pauses, 2)
-  for (let sequence = 3; sequence <= 769; sequence += 1) {
-    manager.acknowledgeOutput(session.id, sequence)
-  }
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal(outputs.length, 3, '1024 small chunks coalesce into one buffered terminal:data batch')
+  assert.equal(outputs[2]?.data, 'x'.repeat(1024))
+  assert.equal(outputs[2]?.sequence, 3)
   assert.equal(resumes, 1)
-  manager.acknowledgeOutput(session.id, 770)
+  manager.acknowledgeOutput(session.id, 3)
   assert.equal(resumes, 2)
 
   await manager.kill(session.id)
+})
+
+test('terminal exit flushes pending coalesced output before terminal:exit and kill drops pending batches', async () => {
+  let emitData: (data: string) => void = () => undefined
+  let emitExit: (event: { exitCode: number; signal?: number }) => void = () => undefined
+  const events: Array<{ channel: string; payload: unknown }> = []
+  const fakePty = {
+    pid: 456,
+    onData(listener: (data: string) => void) {
+      emitData = listener
+      return { dispose() {} }
+    },
+    onExit(listener: (event: { exitCode: number; signal?: number }) => void) {
+      emitExit = listener
+      return { dispose() {} }
+    },
+    write() {},
+    resize() {},
+    clear() {},
+    kill() {},
+    pause() {},
+    resume() {}
+  } as unknown as IPty
+  const manager = new TerminalManager((channel, payload) => {
+    events.push({ channel, payload })
+  }, () => fakePty, 'linux')
+
+  const first = manager.create({ cols: 80, rows: 24, cwd: process.cwd() })
+  emitData('hello ')
+  emitData('world')
+  assert.equal(events.length, 0, 'small chunks stay buffered until flush window')
+  emitExit({ exitCode: 0 })
+  assert.deepEqual(
+    events.map((entry) => entry.channel),
+    ['terminal:data', 'terminal:exit']
+  )
+  assert.equal((events[0]?.payload as TerminalDataPayload).data, 'hello world')
+  assert.equal((events[0]?.payload as TerminalDataPayload).id, first.id)
+
+  events.length = 0
+  const second = manager.create({ cols: 80, rows: 24, cwd: process.cwd() })
+  emitData('discarded output')
+  await manager.kill(second.id)
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.deepEqual(events, [], 'killing a terminal must discard pending coalesced chunks')
 })
 
 test('disposing terminal sessions kills their PTYs and ignores late output', async () => {

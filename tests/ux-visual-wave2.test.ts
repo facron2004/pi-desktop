@@ -628,3 +628,14 @@ test('a compact tool row starts with its glyph, not a disclosure caret', () => {
   assert.doesNotMatch(toggle, /ChevronRight|className="caret"/, 'a compact tool row still starts with a caret')
   assert.match(toggle, /<span className="tool-link__icon">/, 'the row must start with its own glyph')
 })
+
+test('compact non-file tool rows keep one Tab stop with aria-expanded, preserve failed filenames, and hide status icons from SR', () => {
+  const tool = read('src/renderer/src/components/ToolCard.tsx')
+  const css = read('src/renderer/src/styles/conversation-stream.css')
+
+  assert.match(tool, /const hasFileTargetButton = Boolean\([\s\S]{0,120}?viewedFile && state !== 'error'/)
+  assert.match(tool, /!hasFileTargetButton && targetText \? \([\s\S]{0,160}?<span[\s\S]{0,80}?className="tool-link__target"/)
+  assert.match(tool, /failurePreview && viewedFile && linkText && failurePreview !== linkText\s*\?\s*`\$\{linkText\} · \$\{failurePreview\}`/)
+  assert.match(tool, /<StateIcon size=\{13\} aria-hidden="true"/)
+  assert.match(css, /\.tool-link__toggle\s*\{[\s\S]{0,200}?flex:\s*0 1 auto;/)
+})

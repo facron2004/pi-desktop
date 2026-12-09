@@ -59,8 +59,14 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
   // One page of turns is mounted at a time: a phone renders what it mounts, and a
   // hundred-message conversation used to cost a markdown parse per message before
   // the reader saw anything. The rows above the page wait behind one control.
-  const [olderPages, setOlderPages] = useState(0)
+  const [olderState, setOlderState] = useState<{ key: string; pages: number }>({ key, pages: 0 })
+  const olderPages = olderState.key === key ? olderState.pages : 0
+  const windowKeyRef = useRef(key)
   const windowStartRef = useRef<number | null>(null)
+  if (windowKeyRef.current !== key) {
+    windowKeyRef.current = key
+    windowStartRef.current = null
+  }
   const computedStart = visibleStart(items, REMOTE_PAGE_TURNS * (olderPages + 1))
   // While the reader is reading above the fold, arriving turns must not push the
   // rows they are reading out of the window; at the bottom the window follows.
@@ -72,7 +78,12 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
   const pendingOlderScroll = useRef<number | null>(null)
   const showOlder = () => {
     pendingOlderScroll.current = scrollRef.current?.scrollHeight ?? null
-    setOlderPages((pages) => pages + 1)
+    // Functional update: two taps in one frame both count, instead of the second
+    // one re-reading the page count from the render before the first.
+    setOlderState((previous) => ({
+      key,
+      pages: (previous.key === key ? previous.pages : 0) + 1
+    }))
   }
   useEffect(() => {
     const element = scrollRef.current
@@ -90,10 +101,13 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
   }, [items, conversation?.loading])
 
   useEffect(() => {
-    // A new conversation starts at its bottom, whatever the previous one left.
+    // A new conversation starts at its bottom and fresh page window, whatever
+    // the previous one left.
     stick.current = true
     setAtBottom(true)
-  }, [sessionId, workspaceId])
+    setOlderState({ key, pages: 0 })
+    windowStartRef.current = null
+  }, [key])
 
   const jumpToBottom = () => {
     const element = scrollRef.current
@@ -196,7 +210,7 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
       {conversation?.dialog ? (
         <DialogCard
           dialog={conversation.dialog}
-          busy={false}
+          busy={Boolean(conversation?.answeringDialog)}
           onAnswer={(response) => void answerDialog(workspaceId, sessionId, response)}
         />
       ) : null}

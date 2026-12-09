@@ -1162,6 +1162,8 @@ export interface AppStore {
   stopSideChat: () => Promise<void>
   /** Dismiss the error banner of a specific conversation (defaults to active Main). */
   dismissSessionError: (sessionKey?: string) => void
+  /** Clear a dead runtime's error/status and boot Pi again for that conversation. */
+  restartSession: (sessionKey?: string) => Promise<void>
   /** Attach a Main-conversation quote/reference chip to a Side Chat composer. */
   attachSideReference: (
     input: SideChatReferenceInput,
@@ -1401,6 +1403,9 @@ let sessionsRefreshInFlight: {
   mutation: number
   /** An incremental refresh answers differently from a full one; never share theirs. */
   incremental: boolean
+  changed: ReadonlySet<string>
+  pendingChanged: Set<string>
+  followUpPromise?: Promise<void>
   promise: Promise<void>
 } | null = null
 /**
@@ -1739,6 +1744,21 @@ function takeQueuedPrompts(sessionKey: string): UserItem[] {
   if (!list || list.length === 0) return []
   queuedPromptDrafts.delete(key)
   return list
+}
+
+/**
+ * Drop the interjection bubbles a run never delivered.
+ *
+ * A steering message stands in the turn as soon as Pi queues it, and Pi echoes
+ * it back in `message_start` when it reaches the agent. A run that is stopped
+ * (or dies) before that step drops its queue, so the bubble goes too: it is the
+ * only part of the transcript that claims a message the model never read.
+ */
+function dropUndeliveredSteers(items: ThreadItem[]): ThreadItem[] {
+  const kept = items.filter(
+    (item) => !(item.kind === 'user' && item.pending && item.steering)
+  )
+  return kept.length === items.length ? items : kept
 }
 
 function migrateQueuedPrompts(from: string, to: string): void {
@@ -3011,7 +3031,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
               ? { ...state.piState, sessionName: name }
               : state.piState
         }))
-        void get().refreshSessions()
+        void get().refreshSessions(
+          file && !file.startsWith('draft:') ? { incremental: true, changed: [file] } : undefined
+        )
       })
 
       const findConversationRow = (rawKey: string) => {
@@ -3416,15 +3438,41 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const epoch = projectEpoch
     const mutation = sessionMutationSeq
     const incremental = Boolean(options.incremental)
+    const changedList = incremental ? [...new Set((options.changed ?? []).filter(Boolean))] : []
+    const inFlight = sessionsRefreshInFlight
     if (
-      sessionsRefreshInFlight &&
-      sessionsRefreshInFlight.epoch === epoch &&
-      sessionsRefreshInFlight.mutation === mutation &&
-      sessionsRefreshInFlight.incremental === incremental
+      inFlight &&
+      inFlight.epoch === epoch &&
+      inFlight.mutation === mutation &&
+      inFlight.incremental === incremental
     ) {
-      return sessionsRefreshInFlight.promise
+      if (!incremental) return inFlight.promise
+      for (const file of changedList) {
+        if (!inFlight.changed.has(file)) inFlight.pendingChanged.add(file)
+      }
+      if (inFlight.pendingChanged.size === 0 && !inFlight.followUpPromise) {
+        return inFlight.promise
+      }
+      inFlight.followUpPromise ??= inFlight.promise.then(() => {
+        const nextChanged = [...inFlight.pendingChanged]
+        inFlight.pendingChanged.clear()
+        if (nextChanged.length === 0 || epoch !== projectEpoch || mutation !== sessionMutationSeq) {
+          return
+        }
+        return get().refreshSessions({ incremental: true, changed: nextChanged })
+      })
+      return inFlight.followUpPromise
     }
     const request = ++sessionListRequest
+    const entry = {
+      epoch,
+      mutation,
+      incremental,
+      changed: new Set(changedList),
+      pendingChanged: new Set<string>(),
+      followUpPromise: undefined as Promise<void> | undefined,
+      promise: undefined as unknown as Promise<void>
+    }
     const promise = (async () => {
       let answer: SessionMeta[] | SessionListDelta
       // A refresh that holds the list asks for what changed, not for every row: a
@@ -3437,7 +3485,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           // answers from the listing it holds instead of walking the library.
           window.pi.sessions.list(
             undefined,
-            incremental ? { changed: options.changed ?? [], ...(delta ? { delta: true } : {}) } : undefined
+            incremental ? { changed: changedList, ...(delta ? { delta: true } : {}) } : undefined
           ),
           SESSION_LIST_TIMEOUT_MS,
           'Reading the conversation list took too long.'
@@ -3474,9 +3522,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // is stale, so ask for all of it rather than keep a list missing rows.
       void get().refreshSessions()
     })().finally(() => {
-      if (sessionsRefreshInFlight?.promise === promise) sessionsRefreshInFlight = null
+      if (sessionsRefreshInFlight === entry) sessionsRefreshInFlight = null
     })
-    sessionsRefreshInFlight = { epoch, mutation, incremental, promise }
+    entry.promise = promise
+    sessionsRefreshInFlight = entry
     return promise
   },
 
@@ -3515,7 +3564,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const cached = get().threads[targetFile]
     // Opening a conversation is what clears its mark: the reader has seen it.
     const thread = cached
-      ? { ...cached, clientKey: cached.clientKey || mintClientKey(), notice: undefined }
+      ? normalizeRevivableThread({
+          ...cached,
+          clientKey: cached.clientKey || mintClientKey(),
+          notice: undefined
+        })
       : emptyThread(effectiveCwd || undefined)
     let nextSessionNotices = get().sessionNotices
     if (targetFile && targetFile in nextSessionNotices) {
@@ -4330,13 +4383,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
 
       const existingThread = latest.threads[resolvedKey]
       const materialized: SessionThread = existingThread
-        ? {
+        ? normalizeRevivableThread({
             ...existingThread,
             clientKey: existingThread.clientKey || mintClientKey(),
             ...(isStillActiveMain && latest.sideChatOpen && latest.deskPage === null
               ? { notice: undefined }
               : {})
-          }
+          })
         : emptyThread(cwd || latest.workspace?.path, 'default', resolvedKey.startsWith('draft:'))
 
       const shouldHydrate =
@@ -4534,6 +4587,46 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       return
     }
     bindSet(set, get, key)({ error: undefined })
+  },
+
+  async restartSession(sessionKey) {
+    const raw = sessionKey ?? viewKeyOf(get())
+    const key = raw ? threadKey(raw) : ''
+    if (!key) return
+    const update = bindSet(set, get, key)
+    const ownGet = bindGet(get, key)
+    const current = ownGet()
+    if (
+      current.status.phase !== 'stopped' &&
+      current.status.phase !== 'error' &&
+      (current.isStreaming || (current.run.phase !== 'idle' && !current.run.settled))
+    ) {
+      return
+    }
+    update((state) => ({
+      error: undefined,
+      status: { ...state.status, phase: 'starting', error: undefined },
+      transport: 'connected'
+    }))
+    try {
+      await get().ensureRuntime(key, 'manual-restart')
+      const liveKey = threadKey(key)
+      const latest = bindGet(get, liveKey)()
+      if (latest.status.phase === 'starting') {
+        bindSet(set, get, liveKey)((state) => ({
+          status: { ...state.status, phase: 'ready', error: undefined },
+          transport: 'connected'
+        }))
+      }
+    } catch (error) {
+      const liveKey = threadKey(key)
+      const message = messageOf(error)
+      bindSet(set, get, liveKey)((state) => ({
+        error: message,
+        status: { ...state.status, phase: 'error', error: message },
+        transport: 'disconnected'
+      }))
+    }
   },
 
   attachSideReference(input, sideKey) {
@@ -5282,10 +5375,22 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
               : state.run
         }))
       } else if (result?.disposition === 'queued') {
-        // Pi is holding the prompt for its own run queue. It will echo it back
-        // in `message_start`, so a bubble already revealed for the folder
-        // queue stays until then.
+        // Pi is holding the prompt for the run that is already going. It will
+        // echo it back in `message_start` once its current step ends, and until
+        // then the reader's own words stand in the turn they interrupted: an
+        // interjection belongs in the conversation, not behind a queue card
+        // above the box. The bubble is `steering`, so the transcript folds it
+        // into that turn instead of opening a new one.
         forgetQueuedPrompt(key, pendingPrompt.id)
+        if (payload.streamingBehavior === 'steer' && !ownGet().run.settled) {
+          // A run that settled while this answer was in flight has already
+          // dropped its steers (and will never deliver this one): a bubble
+          // added now would read as a delivered message forever.
+          const items = ownGet().items
+          if (!items.some((item) => item.id === pendingPrompt.id)) {
+            update({ items: [...items, { ...pendingPrompt, steering: true }] })
+          }
+        }
       } else {
         // No run was opened and Pi did not say it queued the message, so the
         // optimistic phase must not be left standing. Nothing will echo the
@@ -8457,6 +8562,21 @@ type GetState = () => AppStore
  */
 const PROCESS_LIVE_STATUS_KEYS = [SWARM_STATUS_KEY]
 
+function normalizeRevivableThread(thread: SessionThread): SessionThread {
+  if (
+    (thread.status.phase === 'stopped' || thread.status.phase === 'error') &&
+    thread.run.settled &&
+    !thread.isStreaming
+  ) {
+    return {
+      ...thread,
+      status: { ...thread.status, phase: 'ready', error: undefined },
+      transport: 'connected'
+    }
+  }
+  return thread
+}
+
 function applyRuntimeStatus(set: SetState, status: RuntimeStatus): void {
   if (status.phase === 'error') {
     set({
@@ -8474,7 +8594,11 @@ function applyRuntimeStatus(set: SetState, status: RuntimeStatus): void {
   } else if (status.phase === 'stopped') {
     // The Pi process is gone. That is a lost transport, not proof that
     // the run failed, so the run state is left for the events to settle.
-    set({ status, transport: 'disconnected' })
+    set({
+      status,
+      transport: 'disconnected',
+      ...(status.error ? { error: status.error } : {})
+    })
   } else {
     set({ status })
   }
@@ -9169,22 +9293,31 @@ function handleEvent(
         (!aborted &&
           (Boolean(state.run.hadError) ||
             (lastAssistant?.kind === 'assistant' && lastAssistant.stopReason === 'error')))
-      const recentUsers = [...state.items].reverse().filter((item) => item.kind === 'user')
-      const runUser = recentUsers.find(
-        (item) => item.kind === 'user' && item.runId === state.run.runId
-      ) ?? recentUsers[0]
-      const runUserIndex = runUser?.kind === 'user' ? state.items.indexOf(runUser) : -1
+      // The transcript the settle leaves behind, decided before anything is
+      // recorded on it: a steering bubble Pi never delivered leaves with the
+      // run, and the timing below is keyed by what the reader will still see
+      // after reopening — the prompt of the round, never an interjection.
+      const settledItems = dropUndeliveredSteers(
+        aborted || crashed ? markAborted(state.items) : state.items
+      )
+      const recentUsers = [...settledItems]
+        .reverse()
+        .filter((item): item is UserItem => item.kind === 'user' && !item.steering)
+      const runUser = recentUsers.find((item) => item.runId === state.run.runId) ?? recentUsers[0]
+      const runUserIndex = runUser ? settledItems.indexOf(runUser) : -1
+      // A round is counted the way `buildTurns` counts it: an interjection is
+      // folded into the turn it interrupted, so it is not an ordinal of its own.
       const runUserOrdinal = runUserIndex < 0
         ? undefined
-        : state.items.slice(0, runUserIndex).reduce(
-          (count, item) => count + Number(item.kind === 'user'),
+        : settledItems.slice(0, runUserIndex).reduce(
+          (count, item) => count + Number(item.kind === 'user' && !item.steering),
           0
         )
       if (!aborted && !failed) {
         if (durationMs !== undefined) {
-          recordActiveRoundDuration(timingKey, state.items, durationMs)
+          recordActiveRoundDuration(timingKey, settledItems, durationMs)
         }
-        if (runUser?.kind === 'user') {
+        if (runUser) {
           // The summed windows of the answers in this turn. A tool gap between
           // them is not generation time and must not slow the restored TPS.
           const generatedMs = state.run.generationMs ?? 0
@@ -9223,7 +9356,10 @@ function handleEvent(
       set({
         isStreaming: false,
         cwdWait: undefined,
-        items: aborted || crashed ? markAborted(state.items) : state.items,
+        // A steering bubble Pi never delivered — the run was stopped or failed
+        // before its next step — has to go with the run: it stood in for a
+        // message that will never reach the model.
+        items: settledItems,
         run: {
           ...state.run,
           phase: 'idle',
@@ -9344,7 +9480,10 @@ function handleEvent(
       // through `supervisor.rename` (a scheduled task, `/name` in a draft).
       // The JSONL carries the new `session_info`, so re-read the rows too.
       if (!isSideKeyInState(owner || viewKeyOf(get()), realGet ? realGet() : get())) {
-        void get().refreshSessions()
+        const key = threadKey(owner || viewKeyOf(get()))
+        void get().refreshSessions(
+          key && !key.startsWith('draft:') ? { incremental: true, changed: [key] } : undefined
+        )
       }
       break
     }
@@ -9422,10 +9561,22 @@ function handleEvent(
         const startedAt = Date.now()
         const startedMonotonicAt = monotonicNow()
         pinScrollToBottom(owner ? threadKey(owner) : viewKeyOf(get()))
+        // Whether this prompt joins the run already on screen: the same rule the
+        // reducer uses to mark it `steering` — the run has already put an item in
+        // the transcript, so this message is an interjection rather than the
+        // prompt that started the run.
+        const liveRunId = get().run.runId
+        const steerIntoRun = Boolean(liveRunId) &&
+          get().items.some((item) => (item as { runId?: string }).runId === liveRunId)
         set((state) => ({
           // A prompt can start before `agent_start`; invalidate the same
           // cached snapshot here so transcript usage stays current.
           stats: undefined,
+          // The prompt is in the conversation: whatever the folder queue said
+          // about it is history. A clear event that never arrives (a queue entry
+          // dropped while this thread was off screen) must not leave the row
+          // saying it is still waiting on another conversation.
+          cwdWait: undefined,
           submitSeq: (state.submitSeq ?? 0) + 1,
           run:
             !state.run.runId || state.run.phase === 'idle' || state.run.settled
@@ -9442,12 +9593,22 @@ function handleEvent(
                   settled: false
                 }
               : {
-                  // A steer arrives between assistant turns in the same run.
-                  // The usage line measures the newest prompt, so earlier
-                  // answers in this run must not remain in its TPS window.
+                  // A prompt that arrives on a run already producing something is
+                  // an interjection: Pi hands it to the working agent, so it
+                  // continues this round — the generation window keeps
+                  // accumulating instead of restarting for it. The settle records
+                  // that window under the round's own prompt, which is the anchor
+                  // the reopened transcript looks up. (A new prompt starts a new
+                  // run, handled by the branch above.)
                   ...state.run,
-                  generationMs: 0,
-                  messageGenerationBaseMs: 0,
+                  ...(steerIntoRun
+                    ? {}
+                    : {
+                        // A second prompt inside one run (a follow-up delivered
+                        // before the settle) measures its own window.
+                        generationMs: 0,
+                        messageGenerationBaseMs: 0
+                      }),
                   messageGenerationStartedAt: undefined
                 }
         }))

@@ -227,8 +227,20 @@ const MAX_STATUS_SNAPSHOTS = 16
 const inFlightStatus = new Map<string, InFlightStatus>()
 const inFlightBranches = new Map<string, Promise<GitBranches>>()
 const inFlightFileDiff = new Map<string, Promise<GitFileDiff>>()
+const inFlightChangeGraph = new Map<string, Promise<GitCommit[]>>()
+const inFlightCommitDetail = new Map<string, Promise<GitCommitDetail | null>>()
+const inFlightCommitPatch = new Map<string, Promise<GitPatch | null>>()
+const inFlightCommitFileDiff = new Map<string, Promise<GitCommitFileDiff | null>>()
 const statusFilesCache = new Map<string, StatusFilesSnapshot>()
 const gitWriteGenerations = new Map<string, number>()
+
+function clearPrefixedFlights(flights: Map<string, unknown>, key: string): void {
+  for (const flightKey of [...flights.keys()]) {
+    const sep = flightKey.indexOf('\u0000')
+    const flightRoot = sep === -1 ? flightKey : flightKey.slice(0, sep)
+    if (pathContains(key, flightRoot)) flights.delete(flightKey)
+  }
+}
 
 function repoCacheKey(root: string): string {
   const resolved = path.resolve(root)
@@ -252,11 +264,8 @@ function invalidateGitReadCache(root: string): void {
     statusFilesCache.delete(readKey)
     gitDirCache.delete(readKey)
   }
-  for (const flightKey of [...inFlightFileDiff.keys()]) {
-    const sep = flightKey.indexOf('\u0000')
-    const flightRoot = sep === -1 ? flightKey : flightKey.slice(0, sep)
-    if (pathContains(key, flightRoot)) inFlightFileDiff.delete(flightKey)
-  }
+  clearPrefixedFlights(inFlightFileDiff, key)
+  clearPrefixedFlights(inFlightChangeGraph, key)
 }
 
 async function withGitMutation<T>(root: string, action: () => Promise<T>): Promise<T> {
@@ -828,11 +837,23 @@ async function readCommitRefs(
  * A commit is listed once every child it has *inside the window* is listed; a
  * parent outside the window constrains nothing, exactly as it does not
  * constrain `git log`. Among the commits that are ready the newest goes
- * first, so a plain history stays newest-first. The window is at most the
- * read's limit of 100 commits, so the walk below is a few thousand steps.
+ * first, so a plain history stays newest-first. A max-heap on `(date, -index)`
+ * keeps topological emission O(N log N) up to `MAX_CHANGE_GRAPH_COMMITS`.
  */
 export function orderParentsAfterChildren(commits: readonly GitCommit[]): GitCommit[] {
-  const inWindow = new Set(commits.map((commit) => commit.fullHash))
+  const total = commits.length
+  if (total <= 1) return [...commits]
+
+  const inWindow = new Set<string>()
+  const indicesByHash = new Map<string, number[]>()
+  for (let index = 0; index < total; index += 1) {
+    const hash = commits[index].fullHash
+    inWindow.add(hash)
+    const list = indicesByHash.get(hash)
+    if (list) list.push(index)
+    else indicesByHash.set(hash, [index])
+  }
+
   const childrenLeft = new Map<string, number>()
   for (const commit of commits) {
     for (const parent of commit.parents) {
@@ -840,29 +861,81 @@ export function orderParentsAfterChildren(commits: readonly GitCommit[]): GitCom
       childrenLeft.set(parent, (childrenLeft.get(parent) ?? 0) + 1)
     }
   }
-  const pending = [...commits]
+
+  const higherPriority = (leftIndex: number, rightIndex: number): boolean => {
+    const dateDiff = commits[leftIndex].date - commits[rightIndex].date
+    return dateDiff > 0 || (dateDiff === 0 && leftIndex < rightIndex)
+  }
+
+  const heap: number[] = []
+  const pushHeap = (item: number): void => {
+    let pos = heap.length
+    heap.push(item)
+    while (pos > 0) {
+      const parent = (pos - 1) >> 1
+      if (!higherPriority(heap[pos], heap[parent])) break
+      const swap = heap[parent]
+      heap[parent] = heap[pos]
+      heap[pos] = swap
+      pos = parent
+    }
+  }
+  const popHeap = (): number => {
+    const top = heap[0]
+    const last = heap.pop()!
+    if (heap.length > 0) {
+      heap[0] = last
+      let pos = 0
+      const len = heap.length
+      while (true) {
+        const left = pos * 2 + 1
+        if (left >= len) break
+        const right = left + 1
+        const best = right < len && higherPriority(heap[right], heap[left]) ? right : left
+        if (!higherPriority(heap[best], heap[pos])) break
+        const swap = heap[pos]
+        heap[pos] = heap[best]
+        heap[best] = swap
+        pos = best
+      }
+    }
+    return top
+  }
+
+  for (let index = 0; index < total; index += 1) {
+    if ((childrenLeft.get(commits[index].fullHash) ?? 0) === 0) pushHeap(index)
+  }
+
+  const emitted = new Uint8Array(total)
   const ordered: GitCommit[] = []
-  while (pending.length > 0) {
-    let pick = -1
-    for (let index = 0; index < pending.length; index += 1) {
-      const candidate = pending[index]
-      if ((childrenLeft.get(candidate.fullHash) ?? 0) > 0) continue
-      // Strictly newer wins, so commits that share a timestamp keep the order
-      // git printed them in.
-      if (pick < 0 || candidate.date > pending[pick].date) pick = index
-    }
-    if (pick < 0) {
-      // A cycle cannot exist in a git history. A window that has one is listed
-      // as git printed it rather than losing rows.
-      ordered.push(...pending)
-      break
-    }
-    const [commit] = pending.splice(pick, 1)
+  while (heap.length > 0) {
+    const pick = popHeap()
+    if (emitted[pick]) continue
+    emitted[pick] = 1
+    const commit = commits[pick]
     ordered.push(commit)
     for (const parent of commit.parents) {
       if (parent === commit.fullHash || !inWindow.has(parent)) continue
       const left = childrenLeft.get(parent) ?? 0
-      if (left > 0) childrenLeft.set(parent, left - 1)
+      if (left <= 0) continue
+      const remaining = left - 1
+      childrenLeft.set(parent, remaining)
+      if (remaining === 0) {
+        const parentIndices = indicesByHash.get(parent)
+        if (parentIndices) {
+          for (const parentIndex of parentIndices) {
+            if (!emitted[parentIndex]) pushHeap(parentIndex)
+          }
+        }
+      }
+    }
+  }
+
+  if (ordered.length < total) {
+    // A cycle cannot exist in a git history. A window that has one appends
+    // remaining rows in original log order rather than losing rows.
+    for (let index = 0; index < total; index += 1) {
+      if (!emitted[index]) ordered.push(commits[index])
     }
   }
   return ordered
@@ -878,54 +951,74 @@ export function orderParentsAfterChildren(commits: readonly GitCommit[]): GitCom
  *
  * The log and the labels are independent reads, so they start together: on
  * Windows a `git` process costs more to start than the work it does here.
- */export async function readChangeGraph(root: string, limit = 50): Promise<GitCommit[]> {
+ */
+export async function readChangeGraph(root: string, limit = 50): Promise<GitCommit[]> {
   if (!root) return []
-  // The window is the reader's: the dialog starts at one page and asks for more
-  // as it scrolls, up to this ceiling. The ordering walk below is quadratic in
-  // the window, which is a few million steps at the ceiling — the price of
-  // reaching a repository's older history at all.
   const count = Math.min(Math.max(limit, 1), MAX_CHANGE_GRAPH_COMMITS)
   const cacheKey = repoCacheKey(root)
-  const gitDir = await gitDirectoryFor(root)
-  if (gitDir) {
-    const cached = graphCache.get(cacheKey)
-    if (cached && (await graphSignature(gitDir, cached.refs)) === cached.signature) {
-      const hit = cached.values.get(count)
-      if (hit) {
-        gitCachedReads += 1
-        return hit
+  const flightKey = `${cacheKey}\u0000${count}`
+  const existingFlight = inFlightChangeGraph.get(flightKey)
+  if (existingFlight) return existingFlight
+
+  const task = (async (): Promise<GitCommit[]> => {
+    const gitDir = await gitDirectoryFor(root)
+    if (gitDir) {
+      const cached = graphCache.get(cacheKey)
+      if (cached && (await graphSignature(gitDir, cached.refs)) === cached.signature) {
+        const hit = cached.values.get(count)
+        if (hit) {
+          gitCachedReads += 1
+          return hit
+        }
       }
     }
-  }
-  const signatureBefore = gitDir ? await refsStateSignature(gitDir) : ''
-  const [result, refs] = await Promise.all([
-    git(root, [
-      'log',
-      `-n${count}`,
-      '--branches',
-      '--remotes',
-      '--tags',
-      'HEAD',
-      '--pretty=format:%H%x00%h%x00%s%x00%an%x00%at%x00%P'
-    ]),
-    readCommitRefs(root, gitDir)
-  ])
-  if (result.code !== 0 || !result.stdout.trim()) return []
-  const value = orderParentsAfterChildren(parseLog(result.stdout, refs))
-  if (gitDir) {
-    const stateAfter = await refsStateSignature(gitDir)
-    const refsSignature = await refFilesSignature(gitDir, refs)
-    // Store only a reading the refs did not move under: the state check catches a
-    // ref added or packed, the second per-ref pass one rewritten in place.
-    if (stateAfter === signatureBefore && (await refFilesSignature(gitDir, refs)) === refsSignature) {
-      graphCache.set(cacheKey, {
-        signature: `${stateAfter}|${refsSignature}`,
-        refs,
-        values: new Map([[count, value]])
-      })
+    const signatureBefore = gitDir ? await refsStateSignature(gitDir) : ''
+    const [result, refs] = await Promise.all([
+      git(root, [
+        'log',
+        `-n${count}`,
+        '--branches',
+        '--remotes',
+        '--tags',
+        'HEAD',
+        '--pretty=format:%H%x00%h%x00%s%x00%an%x00%at%x00%P'
+      ]),
+      readCommitRefs(root, gitDir)
+    ])
+    if (result.code !== 0 || !result.stdout.trim()) return []
+    const value = orderParentsAfterChildren(parseLog(result.stdout, refs))
+    if (gitDir) {
+      const stateAfter = await refsStateSignature(gitDir)
+      const refsSignature = await refFilesSignature(gitDir, refs)
+      // Store only a reading the refs did not move under: the state check catches a
+      // ref added or packed, the second per-ref pass one rewritten in place.
+      if (stateAfter === signatureBefore && (await refFilesSignature(gitDir, refs)) === refsSignature) {
+        const nextSignature = `${stateAfter}|${refsSignature}`
+        const cached = graphCache.get(cacheKey)
+        const values =
+          cached && cached.signature === nextSignature
+            ? cached.values
+            : new Map<number, GitCommit[]>()
+        values.set(count, value)
+        while (values.size > 16) {
+          const oldest = values.keys().next()
+          if (oldest.done) break
+          values.delete(oldest.value)
+        }
+        graphCache.set(cacheKey, {
+          signature: nextSignature,
+          refs,
+          values
+        })
+      }
     }
-  }
-  return value
+    return value
+  })().finally(() => {
+    if (inFlightChangeGraph.get(flightKey) === task) inFlightChangeGraph.delete(flightKey)
+  })
+
+  inFlightChangeGraph.set(flightKey, task)
+  return task
 }
 
 /** One `--pretty` line per commit, newest first, with the fields readLog and the graph both need. */
@@ -1636,6 +1729,10 @@ const MAX_CACHED_COMMIT_BYTES = 24 * 1024 * 1024
 const commitCache = new Map<string, CommitCacheEntry>()
 let commitCacheBytes = 0
 
+/** A commit read's internal cache namespace: a path can never contain NUL. */
+const COMMIT_META_SUFFIX = '\u0000meta'
+const COMMIT_PATCH_SUFFIX = '\u0000patch'
+
 function commitCacheKey(root: string, hash: string, suffix = ''): string {
   return `${repoCacheKey(root)}\u0000${hash.toLowerCase()}\u0000${suffix}`
 }
@@ -1664,18 +1761,34 @@ function writeCommitCache(key: string, value: unknown, bytes: number): void {
   }
 }
 
-/** Metadata, file list and patch of one commit. */
+/** Metadata, file list and optional patch of one commit. */
 export async function readCommitDetail(
   root: string,
-  hash: string
+  hash: string,
+  options?: { includePatch?: boolean }
 ): Promise<GitCommitDetail | null> {
   if (!root || !isHash(hash)) return null
-  const key = commitCacheKey(root, hash)
-  const cached = readCommitCache<GitCommitDetail | null>(key)
-  if (cached !== undefined) return cached
+  const includePatch = options?.includePatch !== false
+  const fullKey = commitCacheKey(root, hash)
+  const cachedFull = readCommitCache<GitCommitDetail | null>(fullKey)
+  if (cachedFull !== undefined) return cachedFull
 
-  const [metaAndStatus, numstat, shown] = await Promise.all([
-    git(
+  const metaKey = commitCacheKey(root, hash, COMMIT_META_SUFFIX)
+  if (!includePatch) {
+    const cachedMeta = readCommitCache<GitCommitDetail | null>(metaKey)
+    if (cachedMeta !== undefined) return cachedMeta
+  }
+
+  const inFlightFull = inFlightCommitDetail.get(fullKey)
+  if (inFlightFull) return inFlightFull
+  if (!includePatch) {
+    const inFlightMeta = inFlightCommitDetail.get(metaKey)
+    if (inFlightMeta) return inFlightMeta
+  }
+
+  const flightKey = includePatch ? fullKey : metaKey
+  const task = (async (): Promise<GitCommitDetail | null> => {
+    const metaRead = git(
       root,
       [
         '-c',
@@ -1688,53 +1801,93 @@ export async function readCommitDetail(
         hash
       ],
       COMMIT_TIMEOUT_MS
-    ),
-    git(root, ['show', '--numstat', '--format=', '-M', '-z', hash], COMMIT_TIMEOUT_MS),
-    git(root, ['show', '--no-color', '--format=', '-M', hash], COMMIT_TIMEOUT_MS)
-  ])
-  if (metaAndStatus.code !== 0 || !metaAndStatus.stdout.trim()) return null
+    )
+    const numstatRead = git(root, ['show', '--numstat', '--format=', '-M', '-z', hash], COMMIT_TIMEOUT_MS)
+    const [metaAndStatus, numstat, shown] = await Promise.all([
+      metaRead,
+      numstatRead,
+      includePatch
+        ? git(root, ['show', '--no-color', '--format=', '-M', hash], COMMIT_TIMEOUT_MS)
+        : Promise.resolve<GitOutput | null>(null)
+    ])
+    if (metaAndStatus.code !== 0 || !metaAndStatus.stdout.trim()) return null
 
-  const firstNull = metaAndStatus.stdout.indexOf('\0')
-  const metaText = firstNull === -1 ? metaAndStatus.stdout : metaAndStatus.stdout.slice(0, firstNull)
-  const nameStatusRaw = firstNull === -1
-    ? ''
-    : metaAndStatus.stdout.slice(firstNull + 1).replace(/^\0*[\r\n]*/, '')
+    const firstNull = metaAndStatus.stdout.indexOf('\0')
+    const metaText = firstNull === -1 ? metaAndStatus.stdout : metaAndStatus.stdout.slice(0, firstNull)
+    const nameStatusRaw = firstNull === -1
+      ? ''
+      : metaAndStatus.stdout.slice(firstNull + 1).replace(/^\0*[\r\n]*/, '')
 
-  const parts = metaText.split('\u001f')
-  const fullHash = parts[0]?.trim() ?? hash
-  const subject = parts[1] ?? ''
-  const author = parts[2] ?? ''
-  const seconds = Number(parts[3]) || 0
-  const parentHash = parts[4]?.trim().split(' ')[0] || undefined
-  const body = parts.slice(5).join('\u001f').trim()
+    const parts = metaText.split('\u001f')
+    const fullHash = parts[0]?.trim() ?? hash
+    const subject = parts[1] ?? ''
+    const author = parts[2] ?? ''
+    const seconds = Number(parts[3]) || 0
+    const parentHash = parts[4]?.trim().split(' ')[0] || undefined
+    const body = parts.slice(5).join('\u001f').trim()
 
-  const statuses = parseNameStatus(nameStatusRaw)
-  const files = parseNumstatZ(numstat.stdout).map((file) => {
-    const known = statuses.get(file.path)
-    return {
-      ...file,
-      oldPath: known?.oldPath ?? file.oldPath,
-      status: known?.status ?? file.status
+    const statuses = parseNameStatus(nameStatusRaw)
+    const files = parseNumstatZ(numstat.stdout).map((file) => {
+      const known = statuses.get(file.path)
+      return {
+        ...file,
+        oldPath: known?.oldPath ?? file.oldPath,
+        status: known?.status ?? file.status
+      }
+    })
+
+    const cappedPatch =
+      shown && shown.code === 0 ? capUtf8Text(shown.stdout, MAX_PATCH_BYTES) : { text: '', truncated: false }
+    const patch = cappedPatch.text
+    const truncated = cappedPatch.truncated
+
+    const detail: GitCommitDetail = {
+      hash: fullHash,
+      parentHash,
+      subject,
+      author,
+      date: seconds * 1000,
+      body,
+      files,
+      patch,
+      truncated
     }
+    writeCommitCache(flightKey, detail, patch.length + body.length + subject.length + files.length * 96)
+    return detail
+  })().finally(() => {
+    if (inFlightCommitDetail.get(flightKey) === task) inFlightCommitDetail.delete(flightKey)
   })
 
-  const cappedPatch = capUtf8Text(shown.code === 0 ? shown.stdout : '', MAX_PATCH_BYTES)
-  const patch = cappedPatch.text
-  const truncated = cappedPatch.truncated
+  inFlightCommitDetail.set(flightKey, task)
+  return task
+}
 
-  const detail: GitCommitDetail = {
-    hash: fullHash,
-    parentHash,
-    subject,
-    author,
-    date: seconds * 1000,
-    body,
-    files,
-    patch,
-    truncated
+/** Full unified patch of one commit, loaded lazily when copied. */
+export function readCommitPatch(root: string, hash: string): Promise<GitPatch | null> {
+  if (!root || !isHash(hash)) return Promise.resolve(null)
+  const fullCached = readCommitCache<GitCommitDetail | null>(commitCacheKey(root, hash))
+  if (fullCached) {
+    return Promise.resolve({ text: fullCached.patch, truncated: fullCached.truncated })
   }
-  writeCommitCache(key, detail, patch.length + body.length + subject.length + files.length * 96)
-  return detail
+  const key = commitCacheKey(root, hash, COMMIT_PATCH_SUFFIX)
+  const cached = readCommitCache<GitPatch | null>(key)
+  if (cached !== undefined) return Promise.resolve(cached)
+  const existing = inFlightCommitPatch.get(key)
+  if (existing) return existing
+
+  const task = (async (): Promise<GitPatch | null> => {
+    const shown = await git(root, ['show', '--no-color', '--format=', '-M', hash], COMMIT_TIMEOUT_MS)
+    if (shown.code !== 0) return null
+    const capped = capUtf8Text(shown.stdout, MAX_PATCH_BYTES)
+    const value: GitPatch = { text: capped.text, truncated: capped.truncated }
+    writeCommitCache(key, value, capped.text.length)
+    return value
+  })().finally(() => {
+    if (inFlightCommitPatch.get(key) === task) inFlightCommitPatch.delete(key)
+  })
+
+  inFlightCommitPatch.set(key, task)
+  return task
 }
 
 /** Both sides of one file as they were in one commit. */
@@ -1800,10 +1953,20 @@ export function readCommitFileDiff(
   const key = commitCacheKey(root, hash, filePath.replace(/\\/g, '/'))
   const cached = readCommitCache<GitCommitFileDiff | null>(key)
   if (cached !== undefined) return Promise.resolve(cached)
-  return commitSides(root, hash, filePath, 'parent').then((value) => {
-    if (value) writeCommitCache(key, value, value.oldText.length + value.newText.length)
-    return value
-  })
+  const existing = inFlightCommitFileDiff.get(key)
+  if (existing) return existing
+
+  const task = commitSides(root, hash, filePath, 'parent')
+    .then((value) => {
+      if (value) writeCommitCache(key, value, value.oldText.length + value.newText.length)
+      return value
+    })
+    .finally(() => {
+      if (inFlightCommitFileDiff.get(key) === task) inFlightCommitFileDiff.delete(key)
+    })
+
+  inFlightCommitFileDiff.set(key, task)
+  return task
 }
 
 /** Both sides of one file between a commit and the file on disk. */

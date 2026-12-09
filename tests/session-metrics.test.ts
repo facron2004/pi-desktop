@@ -8,6 +8,11 @@ function user(id: string): UserItem {
   return { id, kind: 'user', text: id, images: [], timestamp: 1, order: 1 }
 }
 
+/** The reader's words handed to the run already going: folded into that turn. */
+function interjection(id: string, order = 3): UserItem {
+  return { id, kind: 'user', text: id, images: [], timestamp: 3, order, steering: true }
+}
+
 function assistant(id: string, output: number, input = 100, cacheRead = 100): AssistantItem {
   return {
     id,
@@ -38,6 +43,33 @@ function stats(overrides: Partial<SessionStats> = {}): SessionStats {
     ...overrides
   }
 }
+
+test('an interjection is not another round', () => {
+  // The reader sent one prompt and then said something to the run it started:
+  // the transcript folds that bubble into the same turn (`lib/turns.ts`), so the
+  // visible count must not read "2 rounds" — neither from the transcript nor
+  // from Pi's own total, which counts every user message.
+  const items: ThreadItem[] = [user('u1'), assistant('a1', 50), interjection('steer')]
+  assert.equal(sessionMetrics(items, undefined, {}).turnCount, 1)
+  assert.equal(sessionMetrics(items, stats({ userMessages: 2 }), {}).turnCount, 1)
+  // A second prompt is a second round, and the subtraction cannot take it.
+  assert.equal(
+    sessionMetrics([...items, user('u2'), assistant('a2', 50)], stats({ userMessages: 3 }), {}).turnCount,
+    2
+  )
+  // Pi's total already counting only the prompts leaves the count alone.
+  assert.equal(sessionMetrics([user('u1'), assistant('a1', 50)], stats({ userMessages: 1 }), {}).turnCount, 1)
+})
+
+test('an interjection Pi still holds is not subtracted yet', () => {
+  // The bubble stands in the transcript the moment Pi queues the message, but
+  // Pi's own `userMessages` does not count it until it hands the message to the
+  // agent. Subtracting it now printed "0 rounds" under a running first turn.
+  const held: ThreadItem = { ...interjection('held'), pending: true }
+  const items: ThreadItem[] = [user('u1'), assistant('a1', 50), held]
+  assert.equal(sessionMetrics(items, stats({ userMessages: 1 }), {}).turnCount, 1)
+  assert.equal(sessionMetrics(items, undefined, {}).turnCount, 1)
+})
 
 test('token totals and the hit rate come from the transcript', () => {
   const metrics = sessionMetrics(

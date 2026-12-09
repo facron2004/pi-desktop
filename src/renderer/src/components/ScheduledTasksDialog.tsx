@@ -665,10 +665,18 @@ export function ScheduledTasksDialog() {
             </div>
 
             {error && !detailOpen ? (
-              <div className="scheduled-tasks__error"><AlertTriangle size={14} />{t(error)}</div>
+              <div className="scheduled-tasks__error" role="alert">
+                <AlertTriangle size={14} />
+                <span>{t(error)}</span>
+                {tasks.length === 0 ? (
+                  <button type="button" className="btn btn--sm" onClick={() => void load()}>
+                    {t('Try again')}
+                  </button>
+                ) : null}
+              </div>
             ) : null}
 
-            {workspaces.length === 0 && tasks.length === 0 ? (
+            {workspaces.length === 0 && tasks.length === 0 && !error ? (
               <div className="scheduled-tasks__empty" role="status">
                 <Clock className="scheduled-tasks__empty-glyph" size={30} />
                 <h2>{t('Add a project before creating a scheduled task.')}</h2>
@@ -686,11 +694,27 @@ export function ScheduledTasksDialog() {
                 <Loader2 size={16} className="spin" />
                 <h2>{t('Loading scheduled tasks…')}</h2>
               </div>
-            ) : visibleTasks.length === 0 ? (
+            ) : error && tasks.length === 0 ? null : visibleTasks.length === 0 ? (
               <div className="scheduled-tasks__empty" role="status">
                 <Clock className="scheduled-tasks__empty-glyph" size={30} />
                 <h2>{emptyMessage}</h2>
-                {tasks.length === 0 && workspaces.length > 0 ? (
+                {search.trim() ? (
+                  <button
+                    type="button"
+                    className="btn scheduled-tasks__empty-action"
+                    onClick={() => setSearch('')}
+                  >
+                    {t('Clear search')}
+                  </button>
+                ) : tasks.length > 0 && statusFilter !== 'all' ? (
+                  <button
+                    type="button"
+                    className="btn scheduled-tasks__empty-action"
+                    onClick={() => setStatusFilter('all')}
+                  >
+                    {t('Show all')}
+                  </button>
+                ) : tasks.length === 0 && workspaces.length > 0 ? (
                   <button type="button" className="btn scheduled-tasks__empty-action" onClick={openNewTask}>
                     {t('New task')}
                   </button>
@@ -715,6 +739,10 @@ export function ScheduledTasksDialog() {
                   const next = rowIndexAfterKey(event.key, rows.indexOf(target), rows.length)
                   if (next === undefined) return
                   event.preventDefault()
+                  if (blockedSwitch) {
+                    unsavedRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
+                    return
+                  }
                   const row = rows[next]
                   row.focus()
                   row.click()
@@ -901,6 +929,12 @@ export function ScheduledTasksDialog() {
                 </div>
               </div>
             ) : null}
+            {error ? (
+              <div className="scheduled-tasks__error scheduled-tasks__error--detail" role="alert">
+                <AlertTriangle size={14} />
+                <span>{t(error)}</span>
+              </div>
+            ) : null}
             {detailTab === 'records' && selectedTask ? (
               <div className="scheduled-detail__records">
                 {selectedTask.lastRunAt ? (
@@ -944,7 +978,6 @@ export function ScheduledTasksDialog() {
                 ) : (
                   <h2 className="scheduled-detail__title">{t('New scheduled task')}</h2>
                 )}
-                {error ? <div className="scheduled-tasks__error"><AlertTriangle size={14} />{t(error)}</div> : null}
                 <form className="scheduled-detail__form" onSubmit={(event) => void save(event)}>
                   <label className="scheduled-detail__field">
                     <span>{t('Task name')}</span>
@@ -969,7 +1002,7 @@ export function ScheduledTasksDialog() {
                     />
                   </label>
                   <div className="scheduled-detail__rule-rows">
-                    <label className="scheduled-detail__rule-row">
+                    <div className="scheduled-detail__rule-row">
                       <span>{t('Project')}</span>
                       <SettingsSelect
                         label={t('Project')}
@@ -979,8 +1012,8 @@ export function ScheduledTasksDialog() {
                         menuWidth={260}
                         className="scheduled-detail__picker"
                       />
-                    </label>
-                    <label className="scheduled-detail__rule-row">
+                    </div>
+                    <div className="scheduled-detail__rule-row">
                       <span>{t('Repeat')}</span>
                       <SettingsSelect
                         label={t('Repeat')}
@@ -1003,20 +1036,20 @@ export function ScheduledTasksDialog() {
                         menuWidth={160}
                         className="scheduled-detail__picker"
                       />
-                    </label>
+                    </div>
                     {draft.kind === 'once' ? (
-                      <label className="scheduled-detail__rule-row">
+                      <div className="scheduled-detail__rule-row">
                         <span>{t('Date and time')}</span>
                         <DateTimeField
                           mode="datetime"
                           value={draft.dateTime}
                           onChange={(dateTime) => setDraft({ ...draft, dateTime })}
                         />
-                      </label>
+                      </div>
                     ) : (
                       <>
                         {draft.kind === 'weekly' ? (
-                          <label className="scheduled-detail__rule-row">
+                          <div className="scheduled-detail__rule-row">
                             <span>{t('Day of week')}</span>
                             <SettingsSelect
                               label={t('Day of week')}
@@ -1026,19 +1059,19 @@ export function ScheduledTasksDialog() {
                               menuWidth={180}
                               className="scheduled-detail__picker"
                             />
-                          </label>
+                          </div>
                         ) : null}
-                        <label className="scheduled-detail__rule-row">
+                        <div className="scheduled-detail__rule-row">
                           <span>{t('Time')}</span>
                           <DateTimeField
                             mode="time"
                             value={draft.time}
                             onChange={(time) => setDraft({ ...draft, time })}
                           />
-                        </label>
+                        </div>
                       </>
                     )}
-                    <label className="scheduled-detail__rule-row">
+                    <div className="scheduled-detail__rule-row">
                       <span>{t('Model')}</span>
                       <SettingsSelect
                         label={t('Model')}
@@ -1048,8 +1081,8 @@ export function ScheduledTasksDialog() {
                         menuWidth={300}
                         className="scheduled-detail__picker"
                       />
-                    </label>
-                    <label className="scheduled-detail__rule-row">
+                    </div>
+                    <div className="scheduled-detail__rule-row">
                       <span>{t('Conversation')}</span>
                       <SettingsSelect
                         label={t('Conversation')}
@@ -1064,8 +1097,8 @@ export function ScheduledTasksDialog() {
                         menuWidth={240}
                         className="scheduled-detail__picker"
                       />
-                    </label>
-                    <label className="scheduled-detail__rule-row">
+                    </div>
+                    <div className="scheduled-detail__rule-row">
                       <span>{t('Reasoning effort')}</span>
                       <SettingsSelect
                         label={t('Reasoning effort')}
@@ -1075,7 +1108,7 @@ export function ScheduledTasksDialog() {
                         menuWidth={200}
                         className="scheduled-detail__picker"
                       />
-                    </label>
+                    </div>
                   </div>
                   {draft.id && draft.kind === 'once' && new Date(draft.dateTime).getTime() <= Date.now() ? (
                     <p className="scheduled-tasks__hint" data-warning="true">

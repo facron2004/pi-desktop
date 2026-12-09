@@ -179,3 +179,18 @@ test('the strip closes on a middle click and walks on Ctrl+Tab', () => {
   assert.match(shortcuts, /keys: \['Ctrl', 'Tab'\]/, 'Ctrl+Tab is not in the one shortcut table')
   assert.match(shortcuts, /keys: \['Ctrl', 'Shift', 'Tab'\]/)
 })
+
+test('TerminalPanel preserves tablist focus during arrow navigation and deduplicates unchanged PTY resizes', () => {
+  const terminal = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TerminalPanel.tsx'), 'utf8')
+
+  assert.match(terminal, /skipAutoFocusRef\.current = true[\s\S]{0,80}?if \(nextTab\) setActiveKey\(nextTab\.key\)/)
+  // The decision belongs to the keyboard path that asked for it: a pointer that
+  // picked this terminal (the panel's page tab, the strip's tab, `+`) hands it
+  // the keyboard. An unscoped `[role="tablist"]` check also matched the panel's
+  // own page tabs and left click-then-type going to the button.
+  assert.match(terminal, /const keepTabFocus = skipAutoFocusRef\.current/)
+  assert.doesNotMatch(terminal, /closest\('\[role="tablist"\]'\)/)
+  assert.match(terminal, /if \(!keepTabFocus\) term\.focus\(\)/)
+  assert.match(terminal, /if \(activeRef\.current && !skipAutoFocusRef\.current\) \{\s*term\.focus\(\)/)
+  assert.match(terminal, /if \(previous && previous\.cols === cols && previous\.rows === rows\) return/)
+})

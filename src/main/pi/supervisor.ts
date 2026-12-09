@@ -177,6 +177,9 @@ export class SessionSupervisor extends EventEmitter {
   private readonly approvals = new Set<string>()
   private readonly warmTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private queueDrainTimer?: ReturnType<typeof setTimeout>
+  /** A drain pass is running; another one must not interleave with it. */
+  private draining = false
+  private drainAgain = false
   private queueDrainDelayMs = CWD_QUEUE_POLL_MIN_MS
   private readonly releasingCwds = new Set<{ ownerId: string; cwd: string; mode: CwdClaimMode; done: Promise<void> }>()
   private readonly stoppingCwds = new Map<string, number>()
@@ -1405,7 +1408,7 @@ export class SessionSupervisor extends EventEmitter {
     if (ownerId !== id) this.gate.releaseOwner(id)
     if (this.shuttingDown) return
     this.queueDrainDelayMs = CWD_QUEUE_POLL_MIN_MS
-    this.drainQueued()
+    void this.drainQueued()
     if (runtime?.isRunning) this.scheduleWarm(ownerId)
   }
 
@@ -1417,8 +1420,36 @@ export class SessionSupervisor extends EventEmitter {
     })
   }
 
-  /** Start queued writes as soon as no exclusive working-directory lock blocks them. */
-  private drainQueued(): void {
+  /**
+   * Start queued writes as soon as no exclusive working-directory lock blocks
+   * them. One pass at a time: two interleaved passes would hand the same prompt
+   * to Pi twice.
+   *
+   * A throw here must not escape: both call sites are `void`-ed timers, and an
+   * unhandled rejection quits the app (app-main installs that handler), while
+   * the queue itself would be stranded with no timer left to drain it.
+   */
+  private async drainQueued(): Promise<void> {
+    if (this.draining) {
+      this.drainAgain = true
+      return
+    }
+    this.draining = true
+    try {
+      await this.drainOnce()
+    } catch (error) {
+      console.error('[pi-desktop] queued prompt drain failed:', error)
+      this.scheduleQueueDrain()
+    } finally {
+      this.draining = false
+      if (this.drainAgain) {
+        this.drainAgain = false
+        this.scheduleQueueDrain()
+      }
+    }
+  }
+
+  private async drainOnce(): Promise<void> {
     if (this.shuttingDown || this.cliUpgradeInProgress) return
     let dispatchedAny = false
     for (const [cwd, jobs] of [...this.queued]) {
@@ -1474,7 +1505,10 @@ export class SessionSupervisor extends EventEmitter {
   }
 
   private scheduleQueueDrain(): void {
-    if (!this.interprocessGate || this.shuttingDown || this.queued.size === 0) {
+    // Poll whether or not a cross-process registry is configured: a queued
+    // prompt is a reader waiting on screen, and the only other thing that
+    // drains the queue is someone else's release.
+    if (this.shuttingDown || this.queued.size === 0) {
       if (this.queueDrainTimer) clearTimeout(this.queueDrainTimer)
       this.queueDrainTimer = undefined
       return
@@ -1485,7 +1519,7 @@ export class SessionSupervisor extends EventEmitter {
     this.queueDrainTimer = setTimeout(() => {
       this.queueDrainTimer = undefined
       try {
-        this.drainQueued()
+        void this.drainQueued()
       } catch (error) {
         console.error('[pi-desktop] queued prompt drain failed:', error)
         this.scheduleQueueDrain()

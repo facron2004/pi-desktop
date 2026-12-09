@@ -25,6 +25,43 @@ test('all localized app command names contain no whitespace and export-md normal
   assert.equal(normalizeAppCommandInput('/导出Markdown notes'), '/export-md notes')
 })
 
+test('an interjection goes into the conversation instead of a queue card', () => {
+  const composer = read('src/renderer/src/components/Composer.tsx')
+  // Only a follow-up is parked: Pi delivers it when the run ends, so it needs a
+  // row above the box. A steering message is already held for the current turn's
+  // next step and the transcript draws it where it will land.
+  assert.match(
+    composer,
+    /const pendingQueue = queue\.followUp\.map/,
+    'the queue card still lists steering messages'
+  )
+  assert.doesNotMatch(
+    composer,
+    /queue\.steering\.map/,
+    'a steering message is rendered as a queue entry'
+  )
+  assert.match(composer, /className="composer__queue-tag">\{t\('Queue'\)\}/, 'the card lost its one tag')
+
+  // The bubble Pi is holding reads as sent: the agent has it.
+  const item = read('src/renderer/src/components/MessageItem.tsx')
+  assert.match(item, /data-pending=\{item\.pending && !item\.steering/, 'a held interjection is dimmed like an unsent prompt')
+  assert.match(
+    item,
+    /\{item\.pending && !item\.steering \? \(/,
+    'a held interjection still says it is waiting to be sent'
+  )
+
+  // And what Pi has not echoed yet is a bubble, not a second turn: the store
+  // marks it `steering` so the transcript folds it into the run it interrupted.
+  const store = read('src/renderer/src/store/useAppStore.ts')
+  assert.match(
+    store,
+    /payload\.streamingBehavior === 'steer' && !ownGet\(\)\.run\.settled[\s\S]{0,400}?steering: true/,
+    'a queued interjection is not put in the conversation as the reader typed it'
+  )
+  assert.match(store, /function dropUndeliveredSteers/, 'an undelivered interjection would outlive its run')
+})
+
 test('ExtensionDialog listbox is a single Tab stop with Home/End and active scrollIntoView', () => {
   const dialog = read('src/renderer/src/components/ExtensionDialog.tsx')
   assert.match(dialog, /event\.key === 'Home'/, 'listbox lacks Home key support')
@@ -38,7 +75,10 @@ test('ExtensionDialog listbox is a single Tab stop with Home/End and active scro
   )
   assert.match(
     dialog,
-    /type="button"[\s\S]{0,180}?className="modal__option"|className="modal__option"[\s\S]{0,180}?type="button"/,
+    // The window is the markup between two attributes of the same button, and it
+    // grew when the row learned which choice it was advised to take: the option
+    // button carries id, role, tabIndex, aria-selected and then its class.
+    /type="button"[\s\S]{0,260}?className="modal__option"|className="modal__option"[\s\S]{0,260}?type="button"/,
     'listbox option buttons must declare type="button"'
   )
   assert.match(
@@ -294,4 +334,27 @@ test('AddMenu supports ArrowDown/ArrowUp/Home/End and ArrowRight submenu navigat
   assert.match(addMenu, /data-page=\{entry\.key\}/)
   assert.match(addMenu, /'ArrowDown'[\s\S]{0,40}?'ArrowUp'[\s\S]{0,40}?'Home'[\s\S]{0,40}?'End'/)
   assert.match(addMenu, /button:not\(:disabled\)/)
+})
+
+test('Main/Side crash or stop surfaces Try again recovery and freezes RunStatusRow clock while disconnected', () => {
+  const errorNotice = read('src/renderer/src/components/conversation/ErrorNotice.tsx')
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  const composer = read('src/renderer/src/components/Composer.tsx')
+  const statusRow = read('src/renderer/src/components/RunStatusRow.tsx')
+
+  assert.match(errorNotice, /onRetry\?: \(\) => void/)
+  assert.match(errorNotice, /onClick=\{onRetry\}[\s\S]{0,80}?t\('Try again'\)/)
+  // Recovery is offered whenever no run is live: a failed process, a lost
+  // transport, or a settled run that kept its error on screen (a crash that
+  // revived and settled would otherwise show a banner with no way forward).
+  assert.match(
+    thread,
+    /onRetry=\{[\s\S]{0,240}?transport === 'disconnected'[\s\S]{0,80}?run\.settled[\s\S]{0,60}?\? retryThreadSession[\s\S]{0,20}?: undefined/
+  )
+  assert.match(composer, /const canRestartPi =[\s\S]{0,220}?!canCompose[\s\S]{0,220}?status\.phase !== 'starting'/)
+  // The press disables the control while it runs instead of unmounting it under
+  // the keyboard.
+  assert.match(composer, /setRestartingPi\(true\)[\s\S]{0,140}?restartSession\(draftKeyOrNothing\)/)
+  assert.match(composer, /disabled=\{restartingPi\}/)
+  assert.match(statusRow, /const running = \(Boolean\(compacting\) \|\| run\.phase !== 'idle'\) && transport === 'connected'/)
 })

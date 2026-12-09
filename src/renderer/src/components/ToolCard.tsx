@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
 import type { ToolItem } from '../lib/thread'
+import { askQuestionDetail } from '../lib/ask-question'
 import { diffableEdits, summarizeTool, writtenContent } from '../lib/tool-renderers'
 import { toolIconOf } from '../lib/tool-icons'
 import { formatDuration } from '../lib/format'
@@ -279,6 +280,12 @@ export const ToolCard = memo(function ToolCard({
         ? relativePath(workspacePath ?? '', viewedFile) || summary.detail
         : summary.detail
 
+  // A question's row says what was asked; the answer is its other half, so the
+  // row carries the decision too. Opening the card still shows the whole offer
+  // — every choice, which one was advised and which one was taken.
+  const asked = askQuestionDetail(item)
+  const answerChip = asked?.answered && asked.answer ? asked.answer.trim() : ''
+
   const details = (
     <ToolResultPanel
       item={item}
@@ -295,23 +302,43 @@ export const ToolCard = memo(function ToolCard({
   if (presentation === 'link') {
     const failure = state === 'error' && result.length <= 180 ? result.trim() : ''
     const failurePreview = /^[^\r\n]+$/.test(failure) ? localizeToolError(failure, t) : ''
-    const targetText = failurePreview || linkText
+    const targetText =
+      failurePreview && viewedFile && linkText && failurePreview !== linkText
+        ? `${linkText} · ${failurePreview}`
+        : failurePreview || linkText
+    const hasFileTargetButton = Boolean(
+      targetText && viewedFile && state !== 'error' && !subagentTasks.length && !commandTool
+    )
+    const toggleTargetTitle = subagentTasks.length
+      ? taskNamesTitle
+      : commandTool
+        ? String(item.args?.command ?? linkText)
+        : viewedFile || linkText || targetText
     return (
       <ErrorBoundary inline scope="tool card">
-        <div className="tool tool--link" data-tone={summary.tone} data-status={state}>
+        <div className="tool tool--link" data-tool-id={item.id} data-tone={summary.tone} data-status={state}>
           <div className="tool-link">
             <button
               type="button"
               className="tool-link__toggle"
               aria-expanded={open}
+              title={!hasFileTargetButton && targetText ? toggleTargetTitle : undefined}
               onClick={toggleOpen}
             >
               <span className="tool-link__icon">
                 <Icon size={12} strokeWidth={2.2} />
               </span>
               <span className="tool-link__verb">{linkVerb}</span>
+              {!hasFileTargetButton && targetText ? (
+                <span
+                  className="tool-link__target"
+                  data-monospace={subagentTasks.length || failurePreview ? 'false' : undefined}
+                >
+                  {targetText}
+                </span>
+              ) : null}
             </button>
-            {targetText ? viewedFile && state !== 'error' && !subagentTasks.length && !commandTool ? (
+            {hasFileTargetButton ? (
               <button
                 type="button"
                 className="tool-link__target"
@@ -320,25 +347,15 @@ export const ToolCard = memo(function ToolCard({
               >
                 {linkText}
               </button>
-            ) : (
-              <button
-                type="button"
-                className="tool-link__target"
-                data-monospace={subagentTasks.length || failurePreview ? 'false' : undefined}
-                title={
-                  subagentTasks.length
-                    ? taskNamesTitle
-                    : commandTool
-                      ? String(item.args?.command ?? linkText)
-                      : viewedFile || linkText || targetText
-                }
-                onClick={toggleOpen}
-              >
-                {targetText}
-              </button>
+            ) : null}
+            {answerChip ? (
+              <span className="tool-link__answer" title={answerChip}>
+                <span className="tool-link__answer-mark" aria-hidden="true">{'\u2192'}</span>
+                {answerChip}
+              </span>
             ) : null}
             {StateIcon ? (
-              <StateIcon size={13} color={item.status === 'error' ? 'var(--status-danger)' : undefined} />
+              <StateIcon size={13} aria-hidden="true" color={item.status === 'error' ? 'var(--status-danger)' : undefined} />
             ) : null}
             {!commandTool && !fileAction && !subagentTasks.length && (item.status === 'proposed' || item.status === 'error' || item.status === 'aborted') ? (
               <span className="tool-link__state" data-state={state}>
@@ -358,7 +375,7 @@ export const ToolCard = memo(function ToolCard({
 
   return (
     <ErrorBoundary inline scope="tool card">
-      <div className="tool" data-tone={summary.tone} data-status={state}>
+      <div className="tool" data-tool-id={item.id} data-tone={summary.tone} data-status={state}>
         <div className="tool__head">
           <button className="tool__head-main" aria-expanded={open} onClick={toggleOpen}>
             <span className="tool__icon">
@@ -369,7 +386,7 @@ export const ToolCard = memo(function ToolCard({
               {summary.detail}
             </span>
             {StateIcon ? (
-              <StateIcon size={13} color={item.status === 'error' ? 'var(--status-danger)' : undefined} />
+              <StateIcon size={13} aria-hidden="true" color={item.status === 'error' ? 'var(--status-danger)' : undefined} />
             ) : null}
             {item.durationMs !== undefined ? (
               <span className="tool__status">{formatDuration(item.durationMs)}</span>

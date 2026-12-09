@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { PiEvent } from '@shared/types'
-import { buildTurns, changedTurnsFrom, noticeSlots, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
+import { buildTurns, changedTurnsFrom, isGoalTurn, noticeSlots, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
 import type { RoundBreakItem } from '../src/renderer/src/lib/thread'
 import { applyEvent, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
 
@@ -413,4 +413,27 @@ test('a prompt sent after the run settled still opens its own turn', () => {
   assert.equal(turns.length, 2)
   assert.equal(usageForTurn(turns[0])?.totalTokens, 100)
   assert.equal(usageForTurn(turns[1])?.totalTokens, 40)
+})
+
+test('isGoalTurn identifies continuation rounds and desktop_goal_finish turns across agentMode changes', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const rb: RoundBreakItem = { id: 'rb-1', kind: 'roundBreak', timestamp: 10 }
+  const [normalTurn, continuedTurn, finishedRound] = buildTurns([
+    user('u1'),
+    assistant('a1'),
+    rb,
+    assistant('a2'),
+    user('u2'),
+    { ...tool('g-finish'), toolName: 'desktop_goal_finish', order: 6 },
+    { ...assistant('a3'), order: 7 }
+  ])
+  assert.equal(isGoalTurn(normalTurn), false)
+  assert.equal(isGoalTurn(continuedTurn), true)
+  assert.equal(isGoalTurn(finishedRound), true)
+
+  const thread = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'), 'utf8')
+  assert.match(thread, /previous\.goalRound !== next\.goalRound/)
+  assert.match(thread, /isGoalTurn\(turn\) \|\| \(liveTail && goalRound\)/)
+  assert.match(thread, /goalRound=\{effectiveGoalRound\}/)
 })
