@@ -614,3 +614,17 @@ test('the scrollbar thumb is one soft token, a step under the border ramp', () =
     }
   }
 })
+
+/**
+ * A compact tool row is a line of work, not a disclosure widget: its reading
+ * starts with the glyph, and the whole row (and its target) opens the details.
+ * The leading caret made every row begin one 13px mark to the right of the
+ * thing it was about.
+ */
+test('a compact tool row starts with its glyph, not a disclosure caret', () => {
+  const tool = read('src/renderer/src/components/ToolCard.tsx')
+  const toggle = /className="tool-link__toggle"[\s\S]*?<\/button>/.exec(tool)?.[0] ?? ''
+  assert.ok(toggle, 'the compact tool row lost its toggle button')
+  assert.doesNotMatch(toggle, /ChevronRight|className="caret"/, 'a compact tool row still starts with a caret')
+  assert.match(toggle, /<span className="tool-link__icon">/, 'the row must start with its own glyph')
+})

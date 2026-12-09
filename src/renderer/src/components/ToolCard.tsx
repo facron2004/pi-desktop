@@ -306,7 +306,6 @@ export const ToolCard = memo(function ToolCard({
               aria-expanded={open}
               onClick={toggleOpen}
             >
-              <ChevronRight size={13} className="caret" data-open={open} />
               <span className="tool-link__icon">
                 <Icon size={12} strokeWidth={2.2} />
               </span>

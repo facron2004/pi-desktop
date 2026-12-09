@@ -262,7 +262,10 @@ What that buys, and what it costs:
   it happens.
 
 Tool rows are compact by design: icon, verb, object, state, duration — 32–40
-pixels. Everything else (arguments, output, diff) is behind the caret. The
+pixels. A compact row begins with that glyph and carries **no disclosure caret
+in front of it**: the row and its target are the disclosure, and a leading 13px
+chevron pushed every line one mark right of the work it named. Everything else
+(arguments, output, diff) is behind the row's own toggle. The
 registry is `lib/tool-renderers.ts`; an unknown tool still gets a card,
 because an MCP server or a project extension is a normal outcome, not a
 reason to drop a call from the stream.
