@@ -131,6 +131,11 @@ test('settings is a page of the shell, not a dialog over it', () => {
   assert.match(screen, /className="settings-back"[\s\S]{0,200}t\('Back to app'\)/)
   assert.match(screen, /const NAV_GROUPS: \{ id: string; label: string; pages: SettingsPage\[\] \}\[\] = \[/)
   assert.match(screen, /className="settings-nav__group-label">\{t\(section\.label\)\}/)
+  // The rows are pills inside the pane: the inline inset keeps the highlight
+  // off the divider, so the sidebar has some air on its right edge.
+  assert.match(css, /\.settings-nav \{[^}]*padding: var\(--sp-1\) var\(--sp-4\) var\(--sp-4\);/, 'the settings nav has no inline inset')
+  assert.match(css, /\.settings-nav button \{[^}]*margin-inline: 0;/, 'a settings row still bleeds to the pane edge')
+  assert.match(css, /\.settings-nav button \{[^}]*padding: var\(--sp-2\) var\(--sp-3\);/, 'a settings row does not carry its own horizontal padding')
   // A page's rows sit on one lifted surface under its heading.
   const shared = read('src/renderer/src/components/settings/SettingsShared.tsx')
   assert.match(shared, /className="settings-group__card"/)

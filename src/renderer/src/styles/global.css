@@ -6878,22 +6878,22 @@ animation: fade var(--dur-fast) var(--ease);
   display: flex;
   align-items: center;
   min-height: var(--panel-head-h);
-  padding: 0 var(--sp-2);
+  padding: 0 var(--sp-4);
   -webkit-app-region: drag;
 }
 
 .settings-back {
   /* The row is the bubble here too: the control bleeds to the strip's edges and
-     the whole row is its hit area, while the label keeps the column it had (the
-     8px of strip padding is paid back on the inside). Its height stays --ctl-sm
-     so the strip above and below the row is still the window's drag handle. */
+     the whole row is its hit area, while the label is inset to the nav column
+     (the strip's 12px is paid back on the inside). Its height stays --ctl-sm so
+     the strip above and below the row is still the window's drag handle. */
   display: flex;
   flex: 1 1 auto;
   align-items: center;
   gap: var(--sp-2);
   height: var(--ctl-sm);
-  margin-inline: calc(var(--sp-2) * -1);
-  padding: 0 var(--sp-4);
+  margin-inline: calc(var(--sp-4) * -1);
+  padding: 0 calc(var(--sp-4) + var(--sp-3));
   border-radius: var(--r-md);
   background: none;
   color: var(--text-muted);
@@ -6920,7 +6920,10 @@ animation: fade var(--dur-fast) var(--ease);
   gap: var(--sp-4);
   flex: 1 1 auto;
   min-height: 0;
-  padding: var(--sp-1) var(--sp-2) var(--sp-4);
+  /* The rows are pills inside the pane, not bands across it: the inline inset
+     is what leaves the pane's right edge some air instead of letting every
+     row run to the divider. */
+  padding: var(--sp-1) var(--sp-4) var(--sp-4);
   overflow-y: auto;
   border-right: 0;
   background: transparent;
@@ -6976,12 +6979,12 @@ animation: fade var(--dur-fast) var(--ease);
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  /* The row is the bubble: the pill bleeds to the sidebar's edges and the
-     whole row becomes the hit area, while the name keeps the column it had
-     (the extra --sp-2 of inset is paid back on the inside). */
+  /* The row is the bubble: a pill inset inside the pane, so the highlight
+     stops short of the divider and the sidebar keeps a margin on its right.
+     Its label column matches the group headings and the search field. */
   width: auto;
-  margin-inline: calc(var(--sp-2) * -1);
-  padding: var(--sp-2) calc(var(--sp-2) + var(--sp-3));
+  margin-inline: 0;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-md);
   color: var(--text-muted);
   text-align: left;
