@@ -189,6 +189,16 @@ What that buys, and what it costs:
   otherwise the run stays open for the rest of the app's life. A stop on an
   already idle run is skipped for the same reason: Pi answers `abort` but
   publishes no settle.
+- **A settle is a notification about one run, not a wall against the stream.**
+  A live event that arrives after `agent_settled` reopens the run
+  (`lib/run-revival.ts`; `handleEvent` asks it before projecting the event):
+  the settle described a run that is no longer the one speaking, and the
+  alternative was a conversation that showed "Worked for …" while Pi kept
+  writing. The reopened run keeps its start clock, clears the old `outcome` /
+  `durationMs` and takes `tool_running` for tool activity, `working` otherwise;
+  a stop in flight (`phase === 'aborting'`) is never revived, because the
+  records it already emitted are not a new run. `tests/run-revival.test.ts`
+  pins the reading and the wiring.
 - The run state lives in the store (`run`, `transport`), not in the thread:
   `runId` / `turnId` are minted by the client because Pi's protocol has
   neither, and `transport` is deliberately separate from the run phase —

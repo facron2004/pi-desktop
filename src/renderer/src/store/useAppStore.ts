@@ -97,6 +97,7 @@ import { COMPACTION_EXTENSION_MANAGED_MESSAGE, compactionOwnedByExtension, descr
 import { isMcpOrSkillChatter } from '../lib/extension-notices'
 import { SWARM_STATUS_KEY } from '../lib/swarm'
 import { needsSessionHydration, scopeEvent, scopeStatus } from '../lib/session-scope'
+import { liveRunActivityOf, reviveSettledRun } from '../lib/run-revival'
 import { clearScrollMemory, migrateScrollMemory, rememberScrollPosition, scrollKeyOf } from '../lib/scroll-memory'
 import { beginStream, finishStream, rekeyStreamState, resetStreamState } from '../lib/stream-events'
 import { estimateContextBreakdown, parseRequestContextBreakdown } from '../lib/context-reading'
@@ -8988,6 +8989,18 @@ function handleEvent(
   owner?: string,
   realSet?: SetState
 ): void {
+  // A settle is a notification about a run, not permission for the next event
+  // to be ignored. If Pi (or a runtime being replaced) keeps producing live
+  // activity after that notification, the work is still running: reopen the
+  // run before the event is projected so the status, the stop control and the
+  // sidebar spinner follow the events rather than a stale settle.
+  const lateActivity = liveRunActivityOf(event)
+  if (lateActivity) {
+    set((state) => {
+      const revived = reviveSettledRun(state.run, lateActivity, Date.now(), monotonicNow())
+      return revived ? { run: revived, isStreaming: true, notice: undefined } : {}
+    })
+  }
   switch (event.type) {
     case 'agent_start': {
       // Queued records still belong to the message that just ended. Applying
