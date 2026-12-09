@@ -1,16 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell, webContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, webContents } from 'electron'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { readdir, rm, unlink } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import type * as pty from 'node-pty'
-import { MUSIC_SCHEME } from '@shared/music'
 import {
   SIDE_CHAT_DIR_NAME,
   type SessionRuntimeRole
 } from '@shared/types'
-import { serveMusicRequest } from './music'
 import { bridgeRuntime, registerIpc, sendToWindow } from './ipc'
 import { WindowMessageQueue } from './desktop-notification'
 import { syncApplicationMenu } from './menu'
@@ -29,7 +27,8 @@ import { SideChatBindingService } from './side-chats'
 import { RemoteAccessService } from './remote-access'
 import { ImChannelService } from './channels/im-channel-service'
 import { createChannelAdapter } from './channels/adapters'
-import { applyTaskbarIcon, windowIconImage } from './app-icon'
+import { applyTaskbarIcon, registerNotificationIdentity, windowIconImage } from './app-icon'
+import { effectiveTrust } from './project-trust'
 import { emulateHarnessMedia, scheduleCapture, scheduleWindowClose } from './screenshot'
 import { didUserDataAclChange, scheduleUserDataAclSweep, secureUserDataDirectoryAsync, SettingsStore } from './settings'
 import { configureExternalSessionRoots, encodeWorkspaceDir, resolveSessionRoot, resolveSessionRoots } from './sessions'
@@ -65,30 +64,6 @@ import {
 import { isolateUserDataEnvironment } from './user-data'
 
 const isMac = process.platform === 'darwin'
-
-/**
- * The music player streams tracks over its own scheme.
- *
- * The renderer loads from `file://` (or from the dev server), and an `<audio>`
- * element cannot read a path on disk from either, so the main process answers
- * `pi-media://` instead. The scheme must be declared before the app is ready
- * and before any page asks for a track; `standard` is what gives the URL a host
- * and a path, and `stream` is what lets a long track be buffered while it is
- * being read. The handler is registered in `start()`, where the settings that
- * name the folder exist.
- */
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: MUSIC_SCHEME,
-    privileges: {
-      standard: true,
-      secure: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-      stream: true
-    }
-  }
-])
 
 /**
  * stdout/stderr are pipes when a parent is reading them. If that parent goes
@@ -768,6 +743,10 @@ async function cleanupOrphanedScratchFiles(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  // A toast is filed under the process's AppUserModelID. The installer's
+  // shortcuts carry one; claiming it here is what labels a notification
+  // "Pi Desktop" instead of Electron's default "electron.app.Pi Desktop".
+  registerNotificationIdentity()
   void cleanupOrphanedScratchFiles()
   // The private data folder is restricted before anything is read from it.
   // A folder that cannot be restricted is a folder this app must not use.
@@ -779,9 +758,6 @@ async function start(): Promise<void> {
   }
   const settingsStore = new SettingsStore()
   settings = settingsStore
-  protocol.handle(MUSIC_SCHEME, (request) =>
-    serveMusicRequest(settingsStore.get().musicFolder?.trim() || undefined, request)
-  )
   configureExternalSessionRoots(() => {
     const current = settingsStore.get()
     return [current.externalChatFolder ?? '', ...(current.externalChatFolderHistory ?? [])]
@@ -806,7 +782,7 @@ async function start(): Promise<void> {
 
   const runtimeOptions = {
     getCustomPiPath: () => settingsStore.get().piPath,
-    getTrustProject: () => settingsStore.get().trustProject === true,
+    getTrustProject: (cwd?: string) => effectiveTrust(settingsStore.get(), cwd),
     getSessionRoots: () => resolveSessionRoots(settingsStore.get().externalChatFolder),
     getSessionDir: (cwd: string, options?: { role?: SessionRuntimeRole }) => {
       const projectless = path.join(app.getPath('userData'), 'chats')
@@ -848,10 +824,10 @@ async function start(): Promise<void> {
       const thinking = current.subagentThinking?.trim()
       return { model: spec || undefined, thinking: thinking || undefined }
     },
-    // Named agent presets: the project directory is only read while the user's
-    // project-trust choice is on, the same gate `.pi/mcp.json` passes through.
-    getAgentPresets: (cwd: string) =>
-      readAgentPresets(cwd, settingsStore.get().trustProject === true)
+    // Named agent presets: the project directory is only read while that
+    // project's trust choice (or the Settings default it inherits) is on, the
+    // same gate `.pi/mcp.json` passes through.
+    getAgentPresets: (cwd: string) => readAgentPresets(cwd, effectiveTrust(settingsStore.get(), cwd))
   }
   supervisor = new SessionSupervisor(
     () => new PiRuntime(runtimeOptions),

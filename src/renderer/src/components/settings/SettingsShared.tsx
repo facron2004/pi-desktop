@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import { useT } from '../../lib/i18n'
 import { useAppStore } from '../../store/useAppStore'
-import { Popover } from '../Popover'
+import { handleListboxTriggerKeyDown, Popover } from '../Popover'
 import { Switch } from '../Switch'
 // The picker's own sheet ships with the component: SettingsSelect is also used
 // outside the settings dialog, which is a separate lazy chunk.
@@ -60,6 +60,7 @@ export function SettingsSelect({
           aria-expanded={open}
           title={current?.label ?? placeholder}
           onClick={toggle}
+          onKeyDown={(event) => handleListboxTriggerKeyDown(event, open, toggle)}
         >
           <span className="settings-picker__label">
             {current?.label ?? placeholder ?? ''}
@@ -105,10 +106,14 @@ export function SettingsSelect({
   )
 }
 
-export function PageIntro({ title, description }: { title: string; description: string }) {
+/**
+ * The lead paragraph at the top of a settings page. The page's title is drawn
+ * by the settings screen itself, so a page only adds the sentence that says
+ * what these settings are for.
+ */
+export function PageIntro({ description }: { description: string }) {
   return (
     <header className="settings-page-head">
-      <h3>{title}</h3>
       <p>{description}</p>
     </header>
   )
@@ -117,19 +122,25 @@ export function PageIntro({ title, description }: { title: string; description: 
 export function SettingsGroup({
   title,
   action,
+  className,
   children
 }: {
-  title: string
+  title?: string
   action?: ReactNode
+  className?: string
   children: ReactNode
 }) {
   return (
-    <section className="settings-group">
-      <div className="settings-group__head">
-        <h4>{title}</h4>
-        {action ? <div className="settings-group__action">{action}</div> : null}
+    <section className={className ? `settings-group ${className}` : 'settings-group'}>
+      {title || action ? (
+        <div className="settings-group__head">
+          {title ? <h4>{title}</h4> : null}
+          {action ? <div className="settings-group__action">{action}</div> : null}
+        </div>
+      ) : null}
+      <div className="settings-group__card">
+        <div className="settings-fields">{children}</div>
       </div>
-      <div className="settings-fields">{children}</div>
     </section>
   )
 }
@@ -151,6 +162,9 @@ export function ProjectSafetySettings() {
           </span>
           <span className="settings-item-row__desc">
             {t('Saved immediately. Restart Pi Desktop to apply this to the Pi runtime. MCP configuration uses this setting the next time it is read.')}
+          </span>
+          <span className="settings-item-row__desc">
+            {t('Projects without their own choice follow this default.')}
           </span>
         </div>
         <Switch

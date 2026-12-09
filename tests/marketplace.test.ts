@@ -122,6 +122,18 @@ describe('marketplaceCategories', () => {
     assert.deepEqual(marketplaceCategories(entries, 'plugin'), ['全部', '上下文', '多代理'])
     assert.deepEqual(marketplaceCategories(entries, 'skill'), ['全部', '上下文', 'MCP'])
   })
+
+  it('keeps a category the preferred order does not know yet', () => {
+    const live = [
+      ...entries,
+      entry({ id: 'live/one', name: 'one', category: '桥接' }),
+      entry({ id: 'live/two', name: 'two', category: '桥接' }),
+      entry({ id: 'live/three', name: 'three', category: '新领域' })
+    ]
+    // Unknown categories follow the shop's own vocabulary, the busiest first,
+    // so a live catalog's naming cannot hide packages behind no chip at all.
+    assert.deepEqual(marketplaceCategories(live, 'plugin'), ['全部', '上下文', '多代理', '桥接', '新领域'])
+  })
 })
 
 describe('formatStarCount', () => {
@@ -494,5 +506,25 @@ describe('the marketplace search field', () => {
     // native cancel never reaches it, so the field has to clear itself.
     assert.match(source, /event\.key !== 'Escape' \|\| !query/, 'Escape no longer clears the search')
     assert.match(source, /setQuery\(''\)/, 'the Escape branch does not clear the query')
+  })
+})
+
+describe('marketplace cards and actionable toasts', () => {
+  it('avoids nested interactive elements inside cards and provides dismissible pause-on-hover toasts', () => {
+    const source = readFileSync(
+      path.resolve(process.cwd(), 'src/renderer/src/components/Marketplace.tsx'),
+      'utf8'
+    )
+    const css = readFileSync(
+      path.resolve(process.cwd(), 'src/renderer/src/styles/marketplace.css'),
+      'utf8'
+    )
+    assert.doesNotMatch(source, /<article[\s\S]{0,120}?role="button"/)
+    assert.match(source, /className="marketplace-card__trigger"/)
+    assert.match(source, /className="icon-btn marketplace-toast__close"[\s\S]{0,160}?aria-label=\{t\('Dismiss'\)\}/)
+    assert.match(source, /toastPaused/)
+    assert.match(source, /role=\{toast\.tone === 'error' \? 'alert' : 'status'\}/)
+    assert.match(css, /\.marketplace-card__trigger::after\s*\{[\s\S]{0,120}?position:\s*absolute/)
+    assert.match(css, /\.marketplace-card__actions\s*\{[\s\S]{0,120}?z-index:\s*1/)
   })
 })

@@ -6,7 +6,7 @@ import type { ThreadItem, UserItem } from '../lib/thread'
 import { buildTurns, type Turn } from '../lib/turns'
 import { formatDuration } from '../lib/format'
 import { useT } from '../lib/i18n'
-import { NoticeMessage, UserMessage } from './MessageItem'
+import { UserMessage } from './MessageItem'
 import { ProcessTrail } from './ProcessTrail'
 import { SubagentAvatar } from './SubagentAvatar'
 import { BashCard, ToolCard } from './ToolCard'
@@ -30,6 +30,12 @@ const STATUS_LABEL: Record<SubagentTreeTask['status'], string> = {
 export interface SubagentConversationTarget {
   task: SubagentTreeTask
   sessionName?: string
+}
+
+export interface SubagentTranscriptLoadState {
+  loading?: boolean
+  failed?: boolean
+  onRetry?: () => void
 }
 
 function useCopy() {
@@ -113,6 +119,7 @@ const SubagentTurn = memo(function SubagentTurn({
               toolMap={toolMap}
               liveTail={liveTail}
               processOpen
+              notices={turn.notices}
             />
 
             {turn.bash.map((item) => (
@@ -130,10 +137,6 @@ const SubagentTurn = memo(function SubagentTurn({
                 ))}
               </ProcessTrail>
             ) : null}
-
-            {turn.notices.map((notice) => (
-              <NoticeMessage key={notice.id} item={notice} />
-            ))}
           </div>
         </div>
       ) : null}
@@ -154,11 +157,14 @@ export function SubagentConversation({
   target,
   onBack,
   onCancel,
+  transcriptLoad,
   variant = 'panel'
 }: {
   target: SubagentConversationTarget
   onBack: () => void
   onCancel?: () => void
+  /** Loading and retry state when fetching a truncated reopened child transcript. */
+  transcriptLoad?: SubagentTranscriptLoadState
   /**
    * `main` is the conversation area's reading of a child: the title bar's
    * breadcrumb already names the child and carries the way back, so the panel's
@@ -273,10 +279,29 @@ export function SubagentConversation({
               </div>
             </div>
           ) : null}
+          {transcriptLoad?.loading ? (
+            <div className="subagent-conversation__truncated" role="status">
+              {t('Loading the full output…')}
+            </div>
+          ) : transcriptLoad?.failed ? (
+            <div className="subagent-conversation__error" role="status">
+              <AlertTriangle size={14} aria-hidden="true" />
+              <span>{t('The full output could not be loaded.')}</span>
+              {transcriptLoad.onRetry ? (
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={transcriptLoad.onRetry}
+                >
+                  {t('Try again')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {turns.length === 0 && !liveProgress ? (
             task.output ? (
               <LogOutput text={task.output} />
-            ) : !task.errorMessage ? (
+            ) : !task.errorMessage && !transcriptLoad?.loading && !transcriptLoad?.failed ? (
               <div className="subagent-conversation__empty" role="status">
                 {active ? t('Waiting for output…') : t('No output yet')}
               </div>

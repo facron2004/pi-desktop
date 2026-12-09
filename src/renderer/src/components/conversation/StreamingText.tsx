@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   appendStreamingMarkdown,
   OPEN_FENCE_FAST_PATH_CHARS,
@@ -24,6 +24,14 @@ export interface StreamingTextProps {
   /** Progress spoken before a tool call uses quieter ink than the reply. */
   commentary?: boolean
 }
+
+export interface ThreadRevealController {
+  setRevealing: (id: symbol, active: boolean) => void
+  noteRevealStep: () => void
+}
+
+/** Lets a parent `Thread` scroll container keep following post-settle text reveal frames. */
+export const ThreadRevealContext = createContext<ThreadRevealController | null>(null)
 
 const MAX_REVEAL_CACHE_ENTRIES = 128
 const revealedOffsetCache = new Map<string, number>()
@@ -88,6 +96,12 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
   streamingRef.current = streaming
   const revealKeyRef = useRef(revealKey)
   revealKeyRef.current = revealKey
+  const revealController = useContext(ThreadRevealContext)
+  const revealControllerRef = useRef(revealController)
+  revealControllerRef.current = revealController
+  const revealIdRef = useRef<symbol | null>(null)
+  if (!revealIdRef.current) revealIdRef.current = Symbol('reveal')
+  const wasRevealingRef = useRef(false)
   const frameRef = useRef(0)
   const lastRef = useRef(0)
 
@@ -98,6 +112,10 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
         frameRef.current = 0
       }
       lastRef.current = 0
+      if (wasRevealingRef.current && revealIdRef.current) {
+        wasRevealingRef.current = false
+        revealControllerRef.current?.setRevealing(revealIdRef.current, false)
+      }
       const key = revealKeyRef.current
       if (key) {
         if (streamingRef.current) rememberRevealedOffset(key, shownRef.current)
@@ -106,6 +124,25 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
     },
     []
   )
+
+  useLayoutEffect(() => {
+    const controller = revealControllerRef.current
+    const id = revealIdRef.current
+    if (!controller || !id) return
+    if (!reduceMotion && shown < target) {
+      wasRevealingRef.current = true
+      controller.setRevealing(id, true)
+      controller.noteRevealStep()
+      return
+    }
+    if (wasRevealingRef.current) {
+      wasRevealingRef.current = false
+      // Mark the frame where shown catches up before clearing active state so
+      // Thread's ResizeObserver follows the final expansion to the bottom.
+      controller.noteRevealStep()
+      controller.setRevealing(id, false)
+    }
+  }, [shown, target, reduceMotion])
 
   useEffect(() => {
     if (reduceMotion) {

@@ -7,6 +7,7 @@ import {
   appCommandName,
   normalizeAppCommandInput
 } from '../src/renderer/src/lib/app-commands'
+import { choiceOptionIndexForDigit } from '../src/renderer/src/components/ExtensionDialog'
 
 const read = (relPath: string) => readFileSync(path.resolve(process.cwd(), relPath), 'utf8')
 
@@ -44,6 +45,26 @@ test('ExtensionDialog listbox is a single Tab stop with Home/End and active scro
     dialog,
     /optionsRef\.current\?\.focus\(\{ preventScroll: true \}\)/,
     'clicking an option must keep listbox focus for keyboard Enter/arrow navigation'
+  )
+})
+
+test('ExtensionDialog select listbox supports 1-9 digit selection matching the option number hints', () => {
+  assert.equal(choiceOptionIndexForDigit('1', 3), 0)
+  assert.equal(choiceOptionIndexForDigit('3', 3), 2)
+  assert.equal(choiceOptionIndexForDigit('4', 3), null)
+  assert.equal(choiceOptionIndexForDigit('0', 3), null)
+  assert.equal(choiceOptionIndexForDigit('a', 3), null)
+
+  const dialog = read('src/renderer/src/components/ExtensionDialog.tsx')
+  assert.match(
+    dialog,
+    /!event\.ctrlKey && !event\.metaKey && !event\.altKey[\s\S]{0,120}?choiceOptionIndexForDigit\(event\.key, options\.length\)/,
+    'listbox key handler must gate 1-9 shortcut on unmodified keys'
+  )
+  assert.match(
+    dialog,
+    /if \(digitIndex !== null\) \{\s*event\.preventDefault\(\)\s*setSelected\(options\[digitIndex\]\)\s*setCustom\(''\)/,
+    'digit shortcut must select the matching option and clear custom text'
   )
 })
 
@@ -224,4 +245,53 @@ test('ARIA menu semantics and tooltips are present on ImageModelPicker, message 
   assert.doesNotMatch(userEditBtn, /\btitle=/)
   assert.match(welcome, /className="thread-error-banner__text" title=\{t\(error\)\}/)
   assert.match(errorNotice, /className="thread-error-banner__text" title=\{t\(message\)\}/)
+})
+
+test('a sent prompt is edited in place, and Cancel leaves the conversation alone', () => {
+  const message = read('src/renderer/src/components/MessageItem.tsx')
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  const store = read('src/renderer/src/store/useAppStore.ts')
+  const css = read('src/renderer/src/styles/global.css')
+
+  // The editor lives where the prompt is, and it carries Cancel and Send.
+  assert.match(message, /data-editing=\{editing \? 'true' : undefined\}/)
+  assert.match(message, /className="user-msg__editor"/)
+  assert.match(message, /className="user-msg__editor-input"/)
+  assert.match(message, /t\('Cancel'\)/)
+  assert.match(message, /t\('Send'\)/)
+  // Escape and Cancel close the editor without touching the session, and the
+  // keyboard goes back to the pencil that opened it.
+  assert.match(message, /event\.nativeEvent\.isComposing/)
+  assert.match(message, /event\.key === 'Escape'[\s\S]{0,120}?closeEditor\(\)/)
+  assert.match(message, /const closeEditor = \(\) => \{[\s\S]{0,200}?onCancelEdit\?\.\(\)/)
+  assert.match(message, /editButtonRef\.current\?\.focus\(\)/)
+  assert.match(message, /className="btn btn--sm"[^>]*onClick=\{closeEditor\}/)
+  assert.match(message, /event\.key !== 'Enter' \|\| event\.shiftKey/)
+  assert.match(message, /sendShortcut === 'ctrlEnter' \? withModifier/)
+  assert.match(message, /submitEdit\(\)/)
+  // The pencil opens the editor instead of rewinding the branch: the old
+  // immediate-recall wiring is gone from the thread.
+  assert.match(thread, /const \[editingUserId, setEditingUserId\] = useState<string \| null>\(null\)/)
+  assert.match(thread, /onEdit=\{isMainSurface && activeSessionFile \? beginMessageEdit : undefined\}/)
+  assert.match(thread, /onSubmitEdit=\{submitEditedMessage\}/)
+  assert.doesNotMatch(thread, /onEdit=\{isMainSurface && activeSessionFile \? editMessageFrom/)
+  assert.match(thread, /const edited = await submitMessageEdit\(item, text\)/)
+  // The store refuses an empty edit before the branch moves, and keeps the
+  // reader's text if the send fails after the rewind.
+  assert.match(store, /async submitMessageEdit\(target, text\)/)
+  assert.match(store, /if \(!\(text \?\? ''\)\.trim\(\) && !hasImages\) return false/)
+  assert.match(store, /get\(\)\.insertIntoComposer\(prompt, 'replace', edit\.key\)/)
+  // The editor is styled as an editor (a bubble that grew), not as a badge.
+  assert.match(css, /\.user-msg\[data-editing='true'\] \.user-msg__bubble/)
+  assert.match(css, /\.user-msg__editor-input/)
+})
+
+test('AddMenu supports ArrowDown/ArrowUp/Home/End and ArrowRight submenu navigation over enabled items', () => {
+  const addMenu = read('src/renderer/src/components/AddMenu.tsx')
+
+  assert.match(addMenu, /event\.key === 'ArrowRight' && page === 'actions'/)
+  assert.match(addMenu, /subpage === 'diagrams' \|\| subpage === 'skills'/)
+  assert.match(addMenu, /data-page=\{entry\.key\}/)
+  assert.match(addMenu, /'ArrowDown'[\s\S]{0,40}?'ArrowUp'[\s\S]{0,40}?'Home'[\s\S]{0,40}?'End'/)
+  assert.match(addMenu, /button:not\(:disabled\)/)
 })

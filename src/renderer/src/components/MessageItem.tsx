@@ -1,4 +1,4 @@
-import { memo, useId, useMemo, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronRight,
@@ -17,6 +17,7 @@ import { Markdown } from './Markdown'
 import { ImageButton } from './Lightbox'
 import { useT } from '../lib/i18n'
 import { stripImageAnnotations } from '../lib/message-text'
+import { useAppStore } from '../store/useAppStore'
 import { readProcessOpen, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
@@ -27,20 +28,73 @@ export const UserMessage = memo(function UserMessage({
   onCopy,
   copied,
   onEdit,
+  onCancelEdit,
+  onSubmitEdit,
   editing
 }: {
   item: UserItem
   onCopy: (id: string, text: string) => void
   copied: string | null
   onEdit?: (item: UserItem) => void
+  /** Leave the in-place editor without touching the conversation. */
+  onCancelEdit?: () => void
+  /** Send the edited prompt again, on the session it belongs to. */
+  onSubmitEdit?: (item: UserItem, text: string) => void | Promise<unknown>
+  /** This message is being edited in place. */
   editing?: boolean
 }) {
   const t = useT()
   const { language } = useThreadEnv()
   const clockLanguage = language === 'zh-CN' ? 'zh-CN' : 'en'
   const sideRefs = (item as UserItem & { sideRefs?: SideChatReference[] }).sideRefs
+  // The editor obeys the reader's send shortcut, the same setting the composer
+  // does, so a reader who sends with Ctrl+Enter does not send by accident here.
+  const sendShortcut = useAppStore((state) => state.settings.sendShortcut ?? 'enter')
+  /**
+   * The in-place editor's own text.
+   *
+   * Editing a sent prompt happens where the prompt is: opening the editor
+   * changes nothing in the session, Cancel puts the message back, and only Send
+   * rewinds the branch and sends the edited text. The old flow rewound on the
+   * pencil press and moved the prompt to the composer, so a click — even a
+   * mistaken one — hid every later message before the reader had decided
+   * anything.
+   */
+  const [draft, setDraft] = useState(item.text)
+  const [sending, setSending] = useState(false)
+  const editorRef = useRef<HTMLTextAreaElement>(null)
+  const editButtonRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!editing) {
+      setSending(false)
+      return
+    }
+    setDraft(item.text)
+    const input = editorRef.current
+    if (!input) return
+    // Open on the existing prompt, caret at its end, ready to type.
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+  }, [editing, item.text])
+  const closeEditor = () => {
+    onCancelEdit?.()
+    // Escape and Cancel both close the editor; the keyboard returns to the
+    // control that opened it (the row is repainted after this state change).
+    requestAnimationFrame(() => editButtonRef.current?.focus())
+  }
+  const submitEdit = () => {
+    if (!onSubmitEdit || sending) return
+    const text = draft.trim()
+    if (!text && item.images.length === 0) return
+    setSending(true)
+    void Promise.resolve(onSubmitEdit(item, text)).finally(() => setSending(false))
+  }
   return (
-    <div className="user-msg" data-pending={item.pending ? 'true' : undefined}>
+    <div
+      className="user-msg"
+      data-pending={item.pending ? 'true' : undefined}
+      data-editing={editing ? 'true' : undefined}
+    >
       <div className="user-msg__content">
         <div className="user-msg__bubble">
           {sideRefs && sideRefs.length > 0 ? (
@@ -66,7 +120,50 @@ export const UserMessage = memo(function UserMessage({
               ))}
             </div>
           ) : null}
-          {item.text ? (
+          {editing ? (
+            <div className="user-msg__editor">
+              <textarea
+                ref={editorRef}
+                className="user-msg__editor-input"
+                value={draft}
+                rows={1}
+                spellCheck={false}
+                aria-label={t('Edit message')}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    closeEditor()
+                    return
+                  }
+                  // Enter sends under the composer's own send setting, and
+                  // Shift+Enter is always a new line: this box is one prompt's
+                  // editor, not the chat box at the bottom.
+                  if (event.key !== 'Enter' || event.shiftKey) return
+                  const withModifier = event.ctrlKey || event.metaKey
+                  const sends =
+                    sendShortcut === 'ctrlEnter' ? withModifier : !withModifier && !event.altKey
+                  if (!sends) return
+                  event.preventDefault()
+                  submitEdit()
+                }}
+              />
+              <div className="user-msg__editor-actions">
+                <button type="button" className="btn btn--sm" onClick={closeEditor}>
+                  {t('Cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--sm btn--primary"
+                  onClick={submitEdit}
+                  disabled={sending || (!draft.trim() && item.images.length === 0)}
+                >
+                  {t('Send')}
+                </button>
+              </div>
+            </div>
+          ) : item.text ? (
             // A prompt is quoted, not written: the lines the reader typed are
             // the lines the bubble shows. A reply keeps the standard Markdown
             // reading, where one newline inside a paragraph is a space.
@@ -75,41 +172,44 @@ export const UserMessage = memo(function UserMessage({
             </Markdown>
           ) : null}
         </div>
-        <div className="user-msg__actions">
-          {/* A prompt that Pi has not taken yet can be waiting for another
-              conversation's run in the same folder. Saying so keeps the empty
-              composer from reading as "nothing was sent". */}
-          {item.pending ? (
-            <span className="user-msg__pending" role="status">
-              {t('Waiting to send')}
-            </span>
-          ) : (
-            <span className="user-msg__time">{formatClock(item.timestamp, undefined, clockLanguage)}</span>
-          )}
-          {item.pending ? null : (
-            <>
-              <button
-                type="button"
-                className="ghost-btn"
-                onClick={() => onCopy(item.id, item.text)}
-                aria-label={t(copied === item.id ? 'Copied' : 'Copy your message')}
-              >
-                {copied === item.id ? <Check size={12} /> : <Copy size={12} />}
-              </button>
-              {onEdit ? (
+        {editing ? null : (
+          <div className="user-msg__actions">
+            {/* A prompt that Pi has not taken yet can be waiting for another
+                conversation's run in the same folder. Saying so keeps the empty
+                composer from reading as "nothing was sent". */}
+            {item.pending ? (
+              <span className="user-msg__pending" role="status">
+                {t('Waiting to send')}
+              </span>
+            ) : (
+              <span className="user-msg__time">{formatClock(item.timestamp, undefined, clockLanguage)}</span>
+            )}
+            {item.pending ? null : (
+              <>
                 <button
                   type="button"
-                  className="ghost-btn ghost-btn--edit"
-                  onClick={() => onEdit(item)}
-                  disabled={editing}
-                  aria-label={t('Edit message')}
+                  className="ghost-btn"
+                  onClick={() => onCopy(item.id, item.text)}
+                  aria-label={t(copied === item.id ? 'Copied' : 'Copy your message')}
                 >
-                  <Pencil size={12} />
+                  {copied === item.id ? <Check size={12} /> : <Copy size={12} />}
                 </button>
-              ) : null}
-            </>
-          )}
-        </div>
+                {onEdit ? (
+                  <button
+                    type="button"
+                    ref={editButtonRef}
+                    className="ghost-btn ghost-btn--edit"
+                    onClick={() => onEdit(item)}
+                    disabled={editing}
+                    aria-label={t('Edit message')}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                ) : null}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

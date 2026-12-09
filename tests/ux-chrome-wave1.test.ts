@@ -256,3 +256,18 @@ test('item 10: a11y, ReviewView line navigation and icon, embedded terminal focu
   assert.match(resources, /t\(SUBAGENT_STATUS_LABEL\[task\.status\] \?\? task\.status\)/)
   assert.match(resources, /t\(THINKING_LEVEL_LABEL\[settings\.subagentThinking\] \?\? settings\.subagentThinking\)/)
 })
+
+test('ToolPanel all-open-pages menu separates radio items from close buttons and handles arrow/Delete navigation', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const toolPanel = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/ToolPanel.tsx'), 'utf8')
+  const css = readFileSync(resolve(process.cwd(), 'src/renderer/src/styles/global.css'), 'utf8')
+
+  assert.match(toolPanel, /function ToolTabsMenu\(/)
+  assert.match(toolPanel, /\[role="menuitemradio"\]\[aria-checked="true"\]/)
+  assert.match(toolPanel, /className="tool-tabs-menu__row"/)
+  assert.match(toolPanel, /className="tool-tabs-menu__main"[\s\S]{0,120}?role="menuitemradio"/)
+  assert.match(toolPanel, /'ArrowDown'[\s\S]{0,60}?'ArrowUp'[\s\S]{0,60}?'Home'[\s\S]{0,60}?'End'[\s\S]{0,60}?'Delete'[\s\S]{0,60}?'Backspace'/)
+  assert.match(css, /\.tool-tabs-menu__row\s*\{/)
+  assert.match(css, /\.tool-tabs-menu__main\s*\{/)
+})

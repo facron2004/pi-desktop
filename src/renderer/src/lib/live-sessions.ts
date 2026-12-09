@@ -1,6 +1,6 @@
 import { isSideSessionKey, type ExtensionUiRequest, type SessionMeta } from '@shared/types'
 import type { SessionThread } from '../store/useAppStore'
-import { normalisePathKey } from './path'
+import { normalisePathKey, samePath } from './path'
 import { changedThreadItemsFrom, type ThreadItem } from './thread'
 
 /**
@@ -156,7 +156,9 @@ function sessionsByPath(sessions: readonly SessionMeta[]): Map<string, SessionMe
 export function liveConversationRows(
   sessions: readonly SessionMeta[],
   threads: Readonly<Record<string, SessionThread>>,
-  workspacePath: string | undefined
+  workspacePath: string | undefined,
+  /** The folder a projectless chat runs in; it is not a project. */
+  projectlessRoot?: string
 ): ConversationRow[] {
   const onDisk = sessionsByPath(sessions)
   const live: ConversationRow[] = []
@@ -169,7 +171,11 @@ export function liveConversationRows(
     activeKeys.add(key)
     const draft = key.startsWith('draft:')
     const id = thread.piState?.sessionId ?? key
-    const cwd = thread.status.cwd ?? (draft ? workspacePath ?? '' : '')
+    const rawCwd = thread.status.cwd ?? (draft ? workspacePath ?? '' : '')
+    // A chat with no project runs in the app's own chats folder. Carrying that
+    // cwd put a project named after it above the reader's real folders, so the
+    // row says "no project" instead.
+    const cwd = rawCwd && projectlessRoot && samePath(rawCwd, projectlessRoot) ? '' : rawCwd
     const name = thread.piState?.sessionName
     const cached = liveRowCache.get(key)
     const summary = summarizeThread(thread.items, cached?.summary)
@@ -223,15 +229,36 @@ export function liveConversationRows(
   return live
 }
 
+const diskRowCache = new WeakMap<SessionMeta, ConversationRow>()
+
+/**
+ * Wrap a disk `SessionMeta` as a `ConversationRow` with stable object identity
+ * while the underlying `SessionMeta` reference is unchanged across incremental deltas.
+ */
+export function toDiskConversationRow(session: SessionMeta): ConversationRow {
+  const cached = diskRowCache.get(session)
+  if (cached) return cached
+  const row: ConversationRow = { ...session, onDisk: true }
+  diskRowCache.set(session, row)
+  return row
+}
+
+export function diskConversationRows(sessions: readonly SessionMeta[]): ConversationRow[] {
+  const rows: ConversationRow[] = []
+  for (const session of sessions) {
+    if (!isSideSessionKey(session.file)) rows.push(toDiskConversationRow(session))
+  }
+  return rows
+}
+
 export function conversationRows(
   sessions: readonly SessionMeta[],
   threads: Readonly<Record<string, SessionThread>>,
-  workspacePath: string | undefined
+  workspacePath: string | undefined,
+  projectlessRoot?: string
 ): ConversationRow[] {
-  const live = liveConversationRows(sessions, threads, workspacePath)
-  const disk = sessions
-    .filter((session) => !isSideSessionKey(session.file))
-    .map((session) => ({ ...session, onDisk: true }))
+  const live = liveConversationRows(sessions, threads, workspacePath, projectlessRoot)
+  const disk = diskConversationRows(sessions)
   return [...live, ...disk]
 }
 

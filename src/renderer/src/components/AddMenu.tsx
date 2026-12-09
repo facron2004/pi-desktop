@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, ListChecks, Network, Paperclip, Plus, Sparkles, WandSparkles, Workflow, Wrench } from 'lucide-react'
 import type { AgentMode, PiCommand } from '@shared/types'
 import { commandIcon } from '../lib/command-source'
+import { commandDisplayName } from '../lib/command-label'
 import { useConversationScope } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import type { mermaidTemplateList } from '../lib/mermaid-templates'
@@ -125,11 +126,45 @@ export const AddMenu = memo(function AddMenu({
     >
       {(close) => (
         <div ref={focusPage} role="menu" aria-label={t('Add to message')} onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
           if (event.key === 'ArrowLeft' && page !== 'actions') {
             event.preventDefault()
             event.stopPropagation()
             navigate('actions')
+            return
           }
+          if (event.key === 'ArrowRight' && page === 'actions') {
+            const active = document.activeElement
+            if (active instanceof HTMLElement && event.currentTarget.contains(active)) {
+              const subpage = active.dataset.page
+              if (subpage === 'diagrams' || subpage === 'skills') {
+                event.preventDefault()
+                event.stopPropagation()
+                navigate(subpage)
+              }
+            }
+            return
+          }
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+          const items = Array.from(
+            event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled)')
+          )
+          if (items.length === 0) return
+          event.preventDefault()
+          event.stopPropagation()
+          const active = document.activeElement
+          const index = active instanceof HTMLElement ? items.indexOf(active) : -1
+          const next =
+            event.key === 'Home'
+              ? 0
+              : event.key === 'End'
+                ? items.length - 1
+                : event.key === 'ArrowDown'
+                  ? (index + 1) % items.length
+                  : index <= 0
+                    ? items.length - 1
+                    : index - 1
+          items[next]?.focus()
         }}>
           {page === 'actions' ? (
             <>
@@ -180,7 +215,7 @@ export const AddMenu = memo(function AddMenu({
                         <button key={command.source + '-' + command.name} type="button" className="popover__item composer__add-command" role="menuitem" onClick={() => { close(); onInsertCommand(command) }}>
                           <Icon size={15} className="composer__add-command-icon" />
                           <span className="composer__add-command-copy">
-                            <span className="composer__add-command-name">/{command.name}</span>
+                            <span className="composer__add-command-name">{commandDisplayName(command)}</span>
                             {command.description ? <span className="composer__add-command-description" title={t(command.description)}>{t(command.description)}</span> : null}
                           </span>
                         </button>
@@ -218,11 +253,12 @@ export const AddMenu = memo(function AddMenu({
                 <div className="composer__add-list">
                   {commands.map((command) => {
                     const Icon = commandIcon(command)
+                    const name = commandDisplayName(command)
                     return (
                       <button key={command.source + '-' + command.name} type="button" className="popover__item composer__add-command" role="menuitem" onClick={() => { close(); onInsertCommand(command) }}>
                         <Icon size={15} className="composer__add-command-icon" />
                         <span className="composer__add-command-copy">
-                          <span className="composer__add-command-name">/{command.name}</span>
+                          <span className="composer__add-command-name">{name}</span>
                           {command.description ? <span className="composer__add-command-description" title={t(command.description)}>{t(command.description)}</span> : null}
                         </span>
                       </button>

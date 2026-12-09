@@ -61,33 +61,36 @@
   min-width: 0;
 }
 
-/* The conversation name is the index: pressing it is the way back, so it keeps
-   the title's ink and weight and only gains the arrow before it. */
-.titlebar__crumb-back {
+/* The conversation name is the index and the way back. It is a title, not a
+   back control: no arrow, no chip — the name keeps the title's ink and a quiet
+   hover, and pressing it returns to the thread. */
+.titlebar__crumb-parent {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
   min-width: 0;
   max-width: 340px;
-  padding: 2px var(--sp-2) 2px var(--sp-1);
+  padding: 2px var(--sp-2);
+  border: 0;
   border-radius: var(--r-sm);
+  background: none;
   color: var(--text-primary);
+  cursor: pointer;
+  font-family: inherit;
   font-size: var(--text-sm);
   font-weight: 600;
   transition: background var(--dur-fast) var(--ease);
 }
 
-.titlebar__crumb-back:hover {
+.titlebar__crumb-parent:hover {
   background: var(--bg-hover);
 }
 
-.titlebar__crumb-back:focus-visible,
+.titlebar__crumb-parent:focus-visible,
 .titlebar__crumb-current:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
-.titlebar__crumb-back > svg,
 .titlebar__crumb-current > svg,
 .titlebar__crumb-sep {
   flex: 0 0 auto;
@@ -110,15 +113,9 @@
   font-weight: 500;
 }
 
-.titlebar__crumb-back .titlebar__title-text,
+.titlebar__crumb-parent .titlebar__title-text,
 .titlebar__crumb-current .titlebar__title-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .titlebar__crumb-back {
-    transition: none;
-  }
 }

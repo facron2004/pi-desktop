@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode
 } from 'react'
@@ -284,18 +285,28 @@ export function Popover({
           .filter((button) => button.getClientRects().length > 0)
         if (!buttons.length) return
         const index = buttons.findIndex((button) => button === active)
+        const selectedIndex = buttons.findIndex(
+          (button) =>
+            button.getAttribute('aria-selected') === 'true' ||
+            button.getAttribute('aria-checked') === 'true'
+        )
         const next =
           event.key === 'Home'
             ? 0
             : event.key === 'End'
               ? buttons.length - 1
-              : event.key === 'ArrowDown'
-                ? (index + 1) % buttons.length
-                : index < 0
-                  ? buttons.length - 1
+              : index < 0
+                ? selectedIndex >= 0
+                  ? selectedIndex
+                  : event.key === 'ArrowDown'
+                    ? 0
+                    : buttons.length - 1
+                : event.key === 'ArrowDown'
+                  ? (index + 1) % buttons.length
                   : (index - 1 + buttons.length) % buttons.length
         event.preventDefault()
         buttons[next].focus()
+        buttons[next].scrollIntoView({ block: 'nearest' })
         return
       }
       if (event.key !== 'Escape') return
@@ -348,4 +359,32 @@ export function Popover({
       ) : null}
     </div>
   )
+}
+
+/**
+ * Open a closed `aria-haspopup="listbox"` popover on ArrowDown/ArrowUp and move
+ * keyboard focus directly onto the selected option instead of restarting at row 0.
+ */
+export function handleListboxTriggerKeyDown(
+  event: ReactKeyboardEvent<HTMLElement>,
+  open: boolean,
+  toggle: () => void
+): void {
+  if (open || event.altKey || event.ctrlKey || event.metaKey) return
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  event.preventDefault()
+  const popoverId = event.currentTarget.closest('.popover-wrap')?.getAttribute('data-popover-id')
+  toggle()
+  if (!popoverId) return
+  requestAnimationFrame(() => {
+    const panel = document.querySelector<HTMLElement>(
+      `.popover[data-popover-id="${CSS.escape(popoverId)}"]`
+    )
+    const target =
+      panel?.querySelector<HTMLElement>('[aria-selected="true"]:not(:disabled)') ??
+      panel?.querySelector<HTMLElement>('button:not(:disabled)')
+    if (!target) return
+    target.focus()
+    target.scrollIntoView({ block: 'nearest' })
+  })
 }

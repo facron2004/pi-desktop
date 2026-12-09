@@ -160,6 +160,10 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
     if (!requestedUrl) return
     setAddress(requestedUrl)
     setActiveSrc(requestedUrl)
+    setLoaded('')
+    setCanBack(false)
+    setCanForward(false)
+    setLoading(true)
     setFailure(null)
   }, [requestedUrl, request?.seq])
 
@@ -258,13 +262,19 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
   const loadAddress = useCallback((url: string) => {
     setFailure(null)
     setAddress(url)
+    setLoading(true)
     const view = viewRef.current
     if (!view) {
+      setLoaded('')
+      setCanBack(false)
+      setCanForward(false)
       setActiveSrc(url)
       setMountSeq((seq) => seq + 1)
       return
     }
-    void view.loadURL(url).catch(() => {
+    void view.loadURL(url).catch((error: unknown) => {
+      const errno = (error as { errno?: number } | null)?.errno
+      if (errno !== -3) setLoading(false)
       // The event carries Chromium's reason; keep it when it already arrived.
       setFailure((current) => current ?? { url, reason: '' })
     })
@@ -537,10 +547,17 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
         </div>
       ) : null}
       {!loaded && !failure ? (
-        <div className="browser-pane__hint" role="status">
-          <Globe size={18} />
-          <span>{t('Type an address above to open a page.')}</span>
-        </div>
+        loading ? (
+          <div className="browser-pane__hint browser-pane__hint--loading" role="status">
+            <span className="spinner" aria-hidden="true" />
+            <span>{t('Loading…')}</span>
+          </div>
+        ) : (
+          <div className="browser-pane__hint" role="status">
+            <Globe size={18} />
+            <span>{t('Type an address above to open a page.')}</span>
+          </div>
+        )
       ) : null}
     </div>
   )

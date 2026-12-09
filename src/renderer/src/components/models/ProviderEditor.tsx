@@ -3,14 +3,19 @@ import { ArrowLeft, Check, Eye, EyeOff, LoaderCircle, Wifi } from 'lucide-react'
 import type { ProviderApi } from '@shared/providers'
 import type { useProviders } from '../../hooks/useProviders'
 import { useT } from '../../lib/i18n'
+import { ConfirmDialog } from '../ConfirmDialog'
 import { ModelList } from './ModelList'
 
 export function ProviderEditor({ controller }: { controller: ReturnType<typeof useProviders> }) {
-  const { draft, busy, probe, error, change, patchModel, toggleModel, makeDefault, addModel, removeModel, cancel, fetchModels, test, save } = controller
+  const { draft, dirty, busy, probe, error, change, patchModel, toggleModel, makeDefault, addModel, removeModel, cancel, fetchModels, test, save } = controller
   const t = useT()
   const [showKey, setShowKey] = useState(false)
+  const [confirmLeave, setConfirmLeave] = useState(false)
   // A revealed key must not stay visible after the editor moves to another provider.
-  useEffect(() => { setShowKey(false) }, [draft?.id])
+  useEffect(() => {
+    setShowKey(false)
+    setConfirmLeave(false)
+  }, [draft?.id])
   if (!draft) return null
   const disabled = Boolean(busy)
   const locked = disabled || Boolean(draft.external)
@@ -18,6 +23,11 @@ export function ProviderEditor({ controller }: { controller: ReturnType<typeof u
   const canSave = draft.external
     ? Boolean(draft.selectedModel.trim())
     : draft.models.some(model => model.enabled !== false && model.id.trim())
+  const handleBack = () => {
+    if (busy === 'save') return
+    if (dirty) setConfirmLeave(true)
+    else cancel()
+  }
   return (
     <form className="provider-editor" onSubmit={event => { event.preventDefault(); save() }}>
       <div className="provider-editor__head">
@@ -25,7 +35,7 @@ export function ProviderEditor({ controller }: { controller: ReturnType<typeof u
           className="btn btn--sm provider-editor__back"
           type="button"
           disabled={busy === 'save'}
-          onClick={cancel}
+          onClick={handleBack}
           title={t('Back')}
           aria-label={t('Back')}
         >
@@ -103,6 +113,20 @@ export function ProviderEditor({ controller }: { controller: ReturnType<typeof u
           {busy === 'save' ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}{t('Save and use')}
         </button>
       </div>
+      {confirmLeave ? (
+        <ConfirmDialog
+          title={t('Unsaved changes')}
+          body={t('Leave this editor without saving your changes?')}
+          confirmLabel={t('Discard changes')}
+          cancelLabel={t('Keep editing')}
+          tone="danger"
+          onCancel={() => setConfirmLeave(false)}
+          onConfirm={() => {
+            setConfirmLeave(false)
+            cancel()
+          }}
+        />
+      ) : null}
     </form>
   )
 }

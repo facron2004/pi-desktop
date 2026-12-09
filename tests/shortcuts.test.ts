@@ -221,10 +221,21 @@ test('the app-wide chord guard keeps fields and exempts the composer', () => {
   assert.match(app, /requestAnimationFrame\(\(\) => panelToggleRef\.current\?\.focus\(\)\)/)
   assert.match(app, /if \(changesOpen && panelView === 'terminal'\) \{[\s\S]{0,160}?closeChanges\(\)/)
   // A modal swallowed every chord but the launcher's, so the chord that opened
-  // Settings, the shortcut list or the session tree could not close it again.
+  // the shortcut list or the session tree could not close it again.
   assert.match(app, /shortcutsOpen && matches\('shortcut-list'\)/)
   assert.match(app, /sessionTreeOpen && matches\('session-tree'\)/)
-  assert.match(app, /settingsOpen && matches\('open-settings'\)/)
+  // Settings is a page of the shell now, not a modal, so it does not need that
+  // branch: the chord toggles the page like the other desk pages do.
+  assert.match(
+    app,
+    /const toggleSettings = useCallback\(\s*\(\) => setDeskPage\(useAppStore\.getState\(\)\.deskPage === 'settings' \? null : 'settings'\)/,
+    'the settings chord no longer toggles the page'
+  )
+  assert.match(
+    app,
+    /if \(matches\('open-settings'\)\) \{\s*event\.preventDefault\(\)\s*toggleSettings\(\)/,
+    'the settings chord does not reach the page'
+  )
   // `Ctrl+F` is a view change too: a find box or a rename keeps it.
   assert.match(
     thread,
@@ -297,4 +308,12 @@ test('chordFromEvent falls back to physical code for macOS Option dead keys, com
     ),
     true
   )
+})
+
+test('ShortcutsList restores focus within the row after removing a chord or resetting to defaults', () => {
+  const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ShortcutsList.tsx'), 'utf8')
+  assert.match(source, /data-shortcut-row=\{id\}/)
+  assert.match(source, /const focusShortcutRow = useCallback\(/)
+  assert.match(source, /focusShortcutRow\(entry\.id, slotIndex\)/)
+  assert.match(source, /focusShortcutRow\(id\)/)
 })

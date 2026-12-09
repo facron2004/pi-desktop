@@ -1,5 +1,26 @@
 import { isSideSessionKey, SIDE_DRAFT_PREFIX, type ImageContent, type PiCommand } from '@shared/types'
 import type { ComposerDraftFile } from './composer-files'
+import { samePath } from './path'
+
+/**
+ * Does a remembered draft still belong to the project a New chat is opening in?
+ *
+ * A draft's thread keeps the folder it was started in, and the per-project
+ * `lastDraftKeys` pointer is written by whichever conversation is saving — a
+ * background run can save while another project is on screen. A pointer that
+ * crossed projects would start the new chat (and its Pi) in the folder of the
+ * conversation the reader left: that is how New chat under one project opened
+ * another project's folder. An unstarted draft has no folder yet and belongs
+ * wherever it is asked for; a project-less chat must not revive a project
+ * folder either.
+ */
+export function draftBelongsToProject(
+  draftCwd: string | undefined,
+  projectPath: string | undefined
+): boolean {
+  if (!draftCwd) return true
+  return projectPath ? samePath(draftCwd, projectPath) : false
+}
 
 export interface ComposerDraftImage extends ImageContent {
   id: string

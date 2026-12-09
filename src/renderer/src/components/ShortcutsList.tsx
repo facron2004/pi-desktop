@@ -49,6 +49,26 @@ export function ShortcutsList({
   const [heldModifiers, setHeldModifiers] = useState<string[]>([])
   const [error, setError] = useState<{ id: ShortcutId; text: string } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  const focusShortcutRow = useCallback((id: ShortcutId, preferredSlot?: number) => {
+    requestAnimationFrame(() => {
+      const row = listRef.current?.querySelector<HTMLElement>(
+        `[data-shortcut-row="${CSS.escape(id)}"]`
+      )
+      if (!row) return
+      const editableSlots = [
+        ...row.querySelectorAll<HTMLButtonElement>('.shortcut-pill--editable')
+      ]
+      const target =
+        (preferredSlot !== undefined
+          ? editableSlots[Math.min(preferredSlot, Math.max(0, editableSlots.length - 1))]
+          : editableSlots[0]) ??
+        row.querySelector<HTMLButtonElement>('.shortcut-pill--add-empty') ??
+        row.querySelector<HTMLButtonElement>('.shortcut-icon-btn--add')
+      target?.focus()
+    })
+  }, [])
 
   // Opening the shortcut list is usually a lookup: the field should already be
   // the thing typing goes into, not the row after it. The frame delay lets the
@@ -98,8 +118,9 @@ export function ShortcutsList({
       const next = { ...(bindings ?? {}) }
       delete next[id]
       void updateSettings({ shortcutBindings: next }, { shortcutBindings: bindings })
+      focusShortcutRow(id)
     },
-    [bindings, cancelRecording, recording?.id, updateSettings]
+    [bindings, cancelRecording, focusShortcutRow, recording?.id, updateSettings]
   )
 
   const removeChord = useCallback(
@@ -109,8 +130,9 @@ export function ShortcutsList({
       const current = activeChords(entry, bindings)
       const next = current.filter((_, index) => index !== slotIndex)
       saveChords(entry, next)
+      focusShortcutRow(entry.id, slotIndex)
     },
-    [bindings, cancelRecording, recording?.id, saveChords]
+    [bindings, cancelRecording, focusShortcutRow, recording?.id, saveChords]
   )
 
   const startReplace = (id: ShortcutId, slotIndex: number) => {
@@ -289,7 +311,7 @@ export function ShortcutsList({
           </button>
         </div>
       ) : (
-        <div className="shortcuts-list">
+        <div className="shortcuts-list" ref={listRef}>
           {groups.map((group) => {
             const groupEntries = filteredEntries.filter((entry) => entry.group === group)
             const groupHasEditable = editable && groupEntries.some((entry) => Boolean(entry.id))
@@ -307,7 +329,7 @@ export function ShortcutsList({
                     const isAddingThis = Boolean(isRecordingThis && recording?.mode === 'add')
 
                     return (
-                      <div className="shortcut-row" key={`${group}-${entry.label}`}>
+                      <div className="shortcut-row" key={`${group}-${entry.label}`} data-shortcut-row={id}>
                         <span className="shortcut-row__label">{t(entry.label)}</span>
 
                         {canEdit && id ? (

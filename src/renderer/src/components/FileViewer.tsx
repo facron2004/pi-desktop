@@ -130,6 +130,18 @@ function collectMatches(host: HTMLElement | null, value: string): FileMatch[] {
   return matches
 }
 
+/** Clamp a user-entered "Go to line" target against total lines, or return null if invalid. */
+export function jumpRevealTarget(wantedLine: number, totalLines: number): number | null {
+  if (!Number.isFinite(wantedLine) || wantedLine < 1) return null
+  const floored = Math.floor(wantedLine)
+  if (!Number.isFinite(totalLines) || totalLines < 1) return floored
+  return Math.min(floored, Math.floor(totalLines))
+}
+
+function formatLineRangeSuffix(range: { start: number; end: number }): string {
+  return range.start === range.end ? `#L${range.start}` : `#L${range.start}-L${range.end}`
+}
+
 /** Read the wrap preference without letting a locked profile break the viewer. */
 function readWrap(): boolean {
   try {
@@ -164,6 +176,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const [count, setCount] = useState(0)
   const [active, setActive] = useState(0)
   const [jump, setJump] = useState('')
+  const [jumpedLine, setJumpedLine] = useState<number | null>(null)
   const [wrap, setWrap] = useState(readWrap)
   const [selectedRange, setSelectedRange] = useState<{
     start: number
@@ -180,6 +193,8 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const [mdHost, setMdHost] = useState<HTMLDivElement | null>(null)
   const scrollMemoryRef = useRef<{ key: string; node: HTMLElement; top: number } | null>(null)
   const lineRef = useRef(line)
+  const pendingJumpRef = useRef<number | null>(null)
+  const hasJumpedRef = useRef(false)
   const findInputRef = useRef<HTMLInputElement>(null)
   const findOpenerRef = useRef<HTMLElement | null>(null)
   const findOpenRef = useRef(false)
@@ -239,6 +254,9 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   useEffect(() => {
     resetFind()
     setJump('')
+    pendingJumpRef.current = null
+    hasJumpedRef.current = false
+    setJumpedLine(null)
     setSelectedRange(null)
   }, [file, resetFind])
 
@@ -406,7 +424,16 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // The code is highlighted asynchronously, so the lines the find bar points
   // at are replaced once more after the first render.
   const handleReady = useCallback(() => {
-    if (lineRef.current) revealLine(lineRef.current)
+    const pendingJump = pendingJumpRef.current
+    if (pendingJump) {
+      const lines = codeRef.current?.querySelectorAll<HTMLElement>('.line')
+      if (lines && pendingJump <= lines.length) {
+        pendingJumpRef.current = null
+        revealLine(pendingJump)
+      }
+    } else if (lineRef.current && !hasJumpedRef.current) {
+      revealLine(lineRef.current)
+    }
     if (findOpenRef.current) refreshFind()
     paintSelectedLines(selectedRangeRef.current)
   }, [revealLine, refreshFind, paintSelectedLines])
@@ -436,7 +463,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // Opening a different line of the same file changes no code, so the snippet
   // does not report itself ready again.
   useEffect(() => {
-    if (line) revealLine(line)
+    if (!line) return
+    pendingJumpRef.current = null
+    hasJumpedRef.current = false
+    revealLine(line)
   }, [line, revealLine])
 
   const handleHost = useCallback((node: HTMLElement | null) => {
@@ -531,11 +561,19 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
 
   const applyJump = useCallback(() => {
     const wanted = Number.parseInt(jump, 10)
-    if (!Number.isFinite(wanted) || wanted < 1) return
+    const total = content?.content ? content.content.split('\n').length : 0
+    const targetLine = jumpRevealTarget(wanted, total)
+    if (targetLine === null) return
+    hasJumpedRef.current = true
     const lines = codeRef.current?.querySelectorAll<HTMLElement>('.line')
-    if (!lines?.length) return
-    revealLine(Math.min(wanted, lines.length))
-  }, [jump, revealLine])
+    if (lines && targetLine <= lines.length) {
+      pendingJumpRef.current = null
+      revealLine(targetLine)
+      return
+    }
+    pendingJumpRef.current = targetLine
+    setJumpedLine(targetLine)
+  }, [jump, content, revealLine])
 
   /**
    * `Ctrl+F` means this file while the viewer has the keyboard. Stopping the
@@ -589,7 +627,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // whole file (its search walks rendered lines) and closing the bar must not
   // unmount the lines the reader is standing on: that threw away their place
   // and the highlight they had just jumped to. A new file starts over.
-  const wantedReveal = Math.max(line ?? 0, findOpen ? lineCount : 0)
+  const wantedReveal = Math.max(line ?? 0, jumpedLine ?? 0, findOpen ? lineCount : 0)
   if (revealed.file !== file) setRevealed({ file, through: wantedReveal })
   else if (wantedReveal > revealed.through) setRevealed({ file, through: wantedReveal })
   const revealThrough = revealed.file === file ? revealed.through : wantedReveal
@@ -690,11 +728,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
               aria-label={t('Insert selected lines into composer')}
               onClick={() => {
                 const rel = relativePath(root ?? '', content.path).replace(/\\/g, '/')
-                const suffix =
-                  selectedRange.start === selectedRange.end
-                    ? `#L${selectedRange.start}`
-                    : `#L${selectedRange.start}-L${selectedRange.end}`
-                insertIntoComposer(`@${rel}${suffix} `)
+                insertIntoComposer(`@${rel}${formatLineRangeSuffix(selectedRange)} `)
               }}
             >
               <MessageSquarePlus size={13} />
@@ -711,15 +745,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             aria-label={t('Ask Pi about this file')}
             onClick={() => {
               const rel = relativePath(root ?? '', content.path).replace(/\\/g, '/')
-              if (selectedRange) {
-                const suffix =
-                  selectedRange.start === selectedRange.end
-                    ? `#L${selectedRange.start}`
-                    : `#L${selectedRange.start}-L${selectedRange.end}`
-                insertIntoComposer(`@${rel}${suffix} `)
-                return
-              }
-              insertIntoComposer(t('Take a look at {file} and tell me').replace('{file}', rel))
+              const target = selectedRange
+                ? `@${rel}${formatLineRangeSuffix(selectedRange)}`
+                : rel
+              insertIntoComposer(t('Take a look at {file} and tell me').replace('{file}', target))
             }}
           >
             <MessageSquarePlus size={14} />

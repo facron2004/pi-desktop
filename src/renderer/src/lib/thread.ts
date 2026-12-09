@@ -70,6 +70,16 @@ export interface UserItem {
   pending?: boolean
   /** Referenced Main Chat selections, turns, tools, errors, or file diffs attached to a Side Chat prompt. */
   sideRefs?: SideChatReference[]
+  /**
+   * A message the reader sent while the run was already working — an
+   * interjection ("插话").
+   *
+   * Pi folds it into the running agent: it is delivered between the current
+   * assistant turn's tool calls, not as a new request. The turn it interrupted
+   * therefore keeps it, so the run still shows one clock and one usage reading
+   * instead of starting a second, smaller one after every interjection.
+   */
+  steering?: boolean
 }
 
 export interface AssistantItem {
@@ -751,6 +761,10 @@ export function itemsFromMessages(
       case 'user': {
         const sideRefs =
           Array.isArray(message.sideRefs) && message.sideRefs.length > 0 ? message.sideRefs : undefined
+        // A prompt recorded right after a tool result was delivered to the agent
+        // while it was working: that is what a steering message looks like on
+        // disk. An idle prompt always follows an assistant message instead.
+        const steering = messages[index - 1]?.role === 'toolResult'
         items.push({
           id: itemId('user', message.timestamp ?? index),
           kind: 'user',
@@ -758,6 +772,7 @@ export function itemsFromMessages(
           images: imagesOf(message.content),
           ...(message.entryId ? { entryId: message.entryId } : {}),
           ...(sideRefs ? { sideRefs } : {}),
+          ...(steering ? { steering: true } : {}),
           timestamp: message.timestamp ?? Date.now(),
           order: itemOrder()
         })
@@ -1154,6 +1169,15 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
         const messageSideRefs =
           Array.isArray(message.sideRefs) && message.sideRefs.length > 0 ? message.sideRefs : undefined
         const stagedRefs = takeStagedSideTurnRefs(event.threadId, text)
+        /**
+         * A prompt that arrives on the run already in progress is an
+         * interjection: Pi hands it to the working agent between tool calls, so
+         * it belongs to the turn above it. A prompt that starts a run is the
+         * only one carrying a run id no earlier item has.
+         */
+        const steering =
+          event.runId !== undefined &&
+          items.some((existing) => (existing as { runId?: string }).runId === event.runId)
         // Pi has taken a prompt that was still waiting: the optimistic bubble
         // becomes the record instead of a second copy appearing beside it.
         const pending = findPendingUser(items, text)
@@ -1166,6 +1190,7 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
             timestamp: message.timestamp ?? pending.timestamp,
             pending: undefined,
             ...(resolvedRefs?.length ? { sideRefs: resolvedRefs } : {}),
+            ...(steering ? { steering: true } : {}),
             messageId: event.messageId,
             runId: event.runId,
             turnId: event.turnId,
@@ -1179,6 +1204,7 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
           text,
           images: imagesOf(message.content),
           ...(resolvedRefs?.length ? { sideRefs: resolvedRefs } : {}),
+          ...(steering ? { steering: true } : {}),
           timestamp: message.timestamp ?? Date.now(),
           order: nextOrder(),
           messageId: event.messageId,

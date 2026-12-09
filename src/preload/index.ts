@@ -47,7 +47,6 @@ import type {
   McpConfig,
   MemoryGenerateOptions,
   MemoryState,
-  MusicLibrary,
   PickFilesOptions,
   PickedFile,
   PiCommand,
@@ -404,10 +403,6 @@ const bridge: PiDesktopBridge = {
   images: {
     generate: (request: ImageGenerationRequest): Promise<GeneratedImage[]> =>
       ipcRenderer.invoke('image:generate', request)
-  },
-  music: {
-    pickFolder: (): Promise<MusicLibrary | null> => ipcRenderer.invoke('music:pickFolder'),
-    scan: (): Promise<MusicLibrary | null> => ipcRenderer.invoke('music:scan')
   },
   sideChat: {
     resolve: (parentSessionKey: string, cwd: string): Promise<SideChatStateSnapshot> =>

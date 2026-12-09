@@ -17,6 +17,8 @@ export interface Project<Session extends SessionMeta = SessionMeta> {
   createdAt?: number
   sessions: Session[]
   folders?: string[]
+  /** The project's own trust choice; absent follows the Settings default. */
+  trust?: boolean
   /** Emoji the project wears instead of the folder icon. */
   icon?: string
   /** Tint of the project icon. */
@@ -63,6 +65,7 @@ export function collectProjects<Session extends SessionMeta>(
       }
       if (item.icon) existing.icon = item.icon
       if (item.iconColor) existing.iconColor = item.iconColor
+      if (typeof item.trust === 'boolean') existing.trust = item.trust
     } else {
       map.set(key, {
         path: item.path,
@@ -73,6 +76,7 @@ export function collectProjects<Session extends SessionMeta>(
         createdAt: item.createdAt,
         sessions: [],
         folders: item.folders && item.folders.length > 0 ? [...item.folders] : [item.path],
+        ...(typeof item.trust === 'boolean' ? { trust: item.trust } : {}),
         icon: item.icon,
         iconColor: item.iconColor
       })

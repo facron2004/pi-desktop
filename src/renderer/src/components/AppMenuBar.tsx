@@ -83,6 +83,7 @@ export const AppMenuBar = memo(function AppMenuBar({
   sidebarOpen,
   taskRailOpen,
   toolsPanelOpen,
+  settingsOpen = false,
   hasItems,
   canCompact,
   onToggleSidebar,
@@ -98,7 +99,6 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenBrowser,
   onOpenImages,
   onOpenSwarm,
-  onOpenMusic,
   onOpenScheduledTasks,
   onOpenMarketplace,
   onToggleSideChat,
@@ -114,6 +114,7 @@ export const AppMenuBar = memo(function AppMenuBar({
   sidebarOpen: boolean
   taskRailOpen: boolean
   toolsPanelOpen: boolean
+  settingsOpen?: boolean
   hasItems: boolean
   canCompact: boolean
   onToggleSidebar: () => void
@@ -129,7 +130,6 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenBrowser: () => void
   onOpenImages: () => void
   onOpenSwarm: () => void
-  onOpenMusic: () => void
   onOpenScheduledTasks: () => void
   onOpenMarketplace: () => void
   onToggleSideChat: () => void
@@ -206,6 +206,7 @@ export const AppMenuBar = memo(function AppMenuBar({
         <button
           className="app-menu__button"
           type="button"
+          disabled={settingsOpen}
           aria-label={t('Toggle sidebar')}
           title={t('Toggle sidebar')}
           aria-expanded={sidebarOpen}
@@ -288,17 +289,20 @@ export const AppMenuBar = memo(function AppMenuBar({
             {
               label: sidebarOpen ? t('Hide sidebar') : t('Show sidebar'),
               onSelect: onToggleSidebar,
-              shortcut: chord('toggle-sidebar')
+              shortcut: chord('toggle-sidebar'),
+              disabled: settingsOpen
             },
             {
               label: toolsPanelOpen ? t('Hide tools panel') : t('Show tools panel'),
               onSelect: onToggleToolsPanel,
-              shortcut: chord('toggle-tools-panel')
+              shortcut: chord('toggle-tools-panel'),
+              disabled: settingsOpen
             },
             {
               label: taskRailOpen ? t('Hide task panel') : t('Show task panel'),
               onSelect: () => onToggleTaskPanel(),
-              shortcut: chord('toggle-task-rail')
+              shortcut: chord('toggle-task-rail'),
+              disabled: settingsOpen
             },
             { separator: true },
             {
@@ -312,7 +316,6 @@ export const AppMenuBar = memo(function AppMenuBar({
             { label: t('Browser'), onSelect: onOpenBrowser, shortcut: chord('open-browser') },
             { label: t('Images'), onSelect: onOpenImages, shortcut: chord('open-images') },
             { label: t('Swarm'), onSelect: onOpenSwarm, shortcut: chord('open-swarm') },
-            { label: t('Music'), onSelect: onOpenMusic, shortcut: chord('open-music') },
             {
               label: t('Terminal'),
               onSelect: onToggleTerminal,

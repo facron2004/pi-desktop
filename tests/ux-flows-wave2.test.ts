@@ -41,15 +41,55 @@ test('Finding 2: CreateResourceDialog guards Escape/inputs while busy and Resour
   assert.match(resource, /if \(!mountedRef\.current \|\| seq !== requestSeqRef\.current\) return/, 'ResourceManager load must guard stale/unmounted responses')
 })
 
-test('Finding 3: Marketplace opens real GitHub URLs, clears stale tab cards, ignores stale refresh, and clarifies Mine empty state', () => {
+test('Finding 3: Marketplace opens real GitHub URLs, clears stale tab cards, ignores stale refresh, and keeps two sections', () => {
   const marketplace = read('src/renderer/src/components/Marketplace.tsx')
 
   assert.match(marketplace, /const target = entry\.repo \? `https:\/\/github\.com\/\$\{entry\.repo\}` : entry\.url/, 'openGithub must open github.com when entry.repo is set')
   assert.match(marketplace, /const switchKind = \(next: MarketplaceKind\) => \{[\s\S]{0,200}?setSnapshot\(EMPTY_SNAPSHOT\)[\s\S]{0,120}?setStatus\('loading'\)/, 'switchKind must clear stale cards and show loading skeletons')
   assert.match(marketplace, /Promise<'ok' \| 'error' \| 'stale'>/, 'loadPage must distinguish stale requests from errors')
   assert.match(marketplace, /if \(outcome === 'ok'\) showToast\('success', t\('Marketplace updated'\)\)\s*else if \(outcome === 'error'\) showToast\('error', t\('Could not refresh the marketplace'\)\)/, 'refresh must not toast an error on stale requests')
-  assert.match(marketplace, /serverInstalled\.length > 0[\s\S]{0,120}?No installed packages on the loaded pages\./, 'Mine empty state must distinguish loaded-page filtering when packages are installed')
-  assert.match(marketplace, /onClick=\{\(\) => setView\('manage'\)\}/, 'Mine empty state must offer a button straight to Manage')
+  // The shop keeps two sections and one search row: themes and prompt
+  // templates are files the agent reads, and the sort control and Mine filter
+  // are gone from the page.
+  assert.match(
+    marketplace,
+    /const MARKETPLACE_TABS: \{ kind: MarketplaceKind; label: string; icon: typeof Package \}\[\] = \[/,
+    'the shop must define its sections'
+  )
+  assert.match(
+    marketplace,
+    /\{ kind: 'plugin', label: 'Plugins', icon: Package \},\s*\{ kind: 'skill', label: 'Skills', icon: Sparkles \}/,
+    'only plugins and skills are sections'
+  )
+  assert.doesNotMatch(marketplace, /SORT_OPTIONS|mineOnly|setSort\(/, 'the removed sort and Mine controls are back')
+  // An installed entry's action is Use, and it leaves the shop for a
+  // conversation; the card body opens a details sheet.
+  assert.match(
+    marketplace,
+    /installed \? `\$\{t\('Use'\)\}…` : t\('Install'\)/,
+    'installed entries must offer Use…'
+  )
+  assert.match(
+    marketplace,
+    /insertIntoComposer\(reference, 'replace'\)/,
+    'Use must put the plugin or skill in the new conversation'
+  )
+  assert.match(
+    marketplace,
+    /await store\.newChat\(\)/,
+    'Use must open a conversation'
+  )
+  assert.match(marketplace, /onClick=\{\(\) => onOpen\(entry\)\}/, 'a card must open its details')
+  assert.match(
+    marketplace,
+    /className="modal modal--marketplace-detail"/,
+    'the details sheet needs its own surface'
+  )
+  assert.match(
+    marketplace,
+    /entry\.tags\.length > 0[\s\S]{0,160}?marketplace-detail__tags/,
+    'the details sheet must show the tags'
+  )
 })
 
 test('Finding 4: SwarmPanel attaches ResizeObserver after spawn, stops WorkerDetail Escape propagation, explains disabled mode button, and fixes dark contrast', () => {

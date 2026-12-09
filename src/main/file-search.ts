@@ -26,6 +26,8 @@ const MAX_PROJECT_SEARCH_ENTRIES = 50_000
 const MAX_SEARCH_RESULTS = 200
 /** How many matches get a `stat` at once for their size. */
 const SEARCH_STAT_CONCURRENCY = 8
+/** How many directories a workspace walk opens at once. */
+const WALK_DIR_CONCURRENCY = 8
 /** How long a complete walk answers queries in memory. */
 const FILE_WALK_TTL_MS = 15_000
 /** Directories a project picker never lists. */
@@ -150,15 +152,20 @@ export async function walkProjectFiles(
 
   walks += 1
   const collected: ProjectFile[] = []
+  const pendingDirs: Array<{ dir: string; depth: number }> = [{ dir: base, depth: 0 }]
   let stopped = false
   let truncated = false
+  let inFlight = 0
+  let finished = false
   return await new Promise<WalkResult>((resolve) => {
     const finish = (): void => {
+      if (finished) return
+      finished = true
       const complete = !truncated && !stopped && collected.length === reported
       if (options.keep && complete) walkCache = { root: base, at: Date.now(), entries: collected }
       resolve({ truncated: truncated || stopped, complete, entries: reported })
     }
-    const walk = async (dir: string, depth: number): Promise<void> => {
+    const scanDir = async (dir: string, depth: number): Promise<void> => {
       if (stopped) return
       if (reported >= maxEntries) {
         truncated = true
@@ -182,21 +189,21 @@ export async function walkProjectFiles(
       }
       try {
         for await (const entry of directory) {
-          if (stopped) return
+          if (stopped) break
           if (superseded()) {
             stopped = true
-            return
+            break
           }
           if (reported >= maxEntries) {
             truncated = true
             stopped = true
-            return
+            break
           }
           const full = path.join(dir, entry.name)
           if (entry.isDirectory()) {
             if (SEARCH_SKIP_DIRS.has(entry.name)) continue
-            await walk(full, depth + 1)
-            if (stopped) return
+            pendingDirs.push({ dir: full, depth: depth + 1 })
+            pump()
             continue
           }
           if (!entry.isFile()) continue
@@ -209,17 +216,26 @@ export async function walkProjectFiles(
           if (options.keep) collected.push(file)
           if ((await onFile(file)) === false) {
             stopped = true
-            return
+            break
           }
         }
       } catch {
         truncated = true
       }
     }
-    void walk(base, 0).then(finish, () => {
-      truncated = true
-      finish()
-    })
+    const pump = (): void => {
+      while (!stopped && inFlight < WALK_DIR_CONCURRENCY && pendingDirs.length > 0) {
+        const next = pendingDirs.pop()!
+        inFlight += 1
+        void scanDir(next.dir, next.depth).finally(() => {
+          inFlight -= 1
+          if (!stopped && pendingDirs.length > 0) pump()
+          else if (inFlight === 0) finish()
+        })
+      }
+      if (inFlight === 0 && (stopped || pendingDirs.length === 0)) finish()
+    }
+    pump()
   })
 }
 
@@ -242,25 +258,24 @@ export async function searchWorkspaceFiles(
   if (options.limit === 0) return { entries: [], truncated: false }
   const requestedLimit = Number.isFinite(options.limit) ? Math.trunc(options.limit as number) : MAX_SEARCH_RESULTS
   const ceiling = Math.min(Math.max(requestedLimit, 1), MAX_SEARCH_RESULTS)
-  // An empty query is the `@` list itself: it walks the whole tree so the walk can
-  // be kept for the queries typed after it. A narrowed query stops at its ceiling,
-  // which is the fast case for a project too large to enumerate.
-  const keepWalk = needle === ''
+  // Any walk that reaches the end of the tree (including narrowed queries whose
+  // matches fit within `ceiling`) is kept so subsequent keystrokes answer from
+  // memory. Narrowed queries that overflow `ceiling` still stop early so huge
+  // trees stay responsive and are never partially cached.
+  const allFiles = needle === ''
   const matched: ProjectFile[] = []
   const walk = await walkProjectFiles(
     root,
     (file) => {
       if (!file.relative.includes(needle)) return true
       matched.push(file)
-      // Stopping at the ceiling is "truncated" for a narrowed query.
-      return keepWalk || matched.length < ceiling
+      // Stopping once we pass the ceiling lets exact-ceiling queries finish and cache.
+      return allFiles || matched.length <= ceiling
     },
     {
       superseded: options.superseded,
-      keep: keepWalk,
-      // A narrowed query that stops at the ceiling has not seen the tree, so the
-      // kept list must come from the walk that did.
-      preferKept: !keepWalk
+      keep: true,
+      preferKept: true
     }
   )
   if (options.superseded?.() === true) return { entries: [], truncated: false }

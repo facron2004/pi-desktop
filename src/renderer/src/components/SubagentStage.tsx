@@ -54,7 +54,12 @@ export function SubagentStage({ selection, onBack }: {
   // would re-render this component forever.
   const threadItems = useAppStore((state) => {
     if (selection.sessionKey === activeKey) return state.items
-    return state.threads[selection.sessionKey]?.items
+    const direct = state.threads[selection.sessionKey]?.items
+    if (direct) return direct
+    if (selection.sessionKey !== activeKey && !state.threads[selection.sessionKey]) {
+      return state.items
+    }
+    return undefined
   })
   const parentTool = useMemo(
     () => subagentTaskTool(threadItems, selection.taskId),
@@ -82,12 +87,24 @@ export function SubagentStage({ selection, onBack }: {
   const canStop =
     task.source !== 'swarm' &&
     (task.status === 'running' || task.status === 'queued')
+  const targetSessionKey = resolvedSessionKey || selection.sessionKey
+  const transcriptLoad =
+    parentTool && (parentTool.resultLoading || parentTool.resultLoadFailed)
+      ? {
+          loading: parentTool.resultLoading,
+          failed: parentTool.resultLoadFailed,
+          onRetry: parentToolCallId
+            ? () => void loadToolOutput(targetSessionKey, parentToolCallId, { retry: true })
+            : undefined
+        }
+      : undefined
   return (
     <div className="subagent-stage">
       <SubagentConversation
         variant="main"
         target={{ task }}
         onBack={onBack}
+        transcriptLoad={transcriptLoad}
         onCancel={
           canStop
             ? () => void cancelSubagentTask(task.id, resolvedSessionKey || undefined)

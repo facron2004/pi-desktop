@@ -11,6 +11,7 @@ import type {
   SidebarSortBy,
   Workspace
 } from '@shared/types'
+import { folderKey } from './folder-key'
 import {
   DEFAULT_IMAGE_OUTPUT_DIR,
   DEFAULT_IMAGE_QUALITY,
@@ -27,8 +28,22 @@ import { properLockfile } from './proper-lockfile'
 
 /** Same folder, whatever slash style or drive-letter case it was opened with. */
 function workspaceKey(value: string): string {
-  const resolved = path.resolve(value).replace(/[/\\]+$/, '')
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  return folderKey(value)
+}
+
+/**
+ * The folder a chat with no project runs in.
+ *
+ * Pi needs a working directory, so a projectless chat sits in `<userData>/chats`
+ * (`projectlessPath` in `ipc.ts` is the same folder). It is deliberately **not**
+ * a project: a build that opened such a chat used to register it, which put a
+ * folder named "chats" above the reader's real projects and made a chat that
+ * uses no project look like it belonged to one. The folder is dropped on read
+ * so an already-poisoned settings file heals, and `hiddenProjects` keeps a
+ * session-derived row from bringing it back.
+ */
+function projectlessFolder(): string {
+  return path.join(app.getPath('userData'), 'chats')
 }
 
 /**
@@ -153,6 +168,10 @@ export function dedupeWorkspaces(workspaces: unknown): Workspace[] {
         ? { createdAt: item.createdAt }
         : {})
     }
+    // A project's trust choice is a boolean or nothing: a hand-edited settings
+    // file must not be able to say "trusted" with a string.
+    if (typeof item.trust === 'boolean') workspace.trust = item.trust
+    else delete workspace.trust
     const key = workspaceKey(workspace.path)
     const existing = map.get(key)
     if (!existing || workspace.lastOpenedAt >= existing.lastOpenedAt) {
@@ -841,18 +860,6 @@ function assertSafeSettingsPatch(patch: Partial<AppSettings>): void {
       throw new Error(`The Pi CLI path must be an absolute path: ${cli}`)
     }
   }
-  if (Object.prototype.hasOwnProperty.call(patch, 'musicFolder')) {
-    const folder = typeof patch.musicFolder === 'string' ? patch.musicFolder.trim() : ''
-    if (folder) {
-      if (!path.isAbsolute(folder)) {
-        throw new Error(`The music folder must be an absolute path: ${folder}`)
-      }
-      const resolved = path.resolve(folder)
-      if (path.dirname(resolved) === resolved) {
-        throw new Error('The music folder cannot be a filesystem root.')
-      }
-    }
-  }
 }
 
 /**
@@ -892,6 +899,15 @@ export class SettingsStore {
       customBg: optionalString(saved.customBg),
       customFg: normalizeThemeForeground(saved)
     })
+    // A projectless chat's folder is not a project (see `projectlessFolder`).
+    const projectlessKey = workspaceKey(projectlessFolder())
+    const workspaces = dedupeWorkspaces(saved.workspaces).filter(
+      (workspace) => workspaceKey(workspace.path) !== projectlessKey
+    )
+    const savedActiveWorkspaceId = optionalString(saved.activeWorkspaceId) ?? null
+    const activeWorkspaceId = workspaces.some((workspace) => workspace.id === savedActiveWorkspaceId)
+      ? savedActiveWorkspaceId
+      : null
     return {
       ...DEFAULT_SETTINGS,
       ...saved,
@@ -902,7 +918,6 @@ export class SettingsStore {
       customInstructions: optionalString(saved.customInstructions),
       memoryModel: optionalString(saved.memoryModel),
       externalChatFolder: optionalString(saved.externalChatFolder),
-      musicFolder: optionalString(saved.musicFolder),
       subagentModel: optionalString(saved.subagentModel),
       subagentProvider: optionalString(saved.subagentProvider),
       subagentThinking: optionalString(saved.subagentThinking),
@@ -914,8 +929,11 @@ export class SettingsStore {
       customFg: themed.customFg,
       // A dismissed release is a plain version string, or nothing.
       dismissedUpdateVersion: optionalString(saved.dismissedUpdateVersion),
-      workspaces: dedupeWorkspaces(saved.workspaces),
-      projectOrder: normalizeProjectOrder(saved.projectOrder),
+      workspaces,
+      activeWorkspaceId,
+      projectOrder: normalizeProjectOrder(saved.projectOrder).filter(
+        (item) => workspaceKey(item) !== projectlessKey
+      ),
       externalChatFolderHistory: normalizeExternalChatFolderHistory(
         saved.externalChatFolderHistory,
         saved.externalChatFolder

@@ -2,9 +2,11 @@ import { useEffect, useRef } from 'react'
 import { Command as CommandIcon } from 'lucide-react'
 import type { AppLanguage, PiCommand } from '@shared/types'
 import { appCommandName } from '../lib/app-commands'
-import { COMMAND_SOURCE, commandIcon } from '../lib/command-source'
+import { commandIcon } from '../lib/command-source'
+import { commandDisplayName } from '../lib/command-label'
 import { useT } from '../lib/i18n'
 import { useHoverSelection } from '../lib/pointer-hover'
+import { revealRow } from '../lib/reveal-scroll'
 
 interface CommandPaletteProps {
   id?: string
@@ -32,8 +34,10 @@ export function CommandPalette({
   const hoverSelection = useHoverSelection(onActiveChange)
 
   useEffect(() => {
-    const node = listRef.current?.querySelector<HTMLElement>('[data-active="true"]')
-    node?.scrollIntoView({ block: 'nearest' })
+    // Only the list scrolls, and a row never lands flush on its edge: see
+    // `lib/reveal-scroll.ts` for why `scrollIntoView({ block: 'nearest' })` was
+    // the wrong tool (it moved the palette card and the page with it).
+    revealRow(listRef.current?.querySelector<HTMLElement>('[data-active="true"]') ?? null)
   }, [activeIndex])
 
   return (
@@ -77,13 +81,18 @@ export function CommandPalette({
       ) : (
         <div className="palette__list" data-list-rows>
           {commands.map((command, index) => {
-            const meta = COMMAND_SOURCE[command.source] ?? COMMAND_SOURCE.extension
             const Icon = commandIcon(command)
             const desc = command.description ? t(command.description) : undefined
             const isLocalizedName = command.source === 'app' && language === 'zh-CN'
-            const name = isLocalizedName
-              ? appCommandName(command.name, language)
-              : `/${command.name}`
+            // The app's own commands wear their `/token`; anything else is
+            // printed by its own name, so a skill reads `pdf` rather than
+            // `/skill:pdf` — and carries no level word in front of it either.
+            const name =
+              command.source === 'app'
+                ? isLocalizedName
+                  ? appCommandName(command.name, language)
+                  : `/${command.name}`
+                : commandDisplayName(command)
             const tooltip = desc ? `${name} — ${desc}` : name
 
             return (
@@ -121,7 +130,6 @@ export function CommandPalette({
                     </span>
                   ) : null}
                 </span>
-                <span className={`palette__badge ${meta.className}`}>{t(meta.label)}</span>
               </button>
             )
           })}

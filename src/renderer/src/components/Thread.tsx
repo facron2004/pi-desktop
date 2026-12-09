@@ -28,6 +28,7 @@ import { ProcessTrail } from './ProcessTrail'
 import { FileChangeSummary } from './FileChangeSummary'
 import { RunStatusRow } from './RunStatusRow'
 import { AssistantMessage } from './conversation/AssistantMessage'
+import { ThreadRevealContext, type ThreadRevealController } from './conversation/StreamingText'
 import { isLiveRunSummary, RunSummary } from './conversation/RunSummary'
 import { TurnActivity } from './conversation/TurnActivity'
 import { ErrorNotice, ThreadErrorBanner } from './conversation/ErrorNotice'
@@ -239,9 +240,8 @@ export const Thread = memo(function Thread() {
   // Main transcript and only to a conversation Pi has already written to disk.
   const activeSessionFile = useAppStore((state) => state.activeSessionFile)
   const historyLoading = slice.hydrating
-  const editMessageFrom = useAppStore((state) => state.editMessageFrom)
+  const submitMessageEdit = useAppStore((state) => state.submitMessageEdit)
   const t = useT()
-  const forking = useAppStore((state) => state.forking)
   const stopSession = useAppStore((state) => state.stopSession)
   const dismissSessionError = useAppStore((state) => state.dismissSessionError)
   const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
@@ -285,6 +285,36 @@ export const Thread = memo(function Thread() {
     () => dismissSessionError(scopeKey || undefined),
     [dismissSessionError, scopeKey]
   )
+  /**
+   * Open the in-place editor on a sent prompt.
+   *
+   * This only remembers which prompt is being edited; nothing in the session
+   * moves until Send, so a mistaken pencil press costs a Cancel rather than a
+   * rewound branch. A live run is refused here — the rewind needs the
+   * conversation idle — with the words the store uses.
+   */
+  const beginMessageEdit = useCallback((item: UserItem) => {
+    const state = useAppStore.getState()
+    if (state.forking) return
+    if (state.isStreaming || state.run.phase !== 'idle' || state.run.compaction) {
+      state.showToast('Wait for the current turn to finish before editing', 'warning')
+      return
+    }
+    setEditingUserId(item.id)
+  }, [])
+  const cancelMessageEdit = useCallback(() => setEditingUserId(null), [])
+  const submitEditedMessage = useCallback(async (item: UserItem, text: string) => {
+    // The store rewinds the branch and sends the edited text on it; on success
+    // the prompt the editor was open on is gone from the transcript.
+    const edited = await submitMessageEdit(item, text)
+    if (edited) setEditingUserId(null)
+    return edited
+  }, [submitMessageEdit])
+  // The editor belongs to the conversation it was opened in: another
+  // transcript must not inherit an open editor for a message it does not show.
+  useEffect(() => {
+    setEditingUserId(null)
+  }, [sessionKey])
   const previousClientKeyRef = useRef(clientKey)
   /** A conversation switch that still has to place the viewport. */
   const pendingRestoreRef = useRef<string | null>(sessionKey)
@@ -298,8 +328,47 @@ export const Thread = memo(function Thread() {
   }
   const [atBottom, setAtBottom] = useState(true)
   const [atTop, setAtTop] = useState(true)
-  const [scrollDirection, setScrollDirection] = useState<'up' | 'down' | null>(null)
+  /**
+   * The prompt the in-place editor is open on, if any.
+   *
+   * Opening the editor is a view change only: the session moves when Send is
+   * pressed (see `submitMessageEdit`). One editor at a time, and none after a
+   * conversation switch — the editor belongs to the transcript it was opened
+   * in.
+   */
+  const [editingUserId, setEditingUserId] = useState<string | null>(null)
   const previousScrollTopRef = useRef<number | null>(null)
+  const activeRevealsRef = useRef(new Set<symbol>())
+  const revealGraceRef = useRef(false)
+  const revealGraceFrameRef = useRef(0)
+  const revealController = useMemo<ThreadRevealController>(() => ({
+    setRevealing(id, active) {
+      if (active) {
+        if (revealGraceFrameRef.current !== 0) {
+          cancelAnimationFrame(revealGraceFrameRef.current)
+          revealGraceFrameRef.current = 0
+        }
+        activeRevealsRef.current.add(id)
+        revealGraceRef.current = true
+        return
+      }
+      activeRevealsRef.current.delete(id)
+      if (activeRevealsRef.current.size === 0 && revealGraceRef.current && revealGraceFrameRef.current === 0) {
+        revealGraceFrameRef.current = requestAnimationFrame(() => {
+          revealGraceFrameRef.current = 0
+          if (activeRevealsRef.current.size === 0) revealGraceRef.current = false
+        })
+      }
+    },
+    noteRevealStep() {
+      if (revealGraceFrameRef.current !== 0) cancelAnimationFrame(revealGraceFrameRef.current)
+      revealGraceRef.current = true
+      revealGraceFrameRef.current = requestAnimationFrame(() => {
+        revealGraceFrameRef.current = 0
+        if (activeRevealsRef.current.size === 0) revealGraceRef.current = false
+      })
+    }
+  }), [])
   /** One active-turn measurement per frame, not one per scroll event. */
   const activeSyncFrameRef = useRef(0)
   const [scrolledTurnId, setScrolledTurnId] = useState<string | null>(null)
@@ -667,7 +736,6 @@ export const Thread = memo(function Thread() {
       pendingTurnJumpRef.current = null
       pendingJumpTargetRef.current = null
       stickRef.current = true
-      setScrollDirection(null)
     }
 
     // A conversation switch has priority over following the live edge: put
@@ -675,7 +743,6 @@ export const Thread = memo(function Thread() {
     // when it is the first visit. If the transcript is still hydrating, the
     // restore waits for the first items instead of anchoring to an empty box.
     if (pendingRestoreRef.current) {
-      setScrollDirection(null)
       if (items.length === 0) return
       pendingRestoreRef.current = null
       const entry = readScrollMemory(sessionKey)
@@ -724,9 +791,6 @@ export const Thread = memo(function Thread() {
       const distance = node.scrollHeight - node.scrollTop - node.clientHeight
       const previousScrollTop = previousScrollTopRef.current
       const scrolledUp = previousScrollTop !== null && node.scrollTop < previousScrollTop
-      if (previousScrollTop !== null && node.scrollTop !== previousScrollTop) {
-        setScrollDirection(scrolledUp ? 'up' : 'down')
-      }
       previousScrollTopRef.current = node.scrollTop
       stickRef.current = distance < FOLLOW_RANGE || (stickRef.current && !scrolledUp)
       setAtBottom(distance <= EDGE_RANGE)
@@ -762,7 +826,8 @@ export const Thread = memo(function Thread() {
       const grew = clientHeight > previousClientHeight
       previousClientHeight = clientHeight
       const distance = node.scrollHeight - node.scrollTop - clientHeight
-      if (stickRef.current && (shrank || isStreamingRef.current) && distance > 1) {
+      const revealing = activeRevealsRef.current.size > 0 || revealGraceRef.current
+      if (stickRef.current && (shrank || isStreamingRef.current || revealing) && distance > 1) {
         node.scrollTo({ top: node.scrollHeight, behavior: 'instant' })
         previousScrollTopRef.current = node.scrollTop
         rememberScrollMemory(sessionKeyRef.current, node, FOLLOW_RANGE)
@@ -1029,7 +1094,25 @@ export const Thread = memo(function Thread() {
     setSearchResultsOpen(false)
     pendingTurnJumpRef.current = null
     pendingJumpTargetRef.current = null
+    activeRevealsRef.current.clear()
+    revealGraceRef.current = false
+    if (revealGraceFrameRef.current !== 0) {
+      cancelAnimationFrame(revealGraceFrameRef.current)
+      revealGraceFrameRef.current = 0
+    }
   }, [sessionKey])
+
+  useEffect(() => {
+    const activeReveals = activeRevealsRef.current
+    return () => {
+      activeReveals.clear()
+      revealGraceRef.current = false
+      if (revealGraceFrameRef.current !== 0) {
+        cancelAnimationFrame(revealGraceFrameRef.current)
+        revealGraceFrameRef.current = 0
+      }
+    }
+  }, [])
 
   // A jump request is raised by the Main conversation list, so only the Main
   // transcript consumes it — a side thread that took it would clear a request
@@ -1124,18 +1207,12 @@ export const Thread = memo(function Thread() {
     window.setTimeout(() => node.classList.remove('turn--flash'), 1600)
   }, [pendingJump, query, searchOpen, turns, firstVisibleTurn])
 
-  const jumpTarget =
-    atTop && atBottom
-      ? null
-      : atBottom
-        ? 'top'
-        : atTop
-          ? 'bottom'
-          : scrollDirection === 'up'
-            ? 'top'
-            : scrollDirection === 'down'
-              ? 'bottom'
-              : null
+  // One chevron at a time. The way to the latest is what a reader who has
+  // scrolled away is looking for; the way to the top replaces it only once
+  // there is nothing below to return to. Both at once (anywhere in the middle
+  // of a long conversation) read as a pair of arrows with no hierarchy.
+  const showJumpBottom = !atBottom
+  const showJumpTop = !showJumpBottom && !atTop
 
   return (
     <div className="thread-frame">
@@ -1267,6 +1344,7 @@ export const Thread = memo(function Thread() {
         </div>
       ) : null}
 
+      <ThreadRevealContext.Provider value={revealController}>
       <div
         className="thread__inner"
         data-history-collapsed={historyCollapsed}
@@ -1320,8 +1398,10 @@ export const Thread = memo(function Thread() {
                   onCopy={copy}
                   userCopied={copied === userId}
                   replyCopied={Boolean(replyId && copied === replyId)}
-                  onEdit={isMainSurface && activeSessionFile ? editMessageFrom : undefined}
-                  editing={forking}
+                  onEdit={isMainSurface && activeSessionFile ? beginMessageEdit : undefined}
+                  onCancelEdit={cancelMessageEdit}
+                  onSubmitEdit={submitEditedMessage}
+                  editing={Boolean(turn.user && editingUserId === turn.user.id)}
                   run={run}
                   runDurationMs={
                     turn.user
@@ -1384,25 +1464,35 @@ export const Thread = memo(function Thread() {
           <ThreadErrorBanner message={error} onDismiss={dismissThreadError} />
         ) : null}
       </div>
+      </ThreadRevealContext.Provider>
 
     </div>
-      {jumpTarget ? (
+      {showJumpTop || showJumpBottom ? (
         <div className="scroll-jumps">
-          <button
-            type="button"
-            className="scroll-jump"
-            data-running={runOpen || undefined}
-            onClick={jumpTarget === 'top' ? scrollToTop : scrollToBottom}
-            title={t(jumpTarget === 'top' ? 'Scroll to the top' : 'Scroll to the latest')}
-            aria-label={t(jumpTarget === 'top' ? 'Scroll to the top' : 'Scroll to the latest')}
-          >
-            {runOpen ? <Ellipsis className="scroll-jump__activity" size={15} aria-hidden="true" /> : null}
-            {jumpTarget === 'top' ? (
+          {showJumpTop ? (
+            <button
+              type="button"
+              className="scroll-jump"
+              onClick={scrollToTop}
+              title={t('Scroll to the top')}
+              aria-label={t('Scroll to the top')}
+            >
               <ArrowUp className="scroll-jump__arrow" size={15} aria-hidden="true" />
-            ) : (
+            </button>
+          ) : null}
+          {showJumpBottom ? (
+            <button
+              type="button"
+              className="scroll-jump"
+              data-running={runOpen || undefined}
+              onClick={scrollToBottom}
+              title={t('Scroll to the latest')}
+              aria-label={t('Scroll to the latest')}
+            >
+              {runOpen ? <Ellipsis className="scroll-jump__activity" size={15} aria-hidden="true" /> : null}
               <ArrowDown className="scroll-jump__arrow" size={15} aria-hidden="true" />
-            )}
-          </button>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -1419,6 +1509,11 @@ interface ThreadTurnViewProps {
   /** The reply's own copy control has just answered for this turn. */
   replyCopied: boolean
   onEdit?: (item: UserItem) => void
+  /** Leave the in-place editor without touching the conversation. */
+  onCancelEdit?: () => void
+  /** Send the edited prompt again, on the session it belongs to. */
+  onSubmitEdit?: (item: UserItem, text: string) => void | Promise<unknown>
+  /** This turn's prompt is being edited in place. */
   editing: boolean
   run: RunState
   runDurationMs?: number
@@ -1501,6 +1596,8 @@ function equalThreadTurnViewProps(
     previous.userCopied === next.userCopied &&
     previous.replyCopied === next.replyCopied &&
     previous.onEdit === next.onEdit &&
+    previous.onCancelEdit === next.onCancelEdit &&
+    previous.onSubmitEdit === next.onSubmitEdit &&
     previous.editing === next.editing &&
     previous.runDurationMs === next.runDurationMs
   )
@@ -1515,6 +1612,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
   userCopied,
   replyCopied,
   onEdit,
+  onCancelEdit,
+  onSubmitEdit,
   editing,
   run,
   runDurationMs,
@@ -1682,6 +1781,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
           onCopy={onCopy}
           copied={userCopied ? turn.user.id : null}
           onEdit={onEdit}
+          onCancelEdit={onCancelEdit}
+          onSubmitEdit={onSubmitEdit}
           editing={editing}
         />
       ) : null}
@@ -1716,6 +1817,20 @@ const ThreadTurnView = memo(function ThreadTurnView({
               toolMap={toolMap}
               liveTail={liveTail}
               processOpen={processVisible}
+              notices={processNotices}
+              // An interjection is the reader's own row inside this turn: Pi
+              // delivers it to the running agent, so the turn keeps the run's
+              // one clock and one usage reading and the bubble sits where it
+              // landed. It is not the turn's prompt, so it carries no pencil
+              // (editing it would rewind a branch the message never opened).
+              renderSteer={(item) => (
+                <UserMessage
+                  key={item.id}
+                  item={item}
+                  onCopy={onCopy}
+                  copied={userCopied ? item.id : null}
+                />
+              )}
             />
 
             {turn.bash.map((item) => (
@@ -1734,9 +1849,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
               </ProcessTrail>
             ) : null}
 
-            {processVisible ? processNotices.map((notice) => (
-              <NoticeMessage key={notice.id} item={notice} />
-            )) : null}
             {turnChanges.length > 0 && !liveTail ? (
               <FileChangeSummary
                 changes={turnChanges}

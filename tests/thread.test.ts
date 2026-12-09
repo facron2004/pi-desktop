@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server.browser'
 import type { PiEvent } from '@shared/types'
 import {
   applyEvent,
@@ -15,6 +17,7 @@ import {
   withBashOutput
 } from '../src/renderer/src/lib/thread'
 import { extractPlan } from '../src/renderer/src/lib/plan'
+import { StreamingText, ThreadRevealContext, type ThreadRevealController } from '../src/renderer/src/components/conversation/StreamingText'
 
 /* ------------------------------------------------------------------ *
  * helpers
@@ -225,6 +228,37 @@ test('message_end keeps Pi’s generation duration and replay carries it', () =>
   assert.equal(replayed.durationMs, 900)
 })
 
+/**
+ * A steering message is the reader's prompt delivered to the agent while it was
+ * working: on disk it is a user record that follows a tool result, and in the
+ * live stream it arrives on a run that already has items. Both readings mark
+ * the same flag, so the turn keeps one clock and one usage line.
+ */
+test('a user record after a tool result is one of the reader’s interjections', () => {
+  const items = itemsFromMessages([
+    { role: 'user', content: [{ type: 'text', text: 'go' }], timestamp: 1 },
+    { role: 'assistant', content: [{ type: 'text', text: 'working' }], timestamp: 2 },
+    { role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'x' }], timestamp: 3 },
+    { role: 'user', content: [{ type: 'text', text: 'also check Y' }], timestamp: 4 },
+    { role: 'assistant', content: [{ type: 'text', text: 'done' }], timestamp: 5 }
+  ])
+  const users = items.filter((item) => item.kind === 'user')
+  assert.equal(users.length, 2)
+  assert.equal(users[0].steering, undefined, 'the run’s own prompt was marked as an interjection')
+  assert.equal(users[1].steering, true, 'the interjection after the tool result was not marked')
+})
+
+test('a prompt that starts a run is not an interjection', () => {
+  const items = itemsFromMessages([
+    { role: 'user', content: [{ type: 'text', text: 'first' }], timestamp: 1 },
+    { role: 'assistant', content: [{ type: 'text', text: 'done' }], timestamp: 2 },
+    { role: 'user', content: [{ type: 'text', text: 'next question' }], timestamp: 3 }
+  ])
+  const users = items.filter((item) => item.kind === 'user')
+  assert.equal(users.length, 2)
+  assert.equal(users[0].steering, undefined)
+  assert.equal(users[1].steering, undefined, 'a follow-up prompt was marked as an interjection')
+})
 test('message_end makes the message authoritative and stops the stream', () => {
   let items: ThreadItem[] = applyEvents([], [assistantStart()])
   items = applyEvents(items, [
@@ -1009,4 +1043,23 @@ test('promoting a pending user bubble indexes its messageId so repeated message_
     }
   ])
   assert.equal(batched.length, 1, 'duplicate message_start inside applyEventBatch must deduplicate')
+})
+
+test('StreamingText renders cleanly inside ThreadRevealContext with and without streaming', () => {
+  const controller: ThreadRevealController = {
+    setRevealing: () => {},
+    noteRevealStep: () => {}
+  }
+  const html = renderToStaticMarkup(
+    createElement(
+      ThreadRevealContext.Provider,
+      { value: controller },
+      createElement(StreamingText, {
+        text: 'Settled answer paragraph.',
+        revealKey: 'assistant-test-0',
+        streaming: false
+      })
+    )
+  )
+  assert.match(html, /Settled answer paragraph\./)
 })

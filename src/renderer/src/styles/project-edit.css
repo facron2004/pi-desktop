@@ -171,3 +171,83 @@
 .project-edit__add-row:hover svg {
   color: var(--text-secondary);
 }
+
+/* Trust is a row, not a field: the words sit beside the switch the way a
+   boolean is asked in Settings, so the question reads as one decision. */
+.project-edit__trust {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+
+.project-edit__trust-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.project-edit__trust-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.project-edit__trust-hint {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.project-edit__trust .switch {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* The trust question for a fresh project: a plain decision card, the same
+   surface as the create form it follows. */
+.modal--project-trust {
+  width: min(480px, calc(100vw - 32px));
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.project-trust__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-6) var(--sp-5);
+}
+
+.project-trust__project {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  color: var(--text);
+}
+
+.project-trust__name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  flex: none;
+}
+
+.project-trust__path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.project-trust__hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}

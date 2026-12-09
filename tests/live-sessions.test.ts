@@ -7,6 +7,7 @@ import {
   liveConversationRows,
   listPendingUiSessions,
   streamingProjectPaths,
+  toDiskConversationRow,
   updateThreadSessionName
 } from '../src/renderer/src/lib/live-sessions'
 import { projectIndicator } from '../src/renderer/src/lib/session-indicator'
@@ -366,6 +367,35 @@ test('liveConversationRows and streamingProjectPaths return stable references wh
   assert.equal(paths1, paths2)
 })
 
+test('a live chat with no project carries no project folder', () => {
+  const projectless = 'C:/Users/demo/AppData/Roaming/pi-desktop/chats'
+  // A chat that uses no project runs in the app's own chats folder. A row that
+  // carried that cwd gave the folder a project row of its own — a "chats"
+  // folder above the reader's real projects.
+  const rows = liveConversationRows(
+    [],
+    { 'draft:no-project': thread({ isStreaming: true, status: { phase: 'ready', cwd: projectless } }) },
+    undefined,
+    projectless
+  )
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].cwd, '')
+
+  // Case and slash style do not make a different folder on Windows.
+  const spelled = liveConversationRows(
+    [],
+    {
+      'draft:no-project': thread({
+        isStreaming: true,
+        status: { phase: 'ready', cwd: 'c:\\users\\demo\\appdata\\roaming\\pi-desktop\\chats' }
+      })
+    },
+    undefined,
+    projectless
+  )
+  assert.equal(spelled[0].cwd, '')
+})
+
 test('listPendingUiSessions lists threads waiting on dialogs and counts queued requests', () => {
   const req1 = { id: 'req-1', method: 'confirm', title: 'Confirm', message: 'Proceed?' } as any
   const req2 = { id: 'req-2', method: 'input', title: 'Input', placeholder: 'Name' } as any
@@ -417,4 +447,20 @@ test('projectIndicator resolves highest-precedence mark across a collapsed proje
     ]),
     'needs-input'
   )
+})
+
+test('toDiskConversationRow and conversationRows preserve row object identity for untouched SessionMeta entries', () => {
+  const metaA = onDisk('E:/work/demo/a.jsonl')
+  const metaB = onDisk('E:/work/demo/b.jsonl')
+  const rows1 = conversationRows([metaA, metaB], {}, 'E:/work/demo')
+  assert.equal(rows1.length, 2)
+  assert.equal(rows1[0].onDisk, true)
+  assert.equal(toDiskConversationRow(metaA), rows1[0])
+
+  // Simulate an incremental SessionListDelta replacing only metaB while preserving metaA's identity.
+  const updatedB = { ...metaB, updatedAt: 999, messageCount: 5 }
+  const rows2 = conversationRows([metaA, updatedB], {}, 'E:/work/demo')
+  assert.equal(rows2[0], rows1[0], 'untouched SessionMeta must keep exact ConversationRow object identity')
+  assert.notEqual(rows2[1], rows1[1], 'replaced SessionMeta must produce a fresh ConversationRow')
+  assert.equal(rows2[1].messageCount, 5)
 })

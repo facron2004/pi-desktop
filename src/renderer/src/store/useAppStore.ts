@@ -118,6 +118,7 @@ import {
   composerDraftAfterSend,
   clearedPromotedDraftSnapshot,
   composerDraftHasContent,
+  draftBelongsToProject,
   forgetLastDraftKey,
   loadComposerDrafts,
   promotedDraftSnapshot,
@@ -800,6 +801,18 @@ function flushPendingDraftWrite(): void {
   })
 }
 
+function storeDraftBelongsToProject(
+  state: Pick<AppStore, 'info'>,
+  draftCwd: string | undefined,
+  projectPath: string | undefined
+): boolean {
+  const projectless = state.info?.projectlessRoot
+  if (draftCwd && projectless && samePath(draftCwd, projectless)) {
+    return !projectPath
+  }
+  return draftBelongsToProject(draftCwd, projectPath)
+}
+
 function persistDraftSnapshot(
   state: AppStore,
   drafts: Record<string, ComposerDraft>,
@@ -808,8 +821,22 @@ function persistDraftSnapshot(
 ): void {
   const lastDraftKeys = readCachedLastDraftKeys()
   const workspaceKey = draftWorkspaceKey(state.workspace)
-  if (lastDraftKey === null) delete lastDraftKeys[workspaceKey]
-  else if (lastDraftKey && !isSideSessionKey(lastDraftKey)) lastDraftKeys[workspaceKey] = lastDraftKey
+  // A draft can be written while another conversation is on screen (a background
+  // run, a scheduled task, the other panel). Recording it under the active
+  // project's pointer is how a New chat in that project reopened the draft of
+  // the project the write came from — and its folder. A key whose own thread
+  // belongs to another folder keeps its pointer where it was.
+  const resolvedDraftKey = lastDraftKey ? threadKey(lastDraftKey) : undefined
+  const keyCwd = lastDraftKey?.startsWith('draft:') && resolvedDraftKey
+    ? (state.threads[resolvedDraftKey] ?? state.threads[lastDraftKey])?.status.cwd
+    : undefined
+  const crossedProjects = Boolean(
+    lastDraftKey && !storeDraftBelongsToProject(state, keyCwd, state.workspace?.path)
+  )
+  if (!crossedProjects) {
+    if (lastDraftKey === null) delete lastDraftKeys[workspaceKey]
+    else if (lastDraftKey && !isSideSessionKey(lastDraftKey)) lastDraftKeys[workspaceKey] = lastDraftKey
+  }
   rememberCachedLastDraftKeys(lastDraftKeys)
 
   if (options?.debounce) {
@@ -973,8 +1000,8 @@ export interface AppStore {
   /** Queue metadata when the viewed session is waiting behind another session holding its cwd. */
   cwdWait?: CwdWaitState | null
   /** The conversation column is showing the plugin/skill marketplace or scheduled tasks instead of the thread. */
-  deskPage: 'marketplace' | 'scheduled' | null
-  setDeskPage: (page: 'marketplace' | 'scheduled' | null) => void
+  deskPage: 'marketplace' | 'scheduled' | 'settings' | null
+  setDeskPage: (page: 'marketplace' | 'scheduled' | 'settings' | null) => void
   /** Session file whose historical messages are being hydrated into the view. */
   hydratingSessionFile?: string
   /** All session keys currently hydrating from disk (supports simultaneous Main + Side hydration). */
@@ -1057,6 +1084,16 @@ export interface AppStore {
   projectDialog: { open: boolean; mode: 'create' | 'edit'; project?: Project } | null
   openProjectDialog: (options?: { mode?: 'create' | 'edit'; project?: Project }) => void
   closeProjectDialog: () => void
+  /**
+   * A project that was just created and has not been answered for yet. The
+   * trust dialog asks once creation is done — the create form is not the place
+   * for a decision about running project code.
+   */
+  trustPrompt: { id: string; name: string; path: string } | null
+  openTrustPrompt: (project: { id: string; name: string; path: string }) => void
+  closeTrustPrompt: () => void
+  /** Record (or clear) one workspace's trust choice and close the prompt. */
+  setWorkspaceTrust: (workspaceId: string, trust: boolean | undefined) => Promise<void>
 
   bootstrap: () => Promise<void>
   openWorkspace: (
@@ -1193,7 +1230,7 @@ export interface AppStore {
   setSteeringMode: (mode: 'all' | 'one-at-a-time') => Promise<void>
   /** How follow-up messages are delivered: one at a time or all at once. */
   setFollowUpMode: (mode: 'all' | 'one-at-a-time') => Promise<void>
-  refreshState: (sessionKey?: string, options?: { includeCatalog?: boolean }) => Promise<void>
+  refreshState: (sessionKey?: string, options?: { includeCatalog?: boolean; allowRekey?: boolean }) => Promise<void>
   /**
    * Ask Pi for `get_session_stats` right now.
    *
@@ -1255,6 +1292,15 @@ export interface AppStore {
     text?: string,
     images?: { data: string; mimeType: string }[]
   ) => Promise<void>
+  /**
+   * Send an edited prompt on the session it belongs to.
+   *
+   * The transcript's in-place editor's Send: the session tree rewinds to before
+   * the prompt, the messages after it go away, and the edited text becomes the
+   * next turn of that same conversation. Answers false when the edit was
+   * refused or the send failed; the text is then left in the composer.
+   */
+  submitMessageEdit: (target: string | UserItem, text: string) => Promise<boolean>
   /** Read the branch and the working tree of the open project. */
   /**
    * Read the project's Git status.
@@ -1262,7 +1308,7 @@ export interface AppStore {
    * A background refresh passes `counts: false` and skips the second git process;
    * `ensureGitLineCounts` fills them in for the surfaces that show them.
    */
-  refreshGit: (options?: { counts?: boolean }) => Promise<void>
+  refreshGit: (options?: { counts?: boolean; maxAgeMs?: number }) => Promise<void>
   /** Fill the ± line counts of a status that was read without them. */
   ensureGitLineCounts: () => Promise<void>
   /**
@@ -1427,12 +1473,17 @@ function queueSessionSettings<T>(operation: () => Promise<T>): Promise<T> {
 
 /** How long a burst of file edits waits before one git read of the tree. */
 const GIT_REFRESH_DEBOUNCE_MS = 700
+/** Match supervisor's shutdown queue-clear budget so `abort` never waits 30 s behind a saturated child. */
+const STOP_CLEAR_QUEUE_TIMEOUT_MS = 1_000
 let gitRefreshTimer: number | null = null
 const HIDDEN_EVENT_FLUSH_MS = 100
+/** A status reading younger than this answers a panel mount without starting git again. */
+export const PROJECT_GIT_FRESH_MS = 1_500
 let gitStatusRequest = 0
 let gitMutationSeq = 0
 let gitRefreshInFlight: { epoch: number; mutation: number; counts: boolean; promise: Promise<void> } | null = null
 let gitLineCountsRequest = 0
+let gitLineCountsInFlight: { epoch: number; mutation: number; promise: Promise<void> } | null = null
 /**
  * Conversations whose current run has touched the working tree.
  *
@@ -1968,10 +2019,16 @@ function scheduleSidePrewarm(sessionKey: string | undefined, messageCount: numbe
  * commit instead of waiting for the settings write to come back.
  */
 function workspaceOfSession(
-  state: Pick<AppStore, 'workspace' | 'settings'>,
+  state: Pick<AppStore, 'workspace' | 'settings' | 'info'>,
   session: Pick<SessionMeta, 'cwd' | 'id'>
 ): Workspace | undefined {
   if (!session.cwd) return undefined
+  // A chat that uses no project runs in the app's own chats folder, which is
+  // not a project. Registering it — which this function does for any folder a
+  // conversation runs in — put a "chats" folder above the real projects; the
+  // conversation is projectless, so it hands back nothing.
+  const projectless = state.info?.projectlessRoot
+  if (projectless && samePath(projectless, session.cwd)) return undefined
   if (state.workspace && samePath(session.cwd, state.workspace.path)) return state.workspace
   const known = state.settings.workspaces.find((workspace) => samePath(workspace.path, session.cwd))
   if (known) return known
@@ -2363,6 +2420,11 @@ function newChatDraft(state: AppStore): string {
   const remembered = readCachedLastDraftKeys()[draftWorkspaceKey(state.workspace)]
   if (!remembered || isSideSessionKey(remembered) || threadKey(remembered) !== remembered) return mintDraft()
   const thread = state.threads[remembered]
+  // A pointer that crossed projects must not reopen: the remembered draft's
+  // thread keeps the folder it was started in, so a new chat under this project
+  // would begin in the other project's folder and send its prompt there. Mint
+  // instead — the other draft keeps its own pointer and its own text.
+  if (!storeDraftBelongsToProject(state, thread?.status.cwd, state.workspace?.path)) return mintDraft()
   // A draft a run already owns is a conversation on its way to disk: it keeps
   // its own text and its own key, and a new chat must not reopen it.
   if (thread && hasThreadWork(thread)) return mintDraft()
@@ -2604,6 +2666,93 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
 
   closeProjectDialog() {
     set({ projectDialog: null })
+  },
+
+  trustPrompt: null,
+
+  openTrustPrompt(project) {
+    set({ trustPrompt: project })
+  },
+
+  closeTrustPrompt() {
+    set({ trustPrompt: null })
+  },
+
+  async setWorkspaceTrust(workspaceId, trust) {
+    const prevSettings = get().settings
+    const current = prevSettings.workspaces
+    const prevTarget = current.find((workspace) => workspace.id === workspaceId)
+    if (!prevTarget) {
+      set({ trustPrompt: null })
+      return
+    }
+    const next = current.map((workspace) => {
+      if (workspace.id !== workspaceId) return workspace
+      const updated = { ...workspace }
+      if (typeof trust === 'boolean') updated.trust = trust
+      else delete updated.trust
+      return updated
+    })
+    await get().updateSettings({ workspaces: next }, { workspaces: current })
+    const afterSettings = get().settings
+    const afterTarget = afterSettings.workspaces.find((workspace) => workspace.id === workspaceId) ?? prevTarget
+    if (get().workspace?.id === workspaceId) {
+      set({ workspace: afterTarget, trustPrompt: null })
+    } else {
+      set({ trustPrompt: null })
+    }
+
+    const prevEffective = typeof prevTarget.trust === 'boolean' ? prevTarget.trust : prevSettings.trustProject === true
+    const nextEffective = typeof afterTarget.trust === 'boolean' ? afterTarget.trust : afterSettings.trustProject === true
+    if (prevEffective === nextEffective) return
+
+    const folders = [afterTarget.path, ...(afterTarget.folders ?? [])].filter((dir) => Boolean(dir && dir.trim()))
+    const matchesWorkspaceCwd = (cwd: string | undefined): boolean =>
+      Boolean(cwd && folders.some((folder) => samePath(cwd, folder)))
+    const activeMainKey = threadKey(viewKeyOf(get()))
+    const activeSideKey = get().sideSessionKey ? threadKey(get().sideSessionKey!) : ''
+
+    for (const [rawKey, thread] of Object.entries(get().threads)) {
+      const canonical = threadKey(rawKey)
+      if (!canonical) continue
+      const isActiveMain = canonical === activeMainKey
+      const isActiveSide = Boolean(activeSideKey && canonical === activeSideKey)
+      const fallbackCwd = (isActiveMain || isActiveSide) && get().workspace?.id === workspaceId
+        ? afterTarget.path
+        : undefined
+      if (!matchesWorkspaceCwd(thread.status.cwd || fallbackCwd)) continue
+      // Never interrupt a streaming, unsettled, or dialog-blocked conversation.
+      if (
+        thread.isStreaming ||
+        thread.run.phase !== 'idle' ||
+        !thread.run.settled ||
+        thread.uiRequest ||
+        (thread.uiRequests?.length ?? 0) > 0
+      ) continue
+
+      const wasPrewarm = prewarmOnlyRuntimes.has(canonical)
+      const isStarting = hasRuntimeEnsure(canonical) || thread.status.phase === 'starting'
+      const hasLive = wasPrewarm || isStarting ||
+        (typeof window.pi.runtime.has === 'function'
+          ? await window.pi.runtime.has(canonical).catch(() => false)
+          : false)
+      if (!hasLive) continue
+
+      prewarmOnlyRuntimes.delete(canonical)
+      if (scheduledPrewarmKey === canonical) cancelScheduledPrewarm()
+      if (scheduledSidePrewarmKey === canonical) cancelScheduledSidePrewarm()
+      if (typeof window.pi.runtime.stop === 'function') {
+        await window.pi.runtime.stop(canonical).catch(() => {})
+      }
+
+      if (get().workspace?.id === workspaceId) {
+        if (isActiveMain && (wasPrewarm || canonical.startsWith('draft:') || thread.items.length > 0)) {
+          get().prewarmRuntime(canonical)
+        } else if (isActiveSide && get().sideChatOpen && !canonical.startsWith('draft:') && thread.items.length > 0) {
+          scheduleSidePrewarm(canonical, thread.items.length)
+        }
+      }
+    }
   },
 
   async setAgentMode(mode, sessionKey) {
@@ -2868,8 +3017,12 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         const current = get()
         const canonical = threadKey(rawKey)
         if (deletedSessionKeys.has(canonical)) return undefined
-        return conversationRows(current.sessions, current.threads, current.workspace?.path)
-          .find((row) => threadKey(row.file) === canonical)
+        return conversationRows(
+          current.sessions,
+          current.threads,
+          current.workspace?.path,
+          current.info?.projectlessRoot
+        ).find((row) => threadKey(row.file) === canonical)
       }
 
       const offNotificationOpen = window.pi.app.onNotificationOpen?.(async ({ sessionKey, reply }) => {
@@ -2991,6 +3144,21 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         set({ pendingProject: undefined })
       }
       if (path !== null && current) {
+        const currentSettings = get().settings
+        const existing = currentSettings.workspaces.find((item) => samePath(item.path, path))
+        if (existing) {
+          const next = currentSettings.activeWorkspaceId === existing.id
+            ? currentSettings
+            : await window.pi.settings.patch({ activeWorkspaceId: existing.id })
+          if (epoch !== workspaceEpoch) return
+          const saved = next.workspaces.find((item) => item.id === existing.id || samePath(item.path, path))
+          if (saved) {
+            set({ workspace: saved, settings: next })
+            applyAppearance(next, get().info?.forcedTheme)
+            await Promise.all([get().refreshSessions(), get().refreshGit({ counts: false })])
+            return epoch === workspaceEpoch ? viewKeyOf(get()) || undefined : undefined
+          }
+        }
         const { workspace, settings } = await window.pi.workspaces.add(path)
         if (epoch !== workspaceEpoch) return
         const next = settings.activeWorkspaceId === workspace.id
@@ -3010,6 +3178,25 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       if (epoch !== workspaceEpoch) return
       set({ settings })
       return get().openWorkspace(undefined, undefined, 'project-switch')
+    }
+    const currentSettings = get().settings
+    const known = currentSettings.workspaces.find((item) => samePath(item.path, path))
+    if (known) {
+      const now = Date.now()
+      const workspaces = currentSettings.workspaces.map((item) =>
+        samePath(item.path, path) ? { ...item, lastOpenedAt: now } : item
+      )
+      const next = await window.pi.settings.patch({
+        workspaces,
+        activeWorkspaceId: known.id
+      }, { workspaces: currentSettings.workspaces })
+      if (epoch !== workspaceEpoch) return
+      const saved = next.workspaces.find((item) => item.id === known.id || samePath(item.path, path))
+      if (saved) {
+        set({ settings: next })
+        applyAppearance(next, get().info?.forcedTheme)
+        return get().openWorkspace({ ...saved, lastOpenedAt: now }, undefined, 'project-switch')
+      }
     }
     const { workspace, settings } = await window.pi.workspaces.add(path)
     if (epoch !== workspaceEpoch) return
@@ -3065,12 +3252,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         const resolved = threadKey(restoredDraftId)
         if (resolved !== restoredDraftId) {
           // `restoredDraftId` was already promoted to a session file during this
-          // app session. Reuse that promoted session if it is still empty or
-          // live; otherwise ignore the stale alias and mint a fresh draft id so
-          // `draftId` and `threadKey(draftId)` never split across two keys.
+          // app session. Reuse that promoted session if it still belongs to this
+          // workspace and is still empty or live; otherwise ignore the stale alias
+          // and mint a fresh draft id so `draftId` and `threadKey(draftId)` never
+          // split across two keys.
           const promotedThread = deletedSessionKeys.has(resolved) ? undefined : get().threads[resolved]
           if (
             promotedThread &&
+            storeDraftBelongsToProject(get(), promotedThread.status.cwd, workspace?.path) &&
             (promotedThread.items.length === 0 || !promotedThread.run.settled || promotedThread.isStreaming)
           ) {
             effectiveSessionFile = resolved
@@ -3081,19 +3270,24 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           }
         } else {
           const existingDraft = get().threads[restoredDraftId]
-          const hasLiveOrContent = Boolean(
-            existingDraft &&
-              (existingDraft.items.length > 0 ||
-                existingDraft.isStreaming ||
-                !existingDraft.run.settled ||
-                existingDraft.cwdWait ||
-                existingDraft.uiRequest ||
-                (existingDraft.uiRequests?.length ?? 0) > 0)
-          )
-          draftId = restoredDraftId
-          if (hasLiveOrContent) {
-            cached = existingDraft
-            reusedDraftThread = true
+          if (!storeDraftBelongsToProject(get(), existingDraft?.status.cwd, workspace?.path)) {
+            restoredDraftId = undefined
+            draftId = mintDraft()
+          } else {
+            const hasLiveOrContent = Boolean(
+              existingDraft &&
+                (existingDraft.items.length > 0 ||
+                  existingDraft.isStreaming ||
+                  !existingDraft.run.settled ||
+                  existingDraft.cwdWait ||
+                  existingDraft.uiRequest ||
+                  (existingDraft.uiRequests?.length ?? 0) > 0)
+            )
+            draftId = restoredDraftId
+            if (hasLiveOrContent) {
+              cached = existingDraft
+              reusedDraftThread = true
+            }
           }
         }
       } else {
@@ -3169,7 +3363,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // the git subprocess behind disk scans.
     // A background refresh skips the line counts; a panel that shows them asks.
     void get().refreshGit({ counts: false })
-    await sessionsTask
+    // Launch restores open on a new chat and do not need the session catalog
+    // before dismissing the startup splash; interactive switches wait as before.
+    if (sourceAction !== 'restore-project' && sourceAction !== 'restore-projectless') {
+      await sessionsTask
+    }
     return epoch === workspaceEpoch ? activeKey : undefined
   },
 
@@ -3296,10 +3494,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       stopPrewarmOnlyRuntime(currentSideKey)
     }
     const workspace = get().workspace
-    const changesProject = session.cwd
-      ? !workspace || !samePath(session.cwd, workspace.path)
+    const projectless = get().info?.projectlessRoot
+    const effectiveCwd =
+      session.cwd && projectless && samePath(session.cwd, projectless) ? '' : session.cwd
+    const changesProject = effectiveCwd
+      ? !workspace || !samePath(effectiveCwd, workspace.path)
       : Boolean(workspace || get().settings.activeWorkspaceId !== null)
-    if (changesProject) beginProjectChange(session.cwd ?? null)
+    if (changesProject) beginProjectChange(effectiveCwd || null)
     else beginViewChange()
     // The project follows the conversation at once. Waiting for the settings
     // write left the screen showing P2's transcript while `workspace` still
@@ -3314,7 +3515,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // Opening a conversation is what clears its mark: the reader has seen it.
     const thread = cached
       ? { ...cached, clientKey: cached.clientKey || mintClientKey(), notice: undefined }
-      : emptyThread(session.cwd)
+      : emptyThread(effectiveCwd || undefined)
     let nextSessionNotices = get().sessionNotices
     if (targetFile && targetFile in nextSessionNotices) {
       nextSessionNotices = { ...nextSessionNotices }
@@ -4057,12 +4258,6 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }
     }
     const liveKey = threadKey(key)
-    if (wasPrewarm) {
-      // Speculative prewarm skipped `refreshCommands` while the draft was
-      // untouched so no empty session was probed early. Once a real action
-      // adopts the warm process, read Pi's extension slash commands now.
-      void get().refreshCommands(liveKey)
-    }
     const pendingThinking = pendingThinkingSelections.get(liveKey) ?? pendingThinkingSelections.get(key)
     if (pendingThinking) {
       pendingThinkingSelections.delete(key)
@@ -4074,6 +4269,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         undefined,
         'restore-thinking'
       )
+    }
+    if (wasPrewarm) {
+      // Speculative prewarm skipped `refreshCommands` and `refreshState` while the
+      // draft was untouched so no empty session was probed early. Once a real
+      // action adopts the warm process, read Pi's commands, models, and reasoning
+      // levels without rekeying an unflushed `draft:` path prematurely.
+      void get().refreshCommands(liveKey)
+      void get().refreshState(liveKey, { allowRekey: !liveKey.startsWith('draft:') }).catch(() => undefined)
     }
     return liveKey
   },
@@ -5325,49 +5528,96 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         }))
         return
       }
-      const removed = await tracedRpc<ClearedRuntimeQueue>(
-        threadKey(key),
-        'clear_queue',
-        undefined,
-        undefined,
-        'user-stop'
-      )
+      let removed: ClearedRuntimeQueue | undefined
+      let clearFailure: unknown
+      try {
+        removed = await tracedRpc<ClearedRuntimeQueue>(
+          threadKey(key),
+          'clear_queue',
+          undefined,
+          STOP_CLEAR_QUEUE_TIMEOUT_MS,
+          'user-stop'
+        )
+      } catch (error) {
+        clearFailure = error
+      }
       // A prompt still waiting for the folder lock goes back to the composer.
       queuedPromptDrafts.delete(threadKey(key))
-      update((state) => ({
-        ...(removed?.queueError === undefined ? { queue: { steering: [], followUp: [] } } : {}),
-        items: clearPendingPrompts(state.items)
-      }))
-      restoreCancelledPrompts(get(), key, removed, submission)
-      if (removed?.queueError !== undefined) throw new Error(removed.queueError)
+      if (removed) {
+        update((state) => ({
+          ...(removed.queueError === undefined ? { queue: { steering: [], followUp: [] } } : {}),
+          items: clearPendingPrompts(state.items)
+        }))
+        restoreCancelledPrompts(get(), key, removed, submission)
+      } else {
+        update((state) => ({
+          items: clearPendingPrompts(state.items)
+        }))
+        restoreCancelledPrompts(get(), key, undefined, submission)
+      }
       if ((inlineBashCounts.get(threadKey(key)) ?? 0) > 0 && !ownGet().run.runId) {
         void tracedRpc(threadKey(key), 'abort_bash', undefined, undefined, 'user-stop').catch(() => {})
       }
       await tracedRpc(threadKey(key), 'abort', undefined, undefined, 'user-stop')
+      if (clearFailure !== undefined) throw clearFailure
+      if (removed?.queueError !== undefined) throw new Error(removed.queueError)
     } catch (error) {
       // The stop never reached Pi. Leaving the phase on `aborting` would keep
       // rejecting every later prompt and keep the stop button disabled for
       // the rest of the process's life.
       const ensurePending = hasRuntimeEnsure(threadKey(key))
-      update((state) =>
-        state.run.phase === 'aborting'
-          ? !state.run.runId && (launching || ensurePending)
-            ? {
-                cwdWait: undefined,
-                isStreaming: false,
-                run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
-                items: clearPendingPrompts(state.items)
-              }
-            : {
-                error: messageOf(error),
-                run: {
-                  ...state.run,
-                  phase: state.isStreaming ? 'working' : 'idle',
-                  ...(state.isStreaming ? {} : { settled: true })
-                }
-              }
-          : { error: messageOf(error) }
-      )
+      let fallbackStopped = false
+      if (!launching && !ensurePending && typeof window.pi.runtime.stop === 'function') {
+        try {
+          await window.pi.runtime.stop(threadKey(key))
+          fallbackStopped = true
+        } catch {
+          // The process may already be gone; settle from the current state below.
+        }
+      }
+      queuedPromptDrafts.delete(threadKey(key))
+      update((state) => {
+        if (state.run.phase !== 'aborting') return { error: messageOf(error) }
+        if (!state.run.runId && (launching || ensurePending)) {
+          return {
+            cwdWait: undefined,
+            isStreaming: false,
+            run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
+            items: clearPendingPrompts(state.items)
+          }
+        }
+        if (!state.run.runId || fallbackStopped || state.transport === 'disconnected') {
+          return {
+            cwdWait: undefined,
+            error: messageOf(error),
+            isStreaming: false,
+            run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
+            ...(fallbackStopped
+              ? { status: { ...state.status, phase: 'ready' }, transport: 'connected' as const }
+              : {}),
+            uiRequests: [],
+            uiRequest: state.uiRequest ? undefined : state.uiRequest,
+            items: markAborted(clearPendingPrompts(state.items))
+          }
+        }
+        const phase: RunPhase = state.retry
+          ? 'retrying'
+          : state.uiRequests.length > 0 || Boolean(state.uiRequest)
+            ? 'waiting_approval'
+            : state.items.some((item) => item.kind === 'tool' && item.status === 'running')
+              ? 'tool_running'
+              : state.isStreaming
+                ? 'working'
+                : 'idle'
+        return {
+          error: messageOf(error),
+          run: {
+            ...state.run,
+            phase,
+            ...(phase === 'idle' ? { settled: true } : {})
+          }
+        }
+      })
     }
   },
 
@@ -6091,11 +6341,12 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // writing `piState`/`models`/`thinkingLevels` onto `state.sessionFile`
       // would strand them on a phantom key while the draft stays stale.
       const speculativeDraft = prewarmOnlyRuntimes.has(threadKey(key)) && threadKey(key).startsWith('draft:')
-      if (state?.sessionFile) {
-        if (threadKey(key) !== state.sessionFile && !speculativeDraft) {
+      const allowRekey = !speculativeDraft && options?.allowRekey !== false
+      if (state?.sessionFile && allowRekey) {
+        if (threadKey(key) !== state.sessionFile) {
           rekeyThread(set, get, key, state.sessionFile)
         }
-        if (!speculativeDraft && !isSideKeyInState(state.sessionFile, get()) && viewKeyOf(get()) === state.sessionFile) {
+        if (!isSideKeyInState(state.sessionFile, get()) && viewKeyOf(get()) === state.sessionFile) {
           void get().rememberSession(state.sessionFile)
         }
       }
@@ -6103,13 +6354,20 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // An empty or failed model list is not a reason to forget the provider.
       // Pi reports nothing while its registry is still loading, and replacing
       // the list with [] is what clears the picker.
-      const owner = !speculativeDraft && state?.sessionFile ? state.sessionFile : key
+      const owner = allowRekey && state?.sessionFile ? state.sessionFile : key
+      const nextPiState =
+        state && !allowRekey && state.sessionFile ? { ...state, sessionFile: undefined } : state
       const isSideOwner = isSideKeyInState(owner, get())
       const previousThread = bindGet(get, owner)()
       const nextModels = models && models.length > 0 ? models : previousThread.models
       // A failed read is not "this model has no levels". An empty list is.
       const nextLevels = levels ?? previousThread.thinkingLevels
-      bindSet(set, get, owner)({ piState: state, models: nextModels, thinkingLevels: nextLevels, stats })
+      bindSet(set, get, owner)({
+        piState: nextPiState,
+        models: nextModels,
+        thinkingLevels: nextLevels,
+        stats
+      })
       // Pi reports no model when its settings have no default and this launch
       // did not pass one. Put the saved/effective model back once the list can name it.
       const storeSnapshot = get()
@@ -6135,7 +6393,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
             undefined,
             'restore-model'
           ).then(async () => {
-            await get().refreshState(owner)
+            await get().refreshState(owner, options)
             const model = bindGet(get, owner)().piState?.model
             if (model?.provider === saved.provider && model.id === saved.id) {
               modelRestoreAttempts.delete(attempt)
@@ -6154,7 +6412,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           addBoundedSet(modelRestoreAttempts, attempt)
           void tracedRpc(owner, 'set_thinking_level', { level: savedLevel }, undefined, 'restore-thinking')
             .then(async () => {
-              await get().refreshState(owner)
+              await get().refreshState(owner, options)
               if (bindGet(get, owner)().piState?.thinkingLevel === savedLevel) {
                 modelRestoreAttempts.delete(attempt)
               }
@@ -6351,11 +6609,6 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         break
       case 'terminal':
         window.dispatchEvent(new CustomEvent('pi:toggle-terminal'))
-        break
-      case 'music':
-        window.dispatchEvent(
-          new CustomEvent<InspectorRequest>('pi:open-inspector', { detail: { tab: 'music' } })
-        )
         break
       case 'tree':
         window.dispatchEvent(new CustomEvent('pi:open-session-tree'))
@@ -6766,142 +7019,20 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   async editMessageFrom(target, text, images = []) {
-    if (get().forking) return
-    if (get().isStreaming || get().run.phase !== 'idle' || get().run.compaction) {
-      get().showToast('Wait for the current turn to finish before editing', 'warning')
-      return
-    }
-    const state = get()
-    const owner = viewKeyOf(state)
-    const user = typeof target === 'string' ? undefined : state.items.find(
-      (item): item is UserItem => item.kind === 'user' && item.id === target.id
-    )
-    if (!owner || (typeof target !== 'string' && (!user || user.pending))) {
-      get().showToast('This message cannot be edited', 'warning')
-      return
-    }
-    // A turn that never produced anything — the provider died, the process was
-    // lost, or the app sat on a live run that never answered — has nothing to
-    // recall: emptying the conversation and putting the prompt back in the
-    // composer left the reader with a dead conversation and no way back (and a
-    // new chat meant a second session file). Editing such a turn re-runs the
-    // prompt in the conversation it belongs to, on the same session.
-    const editedUserId = user?.id ?? (typeof target === 'string'
-      ? state.items.find((item): item is UserItem => item.kind === 'user' && item.entryId === target)?.id
-      : undefined)
-    let deadTurn = false
-    if (editedUserId) {
-      const userIndex = state.items.findIndex((item) => item.kind === 'user' && item.id === editedUserId)
-      deadTurn = userIndex >= 0
-      for (let index = userIndex + 1; deadTurn && index < state.items.length; index += 1) {
-        const item = state.items[index]
-        if (item.kind === 'user') break
-        if (item.kind === 'assistant' || item.kind === 'tool' || item.kind === 'bash') deadTurn = false
-      }
-    }
-    set({ forking: true })
-    try {
-      // Read the branch before moving its leaf. A match by entry ID gives
-      // the same ancestry even if this read shares an earlier snapshot.
-      const history = owner.startsWith('draft:') ? undefined : await window.pi.sessions.hydrate(owner, 'branch')
-        .catch(() => undefined)
-      let entryId = typeof target === 'string' ? target : user?.entryId
-      if (!entryId && user && history) {
-        // Live RPC messages have timestamps but no entry id. Read the saved
-        // branch for a unique identity before rewinding.
-        const matches = history.messages.filter(message =>
-          message.role === 'user' && message.timestamp === user.timestamp && textOf(message.content) === user.text
-        )
-        if (matches.length === 1) entryId = matches[0].entryId
-      }
-      if (!entryId || !/^[A-Za-z0-9_-]+$/.test(entryId)) {
-        get().showToast('This message cannot be edited', 'warning')
-        return
-      }
-      const saved = state.forkTargets.find((item) => item.entryId === entryId)
-      const prompt = (user?.text ?? text ?? saved?.text ?? '').trim()
-      images = user?.images ?? images
-      const key = threadKey(owner)
-      await get().ensureRuntime(owner, 'message-edit')
-      // A running Pi process keeps the extension set it started with. If this
-      // build added the rewind command after that process booted, restart it
-      // before sending the command so the id is not treated as a chat prompt.
-      const commandList = await tracedRpc<{ commands?: PiCommand[] }>(
-        key,
-        'get_commands',
-        undefined,
-        undefined,
-        'message-edit'
-      )
-      if (
-        !(commandList?.commands ?? []).some((command) => command.name === 'desktop-rewind') &&
-        typeof window.pi.runtime.stop === 'function'
-      ) {
-        await window.pi.runtime.stop(key)
-        await get().ensureRuntime(owner, 'message-edit-reload')
-      }
-      // Pi acknowledges extension prompts as handled even when the handler
-      // threw, so watch for the command error before changing the composer.
-      const rewind: typeof pendingRewind = { sessionKey: key }
-      pendingRewind = rewind
-      const result = await tracedRpc<{ cancelled?: boolean; disposition?: string }>(
-        key,
-        'prompt',
-        { message: `/desktop-rewind ${entryId}` },
-        60_000,
-        'message-edit'
-      )
-      if (rewind.error) throw new Error(rewind.error)
-      if (result?.cancelled) {
-        get().showToast('Editing was cancelled', 'warning')
-        return
-      }
-      const editIndex = history?.messages.findIndex(message => message.role === 'user' && message.entryId === entryId) ?? -1
-      await get().refreshState(key)
-      // The runtime returns only the compacted model context. Replay the
-      // saved transcript up to the entry Pi just confirmed it could rewind.
-      await get().reloadMessages(key, history && editIndex >= 0 ? {
-        messages: history.messages.slice(0, editIndex),
-        historyTruncated: history.historyTruncated
-      } : undefined)
-      // The rewind is done, so the branch behind the prompt is gone; a dead
-      // turn has no reason to wait for a second press. Send the edited prompt
-      // here, on the session that was just rewound, so the conversation (and
-      // its JSONL) continues instead of a new one being born from the edit.
-      if (deadTurn && (prompt || images.length > 0) && threadKey(viewKeyOf(get())) === key) {
-        const sent = await get().send(prompt, images)
-        if (sent) {
-          get().showToast('Message re-sent in this conversation')
-          return
-        }
-      }
-      if (images.length > 0) {
-        const previous = get().drafts[key] ?? { text: '', images: [] }
-        get().updateDraft(key, {
-          ...previous,
-          images: images.map((image, index) => ({
-            type: 'image' as const,
-            data: image.data,
-            mimeType: image.mimeType,
-            id: `edited-${Date.now().toString(36)}-${index}`,
-            name: `image-${index + 1}`,
-            bytes: Math.ceil((image.data.length * 3) / 4)
-          }))
-        })
-      }
-      if (prompt) get().insertIntoComposer(prompt, 'replace', key)
-      // The branch behind the edited message is still in the session file, so
-      // the edit can be taken back until something is sent from here.
-      bindSet(set, get, key)({ rewindUndo: true })
-      get().showToast('Message recalled for editing')
-    } catch (error) {
-      const message = messageOf(error)
-      bindSet(set, get, owner)({ error: message })
-      get().showToast(message, 'error')
-    } finally {
-      pendingRewind = undefined
-      set({ forking: false })
-    }
+    await applyMessageEdit(set, get, 'recall', target, text, images)
+  },
+
+  /**
+   * Send an edited prompt on the session it belongs to.
+   *
+   * This is the transcript's in-place editor's Send: the session tree rewinds
+   * to before the prompt, the messages after it go away, and the edited text is
+   * sent on that same session — one action, which is what "edit and send"
+   * means. Answers false when the edit was refused or the send failed (the text
+   * is then left in the composer rather than dropped).
+   */
+  async submitMessageEdit(target, text) {
+    return applyMessageEdit(set, get, 'send', target, text, [])
   },
 
   async undoRewind() {
@@ -6967,20 +7098,32 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
   },
 
-  async refreshGit(options: { counts?: boolean } = {}) {
+  async refreshGit(options: { counts?: boolean; maxAgeMs?: number } = {}) {
     // Git describes the open folder, not the conversation on screen.
     const counts = options.counts !== false
     const epoch = projectEpoch
     const mutation = gitMutationSeq
+    const existing = gitRefreshInFlight
+    if (existing && existing.epoch === epoch && existing.mutation === mutation) {
+      if (existing.counts || !counts) return existing.promise
+      // A background `counts: false` read is already running for this tree;
+      // await it and upgrade via `ensureGitLineCounts` instead of discarding it
+      // and spawning a second `git status` process.
+      return existing.promise.then(() => {
+        if (epoch !== projectEpoch || mutation !== gitMutationSeq) return
+        if (get().git?.countsPending) return get().ensureGitLineCounts()
+      })
+    }
     if (
-      gitRefreshInFlight &&
-      gitRefreshInFlight.epoch === epoch &&
-      gitRefreshInFlight.mutation === mutation &&
-      gitRefreshInFlight.counts === counts
+      options.maxAgeMs !== undefined &&
+      get().git &&
+      Date.now() - get().gitReadAt < options.maxAgeMs
     ) {
-      return gitRefreshInFlight.promise
+      if (counts && get().git?.countsPending) return get().ensureGitLineCounts()
+      return
     }
     const request = ++gitStatusRequest
+    gitLineCountsRequest += 1
     const promise = (async () => {
       try {
         const git = await window.pi.git.status(get().workspace?.path ?? '', { counts })
@@ -7015,25 +7158,39 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // asking here as well bought a second process for the same tree.
     if (gitRefreshInFlight) return
     const epoch = projectEpoch
-    const request = ++gitLineCountsRequest
-    try {
-      const counts = await window.pi.git.lineCounts(get().workspace?.path ?? '')
-      if (epoch !== projectEpoch || request !== gitLineCountsRequest) return
-      const current = get().git
-      if (!current?.countsPending) return
-      set({
-        git: {
-          ...current,
-          countsPending: false,
-          files: current.files.map((file) => {
-            const known = counts[file.path]
-            return known ? { ...file, added: known.added, removed: known.removed } : file
-          })
-        }
-      })
-    } catch {
-      // The counts are an enhancement: a failure leaves the list without them.
+    const mutation = gitMutationSeq
+    if (
+      gitLineCountsInFlight &&
+      gitLineCountsInFlight.epoch === epoch &&
+      gitLineCountsInFlight.mutation === mutation
+    ) {
+      return gitLineCountsInFlight.promise
     }
+    const request = ++gitLineCountsRequest
+    const promise = (async () => {
+      try {
+        const counts = await window.pi.git.lineCounts(get().workspace?.path ?? '')
+        if (epoch !== projectEpoch || request !== gitLineCountsRequest) return
+        const current = get().git
+        if (!current?.countsPending) return
+        set({
+          git: {
+            ...current,
+            countsPending: false,
+            files: current.files.map((file) => {
+              const known = counts[file.path]
+              return known ? { ...file, added: known.added, removed: known.removed } : file
+            })
+          }
+        })
+      } catch {
+        // The counts are an enhancement: a failure leaves the list without them.
+      }
+    })().finally(() => {
+      if (gitLineCountsInFlight?.promise === promise) gitLineCountsInFlight = null
+    })
+    gitLineCountsInFlight = { epoch, mutation, promise }
+    return promise
   },
 
   scheduleGitRefresh(delayMs = GIT_REFRESH_DEBOUNCE_MS) {
@@ -7228,6 +7385,239 @@ function pushTrayConversations(state: AppStore): void {
 useAppStore.subscribe((state) => {
   pushTrayConversations(state)
 })
+
+/** Which end an edit takes: recalled for a second press, or sent again. */
+type MessageEditMode = 'recall' | 'send'
+
+/** A prompt image, as the transcript carries it back to the edit. */
+type MessageEditImage = { data: string; mimeType: string }
+
+/** What the rewind half of an edit hands to the arm that follows it. */
+interface MessageEditRewind {
+  key: string
+  prompt: string
+  images: MessageEditImage[]
+  /** A turn that produced nothing: nothing behind it to recall or take back. */
+  deadTurn: boolean
+}
+
+/**
+ * Rewind the conversation's session tree to before the edited prompt.
+ *
+ * Both ends of an edit share this half: `editMessageFrom` recalls the prompt
+ * into the composer for a second press, and `submitMessageEdit` — what the
+ * transcript's in-place editor does — sends the edited text on the session that
+ * was just rewound. The entry id, the branch read and the extension's own
+ * restart live here once, so the two arms cannot drift.
+ *
+ * Returns null when the edit was refused or failed; a toast has been shown and
+ * `forking` is cleared.
+ */
+async function rewindToMessageEdit(
+  set: SetState,
+  get: GetState,
+  target: string | UserItem,
+  text: string | undefined,
+  images: MessageEditImage[]
+): Promise<MessageEditRewind | null> {
+  if (get().forking) return null
+  if (get().isStreaming || get().run.phase !== 'idle' || get().run.compaction) {
+    get().showToast('Wait for the current turn to finish before editing', 'warning')
+    return null
+  }
+  const state = get()
+  const owner = viewKeyOf(state)
+  const user = typeof target === 'string' ? undefined : state.items.find(
+    (item): item is UserItem => item.kind === 'user' && item.id === target.id
+  )
+  if (!owner || (typeof target !== 'string' && (!user || user.pending))) {
+    get().showToast('This message cannot be edited', 'warning')
+    return null
+  }
+  // A turn that never produced anything — the provider died, the process was
+  // lost, or the app sat on a live run that never answered — has nothing to
+  // recall: emptying the conversation and putting the prompt back in the
+  // composer left the reader with a dead conversation and no way back (and a
+  // new chat meant a second session file). Editing such a turn re-runs the
+  // prompt in the conversation it belongs to, on the same session.
+  const editedUserId = user?.id ?? (typeof target === 'string'
+    ? state.items.find((item): item is UserItem => item.kind === 'user' && item.entryId === target)?.id
+    : undefined)
+  let deadTurn = false
+  if (editedUserId) {
+    const userIndex = state.items.findIndex((item) => item.kind === 'user' && item.id === editedUserId)
+    deadTurn = userIndex >= 0
+    for (let index = userIndex + 1; deadTurn && index < state.items.length; index += 1) {
+      const item = state.items[index]
+      if (item.kind === 'user') break
+      if (item.kind === 'assistant' || item.kind === 'tool' || item.kind === 'bash') deadTurn = false
+    }
+  }
+  set({ forking: true })
+  let completed = false
+  try {
+    // Read the branch before moving its leaf. A match by entry ID gives
+    // the same ancestry even if this read shares an earlier snapshot.
+    const history = owner.startsWith('draft:') ? undefined : await window.pi.sessions.hydrate(owner, 'branch')
+      .catch(() => undefined)
+    let entryId = typeof target === 'string' ? target : user?.entryId
+    if (!entryId && user && history) {
+      // Live RPC messages have timestamps but no entry id. Read the saved
+      // branch for a unique identity before rewinding.
+      const matches = history.messages.filter(message =>
+        message.role === 'user' && message.timestamp === user.timestamp && textOf(message.content) === user.text
+      )
+      if (matches.length === 1) entryId = matches[0].entryId
+    }
+    if (!entryId || !/^[A-Za-z0-9_-]+$/.test(entryId)) {
+      get().showToast('This message cannot be edited', 'warning')
+      return null
+    }
+    const saved = state.forkTargets.find((item) => item.entryId === entryId)
+    const prompt = (user?.text ?? text ?? saved?.text ?? '').trim()
+    const resolvedImages = user?.images ?? images
+    const key = threadKey(owner)
+    await get().ensureRuntime(owner, 'message-edit')
+    // A running Pi process keeps the extension set it started with. If this
+    // build added the rewind command after that process booted, restart it
+    // before sending the command so the id is not treated as a chat prompt.
+    const commandList = await tracedRpc<{ commands?: PiCommand[] }>(
+      key,
+      'get_commands',
+      undefined,
+      undefined,
+      'message-edit'
+    )
+    if (
+      !(commandList?.commands ?? []).some((command) => command.name === 'desktop-rewind') &&
+      typeof window.pi.runtime.stop === 'function'
+    ) {
+      await window.pi.runtime.stop(key)
+      await get().ensureRuntime(owner, 'message-edit-reload')
+    }
+    // Pi acknowledges extension prompts as handled even when the handler
+    // threw, so watch for the command error before changing the view.
+    const rewind: typeof pendingRewind = { sessionKey: key }
+    pendingRewind = rewind
+    const result = await tracedRpc<{ cancelled?: boolean; disposition?: string }>(
+      key,
+      'prompt',
+      { message: `/desktop-rewind ${entryId}` },
+      60_000,
+      'message-edit'
+    )
+    if (rewind.error) throw new Error(rewind.error)
+    if (result?.cancelled) {
+      get().showToast('Editing was cancelled', 'warning')
+      return null
+    }
+    const editIndex = history?.messages.findIndex(message => message.role === 'user' && message.entryId === entryId) ?? -1
+    await get().refreshState(key)
+    // The runtime returns only the compacted model context. Replay the
+    // saved transcript up to the entry Pi just confirmed it could rewind.
+    await get().reloadMessages(key, history && editIndex >= 0 ? {
+      messages: history.messages.slice(0, editIndex),
+      historyTruncated: history.historyTruncated
+    } : undefined)
+    completed = true
+    return { key, prompt, images: resolvedImages, deadTurn }
+  } catch (error) {
+    const message = messageOf(error)
+    bindSet(set, get, owner)({ error: message })
+    get().showToast(message, 'error')
+    return null
+  } finally {
+    pendingRewind = undefined
+    // The arm that follows still holds `forking` (its own finally clears it).
+    if (!completed) set({ forking: false })
+  }
+}
+
+/**
+ * Apply an edit after its rewind: recall the prompt, or send it again.
+ *
+ * The recall arm is the undoable door (`editMessageFrom`): the prompt goes back
+ * into the composer and the abandoned branch stays in the session file until
+ * something is sent. The send arm is the transcript's in-place editor
+ * (`submitMessageEdit`): the edited text becomes the conversation's next turn,
+ * which is what pressing Send on a message means.
+ */
+async function applyMessageEdit(
+  set: SetState,
+  get: GetState,
+  mode: MessageEditMode,
+  target: string | UserItem,
+  text: string | undefined,
+  images: MessageEditImage[]
+): Promise<boolean> {
+  // An empty submission is refused before the branch moves: the editor's Send
+  // is disabled for it, and a session that rewound for nothing is a lost
+  // conversation. An image-only prompt is the one empty text that is real.
+  if (mode === 'send') {
+    const hasImages = typeof target === 'string' ? false : target.images.length > 0
+    if (!(text ?? '').trim() && !hasImages) return false
+  }
+  const edit = await rewindToMessageEdit(set, get, target, text, images)
+  if (!edit) return false
+  // The prompt and the pictures it carried go back into the composer — for the
+  // recall arm, and for a send that could not leave after the rewind.
+  const putPromptBack = (prompt: string): void => {
+    if (edit.images.length > 0) {
+      const previous = get().drafts[edit.key] ?? { text: '', images: [] }
+      get().updateDraft(edit.key, {
+        ...previous,
+        images: edit.images.map((image, index) => ({
+          type: 'image' as const,
+          data: image.data,
+          mimeType: image.mimeType,
+          id: `edited-${Date.now().toString(36)}-${index}`,
+          name: `image-${index + 1}`,
+          bytes: Math.ceil((image.data.length * 3) / 4)
+        }))
+      })
+    }
+    if (prompt) get().insertIntoComposer(prompt, 'replace', edit.key)
+  }
+  try {
+    if (mode === 'send') {
+      // The editor's text is the edit; its images are the ones the prompt
+      // already had.
+      const prompt = (text ?? '').trim()
+      if (!prompt && edit.images.length === 0) return false
+      // A send lands in the conversation on screen, so a view that moved while
+      // the rewind ran is refused rather than written into another session.
+      // The text waits in the conversation it belongs to.
+      if (threadKey(viewKeyOf(get())) !== edit.key) {
+        putPromptBack(prompt)
+        return false
+      }
+      if (await get().send(prompt, edit.images)) return true
+      // The branch has already moved, so the editor is gone; keep the text the
+      // reader typed instead of dropping it.
+      putPromptBack(prompt)
+      return false
+    }
+    // The rewind is done, so the branch behind the prompt is gone; a dead turn
+    // has no reason to wait for a second press. Send the edited prompt here,
+    // on the session that was just rewound, so the conversation (and its
+    // JSONL) continues instead of a new one being born from the edit.
+    if (edit.deadTurn && (edit.prompt || edit.images.length > 0) && threadKey(viewKeyOf(get())) === edit.key) {
+      const sent = await get().send(edit.prompt, edit.images)
+      if (sent) {
+        get().showToast('Message re-sent in this conversation')
+        return true
+      }
+    }
+    putPromptBack(edit.prompt)
+    // The branch behind the edited message is still in the session file, so
+    // the edit can be taken back until something is sent from here.
+    bindSet(set, get, edit.key)({ rewindUndo: true })
+    get().showToast('Message recalled for editing')
+    return true
+  } finally {
+    set({ forking: false })
+  }
+}
 
 const THINKING_LEVEL_LABELS: Record<string, string> = {
   off: 'Off',

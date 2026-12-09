@@ -258,24 +258,6 @@ test('settings:patch refuses a chat folder or Pi path that is not a safe path', 
   }
 })
 
-test('settings:patch refuses a music folder that is not a safe path', () => {
-  const fileName = `settings-music-guard-${process.pid}.json`
-  const file = settingsFile(fileName)
-  const root = path.parse(path.resolve('C:/')).root
-  try {
-    const store = new SettingsStore(fileName)
-    // The music player serves files inside this one folder, so it has to be an
-    // absolute path that is not a drive root.
-    assert.throws(() => store.patch({ musicFolder: 'relative/music' }), /absolute path/)
-    assert.throws(() => store.patch({ musicFolder: root }), /filesystem root/)
-    const folder = path.join(root, 'tmp', 'pi-music-folder-guard')
-    store.patch({ musicFolder: folder })
-    assert.equal(new SettingsStore(fileName).get().musicFolder, folder)
-  } finally {
-    rmSync(file, { force: true })
-  }
-})
-
 test('a settings lock held by another instance is waited out without blocking the thread', async () => {
   const fileName = `settings-lock-wait-${process.pid}.json`
   const file = settingsFile(fileName)
@@ -418,6 +400,16 @@ test('a duplicate replaces its entry without moving it', () => {
   assert.deepEqual(result.map((item) => item.id), ['alpha-new', 'beta'])
 })
 
+test('a workspace keeps its own trust answer, and only a boolean one', () => {
+  const registered = { ...workspace('trusted', path.resolve(tmpdir(), 'trusted'), 100), trust: true }
+  const restored = dedupeWorkspaces([registered])
+  assert.equal(restored[0]?.trust, true)
+
+  // A hand-edited file saying "trusted" with a string is not a choice.
+  const bogus = { ...workspace('bogus', path.resolve(tmpdir(), 'bogus'), 100), trust: 'yes' }
+  const clean = dedupeWorkspaces([bogus])
+  assert.equal('trust' in (clean[0] ?? {}), false)
+})
 test('workspace identity preserves case-sensitive paths outside Windows', () => {
   const lower = workspace('lower', path.resolve(tmpdir(), 'Pi Desktop'), 100)
   const upper = workspace('upper', path.resolve(tmpdir(), 'pi desktop'), 200)
@@ -427,6 +419,34 @@ test('workspace identity preserves case-sensitive paths outside Windows', () => 
     assert.deepEqual(result.map((item) => item.id), ['upper'])
   } else {
     assert.deepEqual(result.map((item) => item.id), ['lower', 'upper'])
+  }
+})
+
+test('the projectless chats folder is never a project', () => {
+  const fileName = `settings-projectless-${process.pid}.json`
+  const projectless = path.join(SETTINGS_DIRECTORY, 'chats')
+  const chatty = workspace('session-01a25036', projectless, 500)
+  const alpha = workspace('alpha', 'C:/alpha', 100)
+  writeFileSync(
+    settingsFile(fileName),
+    JSON.stringify({
+      workspaces: [alpha, chatty],
+      activeWorkspaceId: chatty.id,
+      projectOrder: [projectless, 'C:/alpha'],
+      hiddenProjects: []
+    }),
+    'utf8'
+  )
+  try {
+    const settings = new SettingsStore(fileName).get()
+    // A build that opened a projectless chat registered its folder, which put a
+    // "chats" project above the reader's real ones. The folder is not a
+    // project, so reading the file drops it — and the order goes with it.
+    assert.deepEqual(settings.workspaces.map((item) => item.id), ['alpha'])
+    assert.equal(settings.activeWorkspaceId, null)
+    assert.deepEqual(settings.projectOrder, ['C:/alpha'])
+  } finally {
+    rmSync(settingsFile(fileName), { force: true })
   }
 })
 

@@ -3,6 +3,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import {
+  composerHasDraftContent,
+  droppedPiFilePath,
+  hasDroppedFiles
+} from '../src/renderer/src/components/Composer'
+import {
   composerFileToken,
   extractFilePathMentions,
   fileNameFromPath,
@@ -15,6 +20,7 @@ import {
   MAX_HISTORY_ONLY_DRAFTS,
   clearedPromotedDraftSnapshot,
   composerDraftAfterSend,
+  draftBelongsToProject,
   forgetLastDraftKey,
   loadComposerDrafts,
   promotedDraftSnapshot,
@@ -438,4 +444,67 @@ test('a promoted draft keeps a live copy, and clearing drops it', () => {
   assert.equal(cleared.promotedDrafts?.[session], undefined)
   // A key with no link is left alone.
   assert.deepEqual(clearedPromotedDraftSnapshot(cleared, 'draft:other', workspace), cleared)
+})
+
+test('a remembered draft belongs to the project whose folder it was started in', () => {
+  // An unstarted draft has no folder yet and belongs wherever it is asked for.
+  assert.equal(draftBelongsToProject(undefined, 'C:\\work\\magpie'), true)
+  assert.equal(draftBelongsToProject(undefined, undefined), true)
+  // Pi and the workspace can spell the same folder differently.
+  assert.equal(draftBelongsToProject('C:/work/magpie', 'C:\\work\\magpie'), true)
+  assert.equal(draftBelongsToProject('c:\\WORK\\magpie\\', 'C:\\work\\magpie'), true)
+  // A projectless New chat must not revive a project folder either.
+  assert.equal(draftBelongsToProject('C:\\work\\magpie', undefined), false)
+  assert.equal(draftBelongsToProject('C:\\work\\magpie', 'C:\\work\\pi'), false)
+})
+
+test('Composer accepts dragged workspace files (application/x-pi-file) alongside OS files', () => {
+  assert.equal(hasDroppedFiles({ types: ['Files'] }), true)
+  assert.equal(hasDroppedFiles({ types: ['application/x-pi-file'] }), true)
+  assert.equal(hasDroppedFiles({ types: ['text/plain'] }), false)
+  assert.equal(hasDroppedFiles(null), false)
+
+  assert.equal(
+    droppedPiFilePath({ getData: (fmt) => (fmt === 'application/x-pi-file' ? 'C:/repo/src/app.ts' : '') }),
+    'C:/repo/src/app.ts'
+  )
+  assert.equal(
+    droppedPiFilePath({ getData: (fmt) => (fmt === 'application/x-pi-file' ? '/repo/README.md' : '') }),
+    '/repo/README.md'
+  )
+  assert.equal(
+    droppedPiFilePath({ getData: (fmt) => (fmt === 'application/x-pi-file' ? 'relative/path.ts' : '') }),
+    null
+  )
+
+  const composer = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Composer.tsx'), 'utf8')
+  assert.match(composer, /onDragEnter=\{\(event\) => \{\s*if \(!canCompose \|\| !hasDroppedFiles\(event\.dataTransfer\)\) return/)
+  assert.match(composer, /const piFile = droppedPiFilePath\(event\.dataTransfer\)\s*if \(!piFile\) return\s*event\.preventDefault\(\)\s*addWorkspaceFilePath\(piFile\)/)
+})
+
+test('Side Chat composer treats attached sideQuotes as sendable content', () => {
+  assert.equal(
+    composerHasDraftContent({ text: '   ', imagesCount: 0, filesCount: 0, sideQuotesCount: 0 }),
+    false
+  )
+  assert.equal(
+    composerHasDraftContent({ text: '   ', imagesCount: 0, filesCount: 0, sideQuotesCount: 1 }),
+    true
+  )
+
+  const composer = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Composer.tsx'), 'utf8')
+  assert.match(composer, /!isMainSurface && Boolean\(draftKey && \(state\.sideQuotes\[draftKey\]\?\.length \?\? 0\) > 0\)/)
+  assert.match(composer, /sideQuotesCount: hasSideQuotes \? 1 : 0/)
+  assert.match(composer, /sideQuotesCount: hasTargetSideQuotes \? 1 : 0/)
+})
+
+test('FileTree drags non-deleted changed files, gates search spinner on workspaceSynced, and refreshes git without counts', () => {
+  const tree = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/FileTree.tsx'), 'utf8')
+
+  assert.match(tree, /function startPiFileDrag\(event: React\.DragEvent<HTMLElement>, filePath: string\): void/)
+  assert.match(tree, /const canDrag = node\.change !== 'deleted'/)
+  assert.match(tree, /draggable=\{canDrag\}\s*onDragStart=\{canDrag \? \(event\) => startPiFileDrag\(event, node\.path\) : undefined\}/)
+  assert.match(tree, /refreshGit\(\{ counts: false \}\)/)
+  assert.match(tree, /setSearching\(hasQuery\)/)
+  assert.match(tree, /if \(!workspaceSynced\) \{[\s\S]{0,120}?setSearching\(false\)/)
 })

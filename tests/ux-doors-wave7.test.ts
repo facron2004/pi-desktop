@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { translate } from '../src/renderer/src/lib/i18n'
+import { buildApplicationMenuTemplate } from '../src/main/menu'
+import type { AppMenuAction } from '../src/shared/types'
 
 /**
  * Wave 7: a cold door answers the press.
@@ -33,7 +35,16 @@ test('the loading pill is announced and delayed', () => {
 test('every lazy dialog uses the pill; the question dock does not', () => {
   const app = read('src/renderer/src/App.tsx')
   const fallbacks = [...app.matchAll(/<Suspense fallback=\{<OverlayLoading \/>\}>/g)].length
+  // Six doors needed the pill until settings became a page of the shell: a page
+  // answers with the page's own loading mark (`FeatureLoading`), like the other
+  // desk pages, and a full-window pill over it would read as a dialog. The
+  // trust prompt a new project opens is the sixth dialog, and it keeps the pill.
   assert.equal(fallbacks, 6, `expected the six dialog doors to use the pill, found ${fallbacks}`)
+  assert.match(
+    app,
+    /const ProjectTrustDialog = lazyDoor\([\s\S]{0,220}<OverlayLoading \/>/,
+    'the project trust prompt lost its pill'
+  )
   assert.match(app, /import \{ OverlayLoading \} from '\.\/components\/OverlayLoading'/, 'App does not import the pill')
   // The extension dialog is a blocking question, not a door the reader opened:
   // a question must arrive whole, and its own dock draws the wait.
@@ -53,4 +64,86 @@ test('the pill is a quiet fixed mark above the page', () => {
   )
   const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
   assert.match(reduced, /\.overlay-loading,/, 'the pill still fades in under reduced motion')
+})
+
+test('openInspector preserves Files preview across tab changes and supports review tab', () => {
+  const app = read('src/renderer/src/App.tsx')
+  const types = read('src/shared/types.ts')
+
+  assert.match(
+    types,
+    /export interface InspectorRequest \{[\s\S]{0,120}?'review'/,
+    "InspectorRequest['tab'] must include 'review'"
+  )
+  assert.match(
+    app,
+    /const openInspector = useCallback\(\(view: ToolPanelView\) => \{[\s\S]{0,180}?handlePanelViewChange\(view\)/,
+    'openInspector must delegate to handlePanelViewChange so Files preview survives view changes'
+  )
+  assert.match(
+    app,
+    /handlePanelViewChange = useCallback\(\(view: ToolPanelView\) => \{[\s\S]{0,360}?if \(panelViewRef\.current === 'files'\)\s*\{\s*filesFileRef\.current = inspectorFileRef\.current\s*\}[\s\S]{0,80}?if \(view === 'files'\) setInspectorFile\(filesFileRef\.current\)/,
+    're-opening Files while already on Files must sync and preserve the active preview'
+  )
+  assert.match(
+    app,
+    /request\?\.tab === 'review' \? 'review' : 'changes'/,
+    'pi:open-inspector must handle the review tab'
+  )
+})
+
+test('Launcher copy-project-path confirms with toast, gates invisible settings toggles, and macOS View menu matches AppMenuBar', () => {
+  const launcher = read('src/renderer/src/components/Launcher.tsx')
+  const app = read('src/renderer/src/App.tsx')
+
+  assert.match(
+    launcher,
+    /id:\s*'copy-project-path'[\s\S]{0,240}?writeText\(workspace\.path\)[\s\S]{0,120}?showToast\(t\('Copied to clipboard'\)\)/
+  )
+  assert.match(launcher, /if \(action\.id === 'sidebar'\) return shell\.sidebarAvailable !== false/)
+  assert.match(launcher, /if \(action\.id === 'toggle-panel'\) return shell\.panelAvailable !== false/)
+  assert.match(app, /sidebarAvailable:\s*deskPage !== 'settings'/)
+  assert.match(app, /panelAvailable:\s*deskPage !== 'settings'/)
+
+  const actions: AppMenuAction[] = []
+  const enMenu = buildApplicationMenuTemplate({
+    platform: 'darwin',
+    language: 'en',
+    isPackaged: true,
+    onAction: (action) => actions.push(action),
+    openExternal: () => {}
+  })
+  assert.ok(enMenu)
+  const viewMenu = enMenu.find((item) => item.label === 'View')
+  const sub = Array.isArray(viewMenu?.submenu) ? viewMenu.submenu : []
+  for (const label of [
+    'Toggle tools panel',
+    'Review',
+    'Images',
+    'Swarm',
+    'Scheduled tasks',
+    'Plugin and skill marketplace'
+  ]) {
+    const entry = sub.find((item) => item.label === label)
+    assert.ok(entry, `macOS View menu is missing ${label}`)
+    entry.click?.({} as never, undefined, {} as never)
+  }
+  assert.deepEqual(actions, [
+    'toggle-tools-panel',
+    'open-review',
+    'open-images',
+    'open-swarm',
+    'open-scheduled',
+    'open-marketplace'
+  ])
+  for (const menuCase of [
+    "case 'toggle-tools-panel':",
+    "case 'open-review':",
+    "case 'open-images':",
+    "case 'open-swarm':",
+    "case 'open-scheduled':",
+    "case 'open-marketplace':"
+  ]) {
+    assert.ok(app.includes(menuCase), `App onMenuAction missing ${menuCase}`)
+  }
 })

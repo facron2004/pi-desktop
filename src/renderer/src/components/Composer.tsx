@@ -43,10 +43,12 @@ import { goalBarVisible } from '@shared/goal-display'
 import { appCommandName } from '../lib/app-commands'
 import { parseSwarmSnapshots, summarizeSwarm, SWARM_STATUS_KEY } from '../lib/swarm'
 import { commandIcon } from '../lib/command-source'
+import { revealRow } from '../lib/reveal-scroll'
 import { composerDraftAfterSend } from '../lib/composer-drafts'
 import {
   composerFileToken,
   extractFilePathMentions,
+  isAbsoluteFilePath,
   makeComposerFile,
   mergeComposerFiles
 } from '../lib/composer-files'
@@ -91,9 +93,44 @@ const EMPTY_IMAGES: ComposerDraftImage[] = []
 const EMPTY_FILES: ComposerDraftFile[] = []
 const EMPTY_HISTORY: string[] = []
 const REFERENCE_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i
+const PI_FILE_DRAG_MIME = 'application/x-pi-file'
 
 export function isReferenceImagePath(filePath: string): boolean {
   return REFERENCE_IMAGE_EXT.test(filePath.trim())
+}
+
+/** True when a drag carries OS files or a file dragged from the workspace tree. */
+export function hasDroppedFiles(
+  dataTransfer: { types?: ArrayLike<string> | null } | null | undefined
+): boolean {
+  const types = Array.from(dataTransfer?.types ?? [])
+  return types.includes('Files') || types.includes(PI_FILE_DRAG_MIME)
+}
+
+/** Extract a valid dragged workspace file path from the FileTree drag payload. */
+export function droppedPiFilePath(
+  dataTransfer: { getData: (format: string) => string } | null | undefined
+): string | null {
+  const raw = dataTransfer?.getData(PI_FILE_DRAG_MIME)?.trim()
+  if (!raw || !isAbsoluteFilePath(raw)) return null
+  return raw
+}
+
+/** True when a composer has anything ready to submit (including scoped Side Chat quotes). */
+export function composerHasDraftContent(input: {
+  command?: ComposerDraftCommand | null
+  text: string
+  imagesCount: number
+  filesCount: number
+  sideQuotesCount?: number
+}): boolean {
+  return Boolean(
+    input.command ||
+      input.text.trim() ||
+      input.imagesCount > 0 ||
+      input.filesCount > 0 ||
+      (input.sideQuotesCount ?? 0) > 0
+  )
 }
 
 /** What each task mode asks the user to type, so the box says what the mode does. */
@@ -326,6 +363,12 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const undoRewind = useAppStore((state) => state.undoRewind)
   const draftEntry = useAppStore(
     useCallback((state) => (draftKey ? state.drafts[draftKey] : undefined), [draftKey])
+  )
+  const hasSideQuotes = useAppStore(
+    useCallback(
+      (state) => !isMainSurface && Boolean(draftKey && (state.sideQuotes[draftKey]?.length ?? 0) > 0),
+      [isMainSurface, draftKey]
+    )
   )
   const updateDraft = useAppStore((state) => state.updateDraft)
   const clearComposerText = useAppStore((state) => state.clearComposerText)
@@ -675,7 +718,13 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const mentionCaret = useRef<number | null>(null)
 
   const canCompose = status.phase === 'ready' || status.phase === 'starting'
-  const hasContent = Boolean(command || text.trim() || images.length > 0 || files.length > 0)
+  const hasContent = composerHasDraftContent({
+    command,
+    text,
+    imagesCount: images.length,
+    filesCount: files.length,
+    sideQuotesCount: hasSideQuotes ? 1 : 0
+  })
   // A goal of its own already fills the bar above the box — mode, state and the
   // controls that pause, edit or clear it — so the chip that only repeats "Goal
   // Mode" is redundant there. It comes back the moment the goal is cleared, and
@@ -1038,9 +1087,9 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   }, [matching.length])
 
   useEffect(() => {
-    mentionListRef.current
-      ?.querySelector<HTMLElement>(`[data-active='true']`)
-      ?.scrollIntoView({ block: 'nearest' })
+    // The `@` list walks like the `/` list: only the list scrolls, and the row
+    // keeps a little air from the edge (see `lib/reveal-scroll.ts`).
+    revealRow(mentionListRef.current?.querySelector<HTMLElement>(`[data-active='true']`) ?? null)
   }, [mentionIndex, mentionFiles])
 
   // The files that match the `@` in the composer. The search waits a moment,
@@ -1214,7 +1263,20 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     if (submitting) return
     if ((pendingAddsByKeyRef.current.get(targetKey) ?? 0) > 0) return
     const currentDraft = readTargetDraft(targetKey)
-    if (!currentDraft.text.trim() && !currentDraft.command && !currentDraft.images.length && !(currentDraft.files?.length ?? 0)) return
+    const hasTargetSideQuotes =
+      !isMainSurface &&
+      Boolean(targetKey && (useAppStore.getState().sideQuotes[targetKey]?.length ?? 0) > 0)
+    if (
+      !composerHasDraftContent({
+        command: currentDraft.command,
+        text: currentDraft.text,
+        imagesCount: currentDraft.images.length,
+        filesCount: currentDraft.files?.length ?? 0,
+        sideQuotesCount: hasTargetSideQuotes ? 1 : 0
+      })
+    ) {
+      return
+    }
     const rawTrimmed = currentDraft.text.trim()
     const rawImageMatch = !currentDraft.command ? /^\/(?:image|图片)(?:\s+([\s\S]*))?$/iu.exec(rawTrimmed) : null
     const rawImageArg = rawImageMatch ? (rawImageMatch[1] ?? '').trim() : ''
@@ -1553,13 +1615,23 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     }
   }
 
-  const addFiles = async (files: FileList | null): Promise<void> => {
-    if (!files) return
+  const attachmentTargetKey = (): string => {
     const state = useAppStore.getState()
     // The default surface still falls back to the conversation the app displays;
     // a scoped one without a key must keep the attachment local instead of
     // dropping it into the main conversation's draft.
-    const targetKey = draftKeyRef.current || (isMainSurface ? draftKeyOf(state) : '')
+    return draftKeyRef.current || (isMainSurface ? draftKeyOf(state) : '')
+  }
+
+  const addWorkspaceFilePath = (filePath: string): void => {
+    const targetKey = attachmentTargetKey()
+    setFiles((current) => mergeComposerFiles(current, [makeComposerFile(filePath)]), targetKey)
+  }
+
+  const addFiles = async (files: FileList | null): Promise<void> => {
+    if (!files) return
+    const state = useAppStore.getState()
+    const targetKey = attachmentTargetKey()
     const cwd = state.threads[targetKey]?.status.cwd ?? state.workspace?.path ?? ''
     bumpPendingAdds(targetKey, 1)
     try {
@@ -1848,12 +1920,12 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
           data-has-content={hasContent}
           data-drag-over={dragOver ? 'true' : undefined}
           onDragEnter={(event) => {
-            if (!canCompose || !Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
+            if (!canCompose || !hasDroppedFiles(event.dataTransfer)) return
             event.preventDefault()
             setDragOver(true)
           }}
           onDragOver={(event) => {
-            if (!canCompose || !Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
+            if (!canCompose || !hasDroppedFiles(event.dataTransfer)) return
             event.preventDefault()
             event.dataTransfer.dropEffect = 'copy'
             if (!dragOver) setDragOver(true)
@@ -1867,9 +1939,15 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
             setDragOver(false)
             if (!canCompose) return
             const dropped = event.dataTransfer?.files
-            if (!dropped?.length) return
+            if (dropped?.length) {
+              event.preventDefault()
+              void addFiles(dropped)
+              return
+            }
+            const piFile = droppedPiFilePath(event.dataTransfer)
+            if (!piFile) return
             event.preventDefault()
-            void addFiles(dropped)
+            addWorkspaceFilePath(piFile)
           }}
         >
           {pendingQueue.length > 0 ? (
@@ -2290,22 +2368,6 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
             )}
           </div>
         </div>
-        {isStreaming && hasContent && !submitting ? (
-          <div className="composer__stop-row">
-            <button
-              type="button"
-              className="session-bar__stop"
-              data-aborting={aborting || undefined}
-              disabled={aborting}
-              onClick={stopCurrent}
-              aria-label={aborting ? t('Stopping…') : t('Stop the current run (Esc)')}
-              title={aborting ? t('Stopping…') : t('Stop the current run (Esc)')}
-            >
-              <Square size={10} fill="currentColor" strokeWidth={0} />
-              {aborting ? t('Stopping…') : t('Stop')}
-            </button>
-          </div>
-        ) : null}
         <UsageBar />
       </div>
     </div>

@@ -7,11 +7,13 @@ import { errorTextOr } from '../lib/ipc-error'
 import { formatDefaultDateTime } from '../lib/intl'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
+import { SettingsGroup } from './settings/SettingsShared'
 import { Switch } from './Switch'
 import '../styles/remote-access-settings.css'
 
 export function RemoteAccessSettings() {
   const t = useT()
+  const language = useAppStore((state) => state.settings.language)
   const showToast = useAppStore((state) => state.showToast)
   const [status, setStatus] = useState<RemoteAccessStatus>()
   const [qrCode, setQrCode] = useState('')
@@ -111,29 +113,25 @@ export function RemoteAccessSettings() {
   return (
     <div className="settings-page settings-page--compact remote-access-settings">
       <header className="settings-page-head">
-        <h3>{t('Remote access')}</h3>
         <p>{t('Connect a phone on the same Wi-Fi network to view conversations and send messages.')}</p>
       </header>
 
-      <section className="settings-group">
-        <div className="settings-group__head"><h4>{t('Connection')}</h4></div>
-        <div className="settings-fields">
-          <div className="settings-item-row settings-item-row--agent">
-            <div className="settings-item-row__info">
-              <span className="settings-item-row__title">{t('Enable remote access')}</span>
-              <span className="settings-item-row__desc">
-                {t('The mobile page can browse registered projects and send messages to existing conversations.')}
-              </span>
-            </div>
-            <Switch
-              checked={status?.enabled === true}
-              disabled={busy || !status}
-              label={t('Enable remote access')}
-              onChange={(value) => void setEnabled(value)}
-            />
+      <SettingsGroup title={t('Connection')}>
+        <div className="settings-item-row settings-item-row--agent">
+          <div className="settings-item-row__info">
+            <span className="settings-item-row__title">{t('Enable remote access')}</span>
+            <span className="settings-item-row__desc">
+              {t('The mobile page can browse registered projects and send messages to existing conversations.')}
+            </span>
           </div>
+          <Switch
+            checked={status?.enabled === true}
+            disabled={busy || !status}
+            label={t('Enable remote access')}
+            onChange={(value) => void setEnabled(value)}
+          />
         </div>
-      </section>
+      </SettingsGroup>
 
       <div className="remote-access-warning">
         <Wifi size={16} />
@@ -142,13 +140,13 @@ export function RemoteAccessSettings() {
 
       {status?.enabled ? (
         <>
-          <section className="settings-group remote-access-pairing">
-            <div className="settings-group__head">
-              <h4>{t('Pair a phone')}</h4>
-              {status.pairingUrl ? (
-                <span className="remote-access-expiry">{t('Code expires in 3 minutes')}</span>
-              ) : null}
-            </div>
+          <SettingsGroup
+            className="remote-access-pairing"
+            title={t('Pair a phone')}
+            action={status.pairingUrl ? (
+              <span className="remote-access-expiry">{t('Code expires in 3 minutes')}</span>
+            ) : undefined}
+          >
             {status.pairingUrl ? (
               <div className="remote-access-pairing__content">
                 {qrCode ? <img src={qrCode} width={176} height={176} alt={t('Phone pairing QR code')} /> : null}
@@ -172,31 +170,28 @@ export function RemoteAccessSettings() {
                 </button>
               </div>
             )}
-          </section>
+          </SettingsGroup>
 
-          <section className="settings-group">
-            <div className="settings-group__head"><h4>{t('Paired phones')}</h4></div>
-            <div className="settings-fields">
-              {status.devices.map((device) => (
-                <div className="settings-item-row settings-item-row--agent" key={device.id}>
-                  <div className="settings-item-row__info remote-access-device">
-                    <Smartphone size={16} />
-                    <span><strong>{device.name}</strong><small>{formatDefaultDateTime(new Date(device.pairedAt))}</small></span>
-                  </div>
-                  <button
-                    type="button"
-                    className="icon-btn remote-access-revoke"
-                    aria-label={t('Remove paired phone')}
-                    aria-haspopup="dialog"
-                    title={t('Remove paired phone')}
-                    disabled={busy}
-                    onClick={() => setPendingRevoke({ id: device.id, name: device.name })}
-                  ><ShieldOff size={15} /></button>
+          <SettingsGroup title={t('Paired phones')}>
+            {status.devices.map((device) => (
+              <div className="settings-item-row settings-item-row--agent" key={device.id}>
+                <div className="settings-item-row__info remote-access-device">
+                  <Smartphone size={16} />
+                  <span><strong>{device.name}</strong><small>{formatDefaultDateTime(new Date(device.pairedAt), language)}</small></span>
                 </div>
-              ))}
-              {!status.devices.length ? <p className="remote-access-empty">{t('No phones are paired.')}</p> : null}
-            </div>
-          </section>
+                <button
+                  type="button"
+                  className="icon-btn remote-access-revoke"
+                  aria-label={t('Remove paired phone')}
+                  aria-haspopup="dialog"
+                  title={t('Remove paired phone')}
+                  disabled={busy}
+                  onClick={() => setPendingRevoke({ id: device.id, name: device.name })}
+                ><ShieldOff size={15} /></button>
+              </div>
+            ))}
+            {!status.devices.length ? <p className="remote-access-empty">{t('No phones are paired.')}</p> : null}
+          </SettingsGroup>
         </>
       ) : null}
 

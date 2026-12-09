@@ -142,19 +142,36 @@ async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS):
  * whether the folder is a repository); writes keep the spawning door below, which
  * falls back to `rev-parse` for exactly those setups.
  */
+const selfWorktreeRoots = new Set<string>()
+const gitDirCache = new Map<string, string>()
+
 export async function findGitWorktreeRoot(directory: string): Promise<string | undefined> {
   if (!directory) return undefined
+  const resolvedInput = path.resolve(directory)
+  const selfKey = repoCacheKey(resolvedInput)
+  if (selfWorktreeRoots.has(selfKey)) {
+    try {
+      const marker = await stat(path.join(resolvedInput, '.git'))
+      if (marker.isDirectory() || marker.isFile()) return resolvedInput
+    } catch {
+      /* fall through to full walk */
+    }
+    selfWorktreeRoots.delete(selfKey)
+  }
   let current: string
   try {
     current = await realpath(directory)
   } catch {
-    current = path.resolve(directory)
+    current = resolvedInput
   }
   // A path's depth is bounded in practice; the loop's own guard is the root.
   for (let depth = 0; depth < 64; depth += 1) {
     try {
       const marker = await stat(path.join(current, '.git'))
-      if (marker.isDirectory() || marker.isFile()) return current
+      if (marker.isDirectory() || marker.isFile()) {
+        if (repoCacheKey(current) === selfKey) selfWorktreeRoots.add(selfKey)
+        return current
+      }
     } catch {
       /* not a repository here; look one level up */
     }
@@ -202,8 +219,15 @@ interface InFlightStatus {
   counts: boolean
   task: Promise<GitStatus>
 }
+interface StatusFilesSnapshot {
+  signature: string
+  filesByPath: Map<string, GitFileStatus>
+}
+const MAX_STATUS_SNAPSHOTS = 16
 const inFlightStatus = new Map<string, InFlightStatus>()
 const inFlightBranches = new Map<string, Promise<GitBranches>>()
+const inFlightFileDiff = new Map<string, Promise<GitFileDiff>>()
+const statusFilesCache = new Map<string, StatusFilesSnapshot>()
 const gitWriteGenerations = new Map<string, number>()
 
 function repoCacheKey(root: string): string {
@@ -214,11 +238,24 @@ function repoCacheKey(root: string): string {
 function invalidateGitReadCache(root: string): void {
   if (!root) return
   const key = repoCacheKey(root)
-  for (const readKey of new Set([key, ...inFlightStatus.keys(), ...inFlightBranches.keys()])) {
+  for (const readKey of new Set([
+    key,
+    ...inFlightStatus.keys(),
+    ...inFlightBranches.keys(),
+    ...statusFilesCache.keys(),
+    ...gitDirCache.keys()
+  ])) {
     if (!pathContains(key, readKey)) continue
     gitWriteGenerations.set(readKey, (gitWriteGenerations.get(readKey) ?? 0) + 1)
     inFlightStatus.delete(readKey)
     inFlightBranches.delete(readKey)
+    statusFilesCache.delete(readKey)
+    gitDirCache.delete(readKey)
+  }
+  for (const flightKey of [...inFlightFileDiff.keys()]) {
+    const sep = flightKey.indexOf('\u0000')
+    const flightRoot = sep === -1 ? flightKey : flightKey.slice(0, sep)
+    if (pathContains(key, flightRoot)) inFlightFileDiff.delete(flightKey)
   }
 }
 
@@ -380,11 +417,33 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
   const counts = options.counts !== false
   if (!root) return { ...NO_REPOSITORY }
   const key = repoCacheKey(root)
-  const existing = inFlightStatus.get(key)
-  if (existing && existing.counts === counts) return existing.task
-
   const startGeneration = gitWriteGenerations.get(key) ?? 0
+  const existing = inFlightStatus.get(key)
+  if (existing) {
+    if (existing.counts || !counts) return existing.task
+    return existing.task.then(async (status) => {
+      if ((gitWriteGenerations.get(key) ?? 0) !== startGeneration) {
+        return await readStatus(root, options)
+      }
+      if (!status.isRepo || !status.countsPending) return status
+      const countsMap = await readLineCounts(root)
+      if ((gitWriteGenerations.get(key) ?? 0) !== startGeneration) {
+        return await readStatus(root, options)
+      }
+      return {
+        ...status,
+        countsPending: false,
+        files: status.files.map((file) => {
+          const known = countsMap[file.path]
+          return known ? { ...file, added: known.added, removed: known.removed } : file
+        })
+      }
+    })
+  }
+
   const task = (async (): Promise<GitStatus> => {
+    const gitDir = await gitDirectoryFor(root)
+    const sigBefore = gitDir ? await headIndexSignature(gitDir) : ''
     const [porcelain, worktreeRoot, diffHead] = await Promise.all([
       git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
       // The status read does not start git for the root: `git status` above says
@@ -429,6 +488,23 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
     }
     if (worktreeRoot) await countUntracked(worktreeRoot, files)
 
+    if (
+      gitDir &&
+      sigBefore &&
+      (gitWriteGenerations.get(key) ?? 0) === startGeneration &&
+      (await headIndexSignature(gitDir)) === sigBefore
+    ) {
+      const filesByPath = new Map<string, GitFileStatus>()
+      for (const file of files) filesByPath.set(file.path, { ...file })
+      statusFilesCache.delete(key)
+      statusFilesCache.set(key, { signature: sigBefore, filesByPath })
+      while (statusFilesCache.size > MAX_STATUS_SNAPSHOTS) {
+        const oldest = statusFilesCache.keys().next()
+        if (oldest.done) break
+        statusFilesCache.delete(oldest.value)
+      }
+    }
+
     return {
       isRepo: true,
       root: worktreeRoot ?? root,
@@ -468,6 +544,17 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
  */
 async function gitDirectoryFor(root: string): Promise<string | undefined> {
   if (!root) return undefined
+  const key = repoCacheKey(root)
+  const cached = gitDirCache.get(key)
+  if (cached) {
+    try {
+      const stats = await lstat(cached)
+      if (stats.isDirectory()) return cached
+    } catch {
+      /* fall through to resolve again */
+    }
+    gitDirCache.delete(key)
+  }
   let current: string
   try {
     current = await realpath(root)
@@ -478,7 +565,9 @@ async function gitDirectoryFor(root: string): Promise<string | undefined> {
     const candidate = path.join(current, '.git')
     try {
       const stats = await lstat(candidate)
-      return stats.isDirectory() ? candidate : undefined
+      if (!stats.isDirectory()) return undefined
+      gitDirCache.set(key, candidate)
+      return candidate
     } catch {
       /* keep walking up */
     }
@@ -1118,19 +1207,26 @@ const MAX_CACHED_FILE_DIFF_BYTES = 8 * 1024 * 1024
 const fileDiffCache = new Map<string, FileDiffCacheEntry>()
 let fileDiffCacheBytes = 0
 
+/** HEAD commit + index stat signature shared by diff caching and status snapshots. */
+async function headIndexSignature(gitDir: string): Promise<string> {
+  const [head, index] = await Promise.all([
+    headCommitFromFiles(gitDir).then((commit) => commit ?? 'no-head'),
+    refState(gitDir, 'index')
+  ])
+  return `${head}|${index}`
+}
+
 /** HEAD's commit, the index and the file: what a worktree diff depends on. */
 async function diffSignature(gitDir: string, root: string, filePath: string): Promise<string> {
-  const parts = [await headCommitFromFiles(gitDir).then((head) => head ?? 'no-head')]
-  const index = await refState(gitDir, 'index')
-  parts.push(index)
   const target = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath)
-  try {
-    const stats = await lstat(target)
-    parts.push(`file:${stats.mtimeMs}:${stats.size}`)
-  } catch {
-    parts.push('file:missing')
-  }
-  return parts.join('|')
+  const [headIndex, fileState] = await Promise.all([
+    headIndexSignature(gitDir),
+    lstat(target).then(
+      (stats) => `file:${stats.mtimeMs}:${stats.size}`,
+      () => 'file:missing'
+    )
+  ])
+  return `${headIndex}|${fileState}`
 }
 
 function readFileDiffCache(key: string, signature: string): GitFileDiff | undefined {
@@ -1169,19 +1265,54 @@ export async function readFileDiff(root: string, filePath: string): Promise<GitF
       error: 'No file was given.'
     }
   }
-  const key = `${repoCacheKey(root)}\u0000${filePath}`
+  const repoKey = repoCacheKey(root)
+  const key = `${repoKey}\u0000${filePath}`
+  const startGeneration = gitWriteGenerations.get(repoKey) ?? 0
   const gitDir = await gitDirectoryFor(root)
   const signature = gitDir ? await diffSignature(gitDir, root, filePath) : ''
   if (gitDir) {
     const cached = readFileDiffCache(key, signature)
     if (cached) return cached
   }
-  const value = await readFileDiffNow(root, filePath)
-  if (gitDir && signature && !value.error) writeFileDiffCache(key, signature, value)
-  return value
+  const flightKey = `${key}\u0000${signature}`
+  const existing = inFlightFileDiff.get(flightKey)
+  if (existing) return existing
+
+  let knownEntry: GitFileStatus | undefined
+  if (gitDir && signature) {
+    const sep = signature.lastIndexOf('|')
+    const headIndex = sep > 0 ? signature.slice(0, sep) : ''
+    const snapshot = headIndex ? statusFilesCache.get(repoKey) : undefined
+    const target = insideWorkTree(root, filePath)
+    if (snapshot && snapshot.signature === headIndex && target) {
+      const relative = path.relative(path.resolve(root), target).split(path.sep).join('/')
+      knownEntry = snapshot.filesByPath.get(relative)
+    }
+  }
+
+  const task = (async (): Promise<GitFileDiff> => {
+    const value = await readFileDiffNow(root, filePath, knownEntry)
+    if (
+      gitDir &&
+      signature &&
+      !value.error &&
+      (gitWriteGenerations.get(repoKey) ?? 0) === startGeneration
+    ) {
+      writeFileDiffCache(key, signature, value)
+    }
+    return value
+  })().finally(() => {
+    if (inFlightFileDiff.get(flightKey) === task) inFlightFileDiff.delete(flightKey)
+  })
+  inFlightFileDiff.set(flightKey, task)
+  return task
 }
 
-async function readFileDiffNow(root: string, filePath: string): Promise<GitFileDiff> {
+async function readFileDiffNow(
+  root: string,
+  filePath: string,
+  knownEntry?: GitFileStatus
+): Promise<GitFileDiff> {
   const blank: GitFileDiff = {
     path: filePath,
     status: '',
@@ -1198,27 +1329,40 @@ async function readFileDiffNow(root: string, filePath: string): Promise<GitFileD
   // here, so a caller that hands one over still gets both sides of the diff.
   const relative = path.relative(path.resolve(root), target).split(path.sep).join('/')
 
-  const status = await gitLiteralPathspecs(root, ['status', '--porcelain=v1', '-z', '--', relative])
-  if (status.code !== 0) {
-    return {
-      ...blank,
-      error: isNotGitRepositoryError(status.stderr)
-        ? 'This folder is not a git repository.'
-        : cleanError(status.stderr) || 'Could not read git status.'
-    }
-  }
-  let entry = parsePorcelain(status.stdout)[0]
-  // A pathspec can turn a staged rename into an addition. Resolve that
-  // ambiguous status against the whole tree before reading the old side.
-  if (entry?.index === 'A' && !entry.oldPath) {
-    const wholeStatus = await git(root, ['status', '--porcelain=v1', '--untracked-files=all', '-z'])
-    if (wholeStatus.code !== 0) {
+  // Read the working copy first so it can also verify a cached status entry
+  // before skipping the per-file `git status` spawn.
+  const working = await readWorktreeFile(root, relative, MAX_DIFF_FILE_BYTES)
+  let entry: GitFileStatus | undefined =
+    knownEntry &&
+    (knownEntry.untracked
+      ? working !== null
+      : (working !== null) === (knownEntry.worktree !== 'D'))
+      ? knownEntry
+      : undefined
+
+  if (!entry) {
+    const status = await gitLiteralPathspecs(root, ['status', '--porcelain=v1', '-z', '--', relative])
+    if (status.code !== 0) {
       return {
         ...blank,
-        error: cleanError(wholeStatus.stderr) || 'Could not read git status.'
+        error: isNotGitRepositoryError(status.stderr)
+          ? 'This folder is not a git repository.'
+          : cleanError(status.stderr) || 'Could not read git status.'
       }
     }
-    entry = parsePorcelain(wholeStatus.stdout).find((file) => file.path === relative) ?? entry
+    entry = parsePorcelain(status.stdout)[0]
+    // A pathspec can turn a staged rename into an addition. Resolve that
+    // ambiguous status against the whole tree before reading the old side.
+    if (entry?.index === 'A' && !entry.oldPath) {
+      const wholeStatus = await git(root, ['status', '--porcelain=v1', '--untracked-files=all', '-z'])
+      if (wholeStatus.code !== 0) {
+        return {
+          ...blank,
+          error: cleanError(wholeStatus.stderr) || 'Could not read git status.'
+        }
+      }
+      entry = parsePorcelain(wholeStatus.stdout).find((file) => file.path === relative) ?? entry
+    }
   }
   const letters = entry ? `${entry.index}${entry.worktree}` : ' M'
   const untracked = entry?.untracked ?? letters === '??'
@@ -1252,7 +1396,6 @@ async function readFileDiffNow(root: string, filePath: string): Promise<GitFileD
   // The new side comes from disk; a deleted file has none.
   let newText = ''
   let newTruncated = false
-  const working = await readWorktreeFile(root, relative, MAX_DIFF_FILE_BYTES)
   if (working) {
     if (working.size > MAX_DIFF_FILE_BYTES) {
       binary = true
@@ -1319,24 +1462,47 @@ function untrackedPatch(
 export async function readPatch(root: string, filePath?: string): Promise<GitPatch> {
   if (!root) return { text: '', truncated: false }
 
+  let knownSingleEntry: GitFileStatus | undefined
+  if (filePath) {
+    const target = insideWorkTree(root, filePath)
+    const gitDir = target ? await gitDirectoryFor(root) : undefined
+    if (target && gitDir) {
+      const headIndex = await headIndexSignature(gitDir)
+      const snapshot = statusFilesCache.get(repoCacheKey(root))
+      if (snapshot && snapshot.signature === headIndex) {
+        const relative = path.relative(path.resolve(root), target).split(path.sep).join('/')
+        knownSingleEntry = snapshot.filesByPath.get(relative)
+      }
+    }
+  }
+
   const args = ['-c', 'core.quotepath=false', 'diff', 'HEAD', '--no-color', '--no-ext-diff']
   if (filePath) args.push('--', filePath)
   const statusArgs = ['status', '--porcelain=v1', '--untracked-files=all', '-z']
   if (filePath) statusArgs.push('--', filePath)
 
   const [diff, statusOut] = await Promise.all([
-    filePath
-      ? gitLiteralPathspecs(root, args, COMMIT_TIMEOUT_MS)
-      : git(root, args, COMMIT_TIMEOUT_MS),
-    filePath
-      ? gitLiteralPathspecs(root, statusArgs)
-      : git(root, statusArgs)
+    knownSingleEntry?.untracked
+      ? Promise.resolve({ code: 0, stdout: '', stderr: '' })
+      : filePath
+        ? gitLiteralPathspecs(root, args, COMMIT_TIMEOUT_MS)
+        : git(root, args, COMMIT_TIMEOUT_MS),
+    knownSingleEntry
+      ? Promise.resolve(undefined)
+      : filePath
+        ? gitLiteralPathspecs(root, statusArgs)
+        : git(root, statusArgs)
   ])
   const cappedDiff = capUtf8Text(diff.code === 0 ? diff.stdout : '', MAX_PATCH_BYTES)
   let text = cappedDiff.text
   let truncated = cappedDiff.truncated
 
-  const untracked = (statusOut.code === 0 ? parsePorcelain(statusOut.stdout) : []).filter(
+  const statusFiles = knownSingleEntry
+    ? [knownSingleEntry]
+    : statusOut && statusOut.code === 0
+      ? parsePorcelain(statusOut.stdout)
+      : []
+  const untracked = statusFiles.filter(
     (file) => file.untracked && (!filePath || file.path === filePath)
   )
   let textBytes = Buffer.byteLength(text, 'utf8')

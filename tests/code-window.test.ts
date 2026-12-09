@@ -29,3 +29,23 @@ test('a value that cannot be a line count falls back to the first page', () => {
   assert.equal(codeLineLimit(8000, 0, Number.NaN), 400)
   assert.equal(codeLineLimit(Number.NaN), 0)
 })
+
+test('FileViewer jumpRevealTarget expands code window on Go to line and Ask Pi includes selected range', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const viewer = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/FileViewer.tsx'), 'utf8')
+  const snippet = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/CodeSnippet.tsx'), 'utf8')
+
+  assert.match(viewer, /export function jumpRevealTarget\(wantedLine: number, totalLines: number\): number \| null/)
+  assert.match(viewer, /setJumpedLine\(/)
+  assert.match(viewer, /Math\.max\(line \?\? 0,\s*jumpedLine \?\? 0,\s*findOpen \? lineCount : 0\)/)
+  assert.match(viewer, /pendingJumpRef\.current/)
+  assert.match(viewer, /hasJumpedRef\.current/)
+  assert.match(snippet, /\[code, html, limit, onReady\]/)
+
+  assert.match(viewer, /function formatLineRangeSuffix\(/)
+  assert.match(
+    viewer,
+    /const target = selectedRange\s*\?\s*`@\$\{rel\}\$\{formatLineRangeSuffix\(selectedRange\)\}`\s*:\s*rel[\s\S]{0,160}?insertIntoComposer\(t\('Take a look at \{file\} and tell me'\)\.replace\('\{file\}', target\)\)/
+  )
+})

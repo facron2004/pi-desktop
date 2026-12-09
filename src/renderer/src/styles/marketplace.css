@@ -102,69 +102,6 @@
   z-index: var(--z-overlay);
 }
 
-.marketplace-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--sp-4);
-}
-
-.marketplace-head__intro {
-  flex: 1 1 24rem;
-  min-width: 0;
-}
-
-.marketplace-head__title {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: var(--text-large);
-  font-weight: var(--weight-medium);
-  line-height: var(--leading-large);
-}
-
-.marketplace-head__desc {
-  max-width: 68ch;
-  margin: var(--sp-2) 0 0;
-  color: var(--text-secondary);
-  font-size: var(--text-body);
-  line-height: var(--leading-body);
-}
-
-.marketplace-head__actions {
-  display: flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: var(--sp-3);
-}
-
-.marketplace-updated {
-  color: var(--text-tertiary);
-  font-size: var(--text-assist);
-  line-height: var(--leading-assist);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.marketplace-security {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-  background: var(--surface-raised);
-  color: var(--text-secondary);
-  font-size: var(--text-assist);
-  line-height: var(--leading-assist);
-}
-
-.marketplace-security svg {
-  flex: 0 0 auto;
-  margin-top: 1px;
-  color: var(--status-warning);
-}
-
 /* ---- filters ------------------------------------------------------ */
 
 .marketplace-toolbar {
@@ -203,24 +140,6 @@
   color: var(--accent);
 }
 
-.marketplace-toolbar__controls {
-  display: flex;
-  align-items: center;
-  flex: 1 1 30rem;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-
-.marketplace-toolbar__controls .marketplace-search {
-  flex: 1 1 15rem;
-  max-width: 24rem;
-}
-
-.marketplace-sort {
-  flex: 0 0 auto;
-}
-
 .marketplace-min-stars {
   display: flex;
   align-items: center;
@@ -239,47 +158,6 @@
   border-radius: var(--r-sm);
   font-size: var(--text-assist);
   line-height: var(--leading-assist);
-}
-
-.marketplace-toolbar .marketplace-mine {
-  flex: 0 0 auto;
-  gap: var(--sp-1);
-  border-color: var(--border-subtle);
-  background: var(--surface-raised);
-  color: var(--text-secondary);
-  font-size: var(--text-assist);
-  line-height: var(--leading-assist);
-}
-
-.marketplace-toolbar .marketplace-mine:hover {
-  border-color: var(--border-default);
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.marketplace-toolbar .marketplace-mine[data-active='true'] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.marketplace-mine__count {
-  display: inline-grid;
-  min-width: 18px;
-  height: 16px;
-  place-items: center;
-  padding: 0 var(--sp-1);
-  border-radius: var(--r-full);
-  background: var(--bg-active);
-  color: var(--text-tertiary);
-  font-size: var(--text-assist);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-
-.marketplace-mine[data-active='true'] .marketplace-mine__count {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 /* ---- notices ------------------------------------------------------ */
@@ -345,21 +223,6 @@
   border-color: color-mix(in oklab, var(--status-success) 34%, var(--border-subtle));
 }
 
-.marketplace-card__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-
-.marketplace-card__identity {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--sp-3);
-  min-width: 0;
-}
-
 .marketplace-card__sigil {
   display: grid;
   width: 40px;
@@ -400,13 +263,6 @@
   line-height: 1;
   letter-spacing: 0.02em;
   text-transform: uppercase;
-}
-
-.marketplace-card__names {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 1px;
 }
 
 .marketplace-card__title-row {
@@ -493,60 +349,6 @@
   background: var(--text-tertiary);
 }
 
-.marketplace-card__badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-1);
-}
-
-.marketplace-card__command {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  padding-left: var(--sp-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-sm);
-  background: var(--surface-sunken);
-}
-
-.marketplace-card__command code {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: var(--text-code-block);
-  line-height: var(--leading-code-block);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.marketplace-card__command .icon-btn {
-  width: var(--tool-action);
-  height: var(--tool-action);
-  flex: 0 0 var(--tool-action);
-}
-
-.marketplace-card__npm {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: var(--tool-action);
-  flex: 0 0 auto;
-  padding: 0 var(--sp-1);
-  border-radius: var(--r-xs);
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: var(--text-assist);
-  line-height: 1;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-
-.marketplace-card__npm:hover {
-  background: var(--bg-hover);
-  color: var(--accent);
-}
-
 .marketplace-card__error {
   display: flex;
   align-items: flex-start;
@@ -627,16 +429,14 @@
   }
   to {
     transform: translateX(250%);
-  }
-}
+  }}
 
 @media (prefers-reduced-motion: reduce) {
   .marketplace-card__progress-bar::after {
     width: 100%;
     animation: none;
     opacity: 0.45;
-  }
-}
+  }}
 
 .marketplace-card__actions {
   display: flex;
@@ -715,8 +515,7 @@
 
   50% {
     opacity: 1;
-  }
-}
+  }}
 
 /* ---- empty and error states --------------------------------------- */
 
@@ -1025,6 +824,7 @@
 
 .marketplace-toast__body {
   display: flex;
+  flex: 1 1 auto;
   min-width: 0;
   flex-direction: column;
   gap: 1px;
@@ -1047,12 +847,18 @@
   margin-left: var(--sp-1);
 }
 
+.marketplace-toast__close {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin: -2px -4px -2px 0;
+  color: var(--text-tertiary);
+}
+
 @keyframes marketplace-toast-in {
   from {
     opacity: 0;
     transform: translateY(4px);
-  }
-}
+  }}
 
 /* ---- responsive --------------------------------------------------- */
 
@@ -1080,20 +886,10 @@
     grid-template-columns: 1fr;
   }
 
-  .marketplace-toolbar,
-  .marketplace-toolbar__controls {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
   .marketplace-toolbar__controls .marketplace-search,
   .marketplace-min-stars {
     flex: 1 1 auto;
     width: 100%;
-  }
-
-  .marketplace-toolbar .marketplace-mine {
-    align-self: flex-start;
   }
 
   .input.marketplace-select {
@@ -1137,8 +933,7 @@
     bottom: var(--sp-4);
     left: var(--sp-4);
     max-width: none;
-  }
-}
+  }}
 
 .marketplace-more {
   display: flex;
@@ -1155,5 +950,362 @@
   .marketplace-skeleton__line,
   .marketplace-toast {
     animation: none;
+  }}
+
+/* ------------------------------------------------------------------ *
+ * Shop layout
+ *
+ * The catalog reads as a shop aisle: kind tabs and the page's actions on one
+ * line, a wide centred search, the catalog's own category chips, then two
+ * columns of compact card rows. Sort, Mine and the safety note ride beside the
+ * chips so the grid starts high on the page, and the card itself is one row —
+ * mark, name and description, action — the way a package is picked.
+ * ------------------------------------------------------------------ */
+
+.marketplace-page {
+  width: min(880px, 100%);
+  gap: var(--sp-3);
+  padding: var(--sp-5) var(--sp-6) var(--sp-8);
+}
+
+.marketplace-hero {
+  display: flex;
+  justify-content: center;
+  padding: var(--sp-2) 0 var(--sp-1);
+}
+
+.marketplace-hero .marketplace-search {
+  /* `.settings-search` grows as a flex item; the shop's search is a fixed,
+     centred field rather than a bar across the page. */
+  flex: 0 1 560px;
+  width: min(560px, 100%);
+  max-width: none;
+  height: 40px;
+  border-radius: var(--r-full);
+}
+
+.marketplace-hero .marketplace-search input {
+  height: 100%;
+}
+
+.marketplace-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  padding-bottom: var(--sp-1);
+}
+
+.marketplace-chip {
+  height: 30px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-full);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: 1;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.marketplace-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.marketplace-chip[data-active='true'] {
+  background: var(--bg-active);
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+/* ---- shop grid ----------------------------------------------------- */
+
+.marketplace-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-3);
+}
+
+@media (max-width: 920px) {
+  .marketplace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }}
+
+.marketplace-card {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
+}
+
+.marketplace-card:hover {
+  border-color: var(--border-subtle);
+  background: var(--bg-elevated);
+  box-shadow: none;
+}
+
+.marketplace-card__body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.marketplace-card__title {
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+}
+
+.marketplace-card__desc {
+  min-height: 0;
+  -webkit-line-clamp: 1;
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+}
+
+.marketplace-card__meta {
+  margin-top: 2px;
+  gap: var(--sp-2);
+  overflow: hidden;
+  flex-wrap: nowrap;
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+
+.marketplace-card__meta > * {
+  flex: 0 0 auto;
+}
+
+.marketplace-card__meta > .marketplace-card__repo {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.marketplace-card__repo {
+  max-width: 14rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.marketplace-card__repo:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.marketplace-card__stat {
+  color: var(--text-faint);
+}
+
+.marketplace-card__actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--sp-1);
+  margin-top: 0;
+}
+
+.marketplace-card__install {
+  min-width: 76px;
+  justify-content: center;
+}
+
+.marketplace-card__install:enabled {
+  border-color: var(--border-default);
+}
+
+.marketplace-card__tools {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.marketplace-card:hover .marketplace-card__tools,
+.marketplace-card:focus-within .marketplace-card__tools {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .marketplace-card__tools {
+    opacity: 1;
+  }}
+
+.marketplace-card__error,
+.marketplace-card__progress {
+  margin-top: var(--sp-1);
+}
+
+/* The skeleton is the card row: mark, two text lines, the action's slot. */
+.marketplace-card--skeleton {
+  grid-template-columns: 40px minmax(0, 1fr) 76px;
+  align-items: center;
+}
+
+.marketplace-skeleton__action {
+  width: 76px;
+  height: 30px;
+  border-radius: var(--r-sm);
+  background: var(--bg-hover);
+}
+
+/* The card body opens its details; the action stays its own sibling press. */
+.marketplace-card {
+  position: relative;
+  cursor: pointer;
+}
+
+.marketplace-card__trigger {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.marketplace-card__trigger::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.marketplace-card__trigger:focus-visible {
+  outline: none;
+}
+
+.marketplace-card:has(.marketplace-card__trigger:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+
+/* ---- details sheet ------------------------------------------------- */
+
+.modal--marketplace-detail {
+  width: min(640px, calc(100vw - 32px));
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.marketplace-detail__identity {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.marketplace-detail__identity .marketplace-card__sigil {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+}
+
+.marketplace-detail__names {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.marketplace-detail__body {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-2) var(--sp-6) var(--sp-5);
+  overflow-y: auto;
+}
+
+.marketplace-detail__desc {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--leading-body);
+}
+
+.marketplace-detail__facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-4);
+  margin: 0;
+}
+
+.marketplace-detail__fact {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.marketplace-detail__fact dt {
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+}
+
+.marketplace-detail__fact dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.marketplace-detail__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.marketplace-detail__command {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.marketplace-detail__command-label {
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+}
+
+.marketplace-detail__command code {
+  overflow-x: auto;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  white-space: pre;
+}
+
+@media (max-width: 640px) {
+  .marketplace-detail__facts {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

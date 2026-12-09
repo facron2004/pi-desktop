@@ -1,4 +1,4 @@
-import { app, nativeImage, type BrowserWindow, type NativeImage } from 'electron'
+import { app, nativeImage, shell, type BrowserWindow, type NativeImage } from 'electron'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { icoPngFrame } from './ico'
@@ -6,7 +6,10 @@ import { icoPngFrame } from './ico'
 /**
  * The id electron-builder stamps on the Windows shortcut (`appId` in
  * `electron-builder.yml`). The window has to claim the same one, or Windows
- * treats a dev run and an installed run as two different apps.
+ * treats a dev run and an installed run as two different apps — and the
+ * installed process claims it for notifications too (see
+ * `registerNotificationIdentity`), because a toast is filed under the process's
+ * AppUserModelID.
  *
  * The `v3` suffix is not the app version. Windows caches an AppUserModelID
  * with the name and the icon it saw the first time, and never gives them
@@ -128,4 +131,43 @@ export function applyTaskbarIcon(window: BrowserWindow, existingImage?: NativeIm
   } catch (error) {
     console.error('[pi-desktop] could not set the taskbar icon:', error)
   }
+}
+
+/** Where `src/main/setup/install.ts` writes the shortcuts, and the id they carry. */
+function installedShortcuts(): string[] {
+  const programs = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+  return [
+    path.join(programs, 'Pi Desktop.lnk'),
+    path.join(programs, 'Pi Desktop', 'Pi Desktop.lnk'),
+    path.join(app.getPath('desktop'), 'Pi Desktop.lnk')
+  ]
+}
+
+/**
+ * Claim the AppUserModelID for Windows notifications.
+ *
+ * The process needs the id to file a toast under the app's name and mark; the
+ * shell resolves that name and mark from a Start-menu shortcut carrying the
+ * same id. The installer writes exactly those shortcuts, so this claims the id
+ * only when one of them is found — a dev run and a portable copy (no shortcut)
+ * keep Electron's default sender and the window-level taskbar workaround above
+ * stays the only identity trick they need.
+ */
+export function registerNotificationIdentity(): void {
+  if (process.platform !== 'win32' || !app.isPackaged) return
+  let installed = false
+  try {
+    installed = installedShortcuts().some((link) => {
+      try {
+        return shell.readShortcutLink(link).appUserModelId === APP_USER_MODEL_ID
+      } catch {
+        // Missing, unreadable, or a shortcut somebody else wrote.
+        return false
+      }
+    })
+  } catch {
+    // A profile without a desktop folder: leave Electron's default sender.
+  }
+  if (!installed) return
+  app.setAppUserModelId(APP_USER_MODEL_ID)
 }

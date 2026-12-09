@@ -40,6 +40,25 @@ function storedModel(model: EditorModel): ProviderModel | null {
   return { ...rest, id, enabled: model.enabled !== false }
 }
 
+function draftSnapshot(draft: ProviderDraft): string {
+  return JSON.stringify({
+    id: draft.id,
+    name: draft.name,
+    api: draft.api,
+    baseUrl: draft.baseUrl,
+    selectedModel: draft.selectedModel,
+    models: draft.models.map(model => ({
+      id: model.id.trim(),
+      name: model.name ?? '',
+      enabled: model.enabled !== false,
+      reasoning: Boolean(model.reasoning),
+      contextWindow: model.contextWindow ?? null,
+      maxTokens: model.maxTokens ?? null,
+      input: model.input ?? null
+    }))
+  })
+}
+
 function fromPi(models: ModelInfo[]): ProviderProfile[] {
   const groups = new Map<string, ProviderProfile>()
   for (const model of models) {
@@ -73,6 +92,7 @@ export function useProviders() {
   const mounted = useRef(true)
   const editGeneration = useRef(0)
   const loadedKey = useRef('')
+  const initialSnapshot = useRef('')
 
   const reload = useCallback(async () => {
     const seq = ++listRequest.current
@@ -84,11 +104,11 @@ export function useProviders() {
       setConfigured(value)
     } catch (cause) {
       if (!mounted.current || seq !== listRequest.current) return
-      setLoadError(String(cause instanceof Error ? cause.message : cause))
+      setLoadError(t(errorText(cause)))
     } finally {
       if (mounted.current && seq === listRequest.current) setLoading(false)
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     mounted.current = true
@@ -114,8 +134,10 @@ export function useProviders() {
     loadedKey.current = ''
     setBusy(null); setError(''); setProbe(null)
     if (!profile) {
-      setDraft({ id: '', name: '', api: 'openai-completions', baseUrl: '', hasApiKey: false,
-        models: [], apiKey: '', selectedModel: '' })
+      const fresh: ProviderDraft = { id: '', name: '', api: 'openai-completions', baseUrl: '', hasApiKey: false,
+        models: [], apiKey: '', selectedModel: '' }
+      initialSnapshot.current = draftSnapshot(fresh)
+      setDraft(fresh)
       return
     }
     const models = stamp(profile.models)
@@ -123,7 +145,9 @@ export function useProviders() {
     const fallback = models.find(model => model.enabled !== false)
     const saved = profile.external ? '' : profile.apiKey?.trim() ?? ''
     loadedKey.current = saved
-    setDraft({ ...profile, models, apiKey: saved, selectedModel: selected?.id ?? fallback?.id ?? '' })
+    const initial: ProviderDraft = { ...profile, models, apiKey: saved, selectedModel: selected?.id ?? fallback?.id ?? '' }
+    initialSnapshot.current = draftSnapshot(initial)
+    setDraft(initial)
     if (!saved && !profile.external && profile.hasApiKey && profile.id) {
       window.pi.providers.savedKey(profile.id).then(apiKey => {
         if (editGeneration.current !== sequence) return
@@ -273,7 +297,7 @@ export function useProviders() {
         if (request.current !== sequence) return
         setDraft(null)
         store.showToast(applyError
-          ? `${t('Provider saved, but the current session could not switch')}: ${applyError}`
+          ? `${t('Provider saved, but the current session could not switch')}: ${t(applyError)}`
           : t(applied ? 'Provider saved and activated' : 'Provider saved for new conversations'), applyError ? 'warning' : 'info')
       }
     } catch (error) {
@@ -294,12 +318,18 @@ export function useProviders() {
       setConfigured(current => current.filter(item => item.id !== provider.id))
       store.showToast(t('Provider removed'))
     } catch (cause) {
-      if (mounted.current) setError(errorText(cause))
+      if (mounted.current) setError(t(errorText(cause)))
     } finally {
       if (mounted.current) setRemovingId(null)
     }
   }
 
-  return { providers, loading, loadError, removingId, reload, draft, busy, probe, error, edit, cancel, change, patchModel, toggleModel, makeDefault, addModel, removeModel, remove,
+  const dirty = Boolean(
+    draft &&
+      (draftSnapshot(draft) !== initialSnapshot.current ||
+        draft.apiKey.trim() !== loadedKey.current.trim())
+  )
+
+  return { providers, loading, loadError, removingId, reload, draft, dirty, busy, probe, error, edit, cancel, change, patchModel, toggleModel, makeDefault, addModel, removeModel, remove,
     fetchModels: () => void run('models'), test: () => void run('probe'), save: () => void run('save') }
 }

@@ -11,7 +11,6 @@ import {
   GitCommitHorizontal,
   Image as ImageIcon,
   ListTree,
-  Music,
   MessageSquarePlus,
   Minimize2,
   Network,
@@ -64,7 +63,6 @@ const APP_COMMAND_ICONS: Record<string, LucideIcon> = {
   commit: GitCommitHorizontal,
   terminal: Terminal,
   files: FolderOpen,
-  music: Music,
   new: MessageSquarePlus
 }
 

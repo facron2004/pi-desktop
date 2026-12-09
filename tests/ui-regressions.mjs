@@ -1092,7 +1092,12 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       (crumbs.querySelector('.titlebar__crumb-current')?.textContent ?? '').includes(firstChildLabel),
       'The title bar did not name the open child'
     )
-    crumbs.querySelector('.titlebar__crumb-back').click()
+    check(
+      crumbs.querySelector('.titlebar__crumb-parent')?.tagName === 'BUTTON' &&
+        !crumbs.querySelector('.titlebar__crumb-parent svg'),
+      'The conversation crumb is not a plain title: it carries a back icon'
+    )
+    crumbs.querySelector('.titlebar__crumb-parent').click()
     await until(
       () => document.querySelector('.thread') && !document.querySelector('.subagent-conversation'),
       'The conversation name did not return to the thread'
@@ -1481,7 +1486,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'The stop control did not cancel its task in the owning conversation'
   )
   store.setState({ cancelSubagentTask: originalCancelSubagentTask })
-  document.querySelector('.titlebar__crumb-back').click()
+  document.querySelector('.titlebar__crumb-parent').click()
   await until(() => document.querySelector('.thread'), 'The running child did not return to its conversation')
   const finalResults = [
     { ...results[0], status: 'completed', output: 'Inspected', finishedAt: Date.now() },
@@ -1505,7 +1510,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     () => document.querySelector('.main__body .subagent-conversation')?.textContent.includes('Fixture verification failed'),
     'The child stage did not show the failure'
   )
-  document.querySelector('.titlebar__crumb-back').click()
+  document.querySelector('.titlebar__crumb-parent').click()
   await until(() => document.querySelector('.thread'), 'The failed child did not return to its conversation')
   passed.push('subagents keep their states and results under their conversation, and the open child offers Stop')
 
@@ -1657,6 +1662,36 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // Back to the settled stream the next checks read.
   showStream('draft:stream-a')
   await until(() => streamBody().textContent.includes('STREAM_FINAL'), 'The settled stream did not come back')
+
+  // A retry's notice sits at the point where it happened. Notices used to be
+  // drawn after the turn's whole body, so "Retry succeeded" stayed at the
+  // bottom of a live turn, below every answer that arrived after it.
+  showStream('draft:stream-retry', [
+    streamItems[0],
+    streamItems[1],
+    streamItems[2],
+    { id: 'stream-retry', kind: 'notice', level: 'success', text: 'Retry succeeded',
+      source: 'retry', timestamp: 5, order: 5 },
+    { ...streamItems[3], id: 'stream-retry-answer', order: 6,
+      blocks: [{ type: 'text', text: 'STREAM_FINAL_AFTER_RETRY' }] }
+  ], { phase: 'generating', turns: 2, settled: false })
+  const retryNotice = await until(
+    () => streamBody().querySelector('.notice--retry'),
+    'The retry notice did not render')
+  const retryAnswer = await until(
+    () => Array.from(streamBody().querySelectorAll('.assistant__text'))
+      .find((node) => node.textContent?.includes('STREAM_FINAL_AFTER_RETRY')) ?? null,
+    'The answer after the retry did not render')
+  check(
+    Boolean(retryNotice.compareDocumentPosition(retryAnswer) & Node.DOCUMENT_POSITION_FOLLOWING),
+    'The retry notice stayed below the answer that followed it')
+  showStream('draft:stream-a')
+  // The retry answer's text contains "STREAM_FINAL" too, so the wait has to be
+  // for the retry's own copy to be gone, not for that word to appear.
+  await until(
+    () => !document.querySelector('.notice--retry') &&
+      Boolean(streamBody()?.textContent.includes('STREAM_FINAL the renderer is ready')),
+    'The settled stream did not come back after the retry check')
 
   // The copy/edit row must sit flush under the bubble and above the run
   // summary: a visual gap used to drop the hover state before the pointer
@@ -1977,13 +2012,42 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
 
   // Settings has twelve pages; the search field finds a page by a setting's
   // name and says which setting matched. Escape clears the field before it
-  // closes the dialog, so a typed filter is not the only way out.
+  // closes the page, so a typed filter is not the only way out.
   const settingsButton = [...document.querySelectorAll('.sidebar__foot-btn')]
     .find((node) => node.textContent?.trim() === 'Settings')
   settingsButton?.click()
-  const settingsNav = await until(() => document.querySelector('.settings-nav'), 'The settings dialog did not open')
+  const settingsNav = await until(() => document.querySelector('.settings-nav'), 'The settings page did not open')
+  // Settings takes the whole window: the shell's left column (and the tools
+  // panel) are not drawn beside it, and the page fills the content row.
+  check(!document.querySelector('.sidebar'), 'The sidebar stayed beside the settings page')
+  const settingsWidth = document.querySelector('.settings-screen')?.getBoundingClientRect().width ?? 0
+  check(
+    settingsWidth >= innerWidth - 40,
+    `The settings page does not fill the window: ${Math.round(settingsWidth)} of ${innerWidth}`
+  )
   const settingsSearch = settingsNav.querySelector('.settings-nav__search input')
   check(Boolean(settingsSearch), 'The settings navigation has no search field')
+  // The pane reads as a preferences window: a way back to the app, the search,
+  // then the sections under group headings — and the page's rows on cards.
+  check(
+    document.querySelector('.settings-back')?.textContent?.trim() === 'Back to app',
+    'The settings pane has no back control to the app'
+  )
+  check(
+    document.querySelectorAll('.settings-nav__group-label').length >= 4,
+    'The settings sections are still one flat list'
+  )
+  check(
+    document.querySelector('.settings-main__title')?.textContent?.trim() === 'General',
+    'The settings page does not title the section it shows'
+  )
+  // The page below the pane is a lazy chunk: the nav is up before the first
+  // group's card is mounted, so this waits for the card rather than assuming
+  // the two arrived in the same frame.
+  await until(
+    () => document.querySelectorAll('.settings-group__card').length >= 2,
+    'The settings page does not draw its rows on cards'
+  )
   const setSettingsField = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
   setSettingsField.call(settingsSearch, 'auto-generate title')
   settingsSearch.dispatchEvent(new Event('input', { bubbles: true }))
@@ -2052,10 +2116,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // At the minimum window height the page list scrolls. Its search field must
   // keep the control height and stay at the top of the list; flex-shrink used
   // to squeeze the field to 21px of its 28.
-  const settingsModal = document.querySelector('.settings-modal')
+  const settingsScreen = document.querySelector('.settings-screen')
   const settingsNavEl = document.querySelector('.settings-nav')
   const searchFieldBox = () => document.querySelector('.settings-nav__search').getBoundingClientRect()
-  settingsModal.style.height = '420px'
+  settingsScreen.style.height = '420px'
   const searchTopBefore = searchFieldBox().top
   check(
     Math.round(searchFieldBox().height) >= 27,
@@ -2075,7 +2139,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     `The settings search scrolled away with the page list: before=${Math.round(searchTopBefore)} ` +
       `after=${searchTopAfter} navTop=${navTop} scrollTop=${Math.round(settingsNavEl.scrollTop)}`
   )
-  settingsModal.style.height = ''
+  settingsScreen.style.height = ''
   await pause(80)
   // …and Escape still clears a filter before closing.
   settingsSearch.focus()
@@ -2093,8 +2157,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   settingsSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await until(
     () => !document.querySelector('.settings-nav'),
-    'The second Escape did not close the settings dialog'
+    'The second Escape did not close the settings page'
   )
+  // …and the sidebar it replaced comes back with the conversation.
+  await until(() => document.querySelector('.sidebar'), 'The sidebar did not come back after settings closed')
   passed.push('settings search finds a page by a setting name, and Escape clears it first')
 
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }))
@@ -2230,6 +2296,24 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   check(streamBody().textContent.includes('STREAM_PROGRESS'), 'The live partial progress disappeared')
   check(!document.querySelector('.run-status'), 'A routine working status repeated below the live output')
+  // The round button is the one stop control. A draft turns it into Send, and
+  // nothing pops up under the box while the reader is typing; Escape remains
+  // the stop key with a draft. Clearing the box brings Stop back.
+  const liveInput = document.querySelector('.main__body .composer__input')
+  liveInput.focus()
+  await until(() => document.querySelector('.main__body .composer__send--stop'), 'An empty live composer cannot stop the run')
+  setInputValue(liveInput, 'One more detail')
+  await until(
+    () => document.querySelector('.main__body .composer__send[aria-label="Send message"]:enabled'),
+    'Entering a draft did not enable Send'
+  )
+  check(
+    !document.querySelector('.main__body [aria-label="Stop the current run (Esc)"]'),
+    'The composer shows a stop control while typing'
+  )
+  setInputValue(liveInput, '')
+  await until(() => document.querySelector('.main__body .composer__send--stop'), 'Clearing the draft did not restore Stop')
+  passed.push('the round button is the only stop control, and a draft turns it into Send')
   const processBox = document.querySelector('.process').getBoundingClientRect()
   const progressBox = document.querySelector('.assistant__text').getBoundingClientRect()
   check(Math.abs(processBox.left - progressBox.left) <= 1, 'The process does not share the reply column')
@@ -2644,6 +2728,23 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   check(!document.querySelector('.task-panel__rows'), 'A non-repo folder still shows the Git rows')
   await ensureTaskRailOpen()
+  // The two right-hand title-bar controls are one cluster: the task-status door
+  // wears the corner toggle's 30px box and stands on the toggle's line. The
+  // filled chip used to sit 2px lower than the toggle it is read beside.
+  const taskDoor = taskRailToggles()[0]
+  const cornerToggleBtn = document.querySelector('.shell__panel-toggle__btn')
+  if (taskDoor && cornerToggleBtn) {
+    const doorBox = taskDoor.getBoundingClientRect()
+    const toggleBox = cornerToggleBtn.getBoundingClientRect()
+    check(
+      Math.abs(doorBox.height - toggleBox.height) <= 0.5,
+      `The task-status door is ${doorBox.height}px tall beside a ${toggleBox.height}px corner toggle`
+    )
+    check(
+      Math.abs(doorBox.top + doorBox.height / 2 - (toggleBox.top + toggleBox.height / 2)) <= 1,
+      'The task-status door does not stand on the corner toggle’s line'
+    )
+  }
   const environmentSection = railSection('Environment info')
   const environmentToggle = environmentSection?.querySelector('.task-panel__section-toggle')
   environmentToggle?.click()
@@ -3177,7 +3278,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await until(() => [...railSection('Subagents').querySelectorAll('.task-panel__task[data-status="completed"]')].some(
     (row) => row.querySelector('.task-panel__task-label')?.textContent === 'Run the gate'
   ), 'The completed subagent disappeared or kept its running status')
-  document.querySelector('.titlebar__crumb-back').click()
+  document.querySelector('.titlebar__crumb-parent').click()
   await until(() => !document.querySelector('.subagent-conversation'), 'The subagent detail did not return to its conversation')
   passed.push('the task rail follows the conversation and subagent rows open live details and retain their outcome')
 
@@ -4959,13 +5060,14 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 89 : 83)) {
+  if (passed.length !== (process.platform === 'win32' ? 90 : 84)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 89 on Windows / 83 elsewhere: the Subagents page retired from the side panel
+  // 90 on Windows / 84 elsewhere: the Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
-  // is gone and the remaining rail checks above are the same ones.
-  assert.equal(passed.length, process.platform === 'win32' ? 89 : 83)
+  // is gone and the remaining rail checks above are the same ones. The composer
+  // adds one platform-neutral check: the round button is the only stop control.
+  assert.equal(passed.length, process.platform === 'win32' ? 90 : 84)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

@@ -35,7 +35,7 @@ test('every lazy surface goes through the door, not React.lazy', () => {
   assert.ok(doors >= 15, `only ${doors} doors use the shared loader`)
   for (const component of [
     'LauncherDialog',
-    'SettingsDialog',
+    'SettingsScreen',
     'SessionTreeDialog',
     'ShortcutsDialog',
     'McpDialog',
@@ -44,7 +44,6 @@ test('every lazy surface goes through the door, not React.lazy', () => {
     'TerminalPanel',
     'BrowserView',
     'ImageViewer',
-    'MusicPanel',
     'SwarmPanel',
     'ScheduledTasksDialog',
     'Marketplace'
@@ -53,7 +52,7 @@ test('every lazy surface goes through the door, not React.lazy', () => {
   }
   // The dialogs keep the delayed pill as their own fallback, so a genuinely
   // cold chunk (a first run from a slow disk) still answers the press.
-  assert.match(app, /const SettingsDialog = lazyDoor\([\s\S]{0,220}<OverlayLoading \/>/)
+  assert.match(app, /const SettingsScreen = lazyDoor\([\s\S]{0,220}<FeatureLoading \/>/)
   assert.match(app, /const LauncherDialog = lazyDoor\([\s\S]{0,220}<OverlayLoading \/>/)
   // Panels fall back to the page's own loading mark.
   assert.match(app, /const InspectorPanel = lazyDoor\([\s\S]{0,220}<FeatureLoading \/>/)
@@ -62,7 +61,7 @@ test('every lazy surface goes through the door, not React.lazy', () => {
   // commit dialogs and the project icon picker all paid the same first-mount
   // wait before they went through the door.
   for (const file of [
-    'src/renderer/src/components/SettingsDialog.tsx',
+    'src/renderer/src/components/SettingsScreen.tsx',
     'src/renderer/src/components/Sidebar.tsx',
     'src/renderer/src/components/TaskPanel.tsx',
     'src/renderer/src/components/conversation/ToolResultPanel.tsx',
@@ -73,10 +72,10 @@ test('every lazy surface goes through the door, not React.lazy', () => {
     assert.match(source, /lazyDoor\(/, `${file} has a lazy surface outside the door`)
   }
   assert.match(
-    read('src/renderer/src/components/SettingsDialog.tsx'),
+    read('src/renderer/src/components/SettingsScreen.tsx'),
     /const GeneralSettings = lazyDoor\([\s\S]{0,220}<FeatureLoading \/>/
   )
-  assert.match(read('src/renderer/src/components/SettingsDialog.tsx'), /const MemorySettings = lazyDoor\(/)
+  assert.match(read('src/renderer/src/components/SettingsScreen.tsx'), /const MemorySettings = lazyDoor\(/)
   assert.match(read('src/renderer/src/components/conversation/ToolResultPanel.tsx'), /const DiffView = lazyDoor\(/)
   assert.match(read('src/renderer/src/components/Markdown.tsx'), /const MermaidDiagram = lazyDoor\(/)
   assert.match(read('src/renderer/src/components/TaskPanel.tsx'), /const CommitDialog = lazyDoor\(/)

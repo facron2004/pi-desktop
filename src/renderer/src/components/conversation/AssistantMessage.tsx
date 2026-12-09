@@ -1,7 +1,7 @@
 import { memo, type ReactNode } from 'react'
-import type { ToolItem } from '../../lib/thread'
-import { replyStartOf, type Turn } from '../../lib/turns'
-import { AssistantImage, ThinkingBlock } from '../MessageItem'
+import type { NoticeItem, ToolItem, UserItem } from '../../lib/thread'
+import { noticeSlots, replyStartOf, type Turn } from '../../lib/turns'
+import { AssistantImage, NoticeMessage, ThinkingBlock } from '../MessageItem'
 import { ProcessTrail } from '../ProcessTrail'
 import { ToolCard } from '../ToolCard'
 import { StreamingText } from './StreamingText'
@@ -26,7 +26,9 @@ export const AssistantMessage = memo(function AssistantMessage({
   turn,
   toolMap,
   liveTail,
-  processOpen = true
+  processOpen = true,
+  notices = [],
+  renderSteer
 }: {
   turn: Turn
   toolMap: Map<string, ToolItem>
@@ -34,6 +36,21 @@ export const AssistantMessage = memo(function AssistantMessage({
   liveTail: boolean
   /** Whether the turn's tool/thinking process is visible. */
   processOpen?: boolean
+  /**
+   * Notices to draw at the position where they arrived, in the order given.
+   *
+   * They are the caller's filtered list (`Thread` drops the failure notice, the
+   * compacting row and a retry start that already settled), and they fold with
+   * the process: a notice is part of what the turn did, not a closing statement
+   * after its answer.
+   */
+  notices?: NoticeItem[]
+  /**
+   * Draws one interjection (a message the reader sent while this turn was
+   * working). It is called where the message landed among the turn's rows, so
+   * the bubble keeps its place and the turn keeps one clock and one usage.
+   */
+  renderSteer?: (item: UserItem) => ReactNode
 }) {
   const segments: TurnSegment[] = []
   const thinkingParts: string[] = []
@@ -88,7 +105,39 @@ export const AssistantMessage = memo(function AssistantMessage({
     trace = null
   }
 
-  for (const assistant of turn.assistants) {
+  // A retry succeeded between two answers, and that is where it reads: the
+  // notice joins the flow in front of the answer that followed it instead of
+  // being drawn after every answer of the turn (where it stayed at the bottom
+  // of a live turn for as long as the conversation kept growing).
+  // Interjections landed between the rows of this turn: Pi hands a steering
+  // message to the running agent at a tool boundary, so each one is drawn where
+  // it arrived instead of after the answer.
+  const pendingSteers = [...turn.steers].sort((left, right) => left.order - right.order)
+  const emitSteersBefore = (order: number | undefined) => {
+    if (!renderSteer) {
+      pendingSteers.length = 0
+      return
+    }
+    while (pendingSteers.length > 0 && (order === undefined || pendingSteers[0].order < order)) {
+      const steer = pendingSteers.shift()
+      if (!steer) break
+      flushProcess()
+      segments.push({ kind: 'node', node: renderSteer(steer) })
+    }
+  }
+  const slots = noticeSlots(turn, notices)
+  const emitNotices = (slot: NoticeItem[]) => {
+    if (!processOpen) return
+    for (const item of slot) {
+      if (!item.text.trim()) continue
+      flushProcess()
+      segments.push({ kind: 'node', node: <NoticeMessage key={item.id} item={item} /> })
+    }
+  }
+
+  for (const [assistantIndex, assistant] of turn.assistants.entries()) {
+    emitSteersBefore(assistant.order)
+    emitNotices(slots[assistantIndex])
     const lastTextIndex = assistant.blocks.reduce(
       (found, block, index) => (block.type === 'text' ? index : found),
       -1
@@ -157,6 +206,8 @@ export const AssistantMessage = memo(function AssistantMessage({
     })
   }
   flushProcess()
+  emitSteersBefore(undefined)
+  emitNotices(slots[slots.length - 1])
 
   return (
     <>

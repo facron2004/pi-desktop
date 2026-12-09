@@ -154,7 +154,7 @@ export function AppearanceSettings({
   const [showAdvanced, setShowAdvanced] = useState(false)
 
   // Searching for a setting tucked inside Advanced must expand that section so
-  // SettingsDialog's label lookup can scroll to and highlight the matched row.
+  // SettingsScreen's label lookup can scroll to and highlight the matched row.
   useEffect(() => {
     if (!revealHit?.text) return
     const needle = revealHit.text.trim()
@@ -454,8 +454,8 @@ export function AppearanceSettings({
 
   return (
     <div className="appearance-container">
-      {/* 标题与副标题 */}
-      <h2 className="appearance-title">{t('Appearance')}</h2>
+      {/* The page's own title is drawn by the settings screen; the subtitle is
+          the lead the page keeps. */}
       <div className="appearance-subtitle">{t('Visual style')}</div>
 
       {/* 模式选择卡片 */}
@@ -785,10 +785,12 @@ export function AppearanceSettings({
                           }
                           if (event.key === 'ArrowDown') {
                             event.preventDefault()
-                            event.currentTarget
-                              .closest('.font-menu')
-                              ?.querySelector<HTMLButtonElement>('.font-menu__list .popover__item')
-                              ?.focus()
+                            const list = event.currentTarget.closest('.font-menu')?.querySelector<HTMLElement>('.font-menu__list')
+                            const target =
+                              (!fontQuery ? list?.querySelector<HTMLButtonElement>('.popover__item[data-selected="true"]') : null) ??
+                              list?.querySelector<HTMLButtonElement>('.popover__item')
+                            target?.focus()
+                            target?.scrollIntoView({ block: 'nearest' })
                             return
                           }
                           if (event.key === 'Enter' && fontChoices.length > 0) {
@@ -809,7 +811,40 @@ export function AppearanceSettings({
                         </button>
                       ) : null}
                     </div>
-                    <div className="font-menu__list" role="listbox" aria-label={t('Font')}>
+                    <div
+                      className="font-menu__list" role="listbox" aria-label={t('Font')}
+                      onKeyDown={(event) => {
+                        if (event.altKey || event.ctrlKey || event.metaKey) return
+                        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                        const items = [
+                          ...(event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                            '.font-menu__item:not(:disabled)'
+                          ) ?? [])
+                        ]
+                        if (!items.length) return
+                        const active = document.activeElement
+                        const index = items.indexOf(active as HTMLButtonElement)
+                        event.preventDefault()
+                        event.stopPropagation()
+                        if (event.key === 'ArrowUp' && index <= 0) {
+                          event.currentTarget
+                            .closest('.font-menu')
+                            ?.querySelector<HTMLInputElement>('.font-menu__search input')
+                            ?.focus()
+                          return
+                        }
+                        const next =
+                          event.key === 'Home'
+                            ? 0
+                            : event.key === 'End'
+                              ? items.length - 1
+                              : event.key === 'ArrowDown'
+                                ? Math.min(items.length - 1, Math.max(0, index + 1))
+                                : Math.max(0, index - 1)
+                        items[next]?.focus()
+                        items[next]?.scrollIntoView({ block: 'nearest' })
+                      }}
+                    >
                       {fontsLoading ? (
                         <div className="font-menu__empty" role="status">{t('Loading fonts…')}</div>
                       ) : null}

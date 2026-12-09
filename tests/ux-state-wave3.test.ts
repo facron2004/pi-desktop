@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type {
   AppSettings,
@@ -19,6 +21,8 @@ import {
 import { formatClock, formatDayBucket } from '../src/renderer/src/lib/format'
 import { extractPlan } from '../src/renderer/src/lib/plan'
 import { applyEvent, type AssistantItem, type ThreadItem, type ToolItem } from '../src/renderer/src/lib/thread'
+import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } from '../src/main/file-search'
+import { getGitStats, readFileDiff, readPatch, readStatus } from '../src/main/git'
 
 /* ------------------------------------------------------------------ *
  * Browser/preload harness for store-level Wave 3 regression tests.
@@ -591,15 +595,15 @@ test('#78-4: extractPlan incrementally parses streaming checklists in O(delta) a
 })
 
 /* ------------------------------------------------------------------ *
- * #78 Items 5 & 6: source assertions for SettingsDialog & macOS labels
+ * #78 Items 5 & 6: source assertions for SettingsScreen & macOS labels
  * ------------------------------------------------------------------ */
 
-test('#78-5/6: ShortcutsList, GeneralSettings, and SettingsDialog clean up timers and preserve Shift+Ctrl+F & macOS glyphs', () => {
+test('#78-5/6: ShortcutsList, GeneralSettings, and SettingsScreen clean up timers and preserve Shift+Ctrl+F & macOS glyphs', () => {
   const shortcutsList = readSource('src/renderer/src/components/ShortcutsList.tsx')
   assert.match(shortcutsList, /formatPlatformShortcut\(t\('Include Ctrl or Alt'\), platform\)/)
   const general = readSource('src/renderer/src/components/settings/GeneralSettings.tsx')
   assert.match(general, /formatPlatformShortcut\(t\('Press Ctrl\+Enter'\), info\?\.platform\)/)
-  const settingsDialog = readSource('src/renderer/src/components/SettingsDialog.tsx')
+  const settingsDialog = readSource('src/renderer/src/components/SettingsScreen.tsx')
   assert.match(settingsDialog, /if \(retryTimer !== undefined\) window\.clearTimeout\(retryTimer\)/)
   assert.match(settingsDialog, /!event\.altKey && !event\.shiftKey && event\.key\.toLowerCase\(\) === 'f'/)
 })
@@ -836,4 +840,481 @@ test('#80-1: applyAppearance derives WCAG-compliant --accent-text across all the
   const githubDarkLink = accessibleAccentText(hexToRgb('#0969DA'), hexToRgb('#0D1117'), true, false)
   assert.ok(githubDarkLink)
   assert.ok(contrastRatio(hexToRgb(githubDarkLink), hexToRgb('#0D1117')) >= 4.5)
+})
+
+/* ------------------------------------------------------------------ *
+ * UX Perf + Shell Audit Regression Checks:
+ * - projectlessRoot filtering in notification/tray routing
+ * - stopSession fallback escalation & phase preservation on abort failure
+ * - file-search concurrent walk & non-empty query walk caching
+ * - Thread post-settle reveal follow, jump buttons, & Sidebar SearchClock/Chats +
+ * ------------------------------------------------------------------ */
+
+test('ux-perf: notification & tray open keep live projectless conversations out of project switching', async () => {
+  const prev = useAppStore.getState()
+  const projectlessDir = 'C:/app-data/pi-desktop/chats'
+  const draftKey = 'draft:projectless-live'
+  const selectedRows: Array<{ file: string; cwd: string }> = []
+  const origSelect = useAppStore.getState().selectSession
+  try {
+    useAppStore.setState({
+      workspace: undefined,
+      info: { ...(prev.info ?? {}), platform: 'win32', projectlessRoot: projectlessDir } as AppStoreInfo,
+      settings: { ...prev.settings, activeWorkspaceId: null },
+      sessions: [],
+      threads: {
+        ...prev.threads,
+        [draftKey]: {
+          items: [{ id: 'u-p', kind: 'user', text: 'no project chat', images: [], timestamp: 10, order: 1 }],
+          run: { phase: 'working', turns: 1, settled: false, startedAt: 10 },
+          isStreaming: true,
+          transport: 'connected',
+          uiRequests: [],
+          clientKey: 'ck-projectless',
+          uiStatuses: [],
+          uiWidgets: [],
+          queue: { steering: [], followUp: [] },
+          status: { phase: 'ready', cwd: 'c:\\app-data\\pi-desktop\\chats' },
+          forkTargets: [],
+          agentMode: 'default',
+          models: [],
+          thinkingLevels: [],
+          commands: [],
+          version: 1
+        }
+      },
+      selectSession: async (meta) => {
+        selectedRows.push({ file: meta.file, cwd: meta.cwd })
+      }
+    })
+
+    await emitNotificationOpen!({ sessionKey: draftKey })
+    await emitTrayOpen!({ key: draftKey })
+    assert.deepEqual(selectedRows, [
+      { file: draftKey, cwd: '' },
+      { file: draftKey, cwd: '' }
+    ])
+
+    // Real selectSession also treats projectlessRoot cwd as projectless without creating a workspace.
+    useAppStore.setState({ selectSession: origSelect })
+    await useAppStore.getState().selectSession({
+      id: draftKey,
+      file: draftKey,
+      cwd: 'c:\\app-data\\pi-desktop\\chats',
+      createdAt: 10,
+      updatedAt: 10,
+      messageCount: 1
+    })
+    assert.equal(useAppStore.getState().workspace, undefined)
+  } finally {
+    useAppStore.setState({ ...prev, selectSession: origSelect })
+  }
+})
+
+type AppStoreInfo = NonNullable<ReturnType<typeof useAppStore.getState>['info']>
+
+test('ux-perf: stopSession escalates to runtime.stop on abort error and preserves tool_running if both fail', async () => {
+  const prev = useAppStore.getState()
+  const originalRequest = bridge.runtime.request
+  const runtime = bridge.runtime as typeof bridge.runtime & { stop: (key?: string) => Promise<void> }
+  const originalStop = runtime.stop
+  const key = 'C:/sessions/stop-recovery.jsonl'
+  try {
+    // 1. Live tool_running run where abort fails -> runtime.stop succeeds and settles cleanly as aborted.
+    let stopCalls = 0
+    bridge.runtime.request = ((command: string) => {
+      if (command === 'clear_queue') return ok({ steering: [], followUp: [] })
+      if (command === 'abort') return Promise.reject(new Error('abort timed out'))
+      return ok({})
+    }) as typeof bridge.runtime.request
+    runtime.stop = async () => {
+      stopCalls += 1
+    }
+    const runningTool: ToolItem = {
+      id: 'tool-1',
+      kind: 'tool',
+      toolCallId: 'call-1',
+      toolName: 'bash',
+      status: 'running',
+      order: 2
+    }
+    useAppStore.setState((state) => ({
+      activeSessionFile: key,
+      draftId: undefined,
+      isStreaming: true,
+      run: { phase: 'tool_running', turns: 1, settled: false, runId: 'run-1' },
+      items: [runningTool],
+      threads: {
+        ...state.threads,
+        [key]: {
+          ...state.threads[state.draftId ?? Object.keys(state.threads)[0]!]!,
+          items: [runningTool],
+          isStreaming: true,
+          run: { phase: 'tool_running', turns: 1, settled: false, runId: 'run-1' },
+          status: { phase: 'ready', cwd: 'C:/proj' },
+          transport: 'connected',
+          uiRequests: [],
+          uiStatuses: [],
+          uiWidgets: [],
+          queue: { steering: [], followUp: [] },
+          forkTargets: [],
+          agentMode: 'default',
+          models: [],
+          thinkingLevels: [],
+          commands: [],
+          clientKey: 'ck-stop-1',
+          version: 1
+        }
+      }
+    }))
+
+    await useAppStore.getState().stopSession(key)
+    assert.equal(stopCalls, 1)
+    assert.equal(useAppStore.getState().run.phase, 'idle')
+    assert.equal(useAppStore.getState().run.settled, true)
+    assert.equal(useAppStore.getState().run.outcome, 'aborted')
+    assert.equal(useAppStore.getState().isStreaming, false)
+    assert.equal((useAppStore.getState().items[0] as ToolItem).status, 'aborted')
+
+    // 2. Live tool_running run where BOTH abort AND runtime.stop reject -> preserve tool_running instead of clobbering to working.
+    runtime.stop = async () => {
+      throw new Error('still running')
+    }
+    useAppStore.setState((state) => ({
+      isStreaming: true,
+      run: { phase: 'tool_running', turns: 1, settled: false, runId: 'run-2' },
+      items: [runningTool],
+      threads: {
+        ...state.threads,
+        [key]: {
+          ...state.threads[key]!,
+          items: [runningTool],
+          isStreaming: true,
+          run: { phase: 'tool_running', turns: 1, settled: false, runId: 'run-2' }
+        }
+      }
+    }))
+    await useAppStore.getState().stopSession(key)
+    assert.equal(useAppStore.getState().run.phase, 'tool_running')
+    assert.equal(useAppStore.getState().run.settled, false)
+
+    // 3. Post-ensure pre-agent_start abort error (!runId) must still settle aborted, never wedge in working.
+    useAppStore.setState((state) => ({
+      isStreaming: true,
+      run: { phase: 'queued', turns: 0, settled: false },
+      items: [],
+      threads: {
+        ...state.threads,
+        [key]: {
+          ...state.threads[key]!,
+          items: [],
+          isStreaming: true,
+          run: { phase: 'queued', turns: 0, settled: false }
+        }
+      }
+    }))
+    await useAppStore.getState().stopSession(key)
+    assert.equal(useAppStore.getState().run.phase, 'idle')
+    assert.equal(useAppStore.getState().run.settled, true)
+    assert.equal(useAppStore.getState().run.outcome, 'aborted')
+    assert.equal(useAppStore.getState().isStreaming, false)
+  } finally {
+    bridge.runtime.request = originalRequest
+    runtime.stop = originalStop
+    useAppStore.setState(prev)
+  }
+})
+
+test('ux-perf: searchWorkspaceFiles caches completed non-empty walks for subsequent typed queries', async () => {
+  const temp = realpathSync(tmpdir())
+  const root = mkdtempSync(path.join(temp, 'pi-desktop-wave3-fsearch-'))
+  try {
+    mkdirSync(path.join(root, 'nested', 'alpha'), { recursive: true })
+    mkdirSync(path.join(root, 'nested', 'beta'), { recursive: true })
+    writeFileSync(path.join(root, 'nested', 'alpha', 'one.ts'), 'export const one = 1\n')
+    writeFileSync(path.join(root, 'nested', 'beta', 'two.ts'), 'export const two = 2\n')
+    writeFileSync(path.join(root, 'root.md'), '# root\n')
+    invalidateFileSearchWalk()
+
+    const before = getFileSearchStats()
+    const first = await searchWorkspaceFiles(root, 'nested')
+    const mid = getFileSearchStats()
+    assert.equal(mid.walks - before.walks, 1)
+    assert.deepEqual(first.entries.map((entry) => entry.name).sort(), ['one.ts', 'two.ts'])
+
+    const second = await searchWorkspaceFiles(root, 'alpha')
+    const third = await searchWorkspaceFiles(root, 'root.md')
+    const after = getFileSearchStats()
+    assert.equal(after.walks - mid.walks, 0, 'follow-up typed queries must reuse cached walk')
+    assert.equal(after.reused - mid.reused, 2)
+    assert.deepEqual(second.entries.map((entry) => entry.name), ['one.ts'])
+    assert.deepEqual(third.entries.map((entry) => entry.name), ['root.md'])
+  } finally {
+    invalidateFileSearchWalk()
+    rmSync(realpathSync(root), { recursive: true, force: true })
+  }
+})
+
+test('ux-perf: Thread reveal scroll follow, bidirectional scroll jumps, and Sidebar SearchClock + flat Chats guard', () => {
+  const streamingText = readSource('src/renderer/src/components/conversation/StreamingText.tsx')
+  assert.match(streamingText, /export const ThreadRevealContext = createContext<ThreadRevealController \| null>\(null\)/)
+  assert.match(streamingText, /controller\.noteRevealStep\(\)/)
+
+  const thread = readSource('src/renderer/src/components/Thread.tsx')
+  assert.match(thread, /<ThreadRevealContext\.Provider value=\{revealController\}>/)
+  assert.match(thread, /const revealing = activeRevealsRef\.current\.size > 0 \|\| revealGraceRef\.current/)
+  assert.match(thread, /stickRef\.current && \(shrank \|\| isStreamingRef\.current \|\| revealing\) && distance > 1/)
+  // One chevron at a time: the way back to the latest is what a reader who has
+  // scrolled away wants, and the way to the top replaces it only from the
+  // bottom — a conversation scrolled into the middle drew both at once.
+  assert.match(thread, /const showJumpBottom = !atBottom/)
+  assert.match(thread, /const showJumpTop = !showJumpBottom && !atTop/)
+  assert.doesNotMatch(thread, /const showJumpTop = !atTop\b/)
+  assert.doesNotMatch(thread, /scrollDirection/)
+
+  const sidebar = readSource('src/renderer/src/components/Sidebar.tsx')
+  assert.match(sidebar, /toDiskConversationRow/)
+  assert.doesNotMatch(sidebar, /sessions\.map\(\(session\) => \(\{ \.\.\.session, onDisk: true \}\)\)/)
+  assert.match(sidebar, /function SearchClock\(/)
+  assert.match(
+    sidebar,
+    /sidebarGroupBy === 'flat' \? \(\s*<button\s+className="sidebar__section-action"\s+disabled=\{!workspace && \(statusPhase === 'error' \|\| statusPhase === 'stopped'\)\}/
+  )
+})
+
+test('ux-perf: refreshGit upgrades in-flight counts:false reads via lineCounts, dedupes lineCounts, and honors maxAgeMs', async () => {
+  const prev = useAppStore.getState()
+  const gitBridge = bridge.git as typeof bridge.git & {
+    lineCounts?: (expectedRoot?: string) => Promise<Record<string, { added: number; removed: number }>>
+  }
+  const originalStatus = bridge.git.status
+  const originalLineCounts = gitBridge.lineCounts
+  const ws = { id: 'git-dedup-ws', path: 'C:/work/git-dedup', name: 'GitDedup', lastOpenedAt: 1 }
+  let statusCalls = 0
+  let lineCountCalls = 0
+  const pendingStatus = Promise.withResolvers<{
+    isRepo: boolean
+    root: string
+    branch: string
+    detached: boolean
+    ahead: number
+    behind: number
+    files: { path: string; index: string; worktree: string; staged: boolean; untracked: boolean }[]
+    staged: number
+    unstaged: number
+    clean: boolean
+    countsPending: boolean
+  }>()
+  const pendingCounts = Promise.withResolvers<Record<string, { added: number; removed: number }>>()
+  try {
+    useAppStore.setState({
+      workspace: ws,
+      settings: { ...prev.settings, workspaces: [ws], activeWorkspaceId: ws.id },
+      git: undefined,
+      gitReadAt: 0
+    })
+    bridge.git.status = () => {
+      statusCalls += 1
+      return pendingStatus.promise
+    }
+    gitBridge.lineCounts = () => {
+      lineCountCalls += 1
+      return pendingCounts.promise
+    }
+
+    const background = useAppStore.getState().refreshGit({ counts: false })
+    const foreground = useAppStore.getState().refreshGit({ maxAgeMs: 1_500 })
+    assert.equal(statusCalls, 1, 'counts:true refresh behind counts:false must reuse the in-flight git:status')
+
+    pendingStatus.resolve({
+      isRepo: true,
+      root: ws.path,
+      branch: 'main',
+      detached: false,
+      ahead: 0,
+      behind: 0,
+      files: [{ path: 'src/a.ts', index: ' ', worktree: 'M', staged: false, untracked: false }],
+      staged: 0,
+      unstaged: 1,
+      clean: false,
+      countsPending: true
+    })
+    await background
+    const concurrentCounts = useAppStore.getState().ensureGitLineCounts()
+    pendingCounts.resolve({ 'src/a.ts': { added: 3, removed: 1 } })
+    await Promise.all([foreground, concurrentCounts])
+
+    assert.equal(statusCalls, 1)
+    assert.equal(lineCountCalls, 1, 'concurrent ensureGitLineCounts calls share one git:lineCounts read')
+    assert.equal(useAppStore.getState().git?.countsPending, false)
+    assert.deepEqual(
+      [useAppStore.getState().git?.files[0]?.added, useAppStore.getState().git?.files[0]?.removed],
+      [3, 1]
+    )
+
+    // Fresh maxAgeMs read costs 0 processes; explicit refreshGit() still refreshes.
+    await useAppStore.getState().refreshGit({ maxAgeMs: 1_500 })
+    assert.equal(statusCalls, 1)
+
+    bridge.git.status = () => {
+      statusCalls += 1
+      return ok({ isRepo: false })
+    }
+    await useAppStore.getState().refreshGit()
+    assert.equal(statusCalls, 2)
+  } finally {
+    bridge.git.status = originalStatus
+    gitBridge.lineCounts = originalLineCounts
+    useAppStore.setState(prev)
+  }
+})
+
+test('ux-perf: stopSession bounds clear_queue timeout and dispatches abort even when clear_queue fails or errors', async () => {
+  const prev = useAppStore.getState()
+  const originalRequest = bridge.runtime.request
+  const key = 'stop-abort-order.jsonl'
+  try {
+    await useAppStore.getState().selectSession({
+      id: 'stop-order',
+      file: key,
+      cwd: 'C:/work/stop-order',
+      preview: 'run',
+      createdAt: 1,
+      updatedAt: 2,
+      messageCount: 1
+    })
+
+    // 1. Returned queueError still delivers abort before surfacing the queue error.
+    const seen: { command: string; timeout?: number }[] = []
+    useAppStore.setState((state) => ({
+      isStreaming: true,
+      run: { phase: 'working', turns: 1, settled: false, runId: 'run-stop-1' },
+      threads: {
+        ...state.threads,
+        [key]: {
+          ...state.threads[key]!,
+          isStreaming: true,
+          run: { phase: 'working', turns: 1, settled: false, runId: 'run-stop-1' }
+        }
+      }
+    }))
+    bridge.runtime.request = (command: string, _payload?: unknown, timeout?: number) => {
+      seen.push({ command, timeout })
+      if (command === 'clear_queue') return ok({ steering: [], followUp: [], queueError: 'queue failed' })
+      return ok({})
+    }
+    await useAppStore.getState().stopSession(key)
+    assert.deepEqual(
+      seen.map((entry) => entry.command),
+      ['clear_queue', 'abort'],
+      'queueError must not skip sending abort'
+    )
+    assert.ok((seen[0]?.timeout ?? 99_999) <= 2_000, 'clear_queue on stop must use a bounded timeout')
+    assert.equal(useAppStore.getState().threads[key]?.error, 'queue failed')
+
+    // 2. Rejected clear_queue still delivers abort before entering fallback error handling.
+    seen.length = 0
+    useAppStore.setState((state) => ({
+      isStreaming: true,
+      run: { phase: 'working', turns: 1, settled: false, runId: 'run-stop-2' },
+      threads: {
+        ...state.threads,
+        [key]: {
+          ...state.threads[key]!,
+          isStreaming: true,
+          error: undefined,
+          run: { phase: 'working', turns: 1, settled: false, runId: 'run-stop-2' }
+        }
+      }
+    }))
+    bridge.runtime.request = (command: string, _payload?: unknown, timeout?: number) => {
+      seen.push({ command, timeout })
+      if (command === 'clear_queue') return Promise.reject(new Error('clear_queue timed out'))
+      return ok({})
+    }
+    await useAppStore.getState().stopSession(key)
+    assert.deepEqual(seen.map((entry) => entry.command), ['clear_queue', 'abort'])
+  } finally {
+    bridge.runtime.request = originalRequest
+    useAppStore.setState(prev)
+  }
+})
+
+test('ux-perf: readStatus coalesces concurrent reads, and readFileDiff/readPatch coalesce misses and reuse cached status metadata', async () => {
+  const temp = realpathSync(tmpdir())
+  const root = mkdtempSync(path.join(temp, 'pi-desktop-wave3-git-'))
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  try {
+    git('init', '--quiet')
+    git('config', 'user.name', 'Pi Desktop test')
+    git('config', 'user.email', 'pi-desktop-test@example.invalid')
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo\n')
+    git('add', 'tracked.txt')
+    git('commit', '-qm', 'initial')
+
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo\nthree\n')
+    writeFileSync(path.join(root, 'untracked.txt'), 'fresh file\n')
+
+    // Concurrent readFileDiff misses for the same file share one read (2 spawns instead of 4).
+    const beforeCoalesce = getGitStats().spawns
+    const [d1, d2] = await Promise.all([
+      readFileDiff(root, 'tracked.txt'),
+      readFileDiff(root, 'tracked.txt')
+    ])
+    const coalesceSpawns = getGitStats().spawns - beforeCoalesce
+    assert.equal(coalesceSpawns, 2, 'concurrent uncached readFileDiff calls should share one status + show')
+    assert.equal(d1.newText, 'one\ntwo\nthree\n')
+    assert.deepEqual(d1, d2)
+
+    // Concurrent counts:false + counts:true readStatus runs git status once + diff --numstat once (2 spawns total).
+    const beforeStatus = getGitStats().spawns
+    const [sPlain, sCounts] = await Promise.all([
+      readStatus(root, { counts: false }),
+      readStatus(root, { counts: true })
+    ])
+    const statusSpawns = getGitStats().spawns - beforeStatus
+    assert.equal(statusSpawns, 2, 'concurrent counts:false and counts:true should coalesce git status')
+    assert.equal(sPlain.files.length, 2)
+    assert.equal(sCounts.countsPending, false)
+
+    // Subsequent uncached readFileDiff / readPatch reuse the readStatus snapshot under matching HEAD+index.
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo\nthree\nfour\n')
+    const beforeSnapshotTracked = getGitStats().spawns
+    const modifiedDiff = await readFileDiff(root, 'tracked.txt')
+    const trackedSpawns = getGitStats().spawns - beforeSnapshotTracked
+    assert.equal(trackedSpawns, 1, 'tracked readFileDiff with fresh status snapshot only needs git show HEAD')
+    assert.equal(modifiedDiff.oldText, 'one\ntwo\n')
+    assert.equal(modifiedDiff.newText, 'one\ntwo\nthree\nfour\n')
+
+    const beforeSnapshotUntracked = getGitStats().spawns
+    const untrackedDiff = await readFileDiff(root, 'untracked.txt')
+    const untrackedSpawns = getGitStats().spawns - beforeSnapshotUntracked
+    assert.equal(untrackedSpawns, 0, 'untracked readFileDiff with fresh status snapshot costs 0 git spawns')
+    assert.equal(untrackedDiff.untracked, true)
+    assert.equal(untrackedDiff.newText, 'fresh file\n')
+
+    const beforeSinglePatch = getGitStats().spawns
+    const patch = await readPatch(root, 'tracked.txt')
+    const singlePatchSpawns = getGitStats().spawns - beforeSinglePatch
+    assert.equal(singlePatchSpawns, 1, 'single-file readPatch with fresh status snapshot skips extra git status')
+    assert.match(patch.text, /\+four/)
+  } finally {
+    rmSync(realpathSync(root), { recursive: true, force: true })
+  }
+})
+
+test('ux-perf: Sidebar caches normalized search fields with useDeferredValue and exposes project popup ARIA, while TaskPanel/ReviewView pass git freshness window', () => {
+  const sidebar = readSource('src/renderer/src/components/Sidebar.tsx')
+  assert.match(sidebar, /useDeferredValue/)
+  assert.match(sidebar, /const sessionLowerFields = new WeakMap<SessionMeta, readonly \[string, string, string\]>\(\)/)
+  assert.match(sidebar, /const deferredSearchNeedle = useDeferredValue\(searchNeedle\)/)
+  assert.match(sidebar, /className="project__icon-control"[\s\S]{0,240}?aria-haspopup="dialog"[\s\S]{0,80}?aria-expanded=\{open\}/)
+  assert.match(sidebar, /className="icon-btn project__action-btn"[\s\S]{0,200}?aria-haspopup="menu"[\s\S]{0,80}?aria-expanded=\{open\}/)
+
+  const taskPanel = readSource('src/renderer/src/components/TaskPanel.tsx')
+  assert.match(taskPanel, /readGitStatus\(PROJECT_GIT_FRESH_MS\)/)
+
+  const reviewView = readSource('src/renderer/src/components/ReviewView.tsx')
+  assert.match(reviewView, /if \(active\) void refreshGit\(\{ maxAgeMs: PROJECT_GIT_FRESH_MS \}\)/)
 })

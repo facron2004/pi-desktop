@@ -13,7 +13,6 @@ export function PersonalizationSettings({
   return (
     <div className="settings-page">
       <PageIntro
-        title={t('Personalization')}
         description={t('Add instructions that Pi should follow across your workspaces.')}
       />
 

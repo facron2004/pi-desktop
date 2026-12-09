@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { askQuestionDetail } from '../src/renderer/src/lib/ask-question'
 import {
+  askDockDecision,
   askDockHost,
   releaseAskDockHost,
   setAskDockHost,
@@ -108,9 +109,14 @@ const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), '
 
 test('a question is the only request that docks on the composer', () => {
   const dialog = read('src/renderer/src/components/ExtensionDialog.tsx')
-  assert.match(dialog, /request\?\.method === 'select'/, 'the dock no longer checks the request method')
-  assert.match(dialog, /!request\.approval/, 'a tool approval would dock on the composer')
-  assert.match(dialog, /pendingSessions\.length <= 1/, 'several waiting conversations would share one dock')
+  const rule = read('src/renderer/src/lib/ask-dock.ts')
+  // The decision moved into the shared rule (it is now testable without a DOM):
+  // only a plain `select` docks, an approval keeps the modal, and another
+  // waiting conversation is the modal's switcher.
+  assert.match(rule, /input\.method !== 'select'/, 'the dock no longer checks the request method')
+  assert.match(rule, /if \(input\.approval\)/, 'a tool approval would dock on the composer')
+  assert.match(rule, /reason: 'queue'/, 'several waiting conversations would share one dock')
+  assert.match(dialog, /askDockDecision\(\{/, 'the dialog no longer asks the shared rule')
   assert.match(dialog, /createPortal\(card, dockHost\)/, 'the card is no longer portalled into the composer')
   assert.match(
     dialog,
@@ -250,4 +256,113 @@ test('the transcript shows a typed answer instead of a missing one', () => {
     custom: false,
     answered: true
   })
+})
+
+test('a question about the conversation on screen docks on its composer', () => {
+  const base = {
+    hasHost: true,
+    covered: false,
+    method: 'select',
+    activeKey: 'C:/sessions/one.jsonl',
+    targetKey: 'C:/sessions/one.jsonl',
+    pendingKeys: ['C:/sessions/one.jsonl']
+  }
+  assert.deepEqual(askDockDecision(base), { docked: true, reason: 'docked' })
+  // A side-chat question docks on the side composer while that panel is open.
+  assert.deepEqual(
+    askDockDecision({
+      ...base,
+      targetKey: 'side:C:/sessions/one.jsonl',
+      targetIsSide: true,
+      sideChatOpen: true,
+      targetParentKey: 'C:/sessions/one.jsonl',
+      pendingKeys: ['side:C:/sessions/one.jsonl']
+    }),
+    { docked: true, reason: 'docked' }
+  )
+})
+
+test('one conversation filed under two keys still docks', () => {
+  // A draft is promoted to its session file while it runs: a question that
+  // arrived before the promotion keeps the draft key on its request, and the
+  // store holds the thread under both. Counting keys showed one conversation
+  // twice, and its own question fell back to a modal over the whole window.
+  const resolve = (key: string): string => (key === 'draft:abc' ? 'C:/sessions/one.jsonl' : key)
+  assert.deepEqual(
+    askDockDecision({
+      hasHost: true,
+      covered: false,
+      method: 'select',
+      activeKey: 'C:/sessions/one.jsonl',
+      targetKey: 'draft:abc',
+      pendingKeys: ['draft:abc', 'C:/sessions/one.jsonl'],
+      resolve
+    }),
+    { docked: true, reason: 'docked' }
+  )
+})
+
+test('another waiting conversation keeps the modal and its switcher', () => {
+  const base = {
+    hasHost: true,
+    covered: false,
+    method: 'select',
+    activeKey: 'C:/sessions/one.jsonl',
+    targetKey: 'C:/sessions/one.jsonl',
+    pendingKeys: ['C:/sessions/one.jsonl']
+  }
+  assert.deepEqual(
+    askDockDecision({ ...base, pendingKeys: ['C:/sessions/one.jsonl', 'C:/sessions/two.jsonl'] }),
+    { docked: false, reason: 'queue' }
+  )
+  // A question that belongs to a different conversation is not about this box.
+  assert.deepEqual(
+    askDockDecision({ ...base, targetKey: 'C:/sessions/two.jsonl', pendingKeys: ['C:/sessions/two.jsonl'] }),
+    { docked: false, reason: 'other-conversation' }
+  )
+  // A side-chat question with its panel closed has no box to rest on.
+  assert.deepEqual(
+    askDockDecision({
+      ...base,
+      targetKey: 'side:C:/sessions/one.jsonl',
+      targetIsSide: true,
+      sideChatOpen: false,
+      targetParentKey: 'C:/sessions/one.jsonl',
+      pendingKeys: ['side:C:/sessions/one.jsonl']
+    }),
+    { docked: false, reason: 'other-conversation' }
+  )
+})
+
+test('everything that is not a plain question keeps the modal', () => {
+  const base = {
+    hasHost: true,
+    covered: false,
+    method: 'select',
+    activeKey: 'C:/sessions/one.jsonl',
+    targetKey: 'C:/sessions/one.jsonl',
+    pendingKeys: ['C:/sessions/one.jsonl']
+  }
+  assert.deepEqual(askDockDecision({ ...base, hasHost: false }), { docked: false, reason: 'no-slot' })
+  assert.deepEqual(askDockDecision({ ...base, covered: true }), { docked: false, reason: 'covered' })
+  assert.deepEqual(askDockDecision({ ...base, method: 'confirm' }), { docked: false, reason: 'method' })
+  assert.deepEqual(askDockDecision({ ...base, method: 'input' }), { docked: false, reason: 'method' })
+  assert.equal(askDockDecision({ ...base, method: 'editor' }).docked, false)
+  // A tool approval is about the app, not about the input box.
+  assert.deepEqual(
+    askDockDecision({ ...base, approval: { toolName: 'bash' } }),
+    { docked: false, reason: 'approval' }
+  )
+})
+
+test('the dialog projects the rule and names why it did not dock', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ExtensionDialog.tsx'), 'utf8')
+  assert.match(dialog, /askDockDecision\(\{/)
+  assert.match(dialog, /data-dock=\{dock\.reason\}/)
+  // Identity, not the key string: the comparison has to go through the alias.
+  assert.match(dialog, /resolveThreadKey\(a\) === resolveThreadKey\(b\)/)
+  // The rule itself lives in the shared module, not in the component.
+  assert.doesNotMatch(dialog, /pendingSessions\.length <= 1/)
+  const lib = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/lib/ask-dock.ts'), 'utf8')
+  assert.match(lib, /export function askDockDecision/)
 })

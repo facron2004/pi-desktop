@@ -156,7 +156,6 @@ export function AgentSettings() {
   return (
     <div className="settings-page">
       <PageIntro
-        title={t('Agent and conversation')}
         description={t('What every new conversation starts with, and how the work it does is shown to you.')}
       />
 

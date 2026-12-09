@@ -13,6 +13,14 @@ import { changedThreadItemsFrom } from './thread'
 export interface Turn {
   id: string
   user?: UserItem
+  /**
+   * Messages the reader sent while this turn was working (interjections).
+   *
+   * Pi hands a steering message to the running agent instead of starting a new
+   * request, so it belongs to this turn: one clock and one usage reading cover
+   * the whole run, and the bubbles are drawn where they arrived among the rows.
+   */
+  steers: UserItem[]
   roundBreak?: RoundBreakItem
   assistants: AssistantItem[]
   tools: ToolItem[]
@@ -99,6 +107,30 @@ export function replyStartOf(turn: Turn): AssistantBlock | undefined {
 }
 
 /**
+ * Where each notice belongs in the turn's flow.
+ *
+ * A turn keeps its notices in an array apart from its answers, so drawing that
+ * array after the answer puts every notice below everything the turn said — a
+ * retry that succeeded then sat at the bottom of a turn that kept growing, no
+ * matter where it happened. The item order survives the grouping (`order` is
+ * one counter for the whole thread), so this slots each notice in front of the
+ * assistant message it arrived before; the last slot holds the ones that came
+ * after the final answer.
+ */
+export function noticeSlots(turn: Turn, notices: readonly NoticeItem[] = turn.notices): NoticeItem[][] {
+  const slots: NoticeItem[][] = turn.assistants.map(() => [])
+  slots.push([])
+  let assistant = 0
+  for (const notice of notices) {
+    while (assistant < turn.assistants.length && turn.assistants[assistant].order <= notice.order) {
+      assistant += 1
+    }
+    slots[assistant].push(notice)
+  }
+  return slots
+}
+
+/**
  * The Markdown of a turn's spoken reply, for its copy control.
  *
  * It starts where `replyStartOf` starts: text before the last tool call is
@@ -181,7 +213,17 @@ function buildFresh(items: ThreadItem[]): TurnBuild {
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
     if (item.kind === 'user') {
-      current = { id: item.id, user: item, assistants: [], tools: [], notices: [], bash: [] }
+      // An interjection continues the turn it interrupted: the same turn object
+      // is replaced by one that also holds the bubble, so a memoised turn sees
+      // new props instead of being mutated behind its back.
+      const interrupted = item.steering ? current : null
+      if (interrupted) {
+        const folded: Turn = { ...interrupted, steers: [...interrupted.steers, item] }
+        turns[turns.length - 1] = folded
+        current = folded
+        continue
+      }
+      current = { id: item.id, user: item, steers: [], assistants: [], tools: [], notices: [], bash: [] }
       turns.push(current)
       starts.push(index)
       userCount += 1
@@ -190,7 +232,7 @@ function buildFresh(items: ThreadItem[]): TurnBuild {
       continue
     }
     if (item.kind === 'roundBreak') {
-      current = { id: item.id, roundBreak: item, assistants: [], tools: [], notices: [], bash: [] }
+      current = { id: item.id, roundBreak: item, steers: [], assistants: [], tools: [], notices: [], bash: [] }
       turns.push(current)
       starts.push(index)
       roundCount += 1
@@ -198,7 +240,7 @@ function buildFresh(items: ThreadItem[]): TurnBuild {
       continue
     }
     if (!current) {
-      current = { id: `turn-${item.id}`, assistants: [], tools: [], notices: [], bash: [] }
+      current = { id: `turn-${item.id}`, steers: [], assistants: [], tools: [], notices: [], bash: [] }
       turns.push(current)
       starts.push(index)
     }
@@ -335,7 +377,12 @@ export function buildTurns(items: ThreadItem[]): Turn[] {
     // continuation continues the old last turn, so that turn has to be
     // rebuilt; everything before it survives.
     const appended = items[firstDiff]
-    if (appended && appended.kind !== 'user' && appended.kind !== 'roundBreak' && cache.turns.length > 0) {
+    const continuesTurn = Boolean(appended) && (
+      // An interjection folds into the turn above it, so that turn is rebuilt
+      // from its own start exactly as an appended row would be.
+      (appended.kind === 'user' ? Boolean(appended.steering) : appended.kind !== 'roundBreak')
+    )
+    if (appended && continuesTurn && cache.turns.length > 0) {
       reuseTurns = cache.turns.length - 1
       rebuildFrom = cache.starts[cache.starts.length - 1]
     } else {

@@ -1,4 +1,4 @@
-import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Archive,
@@ -44,7 +44,7 @@ import {
   toggleCollapsedSidebarSection,
   writeCollapsedSidebarSections
 } from '../lib/sidebar-fold'
-import { liveConversationRows, type ConversationRow } from '../lib/live-sessions'
+import { liveConversationRows, toDiskConversationRow, type ConversationRow } from '../lib/live-sessions'
 import { neighbourConversation, type ConversationStep } from '../lib/conversation-nav'
 import { basename } from '../lib/path'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -162,12 +162,18 @@ function buildAttentionSignature(
   >,
   workspacePath: string | undefined,
   sessionNotices: Readonly<Record<string, 'error' | 'unread'>>,
-  archivedFiles: ReadonlySet<string>
+  archivedFiles: ReadonlySet<string>,
+  projectlessRoot?: string
 ): string {
   const cwdByFile = new Map<string, string>()
   for (const session of sessions) {
     if (session.cwd) cwdByFile.set(normalisePathKey(session.file), session.cwd)
   }
+  // A projectless chat's folder is not a project, so it can carry no project
+  // mark. Without this a live chat with no project painted one on a "chats"
+  // folder the reader never made.
+  const withoutProjectless = (value: string | undefined): string | undefined =>
+    value && projectlessRoot && samePath(value, projectlessRoot) ? undefined : value
   const rows: string[] = []
   const seen = new Set<string>()
   for (const [key, thread] of Object.entries(threads)) {
@@ -181,10 +187,11 @@ function buildAttentionSignature(
     })
     if (indicator === 'idle') continue
     seen.add(key)
-    const cwd =
+    const cwd = withoutProjectless(
       thread.status.cwd ||
-      cwdByFile.get(normalisePathKey(key)) ||
-      (key.startsWith('draft:') ? workspacePath : undefined)
+        cwdByFile.get(normalisePathKey(key)) ||
+        (key.startsWith('draft:') ? workspacePath : undefined)
+    )
     const cwdKey = cwd ? normalisePathKey(cwd) : ''
     rows.push(`${key}\u0000${indicator}\u0000${cwdKey}`)
   }
@@ -194,7 +201,7 @@ function buildAttentionSignature(
     if (seen.has(file)) continue
     if (isSideSessionKey(file)) continue
     if (archivedFiles.has(archiveSessionKey(file))) continue
-    const cwd = cwdByFile.get(normalisePathKey(file))
+    const cwd = withoutProjectless(cwdByFile.get(normalisePathKey(file)))
     rows.push(`${file}\u0000${notice}\u0000${cwd ? normalisePathKey(cwd) : ''}`)
   }
   if (rows.length === 0) return ''
@@ -230,14 +237,26 @@ function parseAttentionSignature(signature: string): AttentionSummary {
   return { attentionKeys, projectIndicators }
 }
 
+const sessionLowerFields = new WeakMap<SessionMeta, readonly [string, string, string]>()
+
+function lowerFieldsOf(session: SessionMeta): readonly [string, string, string] {
+  let cached = sessionLowerFields.get(session)
+  if (!cached) {
+    cached = [
+      (session.name ?? '').toLowerCase(),
+      (session.preview ?? '').toLowerCase(),
+      (session.cwd ?? '').toLowerCase()
+    ]
+    sessionLowerFields.set(session, cached)
+  }
+  return cached
+}
+
 /** True when a conversation matches the filter of the sidebar. */
 function matches(session: SessionMeta, needle: string): boolean {
   if (!needle) return true
-  return (
-    (session.name ?? '').toLowerCase().includes(needle) ||
-    session.preview.toLowerCase().includes(needle) ||
-    session.cwd.toLowerCase().includes(needle)
-  )
+  const [name, preview, cwd] = lowerFieldsOf(session)
+  return name.includes(needle) || preview.includes(needle) || cwd.includes(needle)
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -266,9 +285,12 @@ export const Sidebar = memo(function Sidebar({
   const statusPhase = useAppStore((state) => state.status.phase)
   const threadsMetaVersion = useAppStore((state) => state.threadsMetaVersion)
   const sessionNotices = useAppStore((state) => state.sessionNotices)
+  // The folder a chat with no project runs in. It is not a project, so nothing
+  // in this column may group a conversation under it.
+  const projectlessRoot = useAppStore((state) => state.info?.projectlessRoot)
   const liveRows = useMemo(
-    () => liveConversationRows(sessions, useAppStore.getState().threads, workspace?.path),
-    [sessions, threadsMetaVersion, workspace?.path]
+    () => liveConversationRows(sessions, useAppStore.getState().threads, workspace?.path, projectlessRoot),
+    [sessions, threadsMetaVersion, workspace?.path, projectlessRoot]
   )
   const archivedSessions = useAppStore((state) => state.settings.archivedSessions)
   const workspacesSetting = useAppStore((state) => state.settings.workspaces)
@@ -306,9 +328,10 @@ export const Sidebar = memo(function Sidebar({
         useAppStore.getState().threads,
         workspace?.path,
         sessionNotices,
-        archivedFiles
+        archivedFiles,
+        projectlessRoot
       ),
-    [sessions, threadsMetaVersion, workspace?.path, sessionNotices, archivedFiles]
+    [sessions, threadsMetaVersion, workspace?.path, sessionNotices, archivedFiles, projectlessRoot]
   )
   const searchScope = useMemo(
     () => ({ archiveFilter: sidebarArchiveFilter, archivedFiles }),
@@ -333,9 +356,6 @@ export const Sidebar = memo(function Sidebar({
   const t = useT()
   // Tooltips name the reader's own binding, like the corner toggles do.
   const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
-  // The column is a reading of "when was this last touched"; a slow clock keeps
-  // the relative labels moving while it stays on screen.
-  const now = useNow()
   const [query, setQuery] = useState('')
   const [conversationSearchWindow, setConversationSearchWindow] = useState({
     needle: '',
@@ -637,7 +657,8 @@ export const Sidebar = memo(function Sidebar({
 
   const trimmedQuery = query.trim()
   const searchNeedle = trimmedQuery.toLowerCase()
-  const needle = searchOpen ? '' : searchNeedle
+  const deferredSearchNeedle = useDeferredValue(searchNeedle)
+  const needle = searchOpen ? '' : deferredSearchNeedle
 
   // The input filters titles and projects at once; full text is a different,
   // slower question, so it is asked separately and debounced.
@@ -744,7 +765,7 @@ export const Sidebar = memo(function Sidebar({
   // folder. Those are missing from `sessions` for exactly the window in which
   // the reader is looking for them.
   const diskRows = useMemo(
-    () => sessions.map((session) => ({ ...session, onDisk: true })),
+    () => sessions.map(toDiskConversationRow),
     [sessions]
   )
   const { live: listedLiveRows, disk: listedDiskRows } = useMemo(
@@ -897,12 +918,12 @@ export const Sidebar = memo(function Sidebar({
     () => {
       if (!searchOpen) return []
       return shown.filter(
-        (project) => !searchNeedle || `${project.name}\n${project.path}`.toLowerCase().includes(searchNeedle)
+        (project) => !deferredSearchNeedle || `${project.name}\n${project.path}`.toLowerCase().includes(deferredSearchNeedle)
       )
     },
-    [searchOpen, shown, searchNeedle]
+    [searchOpen, shown, deferredSearchNeedle]
   )
-  const conversationSearchCount = conversationSearchWindow.needle === searchNeedle
+  const conversationSearchCount = conversationSearchWindow.needle === deferredSearchNeedle
     ? conversationSearchWindow.count
     : INITIAL_CONVERSATION_SEARCH_RESULTS
   const conversationSearchMatches = useMemo(() => {
@@ -921,12 +942,12 @@ export const Sidebar = memo(function Sidebar({
       if (session === live) liveIndex += 1
       else diskIndex += 1
 
-      if (!matches(session, searchNeedle)) continue
+      if (!matches(session, deferredSearchNeedle)) continue
       results.push(session)
     }
 
     return results
-  }, [searchOpen, listedLiveRows, listedDiskRows, searchNeedle])
+  }, [searchOpen, listedLiveRows, listedDiskRows, deferredSearchNeedle])
   const conversationSearchResults = conversationSearchMatches.slice(0, conversationSearchCount)
 
   const persistOrder = async (next: Project<ConversationRow>[]) => {
@@ -1388,7 +1409,7 @@ export const Sidebar = memo(function Sidebar({
 
   // A conversation can appear more than once — one row per matching message —
   // so the key pairs the file with the message index.
-  const renderContentHits = (items: SessionSearchHit[]) =>
+  const renderContentHits = (items: SessionSearchHit[], now: number) =>
     items.map((hit) => {
       const parts = snippetParts(hit)
       const project = hit.cwd ? projectNameForHit(hit) : t('Chats without a project')
@@ -1525,7 +1546,7 @@ export const Sidebar = memo(function Sidebar({
           onClick={() => void newChat()}
         >
           <span className="sidebar__compose-icon">
-            <SquarePen size={14} strokeWidth={1.6} />
+            <Plus size={14} strokeWidth={1.6} />
           </span>
           {t('New chat')}
         </button>
@@ -1675,11 +1696,12 @@ export const Sidebar = memo(function Sidebar({
               {sidebarGroupBy === 'flat' ? (
                 <button
                   className="sidebar__section-action"
+                  disabled={!workspace && (statusPhase === 'error' || statusPhase === 'stopped')}
                   aria-label={t('New chat')}
                   title={withChordHint(t('New chat'), 'new-chat', shortcutBindings)}
                   onClick={() => void newChat()}
                 >
-                  <SquarePen size={14} strokeWidth={1.6} />
+                  <Plus size={14} strokeWidth={1.6} />
                 </button>
               ) : (
                 <button
@@ -1979,6 +2001,8 @@ export const Sidebar = memo(function Sidebar({
                                 data-project={projectId}
                                 aria-label={t('Change project icon')}
                                 title={t('Change project icon')}
+                                aria-haspopup="dialog"
+                                aria-expanded={open}
                                 data-active={open}
                                 onClick={(event) => {
                                   event.stopPropagation()
@@ -2041,6 +2065,8 @@ export const Sidebar = memo(function Sidebar({
                                 className="icon-btn project__action-btn"
                                 aria-label={t('Project actions')}
                                 title={t('Project actions')}
+                                aria-haspopup="menu"
+                                aria-expanded={open}
                                 data-active={open}
                                 onClick={(e) => {
                                   e.stopPropagation()
@@ -2177,7 +2203,7 @@ export const Sidebar = memo(function Sidebar({
                               await newChat()
                             }}
                           >
-                            <SquarePen size={13} strokeWidth={1.6} />
+                            <Plus size={13} strokeWidth={1.6} />
                           </button>
                         </div>
                       </div>
@@ -2243,9 +2269,19 @@ export const Sidebar = memo(function Sidebar({
                   className="sidebar__section-action"
                   aria-label={t('New chat')}
                   title={withChordHint(t('New chat'), 'new-chat', shortcutBindings)}
-                  onClick={() => void newChat()}
+                  onClick={async () => {
+                    // This section is the conversations with no project, so its
+                    // New chat opens one there. Inheriting the project on screen
+                    // sent the reader into the last project they had open — the
+                    // "new chat went to magpie" report.
+                    if (workspace) {
+                      const switched = await switchProject(null)
+                      if (!switched) return
+                    }
+                    await newChat()
+                  }}
                 >
-                  <SquarePen size={14} strokeWidth={1.6} />
+                  <Plus size={14} strokeWidth={1.6} />
                 </button>
               </div>
             </div>
@@ -2591,37 +2627,41 @@ export const Sidebar = memo(function Sidebar({
                   <span>{t('Search conversations')}</span>
                   <span className="session-search__count">{conversationSearchMatches.length}</span>
                 </div>
-                {conversationSearchResults.map((session) => (
-                  <button
-                    key={session.file}
-                    type="button"
-                    className="search-dialog__result"
-                    data-search-result
-                    onClick={() => openConversationResult(session)}
-                    title={session.name || session.preview || session.file}
-                  >
-                    <SquarePen size={15} aria-hidden="true" />
-                    <span className="search-dialog__result-copy">
-                      <span className="search-dialog__result-title">
-                        {session.name || session.preview || t('Untitled session')}
-                      </span>
-                      <span className="search-dialog__result-meta">
-                        {session.cwd ? basename(session.cwd) : t('Chats without a project')}
-                        {' · '}
-                        {formatRelativeTime(session.updatedAt, language, now)}
-                      </span>
-                    </span>
-                    <SearchResultIndicator sessionKey={session.file} />
-                  </button>
-                ))}
+                <SearchClock>
+                  {(now) =>
+                    conversationSearchResults.map((session) => (
+                      <button
+                        key={session.file}
+                        type="button"
+                        className="search-dialog__result"
+                        data-search-result
+                        onClick={() => openConversationResult(session)}
+                        title={session.name || session.preview || session.file}
+                      >
+                        <SquarePen size={15} aria-hidden="true" />
+                        <span className="search-dialog__result-copy">
+                          <span className="search-dialog__result-title">
+                            {session.name || session.preview || t('Untitled session')}
+                          </span>
+                          <span className="search-dialog__result-meta">
+                            {session.cwd ? basename(session.cwd) : t('Chats without a project')}
+                            {' · '}
+                            {formatRelativeTime(session.updatedAt, language, now)}
+                          </span>
+                        </span>
+                        <SearchResultIndicator sessionKey={session.file} />
+                      </button>
+                    ))
+                  }
+                </SearchClock>
                 {conversationSearchResults.length < conversationSearchMatches.length ? (
                   <button
                     type="button"
                     className="search-dialog__more"
                     onClick={() => setConversationSearchWindow((current) => ({
-                      needle: searchNeedle,
+                      needle: deferredSearchNeedle,
                       count: (
-                        current.needle === searchNeedle
+                        current.needle === deferredSearchNeedle
                           ? current.count
                           : INITIAL_CONVERSATION_SEARCH_RESULTS
                       ) + CONVERSATION_SEARCH_RESULTS_PAGE
@@ -2646,7 +2686,7 @@ export const Sidebar = memo(function Sidebar({
                 ) : contentHits.length > 0 ? (
                   <>
                     <div className="search-dialog__text-hits">
-                      {renderContentHits(visibleContentHits)}
+                      <SearchClock>{(now) => renderContentHits(visibleContentHits, now)}</SearchClock>
                     </div>
                     {visibleContentHits.length < contentHits.length ? (
                       <button
@@ -3073,3 +3113,9 @@ const SearchResultIndicator = memo(function SearchResultIndicator({
     />
   )
 })
+
+/** Keep relative-time polling scoped to the search modal rather than re-rendering the entire sidebar every 30s. */
+function SearchClock({ children }: { children: (now: number) => ReactNode }) {
+  const now = useNow()
+  return <>{children(now)}</>
+}

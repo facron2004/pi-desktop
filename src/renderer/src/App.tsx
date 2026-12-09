@@ -2,12 +2,13 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
 } from 'react'
 import {
-  ArrowLeft,
+  BookText,
   Bot,
   ChevronRight,
   Download,
@@ -15,7 +16,6 @@ import {
   FolderOpen,
   FolderTree,
   GitBranch,
-  ListTodo,
   PanelRight,
   PanelRightClose,
   PanelRightOpen,
@@ -64,7 +64,8 @@ import { OPEN_SIDE_CHAT_EVENT, type SideChatOpenRequest } from './lib/side-chat-
 import { useT } from './lib/i18n'
 import { dismissStartupScreen } from './lib/startup-screen'
 import { toggleTaskRail } from './lib/task-rail'
-import { useMusicMediaKeys } from './hooks/useMusicMediaKeys'
+import { installNativeTooltipDisarm } from './lib/native-tooltip'
+import { conversationOpening } from './lib/worktree-name'
 import { lazyDoor } from './lib/lazy-door'
 import './styles/side-chat.css'
 
@@ -88,9 +89,9 @@ const Marketplace = lazyDoor(
   () => import('./components/Marketplace').then((m) => ({ default: m.Marketplace })),
   <FeatureLoading />
 )
-const SettingsDialog = lazyDoor(
-  () => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })),
-  <OverlayLoading />
+const SettingsScreen = lazyDoor(
+  () => import('./components/SettingsScreen').then((m) => ({ default: m.SettingsScreen })),
+  <FeatureLoading />
 )
 const BrowserView = lazyDoor(
   () => import('./components/BrowserView').then((m) => ({ default: m.BrowserView })),
@@ -98,10 +99,6 @@ const BrowserView = lazyDoor(
 )
 const ImageViewer = lazyDoor(
   () => import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })),
-  <FeatureLoading />
-)
-const MusicPanel = lazyDoor(
-  () => import('./components/MusicPanel').then((m) => ({ default: m.MusicPanel })),
   <FeatureLoading />
 )
 const SwarmPanel = lazyDoor(
@@ -129,6 +126,10 @@ const McpDialog = lazyDoor(
 )
 const EditProjectDialog = lazyDoor(
   () => import('./components/EditProjectDialog').then((m) => ({ default: m.EditProjectDialog })),
+  <OverlayLoading />
+)
+const ProjectTrustDialog = lazyDoor(
+  () => import('./components/ProjectTrustDialog').then((m) => ({ default: m.ProjectTrustDialog })),
   <OverlayLoading />
 )
 
@@ -174,11 +175,21 @@ export default function App() {
   const historyLoading = useAppStore(
     (state) => Boolean(state.activeSessionFile && state.hydratingSessionFile === state.activeSessionFile)
   )
-  const showThread = hasItems || historyLoading
+  // A sent turn opens before Pi echoes it back: the prompt has left the composer
+  // but nothing is painted yet, and the welcome screen drawn for that window is
+  // the exact page a brand new chat shows — the reader saw their message vanish
+  // and land back on "what do you want to do today?". An opening run (or the
+  // failure that ended one) is that conversation on screen.
+  const runOpening = useAppStore((state) => {
+    const key = state.activeSessionFile ?? state.draftId
+    return key ? conversationOpening(state.threads[key]) : false
+  })
+  const showThread = hasItems || historyLoading || runOpening
   const isStreaming = useAppStore((state) => state.isStreaming)
   const status = useAppStore((state) => state.status)
   const sessionName = useAppStore((state) => state.piState?.sessionName)
   const projectDialog = useAppStore((state) => state.projectDialog)
+  const trustPrompt = useAppStore((state) => state.trustPrompt)
   const openProjectDialog = useAppStore((state) => state.openProjectDialog)
   const closeProjectDialog = useAppStore((state) => state.closeProjectDialog)
   const newChat = useAppStore((state) => state.newChat)
@@ -222,11 +233,10 @@ export default function App() {
   )
   const t = useT()
 
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [bootstrapComplete, setBootstrapComplete] = useState(false)
-  // The dialog has several doors now — the launcher and the settings button
-  // can ask for a page — so the page it should open on is shell state, not a
-  // prop the caller forgets.
+  // The settings page has several doors — the launcher, the sidebar button and
+  // the app menu can each ask for a section — so the section it should open on
+  // is shell state, not a prop the caller forgets.
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('general')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
@@ -347,8 +357,10 @@ export default function App() {
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
-  // Hardware media keys drive the one player even while its page is closed.
-  useMusicMediaKeys()
+  // No OS tooltip in this window: the app's own bubble answers a hovering
+  // pointer (`HoverTip`), and this guard lifts a title that appears under a
+  // pointer already resting — a subtree that mounts there, or an SVG `<title>`.
+  useEffect(() => installNativeTooltipDisarm(window), [])
 
   /**
    * A folder dropped anywhere on the window opens as a project.
@@ -584,6 +596,54 @@ export default function App() {
     if (deskPage) setChangesOpen(false)
   }, [deskPage])
 
+  // Remember where focus stood before opening the full-window settings view so
+  // closing it returns keyboard focus to a live control (or its remounted door)
+  // rather than stranding the user on `document.body`.
+  const prevDeskPageRef = useRef(deskPage)
+  const settingsReturnFocusRef = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null)
+  useLayoutEffect(() => {
+    const previous = prevDeskPageRef.current
+    prevDeskPageRef.current = deskPage
+    if (previous !== 'settings' && deskPage === 'settings') {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      let selector: string | null = null
+      if (active?.closest('.sidebar__foot-row')) {
+        selector = '.sidebar__foot-row > .sidebar__foot-btn'
+      } else if (active?.closest('.composer')) {
+        selector = '.composer__input'
+      }
+      settingsReturnFocusRef.current = active && !active.closest('.settings-screen')
+        ? { element: active, selector }
+        : { element: null, selector: null }
+      return
+    }
+    if (previous === 'settings' && deskPage === null) {
+      const target = settingsReturnFocusRef.current
+      const raf = window.requestAnimationFrame(() => {
+        settingsReturnFocusRef.current = null
+        if (useAppStore.getState().deskPage !== null) return
+        const current = document.activeElement
+        if (current && current !== document.body && !current.closest('.settings-screen')) return
+        if (target?.element?.isConnected) {
+          target.element.focus()
+          return
+        }
+        if (target?.selector) {
+          const remounted = document.querySelector<HTMLElement>(target.selector)
+          if (remounted) {
+            remounted.focus()
+            return
+          }
+        }
+        document
+          .querySelector<HTMLElement>('.composer__input, .sidebar__foot-row > .sidebar__foot-btn, .app-menu__button')
+          ?.focus()
+      })
+      return () => window.cancelAnimationFrame(raf)
+    }
+    return undefined
+  }, [deskPage])
+
   // Mount a live page on its first visit and keep it afterwards. A tab switch
   // or folding the panel must not reload the browser, kill the shells, or reset
   // Side Chat state.
@@ -647,7 +707,10 @@ export default function App() {
     if (hasActiveUiRequest) setExtensionDialogMounted(true)
   }, [hasActiveUiRequest])
 
-  const toggleSidebar = useCallback(() => setSidebarOpen((value) => !value), [])
+  const toggleSidebar = useCallback(() => {
+    if (useAppStore.getState().deskPage === 'settings') return
+    setSidebarOpen((value) => !value)
+  }, [])
   /**
    * A control's tooltip names the chord that also does its job.
    *
@@ -660,6 +723,7 @@ export default function App() {
     [shortcutBindings]
   )
   const toggleTaskPanel = useCallback(() => {
+    if (useAppStore.getState().deskPage === 'settings') return
     // A narrow-stage press is also the reader's preference: syncing the base
     // value keeps the rail where they just put it when the panel closes and the
     // stage widens again. See `lib/task-rail.ts`.
@@ -683,8 +747,8 @@ export default function App() {
   const handleOpenLauncher = useCallback(() => setLauncherOpen(true), [])
   const openSettings = useCallback((page: SettingsPage = 'general') => {
     setSettingsPage(page)
-    setSettingsOpen(true)
-  }, [])
+    setDeskPage('settings')
+  }, [setDeskPage])
   const openShortcuts = useCallback(() => setShortcutsOpen(true), [])
   const openAbout = useCallback(() => openSettings('about'), [openSettings])
   /**
@@ -710,6 +774,18 @@ export default function App() {
       requestAnimationFrame(() => panelToggleRef.current?.focus())
     }
   }, [inspectorOverlay])
+  const handlePanelViewChange = useCallback((view: ToolPanelView) => {
+    // The Files page keeps the open file while the reader visits another page;
+    // its tree is the way back to the same preview (and the viewer its scroll
+    // position). The other inspector pages must not inherit that file.
+    if (panelViewRef.current === 'files') {
+      filesFileRef.current = inspectorFileRef.current
+    }
+    if (view === 'files') setInspectorFile(filesFileRef.current)
+    else setInspectorFile(null)
+    if (view !== 'files') setFilesTextSearchOpen(false)
+    setPanelView(view)
+  }, [])
   /**
    * Open one tool of the side panel.
    *
@@ -719,15 +795,12 @@ export default function App() {
    */
   const openInspector = useCallback((view: ToolPanelView) => {
     setDeskPage(null)
-    setPanelView(view)
-    setInspectorFile(null)
-    if (view !== 'files') setFilesTextSearchOpen(false)
+    handlePanelViewChange(view)
     setChangesOpen(true)
-  }, [setDeskPage])
+  }, [handlePanelViewChange, setDeskPage])
   const openChanges = useCallback(() => openInspector('changes'), [openInspector])
   const openFiles = useCallback(() => openInspector('files'), [openInspector])
   const openBrowser = useCallback(() => openInspector('browser'), [openInspector])
-  const openMusic = useCallback(() => openInspector('music'), [openInspector])
   const openSwarm = useCallback(() => openInspector('swarm'), [openInspector])
   const openImages = useCallback(() => openInspector('images'), [openInspector])
   const openReview = useCallback(() => openInspector('review'), [openInspector])
@@ -810,25 +883,18 @@ export default function App() {
     () => setDeskPage(useAppStore.getState().deskPage === 'scheduled' ? null : 'scheduled'),
     [setDeskPage]
   )
+  // `Ctrl+,` toggles: a chord that could only open would leave no way back.
+  const toggleSettings = useCallback(
+    () => setDeskPage(useAppStore.getState().deskPage === 'settings' ? null : 'settings'),
+    [setDeskPage]
+  )
   const openMarketplace = useCallback(() => setDeskPage('marketplace'), [setDeskPage])
   const openScheduledTasks = useCallback(() => setDeskPage('scheduled'), [setDeskPage])
   const closeLauncher = useCallback(() => setLauncherOpen(false), [])
-  const closeSettings = useCallback(() => setSettingsOpen(false), [])
+  const closeSettings = useCallback(() => setDeskPage(null), [setDeskPage])
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), [])
   const closeSessionTree = useCallback(() => setSessionTreeOpen(false), [])
   const closeMcp = useCallback(() => setMcpOpen(false), [])
-  const handlePanelViewChange = useCallback((view: ToolPanelView) => {
-    // The Files page keeps the open file while the reader visits another page;
-    // its tree is the way back to the same preview (and the viewer its scroll
-    // position). The other inspector pages must not inherit that file.
-    if (panelViewRef.current === 'files' && view !== 'files') {
-      filesFileRef.current = inspectorFileRef.current
-    }
-    if (view === 'files') setInspectorFile(filesFileRef.current)
-    else setInspectorFile(null)
-    if (view !== 'files') setFilesTextSearchOpen(false)
-    setPanelView(view)
-  }, [])
 
   // A different project is a different Files page: an old preview is not a
   // place the reader can return to.
@@ -869,6 +935,7 @@ export default function App() {
     [updateSettings]
   )
   const togglePanelFromCorner = useCallback(() => {
+    if (useAppStore.getState().deskPage === 'settings') return
     if (changesOpen) {
       closeChanges()
       return
@@ -908,6 +975,7 @@ export default function App() {
   const launcherShell = useMemo<LauncherShell>(
     () => ({
       sidebarOpen,
+      sidebarAvailable: deskPage !== 'settings',
       toggleSidebar,
       openSettings,
       openShortcuts,
@@ -916,6 +984,7 @@ export default function App() {
       // The palette's toggles are the corner controls' own actions, so the two
       // doors cannot disagree about what "open" means.
       panelOpen: changesOpen && !panelConcealed,
+      panelAvailable: deskPage !== 'settings',
       togglePanel: togglePanelFromCorner,
       railOpen: effectiveTaskRailOpen,
       railAvailable: hasItems && !deskPage,
@@ -1063,7 +1132,7 @@ export default function App() {
     if (dev?.openSideChat) openSideChat({ mode: 'open' })
     if (dev?.openTerminal) openInspector('terminal')
     if (dev?.settings) {
-      setSettingsOpen(true)
+      setDeskPage('settings')
       return
     }
     if (dev?.openFile) {
@@ -1080,7 +1149,7 @@ export default function App() {
       setPanelView('changes')
       setChangesOpen(true)
     }
-  }, [openInspector, openSideChat])
+  }, [openInspector, openSideChat, setDeskPage])
 
   useEffect(() => {
     const dev = (window as unknown as { __piDesktopDev?: { commit?: boolean } }).__piDesktopDev
@@ -1131,11 +1200,6 @@ export default function App() {
         if (sessionTreeOpen && matches('session-tree')) {
           event.preventDefault()
           closeSessionTree()
-          return
-        }
-        if (settingsOpen && matches('open-settings')) {
-          event.preventDefault()
-          closeSettings()
           return
         }
         if (document.getElementById('conversation-search-dialog') && matches('search-chats')) {
@@ -1231,11 +1295,6 @@ export default function App() {
         openBrowser()
         return
       }
-      if (matches('open-music')) {
-        event.preventDefault()
-        openMusic()
-        return
-      }
       if (matches('open-images')) {
         event.preventDefault()
         openImages()
@@ -1251,7 +1310,7 @@ export default function App() {
         openReview()
         return
       }
-      // The two desk pages live beside the conversation, not in the panel; they
+      // The desk pages live beside the conversation, not in the panel; they
       // toggle, because a chord that could only open would leave no way back.
       if (matches('open-scheduled')) {
         event.preventDefault()
@@ -1268,6 +1327,7 @@ export default function App() {
       // it. This chord opens the sidebar and asks it for the dialog.
       if (matches('search-chats')) {
         event.preventDefault()
+        if (useAppStore.getState().deskPage === 'settings') setDeskPage(null)
         setSidebarOpen(true)
         setSidebarSearchSignal((value) => value + 1)
         return
@@ -1277,10 +1337,11 @@ export default function App() {
         window.dispatchEvent(new CustomEvent('pi:focus-composer'))
         return
       }
-      // `Ctrl+,` is the conventional chord for preferences across editors.
+      // `Ctrl+,` is the conventional chord for preferences across editors; the
+      // settings page is a page of this window, so the chord toggles it.
       if (matches('open-settings')) {
         event.preventDefault()
-        openSettings()
+        toggleSettings()
         return
       }
       // `Ctrl+Shift+L` toggles Side Chat alongside the conversation.
@@ -1372,7 +1433,7 @@ export default function App() {
           browserSeqRef.current += 1
           setBrowserUrl({ url: request.url, seq: browserSeqRef.current })
         }
-        setPanelView('browser')
+        handlePanelViewChange('browser')
         setChangesOpen(true)
         return
       }
@@ -1382,19 +1443,22 @@ export default function App() {
           imageSeqRef.current += 1
           setImageRequest({ path: request.image, seq: imageSeqRef.current })
         }
-        setPanelView('images')
+        handlePanelViewChange('images')
         setChangesOpen(true)
         return
       }
-      if (request?.tab === 'music') {
-        setPanelView('music')
-        setChangesOpen(true)
-        return
+      const targetTab =
+        request?.tab === 'files' ? 'files' : request?.tab === 'review' ? 'review' : 'changes'
+      if (panelViewRef.current === 'files' && targetTab !== 'files') {
+        filesFileRef.current = inspectorFileRef.current
       }
-      setPanelView(request?.tab === 'files' ? 'files' : 'changes')
-      // A request without a file means the changes list; keeping the previous
+      setPanelView(targetTab)
+      // A request without a file means the list/empty state; keeping the previous
       // preview would leave the panel showing that file instead of the list.
-      setInspectorFile(request?.file ? { path: request.file, line: request.line } : null)
+      const nextFile = request?.file ? { path: request.file, line: request.line } : null
+      if (targetTab === 'files') filesFileRef.current = nextFile
+      setInspectorFile(nextFile)
+      if (targetTab !== 'files') setFilesTextSearchOpen(false)
       setChangesOpen(true)
     }
     window.addEventListener('pi:open-inspector', onOpenInspector)
@@ -1464,7 +1528,6 @@ export default function App() {
     openChanges,
     openFiles,
     openBrowser,
-    openMusic,
     openImages,
     openSwarm,
     openReview,
@@ -1480,13 +1543,13 @@ export default function App() {
     toggleTerminal,
     openSideChat,
     toggleSideChat,
+    handlePanelViewChange,
     setDeskPage,
     shortcutsOpen,
     sessionTreeOpen,
-    settingsOpen,
+    toggleSettings,
     closeShortcuts,
-    closeSessionTree,
-    closeSettings
+    closeSessionTree
   ])
 
   // Forwarded app-level toggles from a focused `<webview>` guest.
@@ -1499,7 +1562,7 @@ export default function App() {
       } else if (action === 'open-settings') {
         openSettings()
       } else if (action === 'toggle-sidebar') {
-        toggleSidebar()
+        if (useAppStore.getState().deskPage !== 'settings') toggleSidebar()
       }
     })
     return () => offBrowserShortcut?.()
@@ -1526,10 +1589,13 @@ export default function App() {
           openSettings()
           break
         case 'toggle-sidebar':
-          toggleSidebar()
+          if (useAppStore.getState().deskPage !== 'settings') toggleSidebar()
+          break
+        case 'toggle-tools-panel':
+          if (useAppStore.getState().deskPage !== 'settings') togglePanelFromCorner()
           break
         case 'toggle-task-panel':
-          toggleTaskPanel()
+          if (useAppStore.getState().deskPage !== 'settings') toggleTaskPanel()
           break
         case 'toggle-side-chat':
           toggleSideChat()
@@ -1537,14 +1603,29 @@ export default function App() {
         case 'open-changes':
           openChanges()
           break
+        case 'open-review':
+          openReview()
+          break
         case 'open-files':
           openFiles()
           break
         case 'open-browser':
           openBrowser()
           break
+        case 'open-images':
+          openImages()
+          break
+        case 'open-swarm':
+          openSwarm()
+          break
         case 'toggle-terminal':
           toggleTerminal()
+          break
+        case 'open-scheduled':
+          openScheduledTasks()
+          break
+        case 'open-marketplace':
+          openMarketplace()
           break
         case 'session-tree':
           if (useAppStore.getState().items.length > 0) handleOpenSessionTree()
@@ -1581,12 +1662,18 @@ export default function App() {
     handleExportMarkdown,
     openSettings,
     toggleSidebar,
+    togglePanelFromCorner,
     toggleTaskPanel,
     toggleSideChat,
     openChanges,
+    openReview,
     openFiles,
     openBrowser,
+    openImages,
+    openSwarm,
     toggleTerminal,
+    openScheduledTasks,
+    openMarketplace,
     handleOpenSessionTree,
     searchConversation,
     handleCompact,
@@ -1610,6 +1697,7 @@ export default function App() {
       data-drawer={panelMounted && !panelConcealed ? 'open' : 'closed'}
       data-inspector={inspectorOverlay ? 'overlay' : 'docked'}
       data-empty={showThread ? 'false' : 'true'}
+      data-desk={deskPage ?? undefined}
       style={
         {
           '--drawer-w': `${drawerWidth}px`,
@@ -1622,6 +1710,7 @@ export default function App() {
         sidebarOpen={sidebarOpen}
         taskRailOpen={effectiveTaskRailOpen}
         toolsPanelOpen={changesOpen && !panelConcealed}
+        settingsOpen={deskPage === 'settings'}
         hasItems={hasItems}
         canCompact={hasItems && status.phase === 'ready' && !isCompacting}
         onToggleSidebar={toggleSidebar}
@@ -1639,7 +1728,6 @@ export default function App() {
         onOpenSwarm={openSwarm}
         onOpenScheduledTasks={openScheduledTasks}
         onOpenMarketplace={openMarketplace}
-        onOpenMusic={openMusic}
         onToggleSideChat={toggleSideChat}
         onToggleTerminal={toggleTerminal}
         onOpenSessionTree={handleOpenSessionTree}
@@ -1654,6 +1742,10 @@ export default function App() {
       {/* A crash in one region must not blank the window: each shell region has
           its own boundary, so the rest of the app stays usable and the failure
           is a row with a Retry, not a dead screen. */}
+      {/* Settings is the whole window: it carries its own section list in place
+          of the sidebar, so the shell's left column and the tools panel are not
+          drawn at all while it is up. */}
+      {deskPage === 'settings' ? null : (
       <ErrorBoundary scope="Sidebar" inline>
         <Sidebar
           onOpenSettings={openGeneralSettings}
@@ -1666,23 +1758,23 @@ export default function App() {
           onResizeEnd={handleSidebarResizeEnd}
         />
       </ErrorBoundary>
+      )}
 
       <main className="main">
         <div className="titlebar drag-region">
           <div className="titlebar__identity">
             {deskPage ? null : !showThread ? null : subagentSelection ? (
               // One child is open in the stage: the conversation is the index,
-              // and pressing its name returns to the thread. The child itself
-              // is the second level and has no action of its own here.
+              // and its printed name is the way back. The name carries no back
+              // arrow — pressing the title returns to the thread.
               <nav className="titlebar__crumbs no-drag" aria-label={t('Conversation')}>
                 <button
                   type="button"
-                  className="titlebar__crumb-back"
+                  className="titlebar__crumb-parent"
                   onClick={closeSubagentView}
                   title={t('Back to conversation')}
                   aria-label={t('Back to conversation')}
                 >
-                  <ArrowLeft size={14} aria-hidden="true" />
                   <span className="titlebar__title-text">{title}</span>
                 </button>
                 {subagentTask ? (
@@ -1811,7 +1903,8 @@ export default function App() {
             {!deskPage && hasItems ? (
               <button
                 type="button"
-                className="icon-btn"
+                className="icon-btn titlebar__task"
+                data-active={effectiveTaskRailOpen}
                 aria-label={effectiveTaskRailOpen ? t('Hide task status') : t('Show task status')}
                 title={withChord(
                   effectiveTaskRailOpen ? t('Hide task status') : t('Show task status'),
@@ -1820,7 +1913,7 @@ export default function App() {
                 aria-pressed={effectiveTaskRailOpen}
                 onClick={toggleTaskPanel}
               >
-                <ListTodo size={16} strokeWidth={1.6} aria-hidden="true" />
+                <BookText size={16} strokeWidth={1.6} aria-hidden="true" />
               </button>
             ) : null}
             </div>
@@ -1840,8 +1933,10 @@ export default function App() {
               <Suspense fallback={<FeatureLoading />}>
                 {deskPage === 'marketplace' ? (
                   <Marketplace />
-                ) : (
+                ) : deskPage === 'scheduled' ? (
                   <ScheduledTasksDialog />
+                ) : (
+                  <SettingsScreen initialPage={settingsPage} onClose={closeSettings} />
                 )}
               </Suspense>
             </div>
@@ -1903,7 +1998,7 @@ export default function App() {
         </div>
       </main>
 
-      {panelMounted ? (
+      {panelMounted && deskPage !== 'settings' ? (
         <>
           {inspectorOverlay && !panelConcealed ? (
             <button
@@ -1947,8 +2042,6 @@ export default function App() {
                 <ImageViewer request={imageRequest} />
               ) : panelView === 'swarm' ? (
                 <SwarmPanel />
-              ) : panelView === 'music' ? (
-                <MusicPanel />
               ) : panelView === 'files' || panelView === 'changes' || panelView === 'review' ? (
                 <InspectorPanel
                   embedded
@@ -2051,14 +2144,6 @@ export default function App() {
           </button>
         </div>
       )}
-      {settingsOpen ? (
-        <Suspense fallback={<OverlayLoading />}>
-          <SettingsDialog
-            initialPage={settingsPage}
-            onClose={closeSettings}
-          />
-        </Suspense>
-      ) : null}
       {shortcutsOpen ? (
         <Suspense fallback={<OverlayLoading />}>
           <ShortcutsDialog onClose={closeShortcuts} />
@@ -2086,6 +2171,11 @@ export default function App() {
             project={projectDialog.project}
             onClose={closeProjectDialog}
           />
+        </Suspense>
+      ) : null}
+      {trustPrompt ? (
+        <Suspense fallback={<OverlayLoading />}>
+          <ProjectTrustDialog />
         </Suspense>
       ) : null}
       {hasActiveUiRequest || extensionDialogMounted ? (

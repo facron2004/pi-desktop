@@ -25,3 +25,21 @@ export function nextWorktreeBranch(current: string | undefined, taken: Iterable<
 export function conversationStarted(items: readonly { kind: string }[]): boolean {
   return items.some((item) => item.kind === 'user' || item.kind === 'assistant')
 }
+
+/**
+ * True when a conversation has something to show before its first item exists.
+ *
+ * The prompt a reader sends leaves the composer before Pi echoes it back, and a
+ * cold process takes seconds: the view has no items yet, and the shell drew the
+ * welcome screen for that whole window — the greeting a brand new chat shows.
+ * The reader had just sent a message and was looking at a new chat again, with
+ * the prompt, the wait row and the failure banners all out of sight. A run that
+ * is opening (or the failure that ended one) is a conversation on screen, not a
+ * new chat.
+ */
+export function conversationOpening(
+  thread: { isStreaming?: boolean; run?: { settled?: boolean }; error?: string } | undefined
+): boolean {
+  if (!thread) return false
+  return Boolean(thread.isStreaming) || thread.run?.settled === false || Boolean(thread.error)
+}

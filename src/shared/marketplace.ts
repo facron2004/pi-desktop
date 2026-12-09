@@ -201,11 +201,26 @@ export function filterMarketplaceEntries(
   })
 }
 
-/** Categories that actually have entries of the given kind, in display order. */
+/**
+ * Categories that actually have entries of the given kind, in display order.
+ *
+ * The preferred order is the shop's own vocabulary; a live catalog can name a
+ * category that order does not know yet, and dropping it would hide those
+ * packages behind no chip at all. Unknown categories follow, ordered by how
+ * many entries carry them.
+ */
 export function marketplaceCategories(entries: MarketplaceEntry[], kind: MarketplaceKind): string[] {
   const preferred = ['全部', '效率', '上下文', '多代理', 'MCP', '模型', '界面', '安全', '开发', '研究', '其他']
-  const present = new Set(entries.filter((entry) => entry.kind === kind).map((entry) => entry.category))
-  return preferred.filter((category) => category === '全部' || present.has(category))
+  const counts = new Map<string, number>()
+  for (const entry of entries) {
+    if (entry.kind !== kind || !entry.category) continue
+    counts.set(entry.category, (counts.get(entry.category) ?? 0) + 1)
+  }
+  const known = preferred.filter((category) => category === '全部' || counts.has(category))
+  const extras = [...counts.keys()]
+    .filter((category) => !preferred.includes(category))
+    .sort((left, right) => (counts.get(right) ?? 0) - (counts.get(left) ?? 0) || collator.compare(left, right))
+  return [...known, ...extras]
 }
 
 /** Compact star label used on cards: 1.2k, 18.4k. */

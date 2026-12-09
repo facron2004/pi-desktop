@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { listBackgroundCommands, listDeliverables, listSubagentTasks, summariseDiff } from '../src/renderer/src/lib/task-panel'
 import { extractPlan } from '../src/renderer/src/lib/plan'
+import { subagentTaskTool } from '../src/renderer/src/lib/subagents'
 import { isImageName } from '../src/renderer/src/lib/files'
 import type { GitStatus } from '../src/shared/types'
 import type { AssistantItem, ToolItem } from '../src/renderer/src/lib/thread'
@@ -253,6 +254,75 @@ test('extractPlan keeps stable object identity across prose deltas and the subag
   assert.match(subagentStage, /findSubagentTask\(/)
   assert.match(subagentStage, /subagentTaskTool\(/)
   assert.equal(/useAppStore\(\s*\(?state\)?\s*=>\s*state\.threads\s*\)/.test(subagentStage), false)
+})
+
+test('subagentTaskTool and SubagentStage expose loading/failure/retry state and survive rekey for truncated transcripts', () => {
+  const truncatedTool = tool({
+    id: 'sub-trunc',
+    toolName: 'subagent',
+    args: { task: 'Audit UX' },
+    status: 'ok',
+    detailsTruncated: true,
+    resultTruncated: true,
+    resultLoading: true,
+    resultLoadFailed: false
+  })
+  assert.deepEqual(subagentTaskTool([truncatedTool], 'sub-trunc:0'), {
+    toolCallId: 'sub-trunc',
+    detailsTruncated: true,
+    resultTruncated: true,
+    resultLoading: true,
+    resultLoadFailed: false
+  })
+
+  const failedTool = { ...truncatedTool, resultLoading: false, resultLoadFailed: true }
+  assert.equal(subagentTaskTool([failedTool], 'sub-trunc:0')?.resultLoadFailed, true)
+
+  const stage = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/SubagentStage.tsx'), 'utf8')
+  assert.match(stage, /const direct = state\.threads\[selection\.sessionKey\]\?\.items[\s\S]{0,160}?return state\.items/)
+  assert.match(stage, /transcriptLoad=\{transcriptLoad\}/)
+  assert.match(stage, /loadToolOutput\(targetSessionKey, parentToolCallId, \{ retry: true \}\)/)
+
+  const conv = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/SubagentConversation.tsx'), 'utf8')
+  assert.match(conv, /transcriptLoad\?\.loading[\s\S]{0,160}?t\('Loading the full output…'\)/)
+  assert.match(conv, /transcriptLoad\?\.failed[\s\S]{0,240}?t\('The full output could not be loaded\.'\)[\s\S]{0,240}?t\('Try again'\)/)
+  assert.match(conv, /!task\.errorMessage && !transcriptLoad\?\.loading && !transcriptLoad\?\.failed/)
+})
+
+test('the background list keeps every command the conversation ran, with its ending', () => {
+  const items: ToolItem[] = [
+    // A finished command stays in the list, wearing how it ended.
+    tool({ id: 'a', toolName: 'bash', status: 'ok', args: { command: 'pnpm test' }, startedAt: 10 }),
+    tool({ id: 'b', toolName: 'powershell', status: 'error', args: { command: 'pnpm build' }, startedAt: 20 }),
+    tool({ id: 'c', toolName: 'bash', status: 'aborted', args: { command: 'npm run dev' }, startedAt: 30 }),
+    // A live one waits out the grace, so a two-second command never flashes.
+    tool({ id: 'd', toolName: 'bash', status: 'running', args: { command: 'npm run watch' }, startedAt: 40 }),
+    // A call that never ran is not a task the conversation used.
+    tool({ id: 'e', toolName: 'bash', status: 'proposed', args: { command: 'rm -rf build' } }),
+    // Reading a file is not a background task.
+    tool({ id: 'f', toolName: 'read', status: 'ok', args: { path: 'src/app.ts' } })
+  ]
+  const commands = listBackgroundCommands(items)
+  assert.deepEqual(commands.map((entry) => entry.id), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(commands.map((entry) => entry.status), ['ok', 'error', 'aborted', 'running'])
+  // Finished rows are due at once; the live row keeps the 2 s grace.
+  assert.deepEqual(commands.map((entry) => entry.visibleAt), [0, 0, 0, 2_040])
+})
+
+test('the rail draws the command state instead of a live-only dot', () => {
+  const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  assert.match(
+    panel,
+    /<li key=\{id\} className="task-panel__task" data-status=\{status\}>/,
+    'a background row does not wear its own state'
+  )
+  assert.doesNotMatch(panel, /data-status="running"/, 'a finished command still wears the live state')
+  assert.match(panel, /className="task-panel__task-state"/, 'a finished command has no mark')
+  assert.match(
+    panel,
+    /const BACKGROUND_COMMAND_LABEL: Record<BackgroundCommand\['status'\], string>/,
+    'the states have no words'
+  )
 })
 
 test('the background list scrolls inside a bounded window and follows the newest row', () => {

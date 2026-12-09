@@ -43,11 +43,27 @@ export function ProjectIconPicker({
   const [tint, setTint] = useState<ProjectIconColor>(projectIconColor(color))
   const [roving, setRoving] = useState<number | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const colorsRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const entries = useMemo(() => searchProjectIcons(query).slice(0, PAGE), [query])
   useEffect(() => setRoving(null), [query])
   const selected = entries.findIndex((entry) => entry.emoji === icon)
   const tabbable = roving !== null && roving < entries.length ? roving : Math.max(0, selected)
+
+  const focusColorSwatch = () => {
+    const swatches = [
+      ...(colorsRef.current?.querySelectorAll<HTMLButtonElement>('.project-icon-picker__color') ?? [])
+    ]
+    const current = swatches.find((button) => button.getAttribute('aria-pressed') === 'true')
+    ;(current ?? swatches[0])?.focus()
+  }
+
+  const focusGridOption = () => {
+    const active =
+      gridRef.current?.querySelector<HTMLElement>('.project-icon-picker__option[tabindex="0"]') ??
+      gridRef.current?.querySelector<HTMLElement>('.project-icon-picker__option')
+    active?.focus()
+  }
 
   return (
     <div className="project-icon-picker" role="dialog" aria-label={t('Change project icon')}>
@@ -58,16 +74,22 @@ export function ProjectIconPicker({
             ref={searchRef}
             value={query}
             autoFocus
+            data-escape-clears=""
             placeholder={t('Search emoji')}
             aria-label={t('Search emoji')}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
+              if (event.key === 'Escape' && query) {
+                event.preventDefault()
+                event.stopPropagation()
+                setQuery('')
+                return
+              }
               if (event.key !== 'ArrowDown') return
-              const first = gridRef.current?.querySelector<HTMLElement>('.project-icon-picker__option')
-              if (!first) return
               event.preventDefault()
               event.stopPropagation()
-              first.focus()
+              focusGridOption()
             }}
           />
         </div>
@@ -79,6 +101,14 @@ export function ProjectIconPicker({
             setTint(DEFAULT_PROJECT_ICON_COLOR)
             onReset()
           }}
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey) return
+            if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'Home'].includes(event.key)) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.key === 'ArrowLeft' || event.key === 'Home') searchRef.current?.focus()
+            else if (event.key === 'ArrowDown') focusColorSwatch()
+          }}
         >
           <RotateCcw size={12} />
           <span>{t('Reset')}</span>
@@ -86,9 +116,41 @@ export function ProjectIconPicker({
       </div>
 
       <div
+        ref={colorsRef}
         className="project-icon-picker__colors"
         role="group"
         aria-label={t('Icon colour')}
+        onKeyDown={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey) return
+          const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']
+          if (!keys.includes(event.key)) return
+          const target = event.target
+          if (!(target instanceof HTMLButtonElement) || !target.matches('.project-icon-picker__color')) return
+          const swatches = [
+            ...(colorsRef.current?.querySelectorAll<HTMLButtonElement>('.project-icon-picker__color') ?? [])
+          ]
+          const index = swatches.indexOf(target)
+          if (index < 0) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.key === 'ArrowUp') {
+            searchRef.current?.focus()
+            return
+          }
+          if (event.key === 'ArrowDown') {
+            focusGridOption()
+            return
+          }
+          const next =
+            event.key === 'Home'
+              ? 0
+              : event.key === 'End'
+                ? swatches.length - 1
+                : event.key === 'ArrowLeft'
+                  ? Math.max(0, index - 1)
+                  : Math.min(swatches.length - 1, index + 1)
+          swatches[next]?.focus()
+        }}
       >
         {PROJECT_ICON_COLORS.map((name) => (
           <button

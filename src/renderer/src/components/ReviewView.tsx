@@ -24,7 +24,7 @@ import {
 import type { GitFileDiff, GitFileStatus, GitStatus } from '@shared/types'
 import { buildWorkingTreeDiff, CONTEXT_LINES, type DiffBlock, type DiffRow } from '../lib/diff-fold'
 import { relativePath, resolveAgainst } from '../lib/path'
-import { useAppStore } from '../store/useAppStore'
+import { PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -149,9 +149,9 @@ export function ReviewView({
     [selectionScope]
   )
 
-  // The panel is opened when the user wants to review, so it reads git then.
+  // The panel is opened when the user wants to review, so it reads git unless a fresh reading just landed.
   useEffect(() => {
-    if (active) void refreshGit()
+    if (active) void refreshGit({ maxAgeMs: PROJECT_GIT_FRESH_MS })
   }, [active, refreshGit, workspace?.path])
 
   const files = git?.files ?? NO_FILES

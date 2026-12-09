@@ -63,3 +63,73 @@ export function useAskDockHost(surface: AskDockSurface): HTMLElement | null {
     () => null
   )
 }
+
+/**
+ * Whether a question docks on the composer, and why not when it does not.
+ *
+ * A question is answered from the box it is about, so it docks on that box
+ * instead of dimming the window. Everything else keeps the modal: an approval
+ * or a plan review is about the app rather than one input, a question from
+ * another conversation is not about what is on screen, and a second waiting
+ * conversation is the modal's own switcher.
+ *
+ * **A conversation is its identity, not its key.** A draft is promoted to its
+ * session file while it runs (`rekeyThread` aliases the two), and a question
+ * that arrived before the promotion keeps the old key on its request — so the
+ * same conversation showed up twice in the pending list, and its own question
+ * fell back to a modal over the whole window. `resolve` folds those keys onto
+ * one conversation before anything is counted.
+ */
+export type AskDockReason =
+  | 'docked'
+  | 'no-slot'
+  | 'covered'
+  | 'method'
+  | 'approval'
+  | 'other-conversation'
+  | 'queue'
+
+export interface AskDockInput {
+  /** The composer's slot is on screen. */
+  hasHost: boolean
+  /** The conversation column is covered (a maximized panel, the floating inspector). */
+  covered: boolean
+  /** The request's method; only a plain `select` is a question about the box. */
+  method?: string
+  approval?: unknown
+  /** The conversation the card would answer in, and the one on screen. */
+  targetKey?: string
+  activeKey?: string
+  /** A side-chat target is on screen only while the side panel is open. */
+  targetIsSide?: boolean
+  sideChatOpen?: boolean
+  /** The side chat's main conversation, when the target is a side session. */
+  targetParentKey?: string
+  /** Every conversation with a waiting request, by whatever key it is filed under. */
+  pendingKeys: readonly string[]
+  /** Resolves a thread key to the conversation it belongs to (draft -> file). */
+  resolve?: (key: string) => string
+}
+
+export function askDockDecision(input: AskDockInput): { docked: boolean; reason: AskDockReason } {
+  const resolve = input.resolve ?? ((key: string) => key)
+  const same = (a?: string, b?: string): boolean =>
+    Boolean(a && b && (a === b || resolve(a) === resolve(b)))
+  const otherConversation = input.targetIsSide
+    ? Boolean(!input.sideChatOpen || (input.targetParentKey && !same(input.targetParentKey, input.activeKey)))
+    : Boolean(input.targetKey && !same(input.targetKey, input.activeKey))
+  const waiting = new Set(
+    input.pendingKeys
+      .filter((key) => !same(key, input.activeKey) && !same(key, input.targetKey))
+      .map((key) => resolve(key))
+  )
+  // The active conversation's own question docks even when it is filed under an
+  // earlier key; only another conversation's waiting question needs the switcher.
+  if (!input.hasHost) return { docked: false, reason: 'no-slot' }
+  if (input.covered) return { docked: false, reason: 'covered' }
+  if (input.method !== 'select') return { docked: false, reason: 'method' }
+  if (input.approval) return { docked: false, reason: 'approval' }
+  if (otherConversation) return { docked: false, reason: 'other-conversation' }
+  if (waiting.size > 0) return { docked: false, reason: 'queue' }
+  return { docked: true, reason: 'docked' }
+}

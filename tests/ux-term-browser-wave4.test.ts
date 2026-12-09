@@ -146,6 +146,18 @@ test('BrowserView defers initial load, retries failure.url, guards Escape, stops
   assert.match(css, /\.browser-pane\s*\{[\s\S]*?position:\s*relative;/)
 })
 
+test('BrowserView resets stale navigation state across request/remount and shows loading hint before first paint', () => {
+  const tsx = read('src/renderer/src/components/BrowserView.tsx')
+  const css = read('src/renderer/src/styles/browser-and-images.css')
+
+  assert.match(tsx, /setLoaded\(''\)\s*setCanBack\(false\)\s*setCanForward\(false\)\s*setLoading\(true\)/)
+  assert.match(
+    tsx,
+    /!loaded && !failure \? \(\s*loading \?[\s\S]{0,180}?browser-pane__hint--loading[\s\S]{0,180}?t\('Loading…'\)[\s\S]{0,220}?browser-pane__hint[\s\S]{0,120}?Type an address above to open a page\./
+  )
+  assert.match(css, /\.browser-pane__hint--loading/)
+})
+
 /* ------------------------------------------------------------------ *
  * ImageViewer: pan, wheel zoom, Copy image, fallback meta, spinner,
  * SVG & saveCopy guards, and narrow-width wrap

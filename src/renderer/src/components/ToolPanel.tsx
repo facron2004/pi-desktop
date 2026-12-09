@@ -4,7 +4,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -18,7 +17,6 @@ import {
   Maximize2,
   MessagesSquare,
   Minimize2,
-  Music,
   Network,
   Plus,
   SquareTerminal,
@@ -27,7 +25,6 @@ import {
 import { useAppStore } from '../store/useAppStore'
 import { formatPlatformShortcut, keysFor, withChordHint, type ShortcutId } from '../lib/shortcuts'
 import { useT } from '../lib/i18n'
-import { getMusicSnapshot, subscribeMusic } from '../lib/music-player'
 import { adjacentTabId, tabIndexAfterClose } from '../lib/tab-focus'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -39,7 +36,7 @@ import { Popover } from './Popover'
  * The pages follow MCode's workspace panel: the header is a strip of
  * fixed-width page tabs, and `+` creates a new "start from here" tab.
  */
-export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'music' | 'start'
+export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'start'
 
 interface ToolTab {
   id: string
@@ -71,8 +68,7 @@ const TABS: {
     icon: GitCompare
   },
   { view: 'swarm', label: 'Swarm', description: 'The worker team of this conversation', icon: Network },
-  { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images },
-  { view: 'music', label: 'Music', description: 'Play music from a folder on this computer', icon: Music }
+  { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images }
 ]
 
 const TAB_BY_VIEW = new Map(TABS.map((entry) => [entry.view, entry]))
@@ -84,7 +80,6 @@ const PAGE_SHORTCUT: Partial<Record<Exclude<ToolPanelView, 'start'>, ShortcutId>
   browser: 'open-browser',
   changes: 'open-changes',
   review: 'open-review',
-  music: 'open-music',
   images: 'open-images',
   swarm: 'open-swarm'
 }
@@ -142,13 +137,6 @@ export const ToolPanel = memo(function ToolPanel({
     return id ? withChordHint(text, id, shortcutBindings) : text
   }
   const panelRef = useRef<HTMLElement>(null)
-  // One fact, so a playing track does not re-render the panel four times a
-  // second: the selector returns a boolean that stays equal between ticks.
-  const musicPlaying = useSyncExternalStore(
-    subscribeMusic,
-    () => getMusicSnapshot().playing && Boolean(getMusicSnapshot().currentPath),
-    () => false
-  )
   // The overlay keeps the focus trap but not Escape: a find box inside the
   // panel owns that key. The panel's own handler below closes it otherwise.
   // Focus the dialog container rather than the first focusable descendant,
@@ -574,7 +562,6 @@ export const ToolPanel = memo(function ToolPanel({
           {tabs.map((tab) => {
             const meta = tab.view ? TAB_BY_VIEW.get(tab.view) : null
             const Icon = meta?.icon ?? Plus
-            const live = tab.view === 'music' && musicPlaying
             return (
               <div
                 className="tool-panel__tab-shell"
@@ -612,15 +599,12 @@ export const ToolPanel = memo(function ToolPanel({
                   tabIndex={tab.id === active ? 0 : -1}
                   className="tool-panel__tab"
                   data-active={tab.id === active || undefined}
-                  data-playing={live || undefined}
                   title={tabTitle(tab.view, t(meta?.description ?? 'New tab'))}
-                  aria-label={live ? `${t(meta?.label ?? 'Music')} — ${t('playing')}` : undefined}
                   onClick={() => selectTab(tab)}
                   onKeyDown={(event) => handleTabKeyDown(event, tab)}
                 >
                   <Icon size={18} strokeWidth={1.7} />
                   <span className="tool-panel__tab-label">{t(meta?.label ?? 'New tab')}</span>
-                  {live ? <span className="tool-panel__tab-live" aria-hidden="true" /> : null}
                 </button>
                 <button
                   type="button"
@@ -667,48 +651,18 @@ export const ToolPanel = memo(function ToolPanel({
             )}
           >
             {(close) => (
-              <div className="tool-tabs-menu" role="menu" aria-label={t('All open pages')}>
-                <div className="tool-tabs-menu__heading">{t('All open pages')}</div>
-                {tabs.map((tab) => {
-                  const meta = tab.view ? TAB_BY_VIEW.get(tab.view) : null
-                  const Icon = meta?.icon ?? Plus
-                  return (
-                    <div
-                      key={tab.id}
-                      className="tool-tabs-menu__row"
-                      data-selected={tab.id === active || undefined}
-                      role="menuitemradio"
-                      aria-checked={tab.id === active}
-                      tabIndex={0}
-                      onClick={() => {
-                        close()
-                        selectTab(tab)
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key !== 'Enter' && event.key !== ' ') return
-                        event.preventDefault()
-                        close()
-                        selectTab(tab)
-                      }}
-                    >
-                      <Icon size={18} strokeWidth={1.6} />
-                      <span className="tool-tabs-menu__label">{t(meta?.label ?? 'New tab')}</span>
-                      <button
-                        type="button"
-                        className="tool-tabs-menu__close"
-                        aria-label={`${t('Close tab')}: ${t(meta?.label ?? 'New tab')}`}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          closeTab(tab)
-                          close()
-                        }}
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
+              <ToolTabsMenu
+                tabs={tabs}
+                active={active}
+                onSelect={(tab) => {
+                  close()
+                  selectTab(tab)
+                }}
+                onClose={(tab) => {
+                  closeTab(tab)
+                  close()
+                }}
+              />
             )}
           </Popover>
         ) : null}
@@ -812,6 +766,118 @@ export const ToolPanel = memo(function ToolPanel({
     </aside>
   )
 })
+
+/** Overflow page menu with separate radio-item and close buttons plus arrow navigation. */
+function ToolTabsMenu({
+  tabs,
+  active,
+  onSelect,
+  onClose
+}: {
+  tabs: readonly ToolTab[]
+  active: string | null
+  onSelect: (tab: ToolTab) => void
+  onClose: (tab: ToolTab) => void
+}) {
+  const t = useT()
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const menu = menuRef.current
+    if (!menu) return
+    const target =
+      menu.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]') ??
+      menu.querySelector<HTMLElement>('[role="menuitemradio"]')
+    target?.focus({ preventScroll: true })
+  }, [])
+
+  return (
+    <div
+      ref={menuRef}
+      className="tool-tabs-menu"
+      role="menu"
+      aria-label={t('All open pages')}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Delete', 'Backspace'].includes(event.key)) {
+          return
+        }
+        const radios = Array.from(
+          event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not(:disabled)')
+        )
+        if (radios.length === 0) return
+        const activeEl = document.activeElement
+        const currentRadio =
+          activeEl instanceof HTMLElement
+            ? (activeEl.matches('[role="menuitemradio"]')
+                ? activeEl
+                : activeEl.closest('.tool-tabs-menu__row')?.querySelector<HTMLElement>('[role="menuitemradio"]') ?? null)
+            : null
+        const index = currentRadio ? radios.indexOf(currentRadio) : -1
+        if (event.key === 'Delete' || event.key === 'Backspace') {
+          if (index < 0) return
+          const targetTab = tabs[index]
+          if (!targetTab) return
+          event.preventDefault()
+          event.stopPropagation()
+          onClose(targetTab)
+          return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        const next =
+          event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? radios.length - 1
+              : event.key === 'ArrowDown'
+                ? (index + 1) % radios.length
+                : index <= 0
+                  ? radios.length - 1
+                  : index - 1
+        radios[next]?.focus()
+      }}
+    >
+      <div className="tool-tabs-menu__heading">{t('All open pages')}</div>
+      {tabs.map((tab) => {
+        const meta = tab.view ? TAB_BY_VIEW.get(tab.view) : null
+        const Icon = meta?.icon ?? Plus
+        const label = t(meta?.label ?? 'New tab')
+        const selected = tab.id === active
+        return (
+          <div
+            key={tab.id}
+            className="tool-tabs-menu__row"
+            data-selected={selected || undefined}
+          >
+            <button
+              type="button"
+              className="tool-tabs-menu__main"
+              role="menuitemradio"
+              aria-checked={selected}
+              onClick={() => onSelect(tab)}
+            >
+              <Icon size={18} strokeWidth={1.6} />
+              <span className="tool-tabs-menu__label">{label}</span>
+            </button>
+            <button
+              type="button"
+              className="tool-tabs-menu__close"
+              aria-label={`${t('Close tab')}: ${label}`}
+              title={`${t('Close tab')}: ${label}`}
+              onClick={(event) => {
+                event.stopPropagation()
+                onClose(tab)
+              }}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
 
 /** The panel's home page: the tools start from here, as cards. */
 function ToolStart({ onOpen }: { onOpen: (view: Exclude<ToolPanelView, 'start'>) => void }) {

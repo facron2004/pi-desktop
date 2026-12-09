@@ -3,36 +3,31 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
-  Copy,
   Download,
-  ExternalLink,
-  FileText,
   GitBranch,
   Loader2,
   Package,
-  Palette,
   Plus,
   RefreshCw,
   Search,
   Settings2,
   ShieldAlert,
   Sparkles,
-  UserRound,
   X
 } from 'lucide-react'
 import type { AppLanguage } from '@shared/types'
 import type {
   MarketplaceEntry,
   MarketplaceKind,
-  MarketplaceSnapshot,
-  MarketplaceSort
+  MarketplaceSnapshot
 } from '@shared/marketplace'
-import { formatDownloads, marketplaceEntryKeys } from '@shared/marketplace'
+import { formatDownloads, marketplaceCategories, marketplaceEntryKeys } from '@shared/marketplace'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
 import { describeMarketplaceError } from '../lib/marketplace-error'
 import { useNow } from '../hooks/useNow'
+import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Popover } from './Popover'
@@ -84,12 +79,6 @@ interface ToastState {
   openPath?: string
 }
 
-const SORT_OPTIONS: { value: MarketplaceSort; label: string }[] = [
-  { value: 'downloads', label: 'Most downloaded' },
-  { value: 'updated', label: 'Recently updated' },
-  { value: 'name', label: 'Name' }
-]
-
 const EMPTY_SNAPSHOT: MarketplaceSnapshot = {
   generatedAt: new Date(0).toISOString(),
   source: 'pi',
@@ -97,21 +86,36 @@ const EMPTY_SNAPSHOT: MarketplaceSnapshot = {
   entries: []
 }
 
-const KIND_ICONS: Record<MarketplaceKind, typeof Package> = {
-  plugin: Package,
-  skill: Sparkles,
-  theme: Palette,
-  prompt: FileText
-}
+/**
+ * The shop's two sections. Themes and prompt templates are Pi resources too,
+ * but this page is a store for things you *install*: a theme or a prompt is a
+ * file the agent reads, not a package the page manages.
+ */
+const MARKETPLACE_TABS: { kind: MarketplaceKind; label: string; icon: typeof Package }[] = [
+  { kind: 'plugin', label: 'Plugins', icon: Package },
+  { kind: 'skill', label: 'Skills', icon: Sparkles }
+]
 
-const KIND_LABELS: Record<MarketplaceKind, string> = {
-  plugin: 'Plugins',
+/**
+ * The live catalog's category values are `extension`, `package`, … — data
+ * words, not labels. A known one gets a reading; an unknown one shows as the
+ * catalog wrote it, because a chip row must never hide a category.
+ */
+const CATEGORY_LABELS: Record<string, string> = {
+  extension: 'Extensions',
+  package: 'Packages',
   skill: 'Skills',
   theme: 'Themes',
   prompt: 'Prompt templates'
 }
 
 const PAGE_SIZE = 50
+
+/**
+ * The "All" chip. `marketplaceCategories` always puts it first and no catalog
+ * entry carries it as its own category, so it is the sentinel for "no filter".
+ */
+const ALL_CATEGORY = '全部'
 
 function errorMessage(cause: unknown): string {
   return errorText(cause)
@@ -228,17 +232,13 @@ function MarketplaceAvatar({ entry }: { entry: MarketplaceEntry }) {
 function MarketplaceSkeleton() {
   return (
     <div className="marketplace-card marketplace-card--skeleton" aria-hidden="true">
-      <div className="marketplace-skeleton__head">
-        <span className="marketplace-skeleton__sigil" />
-        <span className="marketplace-skeleton__lines">
-          <span className="marketplace-skeleton__line marketplace-skeleton__line--title" />
-          <span className="marketplace-skeleton__line marketplace-skeleton__line--repo" />
-        </span>
-      </div>
-      <span className="marketplace-skeleton__line" />
-      <span className="marketplace-skeleton__line" />
-      <span className="marketplace-skeleton__line marketplace-skeleton__line--short" />
-      <span className="marketplace-skeleton__line marketplace-skeleton__line--command" />
+      <span className="marketplace-skeleton__sigil" />
+      <span className="marketplace-skeleton__lines">
+        <span className="marketplace-skeleton__line marketplace-skeleton__line--title" />
+        <span className="marketplace-skeleton__line marketplace-skeleton__line--repo" />
+        <span className="marketplace-skeleton__line marketplace-skeleton__line--short" />
+      </span>
+      <span className="marketplace-skeleton__action" />
     </div>
   )
 }
@@ -254,9 +254,8 @@ const MarketplaceCard = memo(function MarketplaceCard({
   installError,
   progress,
   onInstall,
-  onOpenGithub,
-  onOpenNpm,
-  onCopy
+  onOpen,
+  onUse
 }: {
   entry: MarketplaceEntry
   language: AppLanguage
@@ -270,177 +269,281 @@ const MarketplaceCard = memo(function MarketplaceCard({
   /** Newest CLI line and elapsed time while this card's install runs. */
   progress?: { line: string; elapsed: number }
   onInstall: (entry: MarketplaceEntry) => void
-  onOpenGithub: (entry: MarketplaceEntry) => void
-  onOpenNpm: (entry: MarketplaceEntry) => void
-  onCopy: (entry: MarketplaceEntry) => void
+  /** The card body is the details' door. */
+  onOpen: (entry: MarketplaceEntry) => void
+  /** An installed entry's action opens a conversation to use it in. */
+  onUse: (entry: MarketplaceEntry) => void
 }) {
   const t = useT()
   const updated = relativeFromIso(entry.updatedAt, language, now)
-  // The category is already its own chip; a tag that repeats it would read as
-  // a duplicate badge ("MCP MCP").
-  const tags = entry.tags.filter(
-    (tag, index) => tag !== entry.category && entry.tags.indexOf(tag) === index
-  )
 
   return (
-    <article className="marketplace-card" data-installed={installed || undefined} aria-label={entry.name}>
-      <div className="marketplace-card__head">
-        <div className="marketplace-card__identity">
-          <MarketplaceAvatar entry={entry} />
-          <div className="marketplace-card__names">
-            <div className="marketplace-card__title-row">
-              <h3 className="marketplace-card__title" title={entry.name}>
-                {entry.name}
-              </h3>
-              {entry.official ? (
-                <span className="settings-tag" data-tone="accent">
-                  {t('Official')}
-                </span>
-              ) : null}
-            </div>
-            <span className="marketplace-card__repo" title={entry.repo || entry.author}>
-              {entry.repo || entry.author || ''}
+    <article
+      className="marketplace-card"
+      data-installed={installed || undefined}
+    >
+      <MarketplaceAvatar entry={entry} />
+
+      <div className="marketplace-card__body">
+        <div className="marketplace-card__title-row">
+          <h3 className="marketplace-card__title" title={entry.name}>
+            <button
+              type="button"
+              className="marketplace-card__trigger"
+              onClick={() => onOpen(entry)}
+            >
+              {entry.name}
+            </button>
+          </h3>
+          {entry.official ? (
+            <span className="settings-tag" data-tone="accent">
+              {t('Official')}
             </span>
-          </div>
+          ) : null}
         </div>
-      </div>
 
-      <p className="marketplace-card__desc" title={entry.description}>
-        {entry.description || t('No description provided.')}
-      </p>
+        <p className="marketplace-card__desc" title={entry.description}>
+          {entry.description || t('No description provided.')}
+        </p>
 
-      <div className="marketplace-card__meta">
-        {entry.source === 'pi' ? (
-          <>
-            <span className="marketplace-card__stat marketplace-card__stars" title={t('Downloads per month')}>
+        <div className="marketplace-card__meta">
+          <span className="marketplace-card__repo" title={entry.repo || entry.author}>
+            {entry.repo || entry.author || ''}
+          </span>
+          {entry.source === 'pi' ? (
+            <span className="marketplace-card__stat" title={t('Downloads per month')}>
               <Download size={12} />
               {formatDownloads(entry.downloads ?? 0)}
             </span>
-            {entry.author ? (
-              <span className="marketplace-card__stat" title={t('Author')}>
-                <UserRound size={12} />
-                {entry.author}
-              </span>
-            ) : null}
-          </>
-        ) : (
-          <>
-            <span className="marketplace-card__stat marketplace-card__stars" title={t('Stars')}>
+          ) : (
+            <span className="marketplace-card__stat" title={t('Stars')}>
               <Package size={12} />
               {entry.stars >= 1000 ? `${(entry.stars / 1000).toFixed(1)}k` : entry.stars}
             </span>
-            <span className="marketplace-card__stat" title={t('Forks')}>
-              <GitBranch size={12} />
-              {entry.forks >= 1000 ? `${(entry.forks / 1000).toFixed(1)}k` : entry.forks}
+          )}
+          {updated ? (
+            <span className="marketplace-card__stat" title={t('Last updated')}>
+              {updated}
             </span>
-            {entry.language ? (
-              <span className="marketplace-card__stat" title={t('Programming language')}>
-                <span className="marketplace-card__dot" aria-hidden="true" />
-                {entry.language}
-              </span>
-            ) : null}
-          </>
-        )}
-        {updated ? (
-          <span className="marketplace-card__stat" title={t('Last updated')}>
-            {updated}
-          </span>
-        ) : null}
-      </div>
-
-      <div className="marketplace-card__badges">
-        {entry.category ? <span className="settings-tag">{entry.category}</span> : null}
-        {tags.map((tag) => (
-          <span className="settings-tag" key={tag}>
-            {tag}
-          </span>
-        ))}
-      </div>
-
-      <div className="marketplace-card__command">
-        <code title={entry.install}>{entry.install}</code>
-        {entry.npmPackage ? (
-          <button
-            type="button"
-            className="marketplace-card__npm"
-            title={t('Open on npm')}
-            aria-label={t('Open on npm')}
-            onClick={() => onOpenNpm(entry)}
-          >
-            npm
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="icon-btn"
-          title={t('Copy install command')}
-          aria-label={t('Copy install command')}
-          onClick={() => onCopy(entry)}
-        >
-          <Copy size={12} />
-        </button>
-      </div>
-
-      {installError ? (
-        <p className="marketplace-card__error" title={installError} role="alert">
-          <AlertTriangle size={12} />
-          <span>{installError}</span>
-        </p>
-      ) : null}
-
-      {progress ? (
-        <div className="marketplace-card__progress" role="status" aria-live="polite">
-          <span className="marketplace-card__progress-bar" aria-hidden="true" />
-          <span className="marketplace-card__progress-line" title={progress.line || undefined}>
-            {progress.line || t('Waiting for the package manager…')}
-          </span>
-          <span className="marketplace-card__progress-time">{progress.elapsed}s</span>
+          ) : null}
         </div>
-      ) : null}
+
+        {installError ? (
+          <p className="marketplace-card__error" title={installError} role="alert">
+            <AlertTriangle size={12} />
+            <span>{installError}</span>
+          </p>
+        ) : null}
+
+        {progress ? (
+          <div className="marketplace-card__progress" role="status" aria-live="polite">
+            <span className="marketplace-card__progress-bar" aria-hidden="true" />
+            <span className="marketplace-card__progress-line" title={progress.line || undefined}>
+              {progress.line || t('Waiting for the package manager…')}
+            </span>
+            <span className="marketplace-card__progress-time">{progress.elapsed}s</span>
+          </div>
+        ) : null}
+      </div>
 
       <div className="marketplace-card__actions">
         <button
           type="button"
-          className="btn btn--sm btn--primary marketplace-card__install"
-          disabled={installed || installing || installBusy || !canInstall}
+          className={
+            installed
+              ? 'btn btn--sm btn--primary marketplace-card__install'
+              : 'btn btn--sm marketplace-card__install'
+          }
+          data-use={installed || undefined}
+          disabled={installing || installBusy || (!installed && !canInstall)}
           aria-busy={installing || undefined}
-          title={canInstall ? undefined : t('The marketplace is not available in this build.')}
-          onClick={() => onInstall(entry)}
+          title={
+            installed
+              ? t('Open a conversation to use it')
+              : canInstall
+                ? undefined
+                : t('The marketplace is not available in this build.')
+          }
+          onClick={(event) => {
+            // The card itself is the details door; its action is its own.
+            event.stopPropagation()
+            if (installed) onUse(entry)
+            else onInstall(entry)
+          }}
         >
-          {installing ? (
-            <Loader2 size={13} className="spin" />
-          ) : installed ? (
-            <Check size={13} />
-          ) : (
-            <Download size={13} />
-          )}
-          {installing ? t('Installing…') : installed ? t('Installed') : t('Install')}
+          {installing ? <Loader2 size={13} className="spin" /> : installed ? null : <Download size={13} />}
+          {installing ? t('Installing…') : installed ? `${t('Use')}…` : t('Install')}
         </button>
-        {entry.repo ? (
-          <button
-            type="button"
-            className="btn btn--sm marketplace-card__github"
-            title={t('Open the repository on GitHub')}
-            onClick={() => onOpenGithub(entry)}
-          >
-            <ExternalLink size={13} />
-            {t('GitHub')}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn--sm marketplace-card__github"
-            title={t('Open the package page')}
-            onClick={() => onOpenGithub(entry)}
-          >
-            <ExternalLink size={13} />
-            {t('Details')}
-          </button>
-        )}
       </div>
     </article>
   )
 })
+
+function MarketplaceDetailDialog({
+  entry,
+  language,
+  now,
+  installed,
+  installing,
+  installBusy,
+  canInstall,
+  installError,
+  progress,
+  onClose,
+  onInstall,
+  onUse,
+  onOpenGithub
+}: {
+  entry: MarketplaceEntry
+  language: AppLanguage
+  now: number
+  installed: boolean
+  installing: boolean
+  installBusy: boolean
+  canInstall: boolean
+  installError?: string
+  progress?: { line: string; elapsed: number }
+  onClose: () => void
+  onInstall: (entry: MarketplaceEntry) => void
+  onUse: (entry: MarketplaceEntry) => void
+  onOpenGithub: (entry: MarketplaceEntry) => void
+}) {
+  const t = useT()
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(dialogRef, onClose)
+  const updated = relativeFromIso(entry.updatedAt, language, now)
+  const kindLabel = MARKETPLACE_TABS.find((tab) => tab.kind === entry.kind)?.label ?? entry.kind
+  const facts: { label: string; value: string }[] = [
+    ...(entry.author ? [{ label: t('Author'), value: entry.author }] : []),
+    ...(entry.repo ? [{ label: t('Repository'), value: entry.repo }] : []),
+    ...(entry.npmPackage ? [{ label: t('Package'), value: entry.npmPackage }] : []),
+    ...(entry.source === 'pi'
+      ? [{ label: t('Downloads per month'), value: formatDownloads(entry.downloads ?? 0) }]
+      : [
+          { label: t('Stars'), value: String(entry.stars) },
+          { label: t('Forks'), value: String(entry.forks) }
+        ]),
+    ...(entry.language ? [{ label: t('Programming language'), value: entry.language }] : []),
+    ...(entry.license ? [{ label: t('License'), value: entry.license }] : []),
+    ...(updated ? [{ label: t('Last updated'), value: updated }] : [])
+  ]
+
+  return (
+    <div className="modal-layer" onMouseDown={onClose}>
+      <div
+        ref={dialogRef}
+        className="modal modal--marketplace-detail"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="marketplace-detail-title"
+        tabIndex={-1}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="modal__head">
+          <div className="marketplace-detail__identity">
+            <MarketplaceAvatar entry={entry} />
+            <div className="marketplace-detail__names">
+              <h2 id="marketplace-detail-title" className="modal__title">
+                {entry.name}
+              </h2>
+              <div className="marketplace-detail__tags">
+                {entry.official ? (
+                  <span className="settings-tag" data-tone="accent">
+                    {t('Official')}
+                  </span>
+                ) : null}
+                <span className="settings-tag">{t(kindLabel)}</span>
+                {entry.category ? (
+                  <span className="settings-tag">{t(CATEGORY_LABELS[entry.category] ?? entry.category)}</span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="icon-btn modal__close"
+            aria-label={t('Close')}
+            onClick={onClose}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="marketplace-detail__body">
+          <p className="marketplace-detail__desc">
+            {entry.description || t('No description provided.')}
+          </p>
+
+          {facts.length > 0 ? (
+            <dl className="marketplace-detail__facts">
+              {facts.map((fact) => (
+                <div className="marketplace-detail__fact" key={fact.label}>
+                  <dt>{fact.label}</dt>
+                  <dd title={fact.value}>{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+
+          {entry.tags.length > 0 ? (
+            <div className="marketplace-detail__tags">
+              {entry.tags.map((tag) => (
+                <span className="settings-tag" key={tag}>
+                  {tag}
+                </span>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="marketplace-detail__command">
+            <span className="marketplace-detail__command-label">{t('Install command')}</span>
+            <code>{'pi install '}
+              {entry.install}
+            </code>
+          </div>
+
+          {installError ? (
+            <p className="marketplace-card__error" title={installError} role="alert">
+              <AlertTriangle size={12} />
+              <span>{installError}</span>
+            </p>
+          ) : null}
+
+          {progress ? (
+            <div className="marketplace-card__progress" role="status" aria-live="polite">
+              <span className="marketplace-card__progress-bar" aria-hidden="true" />
+              <span className="marketplace-card__progress-line" title={progress.line || undefined}>
+                {progress.line || t('Waiting for the package manager…')}
+              </span>
+              <span className="marketplace-card__progress-time">{progress.elapsed}s</span>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="modal__foot">
+          <button type="button" className="btn" onClick={() => onOpenGithub(entry)}>
+            {entry.repo ? t('Open the repository on GitHub') : t('Open the package page')}
+          </button>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('Close')}
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={installing || installBusy || (!installed && !canInstall)}
+            aria-busy={installing || undefined}
+            onClick={() => {
+              if (installed) onUse(entry)
+              else onInstall(entry)
+            }}
+          >
+            {installing ? t('Installing…') : installed ? `${t('Use')}…` : t('Install')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export function Marketplace() {
   const t = useT()
@@ -454,7 +557,10 @@ export function Marketplace() {
   const [refreshing, setRefreshing] = useState(false)
   const [kind, setKind] = useState<MarketplaceKind>('plugin')
   const [query, setQuery] = useState('')
-  const [sort, setSort] = useState<MarketplaceSort>('downloads')
+  // The shop's category row: one chip filters the loaded entries. It is a
+  // local filter (the catalog query has no category parameter), so the chips
+  // are the categories the loaded pages actually carry.
+  const [category, setCategory] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -467,13 +573,15 @@ export function Marketplace() {
   const installRunId = useRef('')
   const [installed, setInstalled] = useState<Record<string, boolean>>(readInstalledIds)
   const [serverInstalled, setServerInstalled] = useState<string[]>([])
-  const [mineOnly, setMineOnly] = useState(false)
   const [installErrors, setInstallErrors] = useState<Record<string, string>>({})
   const [pendingInstall, setPendingInstall] = useState<MarketplaceEntry | null>(null)
   const [view, setView] = useState<'marketplace' | 'manage'>('marketplace')
   const [createOpen, setCreateOpen] = useState(false)
   const [createMode, setCreateMode] = useState<CreateMode>('custom')
   const [toast, setToast] = useState<ToastState | null>(null)
+  const [toastPaused, setToastPaused] = useState(false)
+  // The card's details sheet; null while closed.
+  const [detailEntry, setDetailEntry] = useState<MarketplaceEntry | null>(null)
   // A slow page from the mount must not overwrite a newer search.
   const requestSeq = useRef(0)
   // The bottom sentinel scrolls into view; a page that failed once is not
@@ -484,10 +592,11 @@ export function Marketplace() {
   const catalog = window.pi?.marketplace?.piCatalog
   const canInstall = typeof window.pi?.marketplace?.installNpm === 'function'
   const canRefresh = typeof catalog === 'function'
-  const hasFilters = query.trim().length > 0 || mineOnly
+  const hasFilters = query.trim().length > 0 || category !== null
 
   const showToast = useCallback(
     (tone: ToastTone, title: string, note?: string, openPath?: string) => {
+      setToastPaused(false)
       setToast({ id: Date.now(), tone, title, note, openPath })
     },
     []
@@ -527,7 +636,7 @@ export function Marketplace() {
         const result = await catalog({
           query: query.trim() || undefined,
           kind,
-          sort,
+          sort: 'downloads',
           page: nextPage,
           force: force || undefined
         })
@@ -565,7 +674,7 @@ export function Marketplace() {
       }
       return 'ok'
     },
-    [catalog, kind, query, sort, showToast, t]
+    [catalog, kind, query, showToast, t]
   )
 
   useEffect(() => {
@@ -615,10 +724,11 @@ export function Marketplace() {
   }, [installed])
 
   useEffect(() => {
-    if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), 4200)
+    if (!toast || toastPaused) return
+    const duration = toast.tone === 'error' || toast.openPath ? 10_000 : 4200
+    const timer = window.setTimeout(() => setToast(null), duration)
     return () => window.clearTimeout(timer)
-  }, [toast])
+  }, [toast, toastPaused])
 
   const refresh = useCallback(async () => {
     if (typeof catalog !== 'function') {
@@ -685,6 +795,37 @@ export function Marketplace() {
     [showToast, t]
   )
 
+  // An installed entry's Use action opens a conversation: the page has done its
+  // job, and the plugin or skill is used by talking to Pi, not by staying here.
+  const useEntry = useCallback(
+    (entry: MarketplaceEntry) => {
+      setDetailEntry(null)
+      const store = useAppStore.getState()
+      void store.setDeskPage(null)
+      const name = entry.name.trim()
+      const wanted = entry.kind === 'skill' ? 'skill' : 'extension'
+      const command = store.commands.find((candidate) => {
+        if (candidate.source !== wanted) return false
+        const base = candidate.name.replace(/^skill:/i, '').toLowerCase()
+        const lower = name.toLowerCase()
+        return base === lower || (base.length >= 4 && (lower.includes(base) || base.includes(lower)))
+      })
+      const reference = command
+        ? `/${command.name} `
+        : `${t(
+            entry.kind === 'skill'
+              ? 'Use the {name} skill in this conversation.'
+              : 'Use the {name} plugin in this conversation.'
+          ).replace('{name}', name)} `
+      void (async () => {
+        await store.newChat()
+        // The new draft's composer opens with the reference already in it.
+        useAppStore.getState().insertIntoComposer(reference, 'replace')
+      })()
+    },
+    [t]
+  )
+
   const requestInstall = useCallback(
     (entry: MarketplaceEntry) => {
       if (!canInstall) {
@@ -700,37 +841,12 @@ export function Marketplace() {
     [canInstall, installingId, t]
   )
 
-  const copyCommand = useCallback(
-    async (entry: MarketplaceEntry) => {
-      try {
-        if (!navigator.clipboard) throw new Error('Clipboard is unavailable')
-        // The card shows the source argument; the command the user pastes has
-        // to include the executable, or it would only print a package name.
-        await navigator.clipboard.writeText(`pi install ${entry.install}`)
-        showToast('success', t('Copied to clipboard'))
-      } catch {
-        showToast('error', t('Could not copy the install command'))
-      }
-    },
-    [showToast, t]
-  )
-
   const openGithub = useCallback(
     (entry: MarketplaceEntry) => {
       const target = entry.repo ? `https://github.com/${entry.repo}` : entry.url
       void window.pi.shell
         .openExternal(target)
         .catch(() => showToast('error', t('Could not open the package page')))
-    },
-    [showToast, t]
-  )
-
-  const openNpm = useCallback(
-    (entry: MarketplaceEntry) => {
-      if (!entry.npmPackage) return
-      void window.pi.shell
-        .openExternal(`https://www.npmjs.com/package/${entry.npmPackage}`)
-        .catch(() => showToast('error', t('Could not open the npm page')))
     },
     [showToast, t]
   )
@@ -742,22 +858,18 @@ export function Marketplace() {
     return ids
   }, [installed, serverInstalled])
 
-  const mineCount = useMemo(
-    () =>
-      snapshot.entries.filter(
-        (entry) => entry.kind === kind && isInstalledEntry(entry, installedIds)
-      ).length,
-    [snapshot.entries, kind, installedIds]
+  const visible = useMemo(
+    () => (category ? snapshot.entries.filter((entry) => entry.category === category) : snapshot.entries),
+    [snapshot.entries, category]
   )
 
-  const visible = useMemo(() => {
-    return mineOnly
-      ? snapshot.entries.filter((entry) => isInstalledEntry(entry, installedIds))
-      : snapshot.entries
-  }, [snapshot.entries, mineOnly, installedIds])
+  const categories = useMemo(
+    () => marketplaceCategories(snapshot.entries, kind),
+    [snapshot.entries, kind]
+  )
 
   const hasNextPage =
-    status === 'ready' && !mineOnly && visible.length > 0 && page * PAGE_SIZE < total
+    status === 'ready' && visible.length > 0 && page * PAGE_SIZE < total
 
   useEffect(() => {
     if (!hasNextPage || loadingMore) return
@@ -788,6 +900,7 @@ export function Marketplace() {
   const switchKind = (next: MarketplaceKind) => {
     if (next === kind) return
     setKind(next)
+    setCategory(null)
     setSnapshot(EMPTY_SNAPSHOT)
     setPage(1)
     setTotal(0)
@@ -799,7 +912,7 @@ export function Marketplace() {
 
   const clearFilters = () => {
     setQuery('')
-    setMineOnly(false)
+    setCategory(null)
   }
 
   const finishCreate = (path?: string) => {
@@ -818,7 +931,19 @@ export function Marketplace() {
   }
 
   const toastNode = toast ? (
-    <div className="marketplace-toast" data-tone={toast.tone} role="status">
+    <div
+      className="marketplace-toast"
+      data-tone={toast.tone}
+      role={toast.tone === 'error' ? 'alert' : 'status'}
+      onMouseEnter={() => setToastPaused(true)}
+      onMouseLeave={() => setToastPaused(false)}
+      onFocus={() => setToastPaused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setToastPaused(false)
+        }
+      }}
+    >
       {toast.tone === 'success' ? <Check size={15} /> : <AlertTriangle size={15} />}
       <div className="marketplace-toast__body">
         <strong>{toast.title}</strong>
@@ -845,6 +970,15 @@ export function Marketplace() {
           {t('Open')}
         </button>
       ) : null}
+      <button
+        type="button"
+        className="icon-btn marketplace-toast__close"
+        aria-label={t('Dismiss')}
+        title={t('Dismiss')}
+        onClick={() => setToast(null)}
+      >
+        <X size={13} />
+      </button>
     </div>
   ) : null
 
@@ -856,25 +990,38 @@ export function Marketplace() {
         <>
           <div className="marketplace-top">
             <div className="segmented marketplace-tabs" role="group" aria-label={t('Marketplace sections')}>
-              {(Object.keys(KIND_LABELS) as MarketplaceKind[]).map((value) => {
-                const Icon = KIND_ICONS[value]
-                return (
-                  <button
-                    key={value}
-                    type="button"
-                    data-active={kind === value}
-                    aria-pressed={kind === value}
-                    onClick={() => switchKind(value)}
-                  >
-                    <Icon size={13} />
-                    {t(KIND_LABELS[value])}
-                  </button>
-                )
-              })}
+              {MARKETPLACE_TABS.map(({ kind: value, label, icon: Icon }) => (
+                <button
+                  key={value}
+                  type="button"
+                  data-active={kind === value}
+                  aria-pressed={kind === value}
+                  onClick={() => switchKind(value)}
+                >
+                  <Icon size={13} />
+                  {t(label)}
+                </button>
+              ))}
             </div>
             <div className="marketplace-top__actions">
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t('Refresh')}
+                onClick={() => void refresh()}
+                disabled={refreshing || !canRefresh}
+                title={
+                  canRefresh
+                    ? updatedLabel
+                      ? t('Updated {time}').replace('{time}', updatedLabel)
+                      : t('Refresh')
+                    : t('The marketplace is not available in this build.')
+                }
+              >
+                <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
+              </button>
               <Popover
-                align="left"
+                align="right"
                 width={256}
                 className="marketplace-create-menu__popover"
                 renderTrigger={({ open, toggle }) => (
@@ -929,104 +1076,55 @@ export function Marketplace() {
               </button>
             </div>
           </div>
-          <header className="marketplace-head">
-        <div className="marketplace-head__intro">
-          <h2 className="marketplace-head__title">{t('Pi Package Catalog')}</h2>
-          <p className="marketplace-head__desc">
-            {t('Every extension, skill, theme and prompt published to npm for Pi. Install one with a click.')}
-          </p>
-        </div>
-        <div className="marketplace-head__actions">
-          {updatedLabel ? (
-            <span className="marketplace-updated">
-              {t('Updated {time}').replace('{time}', updatedLabel)}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => void refresh()}
-            disabled={refreshing || !canRefresh}
-            title={canRefresh ? undefined : t('The marketplace is not available in this build.')}
-          >
-            <RefreshCw size={13} className={refreshing ? 'spin' : undefined} />
-            {refreshing ? t('Refreshing…') : t('Refresh')}
-          </button>
-        </div>
-      </header>
-
-      <div className="marketplace-security" role="note">
-        <ShieldAlert size={14} aria-hidden="true" />
-        <span>
-          {t(
-            'Third-party plugins and skills run with your full permissions. Install only sources you trust.'
-          )}
-        </span>
-      </div>
-
-      <div className="marketplace-toolbar">
-        <div className="marketplace-toolbar__controls">
-          <div className="settings-search marketplace-search">
-            <Search size={13} />
-            <input
-              type="search"
-              value={query}
-              aria-label={searchLabel}
-              placeholder={searchLabel}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                // The native cancel of a controlled search field never reaches
-                // React's state: Escape has to clear it here or the old query
-                // is painted straight back.
-                if (event.key !== 'Escape' || !query) return
-                event.preventDefault()
-                event.stopPropagation()
-                setQuery('')
-              }}
-            />
-            {query ? (
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={t('Clear the filter')}
-                onClick={() => setQuery('')}
-              >
-                <X size={12} />
-              </button>
-            ) : null}
+          <div className="marketplace-hero">
+            <div className="settings-search marketplace-search">
+              <Search size={13} />
+              <input
+                type="search"
+                value={query}
+                aria-label={searchLabel}
+                placeholder={searchLabel}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  // The native cancel of a controlled search field never reaches
+                  // React's state: Escape has to clear it here or the old query
+                  // is painted straight back.
+                  if (event.key !== 'Escape' || !query) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setQuery('')
+                }}
+              />
+              {query ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={t('Clear the filter')}
+                  onClick={() => setQuery('')}
+                >
+                  <X size={12} />
+                </button>
+              ) : null}
+            </div>
           </div>
 
-          <div
-            className="segmented segmented--tight marketplace-sort"
-            role="group"
-            aria-label={t('Sort by')}
-          >
-            {SORT_OPTIONS.map((option) => (
-              <button
-                type="button"
-                key={option.value}
-                data-active={sort === option.value}
-                aria-pressed={sort === option.value}
-                onClick={() => setSort(option.value)}
-              >
-                {t(option.label)}
-              </button>
-            ))}
+          <div className="marketplace-chips" role="group" aria-label={t('Categories')}>
+            {categories.map((option) => {
+              const active = option === ALL_CATEGORY ? category === null : category === option
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  className="marketplace-chip"
+                  data-active={active || undefined}
+                  aria-pressed={active}
+                  onClick={() => setCategory(option === ALL_CATEGORY ? null : option)}
+                >
+                  {option === ALL_CATEGORY ? t('All') : t(CATEGORY_LABELS[option] ?? option)}
+                </button>
+              )
+            })}
           </div>
-
-          <button
-            type="button"
-            className="pill marketplace-mine"
-            data-active={mineOnly}
-            aria-pressed={mineOnly}
-            onClick={() => setMineOnly((value) => !value)}
-          >
-            <UserRound size={13} />
-            {t('Mine')}
-            {mineCount > 0 ? <span className="marketplace-mine__count">{mineCount}</span> : null}
-          </button>
-        </div>
-      </div>
 
       {error && !(status === 'error' && snapshot.entries.length === 0) ? (
         <div className="marketplace-banner" role="alert">
@@ -1061,39 +1159,15 @@ export function Marketplace() {
         <div className="marketplace-empty">
           <Package size={20} />
           <strong>
-            {mineOnly && mineCount === 0
-              ? serverInstalled.length > 0
-                ? t('No installed packages on the loaded pages.')
-                : t('You have not installed any plugins or skills yet.')
-              : kindTotal === 0
-                ? t('No packages are available in this section yet.')
-                : t('No entries match your filters.')}
+            {kindTotal === 0
+              ? t('No packages are available in this section yet.')
+              : t('No entries match your filters.')}
           </strong>
-          {mineOnly && mineCount === 0 && serverInstalled.length > 0 ? (
-            <span>
-              {t('“Mine” only filters the pages loaded so far. Open Manage to see all installed packages.')}
-            </span>
-          ) : kindTotal > 0 && !(mineOnly && mineCount === 0) ? (
-            <span>{t('Try a different search or clear the filters.')}</span>
-          ) : null}
-          {hasFilters || (mineOnly && serverInstalled.length > 0) ? (
-            <div className="marketplace-top__actions">
-              {mineOnly && serverInstalled.length > 0 ? (
-                <button
-                  type="button"
-                  className="btn btn--sm btn--primary"
-                  onClick={() => setView('manage')}
-                >
-                  <Settings2 size={13} />
-                  {t('Manage')}
-                </button>
-              ) : null}
-              {hasFilters ? (
-                <button type="button" className="btn btn--sm" onClick={clearFilters}>
-                  {t('Clear filters')}
-                </button>
-              ) : null}
-            </div>
+          {kindTotal > 0 ? <span>{t('Try a different search or clear the filters.')}</span> : null}
+          {hasFilters ? (
+            <button type="button" className="btn btn--sm" onClick={clearFilters}>
+              {t('Clear filters')}
+            </button>
           ) : null}
         </div>
       ) : (
@@ -1115,9 +1189,8 @@ export function Marketplace() {
                   : undefined
               }
               onInstall={requestInstall}
-              onOpenGithub={openGithub}
-              onOpenNpm={openNpm}
-              onCopy={copyCommand}
+              onOpen={setDetailEntry}
+              onUse={useEntry}
             />
           ))}
         </div>
@@ -1142,6 +1215,28 @@ export function Marketplace() {
       )}
 
       {toastNode}
+
+      {detailEntry ? (
+        <MarketplaceDetailDialog
+          entry={detailEntry}
+          language={language}
+          now={now}
+          installed={isInstalledEntry(detailEntry, installedIds)}
+          installing={installingId === detailEntry.id}
+          installBusy={Boolean(installingId && installingId !== detailEntry.id)}
+          canInstall={canInstall}
+          installError={installErrors[detailEntry.id]}
+          progress={
+            installingId === detailEntry.id
+              ? { line: installProgress, elapsed: installElapsed }
+              : undefined
+          }
+          onClose={() => setDetailEntry(null)}
+          onInstall={requestInstall}
+          onUse={useEntry}
+          onOpenGithub={openGithub}
+        />
+      ) : null}
 
       {pendingInstall ? (
         <ConfirmDialog

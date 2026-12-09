@@ -90,7 +90,7 @@ export const CodeSnippet = memo(function CodeSnippet({
 
   useLayoutEffect(() => {
     onReady?.()
-  }, [code, html, onReady])
+  }, [code, html, limit, onReady])
 
   if (html && !windowed) {
     return (

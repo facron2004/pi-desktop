@@ -286,7 +286,7 @@ test('the tree filter clears on Escape before the dialog closes', () => {
   // cancel, so the hook must not keep a special case for it: such a field could
   // only stop the dialog from closing while doing nothing itself.
   assert.doesNotMatch(hook, /type === 'search'/, 'the dialog hook still special-cases search inputs')
-  const settings = read('src/renderer/src/components/SettingsDialog.tsx')
+  const settings = read('src/renderer/src/components/SettingsScreen.tsx')
   assert.match(settings, /data-escape-clears=""/, 'the settings search does not claim Escape')
 })
 

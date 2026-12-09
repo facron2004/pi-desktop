@@ -14,6 +14,7 @@ import { useAppStore } from '../store/useAppStore'
 import '../styles/memory-settings.css'
 import { ConfirmDialog } from './ConfirmDialog'
 import { ModelSelect, useModelChoices } from './settings/ModelSelect'
+import { SettingsGroup } from './settings/SettingsShared'
 import { Switch } from './Switch'
 
 const KIND_LABEL: Record<MemoryKind, string> = {
@@ -239,7 +240,6 @@ export function MemorySettings() {
   return (
     <div className="settings-page">
       <header className="settings-page-head">
-        <h3>{t('Memory')}</h3>
         <p>{t('Pi learns durable facts from your conversations and carries them into new sessions.')}</p>
       </header>
 
@@ -319,20 +319,17 @@ export function MemorySettings() {
 
       </section>
 
-      <section className="settings-group">
-        <div className="settings-group__head">
-          <h4>{t('Stored memories')}</h4>
-          {state ? (
-            <div className="settings-inline-actions">
-              <span className="settings-badge">
-                {entryCount} {t('memories')}
-              </span>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="settings-fields">
-          <div className="memory-actions">
+      <SettingsGroup
+        title={t('Stored memories')}
+        action={state ? (
+          <div className="settings-inline-actions">
+            <span className="settings-badge">
+              {entryCount} {t('memories')}
+            </span>
+          </div>
+        ) : undefined}
+      >
+        <div className="memory-actions">
             <button
               type="button"
               className="btn btn--sm"
@@ -476,8 +473,7 @@ export function MemorySettings() {
             <summary>{t('Preview')}</summary>
             <pre>{state?.summary?.trim() || t('Nothing stored yet.')}</pre>
           </details>
-        </div>
-      </section>
+      </SettingsGroup>
 
       {confirmClear ? (
         <ConfirmDialog

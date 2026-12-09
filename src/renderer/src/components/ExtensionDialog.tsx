@@ -5,11 +5,12 @@ import { isSideSessionKey, PLAN_REVIEW_TITLE, type ExtensionUiRequest, type Sess
 import {
   draftKeyOf,
   extensionUiReceivedAt,
+  resolveThreadKey,
   useAppStore,
   type AppStore,
   type SessionThread
 } from '../store/useAppStore'
-import { useAskDockHost } from '../lib/ask-dock'
+import { askDockDecision, useAskDockHost } from '../lib/ask-dock'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
 import { activeConversationTitle, listPendingUiSessions } from '../lib/live-sessions'
@@ -74,6 +75,13 @@ function selectActiveConversationTitle(state: AppStore): string {
   cachedTitleSessionName = sessionName
   cachedTitleValue = activeConversationTitle(state.sessions, state.threads, key)
   return cachedTitleValue
+}
+
+/** Map an unmodified 1-9 digit press in a choice listbox to its 0-based option index. */
+export function choiceOptionIndexForDigit(key: string, optionCount: number): number | null {
+  if (!/^[1-9]$/.test(key)) return null
+  const index = Number(key) - 1
+  return index < optionCount ? index : null
 }
 
 export interface ExtensionDialogProps {
@@ -153,11 +161,18 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   const dockHost = useAskDockHost(dockSurface)
 
   const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(null)
+  // A conversation is its identity, not its key: a draft is promoted to its
+  // session file while it runs, and a question that arrived before that keeps
+  // the old key on its request. Comparing the strings alone counted one
+  // conversation twice — once per key — so its own question fell back to a
+  // modal over the window.
+  const sameConversation = (a?: string, b?: string): boolean =>
+    Boolean(a && b && (a === b || resolveThreadKey(a) === resolveThreadKey(b)))
   const activeSessionPending = preferredSessionKey
-    ? pendingSessions.find((entry) => entry.sessionKey === preferredSessionKey)
+    ? pendingSessions.find((entry) => sameConversation(entry.sessionKey, preferredSessionKey))
     : undefined
   const selectedExplicit = selectedSessionKey
-    ? pendingSessions.find((entry) => entry.sessionKey === selectedSessionKey)
+    ? pendingSessions.find((entry) => sameConversation(entry.sessionKey, selectedSessionKey))
     : undefined
   const selectedPending =
     selectedExplicit ??
@@ -179,23 +194,26 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
     targetSessionKey && (isSideSessionKey(targetSessionKey) || targetSessionKey in sideParentByKey)
   )
   const targetParentKey = targetSessionKey ? sideParentByKey[targetSessionKey] : undefined
-  const isOtherSession = isSideTarget
-    ? Boolean(!sideChatOpen || (targetParentKey && targetParentKey !== activeKey))
-    : Boolean(targetSessionKey && targetSessionKey !== activeKey)
 
   // A question is answered from the box it is about, so it docks on top of that
-  // box instead of dimming the window. Everything else stays modal: an approval
-  // or a plan review is about the app rather than one input, a question from
-  // another conversation is not about what is on screen, and a queue of waiting
-  // conversations is the modal's own switcher.
-  const docked = Boolean(
-    dockHost &&
-    !dockBlocked &&
-    request?.method === 'select' &&
-    !request.approval &&
-    !isOtherSession &&
-    pendingSessions.length <= 1
-  )
+  // box instead of dimming the window. The rule (and the reason it did not
+  // dock, for the audit and for a reader reporting this) lives in
+  // `lib/ask-dock.ts`.
+  const dock = askDockDecision({
+    hasHost: Boolean(dockHost),
+    covered: dockBlocked,
+    method: request?.method,
+    approval: request?.approval,
+    targetKey: targetSessionKey,
+    activeKey,
+    targetIsSide: isSideTarget,
+    sideChatOpen,
+    targetParentKey,
+    pendingKeys: pendingSessions.map((entry) => entry.sessionKey),
+    resolve: resolveThreadKey
+  })
+  const docked = dock.docked
+  const isOtherSession = dock.reason === 'other-conversation'
 
   const [value, setValue] = useState('')
   /** The answer typed on a question's own line instead of picked from its rows. */
@@ -440,6 +458,10 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
       // and the box around it stay reachable, and assistive technology must not
       // be told to ignore them. Approvals and reviews keep the modal contract.
       aria-modal={docked ? undefined : true}
+      // Why the card rests here: `docked`, or the reason it kept the modal
+      // (`no-slot`, `covered`, `method`, `approval`, `other-conversation`,
+      // `queue`). The renderer audit reads it, and a reader can report it.
+      data-dock={dock.reason}
       aria-labelledby="extension-dialog-title"
       aria-describedby={
         planReview
@@ -614,6 +636,16 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
                           ? options.length - 1
                           : Math.max(0, index - 1)
                 setSelected(options[next])
+                setCustom('')
+                return
+              }
+              const digitIndex =
+                !event.ctrlKey && !event.metaKey && !event.altKey
+                  ? choiceOptionIndexForDigit(event.key, options.length)
+                  : null
+              if (digitIndex !== null) {
+                event.preventDefault()
+                setSelected(options[digitIndex])
                 setCustom('')
                 return
               }

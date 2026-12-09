@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MessageSquare, Plus, Trash2 } from 'lucide-react'
 import type { ImChannelConfig, ImChannelStatus, RemoteWorkspace } from '@shared/types'
 import type { SessionMeta } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import { errorTextOr } from '../lib/ipc-error'
+import { SettingsGroup } from './settings/SettingsShared'
 import { Switch } from './Switch'
 import type { ImChannelKind } from '@shared/types'
 import '../styles/remote-access-settings.css'
@@ -78,10 +79,13 @@ function stateLabel(status: ImChannelStatus, t: (text: string) => string): strin
 export function ImChannelSettings() {
   const t = useT()
   const workspaces = useAppStore((state) => state.settings.workspaces)
+  const storeSessions = useAppStore((state) => state.sessions)
   const showToast = useAppStore((state) => state.showToast)
   const [channels, setChannels] = useState<ImChannelStatus[]>([])
   const [editing, setEditing] = useState<EditState | null>(null)
   const [formSessions, setFormSessions] = useState<SessionMeta[]>([])
+  const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, SessionMeta[]>>({})
+  const fetchedWorkspacesRef = useRef<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [testingId, setTestingId] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -116,17 +120,57 @@ export function ImChannelSettings() {
     // A project listing is always the whole list: a delta answers only a refresh
     // that already holds one, and this picker asks for a project on open.
     void window.pi.sessions.list(selectedWorkspace.path).then((answer) => {
-      if (!cancelled) setFormSessions(Array.isArray(answer) ? answer : answer.changed)
+      if (cancelled) return
+      const rows = Array.isArray(answer) ? answer : answer.changed
+      setFormSessions(rows)
+      setWorkspaceSessions((current) => ({ ...current, [selectedWorkspace.id]: rows }))
     }).catch(() => {
       if (!cancelled) setFormSessions([])
     })
     return () => { cancelled = true }
   }, [selectedWorkspace])
 
+  // Populate conversation titles for saved channels whose project is not the
+  // currently active store workspace, fetching each bound workspace once.
+  useEffect(() => {
+    let cancelled = false
+    const pending = channels
+      .map((channel) => workspaces.find((workspace) => workspace.id === channel.binding.workspaceId))
+      .filter((workspace): workspace is (typeof workspaces)[number] => Boolean(workspace))
+      .filter((workspace) => !fetchedWorkspacesRef.current.has(workspace.path))
+    if (!pending.length) return
+    const unique = new Map<string, (typeof workspaces)[number]>()
+    for (const workspace of pending) unique.set(workspace.path, workspace)
+    for (const workspace of unique.values()) {
+      fetchedWorkspacesRef.current.add(workspace.path)
+      void window.pi.sessions.list(workspace.path).then((answer) => {
+        if (cancelled) return
+        const rows = Array.isArray(answer) ? answer : answer.changed
+        setWorkspaceSessions((current) => ({ ...current, [workspace.id]: rows }))
+      }).catch(() => {
+        fetchedWorkspacesRef.current.delete(workspace.path)
+      })
+    }
+    return () => { cancelled = true }
+  }, [channels, workspaces])
+
   const openEditor = (status?: ImChannelStatus) => {
+    setError('')
     setConfirmRemove(null)
     setTestResult({})
     setEditing(status ? editFromStatus(status) : emptyEdit('feishu'))
+  }
+
+  const startCreateChannel = (kind: ImChannelKind) => {
+    setError('')
+    setConfirmRemove(null)
+    setEditing(emptyEdit(kind))
+  }
+
+  const cancelEditor = () => {
+    setError('')
+    setConfirmRemove(null)
+    setEditing(null)
   }
 
   const saveChannel = async () => {
@@ -249,8 +293,13 @@ export function ImChannelSettings() {
     workspaces.find((workspace: RemoteWorkspace) => workspace.id === id)?.name ?? id
 
   const sessionName = (channel: ImChannelStatus): string => {
-    if (formSessions.length && editing?.id === channel.id) {
-      const hit = formSessions.find((session) => session.id === channel.binding.sessionId)
+    const pools = [
+      editing?.id === channel.id ? formSessions : undefined,
+      workspaceSessions[channel.binding.workspaceId],
+      storeSessions
+    ]
+    for (const pool of pools) {
+      const hit = pool?.find((session) => session.id === channel.binding.sessionId)
       if (hit) return hit.name || hit.preview || hit.id
     }
     return channel.binding.sessionId
@@ -259,14 +308,11 @@ export function ImChannelSettings() {
   return (
     <div className="settings-page settings-page--compact remote-access-settings">
       <header className="settings-page-head">
-        <h3>{t('IM channels')}</h3>
         <p>{t('Bridge Feishu and WeChat to a conversation: messages drive the agent, answers come back, and runs push their results.')}</p>
       </header>
 
-      <section className="settings-group">
-        <div className="settings-group__head"><h4>{t('Channels')}</h4></div>
-        <div className="settings-fields">
-          {channels.map((channel) => (
+      <SettingsGroup title={t('Channels')}>
+        {channels.map((channel) => (
             <div className="settings-item-row settings-item-row--agent" key={channel.id}>
               <div className="settings-item-row__info remote-access-device">
                 <MessageSquare size={16} />
@@ -326,28 +372,26 @@ export function ImChannelSettings() {
               </div>
             </div>
           ))}
-          {!channels.length ? <p className="remote-access-empty">{t('No IM channels yet. Add Feishu or WeChat to start.')}</p> : null}
-        </div>
-      </section>
+        {!channels.length ? <p className="remote-access-empty">{t('No IM channels yet. Add Feishu or WeChat to start.')}</p> : null}
+      </SettingsGroup>
 
       {!editing ? (
-        <section className="settings-group">
+        <SettingsGroup>
           <div className="remote-access-new-pairing">
-            <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setEditing(emptyEdit('feishu'))}>
+            <button type="button" className="btn btn--sm" disabled={busy} onClick={() => startCreateChannel('feishu')}>
               <Plus size={13} /> {t('Add Feishu channel')}
             </button>
-            <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setEditing(emptyEdit('wechat'))}>
+            <button type="button" className="btn btn--sm" disabled={busy} onClick={() => startCreateChannel('wechat')}>
               <Plus size={13} /> {t('Add WeChat channel')}
             </button>
           </div>
-        </section>
+        </SettingsGroup>
       ) : (
-        <section className="settings-group">
-          <div className="settings-group__head">
-            <h4>{editing.id ? t('Edit channel') : (editing.kind === 'feishu' ? t('Add Feishu channel') : t('Add WeChat channel'))}</h4>
-          </div>
+        <SettingsGroup
+          title={editing.id ? t('Edit channel') : (editing.kind === 'feishu' ? t('Add Feishu channel') : t('Add WeChat channel'))}
+        >
           <form
-            className="settings-fields im-channel-form"
+            className="im-channel-form"
             onSubmit={(event) => {
               event.preventDefault()
               if (!busy && editing.workspaceId && editing.sessionId) void saveChannel()
@@ -493,12 +537,12 @@ export function ImChannelSettings() {
               <button type="submit" className="btn btn--primary btn--sm" disabled={busy || !editing.workspaceId || !editing.sessionId}>
                 {busy ? t('Saving…') : t('Save')}
               </button>
-              <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setEditing(null)}>
+              <button type="button" className="btn btn--sm" disabled={busy} onClick={cancelEditor}>
                 {t('Cancel')}
               </button>
             </div>
           </form>
-        </section>
+        </SettingsGroup>
       )}
 
       {error ? <div className="remote-access-error" role="alert">{t(error)}</div> : null}

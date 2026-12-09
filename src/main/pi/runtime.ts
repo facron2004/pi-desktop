@@ -65,7 +65,8 @@ export interface RuntimeOptions {
   ) => Promise<{ bridgeUrl: string; bridgeToken: string; revoke: () => void }>
   /** Trust project-local configuration such as `.pi/settings.json`. */
   trustProject?: boolean
-  getTrustProject?: () => boolean
+  /** The trust choice for the folder this process will run in. */
+  getTrustProject?: (cwd?: string) => boolean
   getPermissionMode?: () => PermissionMode
   /** Read at process start. A later Settings change reaches a live process by command. */
   getComputerUse?: () => boolean
@@ -170,7 +171,9 @@ export class PiRuntime extends EventEmitter {
     }
 
     const customPiPath = this.options.getCustomPiPath ? this.options.getCustomPiPath() : this.options.customPiPath
-    const trustProject = this.options.getTrustProject ? this.options.getTrustProject() : this.options.trustProject === true
+    const trustProject = this.options.getTrustProject
+      ? this.options.getTrustProject(options.cwd)
+      : this.options.trustProject === true
 
     const launch = resolvePiLaunch(customPiPath)
     if (launch.source === 'none') {

@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { PiCliUpgradeProgress } from '@shared/types'
 import {
   Archive,
+  ArrowLeft,
   Bot,
   Brain,
   Cpu,
@@ -16,7 +17,6 @@ import {
   UserRound,
   X
 } from 'lucide-react'
-import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
 import { useAppStore } from '../store/useAppStore'
@@ -102,7 +102,28 @@ const PAGES = [
   { id: 'about', label: SETTINGS_PAGE_LABELS.about, Icon: Info }
 ] as const
 
-export function SettingsDialog({
+/**
+ * The nav's groups: twelve sections are read as five groups, the way a
+ * preferences window is scanned — a heading, then the rows under it.
+ */
+const NAV_GROUPS: { id: string; label: string; pages: SettingsPage[] }[] = [
+  { id: 'preferences', label: 'Preferences', pages: ['general', 'appearance', 'shortcuts', 'personalization'] },
+  { id: 'agent', label: 'Agent', pages: ['agent', 'models', 'usage'] },
+  { id: 'connections', label: 'Connections', pages: ['remote', 'im-channels'] },
+  { id: 'data', label: 'Data', pages: ['memory', 'archived'] },
+  { id: 'other', label: 'Other', pages: ['about'] }
+]
+
+/**
+ * Settings as a page of the app, not a card over it.
+ *
+ * The dialog covered the conversation it was opened from, put a scrim over the
+ * whole window and sat in the middle of it; settings are a place the reader
+ * goes to, like the plugins or the scheduled tasks, so the page owns the main
+ * column and the sidebar stays where it is. The sections, the search and every
+ * page below it are unchanged.
+ */
+export function SettingsScreen({
   onClose,
   initialPage = 'general'
 }: {
@@ -114,10 +135,32 @@ export function SettingsDialog({
   const refreshInfo = useAppStore((state) => state.refreshInfo)
   const showToast = useAppStore((state) => state.showToast)
   const t = useT()
-  const dialogRef = useRef<HTMLDivElement>(null)
-  // Opening the dialog should not land on the close icon and paint a ring on
-  // a control the user did not touch; the container receives focus instead.
-  useDialogFocus(dialogRef, onClose, { initialFocus: 'dialog' })
+  const pageRef = useRef<HTMLElement>(null)
+  // The page replaces the conversation, so the keyboard moves with the view:
+  // Escape and Ctrl+F work without a click into it first. A ring on the
+  // container itself would read as a control, so the stylesheet removes it.
+  useEffect(() => {
+    pageRef.current?.focus()
+  }, [])
+
+  // If a portaled Popover inside settings closes and drops focus onto <body>,
+  // a second Escape still closes Settings instead of leaking or doing nothing.
+  useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const target = event.target instanceof Node ? event.target : null
+      if (target && pageRef.current?.contains(target)) return
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      if (document.querySelector('.popover-wrap[data-open="true"], .popover-wrap [aria-expanded="true"], [role="dialog"], select:open')) {
+        return
+      }
+      event.preventDefault()
+      onClose()
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => window.removeEventListener('keydown', onWindowKeyDown)
+  }, [onClose])
 
   const [page, setPage] = useState<SettingsPage>(initialPage)
   const [pageQuery, setPageQuery] = useState('')
@@ -279,45 +322,92 @@ export function SettingsDialog({
     }
   }
 
-  return (
-    <div className="modal-layer no-drag" onMouseDown={onClose}>
-      <div
-        ref={dialogRef}
-        className="modal settings-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-title"
-        tabIndex={-1}
-        onMouseDown={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          // The conversation's Ctrl+F searches the transcript and is disabled
-          // while a modal is open; inside Settings the same chord should reach
-          // the settings search instead of doing nothing (keep Ctrl+Shift+F free).
-          if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
-            event.preventDefault()
-            searchRef.current?.focus()
-            searchRef.current?.select()
-          }
-        }}
+  const currentPage = PAGES.find((entry) => entry.id === page) ?? PAGES[0]
+  // The nav reads as groups until the reader types: a search is a flat list of
+  // hits, and a heading over one hit would only push it down.
+  const navSections = NAV_GROUPS.map((group) => ({
+    id: group.id,
+    label: group.label,
+    results: pageResults.filter((result) => group.pages.includes(result.page))
+  })).filter((section) => section.results.length > 0)
+
+  const renderPageRow = (result: (typeof pageResults)[number]) => {
+    const target = PAGES.find((entry) => entry.id === result.page)
+    if (!target) return null
+    const Icon = target.Icon
+    return (
+      <button
+        key={result.page}
+        type="button"
+        data-settings-page={result.page}
+        data-active={page === result.page}
+        aria-current={page === result.page ? 'page' : undefined}
+        onClick={() => openResult(result)}
       >
-        <div className="modal__head">
-          <h2 id="settings-title" className="modal__title">{t('Settings')}</h2>
+        <Icon size={15} />
+        <span className="settings-nav__text">
+          <span>{result.label}</span>
+          {result.match ? <span className="settings-nav__match">{result.match}</span> : null}
+        </span>
+      </button>
+    )
+  }
+
+  return (
+    <section
+      ref={pageRef}
+      className="settings-screen"
+      aria-labelledby="settings-title"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        // The conversation's Ctrl+F searches the transcript and belongs to the
+        // conversation; while settings owns the column the same chord reaches
+        // the settings search (Ctrl+Shift+F stays free).
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+          event.preventDefault()
+          searchRef.current?.focus()
+          searchRef.current?.select()
+          return
+        }
+        // The page answers Escape the way the dialog did. A field that consumed
+        // it first (the search clears before it) has prevented the default.
+        if (event.key === 'Escape' && !event.defaultPrevented) {
+          const root = pageRef.current
+          // An open popover (`Popover.tsx` marks `.popover-wrap[data-open="true"]`)
+          // or nested modal dialog handles Escape first via its own listener.
+          if (root?.querySelector('.popover-wrap[data-open="true"], .popover-wrap [aria-expanded="true"], [role="dialog"]')) {
+            return
+          }
+          // Let Chromium close an open native `<select>` without triggering the
+          // page close or letting `Composer`'s window stop-on-Escape listener fire.
+          if (root?.querySelector('select:open')) {
+            event.stopPropagation()
+            return
+          }
+          event.preventDefault()
+          onClose()
+        }
+      }}
+    >
+      <div className="settings-pane">
+        {/* The pane's top strip is the window's drag region now that the title
+            bar is not drawn; the back control opts out. */}
+        <div className="settings-pane__top">
           <button
             type="button"
-            className="icon-btn"
+            className="settings-back"
             onClick={onClose}
-            aria-label={t('Close')}
-            title={t('Close')}
+            aria-label={t('Back to app')}
+            title={t('Back to app')}
           >
-            <X size={16} />
+            <ArrowLeft size={15} aria-hidden="true" />
+            <span>{t('Back to app')}</span>
           </button>
         </div>
-
-        <div className="settings-layout">
-          <nav
-            ref={navRef}
-            className="settings-nav"
-            aria-label={t('Settings sections')}
+        <nav
+          ref={navRef}
+          className="settings-nav"
+          aria-label={t('Settings sections')}
             onKeyDown={(event) => {
               // The field and the page list are one keyboard column: the
               // arrows walk it, and the first or last row hands focus back to
@@ -385,27 +475,14 @@ export function SettingsDialog({
                 </button>
               ) : null}
             </label>
-            {pageResults.map((result) => {
-              const target = PAGES.find((entry) => entry.id === result.page)
-              if (!target) return null
-              const Icon = target.Icon
-              return (
-                <button
-                  key={result.page}
-                  type="button"
-                  data-settings-page={result.page}
-                  data-active={page === result.page}
-                  aria-current={page === result.page ? 'page' : undefined}
-                  onClick={() => openResult(result)}
-                >
-                  <Icon size={15} />
-                  <span className="settings-nav__text">
-                    <span>{result.label}</span>
-                    {result.match ? <span className="settings-nav__match">{result.match}</span> : null}
-                  </span>
-                </button>
-              )
-            })}
+            {pageQuery.trim()
+              ? pageResults.map((result) => renderPageRow(result))
+              : navSections.map((section) => (
+                  <div className="settings-nav__group" key={section.id}>
+                    <div className="settings-nav__group-label">{t(section.label)}</div>
+                    {section.results.map((result) => renderPageRow(result))}
+                  </div>
+                ))}
             {pageResults.length === 0 ? (
               <div className="settings-nav__empty" role="status">{t('No settings found')}</div>
             ) : null}
@@ -415,8 +492,13 @@ export function SettingsDialog({
               </span>
             ) : null}
           </nav>
+        </div>
 
-          <div className="settings-content" ref={contentRef}>
+      <div className="settings-main">
+        <header className="settings-main__head">
+          <h1 id="settings-title" className="settings-main__title">{t(currentPage.label)}</h1>
+        </header>
+        <div className="settings-content" ref={contentRef}>
             <Suspense fallback={<FeatureLoading />}>
               {page === 'general' ? <GeneralSettings /> : null}
               {page === 'agent' ? <AgentSettings /> : null}
@@ -444,11 +526,9 @@ export function SettingsDialog({
                 />
               ) : null}
             </Suspense>
-          </div>
         </div>
-
       </div>
-    </div>
+    </section>
   )
 }
 

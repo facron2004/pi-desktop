@@ -29,6 +29,10 @@
   pointer-events: none;
 }
 
+.browser-pane__hint--loading {
+  color: var(--text-tertiary);
+}
+
 .browser-bar {
   display: flex;
   align-items: center;

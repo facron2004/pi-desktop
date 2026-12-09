@@ -17,7 +17,6 @@ export function ShortcutsSettings() {
     <div className="settings-page shortcuts-page">
       <header className="shortcuts-page__head">
         <div>
-          <h3>{t('Keyboard shortcuts')}</h3>
           <p>{t('Keyboard shortcuts for quick navigation and control.')}</p>
         </div>
         {hasCustom ? (

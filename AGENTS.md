@@ -409,7 +409,11 @@ paged by lines (200 per page) — never render a whole build log at once.
 `RunSummary` is the completed turn's top row (label, duration, chevron), not a
 divider at the end. Its chevron folds the tool/thinking process; the answer
 stays visible. `AssistantMessage` receives `processOpen` so hiding the process
-never hides the reply. Retry and compaction notices fold with the tools. The
+never hides the reply. Retry and compaction notices fold with the tools, and a
+notice is drawn where it arrived: `noticeSlots` in `lib/turns.ts` puts it in
+front of the answer that followed it, because the turn's own arrays lost that
+position and a successful retry otherwise sat at the bottom of a growing turn
+long after it happened. The
 reason a run failed stays below its summary, including when the process is
 folded. With auto-fold enabled, opening a failed run shows its group summaries
 first. Each group can then be expanded to inspect the individual tool results.
@@ -466,6 +470,23 @@ light / #414141 dark), borderless, a uniform `--bubble-radius` (16px) with an
 radius, the fixed-gray surface, the 18px line box and the 456px cap). The cap
 belongs to the bubble: the picture strip inside it is a bounded thumbnail, so a
 screenshot never widens the prompt.
+
+**Editing a sent prompt happens in place.** The pencil on a prompt turns its
+bubble into the prompt's own editor (`user-msg__editor` in `MessageItem.tsx`):
+the text, Cancel, and Send, caret at the end. Nothing in the session moves while
+it is open — Cancel (or Escape) puts the message back untouched. That is the
+point: the old flow rewound the branch on the pencil press and moved the prompt
+to the composer, so a mistaken click hid every later message before the reader
+had decided anything. Send (or the reader's send chord — Enter by default, or
+Ctrl/Cmd+Enter when that is the configured send shortcut; Shift+Enter writes a
+line) calls `submitMessageEdit`: the session tree rewinds to before the prompt
+and the edited text is sent on that same session as its next turn. An empty
+edit is refused before the rewind, and a send that fails after it leaves the
+text in the composer rather than dropping it. The recall-into-composer door
+still exists as `editMessageFrom` (and its undo window), but the transcript no
+longer uses it. `tests/ux-chat-wave1.test.ts` holds the editor's markup and the
+wiring; `tests/session-concurrency.test.ts` holds the send, the empty refusal
+and the failed-send fallback.
 
 **A picture the reader sent is shown as the picture.** `.user-msg__images` in
 `MessageItem.tsx` draws the attachment itself through `ImageButton` — the click
@@ -634,6 +655,22 @@ The live label is the only thing on screen while a turn has produced nothing, so
 *next* block — after a tool, or between text blocks — must not put the label back
 on top of an answer the reader can already read; those stretches read `Working`.
 Codex draws the line the same way, and `tests/ui-regressions.mjs` guards it.
+
+**A conversation that is only opening is a conversation on screen.** The prompt
+leaves the composer when Pi accepts it and comes back as the first item a moment
+later — seconds when the process is cold — and the shell chose between the
+transcript and the welcome screen on `items.length` alone. That window therefore
+drew the greeting a brand-new chat shows: the reader watched their message
+vanish and land back on a new chat, with the wait row, the stop control and any
+failure banner all out of sight. `conversationOpening`
+(`lib/worktree-name.ts`) adds the run's own state to that decision — a streaming
+thread, a run that has not settled, or the error that ended one — so the
+transcript (and the "Waiting for model response" row it holds) is drawn from the
+moment the prompt is accepted, and a send that failed shows its error instead of
+a greeting. The welcome screen stays the page of a chat with nothing sent.
+`tests/new-chat-opening.test.ts` pins the predicate and the shell's
+`showThread`; the transcript's own empty-but-live state is the `RunStatusRow`
+`Thread` already draws when it has no turns and a run is open.
 
 **A live label keeps its words steady and animates only its ellipsis.** The run
 summary's wait label and the run status's label go through `LabelWithEllipsis`
@@ -869,30 +906,34 @@ entry ID. A live message without an ID resolves by timestamp and exact text
 against the saved branch. Pi checks the ID is on the current branch before it
 rewinds.
 
-**Editing a user message is not a fork.** The pencil sends the bundled
-`desktop-rewind` extension command, which calls Pi's `ctx.navigateTree` on the
-message entry: the same session file moves its leaf to the message's parent and
-the prompt returns to the composer. The command appends a custom entry there so
-Pi reopens at that position even if the edited prompt has yet to be sent.
-The transcript keeps the saved history before the edited entry, including
+**Editing a user message is not a fork.** The pencil opens the prompt's in-place
+editor; Send makes the client send the bundled `desktop-rewind` extension
+command, which calls Pi's `ctx.navigateTree` on the message entry: the same
+session file moves its leaf to the message's parent, and the edited text is sent
+on it as the conversation's next turn (`submitMessageEdit`). The command appends
+a custom entry there so Pi reopens at that position even if the edited prompt
+has yet to be sent. The recall door (`editMessageFrom`) performs the same rewind
+and puts the prompt back in the composer instead, with an undo window. Either
+way, the transcript keeps the saved history before the edited entry, including
 messages and tool results older than the model's most recent compaction.
 `forkFrom` stays for the session-tree fork action only.
 
-**A turn with no answer is re-run, not recalled.** An edit whose turn produced
-no assistant block, tool or shell output — a provider that died before the
-first token, a lost process, an app that sat on a run that never answered — is
-re-sent on the session it was just rewound on (`editMessageFrom` → `send`),
-instead of waiting for a second press in the composer. Recalling such a turn was
-the bug: the reader was left with an empty conversation, the prompt alone in a
-composer with no history behind it, and the only way out was a new chat — which
-wrote a second session JSONL while the first stayed behind. The re-send keeps
-the conversation on its own file (and refuses when the rewind moved the view to
-a different session). `rewindUndo` is not offered for it: the branch that was
-left had no answer to restore. A turn that *did* answer keeps the recall flow
+**A turn with no answer is re-run, not recalled.** The recall door used to empty
+a turn that produced no assistant block, tool or shell output — a provider that
+died before the first token, a lost process, an app that sat on a run that never
+answered — and leave the prompt in a composer with no history behind it; the
+only way out was a new chat, which wrote a second session JSONL while the first
+stayed behind. `editMessageFrom` therefore re-sends such a turn on the session
+it was just rewound on (`editMessageFrom` → `send`) instead of waiting for a
+second press. The in-place editor has no such case to special-case — every Send
+rewinds and sends — so a dead turn simply runs again. The re-send keeps the
+conversation on its own file (and refuses when the rewind moved the view to a
+different session). `rewindUndo` is not offered for it: the branch that was left
+had no answer to restore. A turn that *did* answer keeps the recall door's flow
 — prompt in the composer, undo available until it is sent.
 
-**An edit can be taken back.** The rewind first appends a
-`pi-desktop-rewind-source` marker to the branch it is about to leave and writes
+**An edit can be taken back through the recall door.** The rewind first appends
+a `pi-desktop-rewind-source` marker to the branch it is about to leave and writes
 that marker's id into the `pi-desktop-rewind` entry, because the old tip may be
 a user message and navigation stops *before* one. `desktop-undo-rewind` moves
 the leaf back to that marker and appends a child of it, so reopening the JSONL
@@ -901,9 +942,11 @@ positions, not transcript rows. The undo is only offered while the conversation
 still ends on the rewind marker — sending a prompt from the rewound branch
 moves the branch on, and going back would silently drop that message — and the
 renderer keeps that window in `rewindUndo` (per conversation, cleared by
-`sendPrompt`), showing it as a row above the composer. A re-run turn (no answer
-behind it) is sent immediately, so it never opens that window. A cancelled or
-refused navigation puts the leaf back where it found it before throwing.
+`sendPrompt`), showing it as a row above the composer. The in-place editor's
+Send sends at once, so it opens no undo window: its Cancel, before Send, is the
+way back. A re-run turn (no answer behind it) is sent immediately, so it never
+opens that window either. A cancelled or refused navigation puts the leaf back
+where it found it before throwing.
 
 A hot conversation is renamed with `set_session_name` on its own process. A cold
 one gets a single `session_info` line appended to its JSONL, and only when no
@@ -1122,6 +1165,19 @@ provider stub and fails above 500 ms with a warm process
 (`node output/audit/check-cold-start.mjs`, needs `npm run build`);
 `tests/new-chat-prewarm.test.ts` and the last two cases in
 `tests/supervisor.test.ts` pin the store and the bind rules.
+
+**A draft pointer belongs to the folder its draft was started in.** The
+`lastDraftKeys` pointer is what New chat reopens, and it is written by whichever
+conversation is saving — a background run can save while another project is on
+screen. Recording that draft under the project on screen made the next New chat
+in *that* project reopen the other project's draft, and the draft's thread keeps
+its own `status.cwd`, so the chat (and its Pi) began in the folder of the
+conversation the reader had left: a New chat that "went to magpie". Two guards
+hold the rule (`draftBelongsToProject` in `composer-drafts.ts`): a pointer is not
+written under a project it does not belong to, and a remembered pointer whose
+draft has a different folder is not reopened — a fresh id is minted instead. An
+unstarted draft (no cwd) still belongs wherever it is asked for; a projectless
+New chat does not revive a project folder.
 
 The sidebar running mark reads `threads[file].isStreaming`. `stop()` aborts the
 conversation on screen, not whichever one happens to be running in the
@@ -1489,11 +1545,12 @@ box — select and delete is. `tests/session-switch-lifecycle.test.ts` pins the
 survival of the text and the recall after leaving for another conversation.
 
 The round button stops an active run while the composer is empty or a submission
-is awaiting confirmation. Otherwise it sends the current draft, and
-`session-bar__stop` remains available under the box. Both stop controls call
-`stop()`. A submitted draft stays visible and on disk until acceptance.
-Acceptance clears the draft that was submitted if it still matches the editor,
-so an edit made while waiting survives.
+is awaiting confirmation. When there is a draft to send, the button sends it
+and Escape remains the stop shortcut. There is no second stop control under the
+box: one that appeared only while a draft existed read as a popup and moved the
+usage line every time the reader started typing. A submitted draft stays visible
+and on disk until acceptance. Acceptance clears the draft that was submitted if
+it still matches the editor, so an edit made while waiting survives.
 
 **An interjection steers the turn already on screen.** A prompt sent while the
 run is live is not a message for the next turn: the reader is looking at the
@@ -1559,6 +1616,26 @@ not intent, and the pair lives in the token layer (`--tip-*` in `tokens.css`,
 `forced-colors` maps it to `Canvas`/`CanvasText`). `tests/hover-tip.test.ts`
 holds the pair and the rule that the bubble consumes it — a return to
 `.modal`'s surface-overlay + strong-hairline look fails there.
+
+**No system tooltip can answer inside this window.** Lifting the title on hover
+(`suppressNativeTitle`) covers a pointer the reader moved onto a control; it cannot
+cover a control that appears *under* a pointer that is already resting — no
+pointer event fires for it, so the OS bubble answers for something nobody
+hovered — and it never saw an SVG `<title>`, which is an element, not an
+attribute (every Mermaid diagram carries one). `lib/native-tooltip.ts`
+(`installNativeTooltipDisarm`, installed once by `App`) is that guard: it keeps
+the resting point, and whenever the document changes under it — a subtree that
+mounts, a `title` React writes on a re-render — one animation frame later it
+lifts the title of the element at that point, moving a title that was the
+control's only name into `aria-label` first, and lifting SVG titles into the
+diagram's `aria-label`. One frame per burst on purpose: the check costs a layout
+(`elementFromPoint`), so a streaming transcript pays at most one per frame. It
+does nothing while the pointer is outside the window, which is what keeps the
+markup a test or a screenshot reads at rest exactly what the components wrote.
+`tests/native-tooltip.test.ts` holds the name rule and the wiring;
+`output/audit/check-native-tooltip-guard.mjs` measures the door (a titled box
+planted under a resting pointer loses its title and keeps its name, an SVG title
+goes, and a title planted after the pointer left stays).
 
 **App-wide chords stay out of a single-line field.** The window handler in
 `App.tsx` only steps aside for a modal and the launcher; a project rename is
@@ -1715,6 +1792,73 @@ navigation. `output/audit/check-a11y.mjs` measures the composer in all three
 states, and `tests/ui-regressions.mjs` asserts the relations for `/` and `@`,
 the closed state, and the picture strip.
 
+**A command row is a name and its sentence, nothing else.** The `/` list used to
+reserve a shared name column — so every description started on one vertical line —
+and close each row with a source badge (`应用` for an app command, `技能` for a
+skill). Both were furniture: the badge said the same word on row after row, and
+the column pushed the sentence away from the name it explains. `CommandPalette`
+renders `.palette__name` then `.palette__desc` in one baseline row
+(`.palette__text`, `gap: var(--sp-3)`), the name only carries a `max-width` so
+one word cannot push the description out, and the badge element and its source
+table lookup are gone (`COMMAND_SOURCE` is still the launcher's icon table).
+`tests/command-palette.test.ts` holds the absence of the badge and the inline
+shape; `output/audit/check-command-palette.mjs` measures a row (0 badges, the
+description 8px after the name on the same baseline) and captures the list.
+
+**A skill is printed by its own name, and nothing in front of it.** Pi names a
+skill command `skill:<name>`, and the list used to spell that namespace on every
+row (`/skill:pdf`). A level word in its place (`技能 /`) reads as a second name
+down the column, so neither is printed: `commandDisplayName` in
+`lib/command-label.ts` drops the namespace for display only — the command's own
+`name` keeps it, because that is what Pi expands — and the glyph is what says the
+row is a skill. The `+` menu's skill and plugin pages print the same name,
+without a leading `/`, because the page already says the level.
+`tests/command-label.test.ts` holds the strip (and an unnamespaced skill keeping
+its name); `output/audit/check-command-palette-skill.mjs` renders a skill beside
+app commands and reads the rows.
+
+**The row's icon is a glyph, not a tile.** `.palette__icon` used to paint a
+19px rounded square behind every glyph, tinted by the command's source
+(`--violet-soft` for a skill, `--accent-soft` for an app command) — inside a
+highlighted row that read as a second, selected control, and the tint changed
+the icon's look per family while the row already said what it was. The tile and
+its four per-source rules are gone: `background: none`, no radius, one ink
+(`--text-secondary`) in every state, so a row's glyph looks the same whether it
+is the highlighted one or not (measured with
+`output/audit/check-command-palette.mjs`: transparent background, `rgb(104,104,104)`
+ink, `0px` radius on both the active and the next row; `tests/command-palette.test.ts`
+holds the absence of the tile, the tint rules and any `[data-active]` icon
+override).
+
+**The arrow walk scrolls the list, not the card around it.** Both lists in the
+composer used `scrollIntoView({ block: 'nearest' })`, which moves every ancestor
+it has to — the palette card, the composer's column, the page — so holding ↓ made
+the whole palette travel while its list jumped a row at a time and the row landed
+flush on the edge. `lib/reveal-scroll.ts` finds the row's own scroller by walking
+up to the nearest element that actually clips it (`.palette__list`: 269px of a
+776px list, inside a 340px card), scrolls that and nothing else, holds a 4px
+`REVEAL_MARGIN` of air at the edge the row arrives on, and eases the move over
+110ms (`prefers-reduced-motion` sets the offset directly). A held key retargets
+the running ease instead of stacking animations. `tests/reveal-scroll.test.ts`
+holds the arithmetic and the clamp; `output/audit/check-command-palette-skill.mjs`
+walks the real list 14 rows (window scroll stays 0, the card's top stays 412,
+the list's own scrollTop reaches 219, the row keeps 4px of air).
+
+**An interjection belongs to the turn it interrupted.** A prompt the reader types
+while the agent is working is a steering message: Pi hands it to the running
+agent between tool calls instead of starting a request. The timeline used to
+open a new turn for it, so the run read as two rolls — a second 用时 line and a
+second token count under a second answer — for one piece of work. UserItem
+now carries steering, set where the message arrives (live: the run id already
+has items; replayed: the user record follows a toolResult, which is what a
+steer looks like on disk), uildTurns folds such a message into the current
+turn as Turn.steers instead of starting a turn, and AssistantMessage draws
+each bubble where it landed (order) among the rows. One turn therefore carries
+one RunSummary and one usageForTurn reading for the whole run, and the
+incremental turn builder rebuilds the turn above an appended interjection rather
+than treating it as a new prompt. tests/turns.test.ts holds the fold (and that
+a prompt sent after the run settled still opens its own turn);
+tests/thread.test.ts holds both markings.
 **Both lists in the box are one keyboard walk.** The command palette and the
 `@` file list take Up/Down (wrapping), Home/End and PageUp/PageDown; the page
 step is read from the list that is open (`listPageSize`), so a short window
@@ -1894,6 +2038,19 @@ dismissal clock while the pointer is over the card or focus is inside it, and
 `releaseToast` gives it a fresh 3.2 seconds when they leave; otherwise an action
 would be a race against the timer. `clearToast` also clears the clock, so the
 next message starts from its own delay.
+
+**A system notification names the app, and shows its mark once.** The toast a
+settled run puts in the Windows notification centre carries **no `icon`**: the
+sender line at the top already wears the app mark, and a second 48px copy beside
+the text made a one-line toast read like a card and pushed the body down. The
+sender itself is the process's AppUserModelID — `registerNotificationIdentity`
+claims `APP_USER_MODEL_ID` at startup, and only when a Start-menu shortcut that
+carries the same id exists (the installer writes three). A dev run and a portable
+copy have no such shortcut, keep Electron's default `electron.app.Pi Desktop`
+sender, and keep the window-level taskbar workaround; claiming an id Windows
+cannot resolve would drop the toast instead of renaming it.
+`tests/notification-identity.test.ts` holds the two halves (no second picture,
+and the claimed id gated on the installed shortcut).
 
 ### A blocking question rests on the box
 
@@ -2120,11 +2277,11 @@ draws the row above the box (`composer__top-selectors`) with the project
 launcher uses) and the branch with its dirty count (`BranchMenu`); the model and
 reasoning effort sit inside the box beside the send control (`ModelPicker` in
 `TopBar.tsx`); the context ring is the last reading of the `UsageBar` line under
-the box (`ContextRing`). While a run is going, the composer's round button stops
-it and `session-bar__stop` stays available under the box; delivery mode is a
-Settings preference, not a composer control. There is no separate `SessionBar`
-component any more — it was absorbed into the composer, so new controls belong
-there rather than in a second row.
+the box (`ContextRing`). During a run, the round button switches from Stop to
+Send when the composer has a draft to send, and Escape remains the stop key;
+delivery mode is a Settings preference, not a composer control. There is no
+separate `SessionBar` component any more — it was absorbed into the composer, so
+new controls belong there rather than in a second row.
 
 The title bar does not repeat any of it: it keeps the conversation's name and
 the app's actions. A project or branch chip in two places is two things to keep
@@ -2338,7 +2495,7 @@ buttons sit above the content, so a scrim cannot swallow their clicks; the
 main process touches only `setClosable`. Minimize and maximize stay live: moving
 the window aside never abandons a dialog, and greying them out made the window
 impossible to minimize whenever the settings page — which is a `.modal-layer`
-like every other dialog — was open. Close stays gated because a layer that waits
+like every other dialog — was open (settings is a page of the shell now, so it no longer counts as one of those layers). Close stays gated because a layer that waits
 on an answer would otherwise be hidden behind its own scrim, leaving the agent
 blocked with nothing on screen to answer. `tests/window-controls.test.ts` pins
 the rule at the handler; `output/audit/window-controls-check.cjs` reads
@@ -2613,6 +2770,14 @@ that into the user's Start menu on every dev launch costs more than it buys.
 `lastSessions` is still written by `rememberSession` and still feeds the welcome
 screen's "recent in this project" list, but only a click there opens a session —
 a start is a new chat. If no saved project can be restored, the start becomes a
+
+**The Chats section's New chat opens a chat, not a project's.** In the grouped
+sidebar, the "Chats" head is the conversations with no project, so its action
+must land there. It used to call `newChat()` on the project on screen, which is
+how a New chat pressed in a reader's "Chats" list opened under the last project
+they had been reading (magpie, in the report): the section switches to the
+projectless view first (`switchProject(null)`), and only then starts the chat.
+The list head keeps its own New chat, which stays project-scoped on purpose.
 projectless chat and `activeWorkspaceId` is persisted as `null`; the welcome
 screen never falls back to a dead "open project folder" state.
 
@@ -2957,10 +3122,59 @@ points it at `userData`, tests pass `null` to keep the old direct scan.
 
 ### Settings and shortcuts
 
-The settings dialog has no Plugins page: **插件与技能 / Plugins & skills** is a desk
+**Settings owns the whole window while it is up, and reads as a preferences
+window.** The page is one of the desk pages, but unlike the plugins and
+scheduled pages it does not sit beside the conversation: `data-desk='settings'`
+on the shell spans `.main` over every grid track, and the sidebar and the
+tools panel are not drawn. The screen is a two-column grid: a 264px pane — the
+`Back to app` control (the page's way out), the search, then the twelve
+sections under five group headings (`NAV_GROUPS`) — beside the page, whose
+title is the section's own name and whose rows sit on one lifted card per group.
+`SettingsGroup` draws that card (`.settings-group__card`), and a page's own
+head keeps only its lead sentence, because the title belongs to the screen. The
+pane's top strip and the page title strip are the window's drag regions now that
+the title bar is not drawn; the back control opts out with `no-drag`.
+`Ctrl+,` toggles the page, Escape closes it while its focus is inside, and the
+sidebar comes back when it closes. `tests/ux-dialogs-wave1.test.ts` holds the
+shape; `tests/ui-regressions.mjs` measures it (no `.sidebar` while the page is
+up, the screen at the window's width, five group headings, the section title,
+the group cards, and the sidebar back after closing).
+
+**The package catalog is a shop aisle with two sections.** Only **插件 / Plugins**
+and **技能 / Skills** are tabs: themes and prompt templates are files the agent
+reads, not packages this page installs, and the old sort control and Mine filter
+were catalog chrome the reader does not need to reach a package. The two tabs and
+the page's actions (Refresh, Create, Manage) share the top line, a centred search
+sits under them, and then the catalog's own category chips —
+`marketplaceCategories` appends a category its preferred order does not know yet,
+so a live catalog cannot hide packages behind no chip. The grid below is **two
+columns of card rows**, not a wall of tiles: each card is `40px | 1fr | auto` —
+mark, name and a one-line description, one meta line (`owner/repo`, downloads,
+updated), and the Install button. An installed card's action becomes **Use…** and
+opens a new conversation whose composer already carries the plugin or skill — the
+matching `/skill:name` command when Pi publishes one, otherwise a sentence naming
+it — while pressing the card body opens a details sheet
+(`modal--marketplace-detail`): description, author/repository/package, downloads
+or stars, language, licence, updated, tags and the `pi install` source. A card
+carries one action on purpose: the chip row already names the category.
+`marketplace.css` owns the measurements (an 880px page, a 560px search, a 78px
+row, one column under 920px); `output/audit/check-marketplace-shop.mjs` measures
+the painted result (two ~410px columns, the 560px centred field, chips filtering
+46 rows to 23).
+The settings page has no Plugins page: **插件与技能 / Plugins & skills** is a desk
 page that reads Pi's own package catalog (`pi.dev/packages`) — see
 [docs/marketplace.md](docs/marketplace.md) — and the project-trust
-switch lives in General → Project safety. `Ctrl+,` opens the dialog. Its
+switch lives in General → Project safety. It is the **default** for projects,
+not the choice itself: a project may carry its own `trust`. Creating a project
+does not ask inside the form — once the project exists, `ProjectTrustDialog`
+asks whether that folder is trusted ("Trust this workspace" / "Don't trust" /
+"Use the default"); the Edit project dialog keeps the same choice as a switch,
+so it can change later. `effectiveTrust`
+(`src/main/project-trust.ts`) answers for one working directory — the project
+that owns the folder (primary or secondary), else the Settings default — and it
+is what feeds `--approve`/`--no-approve`, `.pi/mcp.json`, project-local skills
+and named agent presets, so trusting one project no longer trusts every project.
+Its
 **Keyboard shortcuts** page and the `Ctrl+/` modal both render `ShortcutsList`
 from the single `SHORTCUTS` table in `lib/shortcuts.ts`, so a new chord needs
 adding in exactly one place and the launcher's Settings action shows its hint.
@@ -3203,6 +3417,33 @@ handlers as dependencies, because the listener closes over the toggles.
 conversation with items: the panel opens and closes again, the rail hides and
 comes back. `tests/shortcuts-panels-wave18.test.ts` holds the bindings, the
 labels and the wiring.
+
+**The task-status door is a notebook page, not a list of scratches.** The title
+bar's door to the task rail used Lucide's `list-todo` — a 24-unit drawing whose
+square, check and three rules land on fractional pixels at 16px and read as one
+grey smudge — and it never said whether the rail was open. It wears `BookText`
+now (the notebook-style page the reader picked from a rendered set: the spine
+tick of `notebook`, `notebook-text` and the folded corner of `sticky-note`
+were the other candidates) at the shell's weight — 16px, 1.6, the same as its
+neighbours — and carries `data-active={effectiveTaskRailOpen}`, so the pressed
+chip is the shell's one icon-toggle look (`.icon-btn[data-active='true']`,
+`--accent-soft` behind `--accent-text`) instead of a second convention. A
+custom mark was drawn first and refused: at 16px a check cannot be legible at the
+3px box a two-row list leaves it, and a shape the rest of the title bar does not
+use read as decoration. `tests/task-status-door.test.ts` holds the glyph, the
+weight, the pressed state and the names; `output/audit/shots/task-status-shot.mjs`
+captures the door open and closed for the eye.
+
+**The door stands with the corner toggle, not with the title bar.** The
+tools-panel toggle is not a child of .titlebar__actions: it hangs in the bar's
+reserved corner on the tools-panel strip's band (--toolpanel-head-h, one rule
+below the bar's top), which centres its control on 60 while the 52px bar
+centres its own row on 62. A filled chip beside the toggle therefore read as a
+control out of place, so the cluster takes the toggle's line
+(.titlebar__actions { position: relative; top: -2px }) and the door takes the
+toggle's box (.titlebar__task { width/height: var(--toolpanel-tab-h) }): both
+are 30px and centred on 60, measured with output/audit/check-titlebar-align.mjs and pinned by tests/ui-regressions.mjs (equal height, equal centre) and
+tests/task-status-door.test.ts (the two rules).
 
 **A toggle's tooltip names its chord, and the chord it names is the reader's.**
 The corner panel and rail buttons append the bound keys through `withChord` in
@@ -3475,49 +3716,6 @@ MCode's 640px default does not fit beside Pi's 280px task rail at the same
 window width. The comparison with the reference app is in
 [docs/mcode-tool-panel-alignment.md](docs/mcode-tool-panel-alignment.md).
 
-### The music page
-
-The player is a page of the tool panel, but its audio element is not: the element
-lives at module scope in `lib/music-player.ts` and the page renders its snapshot
-(`useSyncExternalStore`). Closing the page or the panel hides the controls; it
-must not stop the track. The folder is a setting because the main process serves
-the bytes over the private `pi-media` scheme — the renderer never receives a
-filesystem path it can read, and `src/main/music.ts` resolves every request
-inside the chosen folder (Range requests supported, no path escapes).
-
-**The page is a projection with one writer.** Scanning, playing, seeking, volume,
-mute, shuffle and repeat all go through the store's exports; the page holds only
-its query, its page size and which row has focus. `setMusicLibrary` keeps the
-playing track through a rescan of the same folder, starts a new folder paused,
-and forgets the element when the folder is cleared. The scan is capped and says
-when it stopped.
-
-**A desktop player is more than play and pause.** The audio element owns the
-snapshot:
-
-- `MediaSession` metadata names the current track (title, artist from the file's
-  folder, album from the chosen folder), and its handlers cover play, pause,
-  next, previous, stop and the overlay's scrubber (`seekto`, `seekbackward`,
-  `seekforward` with the platform's own offset). `setPositionState` follows
-  `timeupdate` once per whole second and is clamped to the duration.
-- Hardware media keys work with the page closed: `useMusicMediaKeys` listens on
-  the window and acts only when a track is loaded, so the app never swallows the
-  media keys of another player. `lib/music-keys.ts` is the one key table.
-- The launcher carries *Play/Pause music*, *Next music track* and *Previous
-  music track* while a track is loaded (the app's one keyboard door), and the
-  Music page tab wears an accent dot and speaks "Music — playing" while its page
-  is not in front: the panel can be showing another page while the track keeps
-  going.
-- The seek slider steps one second with the arrow keys (`step={1}`; a 0.1 step
-  made keyboard seeking useless) and both sliders carry `aria-valuetext`
-  ("0:12 / 3:45", "80%"). The now-playing title is a polite status region, so a
-  track change is announced.
-
-`tests/music.test.ts` drives the store and the media session;
-`tests/ux-music-wave6.test.ts` holds the keys, the launcher actions, the tab
-mark and the page's accessible names. `output/audit/check-music-wave6.mjs` boots
-the app on a folder of three WAVs and reports the page, the tab mark, the media
-keys, the OS session and the launcher.
 
 ## Image generation
 
@@ -4464,13 +4662,13 @@ it). `output/audit/check-search-escape.mjs` types into the scheduled-task search
 and prints the value after Escape.
 
 Choosing a result does not stop at opening the page. The page is lazy, so
-`SettingsDialog` polls for the row whose trimmed text is exactly the matched
+`SettingsScreen` polls for the row whose trimmed text is exactly the matched
 label (the deepest such element, or an ancestor would flash the whole group),
 scrolls it to the middle of `.settings-content` **without animation** — the
 page just changed, and an animated scroll makes the reader wait to see where
 the label landed — and flashes it with `.settings-hit` for 1.8 s. There is no
 shared anchor on the pages to point at, which is why the label text is the
-contract. `Ctrl+F` focuses the settings search while the dialog owns the
+contract. `Ctrl+F` focuses the settings search while the page owns the
 keyboard; the conversation search it normally opens is already disabled behind
 a modal.
 
@@ -4649,7 +4847,7 @@ Other flags, all off by default: `PI_DESKTOP_PREFILL` fills the composer,
 `PI_DESKTOP_OPEN_CHANGES` and `PI_DESKTOP_OPEN_FILES` open an inspector tab,
 `PI_DESKTOP_FILE_SEARCH` and `PI_DESKTOP_OPEN_FILE` drive the file panel,
 `PI_DESKTOP_SEARCH` opens the in-conversation search, `PI_DESKTOP_SESSION`
-resumes a session file, `PI_DESKTOP_SETTINGS` opens the settings dialog,
+resumes a session file, `PI_DESKTOP_SETTINGS` opens the settings page,
 `PI_DESKTOP_EXPORT` exports the session, `PI_DESKTOP_OPEN_TERMINAL` opens the
 terminal drawer, `PI_DESKTOP_COMMIT` opens the review panel and its commit
 dialog, and `PI_DESKTOP_CLOSE_AFTER_MS` closes the window on purpose to

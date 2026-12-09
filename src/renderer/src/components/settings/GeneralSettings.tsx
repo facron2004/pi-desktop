@@ -4,7 +4,7 @@ import type { AuthStatus } from '@shared/types'
 import { useT } from '../../lib/i18n'
 import { formatPlatformShortcut } from '../../lib/shortcuts'
 import { useAppStore } from '../../store/useAppStore'
-import { Popover } from '../Popover'
+import { handleListboxTriggerKeyDown, Popover } from '../Popover'
 import { Switch } from '../Switch'
 import { ProjectSafetySettings, SettingsGroup } from './SettingsShared'
 
@@ -42,6 +42,7 @@ function SettingsIconSelect({
           aria-haspopup="listbox"
           aria-expanded={open}
           onClick={toggle}
+          onKeyDown={(event) => handleListboxTriggerKeyDown(event, open, toggle)}
         >
           <NativeMark src={icons[current.icon]} />
           <span className="settings-icon-select__label">{current.label}</span>
@@ -132,7 +133,7 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
 
   return (
     <div className="settings-page settings-page--compact">
-      <SettingsGroup title={t('General')}>
+      <SettingsGroup title={t('Application')}>
         {/* 1. 项目外聊天文件夹 */}
         <div className="settings-item-row">
           <div className="settings-item-row__info">

@@ -4,7 +4,7 @@ import { Ban, Check, ChevronRight, CircleAlert, FileDiff, GitBranch, GitCommitHo
 import type { InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
-import { useAppStore } from '../store/useAppStore'
+import { PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { changedFilePaths } from '../lib/changes'
 import { relativePath, resolveAgainst } from '../lib/path'
@@ -313,17 +313,17 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
   const [commitHash, setCommitHash] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
 
-  const readGitStatus = useCallback(async () => {
+  const readGitStatus = useCallback(async (maxAgeMs?: number) => {
     setRefreshing(true)
     try {
-      await refreshGit()
+      await refreshGit(maxAgeMs !== undefined ? { maxAgeMs } : undefined)
     } finally {
       setRefreshing(false)
     }
   }, [refreshGit])
 
   useEffect(() => {
-    void readGitStatus()
+    void readGitStatus(PROJECT_GIT_FRESH_MS)
   }, [readGitStatus, workspacePath])
 
   const branchLabel = git?.isRepo

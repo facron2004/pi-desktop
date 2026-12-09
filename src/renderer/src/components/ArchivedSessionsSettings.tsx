@@ -10,7 +10,9 @@ import { useT } from '../lib/i18n'
 import { useNow } from '../hooks/useNow'
 import { normalisePathKey } from '../lib/path'
 import { groupArchivedByProject } from '../lib/sidebar-view'
+import { archiveSessionKey } from '@shared/session-archive'
 import { useAppStore } from '../store/useAppStore'
+import { SettingsGroup } from './settings/SettingsShared'
 import '../styles/archived-settings.css'
 
 /**
@@ -34,8 +36,8 @@ export function ArchivedSessionsSettings() {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsedArchiveGroups())
 
   const rows = useMemo(() => {
-    const archived = new Set(settings.archivedSessions ?? [])
-    return sessions.filter((session) => archived.has(session.file))
+    const archived = new Set((settings.archivedSessions ?? []).map(archiveSessionKey))
+    return sessions.filter((session) => archived.has(archiveSessionKey(session.file)))
   }, [settings.archivedSessions, sessions])
 
   const projectName = useCallback(
@@ -70,15 +72,10 @@ export function ArchivedSessionsSettings() {
   return (
     <div className="settings-page">
       <header className="settings-page-head">
-        <h3>{t('Archived conversations')}</h3>
         <p>{t('Archived conversations leave the sidebar and stay on disk. Restore one to bring it back.')}</p>
       </header>
 
-      <section className="settings-group">
-        <div className="settings-group__head">
-          <h4>{t('Archived')}</h4>
-        </div>
-
+      <SettingsGroup title={t('Archived')}>
         {rows.length === 0 ? (
           <div className="settings-empty">{t('No archived conversations.')}</div>
         ) : (
@@ -149,7 +146,7 @@ export function ArchivedSessionsSettings() {
             })}
           </div>
         )}
-      </section>
+      </SettingsGroup>
     </div>
   )
 }

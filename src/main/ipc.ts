@@ -36,7 +36,6 @@ import type {
   ImChannelStatus,
   MemoryGenerateOptions,
   MemoryState,
-  MusicLibrary,
   PickFilesOptions,
   PickedFile,
   PiEvent,
@@ -65,7 +64,6 @@ import type {
   Workspace
 } from '@shared/types'
 import { generateImages } from './image-generation'
-import { scanMusicFolder } from './music'
 import { isQuitting, setTrayConversations, setTrayTheme } from './tray'
 import {
   APP_RELEASE_PAGE_URL,
@@ -102,6 +100,7 @@ import {
 } from './pi/cli-overlay'
 import { spawn } from './pi/spawn'
 import { discoverSkillCommands, invalidateSkillCommandsCache } from './pi/command-catalog'
+import { effectiveTrust } from './project-trust'
 import { getModelThinkingLevels } from './pi/model-catalog'
 import { readTraceHint } from './pi/trace'
 import type { SessionSupervisor } from './pi/supervisor'
@@ -1444,6 +1443,7 @@ export function registerIpc(context: IpcContext): void {
         version
       },
       sessionRoot: resolveSessionRoot(current.externalChatFolder),
+      projectlessRoot: projectlessPath(),
       forcedTheme: forcedTheme()
     }
   })
@@ -3080,11 +3080,8 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle('runtime:skill-commands', () => {
     const current = settings.get()
-    return discoverSkillCommands(
-      workspaceRoot(context) || projectlessRoot(),
-      current.piPath,
-      current.trustProject
-    )
+    const root = workspaceRoot(context) || projectlessRoot()
+    return discoverSkillCommands(root, current.piPath, effectiveTrust(current, root))
   })
 
   ipcMain.handle('runtime:stop', async (_event, sessionKey: unknown) => {
@@ -3134,15 +3131,21 @@ export function registerIpc(context: IpcContext): void {
 
   // Configuration only: this never connects to a server, it reads the two
   // mcp.json files the Pi process would load.
-  ipcMain.handle('mcp:read', () =>
-    readMcpConfig(workspaceRoot(context), settings.get().trustProject)
-  )
-  ipcMain.handle('mcp:setEnabled', (_event, name: string, enabled: boolean) =>
-    setMcpServerEnabled(name, enabled, workspaceRoot(context), settings.get().trustProject)
-  )
-  ipcMain.handle('mcp:remove', (_event, name: string) =>
-    removeMcpServer(name, workspaceRoot(context), settings.get().trustProject)
-  )
+  ipcMain.handle('mcp:read', () => {
+    const current = settings.get()
+    const root = workspaceRoot(context)
+    return readMcpConfig(root, effectiveTrust(current, root))
+  })
+  ipcMain.handle('mcp:setEnabled', (_event, name: string, enabled: boolean) => {
+    const current = settings.get()
+    const root = workspaceRoot(context)
+    return setMcpServerEnabled(name, enabled, root, effectiveTrust(current, root))
+  })
+  ipcMain.handle('mcp:remove', (_event, name: string) => {
+    const current = settings.get()
+    const root = workspaceRoot(context)
+    return removeMcpServer(name, root, effectiveTrust(current, root))
+  })
 
   // The marketplace snapshot is bundled; refresh and install are the only
   // paths that touch the network or the Pi CLI.
@@ -3303,40 +3306,6 @@ export function registerIpc(context: IpcContext): void {
     'fs:readImageDataUrl',
     (_event, file: string, maxBytes?: number) => readImageDataUrl(context, file, maxBytes)
   )
-
-  // The music player's folder. The picker is the only way a folder becomes the
-  // library root; the scan that follows reads that saved setting, never a path
-  // the renderer sends. Playback itself goes through the `pi-media` scheme.
-  ipcMain.handle('music:pickFolder', async (): Promise<MusicLibrary | null> => {
-    try {
-      const window = getWindow()
-      const options: Electron.OpenDialogOptions = {
-        title: 'Choose a music folder',
-        properties: ['openDirectory']
-      }
-      const result =
-        window && !window.isDestroyed()
-          ? await dialog.showOpenDialog(window, options)
-          : await dialog.showOpenDialog(options)
-      if (result.canceled || !result.filePaths.length) return null
-      return await scanMusicFolder(result.filePaths[0])
-    } catch (error) {
-      console.error('[pi-desktop] could not scan the music folder:', error)
-      return null
-    }
-  })
-
-  ipcMain.handle('music:scan', async (): Promise<MusicLibrary | null> => {
-    const folder = settings.get().musicFolder?.trim()
-    if (!folder) return null
-    try {
-      return await scanMusicFolder(folder)
-    } catch {
-      // A folder that was moved or deleted is an empty library, not an error
-      // dialog; the page offers to pick another one.
-      return null
-    }
-  })
 }
 
 /**

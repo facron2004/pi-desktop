@@ -3,8 +3,6 @@
  * and the renderer. Everything crossing the IPC boundary is described here.
  */
 import type { ProviderConnection, ProviderModel, ProviderProbeResult, ProviderProfile, SaveProviderInput } from './providers'
-import type { MusicLibrary } from './music'
-export type { MusicLibrary } from './music'
 import type {
   SessionRuntimeRole,
   SideChatReference,
@@ -264,7 +262,7 @@ export interface ForkTarget {
 
 /** What the app shell is asked to show in the inspector. */
 export interface InspectorRequest {
-  tab?: 'changes' | 'files' | 'browser' | 'images' | 'side-chat' | 'music'
+  tab?: 'changes' | 'files' | 'review' | 'browser' | 'images' | 'side-chat'
   /** A file to open, optionally at a line. */
   file?: string
   line?: number
@@ -431,6 +429,11 @@ export interface Workspace {
    */
   createdAt?: number
   folders?: string[]
+  /**
+   * The reader's own trust choice for this project. Absent means the workspace
+   * has not been asked about, and the `trustProject` setting is the default.
+   */
+  trust?: boolean
   /** Emoji the project wears instead of the folder icon. */
   icon?: string
   /** Tint of the project icon. */
@@ -532,12 +535,18 @@ export type AppMenuAction =
   | 'export-markdown'
   | 'settings'
   | 'toggle-sidebar'
+  | 'toggle-tools-panel'
   | 'toggle-task-panel'
   | 'toggle-side-chat'
   | 'open-changes'
+  | 'open-review'
   | 'open-files'
   | 'open-browser'
+  | 'open-images'
+  | 'open-swarm'
   | 'toggle-terminal'
+  | 'open-scheduled'
+  | 'open-marketplace'
   | 'session-tree'
   | 'search-conversation'
   | 'compact'
@@ -1115,11 +1124,6 @@ export interface AppSettings {
   imageQuality?: string
   /** Workspace-relative folder for generated pictures. */
   imageOutputDir?: string
-  /**
-   * Absolute path of the folder the right-side music player plays from.
-   * Empty means no folder has been picked yet.
-   */
-  musicFolder?: string
 }
 
 /** Values shown to the editor before it changed a collection setting. */
@@ -1146,6 +1150,12 @@ export interface AppInfo {
   appUpdateSupported?: boolean
   pi: PiLaunchInfo
   sessionRoot: string
+  /**
+   * The folder a chat with no project runs in (Pi needs a working directory).
+   * It is not a project: the renderer must never group its conversations under
+   * a folder, and opening one must not register it in `workspaces`.
+   */
+  projectlessRoot: string
   /**
    * A theme forced for this run by a development flag. It only changes what
    * is rendered; the stored setting stays as the user left it.
@@ -1898,12 +1908,6 @@ export interface PiDesktopBridge {
   },
   images: {
     generate(request: ImageGenerationRequest): Promise<GeneratedImage[]>
-  }
-  music: {
-    /** Ask for a folder, then scan it for playable files. */
-    pickFolder(): Promise<MusicLibrary | null>
-    /** Rescan the folder saved in settings. */
-    scan(): Promise<MusicLibrary | null>
   }
   sideChat: {
     resolve(parentSessionKey: string, cwd: string): Promise<SideChatStateSnapshot>

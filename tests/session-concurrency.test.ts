@@ -22,7 +22,7 @@ import {
 } from '@shared/types'
 import { SettingsStore } from '../src/main/settings'
 import { lastAssistantText } from '../src/renderer/src/lib/thread'
-import type { ThreadItem } from '../src/renderer/src/lib/thread'
+import type { ThreadItem, UserItem } from '../src/renderer/src/lib/thread'
 import {
   listPendingUiSessions,
   liveConversationRows,
@@ -1117,6 +1117,82 @@ test('a rejected rewind keeps the transcript and composer even if Pi acknowledge
   assert.ok(state.items.some(item => item.id === prompt.id))
   assert.equal(state.error, 'This message is no longer on the active branch')
   assert.ok(!calls.some(({ command }) => command === 'get_messages'))
+})
+
+test('sending an edited prompt rewinds the branch and sends the new text on it', async () => {
+  // What the transcript's in-place editor does on Send: edit and send is one
+  // action, on the session the prompt belongs to. The prompt does not wait in
+  // the composer, and there is no undo — the branch moved on with the send.
+  const ownerId = 'inline-edit-send.jsonl'
+  bridge.sessions.hydrate = async () => ({
+    messages: [
+      { role: 'user', content: 'Original prompt', timestamp: 100, entryId: 'original' },
+      { role: 'assistant', content: 'Original reply', timestamp: 200 }
+    ],
+    historyTruncated: false
+  })
+  const prompts: (string | undefined)[] = []
+  bridge.runtime.request = async (command, ...args) => {
+    if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind', source: 'extension' }] }
+    if (command === 'prompt') prompts.push(args[0]?.message as string | undefined)
+    return originalRequest(command, ...args)
+  }
+  await useAppStore.getState().selectSession(session(ownerId))
+  const item = useAppStore.getState().items.find(
+    (entry): entry is UserItem => entry.kind === 'user'
+  )
+  assert.ok(item)
+
+  const sent = await useAppStore.getState().submitMessageEdit(item, 'Edited prompt')
+  assert.equal(sent, true)
+  assert.deepEqual(prompts, ['/desktop-rewind original', 'Edited prompt'])
+  const state = useAppStore.getState()
+  assert.equal(state.drafts[ownerId]?.text ?? '', '', 'the edited text is sent, not recalled into the composer')
+  assert.equal(state.rewindUndo, undefined, 'a sent edit cannot be taken back; the branch moved on')
+})
+
+test('an empty edit is refused before the branch moves', async () => {
+  const ownerId = 'inline-edit-empty.jsonl'
+  bridge.sessions.hydrate = async () => ({
+    messages: [{ role: 'user', content: 'Original prompt', timestamp: 100, entryId: 'original' }],
+    historyTruncated: false
+  })
+  let prompts = 0
+  bridge.runtime.request = async (command, ...args) => {
+    if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind', source: 'extension' }] }
+    if (command === 'prompt') prompts += 1
+    return originalRequest(command, ...args)
+  }
+  await useAppStore.getState().selectSession(session(ownerId))
+  const item = useAppStore.getState().items.find(
+    (entry): entry is UserItem => entry.kind === 'user'
+  )
+  assert.ok(item)
+  assert.equal(await useAppStore.getState().submitMessageEdit(item, '   '), false)
+  assert.equal(prompts, 0, 'nothing may be rewound for an edit that will not be sent')
+})
+
+test('a failed edit send leaves the text in the composer instead of dropping it', async () => {
+  const ownerId = 'inline-edit-failure.jsonl'
+  bridge.sessions.hydrate = async () => ({
+    messages: [{ role: 'user', content: 'Original prompt', timestamp: 100, entryId: 'original' }],
+    historyTruncated: false
+  })
+  bridge.runtime.request = async (command, payload, ...rest) => {
+    if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind', source: 'extension' }] }
+    if (command === 'prompt' && payload?.message === 'Edited prompt') throw new Error('Pi is not running')
+    return originalRequest(command, payload, ...rest)
+  }
+  await useAppStore.getState().selectSession(session(ownerId))
+  const item = useAppStore.getState().items.find(
+    (entry): entry is UserItem => entry.kind === 'user'
+  )
+  assert.ok(item)
+
+  assert.equal(await useAppStore.getState().submitMessageEdit(item, 'Edited prompt'), false)
+  const state = useAppStore.getState()
+  assert.equal(state.drafts[ownerId]?.text, 'Edited prompt', 'the reader keeps the text they edited')
+  assert.equal(state.rewindUndo, undefined)
 })
 
 test('an explicitly stopped worker settles without sending reads to a dead runtime', async () => {

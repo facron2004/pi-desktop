@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 import { translate } from '../src/renderer/src/lib/i18n'
+import { archiveSessionKey } from '../src/shared/session-archive'
 
 const read = (rel: string) => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
 
@@ -92,9 +93,53 @@ test('ScheduledTasksDialog active tab selector, inline notice scroll, and transl
   assert.match(tsx, /className="scheduled-detail__record-error">\{t\(selectedTask\.lastError\)\}/)
 })
 
+test('settings is a page of the shell, not a dialog over it', () => {
+  const screen = read('src/renderer/src/components/SettingsScreen.tsx')
+  const app = read('src/renderer/src/App.tsx')
+  const css = read('src/renderer/src/styles/global.css')
+  // The dialog covered the conversation it was opened from; the page owns the
+  // main column beside the sidebar, like the plugins and scheduled pages.
+  assert.doesNotMatch(screen, /modal-layer/, 'the settings screen still draws the dialog layer')
+  assert.doesNotMatch(screen, /aria-modal/, 'the settings screen still claims to be a modal')
+  assert.match(screen, /className="settings-screen"/)
+  assert.match(screen, /<h1 id="settings-title" className="settings-main__title">/)
+  // Escape and the settings search belong to the page once it is on screen.
+  assert.match(screen, /if \(event\.key === 'Escape' && !event\.defaultPrevented\)/)
+  // It is one of the desk pages, which replace the conversation column.
+  assert.match(app, /deskPage === 'scheduled' \?[\s\S]{0,160}<SettingsScreen initialPage=\{settingsPage\}/)
+  assert.match(app, /setDeskPage\('settings'\)/)
+  // …and it takes the whole window: the sidebar and the tools panel are not
+  // drawn beside it, and the main column spans every track.
+  assert.match(
+    app,
+    /deskPage === 'settings' \? null : \(\s*<ErrorBoundary scope="Sidebar"/,
+    'the sidebar is still drawn beside the settings page'
+  )
+  assert.match(app, /panelMounted && deskPage !== 'settings' \?/, 'the tools panel is still drawn beside settings')
+  assert.match(
+    css,
+    /\.app\[data-desk='settings'\] > \.main \{[^}]*grid-column: 1 \/ -1;/,
+    'the settings page does not span the shell'
+  )
+  // The pane replaces the title bar, which is where the window is dragged.
+  assert.match(css, /\.app\[data-desk='settings'\] > \.main > \.titlebar \{\s*display: none;/)
+  assert.match(css, /\.settings-screen \{[^}]*width: 100%;/)
+  assert.match(css, /\.settings-pane__top \{[^}]*app-region: drag;/)
+  assert.match(css, /\.settings-back \{[^}]*app-region: no-drag;/)
+  // The pane reads as a preferences window: a way back to the app, the search,
+  // then the sections under group headings.
+  assert.match(screen, /className="settings-back"[\s\S]{0,200}t\('Back to app'\)/)
+  assert.match(screen, /const NAV_GROUPS: \{ id: string; label: string; pages: SettingsPage\[\] \}\[\] = \[/)
+  assert.match(screen, /className="settings-nav__group-label">\{t\(section\.label\)\}/)
+  // A page's rows sit on one lifted surface under its heading.
+  const shared = read('src/renderer/src/components/settings/SettingsShared.tsx')
+  assert.match(shared, /className="settings-group__card"/)
+  assert.match(css, /\.settings-group__card \{[^}]*border-radius: var\(--r-lg\);/)
+})
+
 test('AppearanceSettings fixes export/copy labels, mode toggle ARIA, and expands Advanced for search hits', () => {
   const appearance = read('src/renderer/src/components/settings/AppearanceSettings.tsx')
-  const settingsDialog = read('src/renderer/src/components/SettingsDialog.tsx')
+  const settingsDialog = read('src/renderer/src/components/SettingsScreen.tsx')
 
   assert.doesNotMatch(appearance, /Export this conversation as HTML/)
   assert.match(appearance, /title=\{t\('Export theme'\)\}[\s\S]{0,80}?aria-label=\{t\('Export theme'\)\}/)
@@ -123,7 +168,7 @@ test('ShortcutsList claims Escape before dialog close and Settings search gets a
   assert.match(focusCss, /\.settings-nav__search,/)
 })
 
-test('EditProjectDialog submits on Enter, guards double-submit and mid-save close, and hints empty folders', () => {
+test('EditProjectDialog submits on Enter, guards double-submit and mid-save close, and offers 3-state workspace trust before start', () => {
   const dialog = read('src/renderer/src/components/EditProjectDialog.tsx')
   assert.match(dialog, /onSubmit=\{\(event\) => \{[\s\S]{0,80}?handleSave\(\)/)
   assert.match(dialog, /if \(saving\) return/)
@@ -133,6 +178,39 @@ test('EditProjectDialog submits on Enter, guards double-submit and mid-save clos
   assert.match(dialog, /className="icon-btn modal__close"[\s\S]{0,120}?disabled=\{saving\}[\s\S]{0,120}?onClick=\{requestClose\}/)
   assert.match(dialog, /type="submit"[\s\S]{0,80}?disabled=\{!hasFolders \|\| saving\}/)
   assert.match(dialog, /role="alert"/)
+  // Both create and edit offer the 3-way trust control (`Use the default`,
+  // `Don't trust`, `Trust this workspace`), starting untrusted on create if
+  // Settings default trust is on so `.pi` code never runs before consent.
+  assert.match(dialog, /TRUST_OPTIONS[\s\S]{0,160}?'Use the default'[\s\S]{0,120}?"Don't trust"[\s\S]{0,120}?'Trust this workspace'/)
+  assert.match(dialog, /return isCreate && inheritedTrust \? 'untrust' : 'default'/)
+  assert.match(dialog, /aria-labelledby="project-edit-trust-label"[\s\S]{0,400}?aria-pressed=\{active\}/)
+  assert.match(dialog, /const nextTrust = trustForSave\(\)/)
+  assert.doesNotMatch(dialog, /openTrustPrompt\(/)
+  assert.match(dialog, /await updateSettings\([\s\S]{0,400}?if \(isCreate\) \{\s*await switchProject\(targetWorkspace\.path, \{ allowWhileRunning: true \}\)/)
+})
+
+test('ProjectTrustDialog guards saving, surfaces errors, and lets Use the default clear explicit trust', () => {
+  const dialog = read('src/renderer/src/components/ProjectTrustDialog.tsx')
+  assert.match(dialog, /state\.trustPrompt/)
+  assert.match(dialog, /Trust this workspace\?/)
+  assert.match(dialog, /const \[saving, setSaving\] = useState\(false\)/)
+  assert.match(dialog, /const \[error, setError\] = useState\(''\)/)
+  assert.match(dialog, /choose\(false\)/)
+  assert.match(dialog, /choose\(undefined\)/)
+  assert.match(dialog, /choose\(true\)/)
+  assert.match(dialog, /disabled=\{saving\}/)
+  assert.match(dialog, /className="memory-status" data-tone="error" role="alert"/)
+  assert.match(dialog, /const requestClose = \(\) => \{\s*if \(!saving\) closeTrustPrompt\(\)\s*\}/)
+  assert.match(dialog, /onClick=\{requestClose\}/)
+
+  const app = read('src/renderer/src/App.tsx')
+  assert.match(app, /const ProjectTrustDialog = lazyDoor\(/)
+  assert.match(app, /\{trustPrompt \? \(/)
+
+  const store = read('src/renderer/src/store/useAppStore.ts')
+  assert.match(store, /trustPrompt: null,/)
+  assert.match(store, /async setWorkspaceTrust\(workspaceId, trust\) \{/)
+  assert.match(store, /if \(typeof trust === 'boolean'\) updated\.trust = trust\s*else delete updated\.trust/)
 })
 
 test('RemoteAccessSettings, UpdateResultDialog, CommitDetailDialog, ModelList, and archived-settings fixes hold', () => {
@@ -204,4 +282,110 @@ test('Wave 1 i18n keys resolve to Chinese readings without missing placeholders'
     revokeBody,
     '“{name}” will lose access immediately and will need a new pairing code to reconnect.'
   )
+})
+
+test('SettingsScreen guards open popovers/selects on Escape, restores focus on close, and gates hidden chrome', () => {
+  const screen = read('src/renderer/src/components/SettingsScreen.tsx')
+  const app = read('src/renderer/src/App.tsx')
+  const menuBar = read('src/renderer/src/components/AppMenuBar.tsx')
+
+  assert.match(screen, /\.popover-wrap\[data-open="true"\], \.popover-wrap \[aria-expanded="true"\], \[role="dialog"\]/)
+  assert.match(screen, /select:open[\s\S]{0,80}?event\.stopPropagation\(\)/)
+  assert.match(screen, /window\.addEventListener\('keydown', onWindowKeyDown\)/)
+  assert.match(app, /settingsReturnFocusRef/)
+  assert.match(app, /toggleSidebar = useCallback\([\s\S]{0,120}?deskPage === 'settings'/)
+  assert.match(app, /togglePanelFromCorner = useCallback\([\s\S]{0,120}?deskPage === 'settings'/)
+  assert.match(app, /toggleTaskPanel = useCallback\([\s\S]{0,120}?deskPage === 'settings'/)
+  assert.match(app, /if \(useAppStore\.getState\(\)\.deskPage === 'settings'\) setDeskPage\(null\)/)
+  assert.match(app, /settingsOpen=\{deskPage === 'settings'\}/)
+  assert.match(menuBar, /settingsOpen\?: boolean/)
+  assert.match(menuBar, /disabled=\{settingsOpen\}/)
+  assert.match(menuBar, /disabled:\s*settingsOpen/)
+})
+
+test('Settings CSS fixes card spacing, duplicate head cascade, responsive breakpoint, and migrates remaining pages onto SettingsGroup', () => {
+  const css = read('src/renderer/src/styles/global.css')
+  const appearanceCss = read('src/renderer/src/styles/appearance.css')
+  const shared = read('src/renderer/src/components/settings/SettingsShared.tsx')
+
+  assert.equal((css.match(/\.settings-group__head \{/g) ?? []).length, 1, 'duplicate .settings-group__head rule remains')
+  assert.match(css, /\.settings-group__card \{[\s\S]{0,160}?padding:\s*var\(--sp-4\);/)
+  assert.match(css, /\.settings-group__card:has\(> \.settings-fields > \.settings-item-row\)/)
+  assert.match(css, /\.settings-group__card:has\(> \.settings-fields > \.settings-about-card\)\s*\{\s*padding:\s*0;\s*\}/)
+  assert.doesNotMatch(css, /\.settings-layout\b/, 'stale .settings-layout responsive selector remains')
+  assert.match(css, /@media \(max-width: 720px\) \{[\s\S]{0,120}?\.settings-screen \{/)
+  assert.match(appearanceCss, /\.settings-about-row ~ \.settings-about-row/)
+  assert.match(shared, /title\?: string/)
+
+  for (const file of [
+    'src/renderer/src/components/ArchivedSessionsSettings.tsx',
+    'src/renderer/src/components/MemorySettings.tsx',
+    'src/renderer/src/components/ImChannelSettings.tsx',
+    'src/renderer/src/components/RemoteAccessSettings.tsx'
+  ]) {
+    const source = read(file)
+    assert.match(source, /<SettingsGroup/, `${file} still bypasses SettingsGroup`)
+    assert.doesNotMatch(source, /<section className="settings-group/, `${file} still renders raw section.settings-group`)
+  }
+})
+
+test('AboutSettings surfaces inline app-update controls, ArchivedSessionsSettings canonicalizes paths, ImChannel resets edit state, and RemoteAccess localizes date', () => {
+  const about = read('src/renderer/src/components/settings/AboutSettings.tsx')
+  assert.match(about, /subscribeAvailableAppUpdate/)
+  assert.match(about, /subscribeAppUpdateInstall/)
+  assert.match(about, /subscribeAppUpdateResult/)
+  assert.match(about, /t\('Download update'\)/)
+  assert.match(about, /t\('Restart and install'\)/)
+  assert.match(about, /settings-upgrade-progress/)
+  const aboutHint = 'Check for new versions in the background and download them; restart here or from the icon beside Settings'
+  assert.notEqual(translate(aboutHint, 'zh-CN'), aboutHint)
+
+  const archived = read('src/renderer/src/components/ArchivedSessionsSettings.tsx')
+  assert.match(archived, /archiveSessionKey\(session\.file\)/)
+  assert.equal(
+    archiveSessionKey('C:\\Users\\Demo\\Session.JSONL'),
+    archiveSessionKey('c:/Users/Demo/Session.jsonl')
+  )
+
+  const im = read('src/renderer/src/components/ImChannelSettings.tsx')
+  assert.match(im, /workspaceSessions/)
+  assert.match(im, /startCreateChannel/)
+  assert.match(im, /cancelEditor/)
+  assert.match(im, /setError\(''\)/)
+
+  const remote = read('src/renderer/src/components/RemoteAccessSettings.tsx')
+  assert.match(remote, /formatDefaultDateTime\(new Date\(device\.pairedAt\), language\)/)
+})
+
+test('Wave 3 Popover, ProjectIconPicker, Font/Select pickers, and ProviderEditor keyboard & dirty guards hold', () => {
+  const popover = read('src/renderer/src/components/Popover.tsx')
+  assert.match(popover, /aria-selected'\) === 'true'/)
+  assert.match(popover, /buttons\[next\]\.scrollIntoView\(\{ block: 'nearest' \}\)/)
+  assert.match(popover, /export function handleListboxTriggerKeyDown\(/)
+
+  const picker = read('src/renderer/src/components/ProjectIconPicker.tsx')
+  assert.match(picker, /data-escape-clears=""/)
+  assert.match(picker, /if \(event\.key === 'Escape' && query\)/)
+  assert.match(picker, /className="project-icon-picker__colors"[\s\S]{0,500}?onKeyDown=/)
+
+  const appearance = read('src/renderer/src/components/settings/AppearanceSettings.tsx')
+  assert.match(appearance, /className="font-menu__list" role="listbox" aria-label=\{t\('Font'\)\}/)
+  assert.match(appearance, /if \(event\.key === 'ArrowUp' && index <= 0\)[\s\S]{0,260}?\.font-menu__search input/)
+
+  const shared = read('src/renderer/src/components/settings/SettingsShared.tsx')
+  const general = read('src/renderer/src/components/settings/GeneralSettings.tsx')
+  assert.match(shared, /handleListboxTriggerKeyDown\(event, open, toggle\)/)
+  assert.match(general, /handleListboxTriggerKeyDown\(event, open, toggle\)/)
+
+  const hook = read('src/renderer/src/hooks/useProviders.ts')
+  const editor = read('src/renderer/src/components/models/ProviderEditor.tsx')
+  const modelsSettings = read('src/renderer/src/components/models/ModelsSettings.tsx')
+  assert.match(hook, /setLoadError\(t\(errorText\(cause\)\)\)/)
+  assert.match(hook, /setError\(t\(errorText\(cause\)\)\)/)
+  assert.match(hook, /\$\{t\(applyError\)\}/)
+  assert.match(hook, /const dirty = Boolean\(/)
+  assert.match(editor, /if \(dirty\) setConfirmLeave\(true\)/)
+  assert.match(editor, /Leave this editor without saving your changes\?/)
+  assert.match(modelsSettings, /data-provider-edit=\{provider\.id\}/)
+  assert.match(modelsSettings, /data-add-provider="true"/)
 })

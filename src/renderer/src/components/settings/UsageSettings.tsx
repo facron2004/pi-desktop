@@ -327,7 +327,6 @@ export function UsageSettings() {
   return (
     <div className="settings-page">
       <PageIntro
-        title={t('Usage')}
         description={t('Global token consumption statistics and conversation activity across time horizons.')}
       />
 

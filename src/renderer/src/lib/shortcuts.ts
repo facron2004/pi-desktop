@@ -25,7 +25,6 @@ export type ShortcutId =
   | 'open-changes'
   | 'open-files'
   | 'open-browser'
-  | 'open-music'
   | 'open-images'
   | 'open-swarm'
   | 'open-scheduled'
@@ -100,12 +99,6 @@ export const SHORTCUTS: ShortcutEntry[] = [
     id: 'open-browser',
     keys: ['Ctrl', 'Alt', 'B'],
     label: 'Open the browser page',
-    group: 'Workspace'
-  },
-  {
-    id: 'open-music',
-    keys: ['Ctrl', 'Alt', 'M'],
-    label: 'Open the music player',
     group: 'Workspace'
   },
   {

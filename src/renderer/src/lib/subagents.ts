@@ -215,6 +215,14 @@ export function findSubagentTask(
   return subagentTasks(items).find((task) => task.id === taskId)
 }
 
+export interface SubagentTaskToolRef {
+  toolCallId: string
+  detailsTruncated: boolean
+  resultTruncated: boolean
+  resultLoading: boolean
+  resultLoadFailed: boolean
+}
+
 /**
  * The delegation tool row that owns a child task.
  *
@@ -224,12 +232,18 @@ export function findSubagentTask(
 export function subagentTaskTool(
   items: readonly ThreadItem[] | undefined,
   taskId: string
-): { toolCallId: string; detailsTruncated: boolean } | undefined {
+): SubagentTaskToolRef | undefined {
   if (!items) return undefined
   for (const item of items) {
     if (item.kind !== 'tool' || !item.toolCallId || !isDelegationTool(item.toolName)) continue
     if (!subagentCallOf(item).tasks.some((task) => task.id === taskId)) continue
-    return { toolCallId: item.toolCallId, detailsTruncated: item.detailsTruncated === true }
+    return {
+      toolCallId: item.toolCallId,
+      detailsTruncated: item.detailsTruncated === true,
+      resultTruncated: item.resultTruncated === true,
+      resultLoading: item.resultLoading === true,
+      resultLoadFailed: item.resultLoadFailed === true
+    }
   }
   return undefined
 }

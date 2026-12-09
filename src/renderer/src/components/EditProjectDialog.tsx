@@ -15,6 +15,14 @@ import {
 import { useAppStore } from '../store/useAppStore'
 import '../styles/project-edit.css'
 
+type ProjectTrustChoice = 'default' | 'untrust' | 'trust'
+
+const TRUST_OPTIONS: ReadonlyArray<{ value: ProjectTrustChoice; label: string }> = [
+  { value: 'default', label: 'Use the default' },
+  { value: 'untrust', label: "Don't trust" },
+  { value: 'trust', label: 'Trust this workspace' }
+]
+
 export interface EditProjectDialogProps {
   mode?: 'create' | 'edit'
   project?: Project | null
@@ -32,10 +40,19 @@ export function EditProjectDialog({
   const showToast = useAppStore((state) => state.showToast)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const switchProject = useAppStore((state) => state.switchProject)
+  const settings = useAppStore((state) => state.settings)
 
   const isCreate = mode === 'create' || !project
 
   const [name, setName] = useState(project?.name ?? '')
+  // Inheriting follows Settings -> Project safety unless this project holds an
+  // explicit override. Creating starts untrusted whenever the global default is
+  // enabled so `.pi` extensions never load before the user chooses.
+  const inheritedTrust = settings.trustProject === true
+  const [trustChoice, setTrustChoice] = useState<ProjectTrustChoice>(() => {
+    if (typeof project?.trust === 'boolean') return project.trust ? 'trust' : 'untrust'
+    return isCreate && inheritedTrust ? 'untrust' : 'default'
+  })
   const [folders, setFolders] = useState<string[]>(() => {
     if (project?.folders && project.folders.length > 0) {
       return [...project.folders]
@@ -89,6 +106,14 @@ export function EditProjectDialog({
     setFolders((prev) => promoteProjectFolder(prev, targetFolder))
   }
 
+  /**
+   * Explicit trust answer (`true` / `false`), or `undefined` to inherit the
+   * Settings -> Project safety default. Saved before switching so Pi uses it
+   * on first start.
+   */
+  const trustForSave = (): boolean | undefined =>
+    trustChoice === 'trust' ? true : trustChoice === 'untrust' ? false : undefined
+
   const handleSave = async () => {
     if (saving) return
     if (!hasFolders) {
@@ -121,13 +146,17 @@ export function EditProjectDialog({
       let updatedWorkspaces: Workspace[]
       let targetWorkspace: Workspace
 
+      const nextTrust = trustForSave()
       if (existingIndex >= 0) {
+        const { trust: _previousTrust, ...rest } = workspaces[existingIndex]
+        void _previousTrust
         targetWorkspace = {
-          ...workspaces[existingIndex],
+          ...rest,
           name: trimmedName,
           path: folders[0],
           folders,
-          lastOpenedAt: Date.now()
+          lastOpenedAt: Date.now(),
+          ...(nextTrust === undefined ? {} : { trust: nextTrust })
         }
         updatedWorkspaces = workspaces.map((w, idx) =>
           idx === existingIndex ? targetWorkspace : w
@@ -139,7 +168,8 @@ export function EditProjectDialog({
           path: folders[0],
           folders,
           createdAt: project?.createdAt ?? Date.now(),
-          lastOpenedAt: Date.now()
+          lastOpenedAt: Date.now(),
+          ...(nextTrust === undefined ? {} : { trust: nextTrust })
         }
         updatedWorkspaces = [...workspaces, targetWorkspace]
       }
@@ -175,15 +205,16 @@ export function EditProjectDialog({
           if (primaryChanged) {
             await switchProject(targetWorkspace.path, { allowWhileRunning: true })
           } else {
-            useAppStore.setState({
-              workspace: {
-                ...activeWorkspace,
-                id: targetWorkspace.id,
-                name: trimmedName,
-                path: folders[0],
-                folders
-              }
-            })
+            const nextWorkspace: Workspace = {
+              ...activeWorkspace,
+              id: targetWorkspace.id,
+              name: trimmedName,
+              path: folders[0],
+              folders
+            }
+            if (typeof nextTrust === 'boolean') nextWorkspace.trust = nextTrust
+            else delete nextWorkspace.trust
+            useAppStore.setState({ workspace: nextWorkspace })
           }
         }
         showToast(t('Project updated'))
@@ -316,6 +347,46 @@ export function EditProjectDialog({
                   {t('A project must have at least one folder')}
                 </span>
               ) : null}
+            </div>
+
+            <div className="project-edit__field">
+              <span id="project-edit-trust-label" className="project-edit__label">
+                {t('Trust this workspace')}
+              </span>
+              <div
+                className="segmented segmented--tight"
+                role="group"
+                aria-labelledby="project-edit-trust-label"
+                style={{ alignSelf: 'flex-start' }}
+              >
+                {TRUST_OPTIONS.map((option) => {
+                  const active = trustChoice === option.value
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-active={active ? 'true' : undefined}
+                      aria-pressed={active}
+                      disabled={saving}
+                      onClick={() => setTrustChoice(option.value)}
+                    >
+                      {t(option.label)}
+                    </button>
+                  )
+                })}
+              </div>
+              <span className="project-edit__trust-hint">
+                {t('Project-local extensions and settings in this folder can run code. Trust only folders you control.')}
+                {trustChoice === 'default'
+                  ? ` ${t(
+                      inheritedTrust
+                        ? 'Trust projects by default is currently enabled in Settings.'
+                        : 'Trust projects by default is currently disabled in Settings.'
+                    )}`
+                  : !isCreate
+                    ? ` ${t('Applies the next time Pi starts in this project.')}`
+                    : ''}
+              </span>
             </div>
 
             {error ? (

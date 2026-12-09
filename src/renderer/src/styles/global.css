@@ -61,6 +61,22 @@
   border-top-left-radius: var(--r-lg);
 }
 
+/* Settings is the whole window: the page replaces the sidebar with its own
+   section list, and no other shell region is drawn beside it. The main column
+   takes both tracks (and the tools panel's, when it is docked), so the page is
+   the only thing on screen — the menu bar stays, because it is the window's. */
+.app[data-desk='settings'] > .main {
+  grid-column: 1 / -1;
+  border-left: 0;
+  border-top-left-radius: 0;
+}
+
+/* The page's own head is the title bar's stand-in: it is the drag region, and
+   the close control on it stays clickable. */
+.app[data-desk='settings'] > .main > .titlebar {
+  display: none;
+}
+
 .inspector-scrim {
   position: absolute;
   inset: var(--titlebar-h) 0 0 0;
@@ -1418,8 +1434,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   opacity: 1;
 }
 
-
-
 .task-rail__show {
   display: flex;
   flex: 0 0 auto;
@@ -1545,6 +1559,20 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   flex: 0 0 auto;
   gap: var(--sp-1);
   margin-left: auto;
+  /* The corner toggle is not one of this row's children: it hangs in the
+     title bar's reserved corner and centres on the tools-panel strip's line
+     (`--toolpanel-head-h`, one rule below the bar's top), which is 2px above
+     the line this bar centres its own controls on. The two right-hand buttons
+     are read as one cluster, so the cluster stands with the toggle — a filled
+     chip beside the toggle that sat 2px lower read as a control out of place. */
+  position: relative;
+  top: -2px;
+}
+
+/* The task-status door is the corner toggle's pair: same box, same line. */
+.titlebar__task {
+  width: var(--toolpanel-tab-h);
+  height: var(--toolpanel-tab-h);
 }
 
 .titlebar__badge {
@@ -1632,7 +1660,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   letter-spacing: inherit;
 }
 
-
 /* ------------------------------------------------------------------ *
  * Top bar (context controls)
  * ------------------------------------------------------------------ */
@@ -1652,10 +1679,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .model-controls {
   gap: var(--sp-1);
 }
-
-
-
-
 
 
 .pill__caret {
@@ -1761,7 +1784,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .context-ring[data-empty='true'] .context-ring__label {
   color: var(--text-faint);
 }
-
 
 /* Session panel behind the context meter */
 
@@ -2441,6 +2463,52 @@ transition: background var(--dur-fast) var(--ease);
 
 .user-msg__bubble .md p + p {
   margin-top: 0.6em;
+}
+
+/* Editing a sent prompt happens where the prompt is: the bubble becomes the
+   editor, and the session does not move until Send. The bubble widens to the
+   message column's reading width so a long prompt is not edited through a
+   letterbox, and the inset rule says "this box is in edit mode". */
+.user-msg[data-editing='true'] .user-msg__content {
+  max-width: min(760px, 100%);
+}
+
+.user-msg[data-editing='true'] .user-msg__bubble {
+  width: min(680px, 100%);
+  max-width: min(680px, 100%);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.user-msg__editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.user-msg__editor-input {
+  width: 100%;
+  max-height: 50vh;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: var(--leading-user);
+  resize: none;
+  outline: none;
+  overflow-y: auto;
+  /* The box is as tall as the prompt, like every other prompt editor in the
+     app; a fixed `rows` would clip a pasted paragraph. */
+  field-sizing: content;
+}
+
+.user-msg__editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-2);
 }
 
 .user-msg__actions {
@@ -3869,52 +3937,30 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text);
 }
 
+/* The icon is the row's glyph, not a badge of its own: no source tint, no tile,
+   and no change while the row is highlighted. A coloured square behind the icon
+   read as a selected control inside a selected row, and the glyph already says
+   what family the command is (a wand for a skill, a window for an app command). */
 .palette__icon {
   display: grid;
   place-items: center;
   width: 19px;
   height: 19px;
-  border-radius: var(--r-sm);
   flex: 0 0 auto;
-  background: var(--bg-active);
-  color: var(--text-faint);
-}
-
-.palette__item .palette__icon {
-  flex: 0 0 auto;
+  background: none;
   color: var(--text-secondary);
 }
 
-/* The source's own tint, the same one its badge wears: the glyph changes per
-   command, and the tile says which family that command came from. */
-.palette__icon[data-source='app'] {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.palette__icon[data-source='skill'] {
-  background: var(--violet-soft);
-  color: var(--violet);
-}
-
-.palette__icon[data-source='prompt'] {
-  background: var(--command-prompt-soft);
-  color: var(--command-prompt);
-}
-
-.palette__icon[data-source='extension'] {
-  background: var(--green-soft);
-  color: var(--green);
-}
-
-/* Lock the command name and description to one shared text baseline while
-   keeping the text pair centered beside the icon and badge. `overflow: clip`
-   (unlike `overflow: hidden`) keeps ellipsis truncation without turning the
-   span into a scroll container whose baseline snaps to its bottom edge. */
+/* The command name, and its description right after it on the same baseline.
+   The pair used to be two columns — the name reserved a shared width so every
+   description started on one line — and the row ended with a source badge
+   (应用 / 技能). Both read as furniture around a list of commands: the name is
+   what the reader is scanning, and the sentence that explains it belongs beside
+   it, not in a column of its own. */
 .palette__text {
   display: flex;
   align-items: baseline;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -3933,12 +3979,9 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   text-overflow: ellipsis;
 }
 
-/* Reserve a shared minimum column across standard commands so descriptions
-   start on one vertical line, while letting longer skill/extension names
-   expand without truncating unless they approach half the row. */
+/* A description follows its name directly; only a very long name is capped, so
+   one word cannot push the explanation out of the row. */
 .palette__name:not(:only-child) {
-  flex: 0 0 auto;
-  min-width: min(6em, 45%);
   max-width: 45%;
 }
 
@@ -3964,50 +4007,13 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-muted);
 }
 
-.palette__item .palette__badge {
-  flex: 0 0 auto;
-  margin-left: auto;
-  letter-spacing: 0;
-}
-
 .palette > .palette__foot {
   background: var(--surface-canvas);
 }
 
-.palette__badge {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  font-size: var(--text-assist);
-  font-weight: 600;
-  line-height: var(--leading-assist);
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  padding: var(--sp-hair) var(--sp-2);
-  border-radius: var(--r-xs);
-  background: var(--bg-active);
-  color: var(--text-faint);
-}
 
-.palette__badge--skill {
-  background: var(--violet-soft);
-  color: var(--violet);
-}
 
-.palette__badge--prompt {
-  background: var(--command-prompt-soft);
-  color: var(--command-prompt);
-}
 
-.palette__badge--app {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.palette__badge--extension {
-  background: var(--green-soft);
-  color: var(--green);
-}
 
 .palette__empty {
   padding: var(--sp-5) var(--sp-5);
@@ -5896,7 +5902,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   }
 }
 
-
 /* ------------------------------------------------------------------ *
  * The tag controls of the composer bar
  *
@@ -6193,38 +6198,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .session-bar__foot {
   padding-top: var(--sp-1);
   border-top: 1px solid var(--border-soft);
-}
-
-.session-bar__stop {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: 0 0 auto;
-  height: 20px;
-  padding: 0 var(--sp-3);
-  border-radius: var(--r-full, 999px);
-  color: var(--text-muted);
-  font-size: var(--text-2xs);
-  white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-
-/* The stop link under the box is the same action as the round button on an
-   empty composer; a draft moves the round button back to Send. */
-.composer__stop-row {
-  display: flex;
-  justify-content: flex-end;
-  padding: 2px var(--sp-2) 0;
-}
-
-.session-bar__stop:hover {
-  background: var(--bg-hover);
-  color: var(--red);
-}
-
-.session-bar__stop[data-aborting] {
-  opacity: 0.6;
-  cursor: progress;
 }
 
 .session-bar .git-chip {
@@ -6850,26 +6823,86 @@ animation: fade var(--dur-fast) var(--ease);
   background: var(--bg-deep);
 }
 
-.settings-modal {
-  width: min(1000px, 100%);
-  height: min(760px, 100%);
+/* Settings is a page of the app, not a card over it: the screen owns the whole
+   window while it is up (the sidebar is not drawn), with a preferences pane on
+   the left — back, search, grouped sections — and the selected page beside it. */
+.settings-screen {
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--surface-canvas);
 }
 
-.settings-layout {
-  display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
-  flex: 1 1 auto;
+/* The screen receives initial focus so Escape and the settings search work
+   without a click first; it is a region, not a control, so the global focus
+   ring must not paint a box around it. */
+.settings-screen:focus,
+.settings-screen:focus-visible {
+  outline: none;
+}
+
+.settings-pane {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
+  border-right: 1px solid var(--border-soft);
+  background: var(--bg-deep);
+}
+
+/* The pane's top strip is the window's drag region, because the title bar is
+   not drawn under a settings page; the back control opts out. */
+.settings-pane__top {
+  display: flex;
+  align-items: center;
+  min-height: var(--panel-head-h);
+  padding: 0 var(--sp-2);
+  -webkit-app-region: drag;
+}
+
+.settings-back {
+  /* The row is the bubble here too: the control bleeds to the strip's edges and
+     the whole row is its hit area, while the label keeps the column it had (the
+     8px of strip padding is paid back on the inside). Its height stays --ctl-sm
+     so the strip above and below the row is still the window's drag handle. */
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--sp-2);
+  height: var(--ctl-sm);
+  margin-inline: calc(var(--sp-2) * -1);
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-md);
+  background: none;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.settings-back:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.settings-back:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
 }
 
 .settings-nav {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
-  padding: var(--sp-4);
+  gap: var(--sp-4);
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--sp-1) var(--sp-2) var(--sp-4);
   overflow-y: auto;
-  border-right: 1px solid var(--border-soft);
-  background: var(--bg-deep);
+  border-right: 0;
+  background: transparent;
 }
 
 /* A column of controls that scrolls must not squeeze them first: at the
@@ -6879,17 +6912,60 @@ animation: fade var(--dur-fast) var(--ease);
   flex: 0 0 auto;
 }
 
+.settings-nav__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav__group-label {
+  padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-assist);
+}
+
+/* The page beside the pane: its title sits on the pane's head line, and the
+   content scrolls on its own so the title never leaves the screen. */
+.settings-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.settings-main__head {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: var(--panel-head-h);
+  padding: 0 var(--sp-7);
+  -webkit-app-region: drag;
+}
+
+.settings-main__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-xl, var(--leading-large));
+  color: var(--text);
+}
+
 .settings-nav button {
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
-  width: 100%;
-  padding: var(--sp-3) var(--sp-4);
+  gap: var(--sp-2);
+  /* The row is the bubble: the pill bleeds to the sidebar's edges and the
+     whole row becomes the hit area, while the name keeps the column it had
+     (the extra --sp-2 of inset is paid back on the inside). */
+  width: auto;
+  margin-inline: calc(var(--sp-2) * -1);
+  padding: var(--sp-2) calc(var(--sp-2) + var(--sp-3));
   border-radius: var(--r-md);
   color: var(--text-muted);
   text-align: left;
-  font-size: var(--text-body);
-  line-height: var(--leading-body);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
   white-space: nowrap;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -6902,6 +6978,12 @@ animation: fade var(--dur-fast) var(--ease);
 .settings-nav button[data-active='true'] {
   background: var(--bg-active);
   color: var(--text);
+}
+
+/* The row is edge to edge now, so its focus cue is drawn inside it: an outline
+   at the usual 1px offset would be clipped by the nav's scroll edge. */
+.settings-nav button:focus-visible {
+  outline-offset: -2px;
 }
 
 .settings-nav button svg {
@@ -7034,7 +7116,7 @@ animation: fade var(--dur-fast) var(--ease);
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-7) 32px;
+  padding: var(--sp-4) var(--sp-7) var(--sp-8);
 }
 
 .settings-page {
@@ -7060,10 +7142,12 @@ animation: fade var(--dur-fast) var(--ease);
   line-height: var(--leading-body);
 }
 
+/* A settings page reads as sections: a heading, then its rows on one lifted
+   surface, so a group is found by its edge instead of by a divider. */
 .settings-group {
-  padding-bottom: var(--sp-6);
+  padding-bottom: 0;
   margin-bottom: var(--sp-6);
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 0;
 }
 
 .settings-group:last-child {
@@ -7073,10 +7157,71 @@ animation: fade var(--dur-fast) var(--ease);
 }
 
 .settings-group > h4 {
-  margin: 0 0 var(--sp-4);
-  font-size: var(--text-body);
+  margin: 0 0 var(--sp-3);
+  font-size: var(--text-small);
   font-weight: var(--weight-medium);
-  line-height: var(--leading-body);
+  line-height: var(--leading-small);
+  color: var(--text-secondary);
+}
+
+.settings-group__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-2);
+  padding: 0 var(--sp-1);
+}
+
+.settings-group__head h4 {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-small);
+  color: var(--text-secondary);
+}
+
+.settings-group__head p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.settings-group__card {
+  padding: var(--sp-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: var(--bg-deep);
+}
+
+/* Rows sit flush inside the card: one hairline between neighbours, and the
+   card's own padding as their inset. */
+.settings-group__card:has(> .settings-fields > .settings-item-row),
+.settings-group__card:has(> .settings-fields > .remote-access-empty) {
+  padding: 0 var(--sp-4);
+}
+
+.settings-group__card:has(> .settings-fields > .settings-about-card) {
+  padding: 0;
+}
+
+.settings-group__card:has(> .settings-fields > .settings-item-row) .settings-fields {
+  gap: 0;
+}
+
+.settings-group__card .remote-access-pairing__content,
+.settings-group__card .remote-access-new-pairing {
+  padding: 0;
+}
+
+.settings-group__card .settings-item-row {
+  min-height: 44px;
+  padding: var(--sp-3) 0;
+}
+
+.settings-group__card .settings-item-row__desc {
+  max-width: 64ch;
 }
 
 .settings-fields {
@@ -7127,21 +7272,6 @@ animation: fade var(--dur-fast) var(--ease);
 .settings-environment .kv__value {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-.settings-group__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-4);
-}
-
-.settings-group__head h4 {
-  margin: 0;
-  font-size: var(--text-body);
-  font-weight: var(--weight-medium);
-  line-height: var(--leading-body);
 }
 
 .settings-row {
@@ -7434,34 +7564,58 @@ animation: fade var(--dur-fast) var(--ease);
 }
 
 @media (max-width: 720px) {
-  .settings-layout {
+  .settings-screen {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(0, 1fr);
   }
 
-  .settings-nav {
-    flex-direction: row;
-    overflow-x: auto;
+  .settings-pane {
     border-right: 0;
     border-bottom: 1px solid var(--border-soft);
-    padding: var(--sp-3);
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-2);
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .settings-nav__search {
+    position: static;
+    margin-bottom: 0;
+    min-width: 180px;
+  }
+
+  .settings-nav__group {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .settings-nav__group-label {
+    display: none;
   }
 
   .settings-nav button {
     width: auto;
     flex: 0 0 auto;
+    /* A row in the horizontal strip is a tab: no bleed, and the padding the
+       tab strip has always had. */
+    margin-inline: 0;
+    padding-inline: var(--sp-3);
+  }
+
+  .settings-main__head {
+    padding: 0 var(--sp-5);
   }
 
   .settings-content {
-    padding: var(--sp-5);
+    padding: var(--sp-4) var(--sp-5) var(--sp-6);
   }
 }
-
-
-
-
-
-
 
 
 
@@ -7484,7 +7638,6 @@ animation: fade var(--dur-fast) var(--ease);
 .settings-text-size button[data-size='extra-large'] {
   font-size: 16px;
 }
-
 
 .segmented--tight {
   padding: var(--sp-hair);
@@ -9514,7 +9667,6 @@ transition: transform var(--dur-base) var(--ease);
   margin-top: 0;
 }
 
-
 /* ------------------------------------------------------------------ *
  * Extension status strip and widgets
  * ------------------------------------------------------------------ */
@@ -10281,8 +10433,7 @@ button:focus-visible,
     min-height: 30px;
   }
 
-  .session-bar__item,
-  .session-bar__stop {
+  .session-bar__item {
     min-height: 30px;
   }
 
@@ -10671,16 +10822,6 @@ button:focus-visible,
   -webkit-mask-image: linear-gradient(to right, black calc(100% - 48px), transparent calc(100% - 24px));
 }
 
-/* A page can be making sound while its tab is not in front: the Music tab
-   wears this dot so the reader knows the player is still going. */
-.tool-panel__tab-live {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
 .tool-panel__tab-count {
   flex: 0 0 auto;
   padding: 0 var(--sp-2);
@@ -10821,17 +10962,16 @@ button:focus-visible,
 .tool-tabs-menu__row {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--sp-1);
   min-height: var(--ctl-md);
-  padding: 0 var(--sp-2) 0 var(--sp-3);
+  padding: 0 var(--sp-2) 0 0;
   border-radius: var(--r-sm);
   color: var(--text-secondary);
   font-size: var(--text-sm);
-  cursor: pointer;
 }
 
 .tool-tabs-menu__row:hover,
-.tool-tabs-menu__row:focus-visible {
+.tool-tabs-menu__row:has(.tool-tabs-menu__main:focus-visible) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -10841,7 +10981,25 @@ button:focus-visible,
   color: var(--text-primary);
 }
 
-.tool-tabs-menu__row > svg {
+.tool-tabs-menu__main {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--ctl-md);
+  padding: 0 0 0 var(--sp-3);
+  border-radius: var(--r-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tool-tabs-menu__main:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.tool-tabs-menu__main > svg {
   flex: 0 0 auto;
 }
 

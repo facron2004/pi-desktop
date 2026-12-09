@@ -51,8 +51,16 @@ test('the whole chats head is the fold trigger, and its actions keep their click
 })
 
 test('every chats head carries a New chat at its right end', () => {
-  const actions = [...sidebar.matchAll(/aria-label=\{t\('New chat'\)\}[\s\S]{0,200}?newChat\(\)/g)]
+  // Each head's action is the New chat door, though the projectless one takes
+  // a detour through the no-project view first (it is the section for chats
+  // with no project, so inheriting the project on screen would be wrong).
+  const actions = [...sidebar.matchAll(/aria-label=\{t\('New chat'\)\}[\s\S]{0,700}?newChat\(/g)]
   assert.equal(actions.length, 2, 'the flat head and the projectless head each need a New chat action')
+  assert.match(
+    sidebar,
+    /aria-label=\{t\('New chat'\)\}[\s\S]{0,700}?switchProject\(null\)[\s\S]{0,120}?newChat\(/,
+    'the Chats head started the new chat in the project on screen'
+  )
   // The view menu still owns its slot: the new control is added beside it, not
   // in place of it.
   assert.match(sidebar, /<ViewFilterIcon size=\{14\} \/>/)

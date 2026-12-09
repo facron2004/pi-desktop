@@ -93,6 +93,11 @@ function FolderMark({ kind }: { kind: FileChangeKind }) {
 const INDENT = 12
 const TREE_PAGE_SIZE = 200
 
+function startPiFileDrag(event: React.DragEvent<HTMLElement>, filePath: string): void {
+  event.dataTransfer.setData('application/x-pi-file', filePath)
+  event.dataTransfer.effectAllowed = 'copy'
+}
+
 export function FileTree({ root, onOpen }: FileTreeProps) {
   const t = useT()
   const git = useAppStore((state) => state.git)
@@ -229,7 +234,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   // when the page opens — not only after a run settles.
   useEffect(() => {
     if (!root || !workspaceSynced) return
-    void refreshGit()
+    void refreshGit({ counts: false })
   }, [root, workspaceSynced, refreshGit])
 
   // Search the whole project, not just the folders that happen to be open.
@@ -249,12 +254,17 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
       setSearchError(false)
       return
     }
+    if (!workspaceSynced) {
+      setMatches({ entries: [], truncated: false })
+      setSearching(false)
+      setSearchError(false)
+      return
+    }
     let cancelled = false
     let requestStarted = false
     setMatches({ entries: [], truncated: false })
     setSearching(true)
     setSearchError(false)
-    if (!workspaceSynced) return
     const timer = window.setTimeout(() => {
       requestStarted = true
       window.pi.fs
@@ -507,10 +517,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
                       data-tree-result
                       data-status={change}
                       draggable
-                      onDragStart={(event) => {
-                        event.dataTransfer.setData('application/x-pi-file', entry.path)
-                        event.dataTransfer.effectAllowed = 'copy'
-                      }}
+                      onDragStart={(event) => startPiFileDrag(event, entry.path)}
                       onClick={() => onOpen(entry.path)}
                       title={entry.path}
                     >
@@ -627,6 +634,7 @@ function ChangedLevel({
             </li>
           )
         }
+        const canDrag = node.change !== 'deleted'
         return (
           <li key={node.path}>
             <button
@@ -638,6 +646,8 @@ function ChangedLevel({
               data-path={node.path}
               data-change={node.change}
               style={{ paddingLeft: depth * INDENT + 6 }}
+              draggable={canDrag}
+              onDragStart={canDrag ? (event) => startPiFileDrag(event, node.path) : undefined}
               onClick={() => onOpen(node.path)}
               title={node.path}
             >
@@ -735,14 +745,7 @@ const TreeLevel = memo(function TreeLevel({
                   aria-expanded={directory ? isOpen : undefined}
                   style={{ paddingLeft: depth * INDENT + 6 }}
                   draggable={!directory}
-                  onDragStart={
-                    !directory
-                      ? (event) => {
-                          event.dataTransfer.setData('application/x-pi-file', entry.path)
-                          event.dataTransfer.effectAllowed = 'copy'
-                        }
-                      : undefined
-                  }
+                  onDragStart={!directory ? (event) => startPiFileDrag(event, entry.path) : undefined}
                   onClick={() => (directory ? onToggle(entry.path) : onOpen(entry.path))}
                   title={
                     !directory && entry.size !== undefined

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { PiEvent } from '@shared/types'
-import { buildTurns, changedTurnsFrom, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
+import { buildTurns, changedTurnsFrom, noticeSlots, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
 import type { RoundBreakItem } from '../src/renderer/src/lib/thread'
 import { applyEvent, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
 
@@ -70,6 +70,26 @@ test('replyStartOf separates progress before tool calls from the final reply', (
   const reply = { ...assistant('reply'), order: 4 }
   const [turn] = buildTurns([user('u'), progress, tool('read'), reply])
   assert.equal(replyStartOf(turn), reply.blocks[0])
+})
+
+test('a notice is slotted where it arrived, not after the turn\'s last answer', () => {
+  const before: NoticeItem = { ...notice('context-compacted'), order: 2 }
+  const first = { ...assistant('first'), order: 3 }
+  const retry: NoticeItem = {
+    ...notice('retry-succeeded'),
+    level: 'success',
+    source: 'retry',
+    order: 5
+  }
+  const second = { ...assistant('second'), order: 6 }
+  const late: NoticeItem = { ...notice('stopped'), order: 9 }
+  const [turn] = buildTurns([user('u'), before, first, retry, second, late])
+  assert.deepEqual(
+    noticeSlots(turn).map((slot) => slot.map((item) => item.id)),
+    [['context-compacted'], ['retry-succeeded'], ['stopped']]
+  )
+  // A retry notice in a settled turn is still one slot, not a second answer.
+  assert.equal(noticeSlots(turn).length, turn.assistants.length + 1)
 })
 
 test('replyStartOf keeps all text in a reply without tool calls', () => {
@@ -340,4 +360,57 @@ test('buildTurns splits Goal Mode rounds at RoundBreakItem and keeps earlier rou
   assert.equal(next.length, 2)
   assert.equal(next[0], first[0])
   assert.notEqual(next[1], first[1])
+})
+
+/**
+ * An interjection is delivered to the running agent, not queued as the next
+ * prompt: Pi folds it into the turn, so the timeline must not open a second
+ * turn for it. One turn means one clock and one usage reading for the whole
+ * run — the numbers stay with where the run started.
+ */
+test('a steering message stays inside the turn it interrupted', () => {
+  const first = assistantWithUsage('a1', 100)
+  const steer: UserItem = {
+    id: 'u2',
+    kind: 'user',
+    text: '插话',
+    images: [],
+    timestamp: 3,
+    order: 3,
+    steering: true
+  }
+  const second = assistantWithUsage('a2', 40)
+  const turns = buildTurns([user('u1'), first, steer, second])
+
+  assert.equal(turns.length, 1, 'the interjection opened a second turn')
+  assert.equal(turns[0].user?.id, 'u1', 'the turn lost its own prompt')
+  assert.deepEqual(turns[0].steers.map((item) => item.id), ['u2'])
+  assert.equal(turns[0].assistants.length, 2, 'the work after the interjection left the turn')
+  // One reading for the run, not one per interjection.
+  assert.equal(usageForTurn(turns[0])?.totalTokens, 140)
+})
+
+test('a steering message folds into the turn while the run streams', () => {
+  const started = buildTurns([user('u1'), assistant('a1')])
+  assert.equal(started.length, 1)
+  // The reducer appends the interjection and then the work that followed it.
+  const withSteer = buildTurns([
+    user('u1'),
+    assistant('a1'),
+    { ...user('u2'), id: 'u2', order: 3, steering: true } as UserItem,
+    assistant('a2')
+  ])
+  assert.equal(withSteer.length, 1, 'the appended interjection started a second turn')
+  assert.equal(withSteer[0].steers.length, 1)
+  assert.equal(withSteer[0].assistants.length, 2)
+  // The prefix is still reused: only the turn the interjection landed in was rebuilt.
+  assert.equal(withSteer[0] === started[0], false)
+})
+
+test('a prompt sent after the run settled still opens its own turn', () => {
+  const followUp: UserItem = { id: 'u2', kind: 'user', text: 'follow up', images: [], timestamp: 4, order: 4 }
+  const turns = buildTurns([user('u1'), assistantWithUsage('a1', 100), followUp, assistantWithUsage('a2', 40)])
+  assert.equal(turns.length, 2)
+  assert.equal(usageForTurn(turns[0])?.totalTokens, 100)
+  assert.equal(usageForTurn(turns[1])?.totalTokens, 40)
 })

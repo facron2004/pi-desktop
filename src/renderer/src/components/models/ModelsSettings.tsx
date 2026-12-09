@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Pencil, Plus, Server, Trash2 } from 'lucide-react'
 import type { ProviderProfile } from '@shared/providers'
 import { useProviders } from '../../hooks/useProviders'
@@ -13,12 +13,40 @@ export function ModelsSettings() {
   const settings = useAppStore(state => state.settings)
   const t = useT()
   const [pendingRemove, setPendingRemove] = useState<ProviderProfile | null>(null)
-  if (controller.draft) return <div className="settings-page provider-settings"><ProviderEditor controller={controller} /></div>
+  const pageRef = useRef<HTMLDivElement>(null)
+  const lastEditedId = useRef<string | null>(null)
+  const wasEditing = useRef(false)
+
+  useEffect(() => {
+    const editing = Boolean(controller.draft)
+    if (wasEditing.current && !editing) {
+      const targetId = lastEditedId.current
+      requestAnimationFrame(() => {
+        const root = pageRef.current
+        if (!root) return
+        const target =
+          (targetId && targetId !== '__new__'
+            ? root.querySelector<HTMLButtonElement>(
+                `[data-provider-edit="${CSS.escape(targetId)}"]`
+              )
+            : null) ?? root.querySelector<HTMLButtonElement>('[data-add-provider="true"]')
+        target?.focus()
+      })
+    }
+    wasEditing.current = editing
+  }, [controller.draft])
+
+  const openEditor = (provider?: ProviderProfile) => {
+    lastEditedId.current = provider?.id ?? '__new__'
+    controller.edit(provider)
+  }
+
+  if (controller.draft) return <div className="settings-page provider-settings" ref={pageRef}><ProviderEditor controller={controller} /></div>
   return (
-    <div className="settings-page provider-settings">
+    <div className="settings-page provider-settings" ref={pageRef}>
       <header className="settings-page-head provider-page-head">
-        <div><h3>{t('Model management')}</h3><p>{t('Configure providers, fetch their models, and choose where Pi connects.')}</p></div>
-        <button className="btn btn--primary btn--sm" type="button" onClick={() => controller.edit()}><Plus size={13} />{t('Add provider')}</button>
+        <p>{t('Configure providers, fetch their models, and choose where Pi connects.')}</p>
+        <button className="btn btn--primary btn--sm" type="button" data-add-provider="true" onClick={() => openEditor()}><Plus size={13} />{t('Add provider')}</button>
       </header>
       <div className="provider-list" aria-label={t('Providers')}>
         {controller.loading ? <div className="settings-empty" role="status">{t('Loading providers…')}</div> : null}
@@ -33,7 +61,7 @@ export function ModelsSettings() {
         {!controller.loading && !controller.loadError && !controller.providers.length ? <div className="provider-empty">
           <Server size={24} /><h4>{t('Connect your first provider')}</h4>
           <p>{t('Add a Base URL and API key to get started.')}</p>
-          <button className="btn" type="button" onClick={() => controller.edit()}><Plus size={13} />{t('Add provider')}</button>
+          <button className="btn" type="button" onClick={() => openEditor()}><Plus size={13} />{t('Add provider')}</button>
         </div> : null}
         {!controller.loading && controller.loadError && controller.providers.length > 0 ? (
           <div className="provider-error provider-error--retry" role="alert">
@@ -57,10 +85,11 @@ export function ModelsSettings() {
               <button
                 className="icon-btn provider-card__edit"
                 type="button"
+                data-provider-edit={provider.id}
                 aria-label={`${t('Edit provider')}: ${provider.name}`}
                 title={t('Edit provider')}
                 disabled={removeBusy}
-                onClick={() => controller.edit(provider)}
+                onClick={() => openEditor(provider)}
               >
                 <Pencil size={14} />
               </button>

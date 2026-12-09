@@ -2,21 +2,32 @@
 
 The desk page behind the sidebar's **插件与技能 / Plugins & skills** entry is a
 client for Pi's own package catalog — `https://pi.dev/packages`, the list npm
-publishes for Pi. It carries four tabs (插件 / 技能 / 主题 / 提示词), server-side
-search, three sort orders and an infinite **加载更多** list; every card installs
-through `pi install npm:<package>`. The old plugin/MCP management page is gone
-from Settings: the desk page's **管理** view owns installed packages and MCP
-servers, and the project-trust switch lives in General → Project safety.
+publishes for Pi. It is laid out as a shop aisle: two kind tabs (插件 / 技能)
+with the page's actions on the right, a centred search, the catalog's category
+chips, and then two columns of compact card rows — mark, name and description,
+one meta line, an **安装 / Install** button — with an infinite **加载更多** list
+under them. Every card installs through `pi install npm:<package>`; a card that
+is already installed shows **使用… / Use…** instead, and that action leaves the
+shop for a new conversation whose composer already carries the plugin or skill —
+the matching `/skill:name` command when Pi publishes one, otherwise a sentence
+naming it — while pressing the card itself opens a details sheet with the full
+description, metadata, tags and install source. Keeping the
+page to two sections and one search row is deliberate: themes and prompt
+templates are files the agent reads, not packages this page installs, and the
+old sort control and **我的 / Mine** filter were catalog chrome the reader does
+not need to reach a package. The old plugin/MCP management page is gone from
+Settings: the desk page's **管理** view owns installed packages, the installed
+marks on the cards and MCP servers, and the project-trust switch lives in
+General → Project safety.
 
-Every card can also be marked with the **我的 / Mine** filter. That set is not a
-separate flag: the page reads Pi's `packages` settings (agent and project
-`settings.json`) and checks the agent skills directory, then matches those
-sources back to catalog entries. The match does not depend on the bundled
-snapshot: a live catalog entry uses its npm package name as `id`, while the
-snapshot uses `owner/repo`, so the installed list carries the canonical source,
-npm name and repository path and the card accepts any of them. A package
-installed from the live catalog therefore shows **已安装 / Installed** even
-when it is not in the bundled snapshot.
+An installed package still shows **已安装 / Installed** on its card: the page
+reads Pi's `packages` settings (agent and project `settings.json`) and checks the
+agent skills directory, then matches those sources back to catalog entries. The
+match does not depend on the bundled snapshot: a live catalog entry uses its npm
+package name as `id`, while the snapshot uses `owner/repo`, so the installed list
+carries the canonical source, npm name and repository path and the card accepts
+any of them. A package installed from the live catalog therefore shows
+**已安装 / Installed** even when it is not in the bundled snapshot.
 
 The top row also carries **创建** and **管理**. 创建 opens a dialog with three
 starting points: a GitHub repository, an npm package, or a locally scaffolded
@@ -60,7 +71,7 @@ bundled GitHub entry shows stars and forks.
 | `src/main/marketplace.ts` | `listInstalledMarketplaceIds`, `installNpmPackage`, `installGitRepository`, `createResource`, the package manager and MCP helpers |
 | `src/main/ipc.ts` | `marketplace:piCatalog` plus the install/manage handlers |
 | `src/preload/index.ts` | `window.pi.marketplace` bridge |
-| `src/renderer/src/components/Marketplace.tsx` | The page: kind tabs, 我的 filter, search, sort, paging, cards, install confirmation |
+| `src/renderer/src/components/Marketplace.tsx` | The page: kind tabs, category chips, 我的 filter, centred search, sort, paging, two-column card rows, install confirm |
 | `src/renderer/src/components/ResourceManager.tsx` | Create dialog (GitHub / npm / own) and the management view for packages + MCP servers |
 | `src/renderer/src/styles/marketplace.css` | Page and card styles; tokens only |
 | `tests/pi-catalog.test.ts` | Catalog card parsing, filtered counts, entity decoding, download labels |

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { AppSettings, RuntimeEnsureOptions, RuntimeStatus, SessionMeta, Workspace } from '@shared/types'
+import { COMPOSER_DRAFTS_STORAGE_KEY } from '../src/renderer/src/lib/composer-drafts'
 
 /**
  * A new chat is warmed before it is used.
@@ -212,6 +213,8 @@ test('a speculative ready reading neither refreshes nor rekeys the draft', async
   state.prewarmRuntime(key)
   await warmed()
   const refreshes: string[] = []
+  const origRefreshState = state.refreshState
+  const origRefreshCommands = state.refreshCommands
   useAppStore.setState({
     refreshState: async (target?: string) => {
       refreshes.push(target ?? '')
@@ -220,11 +223,18 @@ test('a speculative ready reading neither refreshes nor rekeys the draft', async
       refreshes.push(`commands:${target ?? ''}`)
     }
   })
-  assert.ok(statusHandler, 'the store has no status subscription')
-  statusHandler({ ownerId: key, status: { phase: 'ready', cwd: workspace.path } })
-  await warmed()
-  assert.deepEqual(refreshes, [], 'a speculative start was read back as the conversation')
-  assert.equal(useAppStore.getState().draftId, key, 'the draft was rekeyed before anything was written')
+  try {
+    assert.ok(statusHandler, 'the store has no status subscription')
+    statusHandler({ ownerId: key, status: { phase: 'ready', cwd: workspace.path } })
+    await warmed()
+    assert.deepEqual(refreshes, [], 'a speculative start was read back as the conversation')
+    assert.equal(useAppStore.getState().draftId, key, 'the draft was rekeyed before anything was written')
+  } finally {
+    useAppStore.setState({
+      refreshState: origRefreshState,
+      refreshCommands: origRefreshCommands
+    })
+  }
 })
 
 test('leaving a warmed chat stops the process nobody used', async () => {
@@ -267,4 +277,314 @@ test('a run owns the process, so no speculative start shadows it', async () => {
       [key]: { ...state.threads[key], isStreaming: false, run: { phase: 'idle', turns: 1, settled: true } }
     }
   }))
+})
+
+test('New chat in a project never reopens a draft that started in another folder', async () => {
+  // Start from a blank chat that New chat may keep, then give it the shape a
+  // background save used to leave: one project's pointer naming a draft whose
+  // thread was started in another folder.
+  await useAppStore.getState().newChat()
+  const draftA = useAppStore.getState().draftId
+  assert.ok(draftA)
+  const magpie: Workspace = { id: 'magpie-project', path: 'C:/work/magpie', name: 'magpie', lastOpenedAt: 1 }
+  useAppStore.setState((state) => {
+    const thread = state.threads[draftA]
+    return {
+      workspace: magpie,
+      settings: {
+        ...state.settings,
+        workspaces: [...state.settings.workspaces, magpie],
+        activeWorkspaceId: magpie.id
+      },
+      threads: {
+        ...state.threads,
+        [draftA]: {
+          ...thread,
+          items: [],
+          queue: { steering: [], followUp: [] },
+          uiRequest: undefined,
+          uiRequests: [],
+          error: undefined,
+          retry: undefined,
+          isStreaming: false,
+          run: { phase: 'idle', turns: 0, settled: true },
+          status: { ...thread.status, cwd: workspace.path, phase: 'ready' }
+        }
+      }
+    }
+  })
+  // A fresh storage object is a fresh pointer cache, so the seeded cross is
+  // read the way a launch would read it.
+  const crossed = new Map(localValues)
+  crossed.set(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify({
+    version: 1,
+    drafts: { [draftA]: { text: '', images: [], files: [], commands: [], history: [] } },
+    lastDraftKeys: { [magpie.id]: draftA },
+    promotedDrafts: {}
+  }))
+  ;(globalThis as unknown as { window: { localStorage: unknown } }).window.localStorage = {
+    getItem: (key: string) => crossed.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      crossed.set(key, value)
+    },
+    removeItem: (key: string) => {
+      crossed.delete(key)
+    }
+  }
+
+  await useAppStore.getState().newChat()
+  const after = useAppStore.getState()
+  assert.notEqual(after.draftId, draftA, 'New chat reopened the draft of the project it left')
+  assert.equal(after.status.cwd, magpie.path, 'the new chat kept the other project folder')
+  assert.equal(after.threads[after.draftId ?? '']?.status.cwd, magpie.path)
+})
+
+test('openWorkspace never reopens a crossed-project draft or promoted alias', async () => {
+  const prev = useAppStore.getState()
+  const origStorage = (globalThis as unknown as { window: { localStorage: unknown } }).window.localStorage
+  const magpie: Workspace = { id: 'magpie-open', path: 'C:/work/magpie-open', name: 'magpie-open', lastOpenedAt: 2 }
+  const foreignDraft = 'draft:foreign-open'
+  const storageMap = new Map<string, string>()
+  try {
+    ;(globalThis as unknown as { window: { localStorage: unknown } }).window.localStorage = {
+      getItem: (key: string) => storageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storageMap.set(key, value)
+      },
+      removeItem: (key: string) => {
+        storageMap.delete(key)
+      }
+    }
+    storageMap.set(
+      COMPOSER_DRAFTS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        drafts: { [foreignDraft]: { text: 'from workspace A', images: [] } },
+        lastDraftKeys: { [magpie.id]: foreignDraft },
+        promotedDrafts: {}
+      })
+    )
+    useAppStore.setState((state) => ({
+      settings: {
+        ...state.settings,
+        workspaces: [workspace, magpie]
+      },
+      threads: {
+        ...state.threads,
+        [foreignDraft]: {
+          ...state.threads[state.draftId ?? Object.keys(state.threads)[0]!]!,
+          items: [{ id: 'foreign-u', kind: 'user', text: 'wrong project', images: [], timestamp: 1, order: 1 }],
+          isStreaming: false,
+          run: { phase: 'idle', turns: 1, settled: true },
+          status: { phase: 'ready', cwd: workspace.path }
+        }
+      }
+    }))
+
+    const openedKey = await useAppStore.getState().openWorkspace(magpie, undefined, 'project-switch')
+    const after = useAppStore.getState()
+    assert.ok(openedKey && openedKey !== foreignDraft, 'openWorkspace reused a crossed-project draft')
+    assert.equal(after.draftId, openedKey)
+    assert.equal(after.status.cwd, magpie.path)
+    assert.equal(after.threads[openedKey]?.status.cwd, magpie.path)
+  } finally {
+    ;(globalThis as unknown as { window: { localStorage: unknown } }).window.localStorage = origStorage
+    useAppStore.setState(prev)
+  }
+})
+
+test('adopting a prewarmed draft refreshes commands and models without rekeying an unflushed sessionFile', async () => {
+  const prev = useAppStore.getState()
+  const originalRequest = bridge.runtime.request
+  const requestedCommands: string[] = []
+  try {
+    await useAppStore.getState().newChat()
+    const key = useAppStore.getState().draftId
+    assert.ok(key)
+    useAppStore.getState().prewarmRuntime(key)
+    await warmed()
+
+    bridge.runtime.request = ((command: string) => {
+      requestedCommands.push(command)
+      if (command === 'get_state') {
+        return ok({
+          isStreaming: false,
+          isCompacting: false,
+          sessionFile: 'C:/sessions/unflushed-warm.jsonl',
+          model: { provider: 'fixture', id: 'warm-model' },
+          thinkingLevel: 'medium'
+        })
+      }
+      if (command === 'get_available_models') {
+        return ok({ models: [{ provider: 'fixture', id: 'warm-model', name: 'Warm Model' }] })
+      }
+      if (command === 'get_available_thinking_levels') {
+        return ok({ levels: ['low', 'medium', 'high'] })
+      }
+      if (command === 'get_commands') {
+        return ok({ commands: [] })
+      }
+      if (command === 'prompt') {
+        return ok({ disposition: 'started' })
+      }
+      return ok({})
+    }) as typeof bridge.runtime.request
+
+    await useAppStore.getState().sendPrompt(key, 'adopt warm', [], 'steer')
+    await warmed()
+    const after = useAppStore.getState()
+    assert.equal(after.draftId, key, 'adopting prewarm must not rekey onto an unflushed sessionFile from get_state')
+    assert.equal(after.activeSessionFile, undefined)
+    assert.equal(requestedCommands.includes('get_commands'), true)
+    assert.equal(requestedCommands.includes('get_available_models'), true)
+    assert.equal(requestedCommands.includes('get_available_thinking_levels'), true)
+    assert.equal(after.models[0]?.id, 'warm-model')
+    assert.deepEqual(after.thinkingLevels, ['low', 'medium', 'high'])
+    assert.equal(after.piState?.sessionFile, undefined, 'unflushed sessionFile must not be stamped onto piState')
+  } finally {
+    bridge.runtime.request = originalRequest
+    useAppStore.setState(prev)
+  }
+})
+
+test('bootstrap resolves before slow sessions.list finishes while still warming the new chat and populating sessions', async () => {
+  const prev = useAppStore.getState()
+  const originalList = bridge.sessions.list
+  const originalStart = useAppStore.getState().settings
+  const pendingSessions = Promise.withResolvers<SessionMeta[]>()
+  const delayedSession: SessionMeta = {
+    id: 'delayed-1',
+    file: 'C:/sessions/delayed-1.jsonl',
+    cwd: workspace.path,
+    preview: 'delayed prompt',
+    createdAt: 10,
+    updatedAt: 20,
+    messageCount: 2
+  }
+  try {
+    reset()
+    bridge.sessions.list = () => pendingSessions.promise
+    let settled = false
+    const bootTask = useAppStore.getState().bootstrap().then(() => {
+      settled = true
+    })
+    await pause(10)
+    assert.equal(settled, true, 'bootstrap must not block startupReady on sessions:list')
+    await bootTask
+    const draftId = useAppStore.getState().draftId
+    assert.ok(draftId?.startsWith('draft:'))
+    await warmed()
+    assert.ok(
+      ensures.some((options) => options.sessionKey === draftId && options.prewarm === true),
+      'new chat prewarm should start without waiting for sessions:list'
+    )
+
+    pendingSessions.resolve([delayedSession])
+    await pause(10)
+    assert.equal(useAppStore.getState().sessions.some((entry) => entry.file === delayedSession.file), true)
+  } finally {
+    bridge.sessions.list = originalList
+    useAppStore.setState({ ...prev, settings: originalStart })
+  }
+})
+
+test('switchProject skips workspaces.add for known projects and keeps it for unregistered paths', async () => {
+  const prev = useAppStore.getState()
+  const originalAdd = bridge.workspaces.add
+  const originalPatch = bridge.settings.patch
+  const projectA: Workspace = { id: 'proj-a', path: 'C:/work/proj-a', name: 'A', lastOpenedAt: 10 }
+  const projectB: Workspace = { id: 'proj-b', path: 'C:/work/proj-b', name: 'B', lastOpenedAt: 20 }
+  const freshPath = 'C:/work/proj-c'
+  const addCalls: string[] = []
+  let patchCalls = 0
+  try {
+    useAppStore.setState({
+      workspace: projectA,
+      settings: { ...prev.settings, workspaces: [projectA, projectB], activeWorkspaceId: projectA.id }
+    })
+    bridge.workspaces.add = (value: string) => {
+      addCalls.push(value)
+      const created: Workspace = { id: 'proj-c', path: value, name: 'C', lastOpenedAt: Date.now() }
+      return ok({
+        workspace: created,
+        settings: { ...useAppStore.getState().settings, workspaces: [...useAppStore.getState().settings.workspaces, created] }
+      })
+    }
+    bridge.settings.patch = (patch: Record<string, unknown>) => {
+      patchCalls += 1
+      return ok({ ...useAppStore.getState().settings, ...patch })
+    }
+
+    await useAppStore.getState().switchProject(projectB.path)
+    assert.deepEqual(addCalls, [], 'registered project switch must use one settings.patch without workspaces.add')
+    assert.equal(patchCalls, 1)
+    assert.equal(useAppStore.getState().workspace?.id, projectB.id)
+
+    patchCalls = 0
+    await useAppStore.getState().switchProject(freshPath)
+    assert.deepEqual(addCalls, [freshPath], 'unregistered folder still registers via workspaces.add')
+    assert.equal(patchCalls, 1)
+  } finally {
+    bridge.workspaces.add = originalAdd
+    bridge.settings.patch = originalPatch
+    useAppStore.setState(prev)
+  }
+})
+
+test('setWorkspaceTrust restarts an idle active runtime only when effectiveTrust flips', async () => {
+  const prev = useAppStore.getState()
+  const originalHas = bridge.runtime.has
+  const originalStop = bridge.runtime.stop
+  const originalPatch = bridge.settings.patch
+  const proj: Workspace = { id: 'trust-proj', path: 'C:/work/trust-proj', name: 'Trust', lastOpenedAt: 1 }
+  let live = true
+  try {
+    useAppStore.setState({
+      workspace: proj,
+      settings: { ...prev.settings, workspaces: [proj], activeWorkspaceId: proj.id, trustProject: false }
+    })
+    await useAppStore.getState().newChat()
+    const key = useAppStore.getState().draftId!
+    await warmed()
+    reset()
+
+    bridge.runtime.has = () => ok(live)
+    bridge.runtime.stop = (target: string) => {
+      stops.push(target)
+      live = false
+      return ok(undefined)
+    }
+    bridge.settings.patch = (patch: Record<string, unknown>) => ok({ ...useAppStore.getState().settings, ...patch })
+
+    // Global default is false -> explicit false keeps effectiveTrust false: no restart.
+    await useAppStore.getState().setWorkspaceTrust(proj.id, false)
+    assert.deepEqual(stops, [])
+    assert.deepEqual(ensures, [])
+
+    // Flip effectiveTrust from false -> true: stops idle prewarmed runtime and re-warms with new trust.
+    live = true
+    await useAppStore.getState().setWorkspaceTrust(proj.id, true)
+    await warmed()
+    assert.deepEqual(stops, [key])
+    assert.equal(useAppStore.getState().workspace?.trust, true)
+    assert.equal(ensures.some((options) => options.sessionKey === key && options.prewarm === true), true)
+
+    // Streaming conversation is never interrupted while running.
+    reset()
+    live = true
+    useAppStore.setState((state) => ({
+      threads: {
+        ...state.threads,
+        [key]: { ...state.threads[key]!, isStreaming: true, run: { phase: 'working', turns: 1, settled: false } }
+      }
+    }))
+    await useAppStore.getState().setWorkspaceTrust(proj.id, false)
+    assert.deepEqual(stops, [])
+    assert.deepEqual(ensures, [])
+  } finally {
+    bridge.runtime.has = originalHas
+    bridge.runtime.stop = originalStop
+    bridge.settings.patch = originalPatch
+    useAppStore.setState(prev)
+  }
 })

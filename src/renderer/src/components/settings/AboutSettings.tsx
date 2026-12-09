@@ -3,7 +3,18 @@ import { Download, Sparkles } from 'lucide-react'
 import type { PiCliUpgradeProgress } from '@shared/types'
 import { useT } from '../../lib/i18n'
 import { useAppStore } from '../../store/useAppStore'
-import { piCliUpdate, subscribePiCliUpdate } from '../../lib/app-update'
+import {
+  applyAppUpdate,
+  appUpdateInstall,
+  appUpdateResultNotice,
+  availableAppUpdate,
+  piCliUpdate,
+  startAppUpdateDownload,
+  subscribeAppUpdateInstall,
+  subscribeAppUpdateResult,
+  subscribeAvailableAppUpdate,
+  subscribePiCliUpdate
+} from '../../lib/app-update'
 import { Switch } from '../Switch'
 import { SettingsGroup } from './SettingsShared'
 
@@ -24,12 +35,19 @@ export function AboutSettings({
   const updateSettings = useAppStore((state) => state.updateSettings)
   const info = useAppStore((state) => state.info)
   const refreshInfo = useAppStore((state) => state.refreshInfo)
+  const showToast = useAppStore((state) => state.showToast)
   const t = useT()
   const infoRequested = useRef(false)
+  const [appUpdate, setAppUpdate] = useState(() => availableAppUpdate())
+  const [appInstall, setAppInstall] = useState(() => appUpdateInstall())
+  const [appResultNotice, setAppResultNotice] = useState(() => appUpdateResultNotice())
   // The CLI reading is its own: the app checks the bundled agent on its own
   // schedule, so this row still learns about a newer CLI while automatic app
   // updates are off. A manual check fills the same slot.
   const [piCliStatus, setPiCliStatus] = useState(() => piCliUpdate())
+  useEffect(() => subscribeAvailableAppUpdate(setAppUpdate), [])
+  useEffect(() => subscribeAppUpdateInstall(setAppInstall), [])
+  useEffect(() => subscribeAppUpdateResult(setAppResultNotice), [])
   useEffect(() => subscribePiCliUpdate(setPiCliStatus), [])
 
   useEffect(() => {
@@ -40,10 +58,40 @@ export function AboutSettings({
 
   const appCurrent = info?.version ?? '—'
   const piCliCurrent = info?.pi.version ?? '—'
+  const updateSupported = info?.appUpdateSupported !== false
+  const currentInstall =
+    updateSupported && appInstall && appUpdate && appInstall.version === appUpdate.latest ? appInstall : null
+  const updateReady = currentInstall?.stage === 'ready'
+  const updateFailed = currentInstall?.stage === 'error'
+  const updateDownloading = currentInstall?.stage === 'downloading'
+  const updateInstalling = currentInstall?.stage === 'installing'
+  const updateBusy = updateDownloading || updateInstalling
+  const updatePercent = currentInstall ? Math.min(100, Math.max(0, Math.round(currentInstall.percent))) : 0
+  const appUpdateError = updateFailed
+    ? (currentInstall?.error?.trim() || 'Update failed. Please try again.')
+    : (appResultNotice?.kind === 'error' ? appResultNotice.error.trim() : null)
   // A check that could not answer used to be dropped on the floor, which made
   // "the registry never answered" read exactly like "you are up to date" — the
   // reason the CLI update went missing. Say so instead.
   const piCliError = piCliStatus?.error?.trim() || null
+
+  const handleAppUpdate = async () => {
+    if (!appUpdate || updateBusy) return
+    if (updateReady) {
+      const result = await applyAppUpdate()
+      if (result && !result.success) {
+        showToast(result.error ? t(result.error) : t('Update failed. Please try again.'), 'error')
+      }
+      return
+    }
+    const result = await startAppUpdateDownload(appUpdate.latest, {
+      supported: updateSupported,
+      ...(appUpdate.bytes ? { bytes: appUpdate.bytes } : {})
+    })
+    if (!result.success) {
+      showToast(result.error ? t(result.error) : t('Update failed. Please try again.'), 'error')
+    }
+  }
 
   return (
     <div className="settings-page settings-page--compact">
@@ -56,8 +104,51 @@ export function AboutSettings({
             </div>
             <div className="settings-version-actions">
               <span className="settings-about-value">{appCurrent}</span>
+              {appUpdate ? (
+                <>
+                  <span className="settings-badge" data-tone="amber">
+                    <Sparkles size={11} style={{ marginRight: 4 }} />
+                    {t('New version')} v{appUpdate.latest}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--sm"
+                    disabled={updateBusy || checking}
+                    onClick={() => void handleAppUpdate()}
+                  >
+                    <Download size={12} />
+                    {updateReady
+                      ? t('Restart and install')
+                      : !updateSupported
+                        ? t('Open download page')
+                        : updateInstalling
+                          ? t('Restarting to install the update…')
+                          : updateDownloading
+                            ? `${t('Downloading…')} ${updatePercent}%`
+                            : t('Download update')}
+                  </button>
+                </>
+              ) : null}
             </div>
           </div>
+          {appUpdateError ? (
+            <div className="settings-about-error" role="status" title={appUpdateError}>
+              {t(updateFailed ? 'Update failed' : 'Update check failed')}: {t(appUpdateError)}
+            </div>
+          ) : null}
+          {updateDownloading || updateInstalling ? (
+            <div
+              className="settings-upgrade-progress"
+              data-indeterminate={updateInstalling || undefined}
+              role="progressbar"
+              aria-label={t(updateInstalling ? 'Restarting to install the update…' : 'Downloading update…')}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={updatePercent}
+            >
+              <span style={updateInstalling ? undefined : { width: `${updatePercent}%` }} />
+            </div>
+          ) : null}
           <div className="settings-item-row settings-about-row">
             <div className="settings-item-row__info">
               <span className="settings-item-row__title">{t('Built-in service version')}</span>
@@ -112,7 +203,7 @@ export function AboutSettings({
             <button
               type="button"
               className="btn btn--sm"
-              disabled={checking || upgradingCli}
+              disabled={checking || upgradingCli || updateBusy}
               onClick={() => void onCheck()}
             >
               {/* No spinner here: the label itself says which of the two states
@@ -125,7 +216,7 @@ export function AboutSettings({
             <div className="settings-item-row__info">
               <span className="settings-item-row__title">{t('Automatically check for updates')}</span>
               <span className="settings-item-row__desc">
-                {t('Check for new versions in the background and download them; restart from the icon beside Settings')}
+                {t('Check for new versions in the background and download them; restart here or from the icon beside Settings')}
               </span>
             </div>
             <Switch

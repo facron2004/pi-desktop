@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   CalendarClock,
@@ -25,18 +25,13 @@ import {
   MessagesSquare,
   Minimize2,
   Moon,
-  Music,
   Network,
   PanelLeft,
-  Pause,
   Pin,
-  Play,
   RefreshCw,
   Search,
   Server,
   Settings,
-  SkipBack,
-  SkipForward,
   Sparkles,
   SquarePen,
   SquareTerminal,
@@ -60,13 +55,6 @@ import { formatPlatformShortcut, keysFor, type ShortcutId } from '../lib/shortcu
 import { COMMAND_SOURCE } from '../lib/command-source'
 import { transcriptOf } from '../lib/thread'
 import { useT } from '../lib/i18n'
-import {
-  getMusicSnapshot,
-  playNextTrack,
-  playPreviousTrack,
-  subscribeMusic,
-  toggleMusicPlayback
-} from '../lib/music-player'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 
 /** One thing the user can do from the launcher. */
@@ -111,6 +99,7 @@ const NO_PINS: readonly string[] = []
 /** The parts of the app shell the launcher drives. */
 export interface LauncherShell {
   sidebarOpen: boolean
+  sidebarAvailable?: boolean
   toggleSidebar: () => void
   openSettings: () => void
   openShortcuts: () => void
@@ -118,6 +107,7 @@ export interface LauncherShell {
   openScheduledTasks: () => void
   /** Whether the tools panel is on screen (and not concealed by maximize). */
   panelOpen: boolean
+  panelAvailable?: boolean
   togglePanel: () => void
   /** Whether the task rail is open, and whether this conversation has one. */
   railOpen: boolean
@@ -156,6 +146,8 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
   const threads = useMemo(() => useAppStore.getState().threads, [threadsMetaVersion])
   const sessionNotices = useAppStore((state) => state.sessionNotices)
   const workspace = useAppStore((state) => state.workspace)
+  // The folder a projectless chat runs in; it is not a project.
+  const projectlessRoot = useAppStore((state) => state.info?.projectlessRoot)
   const activeSessionFile = useAppStore((state) => state.activeSessionFile)
   const activeKey = useAppStore((state) => draftKeyOf(state))
   const t = useT()
@@ -179,19 +171,6 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
   const thinkingLevels = useAppStore((state) => state.thinkingLevels)
   const fontScale = useAppStore((state) => state.settings.fontScale ?? 1)
   const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
-  // The player changes four times a second while a track plays; subscribe to
-  // the two facts the palette needs, not to the snapshot, so opening the
-  // palette does not re-render it on every clock tick.
-  const musicTrack = useSyncExternalStore(
-    subscribeMusic,
-    () => getMusicSnapshot().currentPath,
-    () => null
-  )
-  const musicPlaying = useSyncExternalStore(
-    subscribeMusic,
-    () => getMusicSnapshot().playing,
-    () => false
-  )
   const showToast = useAppStore((state) => state.showToast)
   // The hint follows the binding the user recorded, so the palette never
   // advertises a key the app no longer listens for.
@@ -206,35 +185,6 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
   const biggerFont = FONT_SCALE_PRESETS[(fontIndex + 1) % FONT_SCALE_PRESETS.length]
   const smallerFont =
     FONT_SCALE_PRESETS[(fontIndex - 1 + FONT_SCALE_PRESETS.length) % FONT_SCALE_PRESETS.length]
-
-  // Playback is reachable from the keyboard without opening the panel: the
-  // palette is the app's one keyboard door, and a track that is playing is
-  // only controllable from the music page otherwise.
-  const musicActions: LauncherAction[] = musicTrack
-    ? [
-        {
-          id: 'music-toggle',
-          title: musicPlaying ? 'Pause music' : 'Play music',
-          group: 'Music',
-          icon: musicPlaying ? Pause : Play,
-          run: () => toggleMusicPlayback()
-        },
-        {
-          id: 'music-next',
-          title: 'Next music track',
-          group: 'Music',
-          icon: SkipForward,
-          run: () => playNextTrack()
-        },
-        {
-          id: 'music-previous',
-          title: 'Previous music track',
-          group: 'Music',
-          icon: SkipBack,
-          run: () => playPreviousTrack()
-        }
-      ]
-    : []
 
   const actions: LauncherAction[] = [
     {
@@ -445,6 +395,7 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
         if (!workspace) return
         try {
           await navigator.clipboard.writeText(workspace.path)
+          showToast(t('Copied to clipboard'))
         } catch {
           showToast(t('The clipboard is not available'), 'error')
         }
@@ -502,14 +453,6 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
       icon: SquareTerminal,
       run: () => runAppCommand('terminal')
     },
-    {
-      id: 'music',
-      title: 'Open the music player',
-      group: 'View',
-      icon: Music,
-      run: () => runAppCommand('music')
-    },
-    ...musicActions,
     {
       id: 'restart-runtime',
       title: 'Restart the Pi runtime',
@@ -600,7 +543,7 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
   }
   const archived = new Set(archivedSessions ?? [])
   const sideParentByKey = useAppStore.getState().sideParentByKey
-  const liveRows = liveConversationRows(sessions, threads, workspace?.path)
+  const liveRows = liveConversationRows(sessions, threads, workspace?.path, projectlessRoot)
   const seenSessions = new Set<string>()
   const sessionEntries: Array<{
     session: (typeof liveRows)[number]
@@ -708,7 +651,10 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
     if (action.id === 'next-conversation' || action.id === 'previous-conversation') {
       return sessions.length > 1
     }
-    // The rail only exists for a conversation that has something to show.
+    // The rail, sidebar, and tools panel toggles are omitted while Settings
+    // replaces the workspace columns.
+    if (action.id === 'sidebar') return shell.sidebarAvailable !== false
+    if (action.id === 'toggle-panel') return shell.panelAvailable !== false
     if (action.id === 'toggle-rail') return shell.railAvailable
     if (action.id === 'model-next' || action.id === 'model-previous') return models.length > 1
     if (action.id === 'thinking-next' || action.id === 'thinking-previous') {
