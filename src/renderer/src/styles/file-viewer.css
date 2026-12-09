@@ -9,8 +9,25 @@
   background: var(--surface-canvas);
 }
 
-.viewer__crumb-root {
-  display: none;
+/* The bar names the file, so the file's own name is the part that must survive
+   a narrow panel: the place is dimmed, is what truncates, and takes the whole
+   absolute address with it into the tooltip. */
+.viewer__crumb-path {
+  flex: 1 1 auto;
+}
+
+.viewer__crumb-dir {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer__crumb-name {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: var(--weight-medium);
 }
 
 .viewer__crumb-path .tree__icon {

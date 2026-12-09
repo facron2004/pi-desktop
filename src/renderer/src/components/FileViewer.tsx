@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import type { FileContent } from '@shared/types'
 import { formatBytes } from '../lib/format'
-import { basename, relativePath } from '../lib/path'
+import { relativePath, splitPathForDisplay } from '../lib/path'
 import { readFileScroll, rememberFileScroll } from '../lib/panel-memory'
 import { useAppStore } from '../store/useAppStore'
 import { CodeSnippet } from './CodeSnippet'
@@ -632,14 +632,22 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   else if (wantedReveal > revealed.through) setRevealed({ file, through: wantedReveal })
   const revealThrough = revealed.file === file ? revealed.through : wantedReveal
 
+  /**
+   * The bar names the file, so its own name is the part that must survive a
+   * narrow panel: the place gives way first, and the whole address stays in the
+   * tooltip. `relativePath` keeps a workspace file short; a file outside it
+   * keeps its absolute directory, which is then the part that is truncated.
+   */
+  const crumb = splitPathForDisplay(relativePath(root ?? '', content.path))
+
   return (
     <div className="viewer" data-wrap={wrap ? 'true' : 'false'} onKeyDown={onKeyDown}>
       <div className="viewer__bar">
         <span className="viewer__crumb">
-          <span className="viewer__crumb-root">{root ? basename(root) : ''}</span>
           <span className="viewer__crumb-path" title={content.path}>
             <FileIcon name={content.path} size={14} />
-            <span className="viewer__crumb-text">{relativePath(root ?? '', content.path)}</span>
+            {crumb.dir ? <span className="viewer__crumb-dir">{crumb.dir}</span> : null}
+            <span className="viewer__crumb-name">{crumb.name}</span>
           </span>
         </span>
         {content.truncated ? <span className="change__badge">{t('truncated')}</span> : null}

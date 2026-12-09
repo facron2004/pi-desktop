@@ -21,6 +21,20 @@ export function basename(value: string): string {
   return parts[parts.length - 1] ?? value
 }
 
+/**
+ * A path split for display: the place, and the file's own name.
+ *
+ * The bar names a file, so the name is never the part that gives way — the
+ * place is. Splitting the pair lets the directory dim and truncate on its own
+ * while the name stays whole.
+ */
+export function splitPathForDisplay(value: string): { dir: string; name: string } {
+  const trimmed = value.replace(/[\\/]+$/, '')
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (cut < 0) return { dir: '', name: trimmed }
+  return { dir: trimmed.slice(0, cut), name: trimmed.slice(cut + 1) }
+}
+
 /** Normalise a path to a canonical lowercase forward-slash key for comparisons and maps. */
 export function normalisePathKey(value: string): string {
   return value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()

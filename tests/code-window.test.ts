@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CODE_LINE_PAGE, codeLineLimit } from '../src/renderer/src/lib/code-window'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { splitPathForDisplay } from '../src/renderer/src/lib/path'
 
 test('a short file is mounted whole', () => {
   assert.equal(codeLineLimit(12), 12)
@@ -48,4 +51,34 @@ test('FileViewer jumpRevealTarget expands code window on Go to line and Ask Pi i
     viewer,
     /const target = selectedRange\s*\?\s*`@\$\{rel\}\$\{formatLineRangeSuffix\(selectedRange\)\}`\s*:\s*rel[\s\S]{0,160}?insertIntoComposer\(t\('Take a look at \{file\} and tell me'\)\.replace\('\{file\}', target\)\)/
   )
+})
+
+test('a path is split for the file bar: the place gives way, the name does not', () => {
+  // The bar names a file, so the name is the last thing allowed to truncate.
+  assert.deepEqual(splitPathForDisplay('src/renderer/app.tsx'), {
+    dir: 'src/renderer',
+    name: 'app.tsx'
+  })
+  assert.deepEqual(splitPathForDisplay('E:\\Program\\Pi Desktop\\AGENTS.md'), {
+    dir: 'E:\\Program\\Pi Desktop',
+    name: 'AGENTS.md'
+  })
+  // A bare name has no place to show, and a directory's trailing separator is
+  // never part of its own name.
+  assert.deepEqual(splitPathForDisplay('README.md'), { dir: '', name: 'README.md' })
+  assert.deepEqual(splitPathForDisplay('src/renderer/'), { dir: 'src', name: 'renderer' })
+})
+
+test('the file bar names the file instead of printing its address', () => {
+  const viewer = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/FileViewer.tsx'), 'utf8')
+  const css = readFileSync(resolve(process.cwd(), 'src/renderer/src/styles/file-viewer.css'), 'utf8')
+  assert.match(viewer, /const crumb = splitPathForDisplay\(relativePath\(root \?\? '', content\.path\)\)/)
+  // The address is the tooltip; the row itself carries the two halves.
+  assert.match(viewer, /<span className="viewer__crumb-path" title=\{content\.path\}>/)
+  assert.match(viewer, /<span className="viewer__crumb-dir">\{crumb\.dir\}<\/span>/)
+  assert.match(viewer, /<span className="viewer__crumb-name">\{crumb\.name\}<\/span>/)
+  assert.doesNotMatch(viewer, /viewer__crumb-text/, 'the bar still prints one long path')
+  // The directory is the half that truncates; the name keeps its width.
+  assert.match(css, /\.viewer__crumb-dir \{[^}]*text-overflow: ellipsis;/)
+  assert.match(css, /\.viewer__crumb-name \{[^}]*flex: 0 0 auto;/)
 })
