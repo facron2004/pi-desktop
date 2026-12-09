@@ -407,8 +407,8 @@ function createWindow(): BrowserWindow {
   emulateHarnessMedia(window)
 
   window.on('close', (event) => {
-    // Hide only when the tray is up. A real quit sets the quitting flag first,
-    // so this does not swallow the shutdown path.
+    // Hide only when close-to-tray is on (and the tray icon is up). A real quit
+    // sets the quitting flag first, so this does not swallow the shutdown path.
     if (!shouldHideToTray()) return
     event.preventDefault()
     window.hide()
@@ -692,7 +692,7 @@ function applyApplicationMenu(): void {
 function applyTray(): void {
   const current = settings?.get()
   syncTray({
-    enabled: current?.trayPersistent === true,
+    hideOnClose: current?.trayPersistent === true,
     language: current?.language,
     theme: startupTheme() === 'light' ? 'light' : 'dark',
     show: () => revealMainWindow(),

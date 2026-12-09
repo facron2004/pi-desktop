@@ -28,7 +28,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'general', label: 'Out-of-project chat folder', keywords: ['chat folder', 'storage', '数据', '文件夹', '聊天目录'] },
   { page: 'general', label: 'Compact locally saved chat history', keywords: ['history', 'disk', 'cleanup', '历史', '磁盘', '压缩'] },
   { page: 'general', label: 'Plugins', keywords: ['plugin', 'plugins', 'extension', 'marketplace', '插件', '扩展'] },
-  { page: 'general', label: 'Keep running in the tray', keywords: ['tray', 'close', 'quit', '托盘', '关闭', '后台'] },
+  { page: 'general', label: 'Keep running when closed', keywords: ['tray', 'close', 'quit', '托盘', '关闭', '后台'] },
   { page: 'general', label: 'Computer Use', keywords: ['computer', 'screen', 'mouse', 'desktop', '电脑', '屏幕', '鼠标'] },
   { page: 'general', label: 'Trust project-local extensions and settings', keywords: ['trust', 'safety', 'security', 'project', 'extension', 'local', 'mcp', '信任', '安全', '项目安全', '本地扩展'] },
   { page: 'general', label: 'Plain text editor', keywords: ['plain text', 'markdown', 'editor', '纯文本', '编辑器'] },

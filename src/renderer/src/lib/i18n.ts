@@ -194,9 +194,9 @@ const zhCN: Record<string, string> = {
   'Compact older local chat history to save disk space. Changes take effect after restarting.':
     '压缩较早的本地聊天历史记录，以节省磁盘空间。重启应用后更改生效。',
   'Allow using installed plugins': '允许使用已安装的插件',
-  'Keep running in the tray': '保留在系统托盘',
-  'Closing the window hides Pi Desktop in the system tray instead of quitting.':
-    '关闭窗口时留在系统托盘，而不是退出应用。',
+  'Keep running when closed': '关闭窗口后继续运行',
+  'The tray icon is always shown. With this on, closing the window keeps Pi Desktop running in the background; with it off, closing the window quits.':
+    '托盘图标始终显示。开启后，关闭窗口会留在后台继续运行；关闭后直接退出。',
   Editor: '编辑器',
   'Plain text editor': '纯文本编辑器',
   'When composing messages, keep code, Markdown, and tables as plain text only':

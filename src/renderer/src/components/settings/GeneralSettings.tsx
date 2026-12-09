@@ -285,18 +285,18 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           />
         </div>
 
-        {/* Closing hides to the tray instead of quitting. The process reads this live. */}
+        {/* The tray icon is always shown; this decides whether closing hides or quits. */}
         <div className="settings-item-row">
           <div className="settings-item-row__info">
-            <span className="settings-item-row__title">{t('Keep running in the tray')}</span>
+            <span className="settings-item-row__title">{t('Keep running when closed')}</span>
             <span className="settings-item-row__desc">
-              {t('Closing the window hides Pi Desktop in the system tray instead of quitting.')}
+              {t('The tray icon is always shown. With this on, closing the window keeps Pi Desktop running in the background; with it off, closing the window quits.')}
             </span>
           </div>
           <Switch
             checked={settings.trayPersistent === true}
             onChange={(checked) => void updateSettings({ trayPersistent: checked })}
-            label={t('Keep running in the tray')}
+            label={t('Keep running when closed')}
           />
         </div>
 

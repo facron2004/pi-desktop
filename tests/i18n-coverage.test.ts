@@ -263,7 +263,7 @@ test('Wave 3 dynamic patterns and shared static keys translate in zh-CN', () => 
     assert.notEqual(translate(key, 'zh-CN'), key, `${key} must translate in zh-CN`)
   }
 
-  assert.equal(translate('Keep running in the tray', 'zh-CN'), '保留在系统托盘')
+  assert.equal(translate('Keep running when closed', 'zh-CN'), '关闭窗口后继续运行')
   assert.equal(
     translate('When composing messages, keep code, Markdown, and tables as plain text only', 'zh-CN'),
     '编写消息时，将代码、Markdown 和表格仅保留为纯文本'

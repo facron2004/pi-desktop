@@ -41,12 +41,19 @@ const POPUP_MAX_HEIGHT = 520
 interface TrayOptions {
   language?: string
   theme?: 'dark' | 'light'
+  /** Whether closing the window hides it instead of quitting. */
+  hideOnClose?: boolean
   show: () => void
   openConversation: (key: string) => void
 }
 
 /** Kept so the popup and IPC handlers can act without new arguments. */
 let lastOptions: TrayOptions | null = null
+/**
+ * The tray icon is always present; this is the setting that decides what the
+ * window's close button does. It is read live by the close handler.
+ */
+let hideOnClose = false
 let conversations: import('@shared/types').TrayConversation[] = []
 
 function harnessProcess(): boolean {
@@ -329,24 +336,34 @@ ipcMain.on('tray-popup:quit', () => {
 ipcMain.on('tray-popup:close', () => hidePopup())
 
 /**
- * Closing the window hides it only while the tray icon is actually there.
- * A quit, the screenshot harness, and a missing icon all close for real —
- * hiding without a tray would leave no way back.
+ * Closing the window hides it only when the reader asked for that, and only
+ * while the tray icon is actually there: a quit, the screenshot harness, and a
+ * missing icon all close for real - hiding without a tray would leave no way
+ * back.
  */
 export function shouldHideToTray(): boolean {
-  if (quitting || !tray || tray.isDestroyed()) return false
+  if (quitting || !hideOnClose || !tray || tray.isDestroyed()) return false
   if (process.env.PI_DESKTOP_SCREENSHOT) return false
   if (Number(process.env.PI_DESKTOP_CLOSE_AFTER_MS ?? 0) > 0) return false
   return true
 }
 
-export function syncTray(options: TrayOptions & { enabled: boolean }): void {
+/**
+ * Build or refresh the tray icon.
+ *
+ * The icon is not optional any more: it is how a running app is reached from
+ * the notification area even when closing the window is set to quit. What the
+ * setting controls is 'hideOnClose' - whether the window's close button hides
+ * the app or lets it exit.
+ */
+export function syncTray(options: TrayOptions): void {
   // A settings write or a second launch can arrive while the app is quitting;
   // rebuilding the tray then would leave a ghost icon beside a closing app.
-  if (quitting || !options.enabled) {
+  if (quitting) {
     destroyTray()
     return
   }
+  hideOnClose = options.hideOnClose === true
   if (harnessProcess()) return
   const image = trayIconImage()
   if (!image) {

@@ -2704,11 +2704,15 @@ the ring's `stroke-dashoffset` when present and the About page out of the live w
 
 Two things belong to the main process and nowhere else: the system tray and
 the icon Windows draws for the app. The renderer owns the switch and nothing
-else — the tray is a projection of one setting, `trayPersistent`.
+else — the switch is `trayPersistent`, and it no longer turns the icon on.
 
-With the tray on, closing the window hides it instead of quitting, and the
-tray icon is the way back: a click opens the window, the menu offers *show*
-and *quit*.
+**The icon is always there; the setting is what the close button does.** The
+tray is built on every launch (a harness run excepted), so a running app is
+reachable from the notification area whether or not it persists after close.
+`trayPersistent` now means *close-to-tray*: on, closing the window hides it and
+the app keeps running; off, closing the window quits. The icon is the way back
+either way: a click opens the window, the menu offers *show* and *quit*, and
+*quit* still ends the process from the tray.
 
 **The tray menu is a card and nothing else.** The popup is its own frameless
 window (`tray.ts`), `transparent: true` with `hasShadow: false`, sized to the
@@ -2722,21 +2726,22 @@ there is no margin for it to fall into.
 
 The rules that keep the window from disappearing for good:
 
-- Hide only while the tray icon is really there. A missing icon, a real quit
-  and the screenshot harness all close the window for real; hiding without a
-  tray would leave no way back at all.
+- Hide only when close-to-tray is on **and** the tray icon is really there. A
+  missing icon, a real quit and the screenshot harness all close the window for
+  real; hiding without a tray would leave no way back at all.
 - The single-instance lock is taken by every launch, harness runs excepted.
   A second launch — a double-click while the first copy is still starting, or
   a shortcut left in the tray — focuses the window that already exists
   instead of opening a second app beside it. The lock is claimed before any
   startup work, so the duplicate process exits at once.
-- The lock is not tied to `trayPersistent`; turning the tray off must not
-  release it. With the tray on, closing the window still only hides it, and
+- The lock is not tied to `trayPersistent`; turning close-to-tray off must not
+  release it. With close-to-tray on, closing the window still only hides it, and
   a second launch is the way back to that window.
 
 `tests/tray.test.ts` pins the rules on a fake Electron: the refusal and the
-remembered claim, the harness bypass, the icon lifecycle, the click target
-following the latest settings write, and a quit that cannot rebuild the icon.
+remembered claim, the harness bypass, an icon that is always built while the
+setting only decides what closing does, the click target following the latest
+settings write, and a quit that cannot rebuild the icon.
 
 The taskbar icon is the window icon. Windows draws the taskbar button from
 the window's own icon, so a dev run of `electron.exe` shows the Electron

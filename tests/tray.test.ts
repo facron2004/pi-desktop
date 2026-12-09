@@ -19,8 +19,14 @@ import {
  * claim, the tray lifecycle, and a quit last (which is final for the process).
  */
 
-const options = (overrides: Partial<{ show: () => void; openConversation: (key: string) => void }> = {}) => ({
-  enabled: true,
+const options = (
+  overrides: Partial<{
+    hideOnClose: boolean
+    show: () => void
+    openConversation: (key: string) => void
+  }> = {}
+) => ({
+  hideOnClose: false,
   language: 'en' as const,
   theme: 'dark' as const,
   show: () => {},
@@ -63,20 +69,23 @@ test('the screenshot harness neither takes the app lock nor builds a tray', () =
   }
 })
 
-test('the window hides only once a real tray icon exists', () => {
+test('the tray icon is always built, and the setting only decides what closing does', () => {
   assert.equal(shouldHideToTray(), false, 'no icon yet: closing must quit')
 
   syncTray(options())
-  assert.ok(lastTray(), 'enabling the tray must build it')
-  assert.equal(shouldHideToTray(), true)
+  assert.ok(lastTray(), 'the tray icon is built even when close-to-tray is off')
+  assert.equal(shouldHideToTray(), false, 'close-to-tray off: closing quits')
 
-  syncTray({ ...options(), enabled: false })
-  assert.equal(lastTray()?.isDestroyed(), true, 'turning the tray off destroys the icon')
-  assert.equal(shouldHideToTray(), false, 'without an icon, closing must not hide')
+  syncTray(options({ hideOnClose: true }))
+  assert.equal(shouldHideToTray(), true, 'close-to-tray on: closing hides the window')
+
+  syncTray(options({ hideOnClose: false }))
+  assert.equal(lastTray()?.isDestroyed(), false, 'turning close-to-tray off must not remove the icon')
+  assert.equal(shouldHideToTray(), false, 'close-to-tray off again: closing quits')
 })
 
 test('the screenshot and close-after flags always close the window for real', () => {
-  syncTray(options())
+  syncTray(options({ hideOnClose: true }))
   assert.equal(shouldHideToTray(), true)
 
   process.env.PI_DESKTOP_SCREENSHOT = 'out/shot.png'
