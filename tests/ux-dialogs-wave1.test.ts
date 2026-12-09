@@ -168,7 +168,7 @@ test('ShortcutsList claims Escape before dialog close and Settings search gets a
   assert.match(focusCss, /\.settings-nav__search,/)
 })
 
-test('EditProjectDialog submits on Enter, guards double-submit and mid-save close, and offers 3-state workspace trust before start', () => {
+test('EditProjectDialog submits on Enter, guards double-submit and mid-save close, keeps 3-state trust for edits, and asks about a new project after creating it', () => {
   const dialog = read('src/renderer/src/components/EditProjectDialog.tsx')
   assert.match(dialog, /onSubmit=\{\(event\) => \{[\s\S]{0,80}?handleSave\(\)/)
   assert.match(dialog, /if \(saving\) return/)
@@ -178,14 +178,15 @@ test('EditProjectDialog submits on Enter, guards double-submit and mid-save clos
   assert.match(dialog, /className="icon-btn modal__close"[\s\S]{0,120}?disabled=\{saving\}[\s\S]{0,120}?onClick=\{requestClose\}/)
   assert.match(dialog, /type="submit"[\s\S]{0,80}?disabled=\{!hasFolders \|\| saving\}/)
   assert.match(dialog, /role="alert"/)
-  // Both create and edit offer the 3-way trust control (`Use the default`,
-  // `Don't trust`, `Trust this workspace`), starting untrusted on create if
-  // Settings default trust is on so `.pi` code never runs before consent.
+  // The create form asks for a folder, not for trust: the project exists first,
+  // then ProjectTrustDialog asks about its own folder. An edit keeps the 3-way
+  // control (`Use the default`, `Don't trust`, `Trust this workspace`).
   assert.match(dialog, /TRUST_OPTIONS[\s\S]{0,160}?'Use the default'[\s\S]{0,120}?"Don't trust"[\s\S]{0,120}?'Trust this workspace'/)
-  assert.match(dialog, /return isCreate && inheritedTrust \? 'untrust' : 'default'/)
-  assert.match(dialog, /aria-labelledby="project-edit-trust-label"[\s\S]{0,400}?aria-pressed=\{active\}/)
+  assert.match(dialog, /\{!isCreate \? \(\s*<div className="project-edit__field">/)
+  assert.match(dialog, /aria-labelledby="project-edit-trust-label"[\s\S]{0,700}?aria-pressed=\{active\}/)
   assert.match(dialog, /const nextTrust = trustForSave\(\)/)
-  assert.doesNotMatch(dialog, /openTrustPrompt\(/)
+  assert.match(dialog, /const trustForSave = \(\): boolean \| undefined =>\s*isCreate\s*\?\s*undefined/)
+  assert.match(dialog, /onClose\(\)\s*if \(isCreate\) \{[\s\S]{0,220}?openTrustPrompt\(\{/)
   assert.match(dialog, /await updateSettings\([\s\S]{0,400}?if \(isCreate\) \{\s*await switchProject\(targetWorkspace\.path, \{ allowWhileRunning: true \}\)/)
 })
 

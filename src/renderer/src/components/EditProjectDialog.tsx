@@ -40,18 +40,19 @@ export function EditProjectDialog({
   const showToast = useAppStore((state) => state.showToast)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const switchProject = useAppStore((state) => state.switchProject)
+  const openTrustPrompt = useAppStore((state) => state.openTrustPrompt)
   const settings = useAppStore((state) => state.settings)
 
   const isCreate = mode === 'create' || !project
 
   const [name, setName] = useState(project?.name ?? '')
-  // Inheriting follows Settings -> Project safety unless this project holds an
-  // explicit override. Creating starts untrusted whenever the global default is
-  // enabled so `.pi` extensions never load before the user chooses.
+  // Trust belongs to a project that exists: the create form asks for the folder
+  // only, and ProjectTrustDialog asks the trust question once the project was
+  // created. The edit form keeps the 3-way override.
   const inheritedTrust = settings.trustProject === true
   const [trustChoice, setTrustChoice] = useState<ProjectTrustChoice>(() => {
     if (typeof project?.trust === 'boolean') return project.trust ? 'trust' : 'untrust'
-    return isCreate && inheritedTrust ? 'untrust' : 'default'
+    return 'default'
   })
   const [folders, setFolders] = useState<string[]>(() => {
     if (project?.folders && project.folders.length > 0) {
@@ -112,7 +113,13 @@ export function EditProjectDialog({
    * on first start.
    */
   const trustForSave = (): boolean | undefined =>
-    trustChoice === 'trust' ? true : trustChoice === 'untrust' ? false : undefined
+    isCreate
+      ? undefined
+      : trustChoice === 'trust'
+        ? true
+        : trustChoice === 'untrust'
+          ? false
+          : undefined
 
   const handleSave = async () => {
     if (saving) return
@@ -221,6 +228,15 @@ export function EditProjectDialog({
       }
 
       onClose()
+      if (isCreate) {
+        // The project exists now; ask about its own folder in a dialog of its
+        // own rather than as a row in the create form.
+        openTrustPrompt({
+          id: targetWorkspace.id,
+          name: targetWorkspace.name,
+          path: targetWorkspace.path
+        })
+      }
     } catch (cause) {
       setError(errorTextOr(cause, 'Could not save project'))
     } finally {
@@ -349,45 +365,45 @@ export function EditProjectDialog({
               ) : null}
             </div>
 
-            <div className="project-edit__field">
-              <span id="project-edit-trust-label" className="project-edit__label">
-                {t('Trust this workspace')}
-              </span>
-              <div
-                className="segmented segmented--tight"
-                role="group"
-                aria-labelledby="project-edit-trust-label"
-                style={{ alignSelf: 'flex-start' }}
-              >
-                {TRUST_OPTIONS.map((option) => {
-                  const active = trustChoice === option.value
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      data-active={active ? 'true' : undefined}
-                      aria-pressed={active}
-                      disabled={saving}
-                      onClick={() => setTrustChoice(option.value)}
-                    >
-                      {t(option.label)}
-                    </button>
-                  )
-                })}
+            {!isCreate ? (
+              <div className="project-edit__field">
+                <span id="project-edit-trust-label" className="project-edit__label">
+                  {t('Trust this workspace')}
+                </span>
+                <div
+                  className="segmented segmented--tight"
+                  role="group"
+                  aria-labelledby="project-edit-trust-label"
+                  style={{ alignSelf: 'flex-start' }}
+                >
+                  {TRUST_OPTIONS.map((option) => {
+                    const active = trustChoice === option.value
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        data-active={active ? 'true' : undefined}
+                        aria-pressed={active}
+                        disabled={saving}
+                        onClick={() => setTrustChoice(option.value)}
+                      >
+                        {t(option.label)}
+                      </button>
+                    )
+                  })}
+                </div>
+                <span className="project-edit__trust-hint">
+                  {t('Project-local extensions and settings in this folder can run code. Trust only folders you control.')}
+                  {trustChoice === 'default'
+                    ? ` ${t(
+                        inheritedTrust
+                          ? 'Trust projects by default is currently enabled in Settings.'
+                          : 'Trust projects by default is currently disabled in Settings.'
+                      )}`
+                    : ` ${t('Applies the next time Pi starts in this project.')}`}
+                </span>
               </div>
-              <span className="project-edit__trust-hint">
-                {t('Project-local extensions and settings in this folder can run code. Trust only folders you control.')}
-                {trustChoice === 'default'
-                  ? ` ${t(
-                      inheritedTrust
-                        ? 'Trust projects by default is currently enabled in Settings.'
-                        : 'Trust projects by default is currently disabled in Settings.'
-                    )}`
-                  : !isCreate
-                    ? ` ${t('Applies the next time Pi starts in this project.')}`
-                    : ''}
-              </span>
-            </div>
+            ) : null}
 
             {error ? (
               <div className="memory-status" data-tone="error" role="alert">
