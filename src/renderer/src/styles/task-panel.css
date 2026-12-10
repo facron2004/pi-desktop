@@ -225,9 +225,9 @@
   list-style: none;
 }
 
-/* The background list keeps every command the conversation ran, so it scrolls
-   inside a bounded window instead of pushing the rest of the rail off screen:
-   six rows of 28px plus the 1px gaps between them. */
+/* The background list holds live work and the last thirty seconds of finished
+   work, so it stays short; the bounded window is only there for a burst of
+   long commands ending together. Six rows of 28px plus their 1px gaps. */
 .task-panel__list--commands {
   max-height: 173px;
   overflow-y: auto;
@@ -272,49 +272,61 @@
   white-space: nowrap;
 }
 
-.task-panel__dot {
-  flex: 0 0 auto;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
+/* A shell command is code: its label wears the mono face the transcript's own
+   command target wears, at the small step, so a task reads as a command and
+   not as a sentence about one. */
+.task-panel__task-label--command {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
 }
 
-/* A finished command keeps its row and wears how it ended — a check, an alert or
-   a bar — because the list is the conversation's record of what it ran, not a
-   live-only feed: the row used to disappear the moment the command stopped. */
+/* A finished task recedes to secondary ink; a live one keeps the primary ink it
+   needs while it works, and a failed one keeps it too — its outcome is the
+   reason the row is still there. Scoped to the command label: a subagent row
+   has its own `aborted` state and keeps its own ink. */
+.task-panel__task:is([data-status='ok'], [data-status='aborted']) .task-panel__task-label--command {
+  color: var(--text-secondary);
+}
+
+/* The tile names the work and nothing else: the signal beside the command is
+   the status. The tile used to carry the state too, so two marks said the same
+   thing and neither read as a signal. */
+.task-panel__tile--command {
+  color: var(--text-tertiary);
+}
+
+/* The signal slot: reserved on every row, so the label and clock columns stay
+   put when the command ends. The lamp itself lives in `status-signal.css`,
+   where the rail's row and the task page share one drawing. */
 .task-panel__task-state {
   flex: 0 0 auto;
   display: grid;
   place-items: center;
   width: 14px;
   height: 14px;
-  color: var(--text-faint);
 }
 
-.task-panel__task[data-status='ok'] .task-panel__task-state {
-  color: var(--status-success);
+/* The clock is a reading, not a label: tabular digits at the assist step and a
+   right-aligned minimum, so a column of tasks reads as a column of times. */
+.task-panel__task-time {
+  flex: 0 0 auto;
+  min-width: 3em;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
-.task-panel__task[data-status='error'] .task-panel__task-state {
-  color: var(--status-danger);
+.task-panel__task[data-status='running'] .task-panel__task-time {
+  color: var(--text-secondary);
 }
 
-.task-panel__task[data-status='aborted'] .task-panel__task-state {
-  color: var(--text-faint);
-}
-
-.task-panel__task[data-status='completed'] .task-panel__dot {
-  background: var(--status-success);
-}
-
-.task-panel__task:is([data-status='failed'], [data-status='timed_out']) .task-panel__dot {
-  background: var(--status-danger);
-}
-
-.task-panel__task[data-status='running'] .task-panel__dot {
-  background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+/* The header says how much work is live; a list of finished rows is not a count
+   of running tasks and does not wear one. */
+.task-panel__count--live {
+  color: var(--text-secondary);
 }
 
 /* The tile shows the child's status around its full-color avatar. */

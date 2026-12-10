@@ -393,6 +393,7 @@ test('first-run onboarding handles zero configured models cleanly in Welcome and
   const welcome = read('src/renderer/src/components/Welcome.tsx')
   const topBar = read('src/renderer/src/components/TopBar.tsx')
   const appSource = read('src/renderer/src/App.tsx')
+  const errorNotice = read('src/renderer/src/components/conversation/ErrorNotice.tsx')
 
   assert.match(topBar, /t\('No models configured yet'\)/)
   assert.match(topBar, /t\('Open Models settings'\)/)
@@ -400,8 +401,8 @@ test('first-run onboarding handles zero configured models cleanly in Welcome and
 
   assert.match(welcome, /t\('Set up a model provider in Settings to start chatting\.'\)/)
   assert.match(welcome, /t\('Open Models settings'\)/)
-  assert.match(welcome, /disabled=\{status === 'starting'\}/)
-  assert.match(welcome, /<button\s+type="button"\s+className="icon-btn thread-error-banner__dismiss"/)
+  assert.match(welcome, /<ThreadErrorBanner[\s\S]{0,240}?retrying=\{status === 'starting'\}/)
+  assert.match(errorNotice, /<button\s+type="button"\s+className="icon-btn thread-error-banner__dismiss"/)
 
   assert.match(appSource, /SETTINGS_PAGE_IDS\.includes\(page\) \? page : 'general'/)
   assert.match(appSource, /window\.pi\?\.browser\?\.onShortcut/)

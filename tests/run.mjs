@@ -54,6 +54,7 @@ const suites = [
   'session-timing.test.ts',
   'generation-timing.test.ts',
   'context-reading.test.ts',
+  'context-composition.test.ts',
   'git-status.test.ts',
   'git-history-cache.test.ts',
   'git-diff-cache.test.ts',
@@ -262,6 +263,9 @@ const suites = [
   'install-confirm-source-wave36.test.ts',
   'create-toast-open-wave37.test.ts',
   'goal-elapsed-row-wave38.test.ts',
+  'failure-notice-wave39.test.ts',
+  'usage-page-wave40.test.ts',
+  'panel-maximize-transition.test.ts',
   'test-retry.test.ts'
 ]
 const debug = process.argv.includes('--debug')

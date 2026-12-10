@@ -95,6 +95,7 @@ function usageMetricsSignature(slice: SessionViewSlice, state: AppStore): string
     run.messageGenerationBaseMs ?? '',
     run.runId ?? '',
     hasStreamingAssistant ? '' : (run.lastTokenAt ?? ''),
+    slice.hydrating ? 1 : 0,
     slice.historyTruncated ? 1 : 0
   ].join('\u0000')
 }
@@ -146,13 +147,18 @@ export const UsageBar = memo(function UsageBar({
   )
   const t = useT()
 
-  const { sessionKey, hasAssistant, metrics } = useMemo(() => {
+  const { sessionKey, hasAssistant, hasConversation, metrics } = useMemo(() => {
     const slice = readSessionViewSlice(useAppStore.getState(), scope, explicitSessionKey)
     const key = explicitSessionKey ?? slice.sessionKey
     const { hasAssistant: foundAssistant } = inspectUsageItems(slice.items)
     return {
       sessionKey: key,
       hasAssistant: foundAssistant,
+      // A conversation exists the moment it has a prompt or is being read from
+      // disk: the transcript holds it, the run that will answer it is already
+      // open, or its history is on the way. A chat with nothing sent yet keeps
+      // the composer on the floor.
+      hasConversation: slice.items.length > 0 || slice.run.phase !== 'idle' || slice.hydrating,
       metrics: sessionMetrics(
         slice.items,
         stats,
@@ -167,7 +173,14 @@ export const UsageBar = memo(function UsageBar({
   }, [scope, explicitSessionKey, stats, metricsSig])
   const hasRun =
     hasAssistant || (stats?.tokens.total ?? 0) > 0
-  if (!hasRun) return null
+  if (!hasRun) {
+    // The reading arrives with the first answer, and the composer above it must
+    // not move when it does: a turn waiting for its first token sat on the
+    // window's floor and then jumped up by this line's height. A conversation
+    // therefore holds the line from the moment it has a prompt (or is loading
+    // its history), as a placeholder with the same box the reading will take.
+    return hasConversation ? <div className="usage-placeholder" aria-hidden="true" /> : null
+  }
   const countLabel =
     t('turns') === '轮'
       ? `${metrics.turnCount}轮 ${metrics.stepCount}步`

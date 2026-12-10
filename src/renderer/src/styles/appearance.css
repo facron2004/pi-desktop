@@ -1162,27 +1162,46 @@
 
 /* ---- Usage stats overview & breakdowns ---- */
 .usage-heatmap {
-  --usage-cell-size: 10px;
-  --usage-cell-gap: 4px;
+  --usage-cell-size: 12px;
+  --usage-cell-gap: 3px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-3);
   width: 100%;
   max-width: 100%;
+  min-width: 0;
 }
 
 .usage-heatmap__summary,
 .usage-heatmap__legend {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: var(--text-muted);
-  font-size: var(--text-2xs);
+  gap: var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
   font-variant-numeric: tabular-nums;
+  line-height: var(--leading-assist);
 }
 
 .usage-heatmap__summary {
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: var(--sp-2) var(--sp-4);
+}
+
+.usage-heatmap__totals {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+}
+
+.usage-heatmap__totals strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.usage-heatmap__totals-sep {
+  color: var(--text-faint);
 }
 
 .usage-heatmap__viewport {
@@ -1191,26 +1210,26 @@
 
 .usage-heatmap__layout {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  gap: 6px;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: var(--sp-2);
   min-width: 0;
 }
 
 .usage-heatmap__weekdays {
   display: grid;
-  grid-template-rows: 14px repeat(7, minmax(0, 1fr));
+  grid-template-rows: 16px repeat(7, minmax(0, 1fr));
   align-items: center;
   gap: var(--usage-cell-gap);
   height: 100%;
   color: var(--text-faint);
-  font-size: 9px;
+  font-size: var(--text-disclaimer);
   line-height: 1;
   text-align: right;
 }
 
 .usage-heatmap__calendar {
   display: grid;
-  grid-template-rows: 14px auto;
+  grid-template-rows: 16px auto;
   gap: var(--usage-cell-gap);
   min-width: 0;
 }
@@ -1226,9 +1245,9 @@
 
 .usage-heatmap__months {
   overflow: hidden;
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
-  line-height: 14px;
+  color: var(--text-tertiary);
+  font-size: var(--text-disclaimer);
+  line-height: 16px;
   white-space: nowrap;
 }
 
@@ -1238,24 +1257,34 @@
 }
 
 /* A day is a square. The column width comes from the grid, so the cell takes
-   its height from that width instead of being stretched into a rectangle. */
+   its height from that width instead of being stretched into a rectangle.
+   An unused day is a wash of ink rather than the card's own surface: the card
+   IS the sunken surface, and painting the empty weeks with it made the year
+   disappear and left only the active days floating at the right edge. */
 .usage-heatmap__cell {
   width: 100%;
   aspect-ratio: 1;
-  border-radius: 3px;
-  background: var(--surface-sunken);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  transition: background var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.usage-heatmap__cells .usage-heatmap__cell:hover {
+  position: relative;
+  z-index: 1;
+  box-shadow: 0 0 0 1.5px var(--text-tertiary);
 }
 
 .usage-heatmap__cell[data-level='1'] {
-  background: color-mix(in srgb, var(--accent) 24%, var(--surface-sunken));
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .usage-heatmap__cell[data-level='2'] {
-  background: color-mix(in srgb, var(--accent) 46%, var(--surface-sunken));
+  background: color-mix(in srgb, var(--accent) 44%, transparent);
 }
 
 .usage-heatmap__cell[data-level='3'] {
-  background: color-mix(in srgb, var(--accent) 68%, var(--surface-sunken));
+  background: color-mix(in srgb, var(--accent) 68%, transparent);
 }
 
 .usage-heatmap__cell[data-level='4'] {
@@ -1264,12 +1293,12 @@
 
 .usage-heatmap__legend {
   justify-content: flex-end;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 .usage-heatmap__legend .usage-heatmap__cell {
-  width: var(--usage-cell-size);
-  height: var(--usage-cell-size);
+  width: 10px;
+  height: 10px;
   flex: 0 0 auto;
 }
 
@@ -1291,9 +1320,11 @@
   min-width: 0;
   flex-direction: column;
   gap: var(--sp-1);
-  /* Every cell of the first row draws its own half of the one rule that
-     divides the two rows, so the line spans the grid without a wrapper. */
-  padding: 0 var(--sp-4) var(--sp-4) 0;
+  /* Every cell of the first row draws its own share of the one rule that
+     divides the two rows. The spacing is padding inside the cell, not a grid
+     column gap: a gap would stop each cell's border short and the divider
+     would read as four detached dashes. */
+  padding: 0 var(--sp-5) var(--sp-4) 0;
   border-bottom: 1px solid var(--border-soft);
 }
 
@@ -1312,8 +1343,8 @@
   min-width: 0;
   align-items: center;
   gap: var(--sp-1);
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
   line-height: var(--leading-assist);
 }
 
@@ -1327,11 +1358,11 @@
   width: fit-content;
   max-width: 100%;
   overflow: hidden;
-  color: var(--text);
-  font-size: var(--text-md);
+  color: var(--text-primary);
+  font-size: var(--text-large);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  line-height: var(--leading-body);
+  line-height: var(--leading-large);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1356,21 +1387,43 @@
   outline: none;
 }
 
-/* The hint's own bubble. The native title tooltip is the chrome the usage page
-   is not supposed to show. */
-.usage-tip {
+/* The hint's own bubble, and its two chart siblings, are the app's inverted
+   tooltip sheet: near-black with white ink in the light theme, one elevation
+   step above the canvas in the dark one. The pair lives in the token layer so
+   both themes answer one rule, and a label never takes the accent. */
+.usage-tip,
+.usage-heatmap-tooltip,
+.usage-model-tooltip {
   position: fixed;
   z-index: var(--z-overlay);
+  border: 1px solid var(--tip-border);
+  border-radius: var(--r-md);
+  background: var(--tip-surface);
+  box-shadow: var(--tip-shadow);
+  color: var(--tip-ink);
+  pointer-events: none;
+  animation: usage-tip-in var(--dur-fast) var(--ease);
+}
+
+@keyframes usage-tip-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .usage-tip,
+  .usage-heatmap-tooltip,
+  .usage-model-tooltip {
+    animation: none;
+  }
+}
+
+.usage-tip {
   max-width: 260px;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--surface-overlay);
-  box-shadow: var(--shadow-lg);
-  color: var(--text-muted);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: var(--leading-assist);
-  pointer-events: none;
   transform: translateX(-50%);
 }
 
@@ -1391,272 +1444,283 @@
   }
 }
 
-/* The heatmap's own tooltip, not the browser's title bubble. */
+/* The heatmap's own tooltip, not the browser's title bubble. Its sheet is the
+   shared tip surface above; this block owns the rows. */
 .usage-heatmap-tooltip {
-  position: fixed;
-  z-index: var(--z-overlay);
   display: flex;
-  min-width: 168px;
+  min-width: 184px;
   flex-direction: column;
   gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--surface-overlay);
-  box-shadow: var(--shadow-lg);
-  color: var(--text);
-  pointer-events: none;
+  font-size: var(--text-assist);
   transform: translateY(-50%);
 }
 
 .usage-heatmap-tooltip__date {
-  color: var(--text-muted);
-  font-size: var(--text-2xs);
+  color: var(--tip-ink);
+  font-size: var(--text-assist);
+  font-weight: 600;
+  line-height: var(--leading-assist);
 }
 
 .usage-heatmap-tooltip__row {
   display: flex;
   justify-content: space-between;
   gap: var(--sp-4);
-  font-size: var(--text-small);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
 }
 
 .usage-heatmap-tooltip__row > span {
-  color: var(--text-muted);
+  color: var(--tip-ink-muted);
 }
 
 .usage-heatmap-tooltip__row > strong {
-  color: var(--text);
+  color: var(--tip-ink);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
 
-/* Model distribution: a column per model over the full width, scaled against
-   a round scale on the left. The side ticks carry the reading, so no number is
-   printed on the bars themselves; exact values stay in the hover bubble. */
-.usage-model-chart {
-  --usage-axis-w: 46px;
+/* Model distribution: one ranked row per model. Every bar is scaled against
+   the busiest model, and the printed share is the share of every token billed,
+   so the row is a shape to scan and a number to read at the same time. */
+.usage-model-list {
   display: flex;
-  min-width: 0;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: 1px;
 }
 
-.usage-model-chart__plot {
-  display: flex;
-  align-items: stretch;
-  gap: var(--sp-2);
-  height: 186px;
-  min-height: 186px;
-  /* Headroom for the top tick, which is centred on the plot's top edge. */
-  padding: var(--sp-2) var(--sp-3) 0;
-  box-sizing: border-box;
-}
-
-.usage-model-chart__yaxis {
-  position: relative;
-  flex: 0 0 var(--usage-axis-w);
-  width: var(--usage-axis-w);
-}
-
-.usage-model-chart__tick {
-  position: absolute;
-  right: var(--sp-1);
-  transform: translateY(50%);
-  color: var(--text-muted);
-  font-size: var(--text-2xs);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.usage-model-chart__area {
-  position: relative;
-  display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.usage-model-chart__grid {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.usage-model-chart__grid > span {
-  position: absolute;
-  left: 0;
-  right: 0;
-  border-top: 1px dashed var(--border-soft);
-}
-
-.usage-model-chart__columns {
-  display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  align-items: stretch;
-  gap: var(--sp-2);
-}
-
-.usage-model-chart__column {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 0;
-  flex-direction: column;
+.usage-model-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(120px, 1.8fr) 64px 48px;
   align-items: center;
+  gap: var(--sp-3);
+  min-height: 30px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  outline: none;
+  transition: background var(--dur-fast) var(--ease);
 }
 
-.usage-model-chart__bar-area {
-  display: flex;
-  min-height: 0;
-  width: 100%;
-  flex: 1 1 auto;
-  align-items: flex-end;
-  justify-content: center;
+.usage-model-row:hover {
+  background: var(--bg-hover);
 }
 
-.usage-model-chart__bar {
-  position: relative;
-  width: min(100%, 30px);
-  min-height: 4px;
-  border-radius: 4px 4px 0 0;
-  background: var(--series-color, var(--accent));
-  transition: height var(--dur-base) var(--ease);
+.usage-model-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
 }
 
-.usage-model-chart__xlabels {
-  display: flex;
-  gap: var(--sp-2);
-  padding: 0 var(--sp-3) 0 calc(var(--sp-3) + var(--usage-axis-w) + var(--sp-2));
-}
-
-.usage-model-chart__xlabel {
-  flex: 1 1 0;
+.usage-model-row__name {
   min-width: 0;
   overflow: hidden;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  text-align: center;
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* The hovered column answers with the app's own bubble, never the native
-   title tooltip. It hangs above the bar's top and stays clamped to the window. */
+.usage-model-row__track {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  overflow: hidden;
+}
+
+.usage-model-row__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--dur-base) var(--ease);
+}
+
+.usage-model-row__value {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-model-row__share {
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* The group head's quiet toggle. It unfolds the ranking; it is not a command. */
+.usage-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: 24px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.usage-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.usage-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.usage-toggle__chevron {
+  flex: 0 0 auto;
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.usage-toggle__chevron[data-open='true'] {
+  transform: rotate(180deg);
+}
+
+/* The hovered row answers with the app's own inverted bubble, never the native
+   title tooltip. It hangs above the row and stays clamped to the window. */
 .usage-model-tooltip {
-  position: fixed;
-  z-index: var(--z-overlay);
   display: flex;
   width: max-content;
-  min-width: 196px;
-  max-width: 280px;
+  min-width: 200px;
+  max-width: 300px;
   flex-direction: column;
   gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--surface-overlay);
-  box-shadow: var(--shadow-lg);
-  color: var(--text);
-  pointer-events: none;
   transform: translate(-50%, -100%);
 }
 
-.usage-model-tooltip__head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding-bottom: var(--sp-2);
-  border-bottom: 1px solid var(--border-soft);
+/* A row with no room above it gets its bubble underneath instead; the point is
+   that the bubble never slides under the window's menu strip. */
+.usage-model-tooltip[data-placement='below'] {
+  transform: translate(-50%, 0);
 }
 
-.usage-model-tooltip__swatch {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--r-xs);
-  background: var(--series-color, var(--accent));
+.usage-model-tooltip__head {
+  padding-bottom: var(--sp-2);
+  /* The tip fills invert with the theme, so its hairline must follow the ink,
+     not the page's border ramp: `--tip-border` is transparent on the light
+     sheet and would drop the divider in exactly the theme that needs it. */
+  border-bottom: 1px solid color-mix(in srgb, var(--tip-ink) 16%, transparent);
 }
 
 .usage-model-tooltip__name {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: var(--text-small);
+  color: var(--tip-ink);
+  font-size: var(--text-assist);
   font-weight: 600;
-  line-height: var(--leading-small);
+  line-height: var(--leading-assist);
 }
 
+/* One tooltip sheet, one type step: the hint bubble and the heatmap bubble are
+   already on --text-assist, and the model bubble is their sibling. */
 .usage-model-tooltip__row {
   display: flex;
   justify-content: space-between;
   gap: var(--sp-4);
-  font-size: var(--text-small);
-  line-height: var(--leading-small);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
 }
 
 .usage-model-tooltip__row > span {
-  color: var(--text-muted);
+  color: var(--tip-ink-muted);
 }
 
 .usage-model-tooltip__row > strong {
-  color: var(--text);
+  color: var(--tip-ink);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
 
-.usage-model-chart__column:hover .usage-model-chart__bar {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--series-color, var(--accent)) 30%, transparent);
-}
-
-[data-series='0'] {
-  --series-color: var(--project-icon-blue);
-}
-
-[data-series='1'] {
-  --series-color: var(--project-icon-purple);
-}
-
-[data-series='2'] {
-  --series-color: var(--project-icon-green);
-}
-
-[data-series='3'] {
-  --series-color: var(--project-icon-orange);
-}
-
-[data-series='4'] {
-  --series-color: var(--project-icon-pink);
-}
-
-[data-series='5'] {
-  --series-color: var(--project-icon-red);
-}
-
-/* Recent days table */
+/* Recent days table. The token column carries a small bar beside its number,
+   so the week is scanned as a shape and read as values. */
 .usage-days-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 .usage-days-table th {
-  text-align: left;
-  padding: 6px 8px;
+  padding: 0 0 var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
   font-weight: 500;
-  color: var(--text-faint);
-  border-bottom: 1px solid var(--border-soft);
-  font-size: var(--text-2xs);
+  line-height: var(--leading-assist);
+  text-align: left;
+}
+
+.usage-days-table th.usage-days-table__num {
+  text-align: right;
 }
 
 .usage-days-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border-soft);
-  color: var(--text);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  line-height: var(--leading-assist);
+}
+
+.usage-days-table td.usage-days-table__num {
+  text-align: right;
+}
+
+.usage-days-table th + th,
+.usage-days-table td + td {
+  padding-left: var(--sp-4);
 }
 
 .usage-days-table tr:last-child td {
   border-bottom: none;
+}
+
+.usage-days-table__date {
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.usage-days-table__tokens {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  vertical-align: middle;
+}
+
+.usage-days-table__value {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.usage-days-table__bar {
+  flex: 0 0 56px;
+  height: 4px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  overflow: hidden;
+}
+
+.usage-days-table__bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
 }

@@ -4,7 +4,7 @@ import { isSideSessionKey } from '@shared/side-chat'
 import { useAppStore } from '../store/useAppStore'
 import { useSessionViewSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
-import { contextReading, alignBreakdown } from '../lib/context-reading'
+import { contextReading, alignBreakdown, contextShares } from '../lib/context-reading'
 
 /**
  * The session panel behind the context ring.
@@ -125,6 +125,17 @@ export function ContextPanel({
           : 'Estimated from the saved session; category values are approximate.'
       )
 
+  // The reading's own bar, split: the filled part is the used context against
+  // the window, and each category takes its part of that fill. A split that
+  // does not account for the whole reading (prompt scaffolding only) is not
+  // painted as a category: the fill falls back to its own accent ink, exactly
+  // as it looked before the bar could be split. `painted` is the share of the
+  // reading the rows explain; the segments are normalised by it so the fill is
+  // fully tiled and no stray accent sliver is left at its end.
+  const shares = useMemo(() => contextShares(breakdown, current.tokens), [breakdown, current.tokens])
+  const painted = shares.reduce((sum, share) => sum + share.share, 0)
+  const split = painted >= 0.995
+
   return (
     <div className="ctx" role="dialog" aria-label={t('Context window')} tabIndex={-1}>
       <div className="ctx__overview">
@@ -145,7 +156,18 @@ export function ContextPanel({
           </div>
         </div>
         <span className="ctx__bar" aria-hidden="true">
-          <span className="ctx__fill" style={{ width: `${clamped}%` }} />
+          <span className="ctx__fill" style={{ width: `${clamped}%` }}>
+            {split
+              ? shares.map(({ kind, share }) => (
+                  <span
+                    key={kind}
+                    className="ctx__segment"
+                    data-kind={kind}
+                    style={{ flexGrow: share / painted }}
+                  />
+                ))
+              : null}
+          </span>
         </span>
         <div
           className="ctx__breakdown"

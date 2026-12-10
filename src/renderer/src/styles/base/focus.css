@@ -15,6 +15,7 @@
   .titlebar__rename
 ):focus,
 :root :is(
+  .archive-search,
   .branch-menu__search,
   .browser-bar__address,
   .commit-detail__filter,
@@ -41,6 +42,7 @@
 /* Borderless editors delegate focus to their frame; action buttons keep
    their own keyboard mark, including the show-password and clear controls. */
 :root :is(
+  .archive-search,
   .branch-menu__search,
   .browser-bar__address,
   .commit-detail__filter,

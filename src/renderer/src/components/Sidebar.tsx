@@ -7,6 +7,7 @@ import {
   ArrowUp,
   Check,
   ChevronRight,
+  CircleAlert,
   Clock,
   Download,
   Ellipsis,
@@ -87,7 +88,7 @@ const ProjectIconPicker = lazyDoor(
 import {
   projectIndicator,
   sessionIndicator,
-  isDotIndicator,
+  sessionMark,
   type SessionIndicator,
   type SessionIndicatorInput
 } from '../lib/session-indicator'
@@ -2053,7 +2054,13 @@ export const Sidebar = memo(function Sidebar({
                                     ? t('Unread')
                                     : t('Running')
                             }
-                          />
+                          >
+                            {/* The project's summary wears the same failure
+                                drawing as the conversation and its banner. */}
+                            {projectRowIndicator === 'error' ? (
+                              <CircleAlert size={12} aria-hidden="true" />
+                            ) : null}
+                          </span>
                         ) : null}
                         <div className="project__buttons">
                           <Popover
@@ -2781,6 +2788,10 @@ const SessionRow = memo(function SessionRow({
     })
   }, [])
   const title = session.name || session.preview || t('Untitled session')
+  // One source for the row's mark: a running conversation spins, a failure
+  // wears the alert glyph, an unread answer a dot. A waiting dialog is the
+  // pill outside the button.
+  const mark = sessionMark(indicator)
   // The hover card mirrors the conversation card: when it started and the
   // project it belongs to. The row itself already carries the live status.
   const tipRows = useCallback((): SidebarTipRow[] => [
@@ -2857,14 +2868,16 @@ const SessionRow = memo(function SessionRow({
             <span className="session-item__status" role="status" aria-label={t('running')}>
               <Loader2 size={12} strokeWidth={1.5} className="spin" />
             </span>
-          ) : isDotIndicator(indicator) ? (
+          ) : mark === 'alert' ? (
+            <span className="session-item__alert" role="status" aria-label={t('The last run failed')}>
+              <CircleAlert size={12} aria-hidden="true" />
+            </span>
+          ) : mark === 'dot' ? (
             <span
               className="session-item__dot"
               data-tone={indicator}
               role="status"
-              aria-label={
-                indicator === 'error' ? t('The last run failed') : t('Unread')
-              }
+              aria-label={t('Unread')}
             />
           ) : null}
           <span className="session-item__title">{title}</span>

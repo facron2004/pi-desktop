@@ -1,51 +1,143 @@
 /**
  * Settings → Archived conversations.
  *
- * One row per conversation, the same height whatever the title is long: the
- * preview can be a whole first prompt, so it ellipsizes on one line and the
- * full text stays in the row's tooltip.
+ * The page is a list to search rather than a settings form: a search field and
+ * two filters over the top, then one heading per project and one card per
+ * conversation. A card is a title (the short line the reader recognises), the
+ * date under it, and its own actions on the right, so folding a group or
+ * filtering the list never changes what a row does.
  */
-.archived-session-row .settings-card__title-row {
-  flex-wrap: nowrap;
-  min-width: 0;
+
+.archive-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  margin-top: var(--sp-4, 16px);
 }
 
-.archived-session-row .settings-card__title {
+.archive-search {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  min-width: 180px;
+  height: 32px;
+  padding: 0 var(--sp-3, 12px);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 8px);
+  background: var(--surface-canvas);
+  color: var(--text-tertiary);
+}
+
+.archive-search input {
+  flex: 1 1 auto;
   min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.archive-search input::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* The app's own clear control, because the UA cancel glyph is a dark mark that
+   disappears on the dark surface; Escape clears the field the same way. */
+.archive-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.archive-search__clear {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  margin-right: -6px;
+  color: var(--text-tertiary);
+}
+
+/* The filters are the settings page's own dropdowns. The closed control is a
+   palette surface with one hairline, and the selected label stays on one line:
+   a long folder name is ellipsized inside its box instead of widening the
+   toolbar. Above the fallback sits Chromium's customizable select, which draws
+   the open list on the app's overlay surface rather than the OS one. */
+.archive-filter {
+  flex: 0 1 auto;
+  min-width: 126px;
+  max-width: 200px;
+  height: 32px;
+  padding: 0 var(--sp-6, 24px) 0 var(--sp-3, 12px);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 8px);
+  background: var(--surface-canvas);
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-tertiary) 50%),
+    linear-gradient(135deg, var(--text-tertiary) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 14px, calc(100% - 10px) 14px;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
 }
 
-.archived-session-row .settings-card__meta {
-  min-width: 0;
+@supports (appearance: base-select) {
+  .archive-filter {
+    appearance: base-select;
+    display: flex;
+    align-items: center;
+    line-height: 1;
+    padding: 0 var(--sp-3, 12px);
+    background-image: none;
+  }
 }
 
-.archived-session-row .settings-card__meta > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.archive-filter:hover {
+  border-color: var(--border-strong, var(--border));
 }
 
-/* One group per project. The whole head is the fold control — a caret before
-   the project name and the number of conversations after it — and the rows hang
-   below it, so folding never takes the heading with it. The row keeps its full
-   click target without painting a hover bubble. */
-.archived-group + .archived-group {
-  margin-top: var(--sp-2, 8px);
+.archived-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5, 20px);
+  margin-top: var(--sp-5, 20px);
 }
 
+/* The count answers "did my filter keep anything?" and it sits under the
+   toolbar, where the reader is looking while they type — a footnote below a
+   long list is only ever read after the work of scanning it. */
+.archive-summary {
+  margin: var(--sp-3, 12px) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-summary + .archived-groups {
+  margin-top: var(--sp-3, 12px);
+}
+
+/* One heading per project: the folder, its name, and the count held against
+   the right edge. The whole row is the fold control, so the heading never
+   disappears with the rows it names, and the row paints no hover bubble. */
 .archived-group__head {
   display: flex;
   align-items: center;
   gap: var(--sp-2, 8px);
   width: 100%;
-  padding: 6px 0;
+  padding: 2px 0 8px;
   border: 0;
   border-radius: var(--radius-sm, 6px);
   background: none;
-  color: var(--text-muted);
+  color: var(--text);
   font-size: var(--text-small);
+  font-weight: var(--weight-medium, 550);
   text-align: left;
   cursor: pointer;
 }
@@ -54,35 +146,123 @@
   color: var(--text);
 }
 
-.archived-group__caret {
-  flex: 0 0 auto;
-  transform: rotate(-90deg);
-  transition: transform 120ms ease;
+/* The heading is a row, so its keyboard mark hugs the row instead of floating
+   outside it, and the caret takes the reader's ink while the pointer is on it —
+   the one part of the row that says it folds. */
+.archived-group__head:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
-.archived-group__caret[data-open='true'] {
-  transform: none;
+.archived-group__head:hover .archived-group__caret,
+.archived-group__head:focus-visible .archived-group__caret {
+  color: var(--text-secondary);
+}
+
+.archived-group__icon {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
 }
 
 .archived-group__name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
+  font-weight: var(--weight-medium, 550);
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 550;
 }
 
 .archived-group__count {
   flex: 0 0 auto;
   margin-left: auto;
   color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.archived-group__caret {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  transform: rotate(-90deg);
+  transition: transform 120ms ease, color var(--dur-fast, 120ms) var(--ease, ease);
+}
+
+.archived-group__caret[data-open='true'] {
+  transform: none;
 }
 
 .archived-group__rows {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
+  gap: var(--sp-2, 8px);
+  padding-top: var(--sp-2, 8px);
+}
+
+/* One conversation: a title and its moment on the left, its actions on the
+   right. The card is the row, so the reader can aim at the title to read it and
+   at a control to act on it — nothing else in between. */
+.archived-session {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3, 12px);
+  padding: var(--sp-3, 12px) var(--sp-4, 16px);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg, 12px);
+  background: var(--surface-canvas);
+  transition: border-color var(--dur-fast, 120ms) var(--ease, ease),
+    background var(--dur-fast, 120ms) var(--ease, ease);
+}
+
+.archived-session:hover {
+  border-color: var(--border-strong, var(--border));
+}
+
+.archived-session__main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.archived-session__title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-body, 13px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archived-session__meta {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.archived-session__actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--sp-1, 4px);
+}
+
+.archived-session__delete {
+  color: var(--text-tertiary);
+}
+
+.archived-session__delete:hover {
+  color: var(--danger, #d14343);
+}
+
+.archived-page .settings-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2, 8px);
+  color: var(--text-tertiary);
 }

@@ -618,7 +618,7 @@ export function InspectorPanel({
                         ) : selectedPaged ? (
                           <LogOutput text={selectedContent} />
                         ) : selectedContent ? (
-                          <CodeSnippet code={selectedContent} language={languageOf(selectedName)} />
+                          <CodeSnippet code={selectedContent} language={languageOf(selectedName)} wrap />
                         ) : (
                           <pre className="tool__pre">{t('Written to disk.')}</pre>
                         )}

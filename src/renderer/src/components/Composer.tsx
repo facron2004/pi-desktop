@@ -23,6 +23,7 @@ import {
   type ComposerDraftCommand,
   type ComposerDraftFile,
   type ComposerDraftImage,
+  type ComposerDraftUse,
   type ComposerImageOptions,
   type QueueKind
 } from '../store/useAppStore'
@@ -42,10 +43,12 @@ import type { AgentMode, AppLanguage, FileEntry, PiCommand } from '@shared/types
 import { readGoalStatus } from '@shared/task-mode-state'
 import { goalBarVisible } from '@shared/goal-display'
 import { appCommandName } from '../lib/app-commands'
+import { commandDisplayName } from '../lib/command-label'
 import { parseSwarmSnapshots, summarizeSwarm, SWARM_STATUS_KEY } from '../lib/swarm'
 import { commandIcon } from '../lib/command-source'
 import { revealRow } from '../lib/reveal-scroll'
 import { composerDraftAfterSend } from '../lib/composer-drafts'
+import { composerUseText } from '../lib/composer-use'
 import {
   composerFileToken,
   extractFilePathMentions,
@@ -120,6 +123,7 @@ export function droppedPiFilePath(
 /** True when a composer has anything ready to submit (including scoped Side Chat quotes). */
 export function composerHasDraftContent(input: {
   command?: ComposerDraftCommand | null
+  use?: ComposerDraftUse | null
   text: string
   imagesCount: number
   filesCount: number
@@ -127,6 +131,7 @@ export function composerHasDraftContent(input: {
 }): boolean {
   return Boolean(
     input.command ||
+      input.use ||
       input.text.trim() ||
       input.imagesCount > 0 ||
       input.filesCount > 0 ||
@@ -144,10 +149,10 @@ const MODE_COMPOSER_PROMPTS: Partial<Record<AgentMode, string>> = {
 
 /** The chip above the composer names the active mode and how to leave it. */
 const MODE_CHIPS: Record<Exclude<AgentMode, 'default'>, { label: string; leave: string }> = {
-  goal: { label: 'Goal Mode', leave: 'Leave Goal Mode' },
-  plan: { label: 'Plan Mode', leave: 'Leave Plan Mode' },
-  swarm: { label: 'Swarm Mode', leave: 'Leave Swarm Mode' },
-  plugin: { label: 'Plugin Mode', leave: 'Leave Plugin Mode' }
+  goal: { label: 'Goal', leave: 'Leave Goal Mode' },
+  plan: { label: 'Plan', leave: 'Leave Plan Mode' },
+  swarm: { label: 'Swarm', leave: 'Leave Swarm Mode' },
+  plugin: { label: 'Plugin', leave: 'Leave Plugin Mode' }
 }
 
 interface EnterImageModeDetail {
@@ -283,7 +288,7 @@ function composerMaxHeight(node: HTMLTextAreaElement): number {
   return Number.isFinite(limit) && limit > 0 ? limit : Number.POSITIVE_INFINITY
 }
 
-export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: () => void }) {
+export const Composer = memo(function Composer() {
   // The composer follows the conversation scope it is rendered in. Without a
   // provider that scope is the main conversation, and its slice reads exactly
   // the fields this component used to read from the top-level store; the side
@@ -425,6 +430,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const draft = draftKey ? draftEntry : fallbackDraft
   const text = draft?.text ?? ''
   const command = draft?.command
+  const composerUse = draft?.use
   const images = draft?.images ?? EMPTY_IMAGES
   const files = draft?.files ?? EMPTY_FILES
   const history = draft?.history ?? EMPTY_HISTORY
@@ -555,6 +561,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       return {
         ...prev,
         command: undefined,
+        use: undefined,
         image: nextOptions,
         images: nextImages,
         text: detail.prompt && detail.prompt.trim() ? detail.prompt : prev.text
@@ -685,11 +692,17 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
   const commandLabel = command
     ? command.source === 'app'
       ? appCommandName(command.name, language)
-      : command.name
+      : commandDisplayName(command)
     : ''
   const commandName = commandLabel ? `/${commandLabel}` : ''
   const commandHasNonAscii = /[^\x20-\x7e]/.test(commandLabel)
   const CommandIcon = command ? commandIcon(command) : undefined
+  // A use chip is the marketplace's reference: the same capsule the slash
+  // command wears, labelled with the plugin's or skill's own name.
+  const useLabel = composerUse?.name ?? ''
+  const useSource = composerUse?.kind === 'skill' ? 'skill' : 'extension'
+  const useHasNonAscii = /[^\x20-\x7e]/.test(useLabel)
+  const UseIcon = composerUse ? commandIcon({ source: useSource, name: useLabel }) : undefined
 
   const reserveImageBytes = useCallback(
     (bytes: number, targetKey = draftKeyRef.current): boolean => {
@@ -731,6 +744,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     (isMainSurface || Boolean(draftKey))
   const hasContent = composerHasDraftContent({
     command,
+    use: composerUse,
     text,
     imagesCount: images.length,
     filesCount: files.length,
@@ -1250,6 +1264,9 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       patchDraft(targetKey, (prev) => ({
         ...prev,
         command: { name: command.name, source: command.source },
+        // One chip leads the box: choosing a slash command takes the spot a
+        // marketplace use reference would hold.
+        use: undefined,
         text: suffix
       }))
       setCommandSelected(false)
@@ -1280,6 +1297,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     if (
       !composerHasDraftContent({
         command: currentDraft.command,
+        use: currentDraft.use,
         text: currentDraft.text,
         imagesCount: currentDraft.images.length,
         filesCount: currentDraft.files?.length ?? 0,
@@ -1332,14 +1350,26 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
     const fileReferences = (currentDraft.files ?? EMPTY_FILES).map(composerFileToken)
     const visibleText = effectiveText
     const body = [...fileReferences, visibleText].filter((part) => part.trim()).join('\n')
+    // A use chip contributes the invocation the marketplace promised: the
+    // entry's command (a space, because its arguments follow it) or a sentence
+    // naming a plugin that publishes none (its own paragraph).
+    const useText = currentDraft.use && !startsImage
+      ? composerUseText(currentDraft.use, language)
+      : ''
     const rawDraftText = currentDraft.command && !startsImage
       ? `/${currentDraft.command.name}${body ? ` ${body}` : ''}`
-      : body
+      : useText
+        ? `${useText}${body ? `${currentDraft.use?.command ? ' ' : '\n'}${body}` : ''}`
+        : body
     const isCommandOrBash =
       rawDraftText.trimStart().startsWith('/') || rawDraftText.trimStart().startsWith('!')
     // A command other than `/image` keeps its own meaning even while the image
-    // controls are on screen.
-    const sendImage = (currentDraft.command && !startsImage) || isCommandOrBash ? undefined : imageOptions
+    // controls are on screen, and a use reference is a chat prompt rather than
+    // an image one.
+    const sendImage =
+      ((currentDraft.command || currentDraft.use) && !startsImage) || isCommandOrBash
+        ? undefined
+        : imageOptions
     const draftText =
       sendImage && !rawDraftText.trim() && currentDraft.images.length > 0
         ? t('Create a refined variation based on the reference image.')
@@ -1452,12 +1482,14 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
       return
     }
 
-    if (command && event.key === 'Backspace') {
+    if ((command || composerUse) && event.key === 'Backspace') {
       const input = event.currentTarget
       if (input.selectionStart === 0 && input.selectionEnd === 0) {
         event.preventDefault()
         if (commandSelected) {
-          patchDraft(draftKeyRef.current, (prev) => ({ ...prev, command: undefined }))
+          patchDraft(draftKeyRef.current, (prev) => (
+            command ? { ...prev, command: undefined } : { ...prev, use: undefined }
+          ))
           setCommandSelected(false)
           setSlash(null)
         } else {
@@ -2097,7 +2129,10 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
             </div>
           ) : null}
 
-          <div className="composer__input-row" data-image-mode={image && !command ? 'true' : undefined}>
+          <div
+            className="composer__input-row"
+            data-image-mode={image && !command && !composerUse ? 'true' : undefined}
+          >
             {command && CommandIcon ? (
               <span
                 className="composer__command"
@@ -2117,6 +2152,26 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
                   <CommandIcon size={13} strokeWidth={2} />
                 </span>
                 <span className="composer__command-label">{commandLabel}</span>
+              </span>
+            ) : composerUse && UseIcon ? (
+              <span
+                className="composer__command"
+                data-source={useSource}
+                data-selected={commandSelected}
+                data-script={useHasNonAscii ? 'cjk' : 'ascii'}
+                role="group"
+                aria-label={`${t(composerUse.kind === 'skill' ? 'Skill' : 'Plugin')}: ${useLabel}`}
+                title={`${useLabel} · ${t('Press Backspace twice to remove')}`}
+                onMouseDown={(event) => {
+                  event.preventDefault()
+                  setCommandSelected(false)
+                  textareaRef.current?.focus()
+                }}
+              >
+                <span className="composer__command-icon" aria-hidden="true">
+                  <UseIcon size={13} strokeWidth={2} />
+                </span>
+                <span className="composer__command-label">{useLabel}</span>
               </span>
             ) : image ? (
               <span
@@ -2139,8 +2194,8 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
             <textarea
             ref={textareaRef}
             className={
-              command || image
-                ? image && !command
+              command || composerUse || image
+                ? image && !command && !composerUse
                   ? 'composer__input composer__input--command composer__input--image'
                   : 'composer__input composer__input--command'
                 : 'composer__input'
@@ -2176,6 +2231,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
                   patchDraft(draftKeyRef.current, (prev) => ({
                     ...prev,
                     command: undefined,
+                    use: undefined,
                     image: trimmedArg === 'off' ? undefined : (prev.image ?? defaultImageOptions()),
                     text: trimmedArg === 'off' ? '' : recognized.argument
                   }))
@@ -2195,6 +2251,7 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
                 patchDraft(draftKeyRef.current, (prev) => ({
                   ...prev,
                   command: recognized.command,
+                  use: undefined,
                   text: recognized.argument
                 }))
                 setCommandSelected(false)
@@ -2274,45 +2331,22 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
                 exists while a task mode is on, and in front of that control it
                 pushed 完全访问 sideways the moment a mode was picked. The
                 permission control keeps one position; the chip grows to its
-                right. */}
-            {showModeChip && agentMode === 'swarm' && isMainSurface ? (
-              <div className="composer__swarm-mode">
-                <button
-                  type="button"
-                  className="composer__swarm-roster"
-                  data-tone={swarmPulse.working > 0 ? 'run' : swarmPulse.failed > 0 ? 'danger' : undefined}
-                  aria-label={
-                    swarmPulse.working > 0
-                      ? t('Open Swarm team, {count} working').replace('{count}', String(swarmPulse.working))
-                      : swarmPulse.failed > 0
-                        ? t('Open Swarm team, {count} failed').replace('{count}', String(swarmPulse.failed))
-                        : t('Open Swarm team')
-                  }
-                  title={t('Open Swarm team')}
-                  onClick={onOpenSwarm}
-                >
-                  <Network size={13} aria-hidden="true" />
-                  <span>
-                    {swarmPulse.working > 0
-                      ? t('Swarm {count}').replace('{count}', String(swarmPulse.working))
-                      : t('Swarm Mode')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="composer__mode"
-                  title={isStreaming ? t('Stop the current run before changing modes') : t('Leave Swarm Mode')}
-                  aria-label={t('Leave Swarm Mode')}
-                  disabled={isStreaming || !canCompose}
-                  onClick={() => void setScopedAgentMode('default')}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </div>
-            ) : showModeChip ? (
+                right. One chip for every mode: the swarm uses it too, showing
+                the live worker count, because a second bordered box with its
+                own click target read as a control of a different kind. */}
+            {showModeChip ? (
               <button
                 type="button"
                 className="composer__mode"
+                data-tone={
+                  agentMode === 'swarm'
+                    ? swarmPulse.working > 0
+                      ? 'run'
+                      : swarmPulse.failed > 0
+                        ? 'danger'
+                        : undefined
+                    : undefined
+                }
                 title={isStreaming ? t('Stop the current run before changing modes') : t(modeChip.leave)}
                 aria-label={t(modeChip.leave)}
                 disabled={isStreaming || !canCompose}
@@ -2327,7 +2361,11 @@ export const Composer = memo(function Composer({ onOpenSwarm }: { onOpenSwarm: (
                 ) : (
                   <Wrench size={13} />
                 )}
-                <span>{t(modeChip.label)}</span>
+                <span>
+                  {agentMode === 'swarm' && swarmPulse.working > 0
+                    ? t('Swarm {count}').replace('{count}', String(swarmPulse.working))
+                    : t(modeChip.label)}
+                </span>
                 <X size={11} />
               </button>
             ) : null}

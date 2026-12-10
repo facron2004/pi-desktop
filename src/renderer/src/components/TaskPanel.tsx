@@ -1,7 +1,7 @@
 import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
-import { Ban, Check, ChevronRight, CircleAlert, FileDiff, GitBranch, GitCommitHorizontal } from 'lucide-react'
-import type { InspectorRequest } from '@shared/types'
+import { ChevronRight, FileDiff, GitBranch, GitCommitHorizontal } from 'lucide-react'
+import type { AppLanguage, InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
 import { draftKeyOf, PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
@@ -12,13 +12,19 @@ import { isImageName } from '../lib/files'
 import { extractPlan } from '../lib/plan'
 import type { SubagentTreeTask } from '../lib/subagents'
 import {
+  BACKGROUND_COMMAND_LABEL,
   listBackgroundCommands,
   listDeliverables,
   listSubagentTasks,
   summariseDiff,
+  visibleBackgroundCommands,
   type BackgroundCommand,
   type Deliverable
 } from '../lib/task-panel'
+import { formatElapsed } from '../lib/elapsed'
+import { StatusSignal } from './StatusSignal'
+import { toolIconOf } from '../lib/tool-icons'
+import { useNow } from '../hooks/useNow'
 import { useT } from '../lib/i18n'
 import '../styles/task-panel.css'
 
@@ -97,35 +103,94 @@ const TaskSection = memo(function TaskSection({
   )
 })
 
-/** The word a background command's state wears, in its mark's label and tooltip. */
-const BACKGROUND_COMMAND_LABEL: Record<BackgroundCommand['status'], string> = {
-  running: 'Running',
-  ok: 'Completed',
-  error: 'Failed',
-  aborted: 'Stopped'
-}
-
-const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands, threadKey, onOpenCommand }: {
-  commands: readonly BackgroundCommand[]
-  threadKey: string
-  onOpenCommand: (toolId: string) => void
+/** One background task: the command, the shell's glyph, its signal and its clock. */
+const BackgroundTaskRow = memo(function BackgroundTaskRow({
+  task,
+  now,
+  language,
+  onOpenRun
+}: {
+  task: BackgroundCommand
+  now: number
+  language: AppLanguage
+  onOpenRun: (toolId: string) => void
 }) {
   const t = useT()
-  const [now, setNow] = useState(Date.now)
-  const next = commands.reduce((earliest, { visibleAt }) =>
-    visibleAt > now ? Math.min(earliest, visibleAt) : earliest, Infinity
+  const Icon = toolIconOf(task.toolName, 'command')
+  const stateLabel = t(BACKGROUND_COMMAND_LABEL[task.status])
+  // One column, one units vocabulary: both readings are the run summary's
+  // clock. A finished task shows the whole seconds it ran; the transcript's
+  // tool rows keep the precise measurement.
+  const time = task.status === 'running'
+    ? task.startedAt !== undefined
+      ? formatElapsed(Math.max(0, now - task.startedAt), language)
+      : ''
+    : task.durationMs !== undefined
+      ? formatElapsed(task.durationMs, language)
+      : ''
+  const exit = task.status === 'error' && task.exitCode !== undefined && task.exitCode !== 0
+    ? `${t('exit')} ${task.exitCode}`
+    : ''
+  // The accessible name stays put while the command runs: a live elapsed clock
+  // in an aria-label would rename the button every second and make a screen
+  // reader repeat it. The tooltip keeps the clock for the pointer; a finished
+  // row's duration is a fixed reading and belongs in the name.
+  const reading = [task.command, stateLabel, exit]
+  const description = [...reading, task.status === 'running' ? '' : time].filter(Boolean).join(' · ')
+  const tip = [...reading, time].filter(Boolean).join(' · ')
+  return (
+    <li className="task-panel__task" data-status={task.status}>
+      <button
+        type="button"
+        className="task-panel__task-line task-panel__task-action"
+        title={tip}
+        aria-label={description}
+        onClick={() => onOpenRun(task.id)}
+      >
+        {/* The glyph names the work; the signal names the state. */}
+        <span className="task-panel__tile task-panel__tile--command" aria-hidden="true">
+          <Icon size={12} strokeWidth={2.2} />
+        </span>
+        <span className="task-panel__task-label task-panel__task-label--command">{task.label}</span>
+        {/* The signal slot is reserved on every row, so the label and clock
+            columns stay put when the command ends. */}
+        <span className="task-panel__task-state" aria-hidden="true">
+          <StatusSignal />
+        </span>
+        {time ? <span className="task-panel__task-time">{time}</span> : null}
+      </button>
+    </li>
   )
-  useEffect(() => {
-    if (next === Infinity) return
-    const timer = window.setTimeout(() => setNow(Math.max(next, Date.now())), Math.max(0, next - Date.now()))
-    return () => window.clearTimeout(timer)
-  }, [next])
+})
 
-  const visible = commands.filter(({ visibleAt }) => visibleAt <= now)
+const BackgroundTasksSection = memo(function BackgroundTasksSection({
+  commands,
+  threadKey,
+  language,
+  onOpenRun
+}: {
+  commands: readonly BackgroundCommand[]
+  threadKey: string
+  language: AppLanguage
+  onOpenRun: (toolId: string) => void
+}) {
+  const t = useT()
+  // The clock ticks only while there is something to watch: a live task's
+  // elapsed time, or a finished task's thirty-second stay. Once the last row
+  // has gone the interval stops instead of re-rendering an empty section.
+  const ticking =
+    commands.some((task) => task.status === 'running') ||
+    commands.some((task) => task.expiresAt !== undefined && task.expiresAt > Date.now())
+  const now = useNow(1000, ticking)
+  // The tick drives the elapsed clock, but a row leaves on the exact reading,
+  // not on the last tick: otherwise the render that stops the clock could paint
+  // one more frame of a task whose thirty seconds just ran out.
+  const clock = Math.max(now, Date.now())
+  const visible = visibleBackgroundCommands(commands, clock)
+
   // The list is bounded, so a new command must not land out of sight below the
-  // fold. It follows while the reader has not scrolled back up, including once
-  // the 60-row finished window fills (`latestVisibleId` keeps advancing), and
-  // resets cleanly when switching conversations.
+  // fold. It follows while the reader has not scrolled back up, and resets
+  // cleanly when switching conversations.
   const listRef = useRef<HTMLUListElement>(null)
   const previousThreadRef = useRef(threadKey)
   const visibleCount = visible.length
@@ -142,45 +207,28 @@ const BackgroundTasksSection = memo(function BackgroundTasksSection({ commands, 
     list.scrollTop = list.scrollHeight
   }, [visibleCount, latestVisibleId, threadKey])
   if (!visible.length) return null
+  const runningCount = visible.filter((task) => task.status === 'running').length
   return (
-    <TaskSection title={t('Background tasks')} meta={<span className="task-panel__count">{visible.length}</span>}>
+    <TaskSection
+      title={t('Background tasks')}
+      meta={
+        runningCount > 0 ? (
+          <span className="task-panel__count task-panel__count--live">
+            {t('{count} running').replace('{count}', String(runningCount))}
+          </span>
+        ) : undefined
+      }
+    >
       <ul className="task-panel__list task-panel__list--commands" ref={listRef}>
-      {visible.map(({ id, command, label, status }) => {
-          const description = `${command} · ${t(BACKGROUND_COMMAND_LABEL[status])}`
-          return (
-          <li key={id} className="task-panel__task" data-status={status}>
-            {/* The row is the conversation's record of the command, so its
-                state is the mark it wears: a live dot while it runs, then the
-                outcome — the list used to drop the row the moment it ended. */}
-            <button
-              type="button"
-              className="task-panel__task-line task-panel__task-action"
-              title={description}
-              aria-label={`${label} · ${t(BACKGROUND_COMMAND_LABEL[status])}`}
-              onClick={() => onOpenCommand(id)}
-            >
-              <span className="task-panel__task-label">{label}</span>
-              {status === 'running' ? (
-                <span className="task-panel__dot" role="img" aria-label={t('Running')} />
-              ) : (
-                <span
-                  className="task-panel__task-state"
-                  role="img"
-                  aria-label={t(BACKGROUND_COMMAND_LABEL[status])}
-                >
-                  {status === 'ok' ? (
-                    <Check size={12} aria-hidden="true" />
-                  ) : status === 'error' ? (
-                    <CircleAlert size={12} aria-hidden="true" />
-                  ) : (
-                    <Ban size={12} aria-hidden="true" />
-                  )}
-                </span>
-              )}
-            </button>
-          </li>
-          )
-        })}
+        {visible.map((task) => (
+          <BackgroundTaskRow
+            key={task.id}
+            task={task}
+            now={clock}
+            language={language}
+            onOpenRun={onOpenRun}
+          />
+        ))}
       </ul>
     </TaskSection>
   )
@@ -295,12 +343,15 @@ const TaskProgressSection = memo(function TaskProgressSection() {
   )
 })
 
-export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
+export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenRun }: {
   onOpenTask: (taskId: string) => void
+  /** Open one background task's input and output in the tool panel. */
+  onOpenRun: (toolId: string) => void
 }) {
   const t = useT()
   const activeToolsRevision = useAppStore((state) => state.activeToolsRevision)
   const threadKey = useAppStore((state) => draftKeyOf(state))
+  const language = useAppStore((state) => state.settings.language ?? 'en')
   const git = useAppStore((state) => state.git)
   const workspacePath = useAppStore((state) => state.workspace?.path)
   const refreshGit = useAppStore((state) => state.refreshGit)
@@ -373,10 +424,6 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
     )
   }, [])
 
-  const openCommand = useCallback((toolId: string) => {
-    window.dispatchEvent(new CustomEvent('pi:reveal-tool-call', { detail: { toolId } }))
-  }, [])
-
   const openFile = useCallback((file: Deliverable) => {
     const target = file.target ?? file.path
     // A picture is not worth reading as text: the Images page draws it. The
@@ -432,7 +479,8 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask }: {
         <BackgroundTasksSection
           commands={backgroundCommands}
           threadKey={threadKey}
-          onOpenCommand={openCommand}
+          language={language}
+          onOpenRun={onOpenRun}
         />
 
         {subagents.length > 0 ? (

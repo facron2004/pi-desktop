@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { codeLineLimit } from '../lib/code-window'
 import { highlightCode, readHighlightedCodeSync } from '../lib/highlight'
 import { useT } from '../lib/i18n'
@@ -16,6 +16,7 @@ export const CodeSnippet = memo(function CodeSnippet({
   code,
   language,
   className = '',
+  wrap = false,
   onHost,
   onReady,
   revealLine = 0
@@ -24,6 +25,14 @@ export const CodeSnippet = memo(function CodeSnippet({
   /** The grammar to highlight with. Without one the code stays plain. */
   language?: string
   className?: string
+  /**
+   * Wrap the lines instead of scrolling sideways.
+   *
+   * A narrow column wraps: a long line stays whole and the gutter keeps
+   * its rows. A wide surface scrolls, because there the line keeps its
+   * shape.
+   */
+  wrap?: boolean
   /** Receives the element that holds the code, for scrolling to a line. */
   onHost?: (node: HTMLElement | null) => void
   /** Runs once the code is in the DOM, highlighted or not. */
@@ -95,7 +104,7 @@ export const CodeSnippet = memo(function CodeSnippet({
   if (html && !windowed) {
     return (
       <div
-        className={`snippet shiki-host ${className}`.trim()}
+        className={`snippet shiki-host${wrap ? ' snippet--wrap' : ''} ${className}`.trim()}
         ref={onHost}
         dangerouslySetInnerHTML={{ __html: html }}
       />
@@ -104,15 +113,19 @@ export const CodeSnippet = memo(function CodeSnippet({
 
   return (
     <>
-      <pre className={`snippet snippet--plain ${className}`.trim()} ref={onHost}>
+      <pre
+        className={`snippet snippet--plain${wrap ? ' snippet--wrap' : ''} ${className}`.trim()}
+        ref={onHost}
+      >
         {plainLines.map((text, index) => (
           // The same element is reused for the next block of code, so the line
           // itself is the stable part of the key and the index only keeps two
-          // identical lines apart.
-          <span className="line" key={`${text}-${index}`}>
-            {text}
+          // identical lines apart. The newline sits between the lines and not
+          // inside one, so a wrapped block can lay the lines out as rows.
+          <Fragment key={`${text}-${index}`}>
+            <span className="line">{text}</span>
             {'\n'}
-          </span>
+          </Fragment>
         ))}
       </pre>
       {windowed ? (

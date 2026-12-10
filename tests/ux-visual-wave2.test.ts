@@ -639,3 +639,31 @@ test('compact non-file tool rows keep one Tab stop with aria-expanded, preserve 
   assert.match(tool, /<StateIcon size=\{13\} aria-hidden="true"/)
   assert.match(css, /\.tool-link__toggle\s*\{[\s\S]{0,200}?flex:\s*0 1 auto;/)
 })
+
+/**
+ * The verb, the command and the glyph are one line of work. Centre-aligning
+ * the two text boxes left the mono box's baseline about 1.7px below the UI
+ * box's, so the command name hung under the words that introduce it; and the
+ * 24px control kept the baseline group at its top while the glyph centred in
+ * the full height, so the glyph sat low against the text.
+ * (`output/audit/check-command-baseline.mjs` measures both.)
+ */
+test('a command row puts its verb, its command and its glyph on one line', () => {
+  const css = read('src/renderer/src/styles/conversation-stream.css')
+  // Anchored to the start of a line: a hover rule ends in `.tool-link__target {`
+  // too, and it is the base rule that carries these declarations.
+  const toggle = /^\.tool-link__toggle \{[\s\S]{0,1200}?\}/m.exec(css)?.[0] ?? ''
+  const verb = /^\.tool-link__verb \{[\s\S]{0,400}?\}/m.exec(css)?.[0] ?? ''
+  const target = /^\.tool-link__target \{[\s\S]{0,700}?\}/m.exec(css)?.[0] ?? ''
+  assert.match(verb, /align-self:\s*baseline;/, 'the verb left the row baseline')
+  assert.match(
+    target,
+    /align-self:\s*baseline;/,
+    'the command is centre-aligned again and hangs below its verb'
+  )
+  assert.match(
+    toggle,
+    /padding-block:\s*max\(0px, calc\(\(var\(--ctl-xs\) - var\(--leading-small\)\) \/ 2\)\);/,
+    'the control no longer centres its line, so the glyph sits low against the text'
+  )
+})

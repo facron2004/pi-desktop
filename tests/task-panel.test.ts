@@ -2,7 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { listBackgroundCommands, listDeliverables, listSubagentTasks, summariseDiff } from '../src/renderer/src/lib/task-panel'
+import {
+  listBackgroundCommands,
+  listDeliverables,
+  listSubagentTasks,
+  summariseDiff,
+  visibleBackgroundCommands
+} from '../src/renderer/src/lib/task-panel'
 import { extractPlan } from '../src/renderer/src/lib/plan'
 import { subagentTaskTool } from '../src/renderer/src/lib/subagents'
 import { isImageName } from '../src/renderer/src/lib/files'
@@ -121,35 +127,145 @@ test('a folder that is not a repository has no diff to summarise', () => {
   assert.equal(summariseDiff(undefined), null)
 })
 
-test('a live shell command is listed by command name after a two-second grace period', () => {
+test('a live shell command becomes a background task after a two-second grace period', () => {
   const bashCommand = 'cd "C:/project" && npm run build'
   assert.deepEqual(listBackgroundCommands([
     tool({ id: 'b1', toolName: 'bash', args: { command: bashCommand }, startedAt: 10 }),
     tool({ id: 'p1', toolName: 'powershell', args: { command: 'pnpm test' }, startedAt: 12 })
   ]), [
-    { id: 'b1', command: bashCommand, label: 'npm run build', status: 'running', visibleAt: 2010 },
-    { id: 'p1', command: 'pnpm test', label: 'pnpm test', status: 'running', visibleAt: 2012 }
+    {
+      id: 'b1',
+      toolName: 'bash',
+      command: bashCommand,
+      label: 'npm run build',
+      status: 'running',
+      startedAt: 10,
+      visibleAt: 2010
+    },
+    {
+      id: 'p1',
+      toolName: 'powershell',
+      command: 'pnpm test',
+      label: 'pnpm test',
+      status: 'running',
+      startedAt: 12,
+      visibleAt: 2012
+    }
   ])
 })
 
-test('the list keeps finished shell commands and omits proposed and non-shell tools', () => {
+test('a finished command is a task only if it outlived the grace, and keeps its outcome for the linger', () => {
   const command = { command: 'npm run build' }
   const listed = listBackgroundCommands([
     tool({ id: 'proposed', toolName: 'bash', args: command, status: 'proposed' }),
-    tool({ id: 'completed', toolName: 'bash', args: command, status: 'ok', startedAt: 10 }),
-    tool({ id: 'failed', toolName: 'powershell', args: command, status: 'error', startedAt: 10 }),
-    tool({ id: 'stopped', toolName: 'bash', args: command, status: 'aborted', startedAt: 10 }),
+    // Long enough to have been a live task: kept, wearing how it ended.
+    tool({
+      id: 'long',
+      toolName: 'bash',
+      args: command,
+      status: 'ok',
+      startedAt: 10_000,
+      finishedAt: 14_000
+    }),
+    tool({
+      id: 'failed',
+      toolName: 'powershell',
+      args: command,
+      status: 'error',
+      startedAt: 10_000,
+      finishedAt: 13_000,
+      exitCode: 1
+    }),
+    tool({
+      id: 'stopped',
+      toolName: 'bash',
+      args: command,
+      status: 'aborted',
+      startedAt: 10_000,
+      finishedAt: 15_000
+    }),
+    // A quick command was never a background task; the transcript keeps it.
+    tool({
+      id: 'quick',
+      toolName: 'bash',
+      args: command,
+      status: 'ok',
+      startedAt: 10_000,
+      finishedAt: 11_200,
+      durationMs: 1_200
+    }),
+    // No timing at all: it was never observed as a task.
+    tool({ id: 'untimed', toolName: 'bash', args: command, status: 'ok' }),
     tool({ id: 'missing-command', toolName: 'bash', startedAt: 11 }),
     tool({ id: 'g1', toolName: 'grep', args: { pattern: 'TODO' }, startedAt: 11 }),
     tool({ id: 's1', toolName: 'subagent', args: { task: 'Verify startup' }, startedAt: 11 })
   ])
-  // A finished command keeps its row and says how it ended; a call that never
-  // ran, a command with nothing to show and a non-shell tool are not tasks.
-  assert.deepEqual(listed.map((entry) => [entry.id, entry.status]), [
-    ['completed', 'ok'],
-    ['failed', 'error'],
-    ['stopped', 'aborted']
+  assert.deepEqual(listed.map((entry) => [entry.id, entry.status, entry.durationMs]), [
+    ['long', 'ok', 4000],
+    ['failed', 'error', 3000],
+    ['stopped', 'aborted', 5000]
   ])
+  // The row is there to show how the command ended, not to become the record:
+  // thirty seconds after it finished, it leaves.
+  assert.deepEqual(listed.map((entry) => entry.expiresAt), [44_000, 43_000, 45_000])
+  assert.equal(listed[1].exitCode, 1)
+})
+
+test('the background list holds live work and the last thirty seconds of finished work, never a command log', () => {
+  const items = [
+    tool({
+      id: 'a',
+      toolName: 'bash',
+      status: 'ok',
+      args: { command: 'pnpm test' },
+      startedAt: 10_000,
+      finishedAt: 30_010
+    }),
+    tool({
+      id: 'b',
+      toolName: 'powershell',
+      status: 'error',
+      args: { command: 'pnpm build' },
+      startedAt: 20_000,
+      finishedAt: 22_010
+    }),
+    // 1s: a quick command is not a background task.
+    tool({
+      id: 'c',
+      toolName: 'bash',
+      status: 'aborted',
+      args: { command: 'npm run dev' },
+      startedAt: 30_000,
+      finishedAt: 31_000
+    }),
+    // A live one waits out the grace, so a two-second command never flashes.
+    tool({ id: 'd', toolName: 'bash', status: 'running', args: { command: 'npm run watch' }, startedAt: 40_000 }),
+    tool({ id: 'e', toolName: 'bash', status: 'proposed', args: { command: 'rm -rf build' } })
+  ]
+  const commands = listBackgroundCommands(items)
+  assert.deepEqual(commands.map((entry) => entry.id), ['a', 'b', 'd'])
+  assert.deepEqual(commands.map((entry) => entry.status), ['ok', 'error', 'running'])
+  assert.deepEqual(commands.map((entry) => entry.expiresAt), [60_010, 52_010, undefined])
+  assert.deepEqual(commands.map((entry) => entry.visibleAt), [0, 0, 42_000])
+})
+
+test('the rail shows a live task at its grace and drops a finished one after thirty seconds', () => {
+  const commands = listBackgroundCommands([
+    tool({ id: 'live', toolName: 'bash', status: 'running', args: { command: 'npm run watch' }, startedAt: 1_000 }),
+    tool({
+      id: 'done',
+      toolName: 'bash',
+      status: 'ok',
+      args: { command: 'npm run build' },
+      startedAt: 2_000,
+      finishedAt: 8_000
+    })
+  ])
+  assert.deepEqual(visibleBackgroundCommands(commands, 2_999).map((entry) => entry.id), ['done'])
+  assert.deepEqual(visibleBackgroundCommands(commands, 3_000).map((entry) => entry.id), ['live', 'done'])
+  assert.deepEqual(visibleBackgroundCommands(commands, 37_999).map((entry) => entry.id), ['live', 'done'])
+  assert.deepEqual(visibleBackgroundCommands(commands, 38_000).map((entry) => entry.id), ['live'])
+  assert.deepEqual(visibleBackgroundCommands(commands, 38_001).map((entry) => entry.id), ['live'])
 })
 
 test('subagent rows preserve child identities, titles and separate outcomes in one parallel call', () => {
@@ -289,40 +405,68 @@ test('subagentTaskTool and SubagentStage expose loading/failure/retry state and 
   assert.match(conv, /!task\.errorMessage && !transcriptLoad\?\.loading && !transcriptLoad\?\.failed/)
 })
 
-test('the background list keeps every command the conversation ran, with its ending', () => {
-  const items: ToolItem[] = [
-    // A finished command stays in the list, wearing how it ended.
-    tool({ id: 'a', toolName: 'bash', status: 'ok', args: { command: 'pnpm test' }, startedAt: 10 }),
-    tool({ id: 'b', toolName: 'powershell', status: 'error', args: { command: 'pnpm build' }, startedAt: 20 }),
-    tool({ id: 'c', toolName: 'bash', status: 'aborted', args: { command: 'npm run dev' }, startedAt: 30 }),
-    // A live one waits out the grace, so a two-second command never flashes.
-    tool({ id: 'd', toolName: 'bash', status: 'running', args: { command: 'npm run watch' }, startedAt: 40 }),
-    // A call that never ran is not a task the conversation used.
-    tool({ id: 'e', toolName: 'bash', status: 'proposed', args: { command: 'rm -rf build' } }),
-    // Reading a file is not a background task.
-    tool({ id: 'f', toolName: 'read', status: 'ok', args: { path: 'src/app.ts' } })
-  ]
-  const commands = listBackgroundCommands(items)
-  assert.deepEqual(commands.map((entry) => entry.id), ['a', 'b', 'c', 'd'])
-  assert.deepEqual(commands.map((entry) => entry.status), ['ok', 'error', 'aborted', 'running'])
-  // Finished rows are due at once; the live row keeps the 2 s grace.
-  assert.deepEqual(commands.map((entry) => entry.visibleAt), [0, 0, 0, 2_040])
-})
-
-test('the rail draws the command state instead of a live-only dot', () => {
+test('a background task row is the shell glyph, the command, its signal and its clock', () => {
   const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  assert.match(panel, /className="task-panel__task"[\s\S]{0,120}?data-status=\{task\.status\}/, 'a background row does not wear its own state')
+  // The glyph names the work (the shell's own drawing); the signal is the one
+  // status mark, and the clock is a reading — there is no live dot any more.
+  assert.match(panel, /toolIconOf\(task\.toolName, 'command'\)/, 'the row does not wear the shell glyph')
+  assert.match(panel, /className="task-panel__tile task-panel__tile--command"/, 'the row has no glyph tile')
   assert.match(
     panel,
-    /<li key=\{id\} className="task-panel__task" data-status=\{status\}>/,
-    'a background row does not wear its own state'
+    /className="task-panel__task-label task-panel__task-label--command"/,
+    'the command is not set as a command'
   )
-  assert.doesNotMatch(panel, /data-status="running"/, 'a finished command still wears the live state')
-  assert.match(panel, /className="task-panel__task-state"/, 'a finished command has no mark')
+  assert.match(panel, /className="task-panel__task-time"/, 'the row has no clock')
+  assert.match(panel, /className="task-panel__task-state"[\s\S]{0,80}?<StatusSignal \/>/, 'the row has no status signal')
+  assert.match(panel, /import \{ StatusSignal \} from '\.\/StatusSignal'/, 'the row does not share the signal')
+  assert.doesNotMatch(panel, /task-panel__dot/, 'the retired live dot is back')
   assert.match(
     panel,
-    /const BACKGROUND_COMMAND_LABEL: Record<BackgroundCommand\['status'\], string>/,
+    /visibleBackgroundCommands\(commands, clock\)/,
+    'the rail ignores the task lifetime'
+  )
+  assert.match(panel, /useNow\(1000, ticking\)/, 'the live clock does not tick')
+  const lib = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/lib/task-panel.ts'), 'utf8')
+  assert.match(
+    lib,
+    /export const BACKGROUND_COMMAND_LABEL: Record<BackgroundCommandStatus, string>/,
     'the states have no words'
   )
+})
+
+test('clicking a task opens its input and output in the tool panel, not a card in the rail', () => {
+  const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  const app = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
+  const toolPanel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ToolPanel.tsx'), 'utf8')
+  const page = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskRunPanel.tsx'), 'utf8')
+  assert.match(panel, /onClick=\{\(\) => onOpenRun\(task\.id\)\}/, 'the row does not open the task page')
+  assert.doesNotMatch(panel, /task-panel__task-detail|onToggleDetail|detailOpen/, 'the inline card is back')
+  assert.match(app, /const openRun = useCallback\(/, 'App has no task-page opener')
+  assert.match(app, /setRunTaskId\(toolId\)/, 'the task page does not know which task to read')
+  assert.match(app, /panelView === 'task' \? \(\s*<TaskRunPanel taskId=\{runTaskId\} \/>/, 'App does not render the task page')
+  assert.match(app, /<TaskPanel onOpenTask=\{openSubagentTask\} onOpenRun=\{openRun\} \/>/, 'the rail is not wired to the page')
+  assert.match(app, /const TaskRunPanel = lazyDoor\(/, 'the task page is not split out of the entry bundle')
+  assert.match(toolPanel, /'task'/, 'the panel view union has no task page')
+  assert.match(toolPanel, /view: 'task',[\s\S]{0,140}?label: 'Task'/, 'the task tab has no entry')
+  assert.match(
+    toolPanel,
+    /TABS\.filter\(\(entry\) => entry\.view !== 'task'\)/,
+    'the task page is offered as a start card without a task'
+  )
+  // The page itself: the item it reads, the exact command, the output, and the
+  // same signal the row wears.
+  assert.match(page, /state\.items\.find\(\(entry\) => entry\.kind === 'tool' && entry\.id === taskId\)/, 'the page does not read the task')
+  assert.match(page, /task-run__command/, 'the page has no input')
+  assert.match(page, /<LogOutput text=\{output\} className="task-run__log" \/>/, 'the page has no output')
+  assert.match(page, /<StatusSignal \/>/, 'the page has no status signal')
+  assert.match(
+    page,
+    /new CustomEvent\('pi:reveal-tool-call', \{ detail: \{ toolId: item\.id \} \}\)/,
+    'the page cannot open the task in the conversation'
+  )
+  assert.match(page, /t\('Input'\)/, 'the page has no input label')
+  assert.match(page, /t\('Output'\)/, 'the page has no output label')
 })
 
 test('the background list scrolls inside a bounded window and follows the newest row', () => {
@@ -334,20 +478,38 @@ test('the background list scrolls inside a bounded window and follows the newest
   const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
   assert.match(
     panel,
-    /className="task-panel__list task-panel__list--commands" ref=\{listRef\}/,
+    /className="task-panel__list task-panel__list--commands"[\s\S]{0,120}?ref=\{listRef\}/,
     'the background list is not the bounded one'
   )
   // A new command must not land out of sight below the fold.
   assert.match(panel, /list\.scrollTop = list\.scrollHeight/, 'the list does not follow its newest row')
 })
 
-test('background command rows jump to the command in Thread and scroll-follow tracks latestVisibleId and threadKey', () => {
+test('the signal is one shared traffic light, and the rail keeps only its slot', () => {
+  const signal = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/status-signal.css'), 'utf8')
+  assert.match(signal, /\.status-signal \{[^}]*width: 9px;/, 'the signal has no size')
+  assert.match(signal, /\.status-signal \{[^}]*background: currentColor;/, 'the signal does not wear its state colour')
+  assert.match(signal, /\[data-status='running'\] \.status-signal \{[^}]*color: var\(--status-warning\)/, 'running is not amber')
+  assert.match(signal, /\[data-status='ok'\] \.status-signal \{[^}]*color: var\(--status-success\)/, 'completed is not green')
+  assert.match(signal, /\[data-status='error'\] \.status-signal \{[^}]*color: var\(--status-danger\)/, 'failed is not red')
+  assert.match(signal, /\[data-status='aborted'\] \.status-signal \{[^}]*color: var\(--text-faint\)/, 'stopped is not grey')
+  const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/task-panel.css'), 'utf8')
+  // The rail keeps the 14px slot; the drawing and its colours live in the
+  // shared sheet, where the task page uses the same lamp.
+  assert.match(css, /\.task-panel__task-state \{[^}]*width: 14px;/, 'the signal slot is not reserved')
+  assert.doesNotMatch(css, /task-panel__task-detail|task-panel__signal|data-detail/, 'the retired inline card is back')
+  const page = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/task-run.css'), 'utf8')
+  assert.match(page, /\.task-run__command \{[^}]*font-family: var\(--font-mono\);/, 'the input is not set as code')
+  assert.match(page, /\.task-run__body \{[^}]*overflow-y: auto;/, 'the task page does not scroll')
+})
+
+test('the task page opens the command in Thread, and scroll-follow tracks latestVisibleId and threadKey', () => {
   const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  const page = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskRunPanel.tsx'), 'utf8')
   const thread = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'), 'utf8')
 
   assert.match(panel, /const latestVisibleId = visible\[visible\.length - 1\]\?\.id \?\? null/)
   assert.match(panel, /\[visibleCount, latestVisibleId, threadKey\]/)
-  assert.match(panel, /className="task-panel__task-line task-panel__task-action"[\s\S]{0,180}?onClick=\{\(\) => onOpenCommand\(id\)\}/)
-  assert.match(panel, /new CustomEvent\('pi:reveal-tool-call', \{ detail: \{ toolId \} \}\)/)
+  assert.match(page, /new CustomEvent\('pi:reveal-tool-call', \{ detail: \{ toolId: item\.id \} \}\)/)
   assert.match(thread, /window\.addEventListener\('pi:reveal-tool-call', onRevealToolCall\)/)
 })

@@ -280,6 +280,23 @@ registry is `lib/tool-renderers.ts`; an unknown tool still gets a card,
 because an MCP server or a project extension is a normal outcome, not a
 reason to drop a call from the stream.
 
+**A command row's two faces share one baseline, and its glyph shares their
+line.** The verb ("Ran command") is the UI face and the command is the mono
+one, both 13px on the same 18.57px line box. The verb sits on the row's
+baseline (`.tool-link__verb`), but the target was centre-aligned, and a
+centred mono box lands its baseline about 1.7px lower — the mono face's ascent
+is smaller — so the command name hung below the words that introduce it.
+`.tool-link__target` therefore takes `align-self: baseline` too, and the whole
+row (verb, command, duration) reads on one line. The row's 24px control then
+became the trap: a baseline group hugs the top of its line, so the text sat
+2.7px above the control's centre while the leading glyph — centred in the same
+line — sat low against it, its bottom on the baseline. `.tool-link__toggle`
+therefore spends the leftover height as symmetric `padding-block`, leaving the
+line box as its content, and the glyph centres with the text. Measured with
+`output/audit/check-command-baseline.mjs` (baselines within 0.5px, glyph and
+verb centres within 0.5px); `tests/ux-visual-wave2.test.ts` holds both
+declarations.
+
 **A reopened conversation's bridge copy is not the stream.** A tool result's
 recorded output is most of a conversation's bytes — on the real library 98–99 %
 of a 23 MB hydration payload, including a `computer` screenshot stored twice and
@@ -449,20 +466,41 @@ and its non-disclosure shape; `tests/ui-regressions.mjs` measures the painted
 result (the caption is present and folded, gone when the process opens, and back
 when it folds again).
 
-**An error notice is a flag, not a report.** A provider failure is often a
-paragraph, so the inline row and the thread banner are both clamped to two lines
-(`-webkit-line-clamp: 2`) and keep the whole message in their tooltip. Neither
-carries a copy button or a Side Chat diagnosis — those were removed, because a
-row that grows past two lines pushes the answer it belongs to off the screen —
-and the message is still one click away by selecting it, or in the side-chat
-panel the reader opens themselves. What the banner does carry is **recovery**,
-not reading material: `Try again` (restart the conversation's Pi, the same door
-the composer's own restart button opens) offered while there is no live run to
-stop — the process failed, the transport is gone, or the run settled with the
-error still on screen — and `Dismiss`. The welcome screen's startup banner is the
-same shape (retry + dismiss); a control that changes the thing it is about
+**An error notice is a margin rule, not a report.** A failure is marked the way
+a failed tool row is marked: a 2px `--status-danger` rule in the margin, the
+message in `--text-secondary`, and the state word in the danger ink. The row
+under a failed answer carries no glyph and no surface of its own — the
+`RunSummary` directly above already says "Failed" in danger ink with its 12px
+mark, so a second glyph and a red wash said it three times before the reason.
+The conversation-level `ThreadErrorBanner` is the same row one altitude down:
+the same 2px rule, one `--border-subtle` hairline above it (scoped to
+`.thread__inner`, so the welcome copy never draws a rule with nothing above it),
+a 16px danger glyph because there is no summary above it, the message in
+reading ink and the recovery pair. The failed summary's state word stays danger
+even when a duration follows it; the duration is `--text-tertiary`, and hovering
+the fold cannot grey the verdict. The old red-soft card is gone: it painted a
+paragraph red on red, made a one-line error a pill and a paragraph a full-width
+slab, and repeated the danger glyph under the summary. A provider failure is
+often a paragraph, so the inline row and the banner are both clamped to two
+lines (`-webkit-line-clamp: 2`) and keep the whole message in their tooltip;
+neither carries a copy button or a Side Chat diagnosis — those were removed,
+because a row that grows past two lines pushes the answer it belongs to off the
+screen — and the message is still one click away by selecting it, or in the
+side-chat panel the reader opens themselves. What the banner does carry is
+**recovery**, not reading material: `Try again` (restart the conversation's Pi,
+the same door the composer's own restart button opens) offered while there is no
+live run to stop — the process failed, the transport is gone, or the run settled
+with the error still on screen — and `Dismiss`; both are quiet controls (the
+retry is an accent label, not a filled chip). A retry notice is a progress line,
+not a failure row, and the failure rules exclude it. The banner's layout lives
+in `global.css`, not in the side chat's stylesheet the main thread happened to
+load. The welcome screen renders the same `ThreadErrorBanner` instead of a
+second copy of its markup; a control that changes the thing it is about
 (starts the retry) stays mounted and disables instead of disappearing under the
-keyboard.
+keyboard. `tests/ui-regressions.mjs` measures the painted result (transparent
+fill, 2px gutter, no radius, the full column, the banner's one glyph, the
+failed summary's danger word, and the retry notice still inline), and
+`tests/failure-notice-wave39.test.ts` holds the declarations.
 
 **A failed startup offers Try again.** The welcome screen's error banner carries
 a `Try again` button beside Dismiss; it calls `bootstrap()` again. A retry clears
@@ -670,6 +708,21 @@ and the preview wrap take the same sheet. `tests/ux-visual-wave2.test.ts` holds
 the declarations; `tests/ui-regressions.mjs` measures the painted block (the
 token surface, the absolute resting toolbar, the focus reveal and the code
 gutter); `output/audit/check-codex-prose.mjs` reports it in either theme.
+
+**A tool card's code wraps; its gutter never covers the code.** A `.snippet`
+— the code of a tool card, of a read, of a written file — lives in a narrow
+column, so it wraps its lines instead of scrolling sideways: the gutter is
+reserved on every row (`padding-left: 5.2em`, the number absolute inside it)
+and the code starts after it. A long line stays whole and every character
+stays readable. The other way round is what the reader saw: a sticky gutter
+over a sideways-scrolling code hides the beginning of every line under the
+numbers and drops the number into the middle of the text. The output beside
+a code block already wraps (`.tool__pre` is `pre-wrap`), so the code does the
+same. The file viewer keeps its own wrap toggle and its scrolling code: it is
+a wide surface, and there the line keeps its shape. The newline between two
+lines sits between the line elements and not inside one, so a wrapped block
+can lay its lines out as rows. `tests/ux-core-wave3.test.ts` holds the
+declarations.
 
 **An inline file reference is one file vocabulary, not a second code mark.** A
 backtick span that names a file (or `path:line`) becomes `md-file-link`: the
@@ -1003,6 +1056,35 @@ when the clear event was missed while the conversation was off screen.
 `tests/session-concurrency.test.ts` holds the stale-UI clear;
 `tests/multi-rpc-stress.test.ts` holds the queue's single pass.
 
+**Archived conversations are a list to search, not a form to fill in.** The
+page is where an archived file is found again, so it leads with the thing a
+reader arrives with: a search field over the name and the first prompt, and two
+filters (time, project) beside it. Conversations stay grouped by the project
+they belong to — an archived row is exactly the one whose folder is not obvious
+from its surroundings — with the folder, its name and the count against the
+right edge on the heading, and one card per conversation under it: the title,
+its date under the title, and its own actions (delete behind a confirmation,
+取消归档) on the right. The cards are the page's cards, so the page takes no
+SettingsGroup around them (tests/ux-dialogs-wave1.test.ts holds that
+exemption and the markup). The project menu is built from the archived rows and
+not from the filter result, so narrowing the list never empties its own menu,
+and the page says how much of the archive is on screen ("共 4 条归档，当前显示 1
+条") under the toolbar, where the reader is looking while typing — not as a
+footnote below a long list. Every filter opens the groups, for the same reason
+the sidebar's search does: a hit inside a folded group would be invisible. An
+empty filter result offers **Clear filters** instead of leaving the reader to
+empty three controls by hand, and a project filter whose last card was restored
+falls back to "All projects" rather than showing a blank control. The two
+filters are the settings page's own dropdowns (`settings-select`), so the open
+list is the app's overlay surface with the same hollow chevron and checked row
+as the model pickers, and a long folder name ellipsizes inside its box instead
+of widening the toolbar. The search wears the app's own clear control — the UA
+cancel glyph disappears on the dark surface — and Escape clears the query
+before the settings page's own Escape closes it. The date is the absolute moment the reader
+recognises; the live relative reading stays in the row's tooltip, which is what
+tests/now-clock.test.ts reads. output/audit/check-archived-page.mjs seeds
+four archived conversations in two projects and measures the page (toolbar,
+groups, cards, search narrowing to 1, project filter narrowing to 2).
 ## The session tree
 
 Pi stores a session as a tree of entries, and two commands move around it:
@@ -1424,6 +1506,13 @@ stored twice: `sessionIndicator()` in `src/renderer/src/lib/session-indicator.ts
 turns the thread into `needs-input` / `error` / `unread` / `running` / `idle`,
 and the row writes it into `data-indicator`. The precedence is the point: a
 waiting dialog outranks everything, a failure outranks an unread answer.
+The failure mark is the same `CircleAlert` drawing the failure banner wears
+(a 12px glyph in the 14px slot), not a red dot: error and unread used to be one
+6px dot in two hues, so the one state a reader must not miss was told apart by
+colour alone. `sessionMark()` is the one mapping (spinner / alert / dot /
+badge / none); the unread answer keeps the accent dot, the running row the
+spinner, and a blocking question the one pill allowed to shout. The project
+summary hangs the same alert glyph in its action slot.
 
 `unread` and `error` live in `thread.notice` and mean the same thing — *there
 is something in this conversation the reader has not looked at*. A run that
@@ -2020,6 +2109,21 @@ but fell past the cap looked like it did not exist.
 `output/audit/check-mention-cap.mjs` types `@many` into a 20-file workspace and
 prints the cap with the note.
 
+**A marketplace use is the box's chip, not text the reader never wrote.** An
+installed card's *Use…* action opens a conversation and writes `draft.use`
+(`ComposerDraftUse` in `composer-drafts.ts`); the composer draws it in the same
+capsule a slash command wears, labelled with the entry's own name (a skill's
+`skill:` namespace stays out of the label, as it does everywhere else). The send
+turns the chip into the entry's command — `/skill:name`, or an extension's own
+command when Pi publishes one — with the typed prompt as its argument, or into a
+sentence naming a plugin that publishes none. The chip is draft content: it
+survives a snapshot, a Backspace twice removes it (the first press selects it),
+choosing a slash command replaces it, and the send clears it with the rest of
+the draft. The marketplace no longer types a reference into the textarea, so
+using an entry never overwrites the prompt text the reader had already been
+writing. `tests/composer-files.test.ts` holds the send text and the snapshot;
+`tests/ux-chat-wave1.test.ts` holds the door and the chip.
+
 **A queued prompt can be taken back without stopping the run.** The rows above
 the box are Pi's queue, and the first one carries two 20px controls: recall
 (`clearQueue(true)`, the prompts go back into the editor) and discard
@@ -2287,9 +2391,21 @@ first nonempty text delta; every new request starts a fresh clock, so tool
 execution and retry backoff cannot inflate it. `generation-timing.ts` measures
 both boundaries with Pi's own monotonic clock and publishes only the duration
 through a reserved status key. Thinking and tool-argument deltas do not count
-as first text, and one request needing more than two minutes to reach it is
-dropped as a stalled boundary rather than poisoning the average. The store
-records each sample once, keyed by `runId`.
+as first text, and one request needing more than two minutes (`MAX_TTFT_MS`,
+shared by both readers) to reach it is dropped as a stalled boundary rather
+than poisoning the average. The store records each sample once, keyed by
+`runId`.
+**The client's own reading is the fallback, and only the fallback.** A run
+whose process never sends that status (an extension that did not load, a record
+lost around a settle) would stay `Not measured yet` forever, so the store times
+the same boundary it already tracks — `turn_start` to the first `text_delta` —
+and shows that as `ttftSource: 'renderer'`. It is never persisted on arrival;
+when the source sample follows the first text (it always does, by a frame or
+two) it replaces the fallback in the run and is what goes on disk, and only a
+run that settles still holding a renderer reading writes that reading at settle.
+A stalled request is refused by both readers with the same cap. The engine's
+own reading is preferred because it is taken beside the wire; the fallback is
+what keeps the reading from disappearing when that record is what went missing.
 These timing samples live in localStorage per conversation and migrate when a
 draft gets its session file. A reopened transcript with no client samples is
 approximated from each assistant message's `durationMs` for model time and TPS;
@@ -2330,6 +2446,21 @@ read as live model time. `tests/usage-line.test.ts` refuses a visibility gate;
 `tests/ui-regressions.mjs` drives the real app from a settled turn to a live one
 and requires all three controls to stay.
 
+**The line is held open before its first reading.** The bar exists only once a
+conversation has an answer, and a turn waiting for its first token used to sit
+on the window's floor and jump up by the line's height the moment the bar
+appeared. The conversation therefore reserves the line from the moment it has a
+prompt — the transcript holds one, a run is already open, or its history is
+being read from disk — as a silent placeholder (`.usage-placeholder`) with the
+bar's own control height and
+margins; the bar takes its place without moving the composer. A chat with
+nothing sent keeps its box on the floor, and a transcript that never produces a
+reading keeps the line reserved, so a conversation's composer does not move
+under the reader either way. `tests/usage-line.test.ts` holds the predicate,
+the placeholder and the shared height; `tests/ui-regressions.mjs` drives the
+real app from a pending first answer to a settled one and requires the
+composer's top to stay put.
+
 The ring is `ContextRing`: the arc plus its percentage, one colour, following
 the `showContextUsage` setting. It opens `ContextPanel`, which asks Pi for
 `get_session_stats` once on open (`readSessionStats`). Both components read
@@ -2340,6 +2471,35 @@ newest assistant message's usage and the model's `contextWindow` — the saved
 model's when there is no live process — and reports `source` so the panel can
 say whether the reading is Pi's or an estimate. Pi's own `contextWindow` must
 outrank the saved model, or a stale window renders an impossible percentage.
+
+**The context bar is one bar, and its filled part is the split.** `.ctx__bar`
+is the window gauge; `.ctx__fill` is the reading against it, and inside that
+fill each category row (system prompt, tool definitions, conversation messages)
+takes its part of the reading, in the same colour as its swatch. It used to be
+a single accent fill, so the three colours in the legend never appeared in a
+bar at all. A second composition strip under the gauge was tried and retired:
+it repeated the same reading, and the fill can carry the split itself. Segments
+and swatches read the same `--ctx-system` / `--ctx-tools` / `--ctx-messages`
+tokens, so a segment and the row it explains cannot drift apart.
+`contextShares` in `lib/context-reading.ts` divides each row by the reading the
+fill represents, not by the rows' own sum: a null category is unknown, not
+zero, and stays out of the bar. When the known rows do not account for (nearly)
+the whole reading — the prompt-scaffolding-only split — the panel paints no
+split at all and the fill keeps its own accent ink, the way the bar looked
+before it could be split: an unknown remainder must never wear a category's
+colour, which the default dark theme would have done (`--accent` and
+`--ctx-messages` are both `#4c9aff`). A split that adds up to more than the
+reading divides by its own sum so the fill never overflows, and a complete
+split is normalised by its own total so no stray accent sliver is left at the
+fill's end. The marks are deepened in the light theme (the dark mid-tones
+measured 1.7:1 on the default light track and 1.1:1 on Nord's, under the 3:1
+graphical floor), so the swatches and the segments stay the same colours in
+either theme without vanishing into the track.
+`tests/context-composition.test.ts` holds the markup, the token pairing, the
+no-split fallback and the light overrides; `tests/ui-regressions.mjs` measures
+the painted bar (the fill against the printed percentage, three distinct
+segments in the legend colours, segment widths matching the token shares, and
+the scaffolding-only split drawing no segments at all).
 
 Token totals and the hit rate come from `get_session_stats`, with the visible
 transcript as a fallback; the hit rate counts cache reads against every prompt
@@ -3256,11 +3416,16 @@ title is the section's own name and whose rows sit on one lifted card per group.
 head keeps only its lead sentence, because the title belongs to the screen. The
 pane's top strip and the page title strip are the window's drag regions now that
 the title bar is not drawn; the back control opts out with `no-drag`.
+**A way back is a link, not a pill:** `.settings-back` owns the whole row as its
+hit area, but it paints no surface in any state — a full-width gray bubble
+behind "Back to app" read as a card the page had selected — so hover only lifts
+the ink to `--text`, and the focus ring is the keyboard's cue.
 `Ctrl+,` toggles the page, Escape closes it while its focus is inside, and the
 sidebar comes back when it closes. `tests/ux-dialogs-wave1.test.ts` holds the
-shape; `tests/ui-regressions.mjs` measures it (no `.sidebar` while the page is
-up, the screen at the window's width, five group headings, the section title,
-the group cards, and the sidebar back after closing).
+shape and refuses a `background` on `.settings-back`; `tests/ui-regressions.mjs`
+measures it (no `.sidebar` while the page is up, the screen at the window's
+width, five group headings, the section title, the group cards, and the sidebar
+back after closing).
 
 **The package catalog is a shop aisle with two sections.** Only **插件 / Plugins**
 and **技能 / Skills** are tabs: themes and prompt templates are files the agent
@@ -3273,9 +3438,9 @@ so a live catalog cannot hide packages behind no chip. The grid below is **two
 columns of card rows**, not a wall of tiles: each card is `40px | 1fr | auto` —
 mark, name and a one-line description, one meta line (`owner/repo`, downloads,
 updated), and the Install button. An installed card's action becomes **Use…** and
-opens a new conversation whose composer already carries the plugin or skill — the
-matching `/skill:name` command when Pi publishes one, otherwise a sentence naming
-it — while pressing the card body opens a details sheet
+opens a new conversation whose composer wears the entry's chip — see [A
+marketplace use is the box's chip](#the-composer) — while pressing the card body
+opens a details sheet
 (`modal--marketplace-detail`): description, author/repository/package, downloads
 or stars, language, licence, updated, tags and the `pi install` source. A card
 carries one action on purpose: the chip row already names the category.
@@ -3714,6 +3879,20 @@ key from an open dialog, menu or lightbox. There is no permanent
 "Tools" tab: closing the last page closes the panel. Reopening it starts from a
 centered "start from here" card list (`ToolPanel`).
 
+**A maximize is a width change, not a jump.** The panel is docked against the
+same right edge in both states, so it stays fixed and its left edge eases out
+over the work area (`data-width-transition`, one `width` transition); a restore
+keeps the fixed box until the width has landed back on the docked column,
+because releasing it first would jump the left edge to the grid and shrink
+afterwards. Dragging the resizer 24px past its 760px ceiling takes the same
+door, so the gesture ends in full screen instead of at an invisible wall; the
+toolbar button and Escape use the same transition, and reduced motion lands the
+state change at once. The grid keeps its docked columns while the panel moves,
+so the conversation does not reflow in view — the layout flips at the end, with
+the panel already covering what it changes.
+`tests/panel-maximize-transition.test.ts` holds the gesture, the transition and
+the grid deferral.
+
 **A closed tab leaves the keyboard in its strip.** Both tab strips — the
 panel's pages and the terminal's shells — put a close button beside every tab,
 and that button is a Tab stop of its own, so pressing Enter on it removes the
@@ -3897,9 +4076,11 @@ Every part of it is a projection, not state:
 - the environment section reads `git` from the store: the branch is the
   subtitle under the title, the line counts sit on the right of the Changes
   row, and the other two rows open the commit dialog and the change graph;
-- background tasks show Pi's running shell commands by command name after two
-  seconds (`listBackgroundCommands` in `lib/task-panel.ts`). A row leaves when
-  the command finishes;
+- background tasks are the conversation's live shell work, not a log of every
+  command it ran: a command enters the rail after running for two seconds, and a
+  finished one keeps its row for thirty seconds so its outcome and duration are
+  seen (`listBackgroundCommands` in `lib/task-panel.ts`). The transcript is the
+  permanent record;
 - subagents show the thread's recent dispatched children through their outcomes
   (`listSubagentTasks`). A row opens the child's live transcript in the
   conversation area under the title bar's `conversation › child` breadcrumb;
@@ -3910,6 +4091,65 @@ Every part of it is a projection, not state:
   above the composer;
 - deliverables are the files the run wrote (`lib/changes.ts`), listed flat by
   `lib/task-panel.ts`.
+
+**A background task is work that outlives the moment, not a command log.** The
+section used to list every shell command the conversation had ever run, so a
+finished `git status` sat beside a running build and the rail read as a second
+transcript in 280px. A command becomes a task only after two seconds of running
+(`BACKGROUND_COMMAND_DELAY_MS`) — the same grace that keeps a quick command from
+flashing — and a command that came back sooner never appears. A task that ends
+keeps its row for thirty seconds (`BACKGROUND_COMMAND_LINGER_MS`) and then
+leaves. That is the half-minute Claude Code's task list gives a finished task,
+applied to shell work so the reader sees how the command ended; Codex's terminal
+list drops a terminal the moment it exits. The window is for the outcome, not
+for history — the transcript is the record either way. `visibleBackgroundCommands` filters the projection
+against a clock that ticks once a second while anything is live or lingering
+(`useNow(1000, ticking)` in `TaskPanel.tsx`) and stops when the list is empty,
+so an idle rail does not re-render.
+
+The header counts running tasks only (`{count} running`); a list with nothing
+live wears no count. A row leads with the shell's own glyph in the 20px tile
+(`toolIconOf(toolName, 'command')`) — the tile names the work and is neutral;
+the status is **one traffic-light lamp** beside the command (`StatusSignal` in
+`components/StatusSignal.tsx`, drawn by `styles/status-signal.css`): amber
+(`--status-warning`) while it runs, green (`--status-success`) when it
+completed, red (`--status-danger`) when it failed, grey (`--text-faint`) when it
+was stopped. The lamp's soft ring is a lens, not a pulse; there is no live dot
+and nothing breathes. The lamp's slot is reserved on every row, so the label and
+clock columns do not move when the command ends; the command is set in the mono
+face (`--text-small`), and the clock is `formatElapsed` (the run summary's
+formatter: the live elapsed while running, the whole seconds it ran once
+finished). The task page wears the same lamp, so the row and the page cannot
+disagree about the state.
+
+**Clicking a row opens the task in the tool panel, not a card in the rail.**
+The rail is a glance; the page is the reading. `openRun` in `App.tsx` records
+the task id and opens the panel on its `task` page (`components/TaskRunPanel.tsx`);
+the page reads that tool item from the conversation on screen and updates as it
+runs. Its state row is the shell glyph, the shared lamp, the state word, the
+elapsed or final time and the exit code, with `Show in conversation` at the far
+end (the same `pi:reveal-tool-call` the rail used to dispatch). Below it are the
+two things the page exists for: **Input**, the exact command Pi ran in the mono
+face, and **Output**, the tool's newest output through the transcript's own
+`LogOutput` — line-paged, the partial result while it runs and the result once
+it ended. A task that has left the conversation (another one is on screen) gets
+a plain notice instead of a stale copy. The page is the panel's `Task` tab; it
+is deliberately not a start-page card, because a task page without a clicked
+task has nothing to show, and it has no chord. The panel's existing auto-fold
+takes the rail away while it is open and gives it back when the panel closes.
+
+There is deliberately no per-row stop: Pi's `abort_bash` only aborts a command
+the client started over RPC, and a bash *tool* call is stopped by the composer's
+Stop, which ends the run (see [Bash](#bash)). The list keeps its six-row scroll
+window (173px) for a burst of endings, but its 60-row cap is a backstop now, not
+a history: rows leave on their own.
+
+`tests/task-panel.test.ts` holds the grace, the qualification, the linger, the
+visibility window, the shared signal and the task-page wiring;
+`tests/ui-regressions.mjs` measures the painted result (the running count, the
+amber-to-green lamp, the live clock, the finished duration, the row's tile →
+command → signal → clock columns, and the task page opened in the tool panel
+with its Input and Output sections).
 
 **The deliverables are a list of files, not a directory tree.** No folder rows,
 no indent, no path on the row: one 20px tile plus one name, so every name starts
@@ -4593,6 +4833,19 @@ in `lib/swarm.ts` (`swarmAssignments`, `assignmentsByWorker`, `swarmFeed`,
 (`tests/swarm-view.test.ts`). `tests/ui-regressions.mjs` drives the page with
 an injected roster and asserts the three views, the lanes, a status filter and a
 dispatch row opening its child conversation.
+
+**The swarm chip in the composer is a mode chip, not a door.** It used to be a
+bordered two-part box — a roster button that opened the Swarm page beside a
+small X — so entering a mode put a control of a different weight in the bar:
+Goal, Plan and Plugin are one borderless button whose X is the whole way out.
+Swarm now wears the same chip: the Network glyph, the label (the mode's own
+name, `Swarm`, or `Swarm N` while workers are live, with the danger ink while
+one failed), and the X. A press leaves the mode; it never opens the Swarm page,
+which keeps its own
+doors (`Ctrl+Alt+S`, the View menu, the launcher and the tool panel's card). The
+live reading is the label and the colour only — no state dot, no border.
+`tests/ux-chat-wave1.test.ts` holds the absence of the two-part box and the
+press.
 
 Plan Mode explores with `read`, `grep`, `find`, and `ls`. The `desktop_ask_user`
 tool is available in every desktop task mode. It uses Pi's `select` dialog and

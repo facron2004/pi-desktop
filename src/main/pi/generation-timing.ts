@@ -1,4 +1,4 @@
-import { GENERATION_TIMING_STATUS_KEY } from '@shared/types'
+import { GENERATION_TIMING_STATUS_KEY, MAX_TTFT_MS } from '@shared/types'
 
 /**
  * Measure the latency of one model request, in Pi's process, without
@@ -13,7 +13,7 @@ import { GENERATION_TIMING_STATUS_KEY } from '@shared/types'
  */
 export function generationTimingExtension(): string {
   return `const STATUS_KEY = ${JSON.stringify(GENERATION_TIMING_STATUS_KEY)};
-const MAX_TTFT_MS = 120000;
+const MAX_TTFT_MS = ${MAX_TTFT_MS};
 
 export default function registerGenerationTiming(pi) {
   let requestStartedAt;

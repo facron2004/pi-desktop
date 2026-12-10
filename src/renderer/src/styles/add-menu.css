@@ -122,8 +122,7 @@
   color: var(--text);
 }
 
-.composer__mode,
-.composer__swarm-roster {
+.composer__mode {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
@@ -135,38 +134,18 @@
   white-space: nowrap;
 }
 
-.composer__mode:hover:not(:disabled),
-.composer__swarm-roster:hover {
+.composer__mode:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text);
 }
 
-.composer__swarm-mode {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-sm);
-}
-
-.composer__swarm-mode > .composer__mode {
-  border-left: 1px solid var(--border-subtle);
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
-}
-
-.composer__swarm-roster[data-tone='run'] {
+/* The swarm chip's tone is the live reading: ink while the team works, the
+   danger ink while a worker failed. No dot and no border — the words and the
+   colour are the whole mark. */
+.composer__mode[data-tone='run'] {
   color: var(--text);
 }
 
-.composer__swarm-roster[data-tone='danger'] {
+.composer__mode[data-tone='danger'] {
   color: var(--status-danger);
-}
-
-.composer__swarm-roster[data-tone]::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: currentColor;
 }

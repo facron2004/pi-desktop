@@ -170,10 +170,27 @@
   margin-top: 0;
 }
 
-.assistant .assistant__body > .notice[data-level='error'] {
-  border-color: color-mix(in srgb, var(--status-danger) 24%, transparent);
-  background: var(--status-danger-soft);
-  color: var(--status-danger);
+/* The failed answer's reason is a blockquote at the column: full width, one
+   2px rule, reading ink, no fill and no radius. A one-line "This run failed."
+   and a two-line provider paragraph are the same shape — the row no longer
+   swings between a pill that hugs its text and the full column. A retry
+   notice is excluded: it is a progress line, not a failure row. */
+.assistant .assistant__body > .notice[data-level='error']:not(.notice--retry) {
+  display: flex;
+  align-items: flex-start;
+  align-self: stretch;
+  gap: var(--sp-3);
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--sp-hair) 0 var(--sp-hair) var(--sp-4);
+  border: 0;
+  border-left: 2px solid var(--status-danger);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
 }
 
 .assistant .assistant__body > .notice.notice--retry[data-level],
@@ -274,16 +291,35 @@
   color: var(--status-warning);
 }
 
+/* The failed summary is the one alarm: the state word is danger ink whether
+   or not a duration follows it, the duration stays meta, and hovering the
+   fold cannot grey the verdict out. The 12px glyph is the summary's mark; the
+   reason below repeats the ink, not the glyph. */
 .run-outcome[data-outcome='failed'] {
-  color: var(--text-secondary);
+  color: var(--status-danger);
+}
+
+/* A late event can leave `data-running` on a summary whose outcome has already
+   said failed. The verdict outranks the live reading: the state word stays
+   danger and the duration stays meta. */
+.run-outcome[data-outcome='failed'][data-running='true'] {
+  color: var(--status-danger);
 }
 
 .run-outcome[data-outcome='failed'] > svg:not(.run-outcome__chevron) {
   color: var(--status-danger);
 }
 
-.run-outcome[data-outcome='failed']:not([data-has-duration='true']) {
+.run-outcome[data-outcome='failed'] .run-outcome__meta {
+  color: var(--text-tertiary);
+}
+
+.run-outcome[data-outcome='failed'][data-foldable='true']:hover {
   color: var(--status-danger);
+}
+
+.run-outcome[data-outcome='failed'][data-foldable='true']:hover .run-outcome__chevron {
+  color: var(--text-tertiary);
 }
 
 /* A folded turn keeps one quiet line about the work: the glyph of the work the
@@ -735,7 +771,13 @@
   max-width: 100%;
   min-width: 0;
   min-height: var(--ctl-xs);
-  padding: 0;
+  /* The row's line is the text's own line box; whatever the 24px control has
+     left over is padding, split evenly. A baseline group hugs the top of its
+     line, so without this the verb and command sat 2.7px above the row's
+     centre while the leading glyph — centred in the same line — sat low
+     against them, its bottom on the baseline. */
+  padding-block: max(0px, calc((var(--ctl-xs) - var(--leading-small)) / 2));
+  padding-inline: 0;
   color: var(--text-tertiary);
 }
 
@@ -770,6 +812,12 @@
 }
 
 .tool-link__target {
+  /* The command shares the verb's baseline. Both are 13px on the same 18.57px
+     line box, but the verb sits on the row's baseline while a centre-aligned
+     mono box lands its baseline about 1.7px lower — the font's ascent is
+     smaller — so the command name hung under the words that introduce it. One
+     baseline for both faces. */
+  align-self: baseline;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -1062,7 +1110,7 @@
   white-space: nowrap;
 }
 
-.assistant__body > .notice[role='alert'] > span {
+.assistant__body > .notice > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }

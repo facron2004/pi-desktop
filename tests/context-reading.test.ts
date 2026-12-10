@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { alignBreakdown, contextReading } from '../src/renderer/src/lib/context-reading'
+import { alignBreakdown, contextReading, contextShares } from '../src/renderer/src/lib/context-reading'
 import type { AssistantItem, ThreadItem } from '../src/renderer/src/lib/thread'
 import type { ModelInfo, SessionStats } from '../src/shared/types'
 
@@ -175,6 +175,63 @@ test('a split that already describes the reading is left alone', () => {
   }
   const aligned = alignBreakdown(stored, 35_000)
   assert.deepEqual(aligned, { ...stored, total: 35_000 })
+})
+
+test('the filled bar is split between the rows it describes', () => {
+  const shares = contextShares({
+    systemPrompt: 7_800,
+    toolDefinitions: 14_800,
+    conversationMessages: 52_200,
+    source: 'request'
+  })
+  assert.deepEqual(shares.map((share) => share.kind), ['system', 'tools', 'messages'])
+  // The rows account for the whole reading, so they also fill the whole fill.
+  const total = shares.reduce((sum, share) => sum + share.share, 0)
+  assert.ok(Math.abs(total - 1) < 1e-9)
+  assert.ok(Math.abs(shares[0].share - 7_800 / 74_800) < 1e-9)
+  assert.ok(Math.abs(shares[2].share - 52_200 / 74_800) < 1e-9)
+})
+
+test('a split that does not account for the reading leaves the rest unpainted', () => {
+  // Prompt scaffolding only: the split says nothing about the 20K of
+  // conversation it is printed beside, so it must not stretch across it.
+  const shares = contextShares(
+    { systemPrompt: 4_000, toolDefinitions: 6_000, conversationMessages: null, source: 'request' },
+    30_000
+  )
+  const painted = shares.reduce((sum, share) => sum + share.share, 0)
+  assert.ok(Math.abs(painted - 10_000 / 30_000) < 1e-9)
+  assert.ok(painted < 1)
+  // A stale split that adds up to more than the reading divides by its own
+  // sum instead, so the fill is never overflowed.
+  const stale = contextShares(
+    { systemPrompt: 20_000, toolDefinitions: 20_000, conversationMessages: 20_000, source: 'request' },
+    30_000
+  )
+  assert.ok(Math.abs(stale.reduce((sum, share) => sum + share.share, 0) - 1) < 1e-9)
+})
+
+test('an unknown row is left out of the bar instead of painted as zero', () => {
+  const shares = contextShares({
+    systemPrompt: 1_000,
+    toolDefinitions: null,
+    conversationMessages: 3_000,
+    source: 'session'
+  })
+  assert.deepEqual(shares.map((share) => share.kind), ['system', 'messages'])
+  assert.equal(shares[0].share, 0.25)
+  assert.equal(shares[1].share, 0.75)
+  assert.deepEqual(
+    contextShares({
+      systemPrompt: null,
+      toolDefinitions: null,
+      conversationMessages: null,
+      source: 'session'
+    }),
+    [],
+    'a split with no known tokens has nothing to draw'
+  )
+  assert.deepEqual(contextShares(undefined), [])
 })
 
 test('a split with no reading or no conversation row is printed as it was stored', () => {

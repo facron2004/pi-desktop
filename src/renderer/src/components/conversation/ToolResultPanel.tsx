@@ -255,7 +255,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
         contentLines > LOG_PAGE_LINES ? (
           <LogOutput text={content} />
         ) : (
-          <CodeSnippet code={content} language={language} />
+          <CodeSnippet code={content} language={language} wrap />
         )
       ) : null}
 
@@ -266,13 +266,14 @@ export const ToolResultPanel = memo(function ToolResultPanel({
           <CodeSnippet
             code={shellCommand}
             language={item.toolName === 'powershell' ? 'powershell' : 'bash'}
+            wrap
           />
         )
       ) : null}
 
       {visibleResult && item.status !== 'error' && !suppressResult ? (
         item.toolName === 'read' && visibleResultLines <= LOG_PAGE_LINES ? (
-          <CodeSnippet code={visibleResult} language={language} />
+          <CodeSnippet code={visibleResult} language={language} wrap />
         ) : item.toolName === 'subagent' ? (
           <div className="tool__plan">
             <Markdown>{visibleResult}</Markdown>

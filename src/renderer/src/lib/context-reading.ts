@@ -177,6 +177,58 @@ export function estimateContextBreakdown(
   }
 }
 
+export type ContextShareKind = 'system' | 'tools' | 'messages'
+
+export interface ContextShare {
+  kind: ContextShareKind
+  /** The row's token count, as the legend prints it. */
+  tokens: number
+  /** The part of the bar's filled width this row paints, 0–1. */
+  share: number
+}
+
+/**
+ * The context split as shares of the bar's filled width.
+ *
+ * The panel draws one bar: its filled part is the reading against the window,
+ * and inside that fill each category takes its part of the reading. The shares
+ * therefore divide by the reading itself, not by the sum of the rows, so a
+ * split that describes only the prompt scaffolding (no conversation row) leaves
+ * the rest of the fill unpainted instead of stretching two categories across a
+ * reading they do not explain — the fill's own ink shows in that leftover. A
+ * stale split that adds up to more than the reading divides by its own sum so
+ * the fill is never overflowed. A row with no reading is unknown, not zero, and
+ * stays out of the bar rather than painting a segment that claims it is empty.
+ */
+export function contextShares(
+  breakdown: ContextBreakdown | undefined,
+  readingTokens?: number | null
+): ContextShare[] {
+  if (!breakdown) return []
+  const rows: Array<{ kind: ContextShareKind; tokens: number | null }> = [
+    { kind: 'system', tokens: breakdown.systemPrompt },
+    { kind: 'tools', tokens: breakdown.toolDefinitions },
+    { kind: 'messages', tokens: breakdown.conversationMessages }
+  ]
+  let total = 0
+  for (const row of rows) {
+    if (typeof row.tokens === 'number' && Number.isFinite(row.tokens) && row.tokens > 0) {
+      total += row.tokens
+    }
+  }
+  if (total <= 0) return []
+  const base =
+    typeof readingTokens === 'number' && Number.isFinite(readingTokens) && readingTokens > total
+      ? readingTokens
+      : total
+  const shares: ContextShare[] = []
+  for (const row of rows) {
+    if (typeof row.tokens !== 'number' || !Number.isFinite(row.tokens) || row.tokens <= 0) continue
+    shares.push({ kind: row.kind, tokens: row.tokens, share: row.tokens / base })
+  }
+  return shares
+}
+
 /**
  * Print the rows against the reading on screen.
  *

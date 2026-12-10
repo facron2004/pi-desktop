@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { CircleHelp } from 'lucide-react'
+import { ChevronDown, CircleHelp } from 'lucide-react'
 import type { AggregatedUsageStats, DailyUsageStat, ModelUsageStat } from '@shared/types'
 import { formatCost, formatTokens, formatUsageTokens } from '../../lib/format'
 import { useT } from '../../lib/i18n'
 import { dateTimeFormat, formatNumber } from '../../lib/intl'
+import { errorTextOr } from '../../lib/ipc-error'
+import { usageCacheHitPercent, usageDayHitRate, usageLevelScale } from '../../lib/usage-heatmap'
 import { useAppStore } from '../../store/useAppStore'
 import { Switch } from '../Switch'
 import { PageIntro, SettingsGroup, SettingsSelect } from './SettingsShared'
 
 /**
- * A help mark with the app's own bubble. The usage page is read for numbers, and
- * the native title tooltip is both slower and the one chrome the user asked not
- * to see here.
+ * A help mark with the app's own bubble. The usage page is read for numbers,
+ * and the native title tooltip is both slower and the one chrome the user asked
+ * not to see here. The bubble itself is the app's inverted tooltip sheet.
  */
 function UsageHint({ text }: { text: string }) {
   const t = useT()
@@ -67,32 +69,20 @@ function UsageHint({ text }: { text: string }) {
 }
 
 /**
- * Ten months of days at 10px squares fill the settings column: the cell is
- * capped at 10px and the grid takes whatever width those columns need. The
- * cells never stretch, so a wider window shows more days instead of bigger
- * blocks.
+ * A year of days. The main process already buckets 365 of them, so the calendar
+ * shows the whole reading instead of the newest ten months of it; the grid takes
+ * the page's width and the cell is capped at 12px, so a wider window breathes
+ * instead of growing the squares.
  */
-const HEATMAP_DAYS = 300
+const HEATMAP_DAYS = 365
 
-/**
- * A round scale for the model chart. The bars are read against the side axis,
- * so its top and ticks have to land on readable token values instead of on the
- * tallest bar's exact count.
- */
-function usageAxis(max: number): { max: number; ticks: number[] } {
-  const target = max > 0 ? max : 1
-  const rough = target / 4
-  const magnitude = 10 ** Math.floor(Math.log10(rough))
-  const residual = rough / magnitude
-  const step = Math.max(
-    1,
-    (residual <= 1 ? 1 : residual <= 2 ? 2 : residual <= 2.5 ? 2.5 : residual <= 5 ? 5 : 10) *
-      magnitude
-  )
-  const top = Math.ceil(target / step) * step
-  const ticks: number[] = []
-  for (let value = 0; value <= top + step / 2; value += step) ticks.push(value)
-  return { max: top, ticks }
+/** Rows the model list shows before it asks to unfold the rest. */
+const MODEL_PREVIEW_COUNT = 8
+
+/** `2026-12-10` as a local calendar day, never as a UTC instant. */
+function dayOfKey(key: string): Date {
+  const [year, month, day] = key.split('-').map(Number)
+  return new Date(year, (month ?? 1) - 1, day ?? 1)
 }
 
 export function UsageSettings() {
@@ -109,20 +99,21 @@ export function UsageSettings() {
   const [savingAutoCompaction, setSavingAutoCompaction] = useState(false)
   const [savingAutoRetry, setSavingAutoRetry] = useState(false)
   const [selectedPeriod, setSelectedPeriod] = useState<'today' | 'week' | 'month' | 'allTime'>('today')
+  const [showAllModels, setShowAllModels] = useState(false)
   const [hoveredDay, setHoveredDay] = useState<{
     day: DailyUsageStat
     dateLabel: string
     x: number
     y: number
   } | null>(null)
-  // The bar chart's own bubble, anchored above the hovered bar. The native
+  // The bar chart's own bubble, anchored above the hovered row. The native
   // title tooltip is exactly the system chrome this page must not show.
   const [hoveredModel, setHoveredModel] = useState<{
     stat: ModelUsageStat
     share: number
-    series: number
     x: number
     y: number
+    below: boolean
   } | null>(null)
 
   const hasFloatingTip = hoveredDay !== null || hoveredModel !== null
@@ -152,8 +143,7 @@ export function UsageSettings() {
     try {
       await setAutoCompaction(value)
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : 'Could not update setting'
-      showToast(t(message), 'error')
+      showToast(t(errorTextOr(error, 'Could not update setting')), 'error')
     } finally {
       setSavingAutoCompaction(false)
     }
@@ -165,8 +155,7 @@ export function UsageSettings() {
     try {
       await setAutoRetry(value)
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : 'Could not update setting'
-      showToast(t(message), 'error')
+      showToast(t(errorTextOr(error, 'Could not update setting')), 'error')
     } finally {
       setSavingAutoRetry(false)
     }
@@ -180,9 +169,7 @@ export function UsageSettings() {
       setUsageStats(res)
     } catch (err) {
       console.error('Failed to load usage stats:', err)
-      setLoadError(
-        err instanceof Error && err.message ? err.message : 'Could not load usage statistics'
-      )
+      setLoadError(errorTextOr(err, 'Could not load usage statistics'))
     } finally {
       setLoading(false)
     }
@@ -204,11 +191,9 @@ export function UsageSettings() {
   const activeMsgs = activeData?.messageCount ?? 0
   const activeRequests = activeMsgs
   const activeCacheRead = activeTokens?.cacheRead ?? 0
-  const cacheHitRate = (cacheRead: number | undefined, input: number | undefined): number => {
-    const denominator = (cacheRead ?? 0) + (input ?? 0)
-    return denominator > 0 ? Math.round(((cacheRead ?? 0) / denominator) * 1000) / 10 : 0
-  }
-  const activeCacheHitRate = cacheHitRate(activeTokens?.cacheRead, activeTokens?.input)
+  const activeCacheHitRate =
+    usageCacheHitPercent(activeTokens?.cacheRead, activeTokens?.input) ?? 0
+
   const heatmap = useMemo(() => {
     const locale = settings.language === 'zh-CN' ? 'zh-CN' : 'en'
     const now = new Date()
@@ -266,12 +251,11 @@ export function UsageSettings() {
       }
     }
 
-    const maxTokens = Math.max(0, ...cells.map((cell) => cell.day.totalTokens))
-    for (const cell of cells) {
-      cell.level = cell.day.totalTokens === 0 || maxTokens === 0
-        ? 0
-        : Math.max(1, Math.ceil((cell.day.totalTokens / maxTokens) * 4))
-    }
+    // The scale is a ranking of the days that were used, not a fraction of the
+    // busiest one: one enormous day used to flatten every other day into the
+    // palest step. `usageLevelScale` owns the arithmetic and is unit-tested.
+    const levelOf = usageLevelScale(cells.map((cell) => cell.day.totalTokens))
+    for (const cell of cells) cell.level = levelOf(cell.day.totalTokens)
 
     const weekdays = Array.from({ length: 7 }, (_, day) => {
       const date = new Date(2024, 0, 1 + day)
@@ -317,15 +301,23 @@ export function UsageSettings() {
     { key: 'cache-hit', label: t('Cache hit'), value: formatUsageTokens(activeCacheRead) }
   ]
 
-  // The bars scale against a round axis, so the side ticks are readable and
-  // the tallest bar still answers "roughly how much" without a printed number.
-  const modelPeak = Math.max(1, ...(usageStats?.byModel ?? []).map((model) => model.totalTokens))
-  const modelAxis = usageAxis(modelPeak)
-  // The share is the share of every token ever billed.
+  const models = usageStats?.byModel ?? []
+  // Every bar is scaled against the busiest model, so the row's length answers
+  // "how much of the leader" and the printed share answers "how much of all".
+  const modelPeak = Math.max(1, ...models.map((model) => model.totalTokens))
   const modelTotal = usageStats?.allTime.tokens.totalTokens || 1
+  const visibleModels = showAllModels ? models : models.slice(0, MODEL_PREVIEW_COUNT)
+  const recentDays = usageStats ? [...usageStats.recentDays].reverse() : []
+  const recentPeak = Math.max(1, ...recentDays.map((day) => day.totalTokens))
+  const tableDayFormatter = dateTimeFormat(heatmap.locale, 'usage-table-day', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric'
+  })
+  const tableDay = (key: string): string => tableDayFormatter.format(dayOfKey(key))
 
   return (
-    <div className="settings-page">
+    <div className="settings-page settings-page--wide usage-page">
       <PageIntro
         description={t('Global token consumption statistics and conversation activity across time horizons.')}
       />
@@ -350,9 +342,15 @@ export function UsageSettings() {
           style={{ '--usage-week-count': heatmap.weekCount } as CSSProperties}
         >
           <div className="usage-heatmap__summary">
-            <span>{t('Past 10 months')}</span>
-            <span>
-              {heatmap.activeDays} {t('Active days')} · {formatTokens(heatmap.rangeTokens)} {t('Total tokens')}
+            <span>{t('Past 12 months')}</span>
+            <span className="usage-heatmap__totals">
+              <strong>{heatmap.activeDays}</strong>
+              <span>{t('Active days')}</span>
+              <span className="usage-heatmap__totals-sep" aria-hidden="true">
+                ·
+              </span>
+              <strong>{formatTokens(heatmap.rangeTokens)}</strong>
+              <span>{t('Total tokens')}</span>
             </span>
           </div>
           <div className="usage-heatmap__viewport">
@@ -384,7 +382,7 @@ export function UsageSettings() {
                 >
                   {heatmap.cells.map(({ date, day, week, weekday, level }) => {
                     const dateLabel = heatmap.fullDateFormatter.format(date)
-                    const description = `${dateLabel} · ${t('Total tokens')}: ${formatNumber(day.totalTokens, heatmap.locale)} · ${t('Cache hit rate')}: ${cacheHitRate(day.cacheRead, day.input).toFixed(1)}%`
+                    const description = `${dateLabel} · ${t('Total tokens')}: ${formatNumber(day.totalTokens, heatmap.locale)} · ${t('Cache hit rate')}: ${usageDayHitRate(day.cacheRead, day.input)}`
                     return (
                       <span
                         key={day.date}
@@ -397,8 +395,11 @@ export function UsageSettings() {
                           setHoveredDay({
                             day,
                             dateLabel,
-                            x: Math.min(rect.right + 10, window.innerWidth - 200),
-                            y: Math.min(rect.top + rect.height / 2, window.innerHeight - 96)
+                            x: Math.min(rect.right + 10, window.innerWidth - 214),
+                            y: Math.min(
+                              Math.max(rect.top + rect.height / 2, 104),
+                              window.innerHeight - 104
+                            )
                           })
                         }}
                         onMouseLeave={() => setHoveredDay(null)}
@@ -450,95 +451,88 @@ export function UsageSettings() {
         </div>
       </SettingsGroup>
 
-      {/* Model distribution: a column per model, read against the round scale
-          on the left instead of a number printed on every bar. Share, turns
-          and cost still ride along on the column's tooltip. */}
+      {/* Model distribution: one ranked row per model. The bar is scaled to the
+          busiest model and the printed share to every token ever billed, so the
+          shape is comparable and the number is exact. Rows are focusable: the
+          chart's per-model detail (turns and cost) is a reading, and a reading
+          must not live only under the pointer. */}
       {usageStats && usageStats.byModel.length > 0 && (
-        <SettingsGroup title={t('Model distribution')}>
-          <div className="usage-model-chart">
-            <div className="usage-model-chart__plot">
-              <div className="usage-model-chart__yaxis" aria-hidden="true">
-                {modelAxis.ticks.map((tick) => (
-                  <span
-                    key={tick}
-                    className="usage-model-chart__tick"
-                    style={{ bottom: `${(tick / modelAxis.max) * 100}%` }}
-                  >
-                    {formatUsageTokens(tick)}
-                  </span>
-                ))}
-              </div>
-              <div className="usage-model-chart__area">
-                <div className="usage-model-chart__grid" aria-hidden="true">
-                  {modelAxis.ticks
-                    .filter((tick) => tick > 0)
-                    .map((tick) => (
-                      <span key={tick} style={{ bottom: `${(tick / modelAxis.max) * 100}%` }} />
-                    ))}
-                </div>
-                <div className="usage-model-chart__columns">
-                  {usageStats.byModel.map((m, index) => {
-                    const share = Math.min(100, (m.totalTokens / modelTotal) * 100)
-                    const labelParts = [
-                      m.model,
-                      `${t('Total tokens')}: ${formatUsageTokens(m.totalTokens)}`,
-                      `${t('Share')}: ${share.toFixed(1)}%`,
-                      `${t('Turns')}: ${m.messageCount}`,
-                      ...(m.cost > 0 ? [`${t('Cost')}: ${formatCost(m.cost)}`] : [])
-                    ]
-                    const showModelTip = (target: HTMLElement) => {
-                      const bar = target.querySelector<HTMLElement>('.usage-model-chart__bar')
-                      const anchor = (bar ?? target).getBoundingClientRect()
-                      setHoveredModel({
-                        stat: m,
-                        share,
-                        series: index % 6,
-                        x: Math.min(
-                          Math.max(anchor.left + anchor.width / 2, 150),
-                          window.innerWidth - 150
-                        ),
-                        // The bubble hangs above the bar; the floor keeps a tall
-                        // bar from pushing it past the top of the window.
-                        y: Math.max(124, anchor.top - 10)
-                      })
-                    }
-                    return (
-                      <div
-                        key={m.model}
-                        className="usage-model-chart__column"
-                        tabIndex={0}
-                        role="img"
-                        aria-label={labelParts.join(' · ')}
-                        onMouseEnter={(event) => showModelTip(event.currentTarget)}
-                        onMouseLeave={() => setHoveredModel(null)}
-                        onFocus={(event) => showModelTip(event.currentTarget)}
-                        onBlur={() => setHoveredModel(null)}
-                      >
-                        <div className="usage-model-chart__bar-area">
-                          <div
-                            className="usage-model-chart__bar"
-                            data-series={index % 6}
-                            style={{
-                              height: `${Math.max(
-                                4,
-                                Math.round((m.totalTokens / modelAxis.max) * 100)
-                              )}%`
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-            <div className="usage-model-chart__xlabels">
-              {usageStats.byModel.map((m) => (
-                <span key={m.model} className="usage-model-chart__xlabel">
-                  {m.model.split('/').pop() ?? m.model}
+        <SettingsGroup
+          title={t('Model distribution')}
+          action={
+            models.length > MODEL_PREVIEW_COUNT ? (
+              <button
+                type="button"
+                className="usage-toggle"
+                aria-expanded={showAllModels}
+                aria-controls="usage-model-list"
+                onClick={() => setShowAllModels((value) => !value)}
+              >
+                <span>
+                  {showAllModels
+                    ? t('Show fewer models')
+                    : t('Show all {count} models').replace('{count}', String(models.length))}
                 </span>
-              ))}
-            </div>
+                <ChevronDown
+                  size={13}
+                  className="usage-toggle__chevron"
+                  data-open={showAllModels ? 'true' : undefined}
+                  aria-hidden="true"
+                />
+              </button>
+            ) : undefined
+          }
+        >
+          <div className="usage-model-list" id="usage-model-list">
+            {visibleModels.map((m) => {
+              const share = Math.min(100, (m.totalTokens / modelTotal) * 100)
+              const width = Math.max(m.totalTokens > 0 ? 2 : 0, (m.totalTokens / modelPeak) * 100)
+              const labelParts = [
+                m.model,
+                `${t('Total tokens')}: ${formatUsageTokens(m.totalTokens)}`,
+                `${t('Share')}: ${share.toFixed(1)}%`,
+                `${t('Turns')}: ${m.messageCount}`,
+                ...(m.cost > 0 ? [`${t('Cost')}: ${formatCost(m.cost)}`] : [])
+              ]
+              const showModelTip = (target: HTMLElement) => {
+                const rect = target.getBoundingClientRect()
+                // The bubble hangs above the row, but a row high on the page —
+                // the first one after the group is scrolled to the top — has no
+                // room up there, and above the shell is off-screen. Flip it
+                // below that row instead; a row near the bottom keeps it above.
+                const below = rect.top < 232 && window.innerHeight - rect.bottom > 232
+                setHoveredModel({
+                  stat: m,
+                  share,
+                  x: Math.min(
+                    Math.max(rect.left + rect.width / 2, 150),
+                    window.innerWidth - 150
+                  ),
+                  y: below ? rect.bottom + 8 : Math.max(124, rect.top - 8),
+                  below
+                })
+              }
+              return (
+                <div
+                  key={m.model}
+                  className="usage-model-row"
+                  tabIndex={0}
+                  role="img"
+                  aria-label={labelParts.join(' · ')}
+                  onMouseEnter={(event) => showModelTip(event.currentTarget)}
+                  onMouseLeave={() => setHoveredModel(null)}
+                  onFocus={(event) => showModelTip(event.currentTarget)}
+                  onBlur={() => setHoveredModel(null)}
+                >
+                  <span className="usage-model-row__name">{m.model.split('/').pop() ?? m.model}</span>
+                  <span className="usage-model-row__track" aria-hidden="true">
+                    <span className="usage-model-row__fill" style={{ width: `${width}%` }} />
+                  </span>
+                  <span className="usage-model-row__value">{formatUsageTokens(m.totalTokens)}</span>
+                  <span className="usage-model-row__share">{share.toFixed(1)}%</span>
+                </div>
+              )
+            })}
           </div>
         </SettingsGroup>
       )}
@@ -550,9 +544,9 @@ export function UsageSettings() {
             <thead>
               <tr>
                 <th>{t('Date')}</th>
-                <th>{t('Token consumption')}</th>
-                <th>{t('Active conversations')}</th>
-                <th>{t('Message turns')}</th>
+                <th className="usage-days-table__num">{t('Token consumption')}</th>
+                <th className="usage-days-table__num">{t('Active conversations')}</th>
+                <th className="usage-days-table__num">{t('Message turns')}</th>
               </tr>
             </thead>
             <tbody>
@@ -560,14 +554,24 @@ export function UsageSettings() {
                   last day cost, so that row must not sit under six older ones;
                   `recentDays` itself stays in time order, because it is a series
                   (and the heatmap reads it as one) — only the table reverses. */}
-              {[...usageStats.recentDays].reverse().map((d) => (
-                <tr key={d.date}>
-                  <td>{d.date}</td>
-                  <td>{formatTokens(d.totalTokens)}</td>
-                  <td>{d.conversationsCount}</td>
-                  <td>{d.messageCount}</td>
-                </tr>
-              ))}
+              {recentDays.map((d) => {
+                const width = d.totalTokens > 0 ? Math.max(2, (d.totalTokens / recentPeak) * 100) : 0
+                return (
+                  <tr key={d.date}>
+                    <td className="usage-days-table__date">{tableDay(d.date)}</td>
+                    <td className="usage-days-table__num">
+                      <span className="usage-days-table__tokens">
+                        <span className="usage-days-table__value">{formatTokens(d.totalTokens)}</span>
+                        <span className="usage-days-table__bar" aria-hidden="true">
+                          <span style={{ width: `${width}%` }} />
+                        </span>
+                      </span>
+                    </td>
+                    <td className="usage-days-table__num">{d.conversationsCount}</td>
+                    <td className="usage-days-table__num">{d.messageCount}</td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </SettingsGroup>
@@ -615,7 +619,15 @@ export function UsageSettings() {
               </div>
               <div className="usage-heatmap-tooltip__row">
                 <span>{t('Cache hit rate')}</span>
-                <strong>{cacheHitRate(hoveredDay.day.cacheRead, hoveredDay.day.input).toFixed(1)}%</strong>
+                <strong>{usageDayHitRate(hoveredDay.day.cacheRead, hoveredDay.day.input)}</strong>
+              </div>
+              <div className="usage-heatmap-tooltip__row">
+                <span>{t('Conversations')}</span>
+                <strong>{hoveredDay.day.conversationsCount}</strong>
+              </div>
+              <div className="usage-heatmap-tooltip__row">
+                <span>{t('Message turns')}</span>
+                <strong>{hoveredDay.day.messageCount}</strong>
               </div>
             </div>,
             document.body
@@ -627,14 +639,10 @@ export function UsageSettings() {
             <div
               className="usage-model-tooltip"
               role="tooltip"
+              data-placement={hoveredModel.below ? 'below' : 'above'}
               style={{ left: hoveredModel.x, top: hoveredModel.y }}
             >
               <div className="usage-model-tooltip__head">
-                <span
-                  className="usage-model-tooltip__swatch"
-                  data-series={hoveredModel.series}
-                  aria-hidden="true"
-                />
                 <span className="usage-model-tooltip__name">{hoveredModel.stat.model}</span>
               </div>
               <div className="usage-model-tooltip__row">
@@ -662,4 +670,3 @@ export function UsageSettings() {
     </div>
   )
 }
-

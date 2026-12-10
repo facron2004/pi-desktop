@@ -35,6 +35,23 @@ export interface ComposerDraftCommand {
   source: PiCommand['source']
 }
 
+/**
+ * A plugin or skill the reader picked in the marketplace's Use action.
+ *
+ * It is the composer's chip, not its text: the reader types the prompt beside
+ * it, and the send turns the chip into the command that invokes the entry —
+ * or, for a plugin that publishes no command, into a sentence naming it. The
+ * chip is what the card promised, so the composer never opens with a phrase
+ * the reader did not write.
+ */
+export interface ComposerDraftUse {
+  /** The entry's own name, without Pi's `skill:` namespace. */
+  name: string
+  kind: 'plugin' | 'skill'
+  /** The command Pi publishes for this entry, when it publishes one. */
+  command?: ComposerDraftCommand
+}
+
 /** The image generator's controls, kept with the draft that is using them. */
 export interface ComposerImageOptions {
   model: string
@@ -47,6 +64,8 @@ export interface ComposerDraft {
   text: string
   images: ComposerDraftImage[]
   command?: ComposerDraftCommand
+  /** A marketplace entry the message is meant to use, drawn as the box's chip. */
+  use?: ComposerDraftUse
   files?: ComposerDraftFile[]
   pastedRefs?: Record<string, string>
   history?: string[]
@@ -84,7 +103,7 @@ export function composerDraftAfterSend(
 
 export function composerDraftHasContent(draft: ComposerDraft | undefined): boolean {
   return Boolean(draft && (
-    draft.text.trim() || draft.command || draft.images.length > 0 || (draft.files?.length ?? 0) > 0
+    draft.text.trim() || draft.command || draft.use || draft.images.length > 0 || (draft.files?.length ?? 0) > 0
   ))
 }
 
@@ -151,6 +170,21 @@ function strings(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
 }
 
+function persistedCommand(value: unknown): ComposerDraftCommand | undefined {
+  const source = record(value)
+  return source && typeof source.name === 'string' && typeof source.source === 'string'
+    ? { name: source.name, source: source.source as PiCommand['source'] }
+    : undefined
+}
+
+function persistedUse(value: unknown): ComposerDraftUse | undefined {
+  const source = record(value)
+  if (!source || typeof source.name !== 'string') return undefined
+  if (source.kind !== 'plugin' && source.kind !== 'skill') return undefined
+  const command = persistedCommand(source.command)
+  return { name: source.name, kind: source.kind, ...(command ? { command } : {}) }
+}
+
 function persistedDraft(value: unknown): ComposerDraft | undefined {
   const source = record(value)
   if (!source || typeof source.text !== 'string') return undefined
@@ -184,10 +218,8 @@ function persistedDraft(value: unknown): ComposerDraft | undefined {
   const pastedRefs = pastedSource
     ? Object.fromEntries(Object.entries(pastedSource).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
     : undefined
-  const commandSource = record(source.command)
-  const command = commandSource && typeof commandSource.name === 'string' && typeof commandSource.source === 'string'
-    ? { name: commandSource.name, source: commandSource.source as PiCommand['source'] }
-    : undefined
+  const command = persistedCommand(source.command)
+  const use = persistedUse(source.use)
   const imageSource = record(source.image)
   const image = imageSource &&
     typeof imageSource.model === 'string' &&
@@ -205,6 +237,7 @@ function persistedDraft(value: unknown): ComposerDraft | undefined {
     text: source.text,
     images,
     ...(command ? { command } : {}),
+    ...(use ? { use } : {}),
     ...(files ? { files } : {}),
     ...(pastedRefs ? { pastedRefs } : {}),
     ...(strings(source.history) ? { history: strings(source.history) } : {}),

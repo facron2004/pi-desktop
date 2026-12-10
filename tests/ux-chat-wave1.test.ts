@@ -121,6 +121,63 @@ test('Composer prompt history supports multiline recall and resets on manual edi
   )
 })
 
+test('the swarm mode chip is one borderless chip, and pressing it leaves the mode', () => {
+  const composer = read('src/renderer/src/components/Composer.tsx')
+  const css = read('src/renderer/src/styles/add-menu.css')
+
+  // One chip for every mode. Swarm used to add a bordered two-part box whose
+  // left half opened the Swarm page, so entering a mode put a control of a
+  // different kind in the bar; it is the same `.composer__mode` button now.
+  assert.doesNotMatch(composer, /composer__swarm-mode|composer__swarm-roster/, 'the bordered swarm box came back')
+  assert.doesNotMatch(composer, /onOpenSwarm/, 'the chip opens the Swarm page again')
+  assert.doesNotMatch(css, /\.composer__swarm-mode|\.composer__swarm-roster/, 'swarm chip chrome is back in the stylesheet')
+  assert.match(css, /\.composer__mode\s*\{[^}]*\}/)
+  assert.doesNotMatch(css, /\.composer__mode\s*\{[^}]*border:/, 'the mode chip wears a border')
+
+  // The chip prints the mode's own name, not a sentence about it: `Swarm`,
+  // never `Swarm Mode`.
+  assert.match(composer, /swarm: \{ label: 'Swarm', leave: 'Leave Swarm Mode' \}/)
+  assert.doesNotMatch(composer, /label: 'Swarm Mode'/)
+
+  // The live reading is the label and the colour: `Swarm 2` while workers run,
+  // the danger ink while one failed, and no dot or second control to say it.
+  assert.match(composer, /data-tone=\{[\s\S]{0,200}?swarmPulse\.working > 0[\s\S]{0,80}?'run'/)
+  assert.match(composer, /t\('Swarm \{count\}'\)\.replace\('\{count\}', String\(swarmPulse\.working\)\)/)
+  assert.doesNotMatch(css, /\.composer__mode\[data-tone[^{]*\{[^}]*::before/, 'the swarm chip grew its state dot back')
+  assert.match(css, /\.composer__mode\[data-tone='danger'\]\s*\{[^}]*var\(--status-danger\)/)
+
+  // A press is the way out of the mode, exactly like the goal, plan and
+  // plugin chips; the Swarm page keeps its own doors.
+  assert.match(
+    composer,
+    /className="composer__mode"[\s\S]{0,800}?onClick=\{\(\) => void setScopedAgentMode\('default'\)\}/
+  )
+})
+
+test('Use in the marketplace lands as a chip in the composer, not as invented text', () => {
+  const marketplace = read('src/renderer/src/components/Marketplace.tsx')
+  const composer = read('src/renderer/src/components/Composer.tsx')
+  const store = read('src/renderer/src/store/useAppStore.ts')
+  const drafts = read('src/renderer/src/lib/composer-drafts.ts')
+  const useLib = read('src/renderer/src/lib/composer-use.ts')
+
+  // The card's Use action no longer types a reference into the textarea: it
+  // opens the conversation and hands the entry's chip to the composer.
+  assert.match(marketplace, /attachComposerUse\(use\)/, 'Use still opens a conversation without the chip')
+  assert.doesNotMatch(marketplace, /insertIntoComposer\(reference/, 'Use still types its reference into the box')
+  assert.match(marketplace, /kind: entry\.kind === 'skill' \? 'skill' : 'plugin'/)
+  assert.match(store, /attachComposerUse\(use, sessionKey\)/, 'the chip never reaches a draft')
+  assert.match(useLib, /export function composerUseText/, 'the chip has no send text')
+  assert.match(drafts, /draft\.text\.trim\(\) \|\| draft\.command \|\| draft\.use/, 'a chip alone is an empty draft')
+
+  // The box draws the entry's own name in the capsule a slash command wears,
+  // and Backspace twice takes it away like the command chip.
+  assert.match(composer, /composerUse && UseIcon \? \(/)
+  assert.match(composer, /t\(composerUse\.kind === 'skill' \? 'Skill' : 'Plugin'\)/)
+  assert.match(composer, /composerUseText\(currentDraft\.use, language\)/)
+  assert.match(composer, /\(command \|\| composerUse\) && event\.key === 'Backspace'/)
+})
+
 test('Composer slash/mention popups dismiss cleanly on Escape/Shift+Tab and keep textarea focus on mousedown', () => {
   const composer = read('src/renderer/src/components/Composer.tsx')
   const palette = read('src/renderer/src/components/CommandPalette.tsx')
@@ -283,7 +340,7 @@ test('ARIA menu semantics and tooltips are present on ImageModelPicker, message 
   const userEditBtn = messageItem.match(/<button\b(?:=>|[^>])*?className="ghost-btn ghost-btn--edit"(?:=>|[^>])*?>/)?.[0] ?? ''
   assert.match(userEditBtn, /aria-label=\{t\('Edit message'\)\}/)
   assert.doesNotMatch(userEditBtn, /\btitle=/)
-  assert.match(welcome, /className="thread-error-banner__text" title=\{t\(error\)\}/)
+  assert.match(welcome, /<ThreadErrorBanner[\s\S]{0,200}?message=\{error\}/)
   assert.match(errorNotice, /className="thread-error-banner__text" title=\{t\(message\)\}/)
 })
 

@@ -345,9 +345,13 @@ export const NoticeMessage = memo(function NoticeMessage({ item }: { item: Notic
   const t = useT()
   const Icon = NOTICE_ICONS[item.level]
   return (
-    <div className={item.source === 'retry' ? 'notice notice--retry' : 'notice'} data-level={item.level}>
-      <Icon size={14} className="notice__icon" />
-      <span>{t(item.text)}</span>
+    <div
+      className={item.source === 'retry' ? 'notice notice--retry' : 'notice'}
+      data-level={item.level}
+      title={t(item.text)}
+    >
+      <Icon size={14} className="notice__icon" aria-hidden="true" />
+      <span className="notice__text">{t(item.text)}</span>
     </div>
   )
 })

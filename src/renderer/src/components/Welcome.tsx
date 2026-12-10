@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { CircleAlert, X } from 'lucide-react'
 import { modelsFromProfiles, selectableModels } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
 import { openingLabel, useT } from '../lib/i18n'
 import { ProjectSelector } from './ProjectSelector'
 import { PiLogo } from './PiLogo'
 import { CwdWaitDetail } from './RunStatusRow'
+import { ThreadErrorBanner } from './conversation/ErrorNotice'
 
 /**
  * A new chat: project & branch selectors above the composer.
@@ -91,31 +91,13 @@ export function Welcome({ children }: { children?: ReactNode }) {
         ) : null}
 
         {error ? (
-          <div className="thread-error-banner welcome__error" role="alert">
-            <div className="thread-error-banner__content">
-              <CircleAlert size={16} className="thread-error-banner__icon" />
-              <span className="thread-error-banner__text" title={t(error)}>{t(error)}</span>
-            </div>
-            <div className="thread-error-banner__actions">
-              <button
-                type="button"
-                className="btn btn--sm"
-                disabled={status === 'starting'}
-                onClick={() => void bootstrap()}
-              >
-                {t('Try again')}
-              </button>
-              <button
-                type="button"
-                className="icon-btn thread-error-banner__dismiss"
-                onClick={dismissError}
-                aria-label={t('Dismiss')}
-                title={t('Dismiss')}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          </div>
+          <ThreadErrorBanner
+            className="welcome__error"
+            message={error}
+            onRetry={() => void bootstrap()}
+            retrying={status === 'starting'}
+            onDismiss={dismissError}
+          />
         ) : null}
 
         {!error && status !== 'starting' && catalogLoaded && !providerProbeFailed && !providerProbeHasModels && models.length === 0 ? (

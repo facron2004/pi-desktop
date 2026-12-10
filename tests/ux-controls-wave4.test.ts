@@ -199,7 +199,7 @@ test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and acce
   assert.match(usage, /if \(event\.key !== 'Escape'\) return\s*event\.preventDefault\(\)\s*event\.stopPropagation\(\)/)
   assert.match(
     usage,
-    /className="usage-model-chart__column"[\s\S]{0,160}?tabIndex=\{0\}[\s\S]{0,160}?aria-label=\{labelParts\.join\(' · '\)\}[\s\S]{0,240}?onFocus=/
+    /className="usage-model-row"[\s\S]{0,160}?tabIndex=\{0\}[\s\S]{0,160}?aria-label=\{labelParts\.join\(' · '\)\}[\s\S]{0,240}?onFocus=/
   )
 
   const appearance = read('src/renderer/src/components/settings/AppearanceSettings.tsx')

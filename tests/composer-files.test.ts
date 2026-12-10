@@ -15,11 +15,13 @@ import {
   mentionEmptyLine,
   mergeComposerFiles
 } from '../src/renderer/src/lib/composer-files'
+import { composerUseText } from '../src/renderer/src/lib/composer-use'
 import {
   COMPOSER_DRAFTS_STORAGE_KEY,
   MAX_HISTORY_ONLY_DRAFTS,
   clearedPromotedDraftSnapshot,
   composerDraftAfterSend,
+  composerDraftHasContent,
   draftBelongsToProject,
   forgetLastDraftKey,
   loadComposerDrafts,
@@ -93,6 +95,52 @@ function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> & { values: Map<s
     setItem: (key, value) => { values.set(key, value) }
   }
 }
+
+test('a use chip sends the command it names, or a sentence for a plugin without one', () => {
+  assert.equal(
+    composerUseText({ name: 'pdf', kind: 'skill', command: { name: 'skill:pdf', source: 'skill' } }, 'en'),
+    '/skill:pdf'
+  )
+  assert.equal(
+    composerUseText({ name: 'aurora', kind: 'plugin' }, 'en'),
+    'Use the aurora plugin in this conversation.'
+  )
+  assert.equal(
+    composerUseText({ name: 'aurora', kind: 'skill' }, 'zh-CN'),
+    '在本对话中使用 aurora 技能。'
+  )
+})
+
+test('a use chip is draft content: it survives a snapshot and clears after the send', () => {
+  const storage = memoryStorage()
+  const draft = { text: '', images: [], use: { name: 'aurora', kind: 'plugin' as const } }
+  assert.equal(composerDraftHasContent(draft), true, 'a chip alone is not an empty draft')
+  assert.equal(composerDraftAfterSend(draft, 'prompt', undefined).use, undefined, 'a sent chip came back')
+
+  assert.equal(
+    saveComposerDrafts({ drafts: { 'draft:use': draft }, lastDraftKeys: {} }, storage),
+    'saved'
+  )
+  assert.deepEqual(loadComposerDrafts(storage).drafts['draft:use']?.use, {
+    name: 'aurora',
+    kind: 'plugin'
+  })
+  // A command-carrying chip keeps the command through the round trip.
+  saveComposerDrafts({
+    drafts: {
+      'draft:skill': {
+        text: '',
+        images: [],
+        use: { name: 'pdf', kind: 'skill', command: { name: 'skill:pdf', source: 'skill' } }
+      }
+    },
+    lastDraftKeys: {}
+  }, storage)
+  assert.deepEqual(loadComposerDrafts(storage).drafts['draft:skill']?.use?.command, {
+    name: 'skill:pdf',
+    source: 'skill'
+  })
+})
 
 test('composer drafts survive a snapshot round trip without a transient preview URL', () => {
   const storage = memoryStorage()

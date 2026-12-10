@@ -7,10 +7,13 @@ with the page's actions on the right, a centred search, the catalog's category
 chips, and then two columns of compact card rows — mark, name and description,
 one meta line, an **安装 / Install** button — with an infinite **加载更多** list
 under them. Every card installs through `pi install npm:<package>`; a card that
-is already installed shows **使用… / Use…** instead, and that action leaves the
-shop for a new conversation whose composer already carries the plugin or skill —
-the matching `/skill:name` command when Pi publishes one, otherwise a sentence
-naming it — while pressing the card itself opens a details sheet with the full
+is already installed shows **使用 / Use** instead, and that action leaves the
+shop for a new conversation whose composer wears the plugin or skill as a chip —
+the same capsule a slash command gets, labelled with the entry's own name. A
+send turns the chip into the matching `/skill:name` command when Pi publishes
+one (with the typed prompt as its argument), otherwise into a sentence naming
+the plugin; Backspace twice takes the chip away, and the reader's own draft text
+is never replaced. Pressing the card itself opens a details sheet with the full
 description, metadata, tags and install source. Keeping the
 page to two sections and one search row is deliberate: themes and prompt
 templates are files the agent reads, not packages this page installs, and the

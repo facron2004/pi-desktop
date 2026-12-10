@@ -334,13 +334,6 @@
   gap: var(--sp-3);
 }
 
-.thread-error-banner__actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  flex: 0 0 auto;
-}
-
 /* ---- ExtensionDialog Side Chat Origin Pill ----------------------- */
 
 .modal__context-session--side {

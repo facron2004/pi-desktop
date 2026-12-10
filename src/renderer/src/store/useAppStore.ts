@@ -6,6 +6,7 @@ import {
   GOAL_STATUS_KEY,
   isSideSessionKey,
   MAX_SIDE_CHAT_REFERENCES,
+  MAX_TTFT_MS,
   mintSideDraftKey,
   SIDE_CHAT_TURN_META_ENTRY_TYPE,
   SIDE_DRAFT_PREFIX,
@@ -126,7 +127,7 @@ import {
   pruneComposerDrafts,
   saveComposerDrafts
 } from '../lib/composer-drafts'
-import type { ComposerDraft, ComposerImageOptions, DraftSaveResult } from '../lib/composer-drafts'
+import type { ComposerDraft, ComposerDraftUse, ComposerImageOptions, DraftSaveResult } from '../lib/composer-drafts'
 import { FONT_STACK_PROPERTIES, uiFontStack } from '../lib/ui-font'
 
 export { listPendingUiSessions, type PendingUiSession }
@@ -134,6 +135,7 @@ export type {
   ComposerDraft,
   ComposerDraftCommand,
   ComposerDraftImage,
+  ComposerDraftUse,
   ComposerImageOptions
 } from '../lib/composer-drafts'
 export type { ComposerDraftFile } from '../lib/composer-files'
@@ -208,8 +210,17 @@ export interface RunState {
   startedAt?: number
   /** Monotonic start time for duration calculations. */
   startedMonotonicAt?: number
-  /** Run-start to first-text TTFT measured in Pi's process. */
+  /**
+   * Provider request start to first visible text, in milliseconds.
+   *
+   * Prefer the sample Pi's process published (`extension`): it is measured
+   * beside the wire. The renderer's own reading (`renderer`, from `turn_start`
+   * to the first text delta) is the fallback for a process that never sent
+   * one; it is replaced when the source sample arrives and persisted at settle
+   * if it is still the only reading.
+   */
   ttftMs?: number
+  ttftSource?: 'extension' | 'renderer'
   /** First content token of the current model request, observed by the client. */
   firstTokenAt?: number
   lastTokenAt?: number
@@ -1282,6 +1293,11 @@ export interface AppStore {
   clearComposerText: (sessionKey?: string) => void
   /** Append text to the composer and focus it. */
   insertIntoComposer: (text: string, mode?: 'append' | 'replace', sessionKey?: string) => void
+  /**
+   * Put a plugin or skill chip in the composer of the conversation on screen,
+   * so the reader's next prompt is sent with that entry.
+   */
+  attachComposerUse: (use: ComposerDraftUse, sessionKey?: string) => void
   refreshForkTargets: (sessionKey?: string) => Promise<void>
   /** Start a new branch that keeps the history before `entryId`. */
   /** Fork into a new conversation; false when the fork was refused or cancelled. */
@@ -2572,6 +2588,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       const empty =
         !nextDraft.text &&
         !nextDraft.command &&
+        !nextDraft.use &&
         !nextDraft.image &&
         nextDraft.images.length === 0 &&
         (nextDraft.files?.length ?? 0) === 0 &&
@@ -7006,6 +7023,22 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     })
   },
 
+  attachComposerUse(use, sessionKey) {
+    const rawTarget = (sessionKey ?? viewKeyOf(get())).trim()
+    const targetKey = rawTarget ? threadKey(rawTarget) : ''
+    if (!targetKey) return
+    // One chip leads the box: a use reference takes the place a slash command
+    // would hold there, and using an entry is a chat prompt, not an image
+    // prompt. The reader's own text is left untouched. `updateDraft` is the
+    // writer so the promoted-draft mirror and the snapshot see it too.
+    get().updateDraft(targetKey, (previous) => ({
+      ...previous,
+      command: undefined,
+      image: undefined,
+      use
+    }))
+  },
+
   async duplicateSession() {
     if (get().isStreaming) {
       get().showToast('Wait for the current turn to finish before duplicating', 'warning')
@@ -9280,6 +9313,13 @@ function handleEvent(
             : undefined
       const timingKey = owner ? threadKey(owner) : viewKeyOf(state)
       toolStarts.delete(timingKey)
+      // Pi's process persists a sample the moment it sends one; the client's
+      // fallback lives only in the run, so the settle is the last moment it
+      // can be kept. Its reading describes the provider request, not the
+      // run's outcome, so an aborted run's sample is still a real latency.
+      if (state.run.ttftSource === 'renderer' && state.run.ttftMs !== undefined && state.run.runId) {
+        recordTtftDuration(timingKey, state.run.runId, state.run.ttftMs)
+      }
       // Model durations are recorded only when the assistant message ends.
       // Settling without that event means the response was interrupted or
       // incomplete, so its wait time must not become a model-time sample.
@@ -9825,9 +9865,21 @@ function handleEvent(
         const needsFirstToken = contentDelta && currentState.run.firstTokenAt === undefined
         const needsWindowStart = generatingDelta && currentState.run.messageGenerationStartedAt === undefined
         const needsPhase = textDelta && currentState.run.phase !== phaseFor(currentState, 'generating')
-        if (needsFirstToken || needsWindowStart || needsPhase) {
+        // The same boundary Pi's process samples (request start → first
+        // visible text), read by the client. It is only a fallback: the
+        // extension's status replaces it when it arrives, and a process that
+        // never loads the extension still gets a reading.
+        const needsTtft =
+          textDelta &&
+          currentState.run.ttftMs === undefined &&
+          currentState.run.modelTurnStartedAt !== undefined
+        if (needsFirstToken || needsWindowStart || needsPhase || needsTtft) {
           const now = Date.now()
           const monotonic = monotonicNow()
+          const rendererTtft =
+            needsTtft && currentState.run.modelTurnStartedAt !== undefined
+              ? Math.max(0, monotonic - currentState.run.modelTurnStartedAt)
+              : undefined
           set((state) => ({
             run: {
               ...state.run,
@@ -9835,6 +9887,11 @@ function handleEvent(
               settled: false,
               ...(needsFirstToken
                 ? { firstTokenAt: now }
+                : {}),
+              // A stalled request is not a latency reading, and neither
+              // reader keeps one.
+              ...(rendererTtft !== undefined && rendererTtft <= MAX_TTFT_MS
+                ? { ttftMs: rendererTtft, ttftSource: 'renderer' as const }
                 : {}),
               // The start of this answer's generation window. It stays until
               // the block ends, so TPS never counts a tool gap.
@@ -10013,10 +10070,14 @@ function handleExtensionUi(
         try { sample = JSON.parse(request.statusText ?? '') } catch { break }
         const ttftMs = sample?.ttftMs
         const state = get()
+        // One source sample per run. The renderer's fallback is not a source
+        // sample: it stands in only until this arrives, so it may be replaced
+        // (and it was never persisted before that).
         if (typeof ttftMs !== 'number' || !Number.isFinite(ttftMs) || ttftMs < 0 ||
-            state.run.settled || !state.run.runId || state.run.ttftMs !== undefined) break
+            state.run.settled || !state.run.runId ||
+            (state.run.ttftMs !== undefined && state.run.ttftSource !== 'renderer')) break
         recordTtftDuration(owner ? threadKey(owner) : viewKeyOf(state), state.run.runId, ttftMs)
-        set((current) => ({ run: { ...current.run, ttftMs } }))
+        set((current) => ({ run: { ...current.run, ttftMs, ttftSource: 'extension' } }))
         break
       }
       if (key === SUBAGENT_EDITOR_CANCEL_STATUS_KEY) {

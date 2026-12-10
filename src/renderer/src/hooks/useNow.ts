@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 /**
  * A clock a surface can re-render against.
@@ -14,10 +14,21 @@ import { useEffect, useState } from 'react'
  * again, because a hidden window's timers are throttled and a laptop that
  * slept for an hour would otherwise show the readings from before the sleep.
  */
-export function useNow(intervalMs = 30_000): number {
+export function useNow(intervalMs = 30_000, active = true): number {
   const [now, setNow] = useState(() => Date.now())
+  const wasActive = useRef(false)
   useEffect(() => {
+    // A surface with nothing left to watch stops the clock: the task rail's
+    // live elapsed time is a reason to tick, an empty list is not. Coming back
+    // to life reads the clock at once instead of waiting out the first
+    // interval; a first mount already read it in the state initializer.
+    if (!active) {
+      wasActive.current = false
+      return
+    }
     const tick = () => setNow(Date.now())
+    if (wasActive.current) tick()
+    wasActive.current = true
     const timer = window.setInterval(tick, intervalMs)
     const onVisibility = () => {
       if (document.visibilityState === 'visible') tick()
@@ -27,6 +38,6 @@ export function useNow(intervalMs = 30_000): number {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [intervalMs])
+  }, [intervalMs, active])
   return now
 }

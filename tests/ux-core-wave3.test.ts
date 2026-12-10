@@ -234,6 +234,39 @@ test('#79-6: DiffView single-row unified nav, unique blockKey, InspectorPanel ke
   assert.match(viewerCss, /\.viewer\[data-wrap='true'\] \.viewer__code \.line \{[\s\S]{0,160}?padding-left: 5\.2em;/)
 })
 
+test('#79-8: a tool card\'s code wraps, and the gutter never covers the code', () => {
+  const snippet = read('src/renderer/src/components/CodeSnippet.tsx')
+  assert.match(snippet, /wrap\?: boolean/)
+  assert.match(snippet, /snippet--wrap/)
+  // The newline sits between the lines and not inside one, so a wrapped
+  // block can lay the lines out as rows.
+  assert.match(snippet, /<span className="line">\{text\}<\/span>/)
+
+  const panel = read('src/renderer/src/components/conversation/ToolResultPanel.tsx')
+  assert.match(panel, /<CodeSnippet[\s\S]{0,80}?code=\{shellCommand\}[\s\S]{0,160}?wrap/)
+  assert.match(panel, /<CodeSnippet code=\{visibleResult\} language=\{language\} wrap \/>/)
+
+  const inspector = read('src/renderer/src/components/InspectorPanel.tsx')
+  assert.match(
+    inspector,
+    /<CodeSnippet code=\{selectedContent\} language=\{languageOf\(selectedName\)\} wrap \/>/
+  )
+
+  // The file viewer keeps its own wrap toggle: it is a wide surface, and
+  // there the line keeps its shape.
+  const viewer = read('src/renderer/src/components/FileViewer.tsx')
+  assert.match(
+    viewer,
+    /<CodeSnippet\s+code=\{content\.content\}[\s\S]{0,200}?revealLine=\{revealThrough\}\s*\/>/
+  )
+
+  const globalCss = read('src/renderer/src/styles/global.css')
+  assert.match(globalCss, /\.snippet--wrap \.line \{[\s\S]{0,240}?padding-left: 5\.2em;/)
+  assert.match(globalCss, /\.snippet--wrap \.line \{[\s\S]{0,240}?white-space: pre-wrap;/)
+  assert.match(globalCss, /\.snippet--wrap \.line::before \{[\s\S]{0,120}?position: absolute;/)
+  assert.match(globalCss, /\.snippet--wrap pre\.shiki code,[\s\S]{0,320}?white-space: normal;/)
+})
+
 test('#79-7: LogOutput tail slicing, ToolResultPanel single truncation & question guard, and CopyButton hygiene', () => {
   const log = Array.from({ length: 500 }, (_, i) => `line-${i + 1}`).join('\n') + '\n'
   const tail = sliceLogTail(log, 200, 500)

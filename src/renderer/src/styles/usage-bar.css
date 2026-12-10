@@ -1,8 +1,26 @@
 /* The compact usage reading centred under the composer: turn/step counts and
    generation speed, token usage and cache hit rate, then the context ring. */
 
-.usage-bar {
+/* The bar and the line it leaves before the first reading share one height, so
+   the placeholder and the bar it stands in for are the same box. */
+.usage-bar,
+.usage-placeholder {
   --usage-control-height: calc(18px * var(--font-scale, 1));
+}
+
+/* The line a conversation's first answer will fill. A turn waiting for its
+   first token used to sit on the window's floor and jump up by this line's
+   height the moment the usage bar appeared; the conversation now holds the
+   line from the moment it has a prompt, and the bar takes the placeholder's
+   place without moving the composer. A chat with nothing sent renders no
+   placeholder and keeps its box on the floor. */
+.usage-placeholder {
+  width: 0;
+  min-height: var(--usage-control-height);
+  margin: var(--sp-2) auto;
+}
+
+.usage-bar {
   display: flex;
   align-items: center;
   justify-content: center;

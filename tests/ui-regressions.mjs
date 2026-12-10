@@ -1066,6 +1066,22 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(bannerText.getBoundingClientRect().height <= Number.parseFloat(getComputedStyle(bannerText).lineHeight) * 2 + 1,
     'The thread error banner painted more than two lines')
   check(bannerText.getAttribute('title') === longError, 'The clamped banner lost its full text')
+  // A failure is a margin rule, not a card: no fill, a 2px danger gutter, no
+  // radius, and the message stays in reading ink.
+  const bannerPaint = getComputedStyle(errorBanner)
+  check(bannerPaint.backgroundColor === 'rgba(0, 0, 0, 0)', 'The thread error banner still paints a fill')
+  check(Number.parseFloat(bannerPaint.borderLeftWidth) === 2, 'The thread error banner lost its 2px rule')
+  check(bannerPaint.borderTopLeftRadius === '0px', 'The thread error banner kept a card radius')
+  const bannerIcon = errorBanner.querySelector('.thread-error-banner__icon')
+  check(Boolean(bannerIcon), 'The thread error banner lost its non-color mark')
+  check(bannerIcon?.getAttribute('aria-hidden') === 'true', 'The banner mark is not decorative')
+  check(getComputedStyle(bannerText).color !== bannerPaint.borderLeftColor,
+    'The banner message still wears the danger ink')
+  const bannerRetry = errorBanner.querySelector('.thread-error-banner__retry')
+  if (bannerRetry) {
+    check(getComputedStyle(bannerRetry).backgroundColor === 'rgba(0, 0, 0, 0)',
+      'Try again still reads as a filled button')
+  }
   store.getState().dismissSessionError()
   await until(() => !document.querySelector('.thread-error-banner'), 'The thread error banner did not clear')
   passed.push('an error is a two-line flag: clamped, and carrying no actions')
@@ -1078,19 +1094,81 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     await until(() => railSection('Background tasks')?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command,
       'The quiet shell command did not appear by name while running')
     check(Date.now() - liveCommand.startedAt >= 2000, 'A shell command appeared during its grace period')
-    // A finished command keeps its row and wears how it ended: the list is the
-    // conversation's record of what it ran, not a live-only feed.
+    // The header counts what is live, and the live row carries an elapsed clock
+    // instead of a dot: the reading says it is still going.
+    const backgroundMeta = () => railSection('Background tasks')?.querySelector('.task-panel__section-meta')?.textContent ?? ''
+    check(backgroundMeta().includes('1 running'), 'The background header does not count the running task')
+    // The row is the li that carries the status; the button inside it is the
+    // disclosure, so the click and the aria attributes live on the button.
+    const liveRow = railSection('Background tasks')?.querySelector(
+      '.task-panel__task[data-status="running"] .task-panel__task-action'
+    )
+    check(Boolean(liveRow), 'The live command is not a running task row')
+    check(Boolean(liveRow.querySelector('.task-panel__task-time')), 'A running task has no elapsed clock')
+    check(!liveRow.querySelector('.task-panel__dot'), 'The retired live dot is back')
+    // The status is one traffic-light lamp: amber while it runs, green once it
+    // completed, red on failure, grey when stopped. The token probe resolves
+    // the theme's own colour, so this holds in either theme.
+    const tokenColor = (token) => {
+      const probe = document.createElement('span')
+      probe.style.color = `var(${token})`
+      document.body.append(probe)
+      const value = getComputedStyle(probe).color
+      probe.remove()
+      return value
+    }
+    const signalColor = (node) => {
+      const signal = node?.querySelector('.status-signal')
+      return signal ? getComputedStyle(signal).color : ''
+    }
+    check(Boolean(liveRow.querySelector('.status-signal')), 'A running task has no status signal')
+    check(
+      signalColor(liveRow) === tokenColor('--status-warning'),
+      `A running task is not the amber signal (${signalColor(liveRow)} vs ${tokenColor('--status-warning')})`
+    )
+    // Clicking the row opens the task in the right tool panel: the exact command
+    // under Input and the tool's newest output under Output, with the door back
+    // to the transcript. The rail folds while the panel is open; closing the
+    // panel brings it back.
+    liveRow.click()
+    const taskPage = await until(
+      () => visibleToolPanel()?.querySelector('.tool-panel__body[data-view="task"] .task-run'),
+      'Clicking a background task did not open its page in the tool panel'
+    )
+    check(
+      (taskPage.querySelector('.task-run__command')?.textContent ?? '').includes(backgroundFixture.command),
+      'The task page lost the full command (the input)'
+    )
+    const sectionTitles = [...taskPage.querySelectorAll('.task-run__section-title')].map((node) => node.textContent)
+    check(sectionTitles.join('|') === 'Input|Output', `The task page sections are ${sectionTitles.join('|')}`)
+    check(Boolean(taskPage.querySelector('.task-run__action')), 'The task page cannot open the conversation')
+    check(Boolean(taskPage.querySelector('.status-signal')), 'The task page has no status signal')
+    const hidePanelButton = [...document.querySelectorAll('button')].find(
+      (node) => node.getAttribute('aria-label') === 'Hide tools panel'
+    )
+    check(Boolean(hidePanelButton), 'The tool panel cannot be closed after opening a task')
+    hidePanelButton.click()
+    await until(() => !visibleToolPanel(), 'The tool panel did not close after the task page')
+    await ensureTaskRailOpen()
+    await until(() => railSection('Background tasks'), 'The task rail did not return after the panel closed')
+    // A finished task keeps its row for half a minute and wears how it ended;
+    // the transcript, not this section, is the permanent record.
     const settledRow = await until(() => {
       const row = railSection('Background tasks')?.querySelector('.task-panel__task[data-status="ok"]')
       return row?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command ? row : undefined
     }, 'Finishing the real shell command did not settle its row')
-    check(!settledRow.querySelector('.task-panel__dot'), 'A finished command still wears the live dot')
     check(Boolean(settledRow.querySelector('.task-panel__task-state')), 'A finished command has no state mark')
+    check(Boolean(settledRow.querySelector('.task-panel__task-time')), 'A finished command has no duration')
+    check(
+      signalColor(settledRow) === tokenColor('--status-success'),
+      `A completed task is not the green signal (${signalColor(settledRow)} vs ${tokenColor('--status-success')})`
+    )
+    check(!backgroundMeta().includes('running'), 'The background header still counts a task that finished')
     check(
       store.getState().items.some((item) => item.toolCallId === 'ui-background-command' && item.status === 'ok'),
       'The finished command left the conversation'
     )
-    passed.push('background tasks keep the shell command after it exits, wearing how it ended')
+    passed.push('a background task wears a traffic-light signal, opens its input and output in the tool panel, and keeps its ending for a moment')
     // The section scrolls inside a bounded window instead of growing with the run.
     const commandList = railSection('Background tasks')?.querySelector('.task-panel__list--commands')
     check(Boolean(commandList), 'The background list is not the bounded one')
@@ -1703,6 +1781,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(noticeText.getBoundingClientRect().height <= Number.parseFloat(getComputedStyle(noticeText).lineHeight) * 2 + 1,
     'The error notice painted more than two lines')
   check(longNotice.getAttribute('title') === longProviderError, 'The clamped notice lost its full text')
+  // The reason under a failed answer is the same margin rule as the banner:
+  // full column, no fill, no radius, and reading ink rather than danger ink.
+  const noticePaint = getComputedStyle(longNotice)
+  check(noticePaint.backgroundColor === 'rgba(0, 0, 0, 0)', 'The inline error notice still paints a fill')
+  check(Number.parseFloat(noticePaint.borderLeftWidth) === 2, 'The inline error notice lost its 2px rule')
+  check(Number.parseFloat(noticePaint.borderTopWidth) === 0, 'The inline error notice grew a full frame')
+  check(noticePaint.borderTopLeftRadius === '0px', 'The inline error notice kept a card radius')
+  check(Math.abs(longNotice.getBoundingClientRect().width - streamBody().clientWidth) <= 1,
+    'The inline error notice does not span the reading column')
+  check(getComputedStyle(noticeText).color !== noticePaint.borderLeftColor,
+    'The failure reason still wears the danger ink')
   // Back to the settled stream the next checks read.
   showStream('draft:stream-a')
   await until(() => streamBody().textContent.includes('STREAM_FINAL'), 'The settled stream did not come back')
@@ -1714,7 +1803,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     streamItems[0],
     streamItems[1],
     streamItems[2],
-    { id: 'stream-retry', kind: 'notice', level: 'success', text: 'Retry succeeded',
+    { id: 'stream-retry', kind: 'notice', level: 'error', text: 'Retry succeeded',
       source: 'retry', timestamp: 5, order: 5 },
     { ...streamItems[3], id: 'stream-retry-answer', order: 6,
       blocks: [{ type: 'text', text: 'STREAM_FINAL_AFTER_RETRY' }] }
@@ -1729,6 +1818,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(
     Boolean(retryNotice.compareDocumentPosition(retryAnswer) & Node.DOCUMENT_POSITION_FOLLOWING),
     'The retry notice stayed below the answer that followed it')
+  // A retry notice is a progress line, not a failure row: the failure rule
+  // must not stretch it to the column or put the danger gutter on it. Its
+  // computed display is `flex` because it is a flex item (inline-flex is
+  // blockified), so the honest check is that it still hugs its text.
+  check(
+    getComputedStyle(retryNotice).alignSelf === 'flex-start' &&
+      retryNotice.getBoundingClientRect().width < streamBody().clientWidth - 1,
+    'A retry notice became a full-width failure row'
+  )
   showStream('draft:stream-a')
   // The retry answer's text contains "STREAM_FINAL" too, so the wait has to be
   // for the retry's own copy to be gone, not for that word to appear.
@@ -2076,6 +2174,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(
     document.querySelector('.settings-back')?.textContent?.trim() === 'Back to app',
     'The settings pane has no back control to the app'
+  )
+  // A way back is a link, not a pill: the row may be the hit area, but nothing
+  // painted behind it makes it read as a selected card.
+  const backSurface = getComputedStyle(document.querySelector('.settings-back')).backgroundColor
+  check(
+    backSurface === 'rgba(0, 0, 0, 0)',
+    `The back control paints a surface: ${backSurface}`
   )
   check(
     document.querySelectorAll('.settings-nav__group-label').length >= 4,
@@ -2519,9 +2624,29 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     ...streamItems.slice(0, 2),
     { ...streamItems[2], status: 'error', result: toolError },
     { ...streamItems[3], stopReason: 'error', error: stopReason, blocks: [] }
-  ], { phase: 'idle', turns: 0, settled: true }, { toolCallSummary: true })
+  ], { phase: 'idle', turns: 0, settled: true, durationMs: 3200 }, { toolCallSummary: true })
   const failedRun = await until(() => document.querySelector('.run-outcome[data-outcome="failed"]'), 'The failed run has no summary')
   check(failedRun.getAttribute('aria-expanded') === 'false', 'The failed run did not start folded')
+  // The failed state word is the one alarm even when a duration follows it;
+  // the duration itself stays a quiet meta reading.
+  check(failedRun.hasAttribute('data-has-duration'), 'The failed summary lost its duration reading')
+  const dangerProbe = document.createElement('span')
+  dangerProbe.style.color = 'var(--status-danger)'
+  document.body.appendChild(dangerProbe)
+  const dangerInk = getComputedStyle(dangerProbe).color
+  dangerProbe.remove()
+  // The summary may mount while its run is still settling, and the colour
+  // transition below it runs for 120ms. Read the settled paint, not the first
+  // frame of the transition.
+  let failedInk = ''
+  let failedRunning = null
+  for (let attempt = 0; attempt < 40 && failedInk !== dangerInk; attempt += 1) {
+    failedInk = getComputedStyle(failedRun).color
+    failedRunning = failedRun.getAttribute('data-running')
+    if (failedInk !== dangerInk) await pause(100)
+  }
+  check(failedInk === dangerInk,
+    `The failed summary greys its state word beside a duration (${failedInk} vs ${dangerInk}; running=${failedRunning}; foldable=${failedRun.getAttribute('data-foldable')})`)
   const failureNotice = () => streamBody().querySelector('.notice[data-level="error"]')
   check(failedRun.nextElementSibling === failureNotice() && failureNotice()?.textContent.includes('Model rate limit reached'), 'The run summary lost its rate limit notice')
   check(failureNotice()?.title === stopReason, 'The original provider error is unavailable')
@@ -2838,8 +2963,11 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   store.setState({ git: gitBefore })
   const commandRows = [...railSection('Background tasks').querySelectorAll('.task-panel__task')]
-  check(commandRows.length === 1 && commandRows[0].textContent === 'npm run build',
-    'The background section did not show just the running command name')
+  check(
+    commandRows.length === 1 &&
+      commandRows[0].querySelector('.task-panel__task-label')?.textContent === 'npm run build',
+    'The background section did not show just the running command'
+  )
   const taskRows = [...railSection('Subagents').querySelectorAll('.task-panel__task')]
   check(
     taskRows.map((row) => row.querySelector('.task-panel__task-label')?.textContent).join('|') ===
@@ -2850,12 +2978,27 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     taskRows.map((row) => row.dataset.status).join('|') === 'running|completed|failed',
     'The subagent list lost the task outcomes'
   )
+  // A task row reads left to right: the shell's glyph in its 20px tile, the
+  // command, the traffic signal, then the clock — the same tile the rows below
+  // already wear.
   check(
-    commandRows.every((row) =>
-      row.querySelector('.task-panel__dot').getBoundingClientRect().left >=
-        row.querySelector('.task-panel__task-label').getBoundingClientRect().right
-    ),
-    'A background task row did not put its status at the end of the row'
+    commandRows.every((row) => {
+      const tile = row.querySelector('.task-panel__tile--command')
+      const label = row.querySelector('.task-panel__task-label')
+      const signal = row.querySelector('.status-signal')
+      const time = row.querySelector('.task-panel__task-time')
+      if (!tile || !label || !signal || !time) return false
+      const tileBox = tile.getBoundingClientRect()
+      const signalBox = signal.getBoundingClientRect()
+      return (
+        Math.round(tileBox.width) === 20 &&
+        Math.round(signalBox.width) === 9 &&
+        tileBox.right <= label.getBoundingClientRect().left &&
+        label.getBoundingClientRect().right <= signalBox.left &&
+        signalBox.right <= time.getBoundingClientRect().left
+      )
+    }),
+    'A background task row did not lead with its glyph tile, its signal and its clock'
   )
   // A subagent row wears the same 20px tile a deliverable wears, at the start
   // of the row — its state is the tile's colour, not a dot at the far edge.
@@ -3254,7 +3397,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   runningMark.className = 'session-item__status'
   const unreadMark = document.createElement('span')
   unreadMark.className = 'session-item__dot'
+  const alertMark = document.createElement('span')
+  alertMark.className = 'session-item__alert'
   sessionRows[0].querySelector('.session-item__main').appendChild(runningMark)
+  sessionRows[0].querySelector('.session-item__main').appendChild(alertMark)
   sessionRows[1]?.querySelector('.session-item__main')?.appendChild(unreadMark)
   try {
     const markedColumns = new Set(sessionRows.map(titleColumn))
@@ -3265,6 +3411,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const icon = document.querySelector('.project__icon').getBoundingClientRect()
     const markBox = runningMark.getBoundingClientRect()
     const dotBox = unreadMark.getBoundingClientRect()
+    const alertBox = alertMark.getBoundingClientRect()
     check(
       Math.abs(markBox.x + markBox.width / 2 - (icon.x + icon.width / 2)) <= 1,
       'The running mark is not centred in the project icon column'
@@ -3273,9 +3420,14 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       Math.round(markBox.x) === Math.round(dotBox.x) && Math.round(markBox.width) === Math.round(dotBox.width),
       'The spinner and the dot do not share one slot'
     )
+    check(
+      Math.round(markBox.x) === Math.round(alertBox.x) && Math.round(markBox.width) === Math.round(alertBox.width),
+      'The failure glyph does not share the mark slot'
+    )
   } finally {
     runningMark.remove()
     unreadMark.remove()
+    alertMark.remove()
   }
   passed.push('a conversation mark hangs in the indent without moving the title')
 
@@ -3572,6 +3724,164 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'The readings disappeared when the run settled'
   )
   passed.push('the usage readings stay while a run is live, and the context ring stays with them')
+
+  // The line is held open before its first reading: a turn waiting for its
+  // first token used to sit on the window's floor and jump up by the line's
+  // height the moment the bar appeared. The conversation reserves the line
+  // from the moment it has a prompt, and the bar takes the placeholder's place
+  // without moving the composer.
+  store.setState({
+    items: [{ id: 'usage-wait-u', kind: 'user', text: 'hello', images: [], timestamp: 3, order: 3 }],
+    stats: undefined,
+    isStreaming: true,
+    run: { phase: 'queued', turns: 0, settled: false }
+  })
+  const mainStack = () => document.querySelector('.main__body > .composer-wrap')
+  const waitingSlot = await until(
+    () => mainStack()?.querySelector('.usage-placeholder'),
+    'The usage line did not hold its place while the first answer was pending'
+  )
+  check(waitingSlot.children.length === 0, 'The reserved line is not an empty placeholder')
+  check(
+    !mainStack()?.querySelector('.usage-bar'),
+    'The usage bar rendered before the conversation had an answer'
+  )
+  const waitingComposer = mainStack()?.querySelector('.composer')?.getBoundingClientRect()
+  check(Boolean(waitingComposer), 'The composer is not on screen while the first answer is pending')
+  store.setState({
+    items: [
+      { id: 'usage-wait-u', kind: 'user', text: 'hello', images: [], timestamp: 3, order: 3 },
+      {
+        id: 'usage-wait-a', kind: 'assistant', streaming: false, stopReason: 'stop', timestamp: 4, order: 4,
+        blocks: [{ type: 'text', text: 'done' }],
+        usage: { input: 300, output: 120, cacheRead: 700, cacheWrite: 0, totalTokens: 1120 }
+      }
+    ],
+    stats: {
+      userMessages: 1, assistantMessages: 1, toolCalls: 0, toolResults: 0, totalMessages: 2,
+      tokens: { input: 300, output: 120, cacheRead: 700, cacheWrite: 0, total: 1120 }, cost: 0,
+      contextUsage: { tokens: 18400, contextWindow: 200000, percent: 9 }
+    },
+    isStreaming: false,
+    run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' }
+  })
+  await until(
+    () => mainStack()?.querySelector('.usage-bar'),
+    'The usage bar did not take the reserved line'
+  )
+  const answeredComposer = mainStack()?.querySelector('.composer')?.getBoundingClientRect()
+  check(
+    waitingComposer && answeredComposer && Math.abs(answeredComposer.top - waitingComposer.top) <= 0.5,
+    'The composer moved when the usage bar replaced its placeholder'
+  )
+  check(
+    !mainStack()?.querySelector('.usage-placeholder'),
+    'The placeholder stayed beside the real usage bar'
+  )
+  passed.push('the usage line is reserved before its first reading, so the composer does not move')
+
+  // The context bar is one bar: its filled part is the window reading, and the
+  // fill is split into the category colours the legend names. It used to be a
+  // single accent fill, so the three legend rows were the only place the split
+  // existed. A second composition strip was tried and retired — it repeated the
+  // same reading under itself.
+  const contextFixture = {
+    contextBreakdown: {
+      systemPrompt: 100000,
+      toolDefinitions: 150000,
+      conversationMessages: 250000,
+      source: 'request',
+      total: 500000
+    },
+    stats: {
+      contextUsage: { tokens: 500000, contextWindow: 1000000, percent: 50 }
+    }
+  }
+  store.setState((state) => ({
+    ...contextFixture,
+    stats: { ...state.stats, ...contextFixture.stats }
+  }))
+  document.querySelector('.context-ring').click()
+  await until(() => document.querySelector('.ctx__bar'), 'The context panel did not open')
+  // The panel asks Pi for fresh statistics once on open, and that answer can
+  // land after a re-injection — a warm draft answers with its own empty
+  // session, repainting the bar (and restarting its width transition) while
+  // the check is measuring it. Wait for the read to settle first, then paint
+  // the fixture that this check describes.
+  await pause(600)
+  await until(
+    () => !document.querySelector('.ctx__hint'),
+    'The context panel was still reading Pi statistics',
+    // readSessionStats' own RPC deadline is 20 s; the wait must outlast it.
+    25000
+  )
+  store.setState((state) => ({
+    ...contextFixture,
+    stats: { ...state.stats, ...contextFixture.stats }
+  }))
+  await until(
+    () => document.querySelector('.ctx__percent')?.textContent === '50%',
+    'The context panel did not print the 50% fixture reading'
+  )
+  // The fill's width transition (`--dur-base`) has to finish before it is
+  // measured, or the ratio is read mid-animation.
+  await pause(250)
+  const ctxBar = document.querySelector('.ctx__bar')
+  const ctxFill = ctxBar?.querySelector('.ctx__fill')
+  const barBox = ctxBar?.getBoundingClientRect()
+  const fillBox = ctxFill?.getBoundingClientRect()
+  check(Boolean(barBox && fillBox), 'The context bar lost its fill')
+  check(
+    Math.abs(fillBox.width / barBox.width - 0.5) < 0.01,
+    'The fill no longer measures the reading against the window'
+  )
+  check(!document.querySelector('.ctx__composition'), 'The retired second composition bar is back')
+  const segments = [...ctxFill.querySelectorAll('.ctx__segment')]
+  check(segments.length === 3, `The fill draws ${segments.length} segments, not one per category`)
+  const shares = segments.map((segment) => segment.getBoundingClientRect().width / fillBox.width)
+  const expectedShares = [0.2, 0.3, 0.5]
+  check(
+    shares.every((share, index) => Math.abs(share - expectedShares[index]) < 0.02),
+    `The fill segments do not match the token shares: ${shares.join(', ')}`
+  )
+  const segmentColors = segments.map((segment) => getComputedStyle(segment).backgroundColor)
+  check(new Set(segmentColors).size === 3, `The fill is one colour again: ${segmentColors.join(', ')}`)
+  const swatchColors = [...document.querySelectorAll('.ctx__swatch')].map(
+    (swatch) => getComputedStyle(swatch).backgroundColor
+  )
+  check(
+    segmentColors.every((color, index) => color === swatchColors[index]),
+    'A fill segment does not wear the colour of the legend row it explains'
+  )
+  // A split that describes only the prompt scaffolding must not paint the
+  // unknown remainder as a category: the fill falls back to the gauge's own
+  // ink and draws no segments at all.
+  store.setState((state) => ({
+    contextBreakdown: {
+      systemPrompt: 4000,
+      toolDefinitions: 6000,
+      conversationMessages: null,
+      source: 'request',
+      total: 10000
+    },
+    stats: {
+      ...state.stats,
+      contextUsage: { tokens: 30000, contextWindow: 1000000, percent: 3 }
+    }
+  }))
+  await until(
+    () => document.querySelector('.ctx__percent')?.textContent === '3%',
+    'The context panel did not print the partial-split fixture reading'
+  )
+  await pause(250)
+  const partialFill = document.querySelector('.ctx__fill')
+  check(
+    partialFill && partialFill.querySelectorAll('.ctx__segment').length === 0,
+    'An incomplete split painted the unknown remainder as a category'
+  )
+  document.querySelector('.context-ring').click()
+  await until(() => !document.querySelector('.ctx'), 'The context panel did not close')
+  passed.push('the context bar splits its fill into the legend colours')
 
   // Queued prompts are not a read-only list: while the run keeps going, the
   // reader can take them back to the editor or discard them. A queue that can
@@ -5120,14 +5430,15 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 90 : 84)) {
+  if (passed.length !== (process.platform === 'win32' ? 91 : 85)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 90 on Windows / 84 elsewhere: the Subagents page retired from the side panel
+  // 91 on Windows / 85 elsewhere: the Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
   // is gone and the remaining rail checks above are the same ones. The composer
   // adds one platform-neutral check: the round button is the only stop control.
-  assert.equal(passed.length, process.platform === 'win32' ? 90 : 84)
+  // The context bar adds the one that its fill is split into the legend colours.
+  assert.equal(passed.length, process.platform === 'win32' ? 91 : 85)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

@@ -45,9 +45,31 @@ export function sessionIndicator(input: SessionIndicatorInput): SessionIndicator
 
 export { listPendingUiSessions, type PendingUiSession } from './live-sessions'
 
-/** True when the mark is a dot the reader has to notice. */
-export function isDotIndicator(indicator: SessionIndicator): boolean {
-  return indicator === 'error' || indicator === 'unread'
+/** The drawing a row uses for its one mark. */
+export type SessionMark = 'spinner' | 'alert' | 'dot' | 'badge' | 'none'
+
+/**
+ * Why a failure is an alert glyph and an unread answer a dot.
+ *
+ * The two used to be the same 6px dot in two hues, so the one state a reader
+ * must not miss was the one state told apart by colour alone. The failure now
+ * wears the same `CircleAlert` the conversation banner wears; an unread answer
+ * keeps the accent dot, a running conversation the spinner, and a blocking
+ * question the one pill allowed to shout.
+ */
+export function sessionMark(indicator: SessionIndicator): SessionMark {
+  switch (indicator) {
+    case 'running':
+      return 'spinner'
+    case 'error':
+      return 'alert'
+    case 'unread':
+      return 'dot'
+    case 'needs-input':
+      return 'badge'
+    default:
+      return 'none'
+  }
 }
 
 const INDICATOR_RANK: Record<SessionIndicator, number> = {

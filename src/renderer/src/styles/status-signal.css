@@ -1,0 +1,38 @@
+/* ------------------------------------------------------------------ *
+ * The status signal — one traffic-light lamp.
+ *
+ * A rail row and the task page beside it say the same state with the same
+ * drawing: amber while the work runs, green when it completed, red when it
+ * failed, grey when it was stopped. The parent carries `data-status`.
+ *
+ * The soft ring is the lens, not a pulse: nothing in this app breathes for
+ * its own sake.
+ * ------------------------------------------------------------------ */
+
+.status-signal {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+  color: var(--text-faint);
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 18%, transparent);
+}
+
+[data-status='running'] .status-signal {
+  color: var(--status-warning);
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 28%, transparent);
+}
+
+[data-status='ok'] .status-signal {
+  color: var(--status-success);
+}
+
+[data-status='error'] .status-signal {
+  color: var(--status-danger);
+}
+
+[data-status='aborted'] .status-signal {
+  color: var(--text-faint);
+}

@@ -22,7 +22,7 @@ import { useConversationValue } from '../hooks/useConversationValue'
 import { matchesAnyShortcut } from '../lib/shortcuts'
 import { SearchContext, useSearchQuery } from '../lib/search-context'
 import { JUMP_MAIN_TURN_EVENT, readJumpMainTurnId } from '../lib/side-chat-context'
-import { NoticeMessage, UserMessage } from './MessageItem'
+import { UserMessage } from './MessageItem'
 import { ToolCard, BashCard } from './ToolCard'
 import { ProcessTrail } from './ProcessTrail'
 import { FileChangeSummary } from './FileChangeSummary'
@@ -1867,7 +1867,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
     hasProcess ? 'This run failed. See the execution record for details.' : 'This run failed.'
   )
   const failureDetails = failureNotice ? (
-    <NoticeMessage item={failureNotice} />
+    <ErrorNotice message={t(failureNotice.text)} title={t(failureNotice.text)} />
   ) : assistantErrorText ? (
     <ErrorNotice title={lastAssistant?.error} message={assistantErrorMessage} />
   ) : failed ? (

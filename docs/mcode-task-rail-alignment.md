@@ -38,7 +38,7 @@ MCode's own, read from that package:
 | Row height | 32px (`h-8`) | 22–24px | 32px |
 | Row icons | 20px | 13px | 16px |
 | Changes row | `+N` in success, `−N` in error, right-aligned, tabular | the counts in the section header | the counts on the row, right-aligned |
-| A task row | the name on the left, the state dot on the right | the dot on the left | the dot on the right |
+| A task row | the name on the left, the state dot on the right | the dot on the left | the shell glyph in a 20px tile, the command, a traffic-light signal and its clock |
 | A finished step | a filled disc with the check cut out of it, struck through | a green tinted ring | a filled disc, struck through |
 | Deliverables | a folder tree, 20px per level, caret on the right | a flat list under the workspace name | a flat list of files: one 20px tile plus one name, no folder rows, no indent, no path |
 
@@ -58,8 +58,15 @@ keep their doors: the commit dialog and the history dialog.
 what the app already knows:
 
 - the environment section reads `git` from the store;
-- background tasks show running shell commands after two seconds
-  (`listBackgroundCommands` in `lib/task-panel.ts`). Rows are removed as commands end;
+- background tasks are the shell work that outlived the two-second grace: each
+  running command with its elapsed clock, and each finished one for thirty
+  seconds with its outcome and duration (`listBackgroundCommands` and
+  `visibleBackgroundCommands` in `lib/task-panel.ts`). The row wears one
+  traffic-light lamp (amber running, green completed, red failed, grey stopped)
+  instead of a dot, and clicking it opens the task's input and output in the
+  tool panel's `Task` page, with the door to the transcript. A command that
+  came back sooner never enters the list, and the transcript is the permanent
+  record;
 - subagents show recent dispatched children by title and status. Each row opens
   the child's transcript in the Subagents page;
 - progress is the newest todo list the agent sent with `desktop_todo`

@@ -62,17 +62,23 @@ test('Finding 3: Marketplace opens real GitHub URLs, clears stale tab cards, ign
     'only plugins and skills are sections'
   )
   assert.doesNotMatch(marketplace, /SORT_OPTIONS|mineOnly|setSort\(/, 'the removed sort and Mine controls are back')
-  // An installed entry's action is Use, and it leaves the shop for a
-  // conversation; the card body opens a details sheet.
+  // An installed entry's action is Use (it opens nothing here, so no ellipsis),
+  // and it leaves the shop for a conversation whose composer wears the entry's
+  // chip; the card body opens a details sheet.
   assert.match(
     marketplace,
-    /installed \? `\$\{t\('Use'\)\}…` : t\('Install'\)/,
-    'installed entries must offer Use…'
+    /installed \? t\('Use'\) : t\('Install'\)/,
+    'installed entries must offer Use'
   )
   assert.match(
     marketplace,
-    /insertIntoComposer\(reference, 'replace'\)/,
-    'Use must put the plugin or skill in the new conversation'
+    /attachComposerUse\(use\)/,
+    'Use must hand the plugin or skill to the new conversation as a chip'
+  )
+  assert.doesNotMatch(
+    marketplace,
+    /insertIntoComposer\(reference/,
+    'Use must not type a reference into the box'
   )
   assert.match(
     marketplace,

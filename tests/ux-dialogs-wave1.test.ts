@@ -126,6 +126,12 @@ test('settings is a page of the shell, not a dialog over it', () => {
   assert.match(css, /\.settings-screen \{[^}]*width: 100%;/)
   assert.match(css, /\.settings-pane__top \{[^}]*app-region: drag;/)
   assert.match(css, /\.settings-back \{[^}]*app-region: no-drag;/)
+  // A way back is a link, not a pill: the row is the hit area, but it paints no
+  // surface in any state — a full-width gray bubble read as a selected card —
+  // and hover only lifts the ink.
+  assert.doesNotMatch(css, /\.settings-back \{[^}]*background:/, 'the back row paints a surface')
+  assert.doesNotMatch(css, /\.settings-back:hover \{[^}]*background:/, 'hovering the back row paints a bubble')
+  assert.match(css, /\.settings-back:hover \{\s*color: var\(--text\);/, 'hover does not lift the ink')
   // The pane reads as a preferences window: a way back to the app, the search,
   // then the sections under group headings.
   assert.match(screen, /className="settings-back"[\s\S]{0,200}t\('Back to app'\)/)
@@ -239,8 +245,30 @@ test('RemoteAccessSettings, UpdateResultDialog, CommitDetailDialog, ModelList, a
 
   const archived = read('src/renderer/src/components/ArchivedSessionsSettings.tsx')
   assert.match(archived, /className="archived-group__head"[\s\S]*?aria-expanded=\{open\}[\s\S]*?onClick=\{\(\) => toggle\(group\.key\)\}/)
-  assert.match(archived, /<ChevronDown[\s\S]*?className="archived-group__caret"[\s\S]*?\/>[\s\S]*?<span className="archived-group__name"/)
+  // The heading is a folder, its name, the count against the right edge, and
+  // the fold caret — the shape of a file list, not of a disclosure triangle.
+  assert.match(archived, /<Folder className="archived-group__icon"[\s\S]*?<span className="archived-group__name"/)
   assert.match(archived, /<span className="archived-group__name"[\s\S]*?<\/span>[\s\S]*?<span className="archived-group__count">[\s\S]*?group\.sessions\.length/)
+  assert.match(archived, /<span className="archived-group__count">[\s\S]*?<\/span>[\s\S]*?<ChevronDown[\s\S]*?className="archived-group__caret"/)
+  // The page is a list to search: a search field and two filters, then cards.
+  assert.match(archived, /className="archive-toolbar"[\s\S]*?className="archive-search"/)
+  assert.match(archived, /placeholder=\{t\('Search archived conversations'\)\}/)
+  // The filters wear the settings page's own dropdown, so the open list is the
+  // app's surface rather than the OS one; the label ellipsizes in its box.
+  assert.match(archived, /className="input settings-select archive-filter"[\s\S]*?All projects/)
+  // A filter opens every group, for the same reason the sidebar's search does:
+  // a hit inside a folded group would be invisible.
+  assert.match(archived, /const open = filtering \|\| !collapsed\.has\(group\.key\)/)
+  // An empty filter result offers the way back out.
+  assert.match(archived, /t\('Clear filters'\)[\s\S]{0,80}?onClick=\{clearFilters\}|onClick=\{clearFilters\}[\s\S]{0,80}?t\('Clear filters'\)/)
+  // The search carries the app's clear control (the UA glyph vanishes on the
+  // dark surface), and Escape clears it before the settings page closes.
+  assert.match(archived, /t\('Clear search'\)/)
+  assert.match(archived, /event\.key !== 'Escape' \|\| !query/)
+  assert.match(archived, /className="archived-session"[\s\S]*?archived-session__title[\s\S]*?archived-session__meta/)
+  assert.match(archived, /className="icon-btn archived-session__delete"[\s\S]*?Delete this conversation/)
+  assert.match(archived, /<ConfirmDialog[\s\S]{0,400}?Delete this conversation\?[\s\S]{0,400}?deleteSession\(target\.file\)/)
+  assert.match(archived, /onClick=\{\(\) => void restoreSession\(session\.file\)\}/)
 
   const archivedCss = read('src/renderer/src/styles/archived-settings.css')
   const archivedHead = archivedCss.match(/\.archived-group__head \{([\s\S]*?)\n\}/)?.[1] ?? ''
@@ -250,6 +278,17 @@ test('RemoteAccessSettings, UpdateResultDialog, CommitDetailDialog, ModelList, a
   assert.doesNotMatch(archivedHover, /background\s*:/)
   assert.doesNotMatch(archivedCaret, /margin-left\s*:/)
   assert.match(archivedCss, /\.archived-group__count \{[\s\S]*?margin-left:\s*auto/)
+  // A conversation is one card with its own actions, and the search field is a
+  // container the input sits inside rather than a bare text input.
+  assert.match(archivedCss, /\.archived-session \{[\s\S]*?border: 1px solid var\(--border\)/)
+  assert.match(archivedCss, /\.archive-search \{[\s\S]*?display: flex/)
+  assert.match(archivedCss, /\.archive-filter \{[\s\S]*?height: 32px/)
+  // The dropdown is the app's customizable select where Chromium has it, and
+  // its control keeps one line so a long folder name cannot widen the toolbar.
+  assert.match(archivedCss, /@supports \(appearance: base-select\)[\s\S]*?\.archive-filter \{[\s\S]*?appearance: base-select/)
+  assert.match(archivedCss, /\.archive-filter \{[\s\S]*?text-overflow: ellipsis/)
+  // The group heading is a row: its keyboard ring hugs the row.
+  assert.match(archivedCss, /\.archived-group__head:focus-visible \{[\s\S]*?outline: 2px solid var\(--focus-ring\)/)
 })
 
 test('Wave 1 i18n keys resolve to Chinese readings without missing placeholders', () => {
@@ -324,7 +363,6 @@ test('Settings CSS fixes card spacing, duplicate head cascade, responsive breakp
   assert.match(shared, /title\?: string/)
 
   for (const file of [
-    'src/renderer/src/components/ArchivedSessionsSettings.tsx',
     'src/renderer/src/components/MemorySettings.tsx',
     'src/renderer/src/components/ImChannelSettings.tsx',
     'src/renderer/src/components/RemoteAccessSettings.tsx'
@@ -333,6 +371,12 @@ test('Settings CSS fixes card spacing, duplicate head cascade, responsive breakp
     assert.match(source, /<SettingsGroup/, `${file} still bypasses SettingsGroup`)
     assert.doesNotMatch(source, /<section className="settings-group/, `${file} still renders raw section.settings-group`)
   }
+
+  // Archived conversations is a list, not a form: every conversation is its own
+  // card, and a settings group around them would be a card inside a card.
+  const archivedSource = read('src/renderer/src/components/ArchivedSessionsSettings.tsx')
+  assert.doesNotMatch(archivedSource, /<SettingsGroup/, 'the archived list wrapped its cards in a second card')
+  assert.match(archivedSource, /className="archived-session"/)
 })
 
 test('AboutSettings surfaces inline app-update controls, ArchivedSessionsSettings canonicalizes paths, ImChannel resets edit state, and RemoteAccess localizes date', () => {

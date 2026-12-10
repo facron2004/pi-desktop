@@ -40,6 +40,16 @@ test('useNow ticks slowly and catches up when the window becomes visible', () =>
   assert.match(source, /document\.visibilityState === 'visible'/, 'a hidden window would catch up while hidden')
 })
 
+test('the clock stops when a surface has nothing left to watch', () => {
+  const source = read('src/renderer/src/hooks/useNow.ts')
+  // The task rail's background section is the first caller with an empty
+  // state: it ticks while a task is live or a finished one is still showing,
+  // and stops when the list is gone instead of re-rendering an empty section.
+  assert.match(source, /export function useNow\(intervalMs = 30_000, active = true\)/, 'the clock cannot be stopped')
+  assert.match(source, /if \(!active\) \{[\s\S]{0,80}?return/, 'an inactive clock still runs')
+  assert.match(source, /\[intervalMs, active\]/, 'the clock ignores the surface coming back')
+})
+
 test('every surface that prints a relative time reads the ticking clock', () => {
   const sidebar = read('src/renderer/src/components/Sidebar.tsx')
   assert.match(sidebar, /const now = useNow\(\)/)

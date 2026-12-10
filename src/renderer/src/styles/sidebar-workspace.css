@@ -135,7 +135,6 @@
 }
 
 .project__indicator[data-indicator='unread']::before,
-.project__indicator[data-indicator='error']::before,
 .project__indicator[data-indicator='needs-input']::before {
   content: '';
   width: 7px;
@@ -144,8 +143,11 @@
   background: var(--accent);
 }
 
-.project__indicator[data-indicator='error']::before {
-  background: var(--status-danger);
+/* A failure is not a red dot: the project summary wears the same alert glyph
+   the conversation row and the failure banner use, so the state is readable
+   by shape and not by hue alone. */
+.project__indicator[data-indicator='error'] {
+  color: var(--status-danger);
 }
 
 .project__indicator[data-indicator='needs-input']::before {
@@ -164,6 +166,7 @@
    say. The dot and the spinner share this one slot, so switching between them
    moves nothing, and the title column never moves at all. */
 .session-item__status,
+.session-item__alert,
 .session-item__dot {
   position: absolute;
   left: calc((var(--sidebar-session-indent) - var(--sidebar-mark-slot)) / 2);
@@ -172,6 +175,12 @@
   flex: none;
   width: var(--sidebar-mark-slot);
   height: var(--sidebar-mark-slot);
+}
+
+.session-item__alert {
+  display: grid;
+  place-items: center;
+  color: var(--status-danger);
 }
 
 .session-item__dot {
@@ -185,10 +194,6 @@
   height: 6px;
   border-radius: var(--r-full);
   background: var(--accent);
-}
-
-.session-item__dot[data-tone='error']::before {
-  background: var(--status-danger);
 }
 
 /* A conversation waiting for an answer is the one mark allowed to shout:

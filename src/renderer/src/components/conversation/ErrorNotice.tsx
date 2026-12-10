@@ -9,20 +9,19 @@ export interface ErrorNoticeProps {
 }
 
 /**
- * The inline error row for an answer.
+ * The failed answer's reason.
  *
- * It keeps the `notice` class so the existing notice stylesheet applies, and it
- * is deliberately one compact row: the failure belongs to the answer that
- * stopped, not to the whole conversation. A provider error can be a paragraph,
- * so the row is clamped to two lines and the full text stays in its tooltip —
- * the notice is a flag, not a report, and the actions that used to sit beside
- * the text (copy, diagnose in Side Chat) pushed the line count up without being
- * what the reader needs at that moment.
+ * A failure is a quiet flag, not a report: the 2px danger rule in the margin
+ * is the mark, the message keeps the reading ink, and the failed run summary
+ * directly above carries the state word. The row paints no surface, holds no
+ * controls and repeats no glyph — a second danger mark and a red wash under a
+ * summary that already says "Failed" said it three times before the reason. A
+ * provider error can be a paragraph, so the text clamps to two lines and the
+ * full message stays in its tooltip.
  */
 export function ErrorNotice({ message, title }: ErrorNoticeProps) {
   return (
     <div className="notice" data-level="error" role="alert" title={title ?? message}>
-      <CircleAlert size={14} className="notice__icon" aria-hidden="true" />
       <span className="notice__text">{message}</span>
     </div>
   )
@@ -34,20 +33,34 @@ export interface ThreadErrorBannerProps {
   onRetry?: () => void
   retrying?: boolean
   onDismiss?: () => void
+  /** Extra surface class, e.g. the welcome screen's `welcome__error`. */
+  className?: string
 }
 
 /**
- * The thread-level error banner.
+ * The conversation-health failure.
  *
- * A transport or session failure is not an assistant message, so it sits below
- * the turns as its own dismissible banner. The class names are the ones the
- * thread stylesheet already carries. It is clamped like the inline notice: two
- * lines of error and a way to dismiss it.
+ * A transport, session or start failure is not an assistant message, so it
+ * sits below the turns as a full-width strip: the same 2px danger rule as the
+ * failed answer, one hairline above it, the message in reading ink, and the
+ * recovery pair. There is no run summary above this strip to carry the state,
+ * so it keeps one danger glyph; the ruled row below a summary does not, or the
+ * transcript would repeat the same mark twice. It is clamped like the inline
+ * notice: two lines of error and a way to dismiss it.
  */
-export function ThreadErrorBanner({ message, onRetry, retrying = false, onDismiss }: ThreadErrorBannerProps) {
+export function ThreadErrorBanner({
+  message,
+  onRetry,
+  retrying = false,
+  onDismiss,
+  className
+}: ThreadErrorBannerProps) {
   const t = useT()
   return (
-    <div className="thread-error-banner" role="alert">
+    <div
+      className={className ? `thread-error-banner ${className}` : 'thread-error-banner'}
+      role="alert"
+    >
       <div className="thread-error-banner__content">
         <CircleAlert size={16} className="thread-error-banner__icon" aria-hidden="true" />
         <span className="thread-error-banner__text" title={t(message)}>{t(message)}</span>
@@ -57,7 +70,7 @@ export function ThreadErrorBanner({ message, onRetry, retrying = false, onDismis
           {onRetry ? (
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm thread-error-banner__retry"
               disabled={retrying}
               onClick={onRetry}
             >

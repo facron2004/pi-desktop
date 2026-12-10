@@ -7,7 +7,7 @@ import { forgetSessionTiming, readSessionTiming } from '../src/renderer/src/lib/
 import { readScrollMemory, rememberScrollPosition } from '../src/renderer/src/lib/scroll-memory'
 import { sessionMetrics } from '../src/renderer/src/lib/session-metrics'
 import { COMPOSER_DRAFTS_STORAGE_KEY, loadComposerDrafts } from '../src/renderer/src/lib/composer-drafts'
-import { CONTEXT_BREAKDOWN_STATUS_KEY, GENERATION_TIMING_STATUS_KEY } from '../src/shared/types'
+import { CONTEXT_BREAKDOWN_STATUS_KEY, GENERATION_TIMING_STATUS_KEY, MAX_TTFT_MS } from '../src/shared/types'
 
 /* ------------------------------------------------------------------ *
  * A stand-in for the preload bridge.
@@ -1164,6 +1164,94 @@ test('run timing samples are validated, deduplicated and never replaced by rende
     assert.equal(sessionMetrics(state.items, state.stats, state.run, readSessionTiming(sessionKey)).averageTtftMs, 250)
   } finally {
     forgetSessionTiming(sessionKey)
+    useAppStore.setState(previous)
+  }
+})
+
+test('a run with no source sample falls back to the client reading, kept at settle', async () => {
+  const previous = useAppStore.getState()
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance')
+  let monotonic = 1_000
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => monotonic } })
+  let sessionKey: string | undefined
+  try {
+    await useAppStore.getState().newChat()
+    startRun()
+    sessionKey = useAppStore.getState().activeSessionFile ?? useAppStore.getState().draftId
+    emit({ type: 'agent_start' })
+    emit({ type: 'turn_start' })
+    const runId = useAppStore.getState().run.runId!
+    monotonic = 1_450
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'First' } })
+    assert.equal(useAppStore.getState().run.ttftMs, 450, 'the client reading fills the empty slot')
+    assert.equal(useAppStore.getState().run.ttftSource, 'renderer')
+    assert.deepEqual(readSessionTiming(sessionKey).ttftDurationsMs, {},
+      'a fallback waits for settle: the source sample comes after the first text')
+    emit({ type: 'message_end', message: { role: 'assistant', content: 'First' } })
+    monotonic = 2_000
+    emit({ type: 'agent_settled', aborted: false })
+    assert.deepEqual(readSessionTiming(sessionKey).ttftDurationsMs, { [runId]: 450 })
+  } finally {
+    forgetSessionTiming(sessionKey)
+    if (descriptor) Object.defineProperty(globalThis, 'performance', descriptor)
+    useAppStore.setState(previous)
+  }
+})
+
+test('the source sample replaces the client fallback instead of being dropped', async () => {
+  const previous = useAppStore.getState()
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance')
+  let monotonic = 1_000
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => monotonic } })
+  let sessionKey: string | undefined
+  try {
+    await useAppStore.getState().newChat()
+    startRun()
+    sessionKey = useAppStore.getState().activeSessionFile ?? useAppStore.getState().draftId
+    emit({ type: 'agent_start' })
+    emit({ type: 'turn_start' })
+    const runId = useAppStore.getState().run.runId!
+    monotonic = 1_300
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'First' } })
+    assert.equal(useAppStore.getState().run.ttftSource, 'renderer')
+    emitTtft(280)
+    assert.equal(useAppStore.getState().run.ttftMs, 280, 'the wire-side reading wins')
+    assert.equal(useAppStore.getState().run.ttftSource, 'extension')
+    assert.deepEqual(readSessionTiming(sessionKey).ttftDurationsMs, { [runId]: 280 })
+    monotonic = 1_900
+    emit({ type: 'agent_settled', aborted: false })
+    assert.deepEqual(readSessionTiming(sessionKey).ttftDurationsMs, { [runId]: 280 },
+      'settle does not write the replaced fallback over the source sample')
+  } finally {
+    forgetSessionTiming(sessionKey)
+    if (descriptor) Object.defineProperty(globalThis, 'performance', descriptor)
+    useAppStore.setState(previous)
+  }
+})
+
+test('a stalled request is not kept as a client TTFT reading', async () => {
+  const previous = useAppStore.getState()
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance')
+  let monotonic = 1_000
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => monotonic } })
+  let sessionKey: string | undefined
+  try {
+    await useAppStore.getState().newChat()
+    startRun()
+    sessionKey = useAppStore.getState().activeSessionFile ?? useAppStore.getState().draftId
+    emit({ type: 'agent_start' })
+    emit({ type: 'turn_start' })
+    monotonic = 1_000 + MAX_TTFT_MS + 1
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Very late' } })
+    assert.equal(useAppStore.getState().run.ttftMs, undefined)
+    monotonic += 500
+    emit({ type: 'agent_settled', aborted: false })
+    assert.deepEqual(readSessionTiming(sessionKey).ttftDurationsMs, {},
+      'a stalled boundary leaves the run unmeasured')
+    assert.equal(useAppStore.getState().run.ttftMs, undefined)
+  } finally {
+    forgetSessionTiming(sessionKey)
+    if (descriptor) Object.defineProperty(globalThis, 'performance', descriptor)
     useAppStore.setState(previous)
   }
 })

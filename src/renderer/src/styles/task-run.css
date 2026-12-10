@@ -1,0 +1,154 @@
+/* ------------------------------------------------------------------ *
+ * One background task, in the tool panel.
+ *
+ * The rail's six-row window is a glance; this is the reading. The page fills
+ * the panel, keeps its state row at the top, and lets the input and output
+ * scroll as one column. The signal is the shared `status-signal` lamp.
+ * ------------------------------------------------------------------ */
+
+.task-run {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-canvas);
+  color: var(--text-primary);
+}
+
+.task-run--empty {
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-6);
+  text-align: center;
+}
+
+.task-run__empty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+
+/* ---- the state row --------------------------------------------------- */
+
+.task-run__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+  flex: 0 0 auto;
+  min-height: 46px;
+  padding: var(--sp-1) var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* The shell's own drawing, the way the rail's rows wear it. */
+.task-run__tile {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-xs);
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+}
+
+.task-run__state {
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-ui);
+  line-height: var(--leading-small);
+}
+
+.task-run__time {
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-run__exit {
+  color: var(--status-danger);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-run__action {
+  min-height: 24px;
+  margin-left: auto;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  cursor: pointer;
+}
+
+.task-run__action:hover {
+  background: var(--bg-hover);
+}
+
+.task-run__action:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* ---- the reading column ---------------------------------------------- */
+
+.task-run__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-4);
+}
+
+.task-run__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.task-run__section-title {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  font-weight: var(--weight-ui);
+  line-height: var(--leading-assist);
+}
+
+/* The command is the input, exactly as Pi ran it: code type, wrapped so a
+   long line stays readable in the panel's narrow column. */
+.task-run__command {
+  margin: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-code-block);
+  line-height: var(--leading-code-block);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The output keeps the transcript's code sheet and its line paging; the page
+   only changes how wide it is allowed to read. */
+.task-run__section .tool__pre {
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+}
+
+.task-run__section .log-output {
+  min-width: 0;
+}

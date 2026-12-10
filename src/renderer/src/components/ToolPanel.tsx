@@ -36,7 +36,7 @@ import { Popover } from './Popover'
  * The pages follow MCode's workspace panel: the header is a strip of
  * fixed-width page tabs, and `+` creates a new "start from here" tab.
  */
-export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'start'
+export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'task' | 'start'
 
 interface ToolTab {
   id: string
@@ -68,7 +68,13 @@ const TABS: {
     icon: GitCompare
   },
   { view: 'swarm', label: 'Swarm', description: 'The worker team of this conversation', icon: Network },
-  { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images }
+  { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images },
+  {
+    view: 'task',
+    label: 'Task',
+    description: 'The command and output of this background task',
+    icon: SquareTerminal
+  }
 ]
 
 const TAB_BY_VIEW = new Map(TABS.map((entry) => [entry.view, entry]))
@@ -87,7 +93,14 @@ const TOOL_PANEL_TABPANEL_ID = 'tool-panel-tabpanel'
 const MIN_PANEL_WIDTH = 360
 const MAX_PANEL_WIDTH = 760
 const DEFAULT_PANEL_WIDTH = 520
+/** How far past the maximum width a drag must travel to open the panel full-screen. */
+const MAXIMIZE_DRAG_PAST_MAX = 24
+/** The width transition in `global.css`, with a little grace for the timer. */
+const WIDTH_TRANSITION_SETTLE_MS = 320
 const toolTabDomId = (id: string) => `tool-panel-tab-${id}`
+const prefersReducedMotion = () =>
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 interface TabContextMenu {
   tab: ToolTab
@@ -170,6 +183,85 @@ export const ToolPanel = memo(function ToolPanel({
     },
     [onMaximizedChange]
   )
+
+  // Maximizing and restoring move the panel between the docked column and the
+  // work area. The right edge is the same in both, so the move is one width
+  // transition while the panel stays fixed; a restore hands the panel back to
+  // the grid only after the width has landed, or the left edge would jump to
+  // the column first and the panel would shrink afterwards.
+  const [widthTransition, setWidthTransition] = useState<'maximize' | 'restore' | null>(null)
+  const widthTransitionRef = useRef<'maximize' | 'restore' | null>(null)
+  const widthTransitionTimer = useRef<number | null>(null)
+  const clearWidthTransitionTimer = useCallback(() => {
+    if (widthTransitionTimer.current !== null) {
+      window.clearTimeout(widthTransitionTimer.current)
+      widthTransitionTimer.current = null
+    }
+  }, [])
+  const settleWidthTransition = useCallback(
+    (mode: 'maximize' | 'restore') => {
+      if (widthTransitionRef.current !== mode) return
+      clearWidthTransitionTimer()
+      widthTransitionRef.current = null
+      setWidthTransition(null)
+      if (mode === 'restore') setMaximized(false)
+    },
+    [clearWidthTransitionTimer]
+  )
+  const beginWidthTransition = useCallback(
+    (mode: 'maximize' | 'restore') => {
+      widthTransitionRef.current = mode
+      setWidthTransition(mode)
+      clearWidthTransitionTimer()
+      // A transition that never reports (a hidden panel, reduced motion) still
+      // lands the state change on this timer.
+      widthTransitionTimer.current = window.setTimeout(
+        () => settleWidthTransition(mode),
+        WIDTH_TRANSITION_SETTLE_MS
+      )
+    },
+    [clearWidthTransitionTimer, settleWidthTransition]
+  )
+  useEffect(() => clearWidthTransitionTimer, [clearWidthTransitionTimer])
+  const maximizePanel = useCallback(() => {
+    if (prefersReducedMotion()) {
+      clearWidthTransitionTimer()
+      widthTransitionRef.current = null
+      setWidthTransition(null)
+      setMaximized(true)
+      return
+    }
+    beginWidthTransition('maximize')
+    setMaximized(true)
+  }, [beginWidthTransition, clearWidthTransitionTimer])
+  const restorePanel = useCallback(() => {
+    if (prefersReducedMotion()) {
+      clearWidthTransitionTimer()
+      widthTransitionRef.current = null
+      setWidthTransition(null)
+      setMaximized(false)
+      return
+    }
+    beginWidthTransition('restore')
+  }, [beginWidthTransition, clearWidthTransitionTimer])
+  const toggleMaximizedPanel = useCallback(() => {
+    // A second press while the restore is shrinking re-opens the panel; the
+    // transition retargets instead of waiting for the shrink to land.
+    if (maximized && widthTransitionRef.current !== 'restore') restorePanel()
+    else maximizePanel()
+  }, [maximized, maximizePanel, restorePanel])
+  const handleWidthTransitionEnd = (event: React.TransitionEvent<HTMLElement>) => {
+    if (event.target !== panelRef.current || event.propertyName !== 'width') return
+    const mode = widthTransitionRef.current
+    if (mode) settleWidthTransition(mode)
+  }
+  // A hidden panel has no box to animate, so the state change lands at once.
+  useEffect(() => {
+    if (!concealed) return
+    const mode = widthTransitionRef.current
+    if (mode) settleWidthTransition(mode)
+  }, [concealed, settleWidthTransition])
+
   const [menu, setMenu] = useState<TabContextMenu | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -276,11 +368,11 @@ export const ToolPanel = memo(function ToolPanel({
       // Leaving the maximized state consumes the key: the composer stops a run
       // on any Escape that nobody marked, and both listeners sit on the window.
       event.preventDefault()
-      setMaximized(false)
+      restorePanel()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [maximized, concealed])
+  }, [maximized, concealed, restorePanel])
 
   // The overlay panel used to close from the dialog hook's capture listener,
   // which ran before a find box inside it could see Escape. It handles the key
@@ -470,8 +562,16 @@ export const ToolPanel = memo(function ToolPanel({
       widthRef.current = startWidth
 
       const move = (moveEvent: PointerEvent) => {
-        // Dragging left handle: moving left increases width
-        const nextWidth = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, startWidth - (moveEvent.clientX - startX)))
+        // Dragging left handle: moving left increases width. The raw value is
+        // kept so a drag can travel past the maximum into the full-screen
+        // state, which the panel eases into rather than snapping there.
+        const rawWidth = startWidth - (moveEvent.clientX - startX)
+        if (rawWidth > MAX_PANEL_WIDTH + MAXIMIZE_DRAG_PAST_MAX) {
+          finish()
+          maximizePanel()
+          return
+        }
+        const nextWidth = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, rawWidth))
         widthRef.current = nextWidth
         onResize(nextWidth)
       }
@@ -494,7 +594,7 @@ export const ToolPanel = memo(function ToolPanel({
       handle.addEventListener('lostpointercapture', finish)
       document.body.classList.add('is-resizing')
     },
-    [onResize, onResizeEnd, width]
+    [onResize, onResizeEnd, width, maximizePanel]
   )
 
   const resetWidth = useCallback(() => {
@@ -527,6 +627,8 @@ export const ToolPanel = memo(function ToolPanel({
       ref={panelRef}
       className={`tool-panel${maximized ? ' tool-panel--maximized' : ''}${className ? ` ${className}` : ''}`}
       style={{ width }}
+      data-width-transition={widthTransition ?? undefined}
+      onTransitionEnd={handleWidthTransitionEnd}
       hidden={concealed}
       inert={concealed || undefined}
       role={overlay && !concealed ? 'dialog' : undefined}
@@ -672,7 +774,7 @@ export const ToolPanel = memo(function ToolPanel({
           aria-label={maximized ? t('Restore the panel') : t('Maximize the panel')}
           title={maximized ? t('Restore the panel') : t('Maximize the panel')}
           aria-pressed={maximized}
-          onClick={() => setMaximized((value) => !value)}
+          onClick={toggleMaximizedPanel}
         >
           {maximized ? <Minimize2 size={16} strokeWidth={1.7} /> : <Maximize2 size={16} strokeWidth={1.7} />}
         </button>
@@ -894,7 +996,10 @@ function ToolStart({ onOpen }: { onOpen: (view: Exclude<ToolPanelView, 'start'>)
       <div className="tool-start__panel">
         <div className="tool-start__caption">{t('Start from here')}</div>
         <div className="tool-start__list">
-          {TABS.map((entry) => {
+          {/* The Task page is not a place to start from: a task page is opened
+              by clicking a background task in the rail, and without one it has
+              nothing to show. */}
+          {TABS.filter((entry) => entry.view !== 'task').map((entry) => {
             const Icon = entry.icon
             const shortcut = shortcutOf(entry)
             return (

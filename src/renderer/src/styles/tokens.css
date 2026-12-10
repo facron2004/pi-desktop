@@ -203,6 +203,16 @@
   --diff-del-bg: #2f1518;
   --diff-del-text: #ffa198;
 
+  /* ---- context breakdown ------------------------------------------ *
+   * The three category marks of the context panel. The legend swatches and
+   * the bar's segments read the same tokens, so a segment and the row it
+   * explains cannot drift apart. These are the dark theme's values; the light
+   * theme deepens them (below) because a mid-tone fill on a light track falls
+   * under the 3:1 graphical floor. */
+  --ctx-system: #aeb4bd;
+  --ctx-tools: #a78bfa;
+  --ctx-messages: #4c9aff;
+
   /* ---- type ------------------------------------------------------ *
    * MCode's standard preset (UI 14 / code 12), copied 1:1:
    *   assist 12/16, small 13/18.57, body 14/21, large 16/24.89,
@@ -605,6 +615,15 @@
 
   --violet: #7c3aed;
   --violet-soft: rgba(124, 58, 237, 0.1);
+  /* The bar's segments deepen with the theme, like `--violet` and the project
+     tints: on the default light track (`--bg-active` #e8e8e8) the dark theme's
+     mid-tones measured 1.7/2.2/2.3:1, and on a preset's darker light track
+     (Nord's #BDBFC3) the system mark fell to 1.1:1 — below the 3:1 floor, so
+     the first part of the fill merged into the unfilled window. These clear
+     3:1 on every light track the presets produce. */
+  --ctx-system: #565e6b;
+  --ctx-tools: #7c3aed;
+  --ctx-messages: #1d4ed8;
   /* The light theme needs deeper lane inks for the same reason it deepens the
    * project tints: the dark set washes out on a white canvas. */
   --graph-lane-0: #0094fc;

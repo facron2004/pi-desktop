@@ -28,6 +28,35 @@ test('the usage line keeps its readings while a run is live', () => {
   assert.match(bar, /<ContextRing sessionKey=\{sessionKey\} \/>/, 'the live window ring is missing')
 })
 
+test('the usage line is held open before its first reading', () => {
+  const bar = read('src/renderer/src/components/UsageBar.tsx')
+  const css = read('src/renderer/src/styles/usage-bar.css')
+  // The reading arrives with the first answer. Until then the composer used to
+  // sit on the window's floor and jump up by the line's height when the bar
+  // appeared; the conversation holds the line from the moment it has a prompt,
+  // with a placeholder the bar replaces without moving the box above it.
+  assert.match(
+    bar,
+    /hasConversation: slice\.items\.length > 0 \|\| slice\.run\.phase !== 'idle' \|\| slice\.hydrating,?/,
+    'a conversation no longer holds the line from its first prompt or while its history loads'
+  )
+  assert.match(
+    bar,
+    /return hasConversation \? <div className="usage-placeholder" aria-hidden="true" \/> : null/,
+    'the empty line is either missing or not reserved as a silent placeholder'
+  )
+  assert.match(
+    css,
+    /\.usage-placeholder \{[\s\S]*?min-height: var\(--usage-control-height\);[\s\S]*?margin: var\(--sp-2\) auto;/,
+    'the placeholder does not take the bar’s own height and margins'
+  )
+  assert.match(
+    css,
+    /\.usage-bar,\n\.usage-placeholder \{\n {2}--usage-control-height: calc\(18px \* var\(--font-scale, 1\)\);/,
+    'the placeholder and the bar no longer share one control height'
+  )
+})
+
 test('each reading wears the glyph of the card it opens', () => {
   const bar = read('src/renderer/src/components/UsageBar.tsx')
   const panel = read('src/renderer/src/components/UsagePanel.tsx')

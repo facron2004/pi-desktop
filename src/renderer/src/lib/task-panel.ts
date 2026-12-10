@@ -3,14 +3,30 @@ import type { ThreadItem } from './thread'
 import { subagentTasks } from './subagents'
 import { commandSummary } from './tools'
 
+/**
+ * How long a command must run to be a background task at all.
+ *
+ * A background task is work that is still going while the reader is looking at
+ * something else; a command that comes back in under two seconds was never that,
+ * and the transcript already shows it. The same two seconds keep a `git status`
+ * from flashing into the rail before its row would mean anything.
+ */
 const BACKGROUND_COMMAND_DELAY_MS = 2_000
 /**
- * How many finished commands the rail keeps behind the running ones.
+ * How long a finished task keeps its row.
  *
- * The section is the conversation's own record of what it ran, so it keeps them
- * all in principle; a very long session would otherwise mount hundreds of rows
- * in a narrow column, so the oldest finished ones fall off the front. Running
- * commands are never dropped.
+ * Claude Code's task list keeps a finished task for about half a minute and
+ * then lets it go; the row is there so the reader sees how the command ended,
+ * not to become a second transcript. The conversation itself keeps every command
+ * and its output.
+ */
+export const BACKGROUND_COMMAND_LINGER_MS = 30_000
+/**
+ * A backstop for a pathological session.
+ *
+ * Rows now expire on their own, so the list stays short; this only stops a
+ * conversation that finished hundreds of long commands inside one half-minute
+ * from mounting every one of them. Running tasks are never dropped.
  */
 const BACKGROUND_COMMAND_LIMIT = 60
 const SUBAGENT_TASK_LIMIT = 8
@@ -20,21 +36,40 @@ export type BackgroundCommandStatus = 'running' | 'ok' | 'error' | 'aborted'
 
 export interface BackgroundCommand {
   id: string
+  /** The shell that ran it, so the row wears that tool's own glyph. */
+  toolName: 'bash' | 'powershell'
   command: string
   label: string
   /** The state the row wears: running, or how it ended. */
   status: BackgroundCommandStatus
-  /** When the row may appear: finished rows at once, a running one after the grace delay. */
+  /** When it started; the live elapsed clock reads from here. */
+  startedAt?: number
+  /** How long it ran, once it ended. */
+  durationMs?: number
+  /** The shell's exit code, when it reported one. */
+  exitCode?: number
+  /** When the row may appear: a live task only after the two-second grace. */
   visibleAt: number
+  /** When a finished task leaves the rail; absent while it is still running. */
+  expiresAt?: number
+}
+
+/** The word each task state wears, in the rail and in the task page. */
+export const BACKGROUND_COMMAND_LABEL: Record<BackgroundCommandStatus, string> = {
+  running: 'Running',
+  ok: 'Completed',
+  error: 'Failed',
+  aborted: 'Stopped'
 }
 
 /**
- * Every shell command the conversation ran, oldest first.
+ * The conversation's background tasks, oldest first.
  *
- * This used to hold only what was *running*, so a task disappeared the moment it
- * finished and the section emptied itself as the work completed — the reader
- * could no longer see what the run had done. The conversation's own record keeps
- * them, and the row's status is what tells a live command from a finished one.
+ * A task is a shell command that outlived the two-second grace: it is *running*
+ * (so the reader can see it while it works), or it *ended* after at least that
+ * long and keeps its outcome for `BACKGROUND_COMMAND_LINGER_MS`. A command that
+ * came back sooner never enters the rail at all — that is the difference between
+ * a background task and the command log the section used to be.
  */
 export function listBackgroundCommands(items: readonly ThreadItem[]): BackgroundCommand[] {
   const commands: BackgroundCommand[] = []
@@ -45,18 +80,38 @@ export function listBackgroundCommands(items: readonly ThreadItem[]): Background
     if (item.status === 'proposed') continue
     const { command } = item.args
     if (typeof command !== 'string' || !command.trim()) continue
-    const status: BackgroundCommandStatus = item.status
+    const toolName = item.toolName
+
+    if (item.status === 'running') {
+      commands.push({
+        id: item.id,
+        toolName,
+        command,
+        label: commandSummary(command),
+        status: 'running',
+        startedAt: item.startedAt,
+        visibleAt: item.startedAt !== undefined ? item.startedAt + BACKGROUND_COMMAND_DELAY_MS : 0
+      })
+      continue
+    }
+
+    // A finished command qualified only if it outlived the grace while it ran.
+    // Without a duration it was never observed as a task (a quick replayed
+    // command, or one whose timing Pi did not record): not a row.
+    const durationMs = backgroundDuration(item)
+    if (durationMs === undefined || durationMs < BACKGROUND_COMMAND_DELAY_MS) continue
+    // The row leaves after the linger, so it needs the moment it ended.
+    if (item.finishedAt === undefined) continue
     commands.push({
       id: item.id,
+      toolName,
       command,
       label: commandSummary(command),
-      status,
-      // A finished command is worth showing at once; a live one waits out the
-      // grace so a two-second `git status` never flashes into the rail.
-      visibleAt:
-        status === 'running' && item.startedAt !== undefined
-          ? item.startedAt + BACKGROUND_COMMAND_DELAY_MS
-          : 0
+      status: item.status,
+      durationMs,
+      exitCode: item.exitCode,
+      visibleAt: 0,
+      expiresAt: item.finishedAt + BACKGROUND_COMMAND_LINGER_MS
     })
   }
   if (commands.length <= BACKGROUND_COMMAND_LIMIT) return commands
@@ -72,6 +127,31 @@ export function listBackgroundCommands(items: readonly ThreadItem[]): Background
     kept.push(entry)
   }
   return kept.reverse()
+}
+
+/** How long a finished command ran, from the reading Pi recorded or its clock. */
+function backgroundDuration(item: Extract<ThreadItem, { kind: 'tool' }>): number | undefined {
+  if (typeof item.durationMs === 'number') return item.durationMs
+  if (item.startedAt !== undefined && item.finishedAt !== undefined) {
+    return Math.max(0, item.finishedAt - item.startedAt)
+  }
+  return undefined
+}
+
+/**
+ * The rows a rail drawn at `now` shows.
+ *
+ * A live task appears once it has outlived the grace; a finished one stays for
+ * the linger and then leaves. Both edges live here so they can be read without
+ * a renderer.
+ */
+export function visibleBackgroundCommands(
+  commands: readonly BackgroundCommand[],
+  now: number
+): BackgroundCommand[] {
+  return commands.filter(
+    (task) => task.visibleAt <= now && (task.expiresAt === undefined || now < task.expiresAt)
+  )
 }
 
 /** Recent dispatched subagents, including their outcomes on session replay. */

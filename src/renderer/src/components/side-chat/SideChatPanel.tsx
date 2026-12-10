@@ -29,9 +29,6 @@ function focusSideComposer(): void {
   })
 }
 
-/** A side chat has no swarm: the chip that would open it is not drawn there. */
-const ignore = (): void => undefined
-
 export const SideChatPanel = memo(function SideChatPanel({
   active,
   request
@@ -150,7 +147,7 @@ export const SideChatPanel = memo(function SideChatPanel({
             ))}
           </div>
         ) : null}
-        <Composer onOpenSwarm={ignore} />
+        <Composer />
       </ConversationScopeProvider>
     </div>
   )

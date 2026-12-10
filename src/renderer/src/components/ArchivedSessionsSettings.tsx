@@ -1,39 +1,58 @@
-import { useCallback, useMemo, useState } from 'react'
-import { Archive, ArchiveRestore, ChevronDown } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Archive, ArchiveRestore, ChevronDown, Folder, Search, Trash2, X } from 'lucide-react'
 import {
   readCollapsedArchiveGroups,
   toggleCollapsedArchiveGroup,
   writeCollapsedArchiveGroups
 } from '../lib/archive-fold'
-import { formatRelativeTime } from '../lib/format'
-import { useT } from '../lib/i18n'
+import { formatDateTime, formatRelativeTime } from '../lib/format'
 import { useNow } from '../hooks/useNow'
+import { useT } from '../lib/i18n'
 import { normalisePathKey } from '../lib/path'
 import { groupArchivedByProject } from '../lib/sidebar-view'
 import { archiveSessionKey } from '@shared/session-archive'
 import { useAppStore } from '../store/useAppStore'
-import { SettingsGroup } from './settings/SettingsShared'
+import { ConfirmDialog } from './ConfirmDialog'
 import '../styles/archived-settings.css'
+
+type TimeFilter = 'all' | 'week' | 'month'
+
+const TIME_FILTERS: TimeFilter[] = ['all', 'week', 'month']
+const TIME_FILTER_LABEL: Record<TimeFilter, string> = {
+  all: 'All time',
+  week: 'Last 7 days',
+  month: 'Last 30 days'
+}
+const TIME_FILTER_MS: Record<TimeFilter, number> = {
+  all: 0,
+  week: 7 * 24 * 60 * 60 * 1000,
+  month: 30 * 24 * 60 * 60 * 1000
+}
 
 /**
  * Settings → Archived conversations.
  *
  * Archiving is a view preference: the session file stays on disk and only
- * leaves the sidebar. This page lists the archived files and is the one place
- * where they can be brought back.
- *
- * The list is grouped by the project a conversation belongs to — an archived
- * row is exactly the one whose folder is not obvious from its surroundings —
- * and every group folds under its own heading. The open/closed set is a view
- * preference in localStorage, like the memory page's groups.
+ * leaves the sidebar. This page is the one place where archived files can be
+ * found again, so it is laid out as a list to search: a search field and two
+ * filters over the top, then the conversations grouped by the project they
+ * belong to — an archived row is exactly the one whose folder is not obvious
+ * from its surroundings. Every conversation is one card with its own actions;
+ * the group headings fold, and the open/closed set is a view preference in
+ * localStorage, like the memory page's groups.
  */
 export function ArchivedSessionsSettings() {
   const settings = useAppStore((state) => state.settings)
   const sessions = useAppStore((state) => state.sessions)
   const restoreSession = useAppStore((state) => state.restoreSession)
+  const deleteSession = useAppStore((state) => state.deleteSession)
   const t = useT()
   const now = useNow()
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsedArchiveGroups())
+  const [query, setQuery] = useState('')
+  const [time, setTime] = useState<TimeFilter>('all')
+  const [project, setProject] = useState('all')
+  const [pendingDelete, setPendingDelete] = useState<{ file: string; name: string } | null>(null)
 
   const rows = useMemo(() => {
     const archived = new Set((settings.archivedSessions ?? []).map(archiveSessionKey))
@@ -51,15 +70,51 @@ export function ArchivedSessionsSettings() {
   // The groups follow the sidebar's project order, and archived chats that never
   // had a folder close the list — the same shape the sidebar's archived section
   // uses, so the two places read alike.
-  const groups = useMemo(
-    () =>
-      groupArchivedByProject(rows, {
+  const groupsOf = useCallback(
+    (list: typeof rows) =>
+      groupArchivedByProject(list, {
         projectName,
         projectlessName: t('Chats without a project'),
         order: settings.projectOrder
       }),
-    [rows, projectName, settings.projectOrder, t]
+    [projectName, settings.projectOrder, t]
   )
+
+  // Every archived conversation, unfiltered: the project filter only offers
+  // folders that actually hold one, and a filter must not empty its own menu.
+  const allGroups = useMemo(() => groupsOf(rows), [groupsOf, rows])
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    const since = time === 'all' ? 0 : Date.now() - TIME_FILTER_MS[time]
+    return rows.filter((session) => {
+      if (since > 0 && (session.updatedAt ?? 0) < since) return false
+      if (!needle) return true
+      const haystack = `${session.name ?? ''}\n${session.preview ?? ''}`.toLowerCase()
+      return haystack.includes(needle)
+    })
+  }, [rows, query, time])
+
+  const groups = useMemo(() => {
+    const shaped = groupsOf(visible)
+    if (project === 'all') return shaped
+    return shaped.filter((group) => (group.key || 'projectless') === project)
+  }, [groupsOf, visible, project])
+
+  // A project filter whose last card was just restored has no option left to
+  // stand for it: the controlled select would have nothing to show over an
+  // empty list, so it falls back to "all" instead of reading blank.
+  useEffect(() => {
+    if (project === 'all') return
+    if (allGroups.some((group) => (group.key || 'projectless') === project)) return
+    setProject('all')
+  }, [allGroups, project])
+
+  const clearFilters = () => {
+    setQuery('')
+    setTime('all')
+    setProject('all')
+  }
 
   const toggle = (key: string) => {
     setCollapsed((current) => {
@@ -69,84 +124,191 @@ export function ArchivedSessionsSettings() {
     })
   }
 
+  const filtering = Boolean(query.trim()) || time !== 'all' || project !== 'all'
+  const shownCount = groups.reduce((total, group) => total + group.sessions.length, 0)
+
   return (
-    <div className="settings-page">
+    <div className="settings-page archived-page">
       <header className="settings-page-head">
         <p>{t('Archived conversations leave the sidebar and stay on disk. Restore one to bring it back.')}</p>
       </header>
 
-      <SettingsGroup title={t('Archived')}>
-        {rows.length === 0 ? (
-          <div className="settings-empty">{t('No archived conversations.')}</div>
-        ) : (
-          <div className="settings-card-list">
-            {groups.map((group) => {
-              const open = !collapsed.has(group.key)
-              return (
-                <div className="archived-group" key={group.key || 'projectless'}>
-                  <button
-                    type="button"
-                    className="archived-group__head"
-                    aria-expanded={open}
-                    onClick={() => toggle(group.key)}
-                  >
-                    <ChevronDown
-                      className="archived-group__caret"
-                      data-open={open ? 'true' : undefined}
-                      size={14}
-                      aria-hidden="true"
-                    />
-                    <span className="archived-group__name" title={group.key ? group.name : undefined}>
-                      {group.name}
-                    </span>
-                    <span className="archived-group__count">
-                      {group.sessions.length === 1
-                        ? t('1 conversation')
-                        : t('{count} conversations').replace('{count}', String(group.sessions.length))}
-                    </span>
-                  </button>
-
-                  {open ? (
-                    <div className="archived-group__rows">
-                      {group.sessions.map((session) => (
-                        <div className="settings-card archived-session-row" key={session.file}>
-                          <div className="settings-card__main">
-                            <div className="settings-card__title-row">
-                              <Archive size={13} aria-hidden="true" />
-                              <span
-                                className="settings-card__title"
-                                title={session.name || session.preview || t('Untitled session')}
-                              >
-                                {session.name || session.preview || t('Untitled session')}
-                              </span>
-                            </div>
-                            <span className="settings-card__meta">
-                              <span>{formatRelativeTime(session.updatedAt, settings.language, now)}</span>
-                              <span>
-                                {session.messageCount} {t('msgs')}
-                              </span>
-                            </span>
-                          </div>
-                          <div className="settings-card__actions">
-                            <button
-                              type="button"
-                              className="btn btn--sm"
-                              onClick={() => void restoreSession(session.file)}
-                            >
-                              <ArchiveRestore size={13} />
-                              {t('Restore')}
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              )
-            })}
+      {rows.length === 0 ? (
+        <div className="settings-empty">
+          <Archive size={16} aria-hidden="true" />
+          <span>{t('No archived conversations.')}</span>
+        </div>
+      ) : (
+        <>
+          <div className="archive-toolbar">
+            <div className="archive-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                placeholder={t('Search archived conversations')}
+                aria-label={t('Search archived conversations')}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return
+                  if (event.key !== 'Escape' || !query) return
+                  // The first Escape clears the field; the settings page's own
+                  // Escape (close the page) only gets the next one.
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setQuery('')
+                }}
+              />
+              {query ? (
+                <button
+                  type="button"
+                  className="icon-btn archive-search__clear"
+                  aria-label={t('Clear search')}
+                  title={t('Clear search')}
+                  onClick={() => setQuery('')}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+            <select
+              className="input settings-select archive-filter"
+              value={time}
+              aria-label={t('Archived by time')}
+              onChange={(event) => setTime(event.target.value as TimeFilter)}
+            >
+              {TIME_FILTERS.map((value) => (
+                <option key={value} value={value}>
+                  {t(TIME_FILTER_LABEL[value])}
+                </option>
+              ))}
+            </select>
+            <select
+              className="input settings-select archive-filter"
+              value={project}
+              aria-label={t('Archived by project')}
+              onChange={(event) => setProject(event.target.value)}
+            >
+              <option value="all">{t('All projects')}</option>
+              {allGroups.map((group) => (
+                <option key={group.key || 'projectless'} value={group.key || 'projectless'}>
+                  {group.name}
+                </option>
+              ))}
+            </select>
           </div>
-        )}
-      </SettingsGroup>
+
+          {filtering && groups.length > 0 ? (
+            <p className="archive-summary">
+              {t('{shown} of {total} archived conversations')
+                .replace('{shown}', String(shownCount))
+                .replace('{total}', String(rows.length))}
+            </p>
+          ) : null}
+
+          {groups.length === 0 ? (
+            <div className="settings-empty archived-empty">
+              <Search size={16} aria-hidden="true" />
+              <span>{t('No archived conversations match these filters.')}</span>
+              <button type="button" className="btn btn--sm" onClick={clearFilters}>
+                {t('Clear filters')}
+              </button>
+            </div>
+          ) : (
+            <div className="archived-groups">
+              {groups.map((group) => {
+                // A filter opens every group, for the same reason the sidebar's
+                // search does: a hit inside a folded group would be invisible.
+                const open = filtering || !collapsed.has(group.key)
+                return (
+                  <div className="archived-group" key={group.key || 'projectless'}>
+                    <button
+                      type="button"
+                      className="archived-group__head"
+                      aria-expanded={open}
+                      onClick={() => toggle(group.key)}
+                    >
+                      <Folder className="archived-group__icon" size={15} aria-hidden="true" />
+                      <span className="archived-group__name" title={group.key ? group.name : undefined}>
+                        {group.name}
+                      </span>
+                      <span className="archived-group__count">
+                        {group.sessions.length === 1
+                          ? t('1 conversation')
+                          : t('{count} conversations').replace('{count}', String(group.sessions.length))}
+                      </span>
+                      <ChevronDown
+                        className="archived-group__caret"
+                        data-open={open ? 'true' : undefined}
+                        size={14}
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    {open ? (
+                      <div className="archived-group__rows">
+                        {group.sessions.map((session) => {
+                          const title = session.name || session.preview || t('Untitled session')
+                          return (
+                            <div className="archived-session" key={session.file}>
+                              <div className="archived-session__main">
+                                <span className="archived-session__title" title={title}>
+                                  {title}
+                                </span>
+                                <span
+                                  className="archived-session__meta"
+                                  title={formatRelativeTime(session.updatedAt, settings.language, now)}
+                                >
+                                  {formatDateTime(session.updatedAt, settings.language)}
+                                </span>
+                              </div>
+                              <div className="archived-session__actions">
+                                <button
+                                  type="button"
+                                  className="icon-btn archived-session__delete"
+                                  aria-label={t('Delete this conversation')}
+                                  title={t('Delete this conversation')}
+                                  onClick={() => setPendingDelete({ file: session.file, name: title })}
+                                >
+                                  <Trash2 size={14} aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn--sm"
+                                  onClick={() => void restoreSession(session.file)}
+                                >
+                                  <ArchiveRestore size={13} aria-hidden="true" />
+                                  {t('Unarchive')}
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {pendingDelete ? (
+        <ConfirmDialog
+          title={t('Delete this conversation?')}
+          body={t('This deletes the session file from disk and cannot be undone.')}
+          detail={pendingDelete.name}
+          confirmLabel={t('Delete')}
+          tone="danger"
+          onConfirm={() => {
+            const target = pendingDelete
+            setPendingDelete(null)
+            void deleteSession(target.file)
+          }}
+          onCancel={() => setPendingDelete(null)}
+        />
+      ) : null}
     </div>
   )
 }

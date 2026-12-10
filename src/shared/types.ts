@@ -333,6 +333,13 @@ export interface ContextBreakdown {
 
 export const CONTEXT_BREAKDOWN_STATUS_KEY = 'pi-desktop-context-breakdown'
 export const GENERATION_TIMING_STATUS_KEY = 'pi-desktop-generation-timing'
+/**
+ * A request that needs longer than this to emit its first visible token is a
+ * stalled boundary, not a latency reading: measuring it would poison the
+ * average. One number for both readers of the boundary — the extension in
+ * Pi's process and the renderer's own fallback.
+ */
+export const MAX_TTFT_MS = 120_000
 export const SUBAGENT_EDITOR_PENDING_STATUS_KEY = 'pi-desktop-subagent-editor-pending'
 export const SUBAGENT_EDITOR_CANCEL_STATUS_KEY = 'pi-desktop-subagent-editor-cancel'
 export const TASK_MODE_STATUS_KEY = 'pi-desktop-mode'

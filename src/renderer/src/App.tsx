@@ -105,6 +105,10 @@ const SwarmPanel = lazyDoor(
   () => import('./components/SwarmPanel').then((m) => ({ default: m.SwarmPanel })),
   <FeatureLoading />
 )
+const TaskRunPanel = lazyDoor(
+  () => import('./components/TaskRunPanel').then((m) => ({ default: m.TaskRunPanel })),
+  <FeatureLoading />
+)
 const ShortcutsDialog = lazyDoor(
   () => import('./components/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })),
   <OverlayLoading />
@@ -306,6 +310,8 @@ export default function App() {
   // The panel opens on its home page; its pages are a choice made per visit,
   // not a mode that follows the conversation around.
   const [panelView, setPanelView] = useState<ToolPanelView>('start')
+  /** The background task the Task page is showing; the rail's rows set it. */
+  const [runTaskId, setRunTaskId] = useState<string | null>(null)
   /**
    * The panel's tools are tabs. Side chat, the terminal and the browser are
    * live pages: once opened they stay mounted while another tab is in front,
@@ -806,6 +812,20 @@ export default function App() {
   const openSwarm = useCallback(() => openInspector('swarm'), [openInspector])
   const openImages = useCallback(() => openInspector('images'), [openInspector])
   const openReview = useCallback(() => openInspector('review'), [openInspector])
+  /**
+   * A background task's input and output, in the tool panel.
+   *
+   * The rail's rows are a glance; the page is the reading. The id is set before
+   * the panel opens, because the page reads the task from the conversation on
+   * its first paint.
+   */
+  const openRun = useCallback(
+    (toolId: string) => {
+      setRunTaskId(toolId)
+      openInspector('task')
+    },
+    [openInspector]
+  )
   const openSideChat = useCallback(
     (request?: Omit<SideChatOpenRequest, 'seq'> & { seq?: number }) => {
       setDeskPage(null)
@@ -1981,7 +2001,7 @@ export default function App() {
               ))}
 
               <ErrorBoundary scope="Composer" inline>
-                <Composer onOpenSwarm={openSwarm} />
+                <Composer />
               </ErrorBoundary>
 
               {widgetsBelow.map((widget) => (
@@ -2005,7 +2025,7 @@ export default function App() {
               <div className="task-rail__body">
                 {taskPanelMounted ? (
                   <ErrorBoundary scope="Task status" inline>
-                    <TaskPanel onOpenTask={openSubagentTask} />
+                    <TaskPanel onOpenTask={openSubagentTask} onOpenRun={openRun} />
                   </ErrorBoundary>
                 ) : null}
               </div>
@@ -2054,7 +2074,9 @@ export default function App() {
             actions={panelView === 'files' ? filesPanelAction : null}
           >
             <Suspense fallback={<FeatureLoading />}>
-              {panelView === 'side-chat' || panelView === 'terminal' || panelView === 'browser' ? null : panelView === 'images' ? (
+              {panelView === 'side-chat' || panelView === 'terminal' || panelView === 'browser' ? null : panelView === 'task' ? (
+                <TaskRunPanel taskId={runTaskId} />
+              ) : panelView === 'images' ? (
                 <ImageViewer request={imageRequest} />
               ) : panelView === 'swarm' ? (
                 <SwarmPanel />

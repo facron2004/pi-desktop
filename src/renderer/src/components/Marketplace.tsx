@@ -28,7 +28,7 @@ import { errorText } from '../lib/ipc-error'
 import { describeMarketplaceError } from '../lib/marketplace-error'
 import { useNow } from '../hooks/useNow'
 import { useDialogFocus } from '../hooks/useDialogFocus'
-import { useAppStore } from '../store/useAppStore'
+import { useAppStore, type ComposerDraftUse } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Popover } from './Popover'
 import { CreateResourceDialog, ResourceManager, type CreateMode } from './ResourceManager'
@@ -372,7 +372,7 @@ const MarketplaceCard = memo(function MarketplaceCard({
           }}
         >
           {installing ? <Loader2 size={13} className="spin" /> : installed ? null : <Download size={13} />}
-          {installing ? t('Installing…') : installed ? `${t('Use')}…` : t('Install')}
+          {installing ? t('Installing…') : installed ? t('Use') : t('Install')}
         </button>
       </div>
     </article>
@@ -537,7 +537,7 @@ function MarketplaceDetailDialog({
               else onInstall(entry)
             }}
           >
-            {installing ? t('Installing…') : installed ? `${t('Use')}…` : t('Install')}
+            {installing ? t('Installing…') : installed ? t('Use') : t('Install')}
           </button>
         </div>
       </div>
@@ -795,8 +795,9 @@ export function Marketplace() {
     [showToast, t]
   )
 
-  // An installed entry's Use action opens a conversation: the page has done its
-  // job, and the plugin or skill is used by talking to Pi, not by staying here.
+  // An installed entry's Use action opens a conversation whose composer wears
+  // the entry's chip: the page has done its job, and the plugin or skill is
+  // used by talking to Pi, not by staying here.
   const useEntry = useCallback(
     (entry: MarketplaceEntry) => {
       setDetailEntry(null)
@@ -810,20 +811,19 @@ export function Marketplace() {
         const lower = name.toLowerCase()
         return base === lower || (base.length >= 4 && (lower.includes(base) || base.includes(lower)))
       })
-      const reference = command
-        ? `/${command.name} `
-        : `${t(
-            entry.kind === 'skill'
-              ? 'Use the {name} skill in this conversation.'
-              : 'Use the {name} plugin in this conversation.'
-          ).replace('{name}', name)} `
+      const use: ComposerDraftUse = {
+        name,
+        kind: entry.kind === 'skill' ? 'skill' : 'plugin',
+        ...(command ? { command: { name: command.name, source: command.source } } : {})
+      }
       void (async () => {
         await store.newChat()
-        // The new draft's composer opens with the reference already in it.
-        useAppStore.getState().insertIntoComposer(reference, 'replace')
+        // The new chat's composer opens with the chip; a send turns it into
+        // the command that invokes the entry (or a sentence naming it).
+        useAppStore.getState().attachComposerUse(use)
       })()
     },
-    [t]
+    []
   )
 
   const requestInstall = useCallback(

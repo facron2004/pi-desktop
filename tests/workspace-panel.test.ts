@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { sessionIndicator, isDotIndicator } from '../src/renderer/src/lib/session-indicator'
+import { sessionIndicator, sessionMark } from '../src/renderer/src/lib/session-indicator'
 import {
   DEFAULT_PROJECT_ICON_COLOR,
   projectIconColor,
@@ -29,12 +29,12 @@ test('a running conversation with nothing to notice is running', () => {
   assert.equal(sessionIndicator({}), 'idle')
 })
 
-test('only a failure or an unread answer draws a dot', () => {
-  assert.equal(isDotIndicator('error'), true)
-  assert.equal(isDotIndicator('unread'), true)
-  assert.equal(isDotIndicator('running'), false)
-  assert.equal(isDotIndicator('needs-input'), false)
-  assert.equal(isDotIndicator('idle'), false)
+test('each mark has one drawing, and a failure wears the alert glyph', () => {
+  assert.equal(sessionMark('error'), 'alert')
+  assert.equal(sessionMark('unread'), 'dot')
+  assert.equal(sessionMark('running'), 'spinner')
+  assert.equal(sessionMark('needs-input'), 'badge')
+  assert.equal(sessionMark('idle'), 'none')
 })
 
 test('an unknown tint falls back to the neutral one', () => {
