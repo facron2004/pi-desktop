@@ -193,7 +193,7 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
       }
       const elapsed = lastRef.current === 0 ? 16 : now - lastRef.current
       lastRef.current = now
-      const next = advanceReveal(shownRef.current, currentTarget, elapsed)
+      const next = advanceReveal(shownRef.current, currentTarget, elapsed, streamingRef.current)
       if (next !== shownRef.current) {
         shownRef.current = next
         if (revealKeyRef.current && streamingRef.current) {
@@ -201,9 +201,7 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
         }
         setShown(next)
       }
-      // Keep revealing even after streaming flips false: text_end and
-      // message_end land in quick succession, and stopping here would make
-      // a big chunk jump to its end just as it started appearing.
+      // Finish revealing a short tail even after text_end or message_end.
       if (next < currentTarget) {
         frameRef.current = requestAnimationFrame(tick)
       } else {

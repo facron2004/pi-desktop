@@ -259,8 +259,9 @@ What that buys, and what it costs:
   + `lib/streaming-reveal.ts`) that advances the visible prefix toward the
   store's full text. The cursor is not state the store owns — the store still
   holds the complete text. It advances with `requestAnimationFrame`, stops
-  when it catches up, and resumes after `text_end`/`message_end` flip
-  `streaming` false so a big chunk is not cut short. `prefers-reduced-motion`
+  when it catches up, and finishes a short tail after `text_end`/`message_end`
+  flip `streaming` false. A final block with more than 2,400 characters still
+  queued displays them on the next reveal frame. `prefers-reduced-motion`
   shows the full text immediately, and a block that mounts already settled is
   a history message that is never typed out. The split and the reveal use the
   same visible prefix, so a finished block is never revealed before the text

@@ -57,6 +57,7 @@ under load, which is why the gate holds counts where a count exists.
 | the phone's home screen, 24 projects × 60 conversations | one project listing each (508–545 ms) | **one listing, 151–183 ms** | 3x |
 | opening a long source file, 8 000 lines | every line mounted | **the first 400**, until Show more | 23x |
 | an open command log, 100 000 lines, one page | walks the whole log | **stops at the page** | 485x |
+| a 93 575-character desktop reply, from the last text delta to the complete transcript | 41.18 s | **150 ms** | 275x |
 | a streamed tight list, 1 200 items / 95 KB | 2 769 ms re-parsed | **156 ms**, tail stays one item | 18x |
 | a streamed indented code block, 800 lines | 169 ms re-parsed | **4 ms**, drawn as text | 44x |
 | the clock beside every prompt, a 400-turn conversation | a fresh `Intl.DateTimeFormat` per message (131 ms of the remount) | **3.7 us a call**, one formatter per shape | `format-clock.mjs` |
@@ -749,6 +750,26 @@ the ten seconds expire. `tests/remote-access.test.ts` holds it: the second poll 
   cache and the pi.dev catalog cache each refuse a file over a size cap, the
   catalog is read once per run, and the IM channel's event-id file is read
   once, on the first inbound event, with 256 ids kept per channel.
+
+### A finished answer with text still queued for reveal
+
+Pi Desktop paces incoming text while the provider is streaming. The old cursor
+kept that pace after the answer was final, so a large final chunk could make
+the reader wait through thousands of animation frames. A final block with
+more than 2,400 characters queued now catches up on the next reveal frame.
+Short tails keep their pace. `tests/streaming-reveal.test.ts` covers both sides
+of the threshold.
+
+The Windows Electron probe `output/audit/check-reveal-backlog.mjs` sends a
+real prompt through Pi to a local provider fixture. The provider streams a
+short introduction, then delivers the rest of a 93,575-character reply in
+one delta. The probe times the complete transcript at a browser frame and
+checks each of the 152 rendered paragraphs and the scroll position.
+
+| Timing starts when | Before (`6ad1882a`) | After, median of three fresh launches | Speedup |
+| --- | --- | --- | --- |
+| the renderer has the last text delta | 41,178 ms | 150 ms (129–177 ms) | 275× |
+| the assistant marks the text final | 41,160 ms | 119 ms (103–141 ms) | 346× |
 
 ### The Computer Use tool's per-call cost
 

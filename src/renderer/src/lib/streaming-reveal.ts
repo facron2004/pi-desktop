@@ -20,15 +20,19 @@ export function revealSpeed(charsBehind: number): number {
   return 220
 }
 
+// This much queued text takes at least a second at the fastest live pace.
+const MAX_SETTLED_REVEAL_CHARS = 2400
+
 /**
  * Advance the visible character count by one frame.
  *
- * `elapsedMs` is clamped so a backgrounded tab does not dump the whole answer
- * on return, and the step is at least one character so a small gap still
- * closes. The result never passes `target`.
+ * While the block is growing, clamp elapsed time to keep the reveal steady
+ * after a stalled frame. Once the text is final, show a large backlog in full
+ * so the reader can use the answer as soon as it is available.
  */
-export function advanceReveal(shown: number, target: number, elapsedMs: number): number {
+export function advanceReveal(shown: number, target: number, elapsedMs: number, streaming: boolean): number {
   if (shown >= target) return target
+  if (!streaming && target - shown > MAX_SETTLED_REVEAL_CHARS) return target
   const elapsed = Math.min(64, Math.max(0, elapsedMs))
   const step = Math.max(1, Math.round((revealSpeed(target - shown) * elapsed) / 1000))
   return Math.min(target, shown + step)
