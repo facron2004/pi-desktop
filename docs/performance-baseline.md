@@ -68,6 +68,9 @@ under load, which is why the gate holds counts where a count exists.
 | a settled answer's Markdown, rendered again (400 answers) | parsed on every render (400 parses, 318 ms) | **0 parses, 117 ms**, the kept tree | `markdown-cache.mjs` |
 | the phone's transcript, re-rendered after a reconnect (400 answers) | parsed on every render (401 parses) | **0 parses**, 489–715 ms → 20–106 ms, same HTML | `remote-render.mjs` |
 | the 400-turn remount's long task | 331–403 ms | **128–150 ms** | `probe-remount-cost.mjs` |
+| a Computer Use action (move / click / key / scroll) | 1.2–1.3 s, one PowerShell + `Add-Type` per call | **0.4–0.6 ms**, one warm helper | 2 400x |
+| `computer` `list_windows` | 1.2–1.4 s | **1.2 ms** | 1 000x |
+| a Computer Use screenshot (1280×800) | 1.63–1.7 s | **46–56 ms** (OS capture + JPEG) | 30x |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
 the sections below say what each one protects and why it was built.
@@ -746,6 +749,44 @@ the ten seconds expire. `tests/remote-access.test.ts` holds it: the second poll 
   cache and the pi.dev catalog cache each refuse a file over a size cap, the
   catalog is read once per run, and the IM channel's event-id file is read
   once, on the first inbound event, with 256 ids kept per channel.
+
+### The Computer Use tool's per-call cost
+
+Every `computer` action used to write a PowerShell script, launch
+`powershell.exe` and compile the interop class with `Add-Type` — for each
+click. On this machine (a 2560×1600 desktop) that was **1.2–1.6 s per call**:
+1 207–1 317 ms for a move, 1 181–1 394 ms for a window list, 1 634–1 698 ms
+for a screenshot. Nearly all of it was start-up; the action itself is under a
+millisecond.
+
+The tool now owns **one helper process** for the life of the conversation. It
+compiles once, then reads newline-delimited JSON requests on stdin. The
+extension starts it lazily, prewarms it from `session_start` / `agent_start`
+when `getActiveTools()` reports the `computer` tool, restarts it when it dies,
+and stops it when the tool leaves the loadout or the session shuts down.
+(`node scripts/perf/computer-use.mjs`)
+
+| call | before, every call | now, warm | ratio |
+| --- | --- | --- | --- |
+| move / click / key / scroll | 1 207–1 317 ms | **0.4–0.6 ms** | **2 400–3 300x** |
+| `list_windows` | 1 181–1 394 ms | **1.2 ms** | **1 000–1 160x** |
+| screenshot (1280×800) | 1 634–1 698 ms | **46–56 ms** | **29–37x** |
+
+The gate measures both shapes on the same machine with the same helper
+script: three one-shot processes (the old per-call shape) against twenty pings
+on one warm helper. That is the fixed cost the helper removes — **1 041–1 108
+ms against 0.58 ms, 1 795x** here — and it reads **1x** if a process per call
+ever comes back. A first call still pays the helper's start-up (about 900 ms
+here), which is exactly what prewarming exists to hide behind the model's own
+thinking time.
+
+The screenshot's floor belongs to the operating system, not the tool. One
+`StretchBlt` from the screen into a 32-bit DIB is 40–50 ms at 2560×1600, a
+JPEG encode at quality 95 is about 15 ms, and the base64 image crossing the
+pipe is a few milliseconds. The old path allocated a full-resolution bitmap,
+copied into it, drew a bicubic downscale and PNG-encoded it — 380 ms for the
+PNG encoder alone, and 2.8 MB against 0.5 MB. JPEG at 95 keeps UI text
+readable and is what the model receives.
 
 ### A streamed answer, parsed twice
 
@@ -1837,6 +1878,15 @@ Measured, written down, and not taken yet — so the next round starts from a
 number instead of walking the code again. Nothing here is a promise; each one
 was measured once, on an otherwise busy machine where noted.
 
+- **A Computer Use screenshot is now OS-bound.** Its 46–56 ms is one
+  `StretchBlt` from a 2560×1600 desktop into a 1280×800 DIB (40–50 ms) plus a
+  ~15 ms JPEG encode; the action path around it is 0.4–1.2 ms, and the old
+  screenshot was 1 634 ms. Desktop Duplication or Windows.Graphics.Capture
+  could move the capture onto the GPU — an estimated 10–20 ms readback instead
+  of the 40–50 ms screen read — for a screenshot around 25–35 ms (50–65x the
+  old call, against today's 30x). That is the floor's last 2x, and it is a
+  D3D11/DXGI interop surface with a GDI fallback and its own failure modes;
+  not worth it until a reader says screenshots are the thing they wait on.
 - **A 400-turn remount's parse is gone; what is left is React and the DOM.**
   The remount used to be one long task with the markdown pipeline inside it:
   `probe-remount-profile.mjs` (unminified build, so its times are inflated about
@@ -2020,6 +2070,7 @@ times the measured headroom where only a number can be measured:
 | `entry-graph` | no heavy library back in the first screen's wait, in **either** renderer | none may be static (all are dynamic) |
 | `store-update` | the per-update transcript walk stays linear | 120 ns/item at the longest transcript (8 ns) |
 | `extension-writes` | the six per-process extension files stay cheap to write before Pi starts | 60 ms for 168 KB (15 ms) |
+| `computer-use` | the `computer` tool owns one warm helper, not a process per call, and a screenshot stays bounded | 1 PowerShell process for 31 calls, 0.5–1.2 ms per warm round trip, at least 200x a one-shot call (about 1 800x), a window list under 100 ms, and a JPEG screenshot under 500 ms (46–56 ms) |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
 | `format-clock` | a format is one cached `Intl` formatter per locale and shape, not a construction per call | 12 us per clock with 9 formatters built on a cold run (4.05 us), 10x on a settings page (36–90x), and every reading still the `toLocale*` one |
 | `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note | 0 listings and 20 stats or fewer per rewrite (7), and 120 ms or less for one note rewrite |

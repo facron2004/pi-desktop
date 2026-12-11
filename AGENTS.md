@@ -4938,6 +4938,18 @@ every action. A live process hears the change as `/desktop-computer on|off`.
 Coordinates are pixels in the latest screenshot, not screen points or window
 bounds. Plan Mode blocks the tool, and it is not given to subagents.
 
+**The tool owns one warm helper, never a process per call.** The extension
+embeds a PowerShell helper that compiles its C# interop class once and then
+answers newline-delimited JSON requests on stdin. It starts lazily, is
+prewarmed from `session_start` / `agent_start` when `getActiveTools()` reports
+`computer`, restarts after a crash, and stops with the session or when the
+tool leaves the loadout. The old shape paid PowerShell start-up and `Add-Type`
+on every click: measured 1.2–1.6 s per call against 1–5 ms warm, and
+`scripts/perf/computer-use.mjs` holds the process count and the ratio in the
+gate. A screenshot is captured straight into a DIB with one `StretchBlt` and
+encoded as JPEG q95 — the OS capture (~50 ms at 2560×1600) is the floor; the
+old bicubic + PNG path was 380 ms for the encoder alone.
+
 Subagents are not a panel page any more: the rail lists the conversation's
 children and a row opens the child in the conversation area (`SubagentStage`),
 with the title bar reading `conversation › child` and the conversation name
