@@ -32,7 +32,7 @@ test('a check in flight says so, and a blank row says what it still needs', () =
   assert.match(source, /blank \? t\('Each check needs a name and a command\.'\)/)
   assert.match(source, /result\?\.status === 'stopping' \? 'Stopping…' : 'Stop check'/)
   assert.match(source, /startingAll \? 'Running' : 'Run all checks'/)
-  assert.match(source, /status === 'stopping' \? t\('Stopping…'\) : showStop \? t\('Stop check'\) : t\('Run check'\)/)
+  assert.match(source, /launching[\s\S]{0,80}?t\('Running'\)[\s\S]{0,80}?t\('Stop check'\)[\s\S]{0,40}?t\('Run check'\)/)
 })
 
 test('project settings keep validated check definitions with their own workspace', () => {

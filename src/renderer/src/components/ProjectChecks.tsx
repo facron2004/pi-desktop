@@ -316,8 +316,17 @@ export const ProjectChecks = memo(function ProjectChecks({ workspace, allowConfi
             const queued = batch?.queuedIds.includes(check.id)
             const statusLabel = queued ? 'Queued' : status ? CHECK_LABELS[status] :
               snapshot === null ? 'Unavailable' : snapshot ? 'Not run' : 'Loading…'
-            const showStop = status === 'running' || status === 'stopping'
-            const actionLabel = status === 'stopping' ? t('Stopping…') : showStop ? t('Stop check') : t('Run check')
+            // `starting` paints the row as running before the process exists, so
+            // the button must not offer a stop that cannot be pressed yet.
+            const launching = starting?.checkId === check.id && result?.status !== 'running' && result?.status !== 'stopping'
+            const showStop = result?.status === 'running' || result?.status === 'stopping'
+            const actionLabel = result?.status === 'stopping'
+              ? t('Stopping…')
+              : launching
+                ? t('Running')
+                : showStop
+                  ? t('Stop check')
+                  : t('Run check')
             return (
               <li key={check.id} className="project-checks__row">
                 <button type="button" className="project-checks__name" title={check.command}
@@ -328,8 +337,8 @@ export const ProjectChecks = memo(function ProjectChecks({ workspace, allowConfi
                   </small>
                 </button>
                 <button type="button" className="icon-btn" aria-label={`${actionLabel} ${check.name}`}
-                  aria-busy={status === 'stopping' || undefined}
-                  title={actionLabel} disabled={showStop ? result?.status !== 'running' : running}
+                  aria-busy={launching || result?.status === 'stopping' || undefined}
+                  title={actionLabel} disabled={launching || (showStop ? result?.status !== 'running' : running)}
                   onClick={() => showStop && result ? void stop(check, result) : void start(check)}>
                   {showStop ? <Square size={14} /> : <Play size={14} />}
                 </button>
