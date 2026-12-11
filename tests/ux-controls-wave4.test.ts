@@ -163,7 +163,7 @@ test('#125-6: ToolCard GeneratedImageStrip shows read-failure notice with Try ag
   assert.match(toolCard, /const \[retryToken, setRetryToken\] = useState\(0\)/)
   assert.match(toolCard, /tool__image-placeholder--error/)
   assert.match(toolCard, /t\('This image could not be loaded\.'\)/)
-  assert.match(toolCard, /onClick=\{\(\) => retryPath\(path\)\}[\s\S]{0,80}?\{t\('Try again'\)\}/)
+  assert.match(toolCard, /onClick=\{\(\) => retryPath\(path\)\}[\s\S]{0,120}?busy \? t\('Retrying…'\) : t\('Try again'\)/)
 })
 
 test('#125-7: SidebarTip only prevents Escape default once the hover card is visible', () => {
@@ -189,6 +189,12 @@ test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and acce
   assert.match(general, /showToast\(t\(message \|\| 'Could not pick directory'\), 'error'\)/)
   assert.match(general, /value=\{settings\.language \?\? 'en'\}/)
   assert.doesNotMatch(general, /value=\{settings\.language \?\? 'zh-CN'\}/)
+  assert.match(general, /if \(savingKey\) return/)
+  assert.match(general, /savingKey === 'computer'\s*\?\s*t\('Updating…'\)/)
+  assert.match(general, /saveToggle\('plugins', \{ pluginsEnabled: checked \}\)/)
+  assert.match(general, /saveToggle\('links', \{ urlOpenTarget: 'internal' \}\)/)
+  assert.match(general, /saveToggle\('language', \{ language: value as 'zh-CN' \| 'en' \}\)/)
+  assert.match(general, /savingKey === 'links'/)
 
   const usage = read('src/renderer/src/components/settings/UsageSettings.tsx')
   assert.match(usage, /const \[savingAutoCompaction, setSavingAutoCompaction\] = useState\(false\)/)
@@ -210,4 +216,21 @@ test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and acce
     /if \(event\.key === 'Escape' && fontQuery\) \{\s*event\.preventDefault\(\)\s*event\.stopPropagation\(\)\s*setFontQuery\(''\)/
   )
   assert.match(appearance, /if \(event\.key === 'Enter' && fontChoices\.length > 0\)/)
+  assert.match(appearance, /if \(pendingMode \|\| resetting \|\| savingKey\) return/)
+  assert.match(appearance, /pendingMode === 'light' \? `\$\{t\('Light'\)\} · \$\{t\('Updating…'\)\}` : t\('Light'\)/)
+  assert.match(appearance, /resetting \? 'Resetting…' : 'Reset to default settings'/)
+  assert.match(appearance, /saveChoice\(`scale:\$\{option\.value\}`/)
+  assert.match(appearance, /saveChoice\('diff:unified'/)
+  assert.match(appearance, /saveChoice\('terminal'/)
+  assert.match(appearance, /saveChoice\('notifications'/)
+  assert.match(appearance, /saveChoice\('motion'/)
+  assert.match(appearance, /saveChoice\('theme'/)
+  assert.match(appearance, /saveChoice\('accent'/)
+  assert.match(appearance, /saveChoice\('tone'/)
+  assert.match(appearance, /saveChoice\('font'/)
+  assert.match(
+    appearance,
+    /\.then\(\(\) => showToast\(t\('Appearance reset to defaults'\)\)\)/,
+    'the reset toast must wait until the settings file answers'
+  )
 })

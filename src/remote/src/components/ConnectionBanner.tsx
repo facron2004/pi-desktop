@@ -10,6 +10,7 @@ import { useAppStore } from '../lib/store'
 export function ConnectionBanner() {
   const connection = useAppStore((state) => state.connection)
   const offline = connection === 'offline'
+  const retrying = useAppStore((state) => state.workspacesLoading)
   const refreshHome = useAppStore((state) => state.refreshHome)
 
   return (
@@ -21,11 +22,13 @@ export function ConnectionBanner() {
       <button
         type="button"
         className="m-banner__action"
+        disabled={retrying}
+        aria-busy={retrying || undefined}
         onClick={() => {
           void refreshHome()
         }}
       >
-        重试
+        {retrying ? '重试中…' : '重试'}
       </button>
     </div>
   )

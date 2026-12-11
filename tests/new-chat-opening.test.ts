@@ -38,6 +38,30 @@ test('a started conversation and an opening one are different questions', () => 
   assert.equal(conversationOpening({ isStreaming: true, run: { settled: false } }), true)
 })
 
+test('a new chat carries no conversation info: the task rail waits for its first item', () => {
+  // The rail answers the conversation on screen (environment, background work,
+  // progress, deliverables, project checks). A chat with nothing sent has no
+  // conversation to answer, so neither the rail, its title-bar door nor the
+  // palette action exists yet — a registered project is not a conversation.
+  // Widening the gate to `hasItems || hasRegisteredProject` put "this
+  // conversation has no checklist yet" on the welcome screen.
+  assert.doesNotMatch(
+    app,
+    /taskRailAvailable|hasRegisteredProject/,
+    'the rail gate was widened from the conversation to the project again'
+  )
+  assert.match(
+    app,
+    /\{!deskPage && hasItems \? \(\s*<aside\s+className="task-rail"/,
+    'the task rail is drawn without conversation items'
+  )
+  assert.match(
+    app,
+    /railAvailable: hasItems && !deskPage/,
+    'the palette advertises a rail the conversation does not have'
+  )
+})
+
 test('the shell draws the thread for a conversation that is still opening', () => {
   assert.match(
     app,

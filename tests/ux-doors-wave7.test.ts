@@ -156,6 +156,7 @@ test('Wave 4 titlebar More actions alignment, rename guards, and Settings/Launch
 
   assert.match(css, /\.titlebar__identity > \.popover-wrap \{\s*flex: 0 0 auto;/)
   assert.match(app, /<Popover\s+align="left"\s+width=\{220\}/)
+  assert.match(app, /exportingHtml \? 'Exporting…' : 'More actions'/)
   assert.match(app, /if \(deskPage \|\| subagentSelection\) setRenaming\(false\)/)
   assert.match(app, /if \(deskPage \|\| subagentSelection \|\| !\(hasItems \|\| activeSessionFile \|\| sessionName\)\) return/)
   assert.match(app, /\{!subagentSelection \? \(\s*<button[\s\S]{0,500}?t\('Rename conversation'\)/)

@@ -16,9 +16,11 @@ import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useNow } from '../hooks/useNow'
 import { BranchMark } from './BranchMark'
+import { ProjectChecks } from './ProjectChecks'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { errorTextOr } from '../lib/ipc-error'
+import { samePath } from '../lib/path'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import '../styles/commit-history.css'
 
@@ -150,6 +152,13 @@ export function CommitDialog({
 }) {
   const [expectedRoot] = useState(() => useAppStore.getState().workspace?.path ?? '')
   const git = useAppStore((state) => state.workspace?.path === expectedRoot ? state.git : undefined)
+  const checksWorkspace = useAppStore((state) => {
+    const active = state.workspace
+    if (!active || active.path !== expectedRoot) return undefined
+    return state.settings.workspaces.find(project =>
+      project.id === active.id && samePath(project.path, expectedRoot) && Boolean(project.checks?.length)
+    )
+  })
   const commitChanges = useAppStore((state) => state.commitChanges)
   const pushGit = useAppStore((state) => state.pushGit)
   const refreshGit = useAppStore((state) => state.refreshGit)
@@ -169,6 +178,8 @@ export function CommitDialog({
   }, [busy, onClose])
   useDialogFocus(dialogRef, requestClose)
   const [error, setError] = useState<string>()
+  const [pendingPush, setPendingPush] = useState<{ branch: string; hash?: string }>()
+  const pushStatusRef = useRef<HTMLParagraphElement>(null)
   // `null` means "the default for this index": staged files only when there
   // is something staged, everything otherwise.
   const [includeUnstaged, setIncludeUnstaged] = useState<boolean | null>(null)
@@ -209,7 +220,6 @@ export function CommitDialog({
     void refreshGit()
   }, [refreshGit])
 
-  // The dialog closes after a commit, so the next open reads the new HEAD.
   useEffect(() => {
     void loadHistory()
   }, [loadHistory])
@@ -223,6 +233,10 @@ export function CommitDialog({
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
     }
   }, [])
+
+  useEffect(() => {
+    if (pendingPush) pushStatusRef.current?.focus()
+  }, [pendingPush])
 
   // The template chips sit before the message in the DOM, so the focus trap
   // would land on a chip; the message is what the dialog is for.
@@ -302,11 +316,13 @@ export function CommitDialog({
     Boolean(git?.isRepo) &&
     files.length > 0 &&
     !busy &&
+    !pendingPush &&
     // Committing what is staged is the default; with nothing staged the
     // toggle has to be on, or the commit would have an empty index.
     (includeAll || stagedCount > 0)
 
-  const canPush = Boolean(git?.isRepo) && !busy
+  const branchChanged = Boolean(pendingPush?.branch && git?.isRepo && git.branch !== pendingPush.branch)
+  const canPush = Boolean(git?.isRepo) && !busy && !branchChanged
 
   // Advice about the commit that is about to land: what it would take, what it
   // would leave behind, and how the message reads. Nothing here blocks the
@@ -394,11 +410,12 @@ export function CommitDialog({
   }, [message, includeAll, files, stagedCount, t])
 
   const submit = async (action: 'commit' | 'commit-push' | 'push') => {
-    if (busy) return
+    const allowed = action === 'push' ? canPush : canCommit
+    if (!allowed) return
     setError(undefined)
+    setBusyAction(action)
 
-    if (action === 'push') {
-      if (!canPush) return
+    const push = async () => {
       setBusyAction('push')
       try {
         const result = await pushGit(expectedRoot)
@@ -406,30 +423,26 @@ export function CommitDialog({
         else setError(result.error ?? t('Could not push branch'))
       } catch (cause) {
         setError(errorTextOr(cause, t('Could not push branch')))
-      } finally {
-        setBusyAction(null)
       }
-      return
     }
 
-    if (!canCommit) return
-    setBusyAction(action)
     try {
+      if (action === 'push') {
+        await push()
+        return
+      }
       const result = await commitChanges(message.trim(), includeAll, expectedRoot)
-      if (result.ok) {
-        writeDraft(expectedRoot, '')
-        if (action === 'commit-push') {
-          try {
-            await pushGit(expectedRoot)
-          } catch (cause) {
-            showToast(errorTextOr(cause, t('Could not push branch')), 'error')
-          }
-        }
-        onClose()
-      } else {
+      if (!result.ok) {
         // A failed commit keeps the message and the list exactly as they are.
         setError(result.error ?? t('The commit failed'))
+        return
       }
+      writeDraft(expectedRoot, '')
+      if (action === 'commit-push') {
+        setPendingPush({ branch: git?.branch ?? '', hash: result.hash })
+        setMessage('')
+        await push()
+      } else onClose()
     } catch (cause) {
       setError(errorTextOr(cause, t('The commit failed')))
     } finally {
@@ -450,26 +463,32 @@ export function CommitDialog({
       >
         <div className="modal__head">
           <h2 id="commit-title" className="modal__title">
-            {t('Commit changes')}
+            {t(pendingPush ? 'Push commit' : 'Commit changes')}
           </h2>
-          {git?.branch ? (
-            <span className="commit__branch" title={t('The branch the commit lands on')}>
+          {(pendingPush?.branch || git?.branch) ? (
+            <span className="commit__branch" title={pendingPush ? undefined : t('The branch the commit lands on')}>
               <BranchMark size={13} />
-              {git.branch}
+              {pendingPush?.branch || git?.branch}
             </span>
           ) : null}
         </div>
 
         <div className="modal__body commit">
-          {!git?.isRepo ? (
+          {pendingPush ? (
+            <p className="commit__empty" ref={pushStatusRef} tabIndex={-1}>
+              {t('Commit saved locally.')} {pendingPush.hash ? <code>{pendingPush.hash}</code> : null}
+            </p>
+          ) : null}
+
+          {!pendingPush && !git?.isRepo ? (
             <p className="commit__empty">{t('This folder is not a git repository.')}</p>
           ) : null}
 
-          {git?.isRepo && files.length === 0 ? (
+          {!pendingPush && git?.isRepo && files.length === 0 ? (
             <p className="commit__empty">{t('The working tree is clean.')}</p>
           ) : null}
 
-          {files.length > 0 ? (
+          {!pendingPush && files.length > 0 ? (
             <>
               <div className="commit__summary">
                 <span>
@@ -590,8 +609,18 @@ export function CommitDialog({
           ) : null}
 
           {error ? <p className="commit__error" role="alert">{t(error)}</p> : null}
+          {branchChanged ? <p className="commit__error" role="alert">{t('Switch back to the original branch to retry the push.')}</p> : null}
 
-          {git?.isRepo ? (
+          {!pendingPush && git?.isRepo && checksWorkspace ? (
+            <section className="commit__project-checks" aria-labelledby="commit-project-checks-title">
+              <h3 id="commit-project-checks-title">{t('Project checks')}</h3>
+              <p>{t('Checks run against the working tree, including unstaged changes.')}</p>
+              <ProjectChecks key={`${checksWorkspace.id}:${checksWorkspace.path}`} workspace={checksWorkspace}
+                allowConfigure={false} onAddedToComposer={requestClose} />
+            </section>
+          ) : null}
+
+          {!pendingPush && git?.isRepo ? (
             <section
               ref={historyRef}
               className="commit__history"
@@ -624,8 +653,9 @@ export function CommitDialog({
                   type="button"
                   className="icon-btn commit__history-refresh"
                   disabled={historyLoading}
-                  title={t('Refresh recent commits')}
-                  aria-label={t('Refresh recent commits')}
+                  aria-busy={historyLoading || undefined}
+                  title={t(historyLoading ? 'Refreshing…' : 'Refresh recent commits')}
+                  aria-label={t(historyLoading ? 'Refreshing…' : 'Refresh recent commits')}
                   onClick={() => void loadHistory()}
                 >
                   <RefreshCw size={12} className={historyLoading ? 'spin' : undefined} />
@@ -725,20 +755,24 @@ export function CommitDialog({
 
         <div className="modal__foot">
           <button type="button" className="btn" disabled={busy} onClick={requestClose}>
-            {t('Cancel')}
+            {t(pendingPush ? 'Close' : 'Cancel')}
           </button>
-          <button type="button" className="btn" disabled={!canPush} onClick={() => void submit('push')}>
+          <button type="button" className={pendingPush ? 'btn btn--primary' : 'btn'} disabled={!canPush} onClick={() => void submit('push')}>
             <Upload size={13} />
-            {busyAction === 'push' ? t('Pushing…') : t('Push')}
+            {t(busyAction === 'push' ? 'Pushing…' : pendingPush ? 'Retry push' : 'Push')}
           </button>
-          <button type="button" className="btn" disabled={!canCommit} onClick={() => void submit('commit-push')}>
-            <GitCommit size={13} />
-            {busyAction === 'commit-push' ? t('Committing and pushing…') : t('Commit and push')}
-          </button>
-          <button type="button" className="btn btn--primary" disabled={!canCommit} onClick={() => void submit('commit')}>
-            <GitCommit size={13} />
-            {busyAction === 'commit' ? t('Committing…') : t('Commit')}
-          </button>
+          {!pendingPush ? (
+            <>
+              <button type="button" className="btn" disabled={!canCommit} onClick={() => void submit('commit-push')}>
+                <GitCommit size={13} />
+                {busyAction === 'commit-push' ? t('Committing and pushing…') : t('Commit and push')}
+              </button>
+              <button type="button" className="btn btn--primary" disabled={!canCommit} onClick={() => void submit('commit')}>
+                <GitCommit size={13} />
+                {busyAction === 'commit' ? t('Committing…') : t('Commit')}
+              </button>
+            </>
+          ) : null}
         </div>
       </div>
     </div>

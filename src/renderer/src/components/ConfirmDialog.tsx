@@ -1,5 +1,5 @@
 import { X } from 'lucide-react'
-import { useRef } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
@@ -10,7 +10,11 @@ interface ConfirmDialogProps {
   body: string
   /** A quiet second line, e.g. the version a notice is about. */
   detail?: string
-  confirmLabel?: string
+  confirmLabel?: string | null
+  confirmDisabled?: boolean
+  /** The confirm control is in flight, not merely unavailable. */
+  confirmBusy?: boolean
+  children?: ReactNode
   /** `null` asks nothing: the dialog is then a single-button notice. */
   cancelLabel?: string | null
   tone?: 'danger' | 'default'
@@ -35,6 +39,9 @@ export function ConfirmDialog({
   body,
   detail,
   confirmLabel = 'Confirm',
+  confirmDisabled,
+  confirmBusy,
+  children,
   cancelLabel = 'Cancel',
   tone = 'default',
   onConfirm,
@@ -42,9 +49,15 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const t = useT()
-  useDialogFocus(dialogRef, onCancel)
+  // A confirm that is already writing must not vanish: backdrop, Escape and
+  // the close control all come through here.
+  const dismiss = () => {
+    if (confirmBusy) return
+    onCancel()
+  }
+  useDialogFocus(dialogRef, dismiss)
   return createPortal(
-    <div className="modal-layer" onMouseDown={onCancel}>
+    <div className="modal-layer" onMouseDown={dismiss}>
       <div
         ref={dialogRef}
         className={className ? `modal modal--narrow ${className}` : 'modal modal--narrow'}
@@ -59,7 +72,8 @@ export function ConfirmDialog({
           <button
             className="icon-btn"
             type="button"
-            onClick={onCancel}
+            onClick={dismiss}
+            disabled={confirmBusy || undefined}
             aria-label={t('Close')}
             title={t('Close')}
           >
@@ -70,20 +84,25 @@ export function ConfirmDialog({
         <div className="modal__body">
           <p className="confirm__body">{body}</p>
           {detail ? <p className="confirm__detail">{detail}</p> : null}
+          {children}
         </div>
 
         <div className="modal__foot">
           {cancelLabel === null ? null : (
-            <button className="btn" onClick={onCancel}>
+            <button className="btn" onClick={dismiss} disabled={confirmBusy || undefined}>
               {t(cancelLabel)}
             </button>
           )}
-          <button
-            className={tone === 'danger' ? 'btn btn--danger' : 'btn btn--primary'}
-            onClick={onConfirm}
-          >
-            {t(confirmLabel)}
-          </button>
+          {confirmLabel === null ? null : (
+            <button
+              className={tone === 'danger' ? 'btn btn--danger' : 'btn btn--primary'}
+              disabled={confirmDisabled}
+              aria-busy={confirmBusy || undefined}
+              onClick={onConfirm}
+            >
+              {t(confirmLabel)}
+            </button>
+          )}
         </div>
       </div>
     </div>,

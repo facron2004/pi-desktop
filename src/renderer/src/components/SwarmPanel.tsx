@@ -73,6 +73,7 @@ function WorkerRow({
   now,
   selected,
   stopPending,
+  stoppingThis,
   toggleRef,
   onSelect,
   onStop
@@ -82,6 +83,7 @@ function WorkerRow({
   now: number
   selected: boolean
   stopPending: boolean
+  stoppingThis: boolean
   toggleRef: (element: HTMLButtonElement | null) => void
   onSelect: () => void
   onStop: () => void
@@ -129,13 +131,14 @@ function WorkerRow({
         <button
           type="button"
           className="swarm__stop"
-          title={t('Stop this worker')}
-          aria-label={t('Stop {name}').replace('{name}', () => worker.name)}
+          title={t(stoppingThis ? 'Stopping…' : 'Stop this worker')}
+          aria-label={stoppingThis ? t('Stopping…') : t('Stop {name}').replace('{name}', () => worker.name)}
+          aria-busy={stoppingThis || undefined}
           disabled={stopPending}
           onClick={onStop}
         >
           <Square size={10} aria-hidden="true" />
-          {t('Stop')}
+          {t(stoppingThis ? 'Stopping…' : 'Stop')}
         </button>
       ) : null}
     </li>
@@ -171,6 +174,7 @@ function WorkerDetail({
   now,
   language,
   stopPending,
+  stoppingThis,
   backRef,
   onBack,
   onStop,
@@ -182,6 +186,7 @@ function WorkerDetail({
   now: number
   language: 'en' | 'zh-CN'
   stopPending: boolean
+  stoppingThis: boolean
   backRef: (element: HTMLButtonElement | null) => void
   onBack: () => void
   onStop: () => void
@@ -222,13 +227,14 @@ function WorkerDetail({
           <button
             type="button"
             className="swarm__stop"
-            title={t('Stop this worker')}
-            aria-label={t('Stop {name}').replace('{name}', () => worker.name)}
+            title={t(stoppingThis ? 'Stopping…' : 'Stop this worker')}
+            aria-label={stoppingThis ? t('Stopping…') : t('Stop {name}').replace('{name}', () => worker.name)}
+            aria-busy={stoppingThis || undefined}
             disabled={stopPending}
             onClick={onStop}
           >
             <Square size={10} aria-hidden="true" />
-            {t('Stop')}
+            {t(stoppingThis ? 'Stopping…' : 'Stop')}
           </button>
         ) : null}
       </header>
@@ -326,7 +332,8 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
   const backRef = useRef<HTMLButtonElement | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const [confirmStopAll, setConfirmStopAll] = useState(false)
-  const [stopPending, setStopPending] = useState(false)
+  const [stoppingName, setStoppingName] = useState<string | null>(null)
+  const stopPending = stoppingName !== null
   const [now, setNow] = useState(Date.now)
   const working = live && summary.working > 0
   const hasData = workers.length > 0 || snapshot.assignments.length > 0
@@ -389,11 +396,11 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
 
   async function stop(name: string) {
     if (!live || stopPending) return
-    setStopPending(true)
+    setStoppingName(name)
     try {
       await stopSwarmWorker(name, sessionKey)
     } finally {
-      setStopPending(false)
+      setStoppingName(null)
     }
   }
 
@@ -469,9 +476,10 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
                 type="button"
                 className="swarm__stop swarm__stop-all"
                 disabled={stopPending}
+                aria-busy={stoppingName === '*' || undefined}
                 onClick={() => setConfirmStopAll(true)}
               >
-                {t(stopPending ? 'Stopping…' : 'Stop all')}
+                {t(stoppingName === '*' ? 'Stopping…' : 'Stop all')}
               </button>
             ) : null}
           </div>
@@ -504,6 +512,7 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
                     now={now}
                     selected={selectedName === worker.name}
                     stopPending={stopPending}
+                    stoppingThis={stoppingName === '*' || stoppingName === worker.name}
                     toggleRef={(element) => rowRefs.current.set(worker.name, element)}
                     onSelect={() => selectWorker(worker.name)}
                     onStop={() => void stop(worker.name)}
@@ -520,6 +529,7 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
               now={now}
               language={language}
               stopPending={stopPending}
+              stoppingThis={stoppingName === '*' || stoppingName === selectedWorker.name}
               backRef={(element) => { backRef.current = element }}
               onBack={closeDetail}
               onStop={() => void stop(selectedWorker.name)}

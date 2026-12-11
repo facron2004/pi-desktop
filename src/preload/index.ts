@@ -1,4 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { TurnUndoEdit, TurnUndoPreview } from '@shared/turn-undo'
+import type { HookConfig, HookRule } from '@shared/hooks'
+import type { ProjectCheckLog, ProjectChecksSnapshot } from '@shared/project-checks'
 import type { ProviderConnection, SaveProviderInput } from '@shared/providers'
 import type {
   CreateResourceInput,
@@ -238,6 +241,20 @@ const bridge: PiDesktopBridge = {
     onChanged: (handler: (change: SessionNameChange) => void) =>
       subscribe<SessionNameChange>('sessions:changed', handler)
   },
+  projectChecks: {
+    list: (id: string, root: string): Promise<ProjectChecksSnapshot> =>
+      ipcRenderer.invoke('projectChecks:list', id, root),
+    run: (id: string, root: string, checkId: string): Promise<void> =>
+      ipcRenderer.invoke('projectChecks:run', id, root, checkId),
+    runAll: (id: string, root: string): Promise<void> =>
+      ipcRenderer.invoke('projectChecks:runAll', id, root),
+    stop: (id: string, root: string, checkId: string, runId: string): Promise<void> =>
+      ipcRenderer.invoke('projectChecks:stop', id, root, checkId, runId),
+    stopAll: (id: string, root: string, runId: string): Promise<void> =>
+      ipcRenderer.invoke('projectChecks:stopAll', id, root, runId),
+    log: (id: string, root: string, checkId: string, runId?: string): Promise<ProjectCheckLog | null> =>
+      ipcRenderer.invoke('projectChecks:log', id, root, checkId, runId)
+  },
   terminal: {
     create: (options: TerminalCreateOptions) => ipcRenderer.invoke('terminal:create', options),
     write: (id: string, data: string): Promise<boolean> => ipcRenderer.invoke('terminal:write', id, data),
@@ -300,6 +317,10 @@ const bridge: PiDesktopBridge = {
     remove: (name: string): Promise<MarketplaceActionResult> =>
       ipcRenderer.invoke('mcp:remove', name)
   },
+  hooks: {
+    read: (): Promise<HookConfig> => ipcRenderer.invoke('hooks:read'),
+    save: (hooks: HookRule[]): Promise<HookConfig> => ipcRenderer.invoke('hooks:save', hooks)
+  },
   marketplace: {
     list: (): Promise<MarketplaceSnapshot> => ipcRenderer.invoke('marketplace:list'),
     piCatalog: (query?: PiCatalogQuery): Promise<PiCatalogPage> =>
@@ -344,6 +365,8 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('git:commitWorktreeDiff', hash, file),
     applyPatch: (patch: string, reverse: boolean, expectedRoot: string): Promise<GitCommitResult> =>
       ipcRenderer.invoke('git:applyPatch', patch, reverse, expectedRoot),
+    undoTurn: (edits: TurnUndoEdit[], expectedRoot: string, revision?: string): Promise<TurnUndoPreview> =>
+      ipcRenderer.invoke('git:undoTurn', edits, expectedRoot, revision),
     branches: (expectedRoot?: string): Promise<GitBranches> => ipcRenderer.invoke('git:branches', expectedRoot),
     switchBranch: (name: string, expectedRoot: string): Promise<GitCommitResult> =>
       ipcRenderer.invoke('git:switchBranch', name, expectedRoot),

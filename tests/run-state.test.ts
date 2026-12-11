@@ -664,7 +664,10 @@ test('completed events persist model time and run TTFT for the conversation', ()
   assert.deepEqual(Object.values(timing.ttftDurationsMs), [250])
 })
 
-test('a prompt event before agent_start keeps its identity and elapsed metrics', () => {
+test('a prompt event before agent_start keeps its identity and elapsed metrics', async () => {
+  // A held interjection from an earlier test can outlive a settle (Pi keeps
+  // its steering queue), so the identity check starts from a clean transcript.
+  await useAppStore.getState().newChat()
   startRun()
   const sessionKey = useAppStore.getState().activeSessionFile ?? useAppStore.getState().draftId
   const now = Date.now

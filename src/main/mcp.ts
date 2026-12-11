@@ -3,11 +3,19 @@ import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, statSync
 import os from 'node:os'
 import path from 'node:path'
 import type { MarketplaceActionResult } from '@shared/marketplace'
-import type { McpConfig, McpServerInfo } from '@shared/types'
+import type {
+  McpCapabilityTool,
+  McpConfig,
+  McpServerCapabilities,
+  McpServerInfo
+} from '@shared/types'
 import { properLockfile } from './proper-lockfile'
 import { openWorkspaceFile, resolveWorkspacePath } from './workspace-files'
 
 const MAX_CONFIG_BYTES = 1024 * 1024
+const MAX_CAPABILITY_CACHE_BYTES = 4 * 1024 * 1024
+const MAX_CACHED_TOOLS = 40
+const MAX_CACHED_TOOL_DESCRIPTION = 240
 
 interface RawEntry {
   command?: unknown
@@ -474,6 +482,62 @@ function describe(
 }
 
 /**
+ * What Pi last recorded about each server's MCP surface.
+ *
+ * `mcp-cache.json` beside the user `mcp.json` is written by Pi after a
+ * successful discovery; reading it gives the detail sheet tool, resource and
+ * prompt counts without this app opening a connection of its own. A corrupt or
+ * oversized cache simply yields no capabilities.
+ */
+function readCapabilitiesCache(file: string): Map<string, McpServerCapabilities> {
+  const result = new Map<string, McpServerCapabilities>()
+  if (!file || !existsSync(file)) return result
+  try {
+    if (statSync(file).size > MAX_CAPABILITY_CACHE_BYTES) return result
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    const root = recordValue(parsed)
+    const servers = root ? recordValue(root.servers) : null
+    if (!servers) return result
+    for (const [name, value] of Object.entries(servers)) {
+      const entry = recordValue(value)
+      if (!entry) continue
+      const tools = Array.isArray(entry.tools) ? entry.tools : []
+      const resources = Array.isArray(entry.resources) ? entry.resources : []
+      const prompts = Array.isArray(entry.prompts) ? entry.prompts : []
+      const toolsList: McpCapabilityTool[] = []
+      for (const toolValue of tools.slice(0, MAX_CACHED_TOOLS)) {
+        const tool = recordValue(toolValue)
+        const toolName = tool ? stringValue(tool.name) : undefined
+        if (!toolName) continue
+        const description = tool ? stringValue(tool.description) : undefined
+        toolsList.push({
+          name: toolName,
+          ...(description
+            ? {
+                description:
+                  description.length > MAX_CACHED_TOOL_DESCRIPTION
+                    ? `${description.slice(0, MAX_CACHED_TOOL_DESCRIPTION - 1)}…`
+                    : description
+              }
+            : {})
+        })
+      }
+      result.set(name, {
+        tools: tools.length,
+        resources: resources.length,
+        prompts: prompts.length,
+        ...(toolsList.length ? { toolsList } : {}),
+        ...(typeof entry.cachedAt === 'string' ? { cachedAt: entry.cachedAt } : {}),
+        ...(entry.discoveryFailed === true ? { discoveryFailed: true } : {})
+      })
+    }
+  } catch {
+    // A cache the app cannot read is simply no capabilities.
+  }
+  return result
+}
+
+/**
  * Read the MCP configuration of a project, without connecting to anything.
  *
  * The files can contain credentials in `env` and `headers`; only the names of
@@ -482,7 +546,7 @@ function describe(
 export function readMcpConfig(
   workspacePath: string,
   trusted: boolean,
-  paths?: { userPath: string; projectPath: string }
+  paths?: { userPath: string; projectPath: string; cachePath?: string }
 ): McpConfig {
   const userPath = paths?.userPath ?? path.join(os.homedir(), '.pi', 'agent', 'mcp.json')
   const projectPath = paths?.projectPath ?? (workspacePath ? path.join(workspacePath, '.pi', 'mcp.json') : '')
@@ -535,6 +599,15 @@ export function readMcpConfig(
     if (fromUser) {
       servers.push(describe(name, fromUser, undefined, 'user', false))
     }
+  }
+
+  // The cache lives beside the user config; a test can point at its own copy.
+  const capabilityCache = readCapabilitiesCache(
+    paths?.cachePath ?? path.join(path.dirname(userPath), 'mcp-cache.json')
+  )
+  for (const server of servers) {
+    const capabilities = capabilityCache.get(server.name)
+    if (capabilities) server.capabilities = capabilities
   }
 
   return {

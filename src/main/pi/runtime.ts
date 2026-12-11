@@ -38,6 +38,8 @@ import { imageToolExtension } from './image-tool'
 import { normaliseImageOutputDir } from '../image-generation'
 import { contextBreakdownExtension } from './context-breakdown'
 import { generationTimingExtension } from './generation-timing'
+import { hooksExtension } from './hooks'
+import { HOOKS_FILE_NAME } from '@shared/hooks'
 import { mermaidPolicyExtension } from './mermaid'
 import { providerControlsExtension } from './provider-controls'
 import { workspaceToolsExtension } from './workspace-tools'
@@ -328,7 +330,8 @@ export class PiRuntime extends EventEmitter {
         // adds the main-conversation digest and its inspect tools, and nothing
         // else. Restricting the loadout here used to make it a second, weaker
         // agent — the pane now reads and writes like the conversation beside it.
-        isSide ? { sideChatFile } : undefined
+        isSide ? { sideChatFile } : undefined,
+        staticFiles.hooks
       )
     ]
     const configuredSessionDir = this.options.getSessionDir?.(options.cwd, { role: options.role })?.trim()
@@ -368,7 +371,10 @@ export class PiRuntime extends EventEmitter {
     // folder as the conversation's own.
     const childEnv = {
       ...launch.env,
-      PI_DESKTOP_IMAGE_OUTPUT_DIR: normaliseImageOutputDir(this.options.getImageOutputDir?.())
+      PI_DESKTOP_IMAGE_OUTPUT_DIR: normaliseImageOutputDir(this.options.getImageOutputDir?.()),
+      // The generated hooks extension reads the settings page's file at event
+      // time; the page and the extension share this path, not a second copy.
+      PI_DESKTOP_HOOKS_FILE: path.join(userData, HOOKS_FILE_NAME)
     }
     const client = new PiRpcClient({
       command: launch.command,
@@ -852,6 +858,7 @@ interface StaticExtensionSources {
   contextBreakdown: string
   generationTiming: string
   mermaid: string
+  hooks: string
 }
 
 interface StaticExtensionFilePaths {
@@ -862,6 +869,7 @@ interface StaticExtensionFilePaths {
   contextBreakdown: string
   generationTiming: string
   mermaid: string
+  hooks: string
 }
 
 const STATIC_EXT_DIR_PREFIX = 'pi-desktop-ext-'
@@ -880,7 +888,8 @@ function getStaticExtensionSources(): StaticExtensionSources {
       image: imageToolExtension(),
       contextBreakdown: contextBreakdownExtension(),
       generationTiming: generationTimingExtension(),
-      mermaid: mermaidPolicyExtension()
+      mermaid: mermaidPolicyExtension(),
+      hooks: hooksExtension()
     }
   }
   return staticExtensionSources
@@ -895,7 +904,8 @@ function staticExtensionPaths(userData: string): StaticExtensionFilePaths {
     image: path.join(dir, 'pi-desktop-image.mjs'),
     contextBreakdown: path.join(dir, 'pi-desktop-context-breakdown.mjs'),
     generationTiming: path.join(dir, 'pi-desktop-generation-timing.mjs'),
-    mermaid: path.join(dir, 'pi-desktop-mermaid.mjs')
+    mermaid: path.join(dir, 'pi-desktop-mermaid.mjs'),
+    hooks: path.join(dir, 'pi-desktop-hooks.mjs')
   }
 }
 
@@ -906,7 +916,8 @@ function allStaticExtensionFilesExist(paths: StaticExtensionFilePaths): boolean 
     existsSync(paths.image) &&
     existsSync(paths.contextBreakdown) &&
     existsSync(paths.generationTiming) &&
-    existsSync(paths.mermaid)
+    existsSync(paths.mermaid) &&
+    existsSync(paths.hooks)
   )
 }
 
@@ -943,7 +954,8 @@ export async function ensureStaticExtensionFiles(userData: string): Promise<Stat
       writeFileAtomic(paths.image, sources.image),
       writeFileAtomic(paths.contextBreakdown, sources.contextBreakdown),
       writeFileAtomic(paths.generationTiming, sources.generationTiming),
-      writeFileAtomic(paths.mermaid, sources.mermaid)
+      writeFileAtomic(paths.mermaid, sources.mermaid),
+      writeFileAtomic(paths.hooks, sources.hooks)
     ])
     staticExtensionSettled.set(dir, paths)
     return paths

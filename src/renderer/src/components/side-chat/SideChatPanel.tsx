@@ -118,7 +118,7 @@ export const SideChatPanel = memo(function SideChatPanel({
   ])
 
   const handleClear = useCallback(() => {
-    void clearActiveSideChat().then(() => {
+    return clearActiveSideChat().then(() => {
       focusSideComposer()
     })
   }, [clearActiveSideChat])

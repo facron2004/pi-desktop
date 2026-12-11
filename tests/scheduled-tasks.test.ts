@@ -2443,4 +2443,8 @@ test('ScheduledTasksDialog exposes action errors on Run history, offers retry on
   assert.match(source, /onClick=\{\(\) => setStatusFilter\('all'\)\}[\s\S]{0,60}?t\('Show all'\)/)
   assert.doesNotMatch(source, /<label className="scheduled-detail__rule-row">/)
   assert.match(source, /if \(blockedSwitch\) \{\s*unsavedRef\.current\?\.querySelector/)
+  assert.match(source, /stoppingId === selectedTask\.id \? 'Stopping…' : 'Stop the running task'/)
+  assert.match(source, /togglingId === selectedTask\.id && selectedTask\.enabled\s*\? 'Pausing…'/)
+  assert.match(source, /togglingId === selectedTask\.id\s*\? 'Resuming…'/)
+  assert.match(source, /workingId === selectedTask\.id \? 'Deleting…' : 'Delete'/)
 })

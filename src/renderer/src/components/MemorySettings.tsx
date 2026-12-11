@@ -81,12 +81,26 @@ export function MemorySettings() {
     writeCollapsedMemoryGroups(next)
   }
   const [model, setModel] = useState(settings.memoryModel ?? '')
+  // A switch stays on the old side until the settings file answers. One write
+  // at a time, so two patches cannot overwrite each other.
+  const [savingKey, setSavingKey] = useState<string | null>(null)
   const { groups: modelGroups } = useModelChoices()
 
   const errorTextOf = useCallback(
     (error: unknown) => t(errorText(error)),
     [t]
   )
+
+  const saveChoice = (key: string, patch: Parameters<typeof updateSettings>[0]) => {
+    if (savingKey) return
+    setSavingKey(key)
+    setStatus(null)
+    void updateSettings(patch)
+      .catch((error: unknown) => {
+        setStatus({ tone: 'error', text: errorTextOf(error) })
+      })
+      .finally(() => setSavingKey((current) => (current === key ? null : current)))
+  }
 
   const loadMemories = useCallback(async () => {
     const seq = ++loadRequestRef.current
@@ -229,10 +243,9 @@ export function MemorySettings() {
 
   // A picker commits the moment it changes; there is no draft to lose.
   const pickModel = (spec: string) => {
-    setModel(spec)
     const value = spec.trim() || undefined
     if (value === (settings.memoryModel?.trim() || undefined)) return
-    void updateSettings({ memoryModel: value })
+    saveChoice('model', { memoryModel: value })
   }
 
   const entryCount = state?.entries.length ?? 0
@@ -259,13 +272,15 @@ export function MemorySettings() {
             <div className="memory-learning-card__copy">
               <span className="memory-learning-card__title">{t('Use memories in new conversations')}</span>
               <span className="memory-learning-card__hint">
-                {t('Pi adds what it has learned to new conversations in this app.')}
+                {savingKey === 'use' ? t('Updating…') : t('Pi adds what it has learned to new conversations in this app.')}
               </span>
             </div>
             <Switch
               checked={settings.memoriesEnabled !== false}
-              onChange={(value) => void updateSettings({ memoriesEnabled: value })}
-              label={t('Use memories in new conversations')}
+              onChange={(value) => saveChoice('use', { memoriesEnabled: value })}
+              label={savingKey === 'use' ? `${t('Use memories in new conversations')} · ${t('Updating…')}` : t('Use memories in new conversations')}
+              busy={savingKey === 'use'}
+              disabled={savingKey !== null && savingKey !== 'use'}
             />
           </div>
 
@@ -273,13 +288,15 @@ export function MemorySettings() {
             <div className="memory-learning-card__copy">
               <span className="memory-learning-card__title">{t('Learn from finished conversations')}</span>
               <span className="memory-learning-card__hint">
-                {t('When a conversation finishes, Pi learns durable facts from it in the background.')}
+                {savingKey === 'learn' ? t('Updating…') : t('When a conversation finishes, Pi learns durable facts from it in the background.')}
               </span>
             </div>
             <Switch
               checked={settings.memoryGeneration !== false}
-              onChange={(value) => void updateSettings({ memoryGeneration: value })}
-              label={t('Learn from finished conversations')}
+              onChange={(value) => saveChoice('learn', { memoryGeneration: value })}
+              label={savingKey === 'learn' ? `${t('Learn from finished conversations')} · ${t('Updating…')}` : t('Learn from finished conversations')}
+              busy={savingKey === 'learn'}
+              disabled={savingKey !== null && savingKey !== 'learn'}
             />
           </div>
 
@@ -289,13 +306,15 @@ export function MemorySettings() {
                 {t('Skip external or unverified tool context')}
               </span>
               <span className="memory-learning-card__hint">
-                {t('Chats with outside data or legacy tools whose source is unknown are not used for learning by default.')}
+                {savingKey === 'skip' ? t('Updating…') : t('Chats with outside data or legacy tools whose source is unknown are not used for learning by default.')}
               </span>
             </div>
             <Switch
               checked={settings.memorySkipExternalContext !== false}
-              onChange={(value) => void updateSettings({ memorySkipExternalContext: value })}
-              label={t('Skip external or unverified tool context')}
+              onChange={(value) => saveChoice('skip', { memorySkipExternalContext: value })}
+              label={savingKey === 'skip' ? `${t('Skip external or unverified tool context')} · ${t('Updating…')}` : t('Skip external or unverified tool context')}
+              busy={savingKey === 'skip'}
+              disabled={savingKey !== null && savingKey !== 'skip'}
             />
           </div>
         </div>
@@ -304,16 +323,18 @@ export function MemorySettings() {
           <div className="memory-learning-card__copy">
             <span className="memory-learning-card__title">{t('Extraction model')}</span>
             <span className="memory-learning-card__hint">
-              {t('Model used to extract memories. Leave empty to use the current model.')}
+              {savingKey === 'model' ? t('Updating…') : t('Model used to extract memories. Leave empty to use the current model.')}
             </span>
           </div>
           <ModelSelect
             className="memory-learning-card__model-select"
-            label={t('Extraction model')}
+            label={savingKey === 'model' ? `${t('Extraction model')} · ${t('Updating…')}` : t('Extraction model')}
             value={model}
             groups={modelGroups}
             emptyLabel={t('Empty uses the current model')}
             onChange={pickModel}
+            disabled={savingKey !== null}
+            busy={savingKey === 'model'}
           />
         </div>
 
@@ -453,11 +474,16 @@ export function MemorySettings() {
                               // ledger generation and discards the whole pass
                               // silently, the way Clear all already guards.
                               disabled={learning || clearing || deletingId !== null || state?.generating === true}
-                              aria-label={`${t('Delete memory')}: ${memoryPreview(entry.text)}`}
+                              aria-busy={deletingId === entry.id || undefined}
+                              aria-label={`${t(deletingId === entry.id ? 'Deleting…' : 'Delete memory')}: ${memoryPreview(entry.text)}`}
                               aria-haspopup="dialog"
-                              title={t('Delete memory')}
+                              title={t(deletingId === entry.id ? 'Deleting…' : 'Delete memory')}
                             >
-                              <Trash2 size={13} />
+                              {deletingId === entry.id ? (
+                                <Loader2 size={13} className="memory-spin" aria-hidden="true" />
+                              ) : (
+                                <Trash2 size={13} aria-hidden="true" />
+                              )}
                             </button>
                           </li>
                         ))}

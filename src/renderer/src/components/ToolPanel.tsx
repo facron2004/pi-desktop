@@ -25,6 +25,7 @@ import {
 import { useAppStore } from '../store/useAppStore'
 import { formatPlatformShortcut, keysFor, withChordHint, type ShortcutId } from '../lib/shortcuts'
 import { useT } from '../lib/i18n'
+import { prefersReducedMotion } from '../lib/motion'
 import { adjacentTabId, tabIndexAfterClose } from '../lib/tab-focus'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -98,9 +99,6 @@ const MAXIMIZE_DRAG_PAST_MAX = 24
 /** The width transition in `global.css`, with a little grace for the timer. */
 const WIDTH_TRANSITION_SETTLE_MS = 320
 const toolTabDomId = (id: string) => `tool-panel-tab-${id}`
-const prefersReducedMotion = () =>
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 interface TabContextMenu {
   tab: ToolTab

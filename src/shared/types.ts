@@ -3,6 +3,9 @@
  * and the renderer. Everything crossing the IPC boundary is described here.
  */
 import type { ProviderConnection, ProviderModel, ProviderProbeResult, ProviderProfile, SaveProviderInput } from './providers'
+import type { TurnUndoEdit, TurnUndoPreview } from './turn-undo'
+import type { ProjectCheck, ProjectCheckLog, ProjectChecksSnapshot } from './project-checks'
+import type { HookConfig, HookRule } from './hooks'
 import type {
   SessionRuntimeRole,
   SideChatReference,
@@ -436,6 +439,7 @@ export interface Workspace {
    */
   createdAt?: number
   folders?: string[]
+  checks?: ProjectCheck[]
   /**
    * The reader's own trust choice for this project. Absent means the workspace
    * has not been asked about, and the `trustProject` setting is the default.
@@ -834,6 +838,8 @@ export interface GitWorktreeResult extends GitCommitResult {
   /** Absolute path of the new worktree. */
   path?: string
   branch?: string
+  /** The checkout exists even if saving its project checks failed. */
+  warning?: string
 }
 
 export interface GitRemoveWorktreeResult extends GitCommitResult {
@@ -846,6 +852,24 @@ export interface GitRemoveWorktreeResult extends GitCommitResult {
  * ------------------------------------------------------------------ */
 
 /** One MCP server, as the configuration files describe it. */
+/** One tool the last successful MCP discovery cached for a server. */
+export interface McpCapabilityTool {
+  name: string
+  description?: string
+}
+
+/** What Pi last learned about a server's MCP surface, read from its cache. */
+export interface McpServerCapabilities {
+  tools: number
+  resources: number
+  prompts: number
+  /** The first few tools, for the detail sheet; the counts cover all of them. */
+  toolsList?: McpCapabilityTool[]
+  /** When Pi last wrote this cache entry. */
+  cachedAt?: string
+  discoveryFailed?: boolean
+}
+
 export interface McpServerInfo {
   name: string
   /** Where the entry comes from. `both` means a project override of a user server. */
@@ -863,6 +887,8 @@ export interface McpServerInfo {
   headerKeys: string[]
   /** The project entry changes only options of the user entry. */
   overrideOnly?: boolean
+  /** The cached MCP surface, when Pi has connected to this server before. */
+  capabilities?: McpServerCapabilities
 }
 
 /** What the MCP dialog reads; it never connects to a server. */
@@ -1131,6 +1157,16 @@ export interface AppSettings {
   imageQuality?: string
   /** Workspace-relative folder for generated pictures. */
   imageOutputDir?: string
+  /**
+   * Terminal text size in pixels. Absent (or 0) keeps the terminal in step with
+   * the appearance text size instead.
+   */
+  terminalFontSize?: number
+  /**
+   * Keep the app still even when the system allows motion. Off follows the
+   * platform's own reduce-motion preference.
+   */
+  reduceMotion?: boolean
 }
 
 /** Values shown to the editor before it changed a collection setting. */
@@ -1738,6 +1774,14 @@ export interface PiDesktopBridge {
     /** A conversation was renamed in the main process (auto-title, hot or cold). */
     onChanged(handler: (change: SessionNameChange) => void): () => void
   }
+  projectChecks: {
+    list(workspaceId: string, expectedRoot: string): Promise<ProjectChecksSnapshot>
+    run(workspaceId: string, expectedRoot: string, checkId: string): Promise<void>
+    runAll(workspaceId: string, expectedRoot: string): Promise<void>
+    stop(workspaceId: string, expectedRoot: string, checkId: string, runId: string): Promise<void>
+    stopAll(workspaceId: string, expectedRoot: string, runId: string): Promise<void>
+    log(workspaceId: string, expectedRoot: string, checkId: string, runId?: string): Promise<ProjectCheckLog | null>
+  }
   terminal: {
     /** Start a real PTY shell for the open workspace. */
     create(options: TerminalCreateOptions): Promise<TerminalSessionInfo>
@@ -1782,6 +1826,12 @@ export interface PiDesktopBridge {
     read(): Promise<McpConfig>
     setEnabled(name: string, enabled: boolean): Promise<MarketplaceActionResult>
     remove(name: string): Promise<MarketplaceActionResult>
+  }
+  hooks: {
+    /** The commands this installation runs on Pi events. */
+    read(): Promise<HookConfig>
+    /** Validate and replace the whole list; returns what was written. */
+    save(hooks: HookRule[]): Promise<HookConfig>
   }
   marketplace: {
     /** Curated GitHub snapshot, with a cached refresh layered on top when one exists. */
@@ -1852,6 +1902,7 @@ export interface PiDesktopBridge {
     commitWorktreeDiff(hash: string, file: string): Promise<GitCommitFileDiff | null>
     /** Apply a unified patch to the working tree, optionally in reverse. */
     applyPatch(patch: string, reverse: boolean, expectedRoot: string): Promise<GitCommitResult>
+    undoTurn(edits: TurnUndoEdit[], expectedRoot: string, revision?: string): Promise<TurnUndoPreview>
     /** Local branches and worktrees of the open repository. */
     branches(expectedRoot?: string): Promise<GitBranches>
     switchBranch(name: string, expectedRoot: string): Promise<GitCommitResult>

@@ -11,7 +11,7 @@ import {
 import { Copy, Eraser, Plus, RotateCcw, SquareTerminal, X } from 'lucide-react'
 import { Terminal as XTerm, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { normalizeFontScale } from '@shared/font-scale'
+import { terminalFontSize } from '../lib/terminal-font'
 import { MAX_TERMINAL_SESSIONS, type TerminalDataPayload } from '@shared/types'
 import { EarlyTerminalExits } from '../lib/terminal-startup'
 import { errorText } from '../lib/ipc-error'
@@ -49,9 +49,6 @@ function cssValue(name: string, fallback: string): string {
   return value || fallback
 }
 
-function terminalFontSize(fontScale: number | undefined): number {
-  return Math.round(12 * normalizeFontScale(fontScale))
-}
 
 /** The terminal follows the app's canvas, resolved to concrete xterm-safe colors. */
 function terminalTheme(isDark: boolean) {
@@ -106,6 +103,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
   const customFg = useAppStore((state) => state.settings.customFg)
   const themeTone = useAppStore((state) => state.settings.themeTone)
   const fontScale = useAppStore((state) => state.settings.fontScale)
+  const terminalFontSizeSetting = useAppStore((state) => state.settings.terminalFontSize)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -254,7 +252,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       convertEol: false,
       scrollback: 8000,
       fontFamily: cssValue('--font-mono', 'Consolas, monospace'),
-      fontSize: terminalFontSize(initialSettings.fontScale),
+      fontSize: terminalFontSize(initialSettings.fontScale, initialSettings.terminalFontSize),
       // MCode's terminal role is 12/14.4, i.e. a 1.2 line box.
       lineHeight: 1.2,
       minimumContrastRatio: terminalMinimumContrastRatio(initialSettings.themeTone === 'contrast'),
@@ -512,11 +510,12 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     term.refresh(0, term.rows - 1)
   }, [isDark, themePreset, accentColor, customBg, customFg, themeTone])
 
-  // Sync terminal font size with Settings -> Font scale and inform the PTY of the new grid.
+  // Sync terminal font size with Settings -> Font scale (or its own override)
+  // and inform the PTY of the new grid.
   useEffect(() => {
     const term = termRef.current
     if (!term) return
-    const nextSize = terminalFontSize(fontScale)
+    const nextSize = terminalFontSize(fontScale, terminalFontSizeSetting)
     if (term.options.fontSize === nextSize) return
     term.options.fontSize = nextSize
     try {
@@ -526,7 +525,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     }
     const id = sessionRef.current
     resizePty(id, term.cols, term.rows)
-  }, [fontScale, resizePty])
+  }, [fontScale, terminalFontSizeSetting, resizePty])
 
   // A hidden pane measured 0×0; when it comes back in front it has to learn its
   // real size and take the keyboard again.

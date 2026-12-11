@@ -1,0 +1,224 @@
+/* The detail sheet behind an installed plugin, skill or MCP server.
+ *
+ * It reuses the marketplace detail sheet's surface and facts grid; this file
+ * adds only the identity mark, the capability stats and the two lists (skills,
+ * tools) that make a resource explain itself before the reader opens it.
+ */
+
+.resource-detail {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.resource-detail__identity {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--sp-3);
+}
+
+.resource-detail__mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-md);
+  background: var(--bg-active);
+  color: var(--text-muted);
+}
+
+.resource-detail__names {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.resource-detail__names .modal__title {
+  overflow-wrap: anywhere;
+}
+
+.resource-detail__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.resource-detail__body {
+  gap: var(--sp-4);
+}
+
+.resource-detail__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.resource-detail__section h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-small);
+}
+
+.resource-detail__stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.resource-detail__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
+}
+
+.resource-detail__stat-value {
+  color: var(--text-primary);
+  font-size: var(--text-large);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-large);
+}
+
+.resource-detail__stat-label {
+  color: var(--text-faint);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.resource-detail__note {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+/* A command, URL or package folder is one value the reader may need to copy;
+ * it wraps instead of widening the sheet. */
+.marketplace-detail__command code.resource-detail__code,
+.resource-detail__path {
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.resource-detail__extensions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.resource-detail__extensions code {
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.resource-detail__skills {
+  display: flex;
+  flex-direction: column;
+}
+
+.resource-detail__skill {
+  display: flex;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.resource-detail__skill:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.resource-detail__skill-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-sm);
+  background: var(--bg-active);
+  color: var(--text-muted);
+}
+
+.resource-detail__skill-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.resource-detail__skill-name {
+  color: var(--text);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-small);
+}
+
+.resource-detail__skill-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.resource-detail__tools {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  gap: var(--sp-2);
+  padding-right: var(--sp-1);
+  overflow-y: auto;
+}
+
+.resource-detail__tool {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.resource-detail__tool:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.resource-detail__tool-name {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.resource-detail__tool-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+@media (max-width: 520px) {
+  .resource-detail__stats {
+    grid-template-columns: 1fr;
+  }
+}

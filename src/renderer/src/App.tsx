@@ -13,6 +13,7 @@ import {
   ChevronRight,
   Download,
   Ellipsis,
+  Loader2,
   FolderOpen,
   FolderTree,
   GitBranch,
@@ -175,6 +176,12 @@ function hasAnyStreamingThread(threads: Record<string, { isStreaming: boolean }>
 export default function App() {
   const bootstrap = useAppStore((state) => state.bootstrap)
   const info = useAppStore((state) => state.info)
+  // The task rail answers the conversation on screen (environment, background
+  // work, progress, deliverables, project checks), so it exists only once that
+  // conversation has an item. A new chat is the welcome page with no rail: a
+  // registered project is not a conversation, and it must not paint "this
+  // conversation has no checklist yet" where no conversation exists. The same
+  // `hasItems` gates the rail, its title-bar door and the palette action.
   const hasItems = useAppStore((state) => state.items.length > 0)
   const historyLoading = useAppStore(
     (state) => Boolean(state.activeSessionFile && state.hydratingSessionFile === state.activeSessionFile)
@@ -334,6 +341,7 @@ export default function App() {
   const filesFileRef = useRef<{ path: string; line?: number } | null>(null)
   const [subagentSelection, setSubagentSelection] = useState<SubagentSelection | null>(null)
   const [renaming, setRenaming] = useState(false)
+  const [exportingHtml, setExportingHtml] = useState(false)
   const [draft, setDraft] = useState('')
   const exportedRef = useRef(false)
   const devCommitOpenedRef = useRef(false)
@@ -623,6 +631,16 @@ export default function App() {
         : { element: null, selector: null }
       return
     }
+    // The settings screen is unmounted by a door that leaves for a desk page,
+    // and the button that was pressed goes with it. The destination page takes
+    // the keyboard rather than leaving it on <body>.
+    if (previous === 'settings' && deskPage === 'marketplace') {
+      const raf = window.requestAnimationFrame(() => {
+        if (useAppStore.getState().deskPage !== 'marketplace') return
+        document.querySelector<HTMLElement>('.desk-page')?.focus()
+      })
+      return () => window.cancelAnimationFrame(raf)
+    }
     if (previous === 'settings' && deskPage === null) {
       const target = settingsReturnFocusRef.current
       const raf = window.requestAnimationFrame(() => {
@@ -746,7 +764,10 @@ export default function App() {
     () => openProjectDialog({ mode: 'create' }),
     [openProjectDialog]
   )
-  const handleExportConversation = useCallback(() => void exportSession(), [exportSession])
+  const handleExportConversation = useCallback(() => {
+    setExportingHtml(true)
+    void exportSession().finally(() => setExportingHtml(false))
+  }, [exportSession])
   const handleExportMarkdown = useCallback(() => void exportSessionMarkdown(), [exportSessionMarkdown])
   const handleOpenSessionTree = useCallback(() => setSessionTreeOpen(true), [])
   const handleCompact = useCallback(() => void compact(), [compact])
@@ -1871,13 +1892,19 @@ export default function App() {
                   <button
                     className="icon-btn no-drag"
                     type="button"
-                    aria-label={t('More actions')}
-                    title={t('More actions')}
+                    aria-label={t(exportingHtml ? 'Exporting…' : 'More actions')}
+                    title={t(exportingHtml ? 'Exporting…' : 'More actions')}
+                    aria-busy={exportingHtml || undefined}
+                    disabled={exportingHtml}
                     aria-haspopup="menu"
                     aria-expanded={open}
                     onClick={toggle}
                   >
-                    <Ellipsis size={17} strokeWidth={1.6} />
+                    {exportingHtml ? (
+                      <Loader2 size={17} strokeWidth={1.6} className="spin" />
+                    ) : (
+                      <Ellipsis size={17} strokeWidth={1.6} />
+                    )}
                   </button>
                 )}
               >
@@ -1903,7 +1930,7 @@ export default function App() {
                       role="menuitem"
                       onClick={() => {
                         close()
-                        void exportSession()
+                        handleExportConversation()
                       }}
                     >
                       <Download size={15} />
@@ -1965,7 +1992,10 @@ export default function App() {
             aria-hidden={panelMaximized || undefined}
           >
           {deskPage ? (
-            <div className="desk-page">
+            // A desk page is a place: it can hold the keyboard when the
+            // settings view it was opened from is removed. The outline is
+            // suppressed in the stylesheet; the focus is for the next Tab.
+            <div className="desk-page" tabIndex={-1}>
               <Suspense fallback={<FeatureLoading />}>
                 {deskPage === 'marketplace' ? (
                   <Marketplace />

@@ -25,9 +25,11 @@ export const PermissionPicker = memo(function PermissionPicker() {
   const CurrentIcon = current.icon
 
   const save = async (value: PermissionMode) => {
+    if (saving) return
     setSaving(true)
     try {
       await updateSettings({ permissionMode: value })
+      setConfirmFullAccess(false)
     } catch {
       showToast('Could not update agent permissions', 'error')
     } finally {
@@ -55,10 +57,11 @@ export const PermissionPicker = memo(function PermissionPicker() {
             type="button"
             className="permission-picker"
             data-mode={current.value}
-            aria-label={t('Agent permissions')}
+            aria-label={saving ? `${t('Agent permissions')} · ${t('Updating…')}` : t('Agent permissions')}
             aria-haspopup="menu"
             aria-expanded={open}
-            title={t(current.description)}
+            aria-busy={saving || undefined}
+            title={saving ? t('Updating…') : t(current.description)}
             disabled={saving}
             onClick={toggle}
           >
@@ -102,9 +105,13 @@ export const PermissionPicker = memo(function PermissionPicker() {
           title={t('Enable full access?')}
           body={t('Full access lets the agent read and change files outside the working folder, run commands, and access the network with your system account permissions. Tool operations will no longer ask for approval. You can switch back at any time.')}
           tone="danger"
-          onCancel={() => setConfirmFullAccess(false)}
+          confirmLabel={saving ? 'Saving…' : 'Confirm'}
+          confirmBusy={saving}
+          confirmDisabled={saving}
+          onCancel={() => {
+            if (!saving) setConfirmFullAccess(false)
+          }}
           onConfirm={() => {
-            setConfirmFullAccess(false)
             void save('full')
           }}
         />,

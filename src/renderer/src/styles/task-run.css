@@ -77,28 +77,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.task-run__action {
-  min-height: 24px;
-  margin-left: auto;
-  padding: 0 var(--sp-3);
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-sm);
-  background: var(--surface-raised);
-  color: var(--text-primary);
-  font-size: var(--text-small);
-  line-height: var(--leading-small);
-  cursor: pointer;
-}
-
-.task-run__action:hover {
-  background: var(--bg-hover);
-}
-
-.task-run__action:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-
 /* ---- the reading column ---------------------------------------------- */
 
 .task-run__body {

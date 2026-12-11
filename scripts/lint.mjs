@@ -58,7 +58,7 @@ function walk(dir, files = []) {
 const IGNORED_DIRS = new Set([
   'node_modules', 'out', 'dist', 'release', 'build', 'output',
   '.git', '.vite', '.idea', '.vscode', '.playwright-cli', '.playwright-mcp',
-  '.pi-desktop-build', '.agents', 'session-media', 'updates'
+  '.pi-desktop-build', '.agents', '.claude', 'session-media', 'updates'
 ])
 
 // Directories whose files may never be linted for code conventions but whose

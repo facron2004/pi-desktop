@@ -443,7 +443,7 @@ export const ModelPicker = memo(function ModelPicker({
           data-active={open}
           aria-expanded={open}
           aria-haspopup="dialog"
-          aria-label={`${t('Model')}: ${modelLabel}${currentLevel ? ` · ${effortLabel}` : ''}`}
+          aria-label={`${t('Model')}: ${modelLabel}${currentLevel ? ` · ${effortLabel}` : ''}${updating ? ` · ${t('Updating…')}` : ''}`}
           onClick={(e) => {
             if (!open) {
               setModelQuery('')
@@ -455,7 +455,7 @@ export const ModelPicker = memo(function ModelPicker({
           disabled={starting}
           data-busy={updating || undefined}
           aria-busy={updating || undefined}
-          title={triggerTitle}
+          title={updating ? [triggerTitle, t('Updating…')].filter(Boolean).join(' · ') : triggerTitle}
         >
           {updating ? <Loader2 size={11} className="spin" aria-hidden="true" /> : null}
           <span className="model-chip__name">{modelLabel}</span>

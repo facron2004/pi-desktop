@@ -244,6 +244,16 @@
   gap: var(--sp-1, 4px);
 }
 
+.archived-session__deleting {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1, 4px);
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs, 11px);
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .archived-session__delete {
   color: var(--text-tertiary);
 }

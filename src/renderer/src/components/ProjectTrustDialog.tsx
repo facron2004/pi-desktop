@@ -21,10 +21,11 @@ export function ProjectTrustDialog() {
   const closeTrustPrompt = useAppStore((state) => state.closeTrustPrompt)
   const t = useT()
   const dialogRef = useRef<HTMLDivElement>(null)
-  const [saving, setSaving] = useState(false)
+  const [pending, setPending] = useState<boolean | 'default' | null>(null)
+  const saving = pending !== null
   const [error, setError] = useState('')
   useEffect(() => {
-    setSaving(false)
+    setPending(null)
     setError('')
   }, [prompt?.id])
   const requestClose = () => {
@@ -35,14 +36,14 @@ export function ProjectTrustDialog() {
 
   const choose = async (trust: boolean | undefined) => {
     if (saving) return
-    setSaving(true)
+    setPending(trust === undefined ? 'default' : trust)
     setError('')
     try {
       await setWorkspaceTrust(prompt.id, trust)
     } catch (cause) {
       setError(errorTextOr(cause, 'Could not save workspace trust.'))
     } finally {
-      setSaving(false)
+      setPending(null)
     }
   }
 
@@ -99,25 +100,28 @@ export function ProjectTrustDialog() {
             type="button"
             className="btn"
             disabled={saving}
+            aria-busy={pending === false || undefined}
             onClick={() => void choose(false)}
           >
-            {t("Don't trust")}
+            {pending === false ? t('Saving…') : t("Don't trust")}
           </button>
           <button
             type="button"
             className="btn"
             disabled={saving}
+            aria-busy={pending === 'default' || undefined}
             onClick={() => void choose(undefined)}
           >
-            {t('Use the default')}
+            {pending === 'default' ? t('Saving…') : t('Use the default')}
           </button>
           <button
             type="button"
             className="btn btn--primary"
             disabled={saving}
+            aria-busy={pending === true || undefined}
             onClick={() => void choose(true)}
           >
-            {t('Trust this workspace')}
+            {pending === true ? t('Saving…') : t('Trust this workspace')}
           </button>
         </div>
       </div>

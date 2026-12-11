@@ -1,6 +1,6 @@
 {
   "name": "pi-desktop",
-  "version": "0.13.8",
+  "version": "0.14.0",
   "description": "Pi Desktop — a native GUI for the Pi coding agent",
   "main": "./out/main/index.js",
   "author": "Facron",
@@ -51,7 +51,7 @@
     "test:ui": "node scripts/build-lock.mjs test:ui"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.9.0",
+    "@earendil-works/pi-coding-agent": "^1.9.1",
     "@larksuiteoapi/node-sdk": "^1.76.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",

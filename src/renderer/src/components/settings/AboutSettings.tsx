@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Download, Sparkles } from 'lucide-react'
 import type { PiCliUpgradeProgress } from '@shared/types'
 import { useT } from '../../lib/i18n'
+import { errorText } from '../../lib/ipc-error'
 import { useAppStore } from '../../store/useAppStore'
 import {
   applyAppUpdate,
@@ -45,6 +46,7 @@ export function AboutSettings({
   // schedule, so this row still learns about a newer CLI while automatic app
   // updates are off. A manual check fills the same slot.
   const [piCliStatus, setPiCliStatus] = useState(() => piCliUpdate())
+  const [savingUpdates, setSavingUpdates] = useState(false)
   useEffect(() => subscribeAvailableAppUpdate(setAppUpdate), [])
   useEffect(() => subscribeAppUpdateInstall(setAppInstall), [])
   useEffect(() => subscribeAppUpdateResult(setAppResultNotice), [])
@@ -74,6 +76,14 @@ export function AboutSettings({
   // "the registry never answered" read exactly like "you are up to date" — the
   // reason the CLI update went missing. Say so instead.
   const piCliError = piCliStatus?.error?.trim() || null
+  // The switch stays on the old side until the settings file answers.
+  const saveAutomaticUpdates = (value: boolean) => {
+    if (savingUpdates) return
+    setSavingUpdates(true)
+    void updateSettings({ automaticUpdates: value })
+      .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
+      .finally(() => setSavingUpdates(false))
+  }
 
   const handleAppUpdate = async () => {
     if (!appUpdate || updateBusy) return
@@ -216,13 +226,16 @@ export function AboutSettings({
             <div className="settings-item-row__info">
               <span className="settings-item-row__title">{t('Automatically check for updates')}</span>
               <span className="settings-item-row__desc">
-                {t('Check for new versions in the background and download them; restart here or from the icon beside Settings')}
+                {savingUpdates
+                  ? t('Updating…')
+                  : t('Check for new versions in the background and download them; restart here or from the icon beside Settings')}
               </span>
             </div>
             <Switch
               checked={settings.automaticUpdates === true}
-              onChange={(value) => void updateSettings({ automaticUpdates: value })}
-              label={t('Automatically check for updates')}
+              onChange={saveAutomaticUpdates}
+              label={savingUpdates ? `${t('Automatically check for updates')} · ${t('Updating…')}` : t('Automatically check for updates')}
+              busy={savingUpdates}
             />
           </div>
         </div>

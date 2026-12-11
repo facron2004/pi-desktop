@@ -27,6 +27,20 @@ test('the task-status door wears the notebook page at the shell’s stroke weigh
   assert.match(app, /aria-label=\{effectiveTaskRailOpen \? t\('Hide task status'\) : t\('Show task status'\)\}/)
 })
 
+test('the door exists only for a conversation with items', () => {
+  const app = read('src/renderer/src/App.tsx')
+  // The rail answers the conversation on screen, so its door cannot outlive the
+  // conversation: a new chat has no rail and therefore no door. A registered
+  // project was once enough to draw both, which put conversation empty states
+  // on the welcome screen.
+  assert.doesNotMatch(app, /hasRegisteredProject/, 'the project-wide rail gate is back')
+  assert.match(
+    app,
+    /\{!deskPage && hasItems \? \(\s*<button\s+type="button"\s+className="icon-btn titlebar__task"/,
+    'the task-status door is drawn without conversation items'
+  )
+})
+
 test('the door shares the corner toggle’s box and line', () => {
   const app = read('src/renderer/src/App.tsx')
   const css = read('src/renderer/src/styles/global.css')

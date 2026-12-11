@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import { useT } from '../../lib/i18n'
+import { errorText } from '../../lib/ipc-error'
 import { useAppStore } from '../../store/useAppStore'
 import { handleListboxTriggerKeyDown, Popover } from '../Popover'
 import { Switch } from '../Switch'
@@ -28,7 +29,9 @@ export function SettingsSelect({
   onChange,
   className,
   menuWidth = 240,
-  placeholder
+  placeholder,
+  disabled = false,
+  busy = false
 }: {
   label: string
   value: string
@@ -37,6 +40,8 @@ export function SettingsSelect({
   className?: string
   menuWidth?: number
   placeholder?: string
+  disabled?: boolean
+  busy?: boolean
 }) {
   const current = options.find((option) => option.value === value)
   const groups: { name: string; options: SettingsSelectOption[] }[] = []
@@ -58,9 +63,11 @@ export function SettingsSelect({
           aria-label={label}
           aria-haspopup="listbox"
           aria-expanded={open}
+          aria-busy={busy || undefined}
+          disabled={disabled}
           title={current?.label ?? placeholder}
-          onClick={toggle}
-          onKeyDown={(event) => handleListboxTriggerKeyDown(event, open, toggle)}
+          onClick={() => { if (!disabled) toggle() }}
+          onKeyDown={(event) => { if (!disabled) handleListboxTriggerKeyDown(event, open, toggle) }}
         >
           <span className="settings-picker__label">
             {current?.label ?? placeholder ?? ''}
@@ -148,7 +155,16 @@ export function SettingsGroup({
 export function ProjectSafetySettings() {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
+  const showToast = useAppStore((state) => state.showToast)
   const t = useT()
+  const [saving, setSaving] = useState(false)
+  const saveTrust = (value: boolean) => {
+    if (saving) return
+    setSaving(true)
+    void updateSettings({ trustProject: value })
+      .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
+      .finally(() => setSaving(false))
+  }
 
   return (
     <SettingsGroup title={t('Project safety')}>
@@ -158,7 +174,9 @@ export function ProjectSafetySettings() {
             {t('Trust project-local extensions and settings')}
           </span>
           <span className="settings-item-row__desc">
-            {t('Project-local extensions can execute code. Enable this only for projects you trust.')}
+            {saving
+              ? t('Updating…')
+              : t('Project-local extensions can execute code. Enable this only for projects you trust.')}
           </span>
           <span className="settings-item-row__desc">
             {t('Saved immediately. Restart Pi Desktop to apply this to the Pi runtime. MCP configuration uses this setting the next time it is read.')}
@@ -169,8 +187,9 @@ export function ProjectSafetySettings() {
         </div>
         <Switch
           checked={settings.trustProject === true}
-          onChange={(value) => void updateSettings({ trustProject: value })}
-          label={t('Trust project-local extensions and settings')}
+          onChange={saveTrust}
+          label={saving ? `${t('Trust project-local extensions and settings')} · ${t('Updating…')}` : t('Trust project-local extensions and settings')}
+          busy={saving}
         />
       </div>
     </SettingsGroup>

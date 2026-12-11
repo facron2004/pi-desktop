@@ -8,9 +8,11 @@ import { decodeBoundedTextBuffer } from '../src/main/text-decode'
 import {
   MAX_FILE_BYTES,
   listProjectImages,
+  openExternalFile,
   openWorkspaceFile,
   readBoundedHandle,
   readBoundedFile,
+  readFileForViewer,
   readImageDataUrl,
   resolveWorkspacePath
 } from '../src/main/ipc'
@@ -428,6 +430,134 @@ test('decodeBoundedTextBuffer and readBoundedFile decode UTF-16LE/BE and UTF-8 B
     assert.equal(languageForFilePath('C:\\work\\deploy.psm1'), 'powershell')
     assert.equal(languageForFilePath('Dockerfile.release'), 'dockerfile')
     assert.equal(languageForFilePath('__proto__'), '')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('readFileForViewer opens a .mjs file outside every registered project', async () => {
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-viewer-project-'))
+  const outside = mkdtempSync(path.join(temp, 'pi-desktop-viewer-outside-'))
+  try {
+    const file = path.join(outside, 'extension.mjs')
+    const text = 'export const outside = true\n'
+    writeFileSync(file, text)
+    const context = {
+      settings: {
+        get: () => ({
+          activeWorkspaceId: 'project',
+          workspaces: [{ id: 'project', path: project }]
+        })
+      }
+    } as unknown as IpcContext
+
+    const content = await readFileForViewer(context, file)
+    assert.ok(content)
+    assert.equal(content.path, path.resolve(file))
+    assert.equal(content.content, text)
+    assert.equal(content.truncated, false)
+    // The viewer highlights it as the JavaScript it is, not as plain text.
+    assert.equal(content.language, 'javascript')
+
+    // A relative path is not a file the reader "named"; nothing outside the
+    // projects is resolved against the process's own working directory.
+    assert.equal(await readFileForViewer(context, 'extension.mjs'), null)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('readFileForViewer keeps a hard-linked workspace file refused', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const parent = mkdtempSync(path.join(temp, 'pi-desktop-viewer-hardlink-'))
+  const project = path.join(parent, 'project')
+  mkdirSync(project)
+  const outside = path.join(parent, 'private.mjs')
+  const alias = path.join(project, 'alias.mjs')
+  writeFileSync(outside, 'export const privateFile = true\n')
+  try {
+    try {
+      linkSync(outside, alias)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP' || code === 'EXDEV') {
+        t.skip(`hard links are unavailable (${code})`)
+        return
+      }
+      throw error
+    }
+    const context = {
+      settings: {
+        get: () => ({
+          activeWorkspaceId: 'project',
+          workspaces: [{ id: 'project', path: project }]
+        })
+      }
+    } as unknown as IpcContext
+
+    // The path is inside the project, so the gate's refusal stands: the
+    // outside-file door is for files that belong to no project. Naming the
+    // real file, which belongs to none, reads it.
+    assert.equal(await readFileForViewer(context, alias), null)
+    const direct = await readFileForViewer(context, outside)
+    assert.ok(direct)
+    assert.equal(direct.content, 'export const privateFile = true\n')
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
+  }
+})
+
+test('readFileForViewer reads a file of another registered project', async () => {
+  const temp = realpathSync(os.tmpdir())
+  const active = mkdtempSync(path.join(temp, 'pi-desktop-viewer-active-'))
+  const other = mkdtempSync(path.join(temp, 'pi-desktop-viewer-other-'))
+  try {
+    const file = path.join(other, 'nested.mjs')
+    writeFileSync(file, 'export {}\n')
+    const context = {
+      settings: {
+        get: () => ({
+          activeWorkspaceId: 'active',
+          workspaces: [
+            { id: 'active', path: active },
+            { id: 'other', path: other }
+          ]
+        })
+      }
+    } as unknown as IpcContext
+
+    const content = await readFileForViewer(context, file)
+    assert.ok(content)
+    assert.equal(content.content, 'export {}\n')
+  } finally {
+    rmSync(active, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test('openExternalFile reads only absolute, non-device paths', async () => {
+  const temp = realpathSync(os.tmpdir())
+  const dir = mkdtempSync(path.join(temp, 'pi-desktop-external-'))
+  try {
+    const file = path.join(dir, 'note.mjs')
+    writeFileSync(file, 'export {}\n')
+    const opened = await openExternalFile(file)
+    assert.ok(opened)
+    try {
+      assert.equal(await opened.handle.readFile('utf8'), 'export {}\n')
+    } finally {
+      await opened.handle.close()
+    }
+    assert.equal(await openExternalFile('note.mjs'), null)
+    assert.equal(await openExternalFile(dir), null)
+    if (process.platform === 'win32') {
+      // A device name is not a file even when a drive path contains it.
+      assert.equal(await openExternalFile(path.join(dir, 'CON')), null)
+      assert.equal(await openExternalFile(path.join(dir, 'COM1.txt')), null)
+      assert.equal(await openExternalFile(path.join(dir, 'NUL')), null)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

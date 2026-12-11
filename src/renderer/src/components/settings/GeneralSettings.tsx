@@ -20,7 +20,9 @@ function SettingsIconSelect({
   icons,
   options,
   onChange,
-  className
+  className,
+  disabled = false,
+  busy = false
 }: {
   label: string
   value: string
@@ -28,6 +30,10 @@ function SettingsIconSelect({
   options: { value: string; label: string; icon: string }[]
   onChange: (value: string) => void
   className?: string
+  /** Another settings write is in flight, so this list must not open. */
+  disabled?: boolean
+  /** This list's own write is the one in flight. */
+  busy?: boolean
 }) {
   const current = options.find((option) => option.value === value) ?? options[0]
   return (
@@ -42,8 +48,10 @@ function SettingsIconSelect({
           aria-label={label}
           aria-haspopup="listbox"
           aria-expanded={open}
-          onClick={toggle}
-          onKeyDown={(event) => handleListboxTriggerKeyDown(event, open, toggle)}
+          aria-busy={busy || undefined}
+          disabled={disabled}
+          onClick={() => { if (!disabled) toggle() }}
+          onKeyDown={(event) => { if (!disabled) handleListboxTriggerKeyDown(event, open, toggle) }}
         >
           <NativeMark src={icons[current.icon]} />
           <span className="settings-icon-select__label">{current.label}</span>
@@ -120,6 +128,18 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
     setPiPathDraft(settings.piPath ?? '')
   }, [settings.piPath])
 
+  // A switch stays on the old side until the settings file answers. Only the
+  // row that was pressed says so; another toggle waits so two patches cannot
+  // overwrite each other.
+  const [savingKey, setSavingKey] = useState<string | null>(null)
+  const saveToggle = (key: string, patch: Parameters<typeof updateSettings>[0]) => {
+    if (savingKey) return
+    setSavingKey(key)
+    void updateSettings(patch)
+      .catch((error) => showToast(t(errorText(error)), 'error'))
+      .finally(() => setSavingKey((current) => (current === key ? null : current)))
+  }
+
   const savePiPath = async (next: string | undefined) => {
     try {
       await updateSettings({ piPath: next })
@@ -188,13 +208,17 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
         <div className="settings-item-row">
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Default file opening location')}</span>
-            <span className="settings-item-row__desc">{t('Default location to open files and folders')}</span>
+            <span className="settings-item-row__desc">
+              {savingKey === 'opener' ? t('Updating…') : t('Default location to open files and folders')}
+            </span>
           </div>
           <SettingsIconSelect
-            label={t('Default file opening location')}
+            label={savingKey === 'opener' ? `${t('Default file opening location')} · ${t('Updating…')}` : t('Default file opening location')}
             value={settings.defaultFileOpener ?? 'vscode'}
             icons={nativeIcons}
-            onChange={(value) => void updateSettings({ defaultFileOpener: value })}
+            busy={savingKey === 'opener'}
+            disabled={savingKey !== null}
+            onChange={(value) => saveToggle('opener', { defaultFileOpener: value })}
             options={[
               { value: 'vscode', label: 'VS Code', icon: 'vscode' },
               { value: 'cursor', label: 'Cursor', icon: 'cursor' },
@@ -209,7 +233,9 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Where links open')}</span>
             <span className="settings-item-row__desc">
-              {t('Open links from the conversation in the system browser or in the app.')}
+              {savingKey === 'links'
+                ? t('Updating…')
+                : t('Open links from the conversation in the system browser or in the app.')}
             </span>
           </div>
           <div className="segmented">
@@ -217,7 +243,9 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
               type="button"
               data-active={(settings.urlOpenTarget ?? 'external') === 'external'}
               aria-pressed={(settings.urlOpenTarget ?? 'external') === 'external'}
-              onClick={() => void updateSettings({ urlOpenTarget: 'external' })}
+              aria-busy={savingKey === 'links' || undefined}
+              disabled={savingKey !== null}
+              onClick={() => saveToggle('links', { urlOpenTarget: 'external' })}
             >
               {t('System browser')}
             </button>
@@ -225,7 +253,9 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
               type="button"
               data-active={(settings.urlOpenTarget ?? 'external') === 'internal'}
               aria-pressed={(settings.urlOpenTarget ?? 'external') === 'internal'}
-              onClick={() => void updateSettings({ urlOpenTarget: 'internal' })}
+              aria-busy={savingKey === 'links' || undefined}
+              disabled={savingKey !== null}
+              onClick={() => saveToggle('links', { urlOpenTarget: 'internal' })}
             >
               {t('In-app browser')}
             </button>
@@ -236,13 +266,17 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
         <div className="settings-item-row">
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Agent environment')}</span>
-            <span className="settings-item-row__desc">{t('Choose where the agent runs on Windows')}</span>
+            <span className="settings-item-row__desc">
+              {savingKey === 'environment' ? t('Updating…') : t('Choose where the agent runs on Windows')}
+            </span>
           </div>
           <SettingsIconSelect
-            label={t('Agent environment')}
+            label={savingKey === 'environment' ? `${t('Agent environment')} · ${t('Updating…')}` : t('Agent environment')}
             value={settings.agentEnvironment ?? 'windows'}
             icons={nativeIcons}
-            onChange={(value) => void updateSettings({ agentEnvironment: value })}
+            busy={savingKey === 'environment'}
+            disabled={savingKey !== null}
+            onChange={(value) => saveToggle('environment', { agentEnvironment: value })}
             options={[
               { value: 'windows', label: t('Windows Native'), icon: 'windows' },
               { value: 'wsl', label: 'WSL', icon: 'wsl' }
@@ -254,13 +288,17 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
         <div className="settings-item-row">
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Integrated terminal shell')}</span>
-            <span className="settings-item-row__desc">{t('Choose the shell to open in the integrated terminal')}</span>
+            <span className="settings-item-row__desc">
+              {savingKey === 'shell' ? t('Updating…') : t('Choose the shell to open in the integrated terminal')}
+            </span>
           </div>
           <SettingsIconSelect
-            label={t('Integrated terminal shell')}
+            label={savingKey === 'shell' ? `${t('Integrated terminal shell')} · ${t('Updating…')}` : t('Integrated terminal shell')}
             value={settings.terminalShell ?? 'powershell'}
             icons={nativeIcons}
-            onChange={(value) => void updateSettings({ terminalShell: value })}
+            busy={savingKey === 'shell'}
+            disabled={savingKey !== null}
+            onChange={(value) => saveToggle('shell', { terminalShell: value })}
             options={[
               { value: 'powershell', label: 'PowerShell', icon: 'powershell' },
               { value: 'cmd', label: 'Command Prompt (CMD)', icon: 'cmd' },
@@ -274,14 +312,18 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
         <div className="settings-item-row">
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Language')}</span>
-            <span className="settings-item-row__desc">{t('Application interface language')}</span>
+            <span className="settings-item-row__desc">
+              {savingKey === 'language' ? t('Updating…') : t('Application interface language')}
+            </span>
           </div>
           <SettingsIconSelect
-            label={t('Language')}
+            label={savingKey === 'language' ? `${t('Language')} · ${t('Updating…')}` : t('Language')}
             value={settings.language ?? 'en'}
             icons={{}}
             className="settings-icon-select--language"
-            onChange={(value) => void updateSettings({ language: value as 'zh-CN' | 'en' })}
+            busy={savingKey === 'language'}
+            disabled={savingKey !== null}
+            onChange={(value) => saveToggle('language', { language: value as 'zh-CN' | 'en' })}
             options={[
               { value: 'zh-CN', label: '简体中文', icon: '' },
               { value: 'en', label: 'English', icon: '' }
@@ -344,13 +386,17 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Compact locally saved chat history')}</span>
             <span className="settings-item-row__desc">
-              {t('Compact older local chat history to save disk space. Changes take effect after restarting.')}
+              {savingKey === 'compact'
+                ? t('Updating…')
+                : t('Compact older local chat history to save disk space. Changes take effect after restarting.')}
             </span>
           </div>
           <Switch
             checked={settings.compactChatHistory !== false}
-            onChange={(checked) => void updateSettings({ compactChatHistory: checked })}
-            label={t('Compact locally saved chat history')}
+            onChange={(checked) => saveToggle('compact', { compactChatHistory: checked })}
+            busy={savingKey === 'compact'}
+            disabled={savingKey !== null}
+            label={savingKey === 'compact' ? `${t('Compact locally saved chat history')} · ${t('Updating…')}` : t('Compact locally saved chat history')}
           />
         </div>
 
@@ -358,12 +404,16 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
         <div className="settings-item-row">
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Plugins')}</span>
-            <span className="settings-item-row__desc">{t('Allow using installed plugins')}</span>
+            <span className="settings-item-row__desc">
+              {savingKey === 'plugins' ? t('Updating…') : t('Allow using installed plugins')}
+            </span>
           </div>
           <Switch
             checked={settings.pluginsEnabled !== false}
-            onChange={(checked) => void updateSettings({ pluginsEnabled: checked })}
-            label={t('Plugins')}
+            onChange={(checked) => saveToggle('plugins', { pluginsEnabled: checked })}
+            busy={savingKey === 'plugins'}
+            disabled={savingKey !== null}
+            label={savingKey === 'plugins' ? `${t('Plugins')} · ${t('Updating…')}` : t('Plugins')}
           />
         </div>
 
@@ -372,13 +422,17 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Keep running when closed')}</span>
             <span className="settings-item-row__desc">
-              {t('The tray icon is always shown. With this on, closing the window keeps Pi Desktop running in the background; with it off, closing the window quits.')}
+              {savingKey === 'tray'
+                ? t('Updating…')
+                : t('The tray icon is always shown. With this on, closing the window keeps Pi Desktop running in the background; with it off, closing the window quits.')}
             </span>
           </div>
           <Switch
             checked={settings.trayPersistent === true}
-            onChange={(checked) => void updateSettings({ trayPersistent: checked })}
-            label={t('Keep running when closed')}
+            onChange={(checked) => saveToggle('tray', { trayPersistent: checked })}
+            busy={savingKey === 'tray'}
+            disabled={savingKey !== null}
+            label={savingKey === 'tray' ? `${t('Keep running when closed')} · ${t('Updating…')}` : t('Keep running when closed')}
           />
         </div>
 
@@ -387,13 +441,17 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Computer Use')}</span>
             <span className="settings-item-row__desc">
-              {t('Let the agent see and operate this Windows desktop. Screenshots, clicks and keystrokes are not asked for one by one. Plan Mode still cannot use it.')}
+              {savingKey === 'computer'
+                ? t('Updating…')
+                : t('Let the agent see and operate this Windows desktop. Screenshots, clicks and keystrokes are not asked for one by one. Plan Mode still cannot use it.')}
             </span>
           </div>
           <Switch
             checked={settings.computerUse === true}
-            onChange={(checked) => void updateSettings({ computerUse: checked })}
-            label={t('Computer Use')}
+            onChange={(checked) => saveToggle('computer', { computerUse: checked })}
+            busy={savingKey === 'computer'}
+            disabled={savingKey !== null}
+            label={savingKey === 'computer' ? `${t('Computer Use')} · ${t('Updating…')}` : t('Computer Use')}
           />
         </div>
       </SettingsGroup>
@@ -406,13 +464,17 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Plain text editor')}</span>
             <span className="settings-item-row__desc">
-              {t('When composing messages, keep code, Markdown, and tables as plain text only')}
+              {savingKey === 'plain'
+                ? t('Updating…')
+                : t('When composing messages, keep code, Markdown, and tables as plain text only')}
             </span>
           </div>
           <Switch
             checked={Boolean(settings.plainTextEditor)}
-            onChange={(checked) => void updateSettings({ plainTextEditor: checked })}
-            label={t('Plain text editor')}
+            onChange={(checked) => saveToggle('plain', { plainTextEditor: checked })}
+            busy={savingKey === 'plain'}
+            disabled={savingKey !== null}
+            label={savingKey === 'plain' ? `${t('Plain text editor')} · ${t('Updating…')}` : t('Plain text editor')}
           />
         </div>
 
@@ -423,8 +485,10 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           </div>
           <Switch
             checked={settings.showContextUsage !== false}
-            onChange={(checked) => void updateSettings({ showContextUsage: checked })}
-            label={t('Show context window usage')}
+            onChange={(checked) => saveToggle('context', { showContextUsage: checked })}
+            busy={savingKey === 'context'}
+            disabled={savingKey !== null}
+            label={savingKey === 'context' ? `${t('Show context window usage')} · ${t('Updating…')}` : t('Show context window usage')}
           />
         </div>
 
@@ -432,16 +496,18 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
         <div className="settings-item-row">
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Send shortcut')}</span>
-            <span className="settings-item-row__desc">{t('Choose whether pressing Enter sends or inserts a new line')}</span>
+            <span className="settings-item-row__desc">
+              {savingKey === 'shortcut' ? t('Updating…') : t('Choose whether pressing Enter sends or inserts a new line')}
+            </span>
           </div>
           <SettingsIconSelect
-            label={t('Send shortcut')}
+            label={savingKey === 'shortcut' ? `${t('Send shortcut')} · ${t('Updating…')}` : t('Send shortcut')}
             value={settings.sendShortcut ?? 'enter'}
             icons={{}}
             className="settings-icon-select--shortcut"
-            onChange={(value) =>
-              void updateSettings({ sendShortcut: value as 'enter' | 'ctrlEnter' })
-            }
+            busy={savingKey === 'shortcut'}
+            disabled={savingKey !== null}
+            onChange={(value) => saveToggle('shortcut', { sendShortcut: value as 'enter' | 'ctrlEnter' })}
             options={[
               { value: 'enter', label: t('Press Enter'), icon: '' },
               { value: 'ctrlEnter', label: formatPlatformShortcut(t('Press Ctrl+Enter'), info?.platform), icon: '' }

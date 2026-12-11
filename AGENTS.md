@@ -64,6 +64,15 @@ over its RPC protocol. It does **not** reimplement the agent — it is a protoco
 9. **Read workspace files through the verified handle.** `fs:read`, text search
    and image previews use `openWorkspaceFile()` and consume its same
    `FileHandle`; never reopen a path after checking it resolves inside the workspace.
+   A file outside every registered project is the one other case, and only for
+   the Files viewer: the reader named it by its own absolute path (a Pi
+   extension under the user's home, a helper under the app's data folder), so
+   `readFileForViewer` reads it through `openExternalFile()` — the same bounded
+   text read from its own handle, with Windows device names and UNC paths
+   refused. A path that belongs to a project the gate refused (a hard link, a
+   link that escapes it) is never retried through that door, and a path in
+   another registered project still takes the verified `openWorkspaceFile()`
+   route.
 
 ## Layout
 
@@ -269,7 +278,37 @@ What that buys, and what it costs:
   only once the turn settles — `turnChanges.length > 0 && !liveTail` in
   `Thread.tsx`. A card that counted the files while the agent was still editing
   read as work that had finished; the tool rows above already show each edit as
-  it happens.
+  it happens. The head sums the added and removed lines under the file count.
+  **View changes** is the one control that opens the review, beside Undo — a
+  second link under the count said the same thing. While that preview is
+  loading, Undo reads *Previewing undo…* instead of sitting on the same word,
+  and confirming it reads *Applying…* until the write finishes.
+
+**Undo is a preview of the whole turn, not a per-file checkout.** The turn card
+used to revert each file with `git checkout HEAD --`, which discarded the
+reader's own edits in the same file and said nothing until it had already
+written. The task-modes extension now records undo evidence beside the tool
+result: before a top-level built-in `edit`/`write` runs it reads the file
+through a bounded, `realpath`-checked handle, and on success it re-reads the
+file and attaches `details.desktopUndo = { path, before, after, editPatch? }`
+(an `edit` must reproduce `after` from `before` with its own patch; a `write`
+must equal the content it was given). Recording skips symlinks, hard links,
+`.git` paths, non-UTF-8 files, overlapping edits and a missing record, and is
+bounded to 128 KB per file and 768 KB per turn. `git:undoTurn` (`undoTurn` in
+`src/main/git.ts`) is a read-only preview first: each file's recorded
+after→current delta and after→before inverse are merged in the coordinate space
+of Pi's result, so the turn is reverted while earlier and later non-overlapping
+edits stay; a new file is removed, CRLF is preserved and the index is not
+touched. Any overlap, a created file whose content moved, or a discontinuous
+record makes the whole turn a conflict — nothing is written. The confirmation
+carries the per-file diffs, reads *Applying…* while it writes, and a stale
+revision refuses with a prompt to preview again. `ConfirmDialog`'s
+`confirmBusy`/`confirmDisabled`/nullable `confirmLabel` and its children slot
+exist for this dialog and for the hunk/file revert confirmations, which keep
+their question up reading *Reverting…* until git answers. `tests/turn-undo.test.ts`
+drives preview, merge, conflict, stale, deletion, CRLF, nested-workspace and
+payload limits against real repositories; `tests/file-change-summary.test.ts`
+holds the card's single View changes control and the busy labels.
 
 Tool rows are compact by design: icon, verb, object, state, duration — 32–40
 pixels. A compact row begins with that glyph and carries **no disclosure caret
@@ -344,7 +383,10 @@ used to reveal on `:focus-within` of the whole block, so merely focusing a line
 link flashed a copy/revert bar over the first line the reader was walking.
 Measured with `output/audit/check-hunk-focus.mjs`: rest 0, line-link focus 0,
 copy-button focus 1. `tests/diff-fold.test.ts` holds the selector to the
-actions themselves and refuses the block-wide one.
+actions themselves and refuses the block-wide one. Confirming a hunk revert,
+or a whole-file revert on the Review page, keeps that question up until the
+write finishes: the button reads *Reverting…*, and Cancel, Escape and the
+backdrop do not dismiss it while the write is in flight.
 
 **A failed diff read offers a retry, and the retry forgets the failure.** A
 diff is cached under the signature it was read from, so a failure was sticky:
@@ -353,7 +395,9 @@ without asking git, and the only way out was the header's whole-tree refresh.
 The error state (and a `diff.error` reported by git for that file) carries a
 `Try again` button that drops that one cache entry, and the read effect asks
 again under the same tree reading; the header's Refresh still re-reads
-everything. `tests/diff-fold.test.ts` pins the button, the entry drop and the
+everything. The working-tree error's own retry stays on screen while that
+refresh runs, and the button reads *Retrying…* until the new reading arrives.
+`tests/diff-fold.test.ts` pins the button, the entry drop and the
 prop that wires them.
 
 **The Review page is a panel tab of its own.** The embedded Inspector draws
@@ -363,7 +407,12 @@ view is therefore unreachable. Review was in that state: the page existed, its
 hunk actions and retry had tests, and nothing could open it. It is now
 `{ view: 'review' }` in the panel's tool list, and `App` maps that view to
 `initialTab="review"` and renders the Inspector for it. A folder that is not a
-git repository still opens the page and says what it needs. Pinned in
+git repository still opens the page and says what it needs. Staging or
+unstaging closes the menu that started it, so the More actions button reads
+*Staging…* or *Unstaging…* until git answers. Refreshing the tree and copying
+a patch use the same button, reading *Refreshing…* or *Copying…*. The layout
+button, on Review and on the Changes pane, stays on the current arrangement
+and reads *Updating…* until the settings file answers. Pinned in
 `tests/diff-fold.test.ts`; `output/audit/check-diff-retry.mjs` opens the page
 under a repository and finds both changed files and a painted diff.
 
@@ -497,7 +546,9 @@ in `global.css`, not in the side chat's stylesheet the main thread happened to
 load. The welcome screen renders the same `ThreadErrorBanner` instead of a
 second copy of its markup; a control that changes the thing it is about
 (starts the retry) stays mounted and disables instead of disappearing under the
-keyboard. `tests/ui-regressions.mjs` measures the painted result (transparent
+keyboard. While that restart is in flight the label reads *Restarting…* — the
+banner and the composer's own restart button — so a press that landed does not
+keep saying *Try again*; idle still says *Try again*. `tests/ui-regressions.mjs` measures the painted result (transparent
 fill, 2px gutter, no radius, the full column, the banner's one glyph, the
 failed summary's danger word, and the retry notice still inline), and
 `tests/failure-notice-wave39.test.ts` holds the declarations.
@@ -536,7 +587,7 @@ screenshot never widens the prompt.
 **Editing a sent prompt happens in place.** The pencil on a prompt turns its
 bubble into the prompt's own editor (`user-msg__editor` in `MessageItem.tsx`):
 the text, Cancel, and Send, caret at the end. Nothing in the session moves while
-it is open — Cancel (or Escape) puts the message back untouched. That is the
+it is open — Cancel (or Escape) puts the message back untouched. While the send is in flight the button reads *Sending…*, and Cancel and Escape do not close the editor out from under that write. That is the
 point: the old flow rewound the branch on the pencil press and moved the prompt
 to the composer, so a mistaken click hid every later message before the reader
 had decided anything. Send (or the reader's send chord — Enter by default, or
@@ -570,13 +621,21 @@ click still opens the preview).
 after the current turn's tool calls, before the next model call — so the reader
 who types into a working conversation expects to see their words *in that
 conversation*, not parked above the box. `sendPrompt` therefore writes the
-bubble into the transcript the moment Pi answers `disposition: 'queued'` for a
-steer, marked `pending` + `steering`; Pi's later `message_start` replaces that
-bubble through `findPendingUser` instead of adding a second copy, and
-`dropUndeliveredSteers` on `agent_settled` removes one the run never delivered
-(a stop or a crash drops Pi's queue). The composer's queue card (`composer__queue`)
+bubble into the transcript the moment the reader sends against an open run,
+marked `pending` + `steering` — **not** when Pi answers `disposition: 'queued'`:
+Pi defers a prompt while an `agent_settled` handler runs (a throttle retry
+sleeps there for minutes), and a message that shows only after that answer sits
+in neither the box nor the transcript while the reader watches. Pi's later
+`message_start` replaces the bubble through `findPendingUser` instead of adding
+a second copy. A settle keeps it: Pi's steering queue survives an abort and a
+failed attempt, and the next run polls it before its first request, so
+`dropUndeliveredSteers` removes the bubble only on a **crashed** settle — the
+one death that takes the queue with it; the app's own stop empties the queue
+through `clear_queue` and clears the bubble there. The composer's queue card (`composer__queue`)
 lists **follow-ups only**: those genuinely wait for the run to end, while a
-steering message is already handed over. `MessageItem` keeps a held interjection
+steering message is already handed over. Discarding that queue keeps the
+question up and reads *Discarding…* until Pi drops it; recalling the same
+messages into the editor names that button *Recalling…* for the same wait. `MessageItem` keeps a held interjection
 looking sent (its clock, no "Waiting to send", no dimming).
 `lib/turns.ts` folds `steering` user items into the turn they interrupted, and
 `lib/session-metrics.ts` counts rounds the same way: `turnCount` skips **delivered**
@@ -1091,7 +1150,9 @@ Pi stores a session as a tree of entries, and two commands move around it:
 
 - `fork` starts a new session from a user message. It forks **before** that
   message: the new branch keeps the earlier history and the message itself comes
-  back as text, so the client puts it back in the composer.
+  back as text, so the client puts it back in the composer. The chosen row's
+  fork control reads *Forking…* until that new session opens; the other rows
+  stay disabled and keep their own name.
 - `clone` copies the active branch into a new session at the current position.
 
 Both load the new session's JSONL when the worker switches files. The disk
@@ -1522,6 +1583,22 @@ new run clears it too. A conversation the reader is watching leaves no mark:
 it speaks for itself. Do not add a second flag for "the reader has not looked
 at this" — one mark, one place.
 
+Deleting a conversation is not another stored mark. The confirm closes before
+the file is gone, because the runtime has to stop first, and that wait used to
+leave the row looking exactly as it did. While `deleteSession` is in flight
+that one row is busy: its spinner says *Deleting…* instead of *running*, and
+the action slot — already outside the title column — reads the same word. Stopping
+a run from that row is the same kind of wait: while its phase is `aborting`,
+the stop control is replaced by *Stopping…* and the menu will not send another
+stop. Renaming stays in the field until the file answers: the field reads
+*Renaming…* and will not take Escape, and a failed rename leaves the draft
+there to try again. Renaming a project is the same wait against the settings
+file: the field reads *Renaming…*, Escape does nothing until the write
+finishes, and a failed write leaves the draft. The
+other rows stay usable. The words leave with the row. The archived list has
+no spinner slot, so that same wait replaces the row's delete and unarchive
+actions with the word. Removing a project is the same kind of wait: the settings write, and a switch when that project was the open one, used to leave the row looking idle. While `removeWorkspace` is in flight that one row reads *Removing…* and will not open. A project asked for while a run is still going waits until that run settles. That one row reads *Waiting…*; the other rows do not, and the name does not grow a dot. The view menu (group, sort, archive) closes on the click, so the button that opened it reads *Updating…* and will not open again until the settings file answers.
+
 A project row wears an **icon** and a **tint**. The emoji and the tint live
 in the workspace (`Workspace.icon` / `Workspace.iconColor`), and the picker
 hangs off the project icon itself, which is a control of its own — clicking
@@ -1675,7 +1752,12 @@ are passed as Pi arguments for that run. Editing is allowed while a task runs
 (the change reaches the next run). A finished one-time task keeps its past
 date so its title, prompt, model or effort can be edited without
 rescheduling; an enabled task still has to point at the future, and editing
-never re-enables a paused task.
+never re-enables a paused task. *Stop the running task* reads *Stopping…*
+only while that stop is the one in flight — a save or a pause of the same
+row does not rename it. Pausing or resuming reads *Pausing…* or *Resuming…*
+on that icon, and a run or a save does not rename it. Deleting one keeps the question up and reads
+*Deleting…* until the task is gone; Cancel does not hide that question
+while the delete is still in flight.
 
 **A task either starts a new conversation per run or continues one.** A run used
 to mint a fresh `draft:` key every time, so a daily review could never remember
@@ -1941,7 +2023,14 @@ offer one action: reveal the file in the file manager. The meta line now carries
 splits the data URL and `tests/image-data.test.ts` pins it), *Open the picture*
 (`shell.openPath`, with a failure toast), and *Reveal in the file manager*; the
 reveal icon is a folder now so the three do not read alike. All three are
-labelled controls in the Tab order. Measured with
+labelled controls in the Tab order. While the save dialog is open the control
+reads *Saving…* (`aria-busy`) and returns to *Save a copy* when it comes back;
+the lightbox's *Save* does the same, then *Saved* once the file is written.
+A picture the model produced in the transcript uses that same wait: *Saving…*
+while the dialog is open, then *Saved*.
+Copying the picture reads *Copying…* while the PNG is drawn for the clipboard,
+then *Copy image* again.
+Measured with
 `output/audit/check-images-states.mjs`: the labels read `Save a copy / Open the
 picture / Reveal in the file manager` and each takes focus; the same run also
 shows a broken file naming itself in the meta line and retrying
@@ -2247,7 +2336,10 @@ stayed English in the Chinese interface while `Conversation deleted` did not.
 `tests/i18n.test.ts` pins the placeholder templates.
 
 **A toast that names a file carries `openPath`, and the card offers Open.** The
-Markdown export and both HTML export outcomes put the destination on the toast;
+Markdown export and both HTML export outcomes put the destination on the toast.
+HTML export reads *Exporting…* while Pi is still starting — the save dialog
+cannot open until then — and a cancelled dialog clears that notice. The title
+bar's More actions button reads the same word until the export returns. Then
 the action calls `shell.openPath` and closes on success. Its accessible label is
 "Open the exported file" — the visible text stays the short "Open". A failure
 from that retry replaces the toast with the translated "Could not open the
@@ -2295,7 +2387,11 @@ not two. Its anatomy keeps the question's own vocabulary: a body-size title row
 with the inline glyph (`modal__ask-mark`), numbered 36px option rows (the chip is
 the option's number, a circle, so the list reads as choices before one is
 picked), a `min(64vh, 560px)` cap, and a quiet footer carrying the timeout note
-and small Cancel/Send controls. **The picked row is a quiet grey wash**
+and small Cancel/Send controls. While an answer is on its way, only the
+pressed control changes its words: Send and Cancel read *Sending…*, and Yes,
+No, Approve, Deny, Keep planning or Start implementation keeps its label and
+adds the same word. The other controls stay on their own words and do not take
+another press. **The picked row is a quiet grey wash**
 (`--bg-active` with a `--border-subtle` hairline, the chip back to `--bg-hover`
 and `--text-secondary`): the accent belongs to Send, not to a list the reader is
 reading — an 8% accent wash and an accent-filled chip made the pane read as a
@@ -2555,7 +2651,15 @@ launcher uses) and the branch with its dirty count (`BranchMenu`); the model and
 reasoning effort sit inside the box beside the send control (`ModelPicker` in
 `TopBar.tsx`); the context ring is the last reading of the `UsageBar` line under
 the box (`ContextRing`). During a run, the round button switches from Stop to
-Send when the composer has a draft to send, and Escape remains the stop key;
+Send when the composer has a draft to send, and Escape remains the stop key.
+The send control is an icon, so its name is the only sentence it has: *Sending…*
+while the message is going out, *Adding files…* while attachments are still
+being read, and *Send message* when it is idle. The Reference button on that
+same strip reads *Adding files…* for the same wait, then *Reference* again. The phone's send button says
+*发送中…* for the same wait. Stopping a run from the phone's action sheet reads
+*正在停止…* until that stop returns. Renaming from that sheet keeps the field
+until the file answers: the button reads *保存中…*, and Cancel and the sheet
+itself do not leave the form while the write is in flight.
 delivery mode is a Settings preference, not a composer control. There is no
 separate `SessionBar` component any more — it was absorbed into the composer, so
 new controls belong there rather than in a second row.
@@ -2731,7 +2835,9 @@ on a tool row, the file-change summary's review button, the goal bar's
 break-down button, the task rail's two break-down buttons, the Inspector's
 review actions, and the panel's own Review / Break down buttons and empty-state
 preset chips — are gone, together with the preset prompt builder and
-`SideChatPresetKind`. The panel starts with what the reader types. `Ask Pi`
+`SideChatPresetKind`. The panel starts with what the reader types. Clearing that slot keeps the
+question up and reads *Clearing…* until the fresh side conversation exists;
+Cancel does not dismiss it while that write is in flight. `Ask Pi`
 in the Inspector's more menu still hands the change set to the main composer,
 and the fenced-`prompt` cards inside a side reply still insert or queue into the
 main chat; those run the other way. `tests/side-chat-doors.test.ts` walks the
@@ -2832,7 +2938,8 @@ room for a second line.
   About). On, the app checks for a release at startup and every 12 hours and
   downloads it in the background; off, only *Help → Check for updates* and the
   About page reach GitHub. The switch exists on every build — it used to be drawn
-  only for the development entry point.
+  only for the development entry point. While the settings file is answering, that
+  switch reads *Updating…* and does not take another press.
 - **The bundled CLI is checked either way, and every build asks the registry.**
   It is the agent this app drives, so `app:checkPiCliUpdate` runs on its own
   clock whatever the switch says; a stale agent is a wrong answer, not a missing
@@ -3090,18 +3197,20 @@ script time during the start-up, which is the one number here that does not
 swing with the load (95–98 ms across launches). A budget in milliseconds alone
 would fail on a slow runner and pass on a fast one for the same code.
 
-The app's own share of Pi's start-up is measurable: the **ten** extensions a
-conversation's process loads (the app writes twelve, but two of them — the
+The app's own share of Pi's start-up is measurable: the **eleven** extensions a
+conversation's process loads (the app writes thirteen, but two of them — the
 subagent's permissions and the workspace tools — only go to the child process
-the subagent spawns) add **187 ms** to a bare Pi, measured 614 ms → 801 ms
-(`scripts/perf/extension-cost.mjs`). About 10 ms of each file is Pi's
-*per-file* loading overhead — twelve trivial extensions cost 120 ms — so
-folding the ten into one would save roughly 90 ms of the first prompt. It is
+the subagent spawns). The ten files that existed when this was measured added
+**187 ms** to a bare Pi, measured 614 ms → 801 ms
+(`scripts/perf/extension-cost.mjs`); the hooks extension is one more thin file,
+about 10 ms by the per-file measure below. About 10 ms of each file is Pi's
+*per-file* loading overhead — thirteen trivial extensions cost 130 ms — so
+folding the eleven into one would save roughly 100 ms of the first prompt. It is
 blocked, though: Pi attributes a tool to the extension that registered it (the
 permission extension points at the task-modes and swarm files by path), the
 subagent's child process loads a *narrower* permission set, and the sources
-share top-level imports that would collide in one module. So the ten files stay
-ten files.
+share top-level imports that would collide in one module. So the eleven files
+stay eleven files.
 
 The app's own share is the second and third rows, and the first row used to
 carry the ACL check on top of it (see below). Two things follow from this
@@ -3408,9 +3517,9 @@ points it at `userData`, tests pass `null` to keep the old direct scan.
 window.** The page is one of the desk pages, but unlike the plugins and
 scheduled pages it does not sit beside the conversation: `data-desk='settings'`
 on the shell spans `.main` over every grid track, and the sidebar and the
-tools panel are not drawn. The screen is a two-column grid: a 264px pane — the
-`Back to app` control (the page's way out), the search, then the twelve
-sections under five group headings (`NAV_GROUPS`) — beside the page, whose
+tools panel are not drawn. The screen is a two-column grid: a 224px pane — the
+`Back to app` control (the page's way out), the search, then the sixteen
+sections under six group headings (`NAV_GROUPS`) — beside the page, whose
 title is the section's own name and whose rows sit on one lifted card per group.
 `SettingsGroup` draws that card (`.settings-group__card`), and a page's own
 head keeps only its lead sentence, because the title belongs to the screen. The
@@ -3424,8 +3533,67 @@ the ink to `--text`, and the focus ring is the keyboard's cue.
 sidebar comes back when it closes. `tests/ux-dialogs-wave1.test.ts` holds the
 shape and refuses a `background` on `.settings-back`; `tests/ui-regressions.mjs`
 measures it (no `.sidebar` while the page is up, the screen at the window's
-width, five group headings, the section title, the group cards, and the sidebar
-back after closing).
+width, the six group headings, the section title, the group cards, and the
+sidebar back after closing).
+
+**Personalization is the one settings page with a draft field.** Every other
+control on the screen saves on change; the instructions textarea keeps its draft
+in the shell and ends in a primary *Save* with a quiet `Saved` / `Unsaved
+changes` reading beside it. There is no autosave timer — a Save button the
+reader can press is the door, not a write they never see. While that write is in
+flight the button reads *Saving…* and will not take a second press. Leaving the page still
+flushes an unsaved draft, so closing Settings mid-edit cannot lose the last
+characters. `tests/personalization-save.test.ts` holds the control, the dirty
+comparison and the flush.
+
+**The models page is a workbench, not a list that swaps itself for a form.** The
+page is one card split into a provider rail and the selected provider's form
+(`.provider-workbench`: `minmax(200px, 264px) | 1fr`, 420–740px tall, each pane
+scrolling on its own). The rail groups the providers this app saved
+("Configured providers") above the ones Pi knows from its own configuration
+("Managed by Pi"), each row opens that provider in the pane beside it, and the
+dashed *Add provider* row is the door to a new one — the list never goes away
+while a connection is being edited. The pane opens once on the provider the app
+is using (the first row when none is), so the page never starts as an empty
+stage; a reader's own choice ends that automatic selection for good. The pane's head names the provider and holds
+its delete control; the form's body scrolls while its footer (the hint, Cancel
+and *Save and use*) stays on the card's floor. *Test connection* reads
+*Testing…* while the probe is in flight. Because switching rows is now
+also "leaving the editor", the `Unsaved changes` question belongs to the page
+(`pendingSwitch`), not to a Back button inside the form; the old editor's back
+door is gone. `tests/ux-dialogs-wave1.test.ts` and
+`tests/ux-flows-wave2.test.ts` hold the guard, the row wiring and the delete
+name.
+
+**A model's detail form is read in two groups, and a field that follows Pi keeps
+quiet.** `ModelParameters` puts *Token limits* (context window, maximum output)
+above *Capabilities* (reasoning, input, output, tools), each a named
+`role="group"`; the pane — not the window — decides when the two numeric fields
+fit side by side (`@container`, 24rem). A capability is a **choice**, so each
+one is a compact row — its name and source tag on the left, a segmented control
+showing every short answer on the right — instead of a full-width select in a
+grid: four dropdowns hid a one-word answer behind a menu, read as large empty
+fields, and drifted their tag to the far edge of the cell. `Follow Pi` is the
+empty value's segment, so the control never prints a bare `Default`. A field
+with no source wears no tag: the input's own `Use Pi default` placeholder says
+where it stands, and the six `Not supplied` chips the panel used to print read
+as six errors. A capability that follows Pi says so with the `Follow Pi`
+segment itself; the retired `data-inherited` quiet ink only made an inherited
+select look like a value nobody had chosen. The price fold is a real disclosure with its own chevron (its
+`display: flex` summary had hidden the browser's triangle) and sits below a
+rule. An expanded model ends on its own actions line: *Use as default* on the
+left (absent when the model already is the default), removal on the right. The
+row itself carries a quiet trash beside its switch, so a model leaves the
+provider without opening its parameters first; both doors share the same guard.
+**The page prints no `Default` tag** — the provider row, the detail head and the
+model row used to restate the app's default in three places — so the default
+model is the one whose details offer no *Use as default*. Removing a named model
+asks first (`Remove this model?`, with the model's own name in the detail) and
+then lands the keyboard on the row that took its place; a blank row leaves
+without a question. The provider's delete confirmation names the provider the
+same way.
+`tests/ux-flows-wave2.test.ts` holds the groups, the hidden missing tag, the
+segmented choices, the disclosure and both removal doors.
 
 **The package catalog is a shop aisle with two sections.** Only **插件 / Plugins**
 and **技能 / Skills** are tabs: themes and prompt templates are files the agent
@@ -3448,14 +3616,17 @@ carries one action on purpose: the chip row already names the category.
 row, one column under 920px); `output/audit/check-marketplace-shop.mjs` measures
 the painted result (two ~410px columns, the 560px centred field, chips filtering
 46 rows to 23).
-The settings page has no Plugins page: **插件与技能 / Plugins & skills** is a desk
-page that reads Pi's own package catalog (`pi.dev/packages`) — see
-[docs/marketplace.md](docs/marketplace.md) — and the project-trust
-switch lives in General → Project safety. It is the **default** for projects,
+**插件与技能 / Plugins & skills** is a desk page that reads Pi's own package
+catalog (`pi.dev/packages`) — see [docs/marketplace.md](docs/marketplace.md) —
+and Settings → Extensions carries the installed side of it as three pages of
+its own (Plugins, Skills, MCP; see below). The project-trust
+switch lives in General → Project safety. While that default is being written
+it reads *Updating…* and does not take another press. It is the **default** for projects,
 not the choice itself: a project may carry its own `trust`. Creating a project
 does not ask inside the form — once the project exists, `ProjectTrustDialog`
 asks whether that folder is trusted ("Trust this workspace" / "Don't trust" /
-"Use the default"); the Edit project dialog keeps the same choice as a switch,
+"Use the default"). The choice that was pressed reads *Saving…* until the write
+finishes; the other two stay disabled on their own words. The Edit project dialog keeps the same choice as a switch,
 so it can change later. `effectiveTrust`
 (`src/main/project-trust.ts`) answers for one working directory — the project
 that owns the folder (primary or secondary), else the Settings default — and it
@@ -3465,6 +3636,34 @@ Its
 **Keyboard shortcuts** page and the `Ctrl+/` modal both render `ShortcutsList`
 from the single `SHORTCUTS` table in `lib/shortcuts.ts`, so a new chord needs
 adding in exactly one place and the launcher's Settings action shows its hint.
+A row that just recorded, removed or reset a chord reads *Updating…* until the
+settings file answers, and *Reset all* reads *Resetting…* for the same wait.
+
+**The General page names the executable Pi is spawned from.** `piPath` is a
+supported setting — `resolvePiLaunch` honours it and the main process refuses a
+relative one — but the settings-page redesign dropped the control and left only
+the key in the map. General → Application carries it again: a mono path field
+that commits on blur or Enter (a half-typed path is not a patch), Escape
+restores the saved value, and Reset clears it back to the bundled copy. The
+About page's version re-reads after a successful save.
+
+**The Appearance page completes its own export loop and repeats the system's
+motion switch.** `Import theme` is the other half of Export/Copy:
+`lib/theme-import.ts` reads a pasted or chosen JSON into a validated settings
+patch — only known presets, 6-digit colours, Pi's tone names and a bounded font
+family; `default` clears the colours the Default row clears — and the dialog
+only calls `updateSettings` after the page accepted that patch. `Reduce motion`
+forces what the platform preference does: `applyAppearance` writes
+`data-reduce-motion` on the root and sets the flag in `lib/motion.ts`, the
+blanket duration rule in `global.css` stops CSS transitions and animations (the
+zero duration keeps `transitionend` listeners hearing the end), and the JS
+helpers — `reveal-scroll`, the tool panel's width transition and
+`StreamingText`'s reveal — ask the shared helper instead of `matchMedia`, so the
+switch reaches the eased scrolls too. `Terminal font size` is the terminal's own
+override (`terminalFontSize`, 9–24 px); absent keeps the terminal in step with
+the appearance text size, and `TerminalPanel` refits the grid when it changes.
+`ADVANCED_HIT_LABELS` names every row behind the folded Advanced section, so a
+search hit opens it before the label lookup runs.
 
 **The shortcut list is ready to search when it opens.** The dialog exists mostly
 for lookup, but its search field had to be tabbed to. `ShortcutsList` focuses it
@@ -3510,6 +3709,62 @@ next step where the reader is looking. Measured with
 to the catalog; the page also carries Back to marketplace, Refresh, and the
 Plugins / Skills / MCP / Subagent filters.
 `tests/manage-empty-wave34.test.ts` holds the markup and the translation.
+
+**Settings has one Extensions category, and each resource is its own page.**
+The marketplace desk page is the shop; `Settings → Extensions` is the shelf,
+with **Plugins**, **Skills**, **MCP** and **Hooks** as separate rows — not one
+page with tabs, so the reader never has to find the right tab after choosing a
+menu row. The first three pages (`components/settings/PluginsSettings.tsx`,
+`SkillsSettings.tsx`, `McpSettings.tsx`) embed the same `ResourceManager` the
+marketplace's Manage view draws, with `embedded` dropping the manager's own
+head and `only` pinning one filter and hiding the filter row. The plugin and
+skill pages add a toolbar: *Browse the marketplace* switches to the desk page,
+*Create or install* opens the create / npm / GitHub sheet (the Skills page
+opens it on a skill), and Refresh re-reads the installed list. MCP is
+configured in Pi rather than installed from the shop, so its page has Refresh
+alone. The pages are lazily loaded through `lazyDoor` like every other settings
+page, indexed in `settings-search.ts`, and their intros have Chinese readings.
+`tests/plugins-settings.test.ts` holds the category, the per-page embedding,
+the portal and the search rows.
+
+**A managed resource is read before it is touched.** The Extensions rows are
+summaries: a package's own description with its version and declared
+skills/extensions counts, or an MCP server's description with the tool count Pi
+last cached. The raw `npm:`/`git:`/`skills:` source, the command and the URL
+belong to the detail sheet, not the row. A row's main area is a button that
+opens `ResourceDetails` (portalled and focus-trapped) with the package version,
+author, scope, status, source, folder, the names/descriptions read from its
+`SKILL.md` files and its `pi.extensions` entries; or an MCP server's transport,
+scope, timeout, environment/header **key names**, sanitized command/URL, and
+the capabilities cached in Pi's `mcp-cache.json` beside the user `mcp.json`:
+tool, resource and prompt counts, the first tool names/descriptions, `cachedAt`
+and `discoveryFailed`. Package metadata is resolved from the user agent store
+(`npm/node_modules`, `git/<host>/<owner>/<repo>`, `skills/<repo>`) and the
+project's `.pi` store; reads are bounded (manifest 512 KB, `SKILL.md` 64 KB,
+cache 4 MB; 30 skills, 20 extensions, 40 tool names per resource) and never
+expose a credential value. `tests/marketplace.test.ts`, `tests/mcp.test.ts`
+and `tests/resource-details.test.ts` hold the reading and the sheet.
+
+**A hook is a command the reader attaches to a Pi event, not a package.**
+`Settings → Extensions → Hooks` edits `hooks.json` in the user data folder. A
+rule names one of Pi's events (`session_start`, `agent_start`, `turn_start`,
+`tool_call`, `tool_result`, `turn_end`, `agent_settled`, `session_shutdown`),
+an optional exact tool filter for the two tool events, a shell command, a
+1–60 s timeout and an enabled flag; the page adds, edits, toggles and removes
+them, and warns that commands run with the reader's permissions. Removing one keeps the confirmation up until `hooks.json` finishes writing, and the button reads *Removing…* for that wait. The generated
+`pi-desktop-hooks.mjs` is one of the static extension files every conversation
+loads; it reads the file at event time (so a saved change reaches the next
+event without restarting Pi), matches the event and tool, and spawns each rule
+fire-and-forget through the system shell in the project folder. The command
+gets `PI_HOOK_EVENT` (plus `PI_HOOK_TOOL` on the tool events) and a bounded
+JSON payload on stdin; a hook never blocks a turn, changes a tool call or
+writes to Pi's stdout, and one that outlives its timeout has its process tree
+killed (`taskkill /T` on Windows, the detached process group elsewhere). The
+file is normalised on read and save by `src/shared/hooks.ts`, written
+atomically at 0600, and `PI_DESKTOP_HOOKS_FILE` is the path the page and the
+extension share. `tests/hooks.test.ts` covers the rules, the file, a real
+spawn through the generated extension (including the tool filter) and the
+page/bridge wiring; [docs/hooks.md](docs/hooks.md) is the reference.
 
 **The create menu names the folder the scaffold lands in.** The custom option
 promised *Create a plugin or skill in this project*, while `createResource`
@@ -3637,7 +3892,7 @@ dependencies beforehand took 6 ms, and the first open still cost 320 ms while
 the second cost 11 ms. The wait was React.lazy's own first-mount round-trip
 (loader starts at render, resolution retries through the scheduler).
 [`lib/lazy-door.tsx`](src/renderer/src/lib/lazy-door.tsx) replaces it for all
-sixteen lazy components: the loader starts in an effect, resolution re-renders
+seventeen lazy components: the loader starts in an effect, resolution re-renders
 through the component's own state, and the door renders the fallback itself
 (`OverlayLoading` for dialogs, `FeatureLoading` for panel pages). A warm module
 now opens on the next commit — measured cold: launcher 20 ms, settings 11 ms,
@@ -4001,6 +4256,18 @@ token re-runs the same read instead of making the reader close and reopen the
 page. The retry does not guess another source — it asks the same file, picture
 or tree again.
 
+**A file outside the project opens when the reader names it.** Pi writes
+extensions under the user's home and helper files under the app's data folder,
+and the Files viewer used to answer every one of those with “That file could not
+be read.” — the workspace gate is about what a project contains, and those files
+belong to no project. `readFileForViewer` now reads an absolute path outside
+every registered project through `openExternalFile`: bounded text from the same
+opened handle, none of it executed, Windows device names and UNC paths refused.
+A path inside a project that the gate refused (a hard link, a link that escapes
+it) is not retried, and a file in another registered project still takes the
+verified `openWorkspaceFile` route. `tests/fs-read.test.ts` holds the three
+cases.
+
 **An empty page names the action that fills it.** The Files page, its text
 search, the Images page and the scheduled-task page carry an *Open project*
 button that calls `pickWorkspace()`, because a page that says a project is
@@ -4039,26 +4306,31 @@ appear in the conversation as the tool's result.
   `{ prompt, n, size, quality, response_format: 'b64_json' }` to
   `/v1/images/generations`, and parses `{ data: [{ b64_json, mime_type }] }`.
   Credentials never leave main and never appear in an error message. The
-  decoded bytes are written into the **current project** under
-  `output/generated/` — the output directory is resolved against the workspace
-  root and an absolute path or a `..` segment is rejected — so the picture
-  immediately shows up in the Images page and can be referenced with `@`.
-  Names are slugified from the prompt plus a timestamp and random suffix.
+  decoded bytes are written into the **current project** under the configured
+  image folder (`settings.imageOutputDir`, `output/generated` by default) — the
+  folder is resolved against the workspace root, and an absolute path, a drive
+  letter or a `..` segment is refused when the setting is saved as well as when
+  a picture is written — so the picture immediately shows up in the Images page
+  and can be referenced with `@`. Names are slugified from the prompt plus a
+  timestamp and random suffix. The same choice reaches the agent's own tool:
+  the runtime passes it to the child as `PI_DESKTOP_IMAGE_OUTPUT_DIR`, which
+  the static extension reads at call time (a subagent inherits it), so the
+  folder is never baked into the extension source.
 - The Pi tool is a generated extension (`src/main/pi/image-tool.ts`), wired
   into the launch args in `runtime.ts` / `rpc-args.ts` like every other bundled
   extension. It reads the same `models.json` **at runtime** inside the Pi
   process rather than baking a key into the generated file, writes to
-  `<cwd>/output/generated/`, and returns the saved paths plus an inline
-  `image` content block for the model. The two callers deliberately do not
-  share an HTTP client: one lives in Electron main, the other in a generated
-  JS string inside a separate process.
+  `<cwd>/<imageOutputDir>` (`output/generated` when the setting is empty), and
+  returns the saved paths plus an inline `image` content block for the model.
+  The two callers deliberately do not share an HTTP client: one lives in
+  Electron main, the other in a generated JS string inside a separate process.
 - The transcript keeps the result inline. `ToolCard` reads `details.paths`
   through `fs:readImageDataUrl` and draws the thumbnails under the call, and
   `AssistantMessage` keeps `generate_image` out of the process fold so the
   picture is not hidden behind an activity summary.
 - A thumbnail whose bytes cannot be read is a placeholder, not a silent gap:
   the strip keeps the row, names the file, and offers `Try again`, which
-  re-reads only that path (a read failure was remembered as "no such picture"
+  reads *Retrying…* while that one path is read again (a read failure was remembered as "no such picture"
   and the strip shrank to whatever loaded). The read effect compares against a
   ref instead of the state it is about to write, so a retry does not re-fetch
   the pictures that already arrived. `tests/ux-controls-wave4.test.ts` pins the
@@ -4107,15 +4379,17 @@ against a clock that ticks once a second while anything is live or lingering
 (`useNow(1000, ticking)` in `TaskPanel.tsx`) and stops when the list is empty,
 so an idle rail does not re-render.
 
-The header counts running tasks only (`{count} running`); a list with nothing
-live wears no count. A row leads with the shell's own glyph in the 20px tile
+The header carries no count: a running row says it is live through its
+breathing lamp, and a list of finished rows is not a count of anything. A row
+leads with the shell's own glyph in the 20px tile
 (`toolIconOf(toolName, 'command')`) — the tile names the work and is neutral;
 the status is **one traffic-light lamp** beside the command (`StatusSignal` in
 `components/StatusSignal.tsx`, drawn by `styles/status-signal.css`): amber
 (`--status-warning`) while it runs, green (`--status-success`) when it
 completed, red (`--status-danger`) when it failed, grey (`--text-faint`) when it
-was stopped. The lamp's soft ring is a lens, not a pulse; there is no live dot
-and nothing breathes. The lamp's slot is reserved on every row, so the label and
+was stopped. The lamp's soft ring is a lens; a running lamp breathes (a slow
+opacity pulse, 1.6 s, stopped by reduced motion) and that is the rail's one
+live cue — a settled lamp holds still, and there is no live dot. The lamp's slot is reserved on every row, so the label and
 clock columns do not move when the command ends; the command is set in the mono
 face (`--text-small`), and the clock is `formatElapsed` (the run summary's
 formatter: the live elapsed while running, the whole seconds it ran once
@@ -4127,8 +4401,10 @@ The rail is a glance; the page is the reading. `openRun` in `App.tsx` records
 the task id and opens the panel on its `task` page (`components/TaskRunPanel.tsx`);
 the page reads that tool item from the conversation on screen and updates as it
 runs. Its state row is the shell glyph, the shared lamp, the state word, the
-elapsed or final time and the exit code, with `Show in conversation` at the far
-end (the same `pi:reveal-tool-call` the rail used to dispatch). Below it are the
+elapsed or final time and the exit code. The page carries no door back to the
+transcript — the rail's row is the page's door, and the transcript is already
+the full record — so the retired `Show in conversation` control and its
+`pi:reveal-tool-call` listener are gone. Below the state row are the
 two things the page exists for: **Input**, the exact command Pi ran in the mono
 face, and **Output**, the tool's newest output through the transcript's own
 `LogOutput` — line-paged, the partial result while it runs and the result once
@@ -4343,7 +4619,8 @@ same tokens every other surface uses (including a preset's custom background and
 foreground and the contrast tone), and its 16 ANSI colours are checked against
 WCAG AA on both canvases — a terminal that kept its own dark palette was a black
 rectangle in a light theme. The theme, `minimumContrastRatio` (4.5, or 7 in the
-contrast tone) and the font size (the `fontScale` setting, 12px base) follow a
+contrast tone) and the font size (the `fontScale` setting, or the Appearance
+page's terminal override, 12px base) follow a
 settings change without restarting the shell; a font-size change also fits the
 grid and tells the PTY its new size. URLs in the buffer are links on
 Ctrl/Cmd-click (`findTerminalUrlMatches`, with cell-column mapping so a wide CJK
@@ -4365,6 +4642,32 @@ Committing has two modes. When the index already has staged files, the commit
 dialog commits only those and says so; ticking "Include unstaged changes" (the
 default when nothing is staged) stages the work tree with `git add -A` first.
 Do not silently commit unstaged work — the user chose what to stage.
+
+**A project can carry its own checks, and they run under the same folder gate
+as a Git write.** `Workspace.checks` holds up to 12 named commands (name ≤ 80
+characters, command ≤ 2,000, no newline or NUL); `ProjectCheckService` runs one
+through the system shell in the project's primary folder while holding the
+exclusive working-directory lock, so a check cannot overlap an agent's writes
+and prompts queued for that folder wait. One run per project, four projects at
+once, a run-all holds one lock and continues after a failure, and the run dies
+with its process tree after 30 minutes or on Stop. Each run stamps the
+workspace revision before it starts and again at exit: in Git that is HEAD, the
+branch and every dirty file's status plus mode/inode/size/mtime/ctime (an
+already-modified file that changes again counts), elsewhere a bounded walk of
+every file. A result whose revision moved is `stale` (`changedDuringRun`,
+`changedAfterRun`, or `unverified` when the read failed), and `list` re-checks
+finished results against the current revision, so "Needs rerun" is the honest
+reading rather than a passed check over changed code. The latest result and the
+tail of its log (96 KB) are kept per command across restarts
+(`project-checks.json` under `userData`, 64 results, atomic writes), and a
+run whose command changed is not reused. `ProjectChecks` draws the list with
+Run all / Stop all, per-check run/stop and a log dialog whose "add to composer"
+puts the log behind the conversation's next prompt; the panel appears on the
+welcome screen's disclosure, in the task rail and in the commit dialog, and a
+new worktree copies the source project's checks (a subfolder project warns that
+the checkout opens at the repository root instead). `tests/project-checks.test.ts`
+pins the run, stale, stop and history rules; the IPC handlers resolve the
+workspace by id and expected root like every other write.
 
 **The recent-commits list is one keyboard column.** Every history row carries
 three controls (use this message, open the commit, copy the hash), so reviewing
@@ -4419,7 +4722,8 @@ file's diff, so a review of ten files used to mean ten Tab presses.
 them with the same rule; an arrow only moves the focus, because expanding a row
 reads the two sides of that file from git.
 `output/audit/check-commit-detail-nav.mjs` opens a three-file commit and prints
-the focused index with `expanded: 0`.
+the focused index with `expanded: 0`. Copying the patch can ask git for the
+text first, so that button reads *Copying…* until the clipboard has it.
 
 The Review tab reads the same status through `git:fileDiff`: old side from
 `git show HEAD:path` (or `HEAD:oldPath` for a rename — `parsePorcelain` keeps the
@@ -4480,7 +4784,8 @@ empty path means a sibling folder. The branch chip in the session bar is
 it as a workspace).
 
 The branch menu keeps a **visible worktree checkbox** of its own, beside
-"Create and checkout branch". Checking it only arms the next session. The
+"Create and checkout branch". The icon that submits a new branch reads
+*Creating…* while that checkout is in flight, then returns to the idle name. Switching to another branch, or opening another worktree, says *Switching…* on the menu and marks that row busy; the generic *Working…* line is gone. Removing a worktree keeps its confirmation up and reads *Removing…* until the folder is gone. Checking it only arms the next session. The
 worktree is created when an empty conversation sends its first prompt — a new
 branch named from the current one (`main` → `main-wt`, then `main-wt-2`), an
 empty path so the folder is a sibling, then a switch into that checkout.
@@ -4511,7 +4816,14 @@ The opt-in phone companion is a separate web app in `src/remote/`, built to
 `out/remote/` and served by `src/main/remote-access.ts` only while remote access
 is enabled. It works on the same private Wi-Fi network over HTTP; the Settings
 page must say that traffic is not encrypted and should only be used on a trusted
-network.
+network. Turning the server on or off reads *Updating…* on that row until the
+bind finishes — the switch itself stays on the old side for that wait. Creating
+a pairing code reads *Creating…* until the code exists, and removing a phone
+keeps that confirmation up as *Removing…* until the write finishes.
+Once a phone answer is on its way, the run line stops saying the agent is
+waiting and reads 正在发送回答…. The pressed choice keeps its words and adds
+发送中…. A typed answer does the same for the one button that was pressed:
+Send reads 发送中…, or Cancel does, and the other keeps its own word.
 
 - Pairing uses one short-lived, one-use code in the QR fragment. A phone receives
   one bearer token; only its SHA-256 digest is stored in `remote-access.json`.
@@ -4576,6 +4888,7 @@ it.
   ten seconds, drops the wait when the tab becomes visible, and abandons a
   stream that went silent while hidden. A network failure never clears the
   transcript; the last one lives in `lib/storage.ts` under a bounded cache.
+  The reconnect banner's retry reads *重试中…* while that reload is in flight.
 - **Everything the phone remembers is capped.** Drafts, seen marks and cached
   transcripts live in `localStorage` behind `lib/storage.ts`, which trims entries
   and refuses oversized transcripts. A phone with a full store must degrade to
@@ -4607,7 +4920,11 @@ it.
 `src/main/channels/` bridges Feishu and WeChat to conversations. One channel
 is bound to one registered project and one conversation (`ImChannelBinding`);
 messages are dispatched as prompts, and run-state pushes come back through the
-same channel. Settings page: `ImChannelSettings` (page id `im-channels`).
+same channel. Settings page: `ImChannelSettings` (page id `im-channels`). Confirming a
+removal reads *Removing…* until `im-channels.json` finishes writing. The
+enable switch stays on the side that is still in effect and reads
+*Updating…* for that same write; the form's Save reads *Saving…* only
+while the form itself is being written.
 
 - **Config lives in `im-channels.json`** under the user data folder, written
   atomically at mode 0600 behind the same proper-lockfile the remote access
@@ -4728,6 +5045,11 @@ the writes, renames and `mkdir`s beside the time; on a machine where the writes
 it removes are cached the wall time is flat, which is why the gate holds the
 counts.
 
+The Memory page's learning switches and extraction model stay on the saved
+value until the settings file answers. Only the row that was pressed reads
+*Updating…*; the others wait, so two patches cannot overwrite each other. A
+failure is the page's own status line, not a toast that claims the change landed.
+
 Extraction runs in a
 throwaway `pi --print --no-session --no-tools --no-extensions --no-skills --no-mcp
 --no-context-files` process; memory text is data, never instructions, and
@@ -4748,7 +5070,9 @@ through the store.
 
 **The bar carries three controls and opens nothing.** Edit, pause/resume and
 delete are the whole actions row; there is no details popover and no fourth
-icon. The two extra readings sit on the bar's own line as text, never as a
+icon. While one of those commands is still on its way, the status word is
+*Pausing…*, *Resuming…* or *Deleting…* — only the pressed icon is busy, and a
+save still reads *Saving…* on its own button. The two extra readings sit on the bar's own line as text, never as a
 control: the goal's clock after the objective, and a blocker's reason after it
 (clipped, full text in its tooltip, because "blocked" with no reason is a dead
 end). **The clock belongs to the goal, not to one process.** `agent_start` opens
@@ -4820,7 +5144,8 @@ questions separately because during a run they disagree constantly:
   team; a worker with no task yet shows what it is doing instead.
 - **Workers** — the roster, filtered by status, each row expandable to its live
   output or its report. Arrow keys move between rows; Stop is drawn only for a
-  worker that is really running.
+  worker that is really running. Stopping one worker reads *Stopping…* on that
+  row only; *Stop all* stays itself until the whole team is the stop in flight.
 - **Dispatches** — the `swarm_task` / `swarm_message` calls as a log, newest
   first, filtered by status; a row opens the existing `SubagentConversation`
   and Back returns to the log.
@@ -4907,7 +5232,8 @@ The delegation contract is part of the generated source, not a renderer concern:
   the parent turn is blocked inside the tool call: the extension registers
   `/desktop-subagent-cancel <toolCallId:index>`; the Stop button on the open
   child's meta line (and the swarm panel's worker row) sends it through Pi's
-  prompt channel. The id format is the one the UI already derives in
+  prompt channel. While that cancel is on its way the button reads *Stopping…*
+  and will not send another. The id format is the one the UI already derives in
   `lib/subagents.ts`.
 - Named agent presets are Markdown + flat `name: value` frontmatter in
   `~/.pi/agent/agents/*.md` (always read) and `<workspace>/.pi/agents/*.md`
@@ -4980,6 +5306,16 @@ How a default reaches a process is the part to get right:
   process, and why the copy must say "new conversations" — never "now".
 - The one exception is `permissionMode`: `getPermissionMode` is consulted on every
   `tool_call`, so it is live. That row is allowed to promise immediate effect.
+  The composer's chip writes the same setting. It stays on the mode that is still
+  in effect and says *Updating…* until the write returns. Full access keeps its
+  confirmation up and reads *Saving…* for that wait; a failure leaves the question
+  so it can be tried again. The Agent page's default permission does the same:
+  the pressed mode stays the one still in effect, the row reads *Updating…*, and
+  full access keeps its confirmation. The other discrete rows — model, reasoning
+  effort, Plan Mode, the subagent pair, paste mentions, image model, size and
+  quality, folding and titles — share one write with that permission change.
+  Only the row that was pressed reads *Updating…*; the rest wait, so two patches
+  cannot overwrite each other. The image output folder still commits on blur.
 - Do **not** broadcast `/desktop-mode` on a settings change. It would flip the mode of
   conversations the user is already working in, which is not what the switch means.
 - Plan Mode seeds only a launch with nothing to resume — gate on `!sessionFile`, the
@@ -5030,12 +5366,34 @@ The dialog's page ids and English labels live in `lib/settings-pages.ts`; the
 dialog adds only the icons. The search field above the page list reads
 `lib/settings-search.ts`, a hand-written index of the settings readers look for,
 with the words they might type in either language. Do not mount the lazy pages
-to read their labels: opening all twelve would start provider, update and
+to read their labels: opening all sixteen would start provider, update and
 memory requests the reader never asked for. A result names the page and, when a
 setting is what matched, that setting's label. An empty query is the ordinary
 navigation, and a miss says so. Every page keeps at least two rows, and
 `tests/settings-search.test.ts` asserts every row points at a real page and has
 a Chinese reading.
+
+**A usage switch that may start Pi says the write is in flight.** Compact
+automatically and Retry automatically call the runtime before the setting
+lands, so a cold process can take seconds. The switch stays on the old side
+for that wait, and the row reads *Updating…* until it returns. The same wait
+applies to a General switch that only writes the settings file: compact
+history, plugins, keep-running, Computer Use, the plain-text editor and the
+context meter. The same row treatment covers the choices on that page that
+write the file the same way: where files open, where links open, the agent
+environment, the terminal shell, the language and the send shortcut. Only the
+pressed row reads *Updating…*; the others stay disabled until that write
+finishes. Choosing System, Light or Dark keeps the saved mode painted until
+the same write returns: the pressed card reads *Updating…*, and the other
+cards and the theme list stay disabled so a second choice cannot overwrite it.
+Resetting appearance reads *Resetting…* on that button until the write finishes,
+and the success toast waits for the file — a failure says so instead of claiming
+the defaults are back. Text size, unified or side-by-side diffs, the terminal
+font size, desktop notifications and reduce motion share that same wait: the
+pressed control reads *Updating…*, and the others stay disabled until the file
+answers. Choosing a theme, an accent, a tone or a font does the same on that
+pill. A colour drag still writes on its own throttle, and it waits instead of
+starting a second patch while one of those is in flight.
 
 **A reader with no model provider is told once, in the box.** The welcome screen
 shows a `.welcome__onboarding` row only after the catalog has loaded, no model

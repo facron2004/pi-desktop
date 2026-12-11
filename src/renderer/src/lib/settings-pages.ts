@@ -12,6 +12,10 @@ export type SettingsPage =
   | 'models'
   | 'appearance'
   | 'usage'
+  | 'plugins'
+  | 'skills'
+  | 'mcp'
+  | 'hooks'
   | 'shortcuts'
   | 'personalization'
   | 'remote'
@@ -27,6 +31,10 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPage, string> = {
   models: 'Model management',
   appearance: 'Appearance',
   usage: 'Usage',
+  plugins: 'Plugins',
+  skills: 'Skills',
+  mcp: 'MCP',
+  hooks: 'Hooks',
   shortcuts: 'Keyboard shortcuts',
   personalization: 'Personalization',
   remote: 'Remote access',
@@ -43,6 +51,10 @@ export const SETTINGS_PAGE_IDS: readonly SettingsPage[] = [
   'models',
   'appearance',
   'usage',
+  'plugins',
+  'skills',
+  'mcp',
+  'hooks',
   'shortcuts',
   'personalization',
   'remote',

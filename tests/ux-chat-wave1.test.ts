@@ -41,6 +41,8 @@ test('an interjection goes into the conversation instead of a queue card', () =>
     'a steering message is rendered as a queue entry'
   )
   assert.match(composer, /className="composer__queue-tag">\{t\('Queue'\)\}/, 'the card lost its one tag')
+  assert.match(composer, /queueAction === 'recall' \? 'Recalling…' : 'Recall queued messages to editor'/)
+  assert.match(composer, /queueAction === 'discard' \? 'Discarding…' : 'Discard'/)
 
   // The bubble Pi is holding reads as sent: the agent has it.
   const item = read('src/renderer/src/components/MessageItem.tsx')
@@ -53,11 +55,19 @@ test('an interjection goes into the conversation instead of a queue card', () =>
 
   // And what Pi has not echoed yet is a bubble, not a second turn: the store
   // marks it `steering` so the transcript folds it into the run it interrupted.
+  // It goes in when the reader sends against an open run, not when Pi answers
+  // (a prompt is deferred while a settle handler such as a throttle retry
+  // runs), and the queued answer only covers a send made against a settled run.
   const store = read('src/renderer/src/store/useAppStore.ts')
   assert.match(
     store,
-    /payload\.streamingBehavior === 'steer' && !ownGet\(\)\.run\.settled[\s\S]{0,400}?steering: true/,
-    'a queued interjection is not put in the conversation as the reader typed it'
+    /const showInterjection = kind === 'steer' && !view\.run\.settled[\s\S]{0,400}?steering: true/,
+    'an interjection is not put in the conversation as the reader typed it'
+  )
+  assert.match(
+    store,
+    /const settledItems = crashed\s*\?\s*dropUndeliveredSteers/,
+    'a settle other than a crash drops an interjection Pi still holds'
   )
   assert.match(store, /function dropUndeliveredSteers/, 'an undelivered interjection would outlive its run')
 })
@@ -344,6 +354,13 @@ test('ARIA menu semantics and tooltips are present on ImageModelPicker, message 
   assert.match(errorNotice, /className="thread-error-banner__text" title=\{t\(message\)\}/)
 })
 
+test('a generated picture says Saving… while its save dialog is open', () => {
+  const message = read('src/renderer/src/components/MessageItem.tsx')
+  assert.match(message, /saving \? t\('Saving…'\) : saved \? t\('Saved'\) : t\('Save'\)/)
+  assert.match(message, /disabled=\{saving\}/)
+  assert.match(message, /aria-busy=\{saving \|\| undefined\}/)
+})
+
 test('a sent prompt is edited in place, and Cancel leaves the conversation alone', () => {
   const message = read('src/renderer/src/components/MessageItem.tsx')
   const thread = read('src/renderer/src/components/Thread.tsx')
@@ -355,7 +372,8 @@ test('a sent prompt is edited in place, and Cancel leaves the conversation alone
   assert.match(message, /className="user-msg__editor"/)
   assert.match(message, /className="user-msg__editor-input"/)
   assert.match(message, /t\('Cancel'\)/)
-  assert.match(message, /t\('Send'\)/)
+  assert.match(message, /t\(sending \? 'Sending…' : 'Send'\)/)
+  assert.match(message, /if \(sending\) return[\s\S]{0,80}?onCancelEdit\?\.\(\)/, 'Cancel must not close the editor while the rewind is in flight')
   // Escape and Cancel close the editor without touching the session, and the
   // keyboard goes back to the pencil that opened it.
   assert.match(message, /event\.nativeEvent\.isComposing/)
@@ -400,7 +418,8 @@ test('Main/Side crash or stop surfaces Try again recovery and freezes RunStatusR
   const statusRow = read('src/renderer/src/components/RunStatusRow.tsx')
 
   assert.match(errorNotice, /onRetry\?: \(\) => void/)
-  assert.match(errorNotice, /onClick=\{onRetry\}[\s\S]{0,80}?t\('Try again'\)/)
+  assert.match(errorNotice, /onClick=\{onRetry\}[\s\S]{0,120}?t\(retrying \? 'Restarting…' : 'Try again'\)/)
+  assert.match(errorNotice, /aria-busy=\{retrying \|\| undefined\}/)
   // Recovery is offered whenever no run is live: a failed process, a lost
   // transport, or a settled run that kept its error on screen (a crash that
   // revived and settled would otherwise show a banner with no way forward).
@@ -413,5 +432,7 @@ test('Main/Side crash or stop surfaces Try again recovery and freezes RunStatusR
   // the keyboard.
   assert.match(composer, /setRestartingPi\(true\)[\s\S]{0,140}?restartSession\(draftKeyOrNothing\)/)
   assert.match(composer, /disabled=\{restartingPi\}/)
+  assert.match(composer, /aria-busy=\{restartingPi \|\| undefined\}/)
+  assert.match(composer, /t\(restartingPi \? 'Restarting…' : 'Try again'\)/)
   assert.match(statusRow, /const running = \(Boolean\(compacting\) \|\| run\.phase !== 'idle'\) && transport === 'connected'/)
 })

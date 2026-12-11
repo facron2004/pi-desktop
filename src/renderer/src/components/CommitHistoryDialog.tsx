@@ -458,8 +458,9 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
                 type="button"
                 className="icon-btn"
                 disabled={loading}
-                title={t('Refresh recent commits')}
-                aria-label={t('Refresh recent commits')}
+                aria-busy={loading || undefined}
+                title={t(loading ? 'Refreshing…' : 'Refresh recent commits')}
+                aria-label={t(loading ? 'Refreshing…' : 'Refresh recent commits')}
                 onClick={() => void loadHistory()}
               >
                 <RefreshCw size={14} className={loading ? 'spin' : undefined} />

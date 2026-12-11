@@ -69,6 +69,13 @@ test('the goal bar is a line, not a gray bubble, in every state', () => {
 
   // The status the stylesheet keys on is the badge's own value.
   assert.match(bar, /<div className="goal-bar" data-status=\{displayStatus\}/)
+  // Saving a goal runs a command. The button has to say so; a disabled Save
+  // reads as a control that ignored the click.
+  assert.match(bar, /aria-busy=\{pending === 'edit' \|\| undefined\}/)
+  assert.match(bar, /t\(pending === 'edit' \? 'Saving…' : 'Save'\)/)
+  assert.match(bar, /pending === 'pause'[\s\S]{0,80}?'Pausing…'/)
+  assert.match(bar, /pending === 'resume'[\s\S]{0,80}?'Resuming…'/)
+  assert.match(bar, /pending === 'clear'[\s\S]{0,40}?'Deleting…'/)
 })
 
 test('a finished goal has no bar: the transcript carries its closing row instead', () => {

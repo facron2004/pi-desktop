@@ -38,6 +38,7 @@ import { DiffScope } from './DiffScope'
 import { Popover } from './Popover'
 import { TextSearch } from './TextSearch'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { readPageFile, rememberPageFile } from '../lib/panel-memory'
@@ -176,6 +177,7 @@ export function InspectorPanel({
   const fileFilterRef = useRef<HTMLInputElement>(null)
   // `undefined` means the reader decides, one run at a time.
   const [expandAll, setExpandAll] = useState<boolean | undefined>(undefined)
+  const [savingDiff, setSavingDiff] = useState(false)
   // The changed file whose diff is in the main pane. The list on the right is
   // the tree MCode uses; selecting a row swaps the diff without collapsing the
   // list back into an accordion. The choice survives leaving the page for the
@@ -549,7 +551,20 @@ export function InspectorPanel({
                   <button className="icon-btn" disabled={!selectedChange?.diffs.length} onClick={() => setExpandAll((value) => value === true ? false : true)} title={expandAll === true ? t('Fold the unchanged lines') : t('Show the unchanged lines')} aria-label={expandAll === true ? t('Fold the unchanged lines') : t('Show the unchanged lines')}>
                     {expandAll === true ? <ChevronsDownUp size={14} /> : <ChevronsUpDown size={14} />}
                   </button>
-                  <button className="icon-btn" onClick={() => void updateSettings({ diffSplit: !diffSplit })} title={diffSplit ? t('Unified diff') : t('Side-by-side diff')} aria-label={diffSplit ? t('Unified diff') : t('Side-by-side diff')}>
+                  <button
+                    className="icon-btn"
+                    disabled={savingDiff}
+                    aria-busy={savingDiff || undefined}
+                    onClick={() => {
+                      if (savingDiff) return
+                      setSavingDiff(true)
+                      void updateSettings({ diffSplit: !diffSplit })
+                        .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
+                        .finally(() => setSavingDiff(false))
+                    }}
+                    title={savingDiff ? t('Updating…') : diffSplit ? t('Unified diff') : t('Side-by-side diff')}
+                    aria-label={savingDiff ? t('Updating…') : diffSplit ? t('Unified diff') : t('Side-by-side diff')}
+                  >
                     {diffSplit ? <Rows3 size={14} /> : <Columns2 size={14} />}
                   </button>
                   <Popover

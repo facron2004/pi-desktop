@@ -155,7 +155,17 @@ test('a screenshot is a scaled image and lists real windows on Windows', async (
   const { tool } = await loadExtension()
   const listed = await tool.execute('list-3', { action: 'list_windows' })
   assert.equal(listed.isError, undefined)
-  assert.match(listed.content[0].text ?? '', /\S/)
+  const windows = listed.details?.windows
+  assert.ok(Array.isArray(windows))
+  assert.ok(windows.length <= 80)
+  for (const { handle, pid, title, x, y, width, height } of windows) {
+    assert.ok([handle, pid, x, y, width, height].every(Number.isSafeInteger))
+    assert.ok(width >= 40 && height >= 40)
+    assert.equal(typeof title, 'string')
+    assert.ok(title.length <= 200)
+  }
+  const lines = windows.map(({ title, width, height, x, y }) => `${title} (${width}x${height} at ${x},${y})`)
+  assert.equal(listed.content[0].text, lines.length ? lines.join('\n') : 'No visible windows')
 
   const shot = await tool.execute('shot-1', { action: 'screenshot' })
   if (shot.isError && /handle is invalid|CopyFromScreen|Could not capture the screen|generic error occurred/i.test(shot.content[0]?.text ?? '')) {

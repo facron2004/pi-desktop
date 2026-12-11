@@ -83,7 +83,7 @@ export function GoalBar() {
   const t = useT()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
-  const [pending, setPending] = useState(false)
+  const [pending, setPending] = useState<'pause' | 'resume' | 'clear' | 'edit' | null>(null)
 
   const goal = readGoalStatus(rawGoal)
   const goalText = goal?.text
@@ -128,13 +128,13 @@ export function GoalBar() {
   }
 
   const goalActionKey = scope.surface === 'main' ? scope.sessionKey : (scope.sessionKey ?? '')
-  const runGoalAction = async (action: string) => {
+  const runGoalAction = async (action: 'pause' | 'resume' | 'clear' | 'edit', command: string = action) => {
     if (pending) return
-    setPending(true)
+    setPending(action)
     try {
-      return await useAppStore.getState().runTaskCommand('/desktop-goal ' + action, goalActionKey)
+      return await useAppStore.getState().runTaskCommand('/desktop-goal ' + command, goalActionKey)
     } finally {
-      setPending(false)
+      setPending(null)
     }
   }
 
@@ -146,7 +146,7 @@ export function GoalBar() {
       return
     }
     try {
-      const savedGoal = readGoalStatus(await runGoalAction('edit ' + text))
+      const savedGoal = readGoalStatus(await runGoalAction('edit', 'edit ' + text))
       if (savedGoal?.text === text) {
         cancelEdit()
       } else {
@@ -165,7 +165,17 @@ export function GoalBar() {
             <span className="goal-bar__mark" data-status={displayStatus}>
               <GoalTargetIcon size={15} />
             </span>
-            <span className="goal-bar__status">{t(badge.label)}</span>
+            <span className="goal-bar__status">
+              {t(
+                pending === 'pause'
+                  ? 'Pausing…'
+                  : pending === 'resume'
+                    ? 'Resuming…'
+                    : pending === 'clear'
+                      ? 'Deleting…'
+                      : badge.label
+              )}
+            </span>
           </span>
 
           {editing ? null : (
@@ -185,7 +195,7 @@ export function GoalBar() {
                   className="goal-bar__action goal-bar__action--icon"
                   title={t('Edit')}
                   aria-label={t('Edit')}
-                  disabled={pending}
+                  disabled={pending !== null}
                   onClick={startEdit}
                 >
                   <SquarePen size={14} aria-hidden="true" />
@@ -193,9 +203,14 @@ export function GoalBar() {
                 <button
                   type="button"
                   className="goal-bar__action goal-bar__action--icon"
-                  title={t(running ? 'Pause' : 'Resume')}
-                  aria-label={t(running ? 'Pause' : 'Resume')}
-                  disabled={!canToggleRun || pending || (!running && isStreaming)}
+                  title={t(
+                    pending === 'pause' ? 'Pausing…' : pending === 'resume' ? 'Resuming…' : running ? 'Pause' : 'Resume'
+                  )}
+                  aria-label={t(
+                    pending === 'pause' ? 'Pausing…' : pending === 'resume' ? 'Resuming…' : running ? 'Pause' : 'Resume'
+                  )}
+                  aria-busy={pending === 'pause' || pending === 'resume' || undefined}
+                  disabled={!canToggleRun || pending !== null || (!running && isStreaming)}
                   onClick={() => void runGoalAction(running ? 'pause' : 'resume')}
                 >
                   {running ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
@@ -203,10 +218,11 @@ export function GoalBar() {
                 <button
                   type="button"
                   className="goal-bar__action goal-bar__action--icon"
-                  title={t('Delete')}
-                  aria-label={t('Delete')}
+                  title={t(pending === 'clear' ? 'Deleting…' : 'Delete')}
+                  aria-label={t(pending === 'clear' ? 'Deleting…' : 'Delete')}
+                  aria-busy={pending === 'clear' || undefined}
                   data-tone="danger"
-                  disabled={pending}
+                  disabled={pending !== null}
                   onClick={() => void runGoalAction('clear')}
                 >
                   <Trash2 size={14} aria-hidden="true" />
@@ -223,7 +239,7 @@ export function GoalBar() {
               value={draft}
               rows={2}
               autoFocus
-              readOnly={pending}
+              readOnly={pending !== null}
               aria-label={t('Edit')}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
@@ -247,12 +263,13 @@ export function GoalBar() {
                 type="button"
                 className="goal-bar__action"
                 data-tone="primary"
-                disabled={pending || !draft.trim()}
+                disabled={pending !== null || !draft.trim()}
+                aria-busy={pending === 'edit' || undefined}
                 onClick={() => void saveEdit()}
               >
-                {t('Save')}
+                {t(pending === 'edit' ? 'Saving…' : 'Save')}
               </button>
-              <button type="button" className="goal-bar__action" disabled={pending} onClick={cancelEdit}>
+              <button type="button" className="goal-bar__action" disabled={pending !== null} onClick={cancelEdit}>
                 {t('Cancel')}
               </button>
             </div>

@@ -219,6 +219,17 @@ test('F5 — Remote composer clears trailing whitespace, scopes drafts per chat/
   assert.match(composer, /const MAX_HEIGHT_PX = \d+/)
   assert.match(composer, /Math\.min\(element\.scrollHeight, MAX_HEIGHT_PX\)/)
   assert.match(composer, /nativeEvent\.isComposing/)
+  // The phone send control is an icon too, so a send in flight has to rename it.
+  assert.match(composer, /aria-label=\{busy \? '发送中…' : '发送'\}/)
+  const project = readSource('src/remote/src/views/ProjectView.tsx')
+  assert.match(project, /aria-label=\{busy \? '发送中…' : '发送'\}/)
+  const banner = readSource('src/remote/src/components/ConnectionBanner.tsx')
+  assert.match(banner, /retrying \? '重试中…' : '重试'/)
+  const actions = readSource('src/remote/src/components/SessionActionsSheet.tsx')
+  assert.match(actions, /conversation\?\.stopping \? '正在停止…' : '停止运行'/)
+  assert.match(actions, /saving \? '保存中…' : '保存'/)
+  assert.match(actions, /readOnly=\{saving\}/)
+  assert.match(actions, /if \(saving\) return/)
 })
 
 test('F6 — Remote UI confirms unpair, allows dismissing errors + retrying projects, cancels select dialogs, meets WCAG AA, and labels aborted tools', () => {
@@ -250,6 +261,13 @@ test('F6 — Remote UI confirms unpair, allows dismissing errors + retrying proj
   const selectBlock = dialogCard.match(/dialog\.method === 'select' && dialog\.options \? \([\s\S]*?\) : null/)
   assert.ok(selectBlock, 'select dialog block must exist')
   assert.match(selectBlock[0], /onAnswer\(\{ cancelled: true \}\)/)
+  assert.match(dialogCard, /sending \? `\$\{choice\.label\} · 发送中…`/)
+  // A typed answer names only the press that is in flight. Cancel must not
+  // leave Send saying it is the one going out.
+  assert.match(dialogCard, /pending === 'cancel' \? '发送中…' : '取消'/)
+  assert.match(dialogCard, /pending === 'submit' \? '发送中…' : '发送'/)
+  const conversation = readSource('src/remote/src/views/ConversationView.tsx')
+  assert.match(conversation, /answeringDialog\s*\?\s*'正在发送回答…'/)
 
   // The primary button's ink clears WCAG AA against the accent it sits on.
   const accentMatch = tokens.match(/--m-accent:\s*(#[0-9a-fA-F]{3,6})/)

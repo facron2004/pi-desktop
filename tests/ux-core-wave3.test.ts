@@ -169,6 +169,8 @@ test('#79-4: Popover respects defaultPrevented on Escape and ModelPicker clears 
   assert.match(topBar, /Math\.min\(current, displayModels\.length - 1\)/)
   assert.match(topBar, /if \(event\.key === 'Home' \|\| event\.key === 'End'\)/)
   assert.match(topBar, /onFocus=\{\(event\) => \{\s*setHighlighted\(modelIndex\)\s*enter\(event\)\s*\}\}/)
+  assert.match(topBar, /updating \? ` · \$\{t\('Updating…'\)\}` : ''/)
+  assert.match(topBar, /title=\{updating \? \[triggerTitle, t\('Updating…'\)\]\.filter\(Boolean\)\.join\(' · '\) : triggerTitle\}/)
 })
 
 test('#79-5: previewAnchor flips below near window shell top and FileChangeSummary adds close grace + Escape', () => {
@@ -393,7 +395,7 @@ test('#80-1..5: --accent-text token, split diff scroll, overlay dialog focus, tr
   assert.match(streamCss, /\.run-status__jump \{[\s\S]{0,180}?color: var\(--accent-text\);/)
 
   const providersCss = read('src/renderer/src/styles/providers.css')
-  assert.match(providersCss, /\.provider-models__default-badge \{[\s\S]{0,180}?color: var\(--accent-text\);/)
+  assert.doesNotMatch(providersCss, /\.provider-models__default-badge\b/, 'the models page must not paint a Default tag')
 
   const sessionSearchCss = read('src/renderer/src/styles/session-search.css')
   assert.match(sessionSearchCss, /\.session-search__snippet mark \{[\s\S]{0,120}?color: var\(--accent-text\);/)

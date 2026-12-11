@@ -129,6 +129,7 @@ import {
 } from '../lib/composer-drafts'
 import type { ComposerDraft, ComposerDraftUse, ComposerImageOptions, DraftSaveResult } from '../lib/composer-drafts'
 import { FONT_STACK_PROPERTIES, uiFontStack } from '../lib/ui-font'
+import { setForcedReducedMotion } from '../lib/motion'
 
 export { listPendingUiSessions, type PendingUiSession }
 export type {
@@ -1046,7 +1047,15 @@ export interface AppStore {
   error?: string
   /** The mark of the conversation on screen; the sidebar reads the threads. */
   notice?: SessionNotice
-  toast?: { id: number; text: string; level: 'info' | 'warning' | 'error'; sessionKey?: string; openPath?: string }
+  toast?: {
+    id: number
+    text: string
+    level: 'info' | 'warning' | 'error'
+    sessionKey?: string
+    openPath?: string
+    /** The accessible name of the Open action; exports keep the default. */
+    openLabel?: string
+  }
   /** Branch and working tree of the open project, when it is a git repo. */
   git?: GitStatus
   /**
@@ -1279,7 +1288,13 @@ export interface AppStore {
   /** Pin a conversation to the top of the sidebar, or unpin it. */
   togglePin: (file: string) => Promise<void>
   dismissError: () => void
-  showToast: (message: string, level?: 'info' | 'warning' | 'error', sessionKey?: string, openPath?: string) => void
+  showToast: (
+    message: string,
+    level?: 'info' | 'warning' | 'error',
+    sessionKey?: string,
+    openPath?: string,
+    openLabel?: string
+  ) => void
   clearToast: () => void
   /** Keep the current toast on screen (the pointer or keyboard is on it). */
   holdToast: () => void
@@ -1763,12 +1778,15 @@ function takeQueuedPrompts(sessionKey: string): UserItem[] {
 }
 
 /**
- * Drop the interjection bubbles a run never delivered.
+ * Drop the interjection bubbles a process died holding.
  *
  * A steering message stands in the turn as soon as Pi queues it, and Pi echoes
- * it back in `message_start` when it reaches the agent. A run that is stopped
- * (or dies) before that step drops its queue, so the bubble goes too: it is the
- * only part of the transcript that claims a message the model never read.
+ * it back in `message_start` when it reaches the agent. Most settles do not
+ * touch that queue: Pi keeps steering messages across an abort (an extension
+ * calling `ctx.abort()`) and even across a failed attempt, and the next run
+ * polls them before its first request. Only the process itself can lose them,
+ * so only a crashed settle drops the bubbles — the app's own stop empties the
+ * queue through `clear_queue` and clears their bubbles itself.
  */
 function dropUndeliveredSteers(items: ThreadItem[]): ThreadItem[] {
   const kept = items.filter(
@@ -2159,6 +2177,7 @@ async function createWorktreeForSessionStart(get: GetState, source: string): Pro
   const epoch = workspaceEpoch
   state.setPendingWorktree(false)
   let target: string
+  let warning: string | undefined
   try {
     const listed = await window.pi.git.branches(source)
     if (epoch !== workspaceEpoch) return
@@ -2170,6 +2189,7 @@ async function createWorktreeForSessionStart(get: GetState, source: string): Pro
     const result = await window.pi.git.addWorktree('', name, true, source)
     if (!result.ok || !result.path) throw new Error(result.error ?? 'Could not add the worktree')
     target = result.path
+    warning = result.warning
   } catch (error) {
     if (epoch === workspaceEpoch) {
       get().setPendingWorktree(true)
@@ -2178,7 +2198,8 @@ async function createWorktreeForSessionStart(get: GetState, source: string): Pro
     return
   }
 
-  get().showToast(
+  if (warning) get().showToast(warning, 'warning')
+  else get().showToast(
     translate('Worktree created at {path}', get().settings.language ?? 'en').replace('{path}', () => target)
   )
   if (epoch !== workspaceEpoch) return
@@ -3889,9 +3910,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       return
     }
     try {
+      // Pi may still be cold. The save dialog cannot appear until it is up, so
+      // the wait has to say what it is before that dialog exists.
+      get().showToast('Exporting…')
       const liveKey = await get().ensureRuntime(owner, 'session-export')
       const result = await window.pi.sessions.exportHtml(liveKey)
-      if (result.cancelled) return
+      if (result.cancelled) {
+        if (get().toast?.text === 'Exporting…') get().clearToast()
+        return
+      }
       const language = get().settings.language ?? 'en'
       const saved = translate('Exported {file}', language)
         .replace('{file}', () => basename(result.path))
@@ -3904,6 +3931,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }
       get().showToast(saved, 'info', undefined, result.path)
     } catch (error) {
+      if (get().toast?.text === 'Exporting…') get().clearToast()
       bindSet(set, get, owner)({ error: messageOf(error) })
     }
   },
@@ -4878,11 +4906,19 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       ...(attachedQuotes.length > 0 ? { sideRefs: attachedQuotes } : {})
     }
     rememberQueuedPrompt(sideKey, pendingPrompt)
+    // The interjection is visible at once, for the same reason as in the main
+    // conversation: Pi can hold its answer while a settle handler runs, and a
+    // message that appears only after that answer reads as a vanishing prompt.
+    const showInterjection = sendKind === 'steer' && !stateSnapshot.run.settled
     update((state) => ({
       error: undefined,
       isStreaming: true,
       submitSeq: (state.submitSeq ?? 0) + 1,
       run: state.run.settled ? { phase: 'queued', turns: 0, settled: false } : state.run,
+      items:
+        showInterjection && !state.items.some((item) => item.id === pendingPrompt.id)
+          ? [...state.items, { ...pendingPrompt, steering: true }]
+          : state.items,
       status: { ...state.status, cwd: state.status.cwd ?? cwd }
     }))
 
@@ -4890,14 +4926,16 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       const { run } = ownGet()
       if (!cancelled && run.phase !== 'aborting' && run.outcome !== 'aborted') return false
       forgetQueuedPrompt(sideKey!, pendingPrompt.id)
-      if (!run.settled && !run.runId) {
-        update((state) => ({
-          cwdWait: undefined,
-          isStreaming: false,
-          run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
-          items: clearPendingPrompts(state.items, pendingPrompt.id)
-        }))
-      }
+      update((state) => ({
+        items: clearPendingPrompts(state.items, pendingPrompt.id),
+        ...(!run.settled && !run.runId
+          ? {
+              cwdWait: undefined,
+              isStreaming: false,
+              run: { ...state.run, phase: 'idle' as const, settled: true, outcome: 'aborted' as const }
+            }
+          : {})
+      }))
       return true
     }
 
@@ -5256,11 +5294,23 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       pending: true
     }
     rememberQueuedPrompt(key, pendingPrompt)
+    // An interjection stands in the conversation from the moment it leaves the
+    // box. Pi's answer can be late — a prompt sent while an `agent_settled`
+    // handler runs is deferred until that handler returns, and a throttle retry
+    // sleeps there for minutes — and the reader who typed into a working
+    // conversation must not watch their words land in neither the box nor the
+    // transcript. Pi's `message_start` replaces this bubble through
+    // `findPendingUser`; every path that never sends it clears the pending item.
+    const showInterjection = kind === 'steer' && !view.run.settled
     update((state) => ({
       error: undefined,
       isStreaming: true,
       submitSeq: (state.submitSeq ?? 0) + 1,
       run: state.run.settled ? { phase: 'queued', turns: 0, settled: false } : state.run,
+      items:
+        showInterjection && !state.items.some((item) => item.id === pendingPrompt.id)
+          ? [...state.items, { ...pendingPrompt, steering: true }]
+          : state.items,
       status: { ...state.status, cwd: state.status.cwd ?? cwd }
     }))
     const settleIfCancelledBeforeSend = (cancelled = false): boolean => {
@@ -5268,16 +5318,19 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       if (!cancelled && run.phase !== 'aborting' && run.outcome !== 'aborted') return false
 
       forgetQueuedPrompt(key, pendingPrompt.id)
-      // If Stop landed during setup before Pi opened a run, no agent_settled
-      // event will arrive to take this conversation out of the aborting phase.
-      if (!run.settled && !run.runId) {
-        update((state) => ({
-          cwdWait: undefined,
-          isStreaming: false,
-          run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
-          items: clearPendingPrompts(state.items, pendingPrompt.id)
-        }))
-      }
+      update((state) => ({
+        // The prompt is refused before it is sent, so its bubble goes with it.
+        items: clearPendingPrompts(state.items, pendingPrompt.id),
+        // If Stop landed during setup before Pi opened a run, no agent_settled
+        // event will arrive to take this conversation out of the aborting phase.
+        ...(!run.settled && !run.runId
+          ? {
+              cwdWait: undefined,
+              isStreaming: false,
+              run: { ...state.run, phase: 'idle' as const, settled: true, outcome: 'aborted' as const }
+            }
+          : {})
+      }))
       return true
     }
     try {
@@ -5400,9 +5453,12 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         // into that turn instead of opening a new one.
         forgetQueuedPrompt(key, pendingPrompt.id)
         if (payload.streamingBehavior === 'steer' && !ownGet().run.settled) {
-          // A run that settled while this answer was in flight has already
-          // dropped its steers (and will never deliver this one): a bubble
-          // added now would read as a delivered message forever.
+          // The bubble went into the transcript with the send; this only covers
+          // a send that was made against a settled run (and so had none) while
+          // Pi decided to hold it. A run that settled while the answer was in
+          // flight has already closed the conversation's turn and may have
+          // cleared the queue: a bubble added after that could stand for text
+          // the stop put back in the composer.
           const items = ownGet().items
           if (!items.some((item) => item.id === pendingPrompt.id)) {
             update({ items: [...items, { ...pendingPrompt, steering: true }] })
@@ -6822,13 +6878,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     get().dismissSessionError()
   },
 
-  showToast(message, level = 'info', sessionKey, openPath) {
+  showToast(message, level = 'info', sessionKey, openPath, openLabel) {
     const id = ++toastSequence
     const toast = {
       text: message,
       level,
       ...(sessionKey ? { sessionKey } : {}),
-      ...(openPath ? { openPath } : {})
+      ...(openPath ? { openPath } : {}),
+      ...(openLabel ? { openLabel } : {})
     } as NonNullable<AppStore['toast']>
     // Keep the monotonic id non-enumerable so AppToast can key on `toast.id`
     // for replacement animations without altering the enumerable shape checked
@@ -8075,7 +8132,8 @@ export function applyAppearance(
     settings.accentColor ?? '',
     settings.customBg ?? '',
     settings.customFg ?? '',
-    settings.fontFamily ?? 'system'
+    settings.fontFamily ?? 'system',
+    settings.reduceMotion === true ? 'reduce' : 'system'
   ].join('\u0000')
   if (appearanceSignatureByRoot.get(root) === signature) {
     watchChromeOverlays()
@@ -8084,6 +8142,13 @@ export function applyAppearance(
   appearanceSignatureByRoot.set(root, signature)
   root.dataset.theme = dark ? 'dark' : 'light'
   root.style.setProperty('--font-scale', String(settings.fontScale ?? 1))
+  // The Appearance switch repeats what the platform preference does; the
+  // stylesheets answer the attribute, and the motion helpers read the flag, so
+  // both the eased scrolls and the CSS transitions stop together.
+  const reduceMotion = settings.reduceMotion === true
+  if (reduceMotion) root.dataset.reduceMotion = 'true'
+  else delete root.dataset.reduceMotion
+  setForcedReducedMotion(reduceMotion)
 
   const remove = (prop: string) => {
     if (typeof root.style?.removeProperty === 'function') {
@@ -9334,12 +9399,15 @@ function handleEvent(
           (Boolean(state.run.hadError) ||
             (lastAssistant?.kind === 'assistant' && lastAssistant.stopReason === 'error')))
       // The transcript the settle leaves behind, decided before anything is
-      // recorded on it: a steering bubble Pi never delivered leaves with the
-      // run, and the timing below is keyed by what the reader will still see
-      // after reopening — the prompt of the round, never an interjection.
-      const settledItems = dropUndeliveredSteers(
-        aborted || crashed ? markAborted(state.items) : state.items
-      )
+      // recorded on it: a crash takes the steering queue with it, while an
+      // aborted or failed run keeps it for the next run to deliver, and the
+      // timing below is keyed by what the reader will still see after
+      // reopening — the prompt of the round, never an interjection.
+      const settledItems = crashed
+        ? dropUndeliveredSteers(markAborted(state.items))
+        : aborted
+          ? markAborted(state.items)
+          : state.items
       const recentUsers = [...settledItems]
         .reverse()
         .filter((item): item is UserItem => item.kind === 'user' && !item.steering)
@@ -9396,9 +9464,9 @@ function handleEvent(
       set({
         isStreaming: false,
         cwdWait: undefined,
-        // A steering bubble Pi never delivered — the run was stopped or failed
-        // before its next step — has to go with the run: it stood in for a
-        // message that will never reach the model.
+        // A steering bubble survives a settle: Pi keeps its steering queue for
+        // the next run (a stop empties it and clears the bubble on its own),
+        // and only a crash makes the words unreachable.
         items: settledItems,
         run: {
           ...state.run,

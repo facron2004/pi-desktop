@@ -215,11 +215,12 @@ function Lightbox({
                 type="button"
                 className="lightbox__btn"
                 disabled={saving}
+                aria-busy={saving || undefined}
                 onClick={() => void save()}
-                title={t('Save the image')}
+                title={t(saving ? 'Saving…' : 'Save the image')}
               >
                 {saved ? <Check size={14} /> : <Download size={14} />}
-                {saved ? t('Saved') : t('Save')}
+                {saving ? t('Saving…') : saved ? t('Saved') : t('Save')}
               </button>
             ) : null}
             <button

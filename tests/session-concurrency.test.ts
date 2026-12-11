@@ -345,22 +345,103 @@ test('an interjection stands in the conversation while Pi holds it', async () =>
   assert.equal(delivered.steering, true)
 })
 
-test('an interjection the run never delivers leaves with it', async () => {
+test('an interjection is in the conversation before Pi answers the send', async () => {
   await useAppStore.getState().newChat()
   const owner = useAppStore.getState().draftId!
   const send = (event: PiEvent) => emit({ ownerId: owner, event })
   send({ type: 'agent_start' })
   send({ type: 'turn_start' })
-  send({ type: 'message_start', message: { role: 'user', content: 'Start the report', timestamp: 1 } })
+  const prompt = { role: 'user', content: 'Start the report', timestamp: 1 }
+  send({ type: 'message_start', message: prompt })
+  send({ type: 'message_end', message: prompt })
+
+  const answer = Promise.withResolvers<unknown>()
+  const asked = Promise.withResolvers<void>()
+  bridge.runtime.request = async (command, ...args) => {
+    if (command !== 'prompt') return originalRequest(command, ...args)
+    asked.resolve()
+    return answer.promise
+  }
+  const sending = useAppStore.getState().send('Add the failures first', [])
+  await asked.promise
+
+  // Pi can hold the answer for minutes — a prompt sent while an `agent_settled`
+  // handler runs is deferred until that handler returns, and a throttle retry
+  // sleeps there. The reader's words stand in the conversation meanwhile, not
+  // only in the box.
+  const users = () => useAppStore.getState().items.filter((item) => item.kind === 'user')
+  const bubble = users().at(-1)
+  assert.ok(bubble?.kind === 'user')
+  assert.equal(bubble.text, 'Add the failures first')
+  assert.equal(bubble.pending, true, 'the bubble claims a record Pi has not written yet')
+  assert.equal(bubble.steering, true, 'the interjection would read as a new turn')
+
+  answer.resolve({ disposition: 'queued' })
+  assert.equal(await sending, true)
+  assert.equal(users().length, 2, 'the answer added a second bubble')
+
+  const interjection = { role: 'user', content: 'Add the failures first', timestamp: 2 }
+  send({ type: 'message_start', message: interjection })
+  assert.equal(users().length, 2, 'the echo made a second bubble')
+  const delivered = users().at(-1)
+  assert.ok(delivered?.kind === 'user')
+  assert.equal(delivered.id, bubble.id)
+  assert.equal(delivered.pending, undefined)
+  assert.equal(delivered.steering, true)
+})
+
+test('an aborted run keeps its interjection for the next run', async () => {
+  await useAppStore.getState().newChat()
+  const owner = useAppStore.getState().draftId!
+  const send = (event: PiEvent) => emit({ ownerId: owner, event })
+  send({ type: 'agent_start' })
+  send({ type: 'turn_start' })
+  const prompt = { role: 'user', content: 'Start the report', timestamp: 1 }
+  send({ type: 'message_start', message: prompt })
+  send({ type: 'message_end', message: prompt })
   bridge.runtime.request = async (command, ...args) =>
     command === 'prompt' ? { disposition: 'queued' } : originalRequest(command, ...args)
   assert.equal(await useAppStore.getState().send('Add the failures first', []), true)
 
-  // Stopped before Pi reached its next step: the queue it dropped goes with it.
+  // An extension called `ctx.abort()`: Pi ends the run but keeps the steering
+  // queue, and the next run polls it before its first request. The bubble
+  // stands for words the model will still read, so the settle keeps it.
   send({ type: 'agent_settled', aborted: true })
+  const users = () => useAppStore.getState().threads[owner].items.filter((item) => item.kind === 'user')
+  assert.deepEqual(users().map((item) => item.kind === 'user' && item.text),
+    ['Start the report', 'Add the failures first'])
+  const held = users().at(-1)
+  assert.ok(held?.kind === 'user')
+  assert.equal(held.pending, true)
+
+  // The next run delivers it at its first step.
+  send({ type: 'agent_start' })
+  send({ type: 'turn_start' })
+  send({ type: 'message_start', message: { role: 'user', content: 'Add the failures first', timestamp: 2 } })
+  assert.equal(users().length, 2, 'the delivery made a second bubble')
+  const delivered = users().at(-1)
+  assert.ok(delivered?.kind === 'user')
+  assert.equal(delivered.pending, undefined, 'the delivered message still claims a record')
+})
+
+test('a crash drops the interjection its process was holding', async () => {
+  await useAppStore.getState().newChat()
+  const owner = useAppStore.getState().draftId!
+  const send = (event: PiEvent) => emit({ ownerId: owner, event })
+  send({ type: 'agent_start' })
+  send({ type: 'turn_start' })
+  const prompt = { role: 'user', content: 'Start the report', timestamp: 1 }
+  send({ type: 'message_start', message: prompt })
+  send({ type: 'message_end', message: prompt })
+  bridge.runtime.request = async (command, ...args) =>
+    command === 'prompt' ? { disposition: 'queued' } : originalRequest(command, ...args)
+  assert.equal(await useAppStore.getState().send('Add the failures first', []), true)
+
+  // The process died and took its queue with it: nothing will ever read it.
+  send({ type: 'agent_settled', crashed: true })
   const users = useAppStore.getState().threads[owner].items.filter((item) => item.kind === 'user')
   assert.deepEqual(users.map((item) => item.kind === 'user' && item.text), ['Start the report'],
-    'a message the model never read stayed in the transcript')
+    'a message no process holds stayed in the transcript')
 })
 
 test('a send stays with its draft when the view changes during startup', async () => {
@@ -910,6 +991,10 @@ test('session export reports a saved file and a viewer failure separately from c
     threads: { ...useAppStore.getState().threads, [owner]: { ...thread, items } }
   })
   useAppStore.getState().clearToast()
+  t.mock.method(bridge.sessions, 'exportHtml', async () => {
+    assert.equal(useAppStore.getState().toast?.text, 'Exporting…')
+    return { cancelled: true }
+  })
   await useAppStore.getState().exportSession()
   assert.equal(useAppStore.getState().toast, undefined)
 

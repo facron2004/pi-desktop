@@ -10,11 +10,15 @@ import {
   Info,
   Keyboard,
   MessageSquare,
+  Package,
   Palette,
   Search,
+  Server,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   UserRound,
+  Webhook,
   X
 } from 'lucide-react'
 import { useT } from '../lib/i18n'
@@ -64,6 +68,22 @@ const UsageSettings = lazyDoor(
   () => import('./settings/UsageSettings').then((m) => ({ default: m.UsageSettings })),
   <FeatureLoading />
 )
+const PluginsSettings = lazyDoor(
+  () => import('./settings/PluginsSettings').then((m) => ({ default: m.PluginsSettings })),
+  <FeatureLoading />
+)
+const SkillsSettings = lazyDoor(
+  () => import('./settings/SkillsSettings').then((m) => ({ default: m.SkillsSettings })),
+  <FeatureLoading />
+)
+const McpSettings = lazyDoor(
+  () => import('./settings/McpSettings').then((m) => ({ default: m.McpSettings })),
+  <FeatureLoading />
+)
+const HooksSettings = lazyDoor(
+  () => import('./settings/HooksSettings').then((m) => ({ default: m.HooksSettings })),
+  <FeatureLoading />
+)
 const MemorySettings = lazyDoor(
   () => import('./MemorySettings').then((m) => ({ default: m.MemorySettings })),
   <FeatureLoading />
@@ -93,6 +113,10 @@ const PAGES = [
   { id: 'models', label: SETTINGS_PAGE_LABELS.models, Icon: Cpu },
   { id: 'appearance', label: SETTINGS_PAGE_LABELS.appearance, Icon: Palette },
   { id: 'usage', label: SETTINGS_PAGE_LABELS.usage, Icon: Gauge },
+  { id: 'plugins', label: SETTINGS_PAGE_LABELS.plugins, Icon: Package },
+  { id: 'skills', label: SETTINGS_PAGE_LABELS.skills, Icon: Sparkles },
+  { id: 'mcp', label: SETTINGS_PAGE_LABELS.mcp, Icon: Server },
+  { id: 'hooks', label: SETTINGS_PAGE_LABELS.hooks, Icon: Webhook },
   { id: 'shortcuts', label: SETTINGS_PAGE_LABELS.shortcuts, Icon: Keyboard },
   { id: 'personalization', label: SETTINGS_PAGE_LABELS.personalization, Icon: UserRound },
   { id: 'remote', label: SETTINGS_PAGE_LABELS.remote, Icon: Smartphone },
@@ -103,12 +127,13 @@ const PAGES = [
 ] as const
 
 /**
- * The nav's groups: twelve sections are read as five groups, the way a
+ * The nav's groups: sixteen sections are read as six groups, the way a
  * preferences window is scanned — a heading, then the rows under it.
  */
 const NAV_GROUPS: { id: string; label: string; pages: SettingsPage[] }[] = [
   { id: 'preferences', label: 'Preferences', pages: ['general', 'appearance', 'shortcuts', 'personalization'] },
   { id: 'agent', label: 'Agent', pages: ['agent', 'models', 'usage'] },
+  { id: 'extensions', label: 'Extensions', pages: ['plugins', 'skills', 'mcp', 'hooks'] },
   { id: 'connections', label: 'Connections', pages: ['remote', 'im-channels'] },
   { id: 'data', label: 'Data', pages: ['memory', 'archived'] },
   { id: 'other', label: 'Other', pages: ['about'] }
@@ -171,7 +196,7 @@ export function SettingsScreen({
   const searchRef = useRef<HTMLInputElement>(null)
   const navRef = useRef<HTMLElement>(null)
   // The search reads the curated index in lib/settings-search.ts, never the
-  // lazy pages themselves: mounting all twelve to read their labels would
+  // lazy pages themselves: mounting all sixteen to read their labels would
   // start provider, update and memory requests the reader never asked for.
   const pageResults = useMemo(() => searchSettings(PAGES, pageQuery, t), [pageQuery, t])
   /** Open a result from a click, Enter in the field or a keyboard pick. */
@@ -195,22 +220,26 @@ export function SettingsScreen({
     const next = settings.customInstructions ?? ''
     const previous = savedInstructionsRef.current
     savedInstructionsRef.current = next
-    // Do not overwrite a newer draft when an earlier autosave lands.
+    // Do not overwrite a newer draft when an earlier save lands.
     setCustomInstructions((current) => (current === previous ? next : current))
   }, [settings.customInstructions])
 
   // Other settings save immediately; personalization is the one draft field.
-  // Keep it automatic too, and flush on close so closing the dialog mid-typing
-  // cannot lose the last characters.
-  useEffect(() => {
-    const value = customInstructions.trim() || undefined
-    const saved = settings.customInstructions?.trim() || undefined
-    if (value === saved) return
-    const timer = window.setTimeout(() => {
-      void updateSettings({ customInstructions: value })
-    }, 400)
-    return () => window.clearTimeout(timer)
-  }, [customInstructions, settings.customInstructions, updateSettings])
+  // Its page carries the Save button, and the flush on unmount stays as the
+  // safety net: leaving the settings screen mid-edit cannot lose the last
+  // characters. There is no timer any more — a Save control the reader can
+  // press is the door, not an autosave they never see.
+  const instructionsDirty = customInstructions.trim() !== (settings.customInstructions?.trim() ?? '')
+  const [savingInstructions, setSavingInstructions] = useState(false)
+  const saveInstructions = async () => {
+    if (savingInstructions) return
+    setSavingInstructions(true)
+    try {
+      await updateSettings({ customInstructions: customInstructions.trim() || undefined })
+    } finally {
+      setSavingInstructions(false)
+    }
+  }
 
   useEffect(
     () => () => {
@@ -505,11 +534,18 @@ export function SettingsScreen({
               {page === 'models' ? <ModelsSettings /> : null}
               {page === 'appearance' ? <AppearanceSettings revealHit={hit} /> : null}
               {page === 'usage' ? <UsageSettings /> : null}
+              {page === 'plugins' ? <PluginsSettings /> : null}
+              {page === 'skills' ? <SkillsSettings /> : null}
+              {page === 'mcp' ? <McpSettings /> : null}
+              {page === 'hooks' ? <HooksSettings /> : null}
               {page === 'shortcuts' ? <ShortcutsSettings /> : null}
               {page === 'personalization' ? (
                 <PersonalizationSettings
                   value={customInstructions}
+                  dirty={instructionsDirty}
+                  saving={savingInstructions}
                   onChange={setCustomInstructions}
+                  onSave={() => void saveInstructions()}
                 />
               ) : null}
               {page === 'remote' ? <RemoteAccessSettings /> : null}

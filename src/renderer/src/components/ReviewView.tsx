@@ -9,6 +9,7 @@ import {
   Ellipsis,
   FolderOpen,
   GitCommit,
+  Loader2,
   MessageSquarePlus,
   Minus,
   PanelRightClose,
@@ -26,6 +27,7 @@ import { buildWorkingTreeDiff, CONTEXT_LINES, type DiffBlock, type DiffRow } fro
 import { relativePath, resolveAgainst } from '../lib/path'
 import { PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { ConfirmDialog } from './ConfirmDialog'
 import { DiffView } from './DiffView'
@@ -125,11 +127,15 @@ export function ReviewView({
   const [selectedPath, setSelectedPath] = useState<string | null>(() => readPageFile(selectionScope))
   const [diffs, setDiffs] = useState<Record<string, DiffState>>({})
   const [refreshing, setRefreshing] = useState(false)
+  const [copying, setCopying] = useState<null | 'tree' | string>(null)
   const [revertTarget, setRevertTarget] = useState<{ file: string; root: string } | null>(null)
   // The changed-files column folds away when the reader wants the diff on the
   // whole page; the toggle in the bar is the way back.
   const [filesOpen, setFilesOpen] = useState(true)
   const [expandAll, setExpandAll] = useState<boolean | undefined>(undefined)
+  // The layout button stays on the current arrangement until the settings file
+  // answers, so a second press cannot flip it twice.
+  const [savingDiff, setSavingDiff] = useState(false)
   // The read that is running or was last asked for, per path. The object is its
   // own token: a read that finishes after a newer one started must not paint,
   // or the pane would show the older of the two diffs.
@@ -283,14 +289,15 @@ export function ReviewView({
     void load(selectedFile.path, { signature, snapshot: git })
   }, [active, selectedFile, signatures, diffs, git, load])
 
-  const [stageBusy, setStageBusy] = useState(false)
+  const [stageAction, setStageAction] = useState<null | 'stage' | 'unstage'>(null)
+  const stageBusy = stageAction !== null
   const [reverting, setReverting] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
 
   const toggleStage = useCallback(
     async (file: GitFileStatus) => {
       if (stageBusy) return
-      setStageBusy(true)
+      setStageAction(file.staged ? 'unstage' : 'stage')
       try {
         if (file.staged) await unstageFile(file.path, expectedRoot)
         else await stageFile(file.path, expectedRoot)
@@ -302,31 +309,33 @@ export function ReviewView({
           'error'
         )
       } finally {
-        setStageBusy(false)
+        setStageAction(null)
       }
     },
     [stageBusy, stageFile, unstageFile, expectedRoot, showToast, t]
   )
 
   const stageEverything = useCallback(async () => {
-    setStageBusy(true)
+    if (stageAction) return
+    setStageAction('stage')
     try {
       const result = await stageAll(expectedRoot)
       if (!result.ok) showToast(result.error ?? t('The files could not be staged'), 'error')
     } finally {
-      setStageBusy(false)
+      setStageAction(null)
     }
-  }, [stageAll, expectedRoot, showToast, t])
+  }, [stageAction, stageAll, expectedRoot, showToast, t])
 
   const unstageEverything = useCallback(async () => {
-    setStageBusy(true)
+    if (stageAction) return
+    setStageAction('unstage')
     try {
       const result = await unstageAll(expectedRoot)
       if (!result.ok) showToast(result.error ?? t('The files could not be unstaged'), 'error')
     } finally {
-      setStageBusy(false)
+      setStageAction(null)
     }
-  }, [unstageAll, expectedRoot, showToast, t])
+  }, [stageAction, unstageAll, expectedRoot, showToast, t])
 
   const totals = useMemo(
     () =>
@@ -366,6 +375,8 @@ export function ReviewView({
   /** Copy a patch another tool can apply: the whole tree, or one file. */
   const copyPatch = useCallback(
     async (file?: string) => {
+      if (copying || stageAction) return
+      setCopying(file ?? 'tree')
       try {
         const patch = await window.pi.git.patch(file, expectedRoot)
         if (!patch.text.trim()) {
@@ -380,14 +391,15 @@ export function ReviewView({
         )
       } catch (error) {
         showToast(error instanceof Error ? error.message : t('The clipboard is not available'), 'error')
+      } finally {
+        setCopying(null)
       }
     },
-    [expectedRoot, showToast, t]
+    [copying, stageAction, expectedRoot, showToast, t]
   )
 
   const revert = useCallback(async () => {
     const target = revertTarget
-    setRevertTarget(null)
     if (!target || reverting) return
     setReverting(true)
     try {
@@ -397,7 +409,8 @@ export function ReviewView({
         return
       }
       // The file went back to HEAD, so its entry has no signature any more and
-      // the new reading drops it.
+      // the new reading drops it. The question stays up until that write lands.
+      setRevertTarget(null)
       await refreshGit()
       showToast(t('The changes were reverted'))
     } catch (error) {
@@ -415,6 +428,23 @@ export function ReviewView({
       ? `丢弃“${revertTarget.file}”的全部未提交更改（恢复到 HEAD）？此操作无法在 Pi Desktop 中撤销。`
       : `Discard every uncommitted change in “${revertTarget.file}” (back to HEAD)? This cannot be undone from inside Pi Desktop.`
     : ''
+
+  const headerAction = stageAction === 'unstage'
+    ? 'Unstaging…'
+    : stageAction === 'stage'
+      ? 'Staging…'
+      : copying
+        ? 'Copying…'
+        : refreshing
+          ? 'Refreshing…'
+          : null
+  const fileAction = stageAction === 'unstage'
+    ? 'Unstaging…'
+    : stageAction === 'stage'
+      ? 'Staging…'
+      : copying && copying !== 'tree'
+        ? 'Copying…'
+        : null
 
   return (
     <div className="review">
@@ -471,9 +501,17 @@ export function ReviewView({
               </button>
               <button
                 className="icon-btn"
-                onClick={() => void updateSettings({ diffSplit: !diffSplit })}
-                aria-label={diffSplit ? t('Unified diff') : t('Side-by-side diff')}
-                title={diffSplit ? t('Unified diff') : t('Side-by-side diff')}
+                onClick={() => {
+                  if (savingDiff) return
+                  setSavingDiff(true)
+                  void updateSettings({ diffSplit: !diffSplit })
+                    .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
+                    .finally(() => setSavingDiff(false))
+                }}
+                disabled={savingDiff}
+                aria-busy={savingDiff || undefined}
+                aria-label={savingDiff ? t('Updating…') : diffSplit ? t('Unified diff') : t('Side-by-side diff')}
+                title={savingDiff ? t('Updating…') : diffSplit ? t('Unified diff') : t('Side-by-side diff')}
               >
                 {diffSplit ? <Rows3 size={14} /> : <Columns2 size={14} />}
               </button>
@@ -484,13 +522,22 @@ export function ReviewView({
                   <button
                     className="icon-btn"
                     type="button"
-                    aria-label={t('More actions')}
-                    title={t('More actions')}
+                    aria-label={
+                      headerAction
+                        ? `${t('More actions')} · ${t(headerAction)}`
+                        : t('More actions')
+                    }
+                    title={
+                      headerAction
+                        ? `${t('More actions')} · ${t(headerAction)}`
+                        : t('More actions')
+                    }
+                    aria-busy={headerAction !== null || undefined}
                     aria-haspopup="menu"
                     aria-expanded={menuOpen}
                     onClick={toggleMenu}
                   >
-                    <Ellipsis size={15} />
+                    {headerAction ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Ellipsis size={15} />}
                   </button>
                 )}
               >
@@ -508,7 +555,7 @@ export function ReviewView({
                     <button className="popover__item" role="menuitem" disabled={git.clean} onClick={() => { close(); insertIntoComposer(t('Review the uncommitted git changes in this repository, point out any bugs or edge cases, and suggest improvements.')) }}>
                       <MessageSquarePlus size={13} /> {t('Ask Pi to review uncommitted changes')}
                     </button>
-                    <button className="popover__item" role="menuitem" onClick={() => { close(); void copyPatch() }}>
+                    <button className="popover__item" role="menuitem" disabled={Boolean(copying) || stageBusy} onClick={() => { close(); void copyPatch() }}>
                       <ClipboardCopy size={13} /> {t('Copy the patch of the whole working tree')}
                     </button>
                     <button className="popover__item" role="menuitem" onClick={() => { close(); void copyPaths() }}>
@@ -538,9 +585,10 @@ export function ReviewView({
               type="button"
               className="btn btn--ghost"
               disabled={refreshing}
+              aria-busy={refreshing || undefined}
               onClick={() => void refresh()}
             >
-              {t('Try again')}
+              {t(refreshing ? 'Retrying…' : 'Try again')}
             </button>
           </div>
         ) : (
@@ -572,6 +620,7 @@ export function ReviewView({
                 onOpenLine={(line) => onOpenFile({ path: selectedLocation, line })}
                 onReveal={() => void window.pi.fs.reveal(selectedLocation)}
                 stageBusy={stageBusy}
+                actionLabel={fileAction}
                 reverting={reverting}
                 onToggleStage={() => void toggleStage(selectedFile)}
                 onCopyPatch={() => void copyPatch(selectedFile.path)}
@@ -681,9 +730,13 @@ export function ReviewView({
         <ConfirmDialog
           title={t('Revert file')}
           body={revertBody}
-          confirmLabel={t('Revert')}
+          confirmLabel={reverting ? 'Reverting…' : 'Revert'}
+          confirmBusy={reverting}
           tone="danger"
-          onCancel={() => setRevertTarget(null)}
+          onCancel={() => {
+            if (reverting) return
+            setRevertTarget(null)
+          }}
           onConfirm={() => void revert()}
         />
       ) : null}
@@ -764,6 +817,7 @@ function ReviewFileDetail({
   onOpenLine,
   onReveal,
   stageBusy,
+  actionLabel,
   reverting,
   onToggleStage,
   onCopyPatch,
@@ -782,6 +836,8 @@ function ReviewFileDetail({
   onOpenLine: (line: number) => void
   onReveal: () => void
   stageBusy: boolean
+  /** The git or clipboard write this file's menu started, already closed. */
+  actionLabel: 'Staging…' | 'Unstaging…' | 'Copying…' | null
   reverting: boolean
   onToggleStage: () => void
   onCopyPatch: () => void
@@ -823,13 +879,14 @@ function ReviewFileDetail({
             <button
               className="icon-btn"
               type="button"
-              title={t('More actions')}
-              aria-label={`${t('More actions')}: ${file.path}`}
+              title={actionLabel ? `${t('More actions')} · ${t(actionLabel)}` : t('More actions')}
+              aria-label={actionLabel ? `${t('More actions')} · ${t(actionLabel)}: ${file.path}` : `${t('More actions')}: ${file.path}`}
+              aria-busy={actionLabel !== null || undefined}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={toggleMenu}
             >
-              <Ellipsis size={14} />
+              {actionLabel ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Ellipsis size={14} />}
             </button>
           )}
         >
@@ -842,7 +899,7 @@ function ReviewFileDetail({
               <button className="popover__item" role="menuitem" onClick={() => { close(); insertIntoComposer(t('Review the uncommitted changes in @{file} and check for potential issues.').replace('{file}', mentionPath.replace(/\\/g, '/'))) }}>
                 <MessageSquarePlus size={13} /> {t('Ask Pi to review this file')}
               </button>
-              <button className="popover__item" role="menuitem" onClick={() => { close(); onCopyPatch() }}>
+              <button className="popover__item" role="menuitem" disabled={actionLabel !== null} onClick={() => { close(); onCopyPatch() }}>
                 <ClipboardCopy size={13} /> {t('Copy this patch')}
               </button>
               <button className="popover__item" role="menuitem" onClick={() => { close(); onOpen() }}>

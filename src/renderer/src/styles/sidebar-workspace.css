@@ -97,6 +97,27 @@
   outline-offset: 1px;
 }
 
+/* Visible at rest: the action buttons beside it only appear on hover, and a
+   removal that hid its words until the pointer arrived would look like nothing
+   happened. The name leaves room so the label does not cover it. */
+.project__removing {
+  position: absolute;
+  right: var(--sp-3);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--sidebar-muted);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.project__row:has(.project__removing) .project__main {
+  padding-right: 96px;
+}
+
 .project__buttons {
   position: absolute;
   right: 0;
@@ -198,6 +219,18 @@
 
 /* A conversation waiting for an answer is the one mark allowed to shout:
    the agent cannot move on until the user replies. */
+/* The confirm has closed and the file is not gone yet. The words sit in the
+   action slot, which is already out of the title's column, so naming the wait
+   does not slide every other row. */
+.session-item__deleting,
+.session-item__stopping {
+  flex: 0 0 auto;
+  color: var(--sidebar-muted);
+  font-size: var(--text-2xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .session-item__badge {
   display: inline-flex;
   align-items: center;

@@ -69,6 +69,14 @@ test('a path is split for the file bar: the place gives way, the name does not',
   assert.deepEqual(splitPathForDisplay('src/renderer/'), { dir: 'src', name: 'renderer' })
 })
 
+test('a file that is still opening says it is loading', () => {
+  const viewer = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/FileViewer.tsx'), 'utf8')
+  assert.match(
+    viewer,
+    /if \(!content\) \{[\s\S]{0,280}?className="drawer__empty" role="status"[\s\S]{0,200}?t\('Loading…'\)/
+  )
+})
+
 test('the file bar names the file instead of printing its address', () => {
   const viewer = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/FileViewer.tsx'), 'utf8')
   const css = readFileSync(resolve(process.cwd(), 'src/renderer/src/styles/file-viewer.css'), 'utf8')

@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ListChecks } from 'lucide-react'
+import type { Workspace } from '@shared/types'
 import { modelsFromProfiles, selectableModels } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
 import { openingLabel, useT } from '../lib/i18n'
+import { samePath } from '../lib/path'
 import { ProjectSelector } from './ProjectSelector'
+import { ProjectChecks } from './ProjectChecks'
 import { PiLogo } from './PiLogo'
 import { CwdWaitDetail } from './RunStatusRow'
 import { ThreadErrorBanner } from './conversation/ErrorNotice'
@@ -16,6 +20,12 @@ import { ThreadErrorBanner } from './conversation/ErrorNotice'
  */
 export function Welcome({ children }: { children?: ReactNode }) {
   const workspace = useAppStore((state) => state.workspace)
+  const checksWorkspace = useAppStore((state) => {
+    const active = state.workspace
+    return active && state.settings.workspaces.find(project =>
+      project.id === active.id && samePath(project.path, active.path)
+    )
+  })
   const noProject = useAppStore((state) => state.settings.activeWorkspaceId == null)
   const status = useAppStore((state) => state.status.phase)
   const cwdWait = useAppStore((state) => state.cwdWait)
@@ -154,10 +164,32 @@ export function Welcome({ children }: { children?: ReactNode }) {
               greeting
             )}
           </div>
+          {checksWorkspace ? (
+            <WelcomeProjectChecks key={checksWorkspace.id + ':' + checksWorkspace.path} workspace={checksWorkspace} />
+          ) : null}
         </div>
 
         {children ? <div className="welcome__composer">{children}</div> : null}
       </div>
     </div>
+  )
+}
+
+function WelcomeProjectChecks({ workspace }: { workspace: Workspace }) {
+  const [open, setOpen] = useState(false)
+  const t = useT()
+  const label = t('Project checks')
+  return (
+    <details className="welcome-checks" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="btn btn--sm">
+        <ListChecks size={15} aria-hidden="true" />
+        {label}
+      </summary>
+      {open ? (
+        <section className="welcome-checks__body" aria-label={label}>
+          <ProjectChecks workspace={workspace} />
+        </section>
+      ) : null}
+    </details>
   )
 }

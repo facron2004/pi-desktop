@@ -288,7 +288,8 @@ test('FileChangeSummary header wraps cleanly via CSS without crushing titles', (
   assert.match(actionsBlock, /flex-wrap:\s*wrap;/)
   assert.match(actionsBlock, /margin-left:\s*auto;/)
 
-  assert.match(extractBlock(streamCss, '.file-changes__sublink {'), /white-space:\s*nowrap;/)
+  assert.doesNotMatch(streamCss, /\.file-changes__sublink/)
+  assert.match(extractBlock(streamCss, '.file-changes__stats {'), /font-variant-numeric:\s*tabular-nums;/)
   assert.match(extractBlock(streamCss, '.file-changes__undo {'), /white-space:\s*nowrap;/)
   assert.match(extractBlock(streamCss, '.file-changes__review {'), /white-space:\s*nowrap;/)
 })

@@ -83,6 +83,7 @@ export function ImageViewer({
   const [savedCopy, setSavedCopy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [copiedImage, setCopiedImage] = useState(false)
+  const [copying, setCopying] = useState(false)
   const [panning, setPanning] = useState(false)
   // 'fit' is the default; a number is a multiple of the natural size, so a
   // screenshot whose text is unreadable at panel width can be read at 100%
@@ -254,6 +255,7 @@ export function ImageViewer({
       return
     }
     copyingRef.current = true
+    setCopying(true)
     try {
       const blob = await renderImageToPngBlob(img)
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
@@ -268,6 +270,7 @@ export function ImageViewer({
       useAppStore.getState().showToast(t('Could not copy the image'), 'error')
     } finally {
       copyingRef.current = false
+      setCopying(false)
     }
   }
 
@@ -528,9 +531,10 @@ export function ImageViewer({
               type="button"
               className="icon-btn"
               onClick={() => void copyImage()}
-              disabled={!activeSource}
-              aria-label={t('Copy image')}
-              title={t('Copy image')}
+              disabled={!activeSource || copying}
+              aria-busy={copying || undefined}
+              aria-label={t(copying ? 'Copying…' : 'Copy image')}
+              title={t(copying ? 'Copying…' : 'Copy image')}
             >
               {copiedImage ? <Check size={13} /> : <Copy size={13} />}
             </button>
@@ -539,8 +543,9 @@ export function ImageViewer({
               className="icon-btn"
               onClick={() => void saveCopy()}
               disabled={!activeSource || saving}
-              aria-label={t('Save a copy')}
-              title={t('Save a copy')}
+              aria-busy={saving || undefined}
+              aria-label={t(saving ? 'Saving…' : 'Save a copy')}
+              title={t(saving ? 'Saving…' : 'Save a copy')}
             >
               {savedCopy ? <Check size={13} /> : <Download size={13} />}
             </button>

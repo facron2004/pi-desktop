@@ -52,6 +52,18 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'agent', label: 'Default image size', keywords: ['image', 'size', 'ratio', 'shape', '图片', '尺寸', '比例'] },
   { page: 'agent', label: 'Default image quality', keywords: ['image', 'quality', '图片', '质量'] },
   { page: 'agent', label: 'Image output folder', keywords: ['image', 'folder', 'output', 'save', '图片', '文件夹', '输出', '保存'] },
+  // Plugins
+  { page: 'plugins', label: 'Installed plugins', keywords: ['plugin', 'plugins', 'extension', 'installed', 'enable', 'disable', 'remove', '插件', '扩展', '已安装', '启用', '停用', '移除'] },
+  { page: 'plugins', label: 'Browse the marketplace', keywords: ['marketplace', 'install', 'browse', '应用市场', '插件市场', '安装', '浏览'] },
+  // Skills
+  { page: 'skills', label: 'Installed skills', keywords: ['skill', 'skills', 'installed', 'enable', 'disable', 'remove', '技能', '已安装', '启用', '停用', '移除'] },
+  { page: 'skills', label: 'Create or install', keywords: ['create', 'install', 'npm', 'github', 'skill', '创建', '安装', '技能'] },
+  // MCP
+  { page: 'mcp', label: 'MCP servers', keywords: ['mcp', 'server', 'servers', 'tools', 'MCP 服务器', '服务器', '工具'] },
+  { page: 'mcp', label: 'Refresh', keywords: ['refresh', 'reload', 'refresh mcp', '刷新', '重新读取'] },
+  // Hooks
+  { page: 'hooks', label: 'Configured hooks', keywords: ['hook', 'hooks', 'event', 'command', 'shell', 'script', '钩子', '事件', '命令', '脚本'] },
+  { page: 'hooks', label: 'Add hook', keywords: ['add', 'new', 'hook', 'event', 'command', '添加', '新建', '钩子', '事件', '命令'] },
   // Models
   { page: 'models', label: 'Add provider', keywords: ['provider', 'api', 'key', 'base url', '提供商', '接口', '密钥'] },
   { page: 'models', label: 'Providers', keywords: ['provider', 'model list', '提供商', '模型列表'] },
@@ -72,6 +84,9 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'appearance', label: 'Text size', keywords: ['font size', 'scale', '字号', '字体大小', '缩放'] },
   { page: 'appearance', label: 'Diff layout', keywords: ['diff', 'unified', 'split', '差异', '并排', '统一'] },
   { page: 'appearance', label: 'Desktop notifications', keywords: ['notification', 'notify', '通知', '提醒'] },
+  { page: 'appearance', label: 'Import theme', keywords: ['import', 'theme', 'json', 'file', '导入', '主题', '文件'] },
+  { page: 'appearance', label: 'Terminal font size', keywords: ['terminal', 'font', 'size', '终端', '字体', '字号'] },
+  { page: 'appearance', label: 'Reduce motion', keywords: ['motion', 'animation', 'reduce', 'accessibility', '动态', '动画', '减少'] },
   { page: 'appearance', label: 'Reset to default settings', keywords: ['reset', 'reset appearance', 'default', 'appearance', 'restore', '重置', '恢复默认', '外观'] },
   // Usage
   { page: 'usage', label: 'Total cost', keywords: ['cost', 'price', 'spend', '费用', '花费'] },

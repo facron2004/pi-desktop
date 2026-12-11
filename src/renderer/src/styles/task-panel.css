@@ -323,12 +323,6 @@
   color: var(--text-secondary);
 }
 
-/* The header says how much work is live; a list of finished rows is not a count
-   of running tasks and does not wear one. */
-.task-panel__count--live {
-  color: var(--text-secondary);
-}
-
 /* The tile shows the child's status around its full-color avatar. */
 .task-panel__tile--subagent {
   color: var(--text-muted);

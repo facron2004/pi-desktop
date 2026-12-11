@@ -16,6 +16,7 @@ import { MemoryService } from './memory/service'
 import { AutoTitleService } from './auto-title'
 import { MemoryStore } from './memory/store'
 import { ScheduledTaskService } from './scheduled-tasks'
+import { ProjectCheckService } from './project-checks'
 import { cleanupStaticExtensionCache, isActiveRuntimeScratchEntry, PiRuntime } from './pi/runtime'
 import { readAgentPresets } from './pi/agents'
 import { fetchPiCatalog } from './pi-catalog'
@@ -126,6 +127,7 @@ let mainWindow: BrowserWindow | null = null
 let settings: SettingsStore | null = null
 let supervisor: SessionSupervisor | null = null
 let terminalManager: TerminalManager | null = null
+let projectCheckService: ProjectCheckService | null = null
 let memoryService: MemoryService | null = null
 let autoTitleService: AutoTitleService | null = null
 let remoteAccess: RemoteAccessService | null = null
@@ -863,6 +865,7 @@ async function start(): Promise<void> {
     (channel, payload) => sendToWindow(mainWindow, channel, payload),
     lazyPtySpawn
   )
+  projectCheckService = new ProjectCheckService({ historyFile: path.join(app.getPath('userData'), 'project-checks.json') })
 
   remoteAccess = new RemoteAccessService({
     userData: app.getPath('userData'),
@@ -924,6 +927,7 @@ async function start(): Promise<void> {
     settings,
     getWindow: () => mainWindow,
     terminals: terminalManager,
+    projectChecks: projectCheckService,
     memory: memoryService,
     remote: remoteAccess,
     remoteReady,
@@ -1018,7 +1022,7 @@ app.on('before-quit', (event) => {
   }, 20_000)
   watchdog.unref()
 
-  void Promise.allSettled([supervisor?.stop(), terminalManager?.disposeAll()]).then(results => {
+  void Promise.allSettled([supervisor?.stop(), terminalManager?.disposeAll(), projectCheckService?.dispose()]).then(results => {
     for (const result of results) {
       if (result.status === 'rejected') console.error('[pi-desktop] shutdown failed:', result.reason)
     }

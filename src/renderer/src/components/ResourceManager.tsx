@@ -1,19 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
   ArrowLeft,
   Bot,
+  ChevronRight,
   Loader2,
   Package,
   Plus,
   RefreshCw,
   Server,
   Sparkles,
+  Store,
   Trash2,
   X
 } from 'lucide-react'
 import type { ManagedPackage, MarketplaceActionResult } from '@shared/marketplace'
 import type { McpConfig } from '@shared/types'
+import {
+  managedKindLabel,
+  managedPackageMeta,
+  managedPackageSummary,
+  managedScopeLabel,
+  mcpCapabilitySummary,
+  mcpServerSummary
+} from '../lib/managed-resources'
+import { ResourceDetails, type ResourceDetailTarget } from './ResourceDetails'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
@@ -21,6 +33,10 @@ import { subagentCalls } from '../lib/subagents'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Switch } from './Switch'
+// The manager is drawn on two surfaces now — the marketplace's Manage view and
+// the settings page — and a page that is not the marketplace must still carry
+// the rules its rows are laid out with. Vite keeps one copy of the sheet.
+import '../styles/marketplace.css'
 
 const NPM_PACKAGE_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const RESOURCE_NAME_RE = /^[a-z0-9][a-z0-9-]{1,63}$/
@@ -58,6 +74,8 @@ interface CreateResourceDialogProps {
   onClose: () => void
   /** The option the create menu picked, so the dialog opens on that tab. */
   initialMode?: CreateMode
+  /** The Settings page's own resource kind, so Skills opens on Skill. */
+  initialKind?: 'plugin' | 'skill'
   /** `path` is set only for a locally created resource. */
   onCreated: (path?: string) => void
 }
@@ -96,20 +114,19 @@ function normaliseGithubRepository(value: string): string | null {
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(text) ? text : null
 }
 
-function kindLabel(kind: ManagedPackage['kind'], t: (text: string) => string): string {
-  if (kind === 'skill') return t('Skill')
-  if (kind === 'plugin') return t('Plugin')
-  return t('Package')
-}
-
-export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github' }: CreateResourceDialogProps) {
+export function CreateResourceDialog({
+  onClose,
+  onCreated,
+  initialMode = 'github',
+  initialKind = 'plugin'
+}: CreateResourceDialogProps) {
   const t = useT()
   const dialogRef = useRef<HTMLFormElement>(null)
 
   const [mode, setMode] = useState<CreateMode>(initialMode)
   const [githubRepository, setGithubRepository] = useState('')
   const [npmPackage, setNpmPackage] = useState('')
-  const [kind, setKind] = useState<'plugin' | 'skill'>('plugin')
+  const [kind, setKind] = useState<'plugin' | 'skill'>(initialKind)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [error, setError] = useState('')
@@ -284,7 +301,13 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
         ? t('Install a GitHub repository')
         : t('Create plugin or skill')
 
-  return (
+  // Portalled to the body for the same reason `ConfirmDialog` is: a fixed layer
+  // is laid out and stacked inside its nearest positioned/scoped ancestor, and
+  // the settings screen's content is one. Left in the page, the create sheet
+  // sat *under* the settings navigation — an aria-modal dialog with a live
+  // sidebar behind it — so the portal is what makes the modal cover the window
+  // it is asking about.
+  return createPortal(
     <>
       <div className="modal-layer" onMouseDown={requestClose}>
         <form
@@ -493,22 +516,48 @@ export function CreateResourceDialog({ onClose, onCreated, initialMode = 'github
           onCancel={() => setPendingInstall(null)}
         />
       ) : null}
-    </>
+    </>,
+    document.body
   )
 }
 
-export function ResourceManager({ onBack }: { onBack: () => void }) {
+export function ResourceManager({
+  onBack,
+  embedded = false,
+  only,
+  createKind = 'plugin'
+}: {
+  onBack: () => void
+  /**
+   * Settings embeds the manager as one page of its own. The page already draws
+   * the title, so the manager drops its head and shows the marketplace and
+   * create doors as a toolbar instead.
+   */
+  embedded?: boolean
+  /**
+   * One resource per Settings page: the manager then draws that section only
+   * and has no filter row to leave it. The marketplace's Manage view keeps the
+   * full set of tabs.
+   */
+  only?: ManageFilter
+  /** The kind a create from this page starts on (Skills opens on Skill). */
+  createKind?: 'plugin' | 'skill'
+}) {
   const t = useT()
+  const showToast = useAppStore((state) => state.showToast)
+  const [createOpen, setCreateOpen] = useState(false)
   const [packages, setPackages] = useState<ManagedPackage[]>([])
   const [mcpConfig, setMcpConfig] = useState<McpConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [packagesError, setPackagesError] = useState('')
   const [mcpError, setMcpError] = useState('')
-  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [busy, setBusy] = useState<{ key: string; action: 'update' | 'remove' } | null>(null)
+  const busyKey = busy?.key ?? null
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const [removeTarget, setRemoveTarget] = useState<RemoveTarget | null>(null)
-  const [filter, setFilter] = useState<ManageFilter>('plugin')
+  const [detail, setDetail] = useState<ResourceDetailTarget | null>(null)
+  const [filter, setFilter] = useState<ManageFilter>(only ?? 'plugin')
   const settings = useAppStore((state) => state.settings)
   // Only the tool nodes matter here, and a text delta gives `items` a new
   // identity on every frame — this page is open while a background run
@@ -584,7 +633,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
       putRowError(key, t('The marketplace is not available in this build.'))
       return
     }
-    setBusyKey(key)
+    setBusy({ key, action: 'update' })
     clearRowError(key)
     try {
       const result = await setEnabledFn(item.id, enabled)
@@ -598,7 +647,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
     } catch (cause) {
       putRowError(key, shortOutput(messageOf(cause)) || t('Could not update the package.'))
     } finally {
-      setBusyKey(null)
+      setBusy(null)
     }
   }
 
@@ -609,7 +658,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
       putRowError(key, t('The MCP configuration is not available in this build.'))
       return
     }
-    setBusyKey(key)
+    setBusy({ key, action: 'update' })
     clearRowError(key)
     try {
       const result = await setEnabledFn(server.name, enabled)
@@ -630,7 +679,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
     } catch (cause) {
       putRowError(key, shortOutput(messageOf(cause)) || t('Could not update the MCP server.'))
     } finally {
-      setBusyKey(null)
+      setBusy(null)
     }
   }
 
@@ -641,7 +690,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
       putRowError(key, t('The marketplace is not available in this build.'))
       return
     }
-    setBusyKey(key)
+    setBusy({ key, action: 'remove' })
     clearRowError(key)
     try {
       const result = await removeFn(item.id)
@@ -650,7 +699,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
     } catch (cause) {
       putRowError(key, shortOutput(messageOf(cause)) || t('Could not remove the package.'))
     } finally {
-      setBusyKey(null)
+      setBusy(null)
     }
   }
 
@@ -661,7 +710,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
       putRowError(key, t('The MCP configuration is not available in this build.'))
       return
     }
-    setBusyKey(key)
+    setBusy({ key, action: 'remove' })
     clearRowError(key)
     try {
       const result = await removeFn(name)
@@ -675,7 +724,7 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
     } catch (cause) {
       putRowError(key, shortOutput(messageOf(cause)) || t('Could not remove the MCP server.'))
     } finally {
-      setBusyKey(null)
+      setBusy(null)
     }
   }
 
@@ -685,6 +734,22 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
     if (!target) return
     if (target.kind === 'package') void removePackageRow(target.item)
     else void removeMcpRow(target.name)
+  }
+
+  // A create or an install can add a package; the list is re-read rather than
+  // guessed at, because the install writes into Pi's settings, not this state.
+  // An install also needs the app restarted before Pi loads it, and the toast
+  // is the only place that tells the reader so.
+  const finishCreate = (path?: string) => {
+    setCreateOpen(false)
+    if (path) {
+      // A scaffold is not a package entry, so the list will never show it —
+      // the toast's Open action is the only way back to the file it wrote.
+      showToast(`${t('Created')}: ${path}`, 'info', undefined, path, 'Open the created file')
+    } else {
+      showToast(`${t('Install complete')}. ${t('Restart Pi Desktop to load it.')}`)
+    }
+    void load('refresh')
   }
 
   const servers = mcpConfig?.servers ?? []
@@ -704,69 +769,105 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="marketplace-manage">
-      <div className="marketplace-manage__top">
-        <button type="button" className="btn btn--sm" onClick={onBack}>
-          <ArrowLeft size={13} />
-          {t('Back to marketplace')}
-        </button>
-        <button
-          type="button"
-          className="btn btn--sm"
-          disabled={loading || refreshing}
-          onClick={() => void load('refresh')}
-        >
-          <RefreshCw size={13} className={refreshing ? 'spin' : undefined} />
-          {refreshing ? t('Refreshing…') : t('Refresh')}
-        </button>
-      </div>
+      {embedded ? (
+        <div className="marketplace-manage__top">
+          {/* The MCP page is not a shop: servers are configured in Pi, so the
+              only door that page has is a re-read of the configuration. */}
+          <div className="marketplace-manage__embedded-actions">
+            {only === 'mcp' || only === 'subagent' ? null : (
+              <>
+                <button type="button" className="btn btn--sm btn--primary" onClick={onBack}>
+                  <Store size={13} />
+                  {t('Browse the marketplace')}
+                </button>
+                <button type="button" className="btn btn--sm" onClick={() => setCreateOpen(true)}>
+                  <Plus size={13} />
+                  {t('Create or install')}
+                </button>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={loading || refreshing}
+            onClick={() => void load('refresh')}
+          >
+            <RefreshCw size={13} className={refreshing ? 'spin' : undefined} />
+            {refreshing ? t('Refreshing…') : t('Refresh')}
+          </button>
+        </div>
+      ) : (
+        <div className="marketplace-manage__top">
+          <button type="button" className="btn btn--sm" onClick={onBack}>
+            <ArrowLeft size={13} />
+            {t('Back to marketplace')}
+          </button>
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={loading || refreshing}
+            onClick={() => void load('refresh')}
+          >
+            <RefreshCw size={13} className={refreshing ? 'spin' : undefined} />
+            {refreshing ? t('Refreshing…') : t('Refresh')}
+          </button>
+        </div>
+      )}
 
-      <header className="marketplace-manage__head">
-        <h2>{t('Manage plugins & skills')}</h2>
-        <p>{t('Enable, disable, or remove installed packages and MCP servers.')}</p>
-      </header>
+      {/* The settings page owns the title and the sentence above this manager;
+          a second head inside it would repeat what the reader just read. */}
+      {embedded ? null : (
+        <header className="marketplace-manage__head">
+          <h2>{t('Manage plugins & skills')}</h2>
+          <p>{t('Enable, disable, or remove installed packages and MCP servers.')}</p>
+        </header>
+      )}
 
-      <div className="segmented marketplace-manage__filters" role="group" aria-label={t('Resource types')}>
-        <button
-          type="button"
-          data-active={filter === 'plugin'}
-          aria-pressed={filter === 'plugin'}
-          onClick={() => setFilter('plugin')}
-        >
-          <Package size={13} />
-          {t('Plugins')}
-          <span className="marketplace-tab__count">{pluginPackages.length}</span>
-        </button>
-        <button
-          type="button"
-          data-active={filter === 'skill'}
-          aria-pressed={filter === 'skill'}
-          onClick={() => setFilter('skill')}
-        >
-          <Sparkles size={13} />
-          {t('Skills')}
-          <span className="marketplace-tab__count">{skillPackages.length}</span>
-        </button>
-        <button
-          type="button"
-          data-active={filter === 'mcp'}
-          aria-pressed={filter === 'mcp'}
-          onClick={() => setFilter('mcp')}
-        >
-          <Server size={13} />
-          {t('MCP')}
-          <span className="marketplace-tab__count">{servers.length}</span>
-        </button>
-        <button
-          type="button"
-          data-active={filter === 'subagent'}
-          aria-pressed={filter === 'subagent'}
-          onClick={() => setFilter('subagent')}
-        >
-          <Bot size={13} />
-          {t('Subagent')}
-          <span className="marketplace-tab__count">{subagentTasks.length}</span>
-        </button>
-      </div>
+      {only ? null : (
+        <div className="segmented marketplace-manage__filters" role="group" aria-label={t('Resource types')}>
+          <button
+            type="button"
+            data-active={filter === 'plugin'}
+            aria-pressed={filter === 'plugin'}
+            onClick={() => setFilter('plugin')}
+          >
+            <Package size={13} />
+            {t('Plugins')}
+            <span className="marketplace-tab__count">{pluginPackages.length}</span>
+          </button>
+          <button
+            type="button"
+            data-active={filter === 'skill'}
+            aria-pressed={filter === 'skill'}
+            onClick={() => setFilter('skill')}
+          >
+            <Sparkles size={13} />
+            {t('Skills')}
+            <span className="marketplace-tab__count">{skillPackages.length}</span>
+          </button>
+          <button
+            type="button"
+            data-active={filter === 'mcp'}
+            aria-pressed={filter === 'mcp'}
+            onClick={() => setFilter('mcp')}
+          >
+            <Server size={13} />
+            {t('MCP')}
+            <span className="marketplace-tab__count">{servers.length}</span>
+          </button>
+          <button
+            type="button"
+            data-active={filter === 'subagent'}
+            aria-pressed={filter === 'subagent'}
+            onClick={() => setFilter('subagent')}
+          >
+            <Bot size={13} />
+            {t('Subagent')}
+            <span className="marketplace-tab__count">{subagentTasks.length}</span>
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <div className="marketplace-manage__loading">
@@ -804,45 +905,66 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
               <div className="settings-card-list">
                 {packageRows.map((item) => {
                   const key = `package:${item.id}`
-                  const busy = busyKey === key
+                  const rowBusy = busy?.key === key
+                  const updating = rowBusy && busy?.action === 'update'
+                  const removing = rowBusy && busy?.action === 'remove'
                   return (
                     <div
                       className="settings-card marketplace-manage__row"
-                      data-busy={busy || undefined}
+                      data-busy={rowBusy || undefined}
                       key={item.id}
                     >
-                      <div className="settings-card__main">
-                        <div className="settings-card__title-row">
-                          {item.kind === 'skill' ? <Sparkles size={13} /> : <Package size={13} />}
-                          <span className="settings-card__title">{item.name}</span>
-                          <span className="settings-tag">{kindLabel(item.kind, t)}</span>
-                          <span className="settings-tag">
-                            {item.scope === 'project' ? t('project') : t('user')}
+                      <button
+                        type="button"
+                        className="settings-card__main resource-row__open"
+                        onClick={() => setDetail({ kind: 'package', item })}
+                        aria-label={`${t('View details')}: ${item.name}`}
+                        title={t('View details')}
+                      >
+                        <span className="resource-row__text">
+                          <span className="settings-card__title-row">
+                            {item.kind === 'skill' ? <Sparkles size={13} /> : <Package size={13} />}
+                            <span className="settings-card__title">{item.name}</span>
+                            <span className="settings-tag">{managedKindLabel(item.kind, t)}</span>
+                            <span className="settings-tag">
+                              {managedScopeLabel(item.scope, t)}
+                            </span>
                           </span>
-                        </div>
-                        <span className="marketplace-manage__source" title={item.source}>
-                          {item.source}
+                          <span
+                            className="resource-row__summary"
+                            title={item.description || undefined}
+                          >
+                            {managedPackageSummary(item, t)}
+                          </span>
+                          {managedPackageMeta(item, t) ? (
+                            <span className="resource-row__meta">
+                              {managedPackageMeta(item, t)}
+                            </span>
+                          ) : null}
+                          {rowErrors[key] ? (
+                            <span className="marketplace-manage__row-error">{rowErrors[key]}</span>
+                          ) : null}
                         </span>
-                        {rowErrors[key] ? (
-                          <span className="marketplace-manage__row-error">{rowErrors[key]}</span>
-                        ) : null}
-                      </div>
+                        <ChevronRight size={14} className="resource-row__chevron" aria-hidden="true" />
+                      </button>
                       <div className="settings-card__actions">
                         <Switch
                           checked={item.enabled}
                           onChange={(value) => void changePackage(item, value)}
-                          label={`${item.name}: ${item.enabled ? t('enabled') : t('disabled')}`}
+                          label={`${item.name}: ${updating ? t('Updating…') : item.enabled ? t('enabled') : t('disabled')}`}
                           disabled={busyKey !== null}
+                          busy={updating}
                         />
                         <button
                           type="button"
                           className="icon-btn marketplace-manage__delete"
-                          title={t('Remove')}
-                          aria-label={t('Remove')}
+                          title={t(removing ? 'Removing…' : 'Remove')}
+                          aria-label={t(removing ? 'Removing…' : 'Remove')}
+                          aria-busy={removing || undefined}
                           disabled={busyKey !== null}
                           onClick={() => setRemoveTarget({ kind: 'package', item })}
                         >
-                          {busy ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
+                          {removing ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
                         </button>
                       </div>
                     </div>
@@ -881,58 +1003,66 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
               <div className="settings-card-list">
                 {servers.map((server) => {
                   const key = `mcp:${server.name}`
-                  const busy = busyKey === key
-                  const serverSource =
-                    server.url ||
-                    [server.command, ...(server.args ?? [])].filter(Boolean).join(' ') ||
-                    '—'
+                  const rowBusy = busy?.key === key
+                  const updating = rowBusy && busy?.action === 'update'
+                  const removing = rowBusy && busy?.action === 'remove'
                   return (
                     <div
                       className="settings-card marketplace-manage__row"
-                      data-busy={busy || undefined}
+                      data-busy={rowBusy || undefined}
                       key={server.name}
                     >
-                      <div className="settings-card__main">
-                        <div className="settings-card__title-row">
-                          <Server size={13} />
-                          <span className="settings-card__title">{server.name}</span>
-                          <span className="settings-tag">
-                            {server.transport === 'unknown' ? t('unknown') : server.transport}
+                      <button
+                        type="button"
+                        className="settings-card__main resource-row__open"
+                        onClick={() => setDetail({ kind: 'mcp', server })}
+                        aria-label={`${t('View details')}: ${server.name}`}
+                        title={t('View details')}
+                      >
+                        <span className="resource-row__text">
+                          <span className="settings-card__title-row">
+                            <Server size={13} />
+                            <span className="settings-card__title">{server.name}</span>
+                            <span className="settings-tag">
+                              {server.transport === 'unknown' ? t('unknown') : server.transport}
+                            </span>
+                            <span className="settings-tag">
+                              {managedScopeLabel(server.scope, t)}
+                            </span>
                           </span>
-                          <span className="settings-tag">
-                            {server.scope === 'both'
-                              ? t('project override')
-                              : server.scope === 'project'
-                                ? t('project')
-                                : t('user')}
+                          <span
+                            className="resource-row__summary"
+                            title={mcpServerSummary(server, t)}
+                          >
+                            {mcpServerSummary(server, t)}
                           </span>
-                        </div>
-                        {server.description ? (
-                          <span className="marketplace-manage__desc">{server.description}</span>
-                        ) : null}
-                        <span className="marketplace-manage__source" title={serverSource}>
-                          {serverSource}
+                          <span className="resource-row__meta">
+                            {mcpCapabilitySummary(server, t)}
+                          </span>
+                          {rowErrors[key] ? (
+                            <span className="marketplace-manage__row-error">{rowErrors[key]}</span>
+                          ) : null}
                         </span>
-                        {rowErrors[key] ? (
-                          <span className="marketplace-manage__row-error">{rowErrors[key]}</span>
-                        ) : null}
-                      </div>
+                        <ChevronRight size={14} className="resource-row__chevron" aria-hidden="true" />
+                      </button>
                       <div className="settings-card__actions">
                         <Switch
                           checked={server.enabled}
                           onChange={(value) => void changeMcp(server, value)}
-                          label={`${server.name}: ${server.enabled ? t('enabled') : t('disabled')}`}
+                          label={`${server.name}: ${updating ? t('Updating…') : server.enabled ? t('enabled') : t('disabled')}`}
                           disabled={busyKey !== null}
+                          busy={updating}
                         />
                         <button
                           type="button"
                           className="icon-btn marketplace-manage__delete"
-                          title={t('Remove')}
-                          aria-label={t('Remove')}
+                          title={t(removing ? 'Removing…' : 'Remove')}
+                          aria-label={t(removing ? 'Removing…' : 'Remove')}
+                          aria-busy={removing || undefined}
                           disabled={busyKey !== null}
                           onClick={() => setRemoveTarget({ kind: 'mcp', name: server.name })}
                         >
-                          {busy ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
+                          {removing ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
                         </button>
                       </div>
                     </div>
@@ -1028,6 +1158,19 @@ export function ResourceManager({ onBack }: { onBack: () => void }) {
           onConfirm={confirmRemove}
           onCancel={() => setRemoveTarget(null)}
         />
+      ) : null}
+
+      {createOpen ? (
+        <CreateResourceDialog
+          initialMode="custom"
+          initialKind={createKind}
+          onClose={() => setCreateOpen(false)}
+          onCreated={finishCreate}
+        />
+      ) : null}
+
+      {detail ? (
+        <ResourceDetails target={detail} onClose={() => setDetail(null)} />
       ) : null}
     </div>
   )

@@ -215,6 +215,9 @@ export function ScheduledTasksDialog() {
   const [search, setSearch] = useState('')
   const [saving, setSaving] = useState(false)
   const [workingId, setWorkingId] = useState<string | null>(null)
+  const [stoppingId, setStoppingId] = useState<string | null>(null)
+  /** Pause and resume share `workingId` with run and delete, so only this one renames the icon. */
+  const [togglingId, setTogglingId] = useState<string | null>(null)
   /** Deletion is confirmed inside the detail pane; the desk page never opens a modal. */
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [error, setError] = useState('')
@@ -490,6 +493,7 @@ export function ScheduledTasksDialog() {
    */
   const stopTaskRun = async (task: ScheduledTask) => {
     setWorkingId(task.id)
+    setStoppingId(task.id)
     setError('')
     try {
       await window.pi.scheduledTasks.stopRun(task.id)
@@ -497,6 +501,7 @@ export function ScheduledTasksDialog() {
       setError(errorText(cause))
     } finally {
       setWorkingId(null)
+      setStoppingId(null)
     }
   }
 
@@ -825,8 +830,9 @@ export function ScheduledTasksDialog() {
                     <button
                       type="button"
                       className="icon-btn scheduled-detail__icon"
-                      aria-label={t('Stop the running task')}
-                      title={t('Stop the running task')}
+                      aria-label={t(stoppingId === selectedTask.id ? 'Stopping…' : 'Stop the running task')}
+                      title={t(stoppingId === selectedTask.id ? 'Stopping…' : 'Stop the running task')}
+                      aria-busy={stoppingId === selectedTask.id || undefined}
                       disabled={workingId === selectedTask.id || saving}
                       onClick={() => void stopTaskRun(selectedTask)}
                     >
@@ -836,13 +842,34 @@ export function ScheduledTasksDialog() {
                   <button
                     type="button"
                     className="icon-btn scheduled-detail__icon"
-                    aria-label={selectedTask.enabled ? t('Pause') : t('Resume')}
-                    title={selectedTask.enabled ? t('Pause') : t('Resume')}
-                    disabled={detailBusy || dirty || selectedState === 'ended'}
-                    onClick={() => void perform(
-                      selectedTask.id,
-                      () => window.pi.scheduledTasks.setEnabled(selectedTask.id, !selectedTask.enabled)
+                    aria-label={t(
+                      togglingId === selectedTask.id && selectedTask.enabled
+                        ? 'Pausing…'
+                        : togglingId === selectedTask.id
+                          ? 'Resuming…'
+                          : selectedTask.enabled
+                            ? 'Pause'
+                            : 'Resume'
                     )}
+                    title={t(
+                      togglingId === selectedTask.id && selectedTask.enabled
+                        ? 'Pausing…'
+                        : togglingId === selectedTask.id
+                          ? 'Resuming…'
+                          : selectedTask.enabled
+                            ? 'Pause'
+                            : 'Resume'
+                    )}
+                    aria-busy={togglingId === selectedTask.id || undefined}
+                    disabled={detailBusy || dirty || selectedState === 'ended'}
+                    onClick={() => {
+                      const id = selectedTask.id
+                      const enabled = selectedTask.enabled
+                      setTogglingId(id)
+                      void perform(id, () => window.pi.scheduledTasks.setEnabled(id, !enabled)).finally(() => {
+                        setTogglingId((current) => (current === id ? null : current))
+                      })
+                    }}
                   >
                     {selectedTask.enabled ? <Pause size={16} /> : <Play size={16} />}
                   </button>
@@ -1137,13 +1164,15 @@ export function ScheduledTasksDialog() {
                       type="button"
                       className="btn btn--sm btn--danger"
                       disabled={detailBusy}
+                      aria-busy={(confirmingDelete && selectedTask && workingId === selectedTask.id) || undefined}
                       onClick={() => selectedTask && void removeTask(selectedTask)}
                     >
-                      {t('Delete')}
+                      {t(confirmingDelete && selectedTask && workingId === selectedTask.id ? 'Deleting…' : 'Delete')}
                     </button>
                     <button
                       type="button"
                       className="btn btn--sm"
+                      disabled={Boolean(confirmingDelete && selectedTask && workingId === selectedTask.id)}
                       onClick={() => setConfirmingDelete(false)}
                     >
                       {t('Cancel')}

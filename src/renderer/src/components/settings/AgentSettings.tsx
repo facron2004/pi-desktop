@@ -65,13 +65,17 @@ function LevelSelect({
   value,
   levels,
   emptyLabel,
-  onChange
+  onChange,
+  disabled = false,
+  busy = false
 }: {
   label: string
   value: string
   levels: readonly string[]
   emptyLabel: string
   onChange: (level: string) => void
+  disabled?: boolean
+  busy?: boolean
 }) {
   const t = useT()
   const levelLabel = (level: string) => t(level.charAt(0).toUpperCase() + level.slice(1))
@@ -90,6 +94,8 @@ function LevelSelect({
       options={options}
       onChange={onChange}
       menuWidth={200}
+      disabled={disabled}
+      busy={busy}
     />
   )
 }
@@ -107,6 +113,12 @@ export function AgentSettings() {
   const t = useT()
   const { models, groups } = useModelChoices()
   const [confirmFullAccess, setConfirmFullAccess] = useState(false)
+  const [savingPermission, setSavingPermission] = useState<PermissionMode | null>(null)
+  // A model, a level or a switch stays on the old value until the file answers.
+  // One write at a time, including a permission change, so two patches cannot
+  // overwrite each other.
+  const [savingKey, setSavingKey] = useState<string | null>(null)
+  const choiceLocked = savingPermission !== null || savingKey !== null
   // The output folder is a text field, so it commits on blur or Enter; the
   // main process refuses a path that would leave the project.
   const [imageOutputDirDraft, setImageOutputDirDraft] = useState(
@@ -165,40 +177,57 @@ export function AgentSettings() {
     label: imageQualityLabel(value, t)
   }))
 
+  const saveChoice = (key: string, patch: Parameters<typeof updateSettings>[0]) => {
+    if (choiceLocked) return
+    setSavingKey(key)
+    void updateSettings(patch)
+      .catch((error) => showToast(t(errorText(error)), 'error'))
+      .finally(() => setSavingKey((current) => (current === key ? null : current)))
+  }
+
   const saveModel = (spec: string) => {
     if (!spec) {
-      void updateSettings({ model: undefined, provider: undefined })
+      saveChoice('model', { model: undefined, provider: undefined })
       return
     }
     const model = models.find((item) => modelSpec(item) === spec)
     if (!model) return
     // Kept in the shape the rest of the app compares: `provider/id`, plus the
     // provider id on its own, exactly as `setModel` writes the live choice.
-    void updateSettings({ model: spec, provider: model.provider })
+    saveChoice('model', { model: spec, provider: model.provider })
   }
 
   const saveSubagentModel = (spec: string) => {
     if (!spec) {
-      void updateSettings({ subagentModel: undefined, subagentProvider: undefined })
+      saveChoice('subagentModel', { subagentModel: undefined, subagentProvider: undefined })
       return
     }
     const model = models.find((item) => modelSpec(item) === spec)
     if (!model) return
-    void updateSettings({ subagentModel: spec, subagentProvider: model.provider })
+    saveChoice('subagentModel', { subagentModel: spec, subagentProvider: model.provider })
   }
 
-  const savePermission = (value: PermissionMode) => {
-    void updateSettings({ permissionMode: value })
+  const savePermission = async (value: PermissionMode) => {
+    if (choiceLocked) return
+    setSavingPermission(value)
+    try {
+      await updateSettings({ permissionMode: value })
+      setConfirmFullAccess(false)
+    } catch {
+      showToast('Could not update agent permissions', 'error')
+    } finally {
+      setSavingPermission(null)
+    }
   }
 
   // The picker's safety step, kept here too: full access is never one click away.
   const pickPermission = (value: PermissionMode) => {
-    if (value === permissionMode) return
+    if (choiceLocked || value === permissionMode) return
     if (value === 'full') {
       setConfirmFullAccess(true)
       return
     }
-    savePermission(value)
+    void savePermission(value)
   }
 
   return (
@@ -210,31 +239,45 @@ export function AgentSettings() {
       <SettingsGroup title={t('Agent defaults')}>
         <SettingsItemRow
           title={t('Default model')}
-          description={t('The model a new conversation starts with. The conversation on screen keeps the model it already chose.')}
+          description={savingKey === 'model' ? t('Updating…') : t('The model a new conversation starts with. The conversation on screen keeps the model it already chose.')}
         >
           <ModelSelect
-            label={t('Default model')}
+            label={savingKey === 'model' ? `${t('Default model')} · ${t('Updating…')}` : t('Default model')}
             value={defaultModel ? modelSpec(defaultModel) : (settings.model ?? '')}
             groups={groups}
             emptyLabel={t('Automatic (Pi default)')}
             onChange={saveModel}
+            disabled={choiceLocked}
+            busy={savingKey === 'model'}
           />
         </SettingsItemRow>
 
         <SettingsItemRow
           title={t('Default permission')}
-          description={t('How Pi asks before it uses a tool. This one applies straight away, including to a conversation already running.')}
+          description={
+            savingPermission
+              ? t('Updating…')
+              : t('How Pi asks before it uses a tool. This one applies straight away, including to a conversation already running.')
+          }
         >
-          <div className="segmented" role="group" aria-label={t('Default permission')}>
+          <div
+            className="segmented"
+            role="group"
+            aria-label={savingPermission ? `${t('Default permission')} · ${t('Updating…')}` : t('Default permission')}
+            aria-busy={savingPermission !== null || undefined}
+          >
             {PERMISSION_MODES.map((entry) => {
               const active = entry.value === permissionMode
+              const writing = savingPermission === entry.value
               return (
                 <button
                   key={entry.value}
                   type="button"
                   data-active={active}
                   aria-pressed={active}
-                  title={t(entry.description)}
+                  aria-busy={writing || undefined}
+                  title={writing ? t('Updating…') : t(entry.description)}
+                  disabled={choiceLocked}
                   onClick={() => pickPermission(entry.value)}
                 >
                   {t(entry.label)}
@@ -248,25 +291,29 @@ export function AgentSettings() {
             gets a select; the scale is Pi's, not a made-up shortlist. */}
         <SettingsItemRow
           title={t('Default reasoning effort')}
-          description={t('The reasoning effort a new conversation starts with. Automatic leaves the choice to Pi.')}
+          description={savingKey === 'thinking' ? t('Updating…') : t('The reasoning effort a new conversation starts with. Automatic leaves the choice to Pi.')}
         >
           <LevelSelect
-            label={t('Default reasoning effort')}
+            label={savingKey === 'thinking' ? `${t('Default reasoning effort')} · ${t('Updating…')}` : t('Default reasoning effort')}
             value={settings.thinkingLevel ?? ''}
             levels={levels}
             emptyLabel={t('Automatic (Pi default)')}
-            onChange={(level) => void updateSettings({ thinkingLevel: level || undefined })}
+            onChange={(level) => saveChoice('thinking', { thinkingLevel: level || undefined })}
+            disabled={choiceLocked}
+            busy={savingKey === 'thinking'}
           />
         </SettingsItemRow>
 
         <SettingsItemRow
           title={t('Default plan mode')}
-          description={t('Start new conversations in Plan Mode with read-only file tools, user questions, and plan review. Approving a plan starts implementation. Use /plan off to leave Plan Mode. Open and resumed conversations keep their saved mode.')}
+          description={savingKey === 'plan' ? t('Updating…') : t('Start new conversations in Plan Mode with read-only file tools, user questions, and plan review. Approving a plan starts implementation. Use /plan off to leave Plan Mode. Open and resumed conversations keep their saved mode.')}
         >
           <Switch
             checked={settings.defaultPlanMode === true}
-            onChange={(checked) => void updateSettings({ defaultPlanMode: checked })}
-            label={t('Default plan mode')}
+            onChange={(checked) => saveChoice('plan', { defaultPlanMode: checked })}
+            label={savingKey === 'plan' ? `${t('Default plan mode')} · ${t('Updating…')}` : t('Default plan mode')}
+            busy={savingKey === 'plan'}
+            disabled={choiceLocked && savingKey !== 'plan'}
           />
         </SettingsItemRow>
       </SettingsGroup>
@@ -274,28 +321,32 @@ export function AgentSettings() {
       <SettingsGroup title={t('Subagents')}>
         <SettingsItemRow
           title={t('Subagent model')}
-          description={t('The model a spawned subagent runs on. Follow the conversation keeps the model of the conversation that delegated the task. Reaches the subagents dispatched by conversations started from now on.')}
+          description={savingKey === 'subagentModel' ? t('Updating…') : t('The model a spawned subagent runs on. Follow the conversation keeps the model of the conversation that delegated the task. Reaches the subagents dispatched by conversations started from now on.')}
         >
           <ModelSelect
-            label={t('Subagent model')}
+            label={savingKey === 'subagentModel' ? `${t('Subagent model')} · ${t('Updating…')}` : t('Subagent model')}
             value={subagentModel ? modelSpec(subagentModel) : (settings.subagentModel ?? '')}
             groups={groups}
             emptyLabel={t('Follow the conversation')}
             className="settings-select--subagent"
             onChange={saveSubagentModel}
+            disabled={choiceLocked}
+            busy={savingKey === 'subagentModel'}
           />
         </SettingsItemRow>
 
         <SettingsItemRow
           title={t('Subagent reasoning effort')}
-          description={t('The reasoning effort a spawned subagent runs with. The setup is written when a conversation starts, so it reaches the subagents of new conversations.')}
+          description={savingKey === 'subagentThinking' ? t('Updating…') : t('The reasoning effort a spawned subagent runs with. The setup is written when a conversation starts, so it reaches the subagents of new conversations.')}
         >
           <LevelSelect
-            label={t('Subagent reasoning effort')}
+            label={savingKey === 'subagentThinking' ? `${t('Subagent reasoning effort')} · ${t('Updating…')}` : t('Subagent reasoning effort')}
             value={settings.subagentThinking ?? ''}
             levels={levels}
             emptyLabel={t('Follow the conversation')}
-            onChange={(level) => void updateSettings({ subagentThinking: level || undefined })}
+            onChange={(level) => saveChoice('subagentThinking', { subagentThinking: level || undefined })}
+            disabled={choiceLocked}
+            busy={savingKey === 'subagentThinking'}
           />
         </SettingsItemRow>
       </SettingsGroup>
@@ -303,12 +354,14 @@ export function AgentSettings() {
       <SettingsGroup title={t('Composer')}>
         <SettingsItemRow
           title={t('Auto-mention pasted images')}
-          description={t('Reference a pasted picture in the message, not only attach it.')}
+          description={savingKey === 'paste' ? t('Updating…') : t('Reference a pasted picture in the message, not only attach it.')}
         >
           <Switch
             checked={settings.pasteMentions === true}
-            onChange={(checked) => void updateSettings({ pasteMentions: checked })}
-            label={t('Auto-mention pasted images')}
+            onChange={(checked) => saveChoice('paste', { pasteMentions: checked })}
+            label={savingKey === 'paste' ? `${t('Auto-mention pasted images')} · ${t('Updating…')}` : t('Auto-mention pasted images')}
+            busy={savingKey === 'paste'}
+            disabled={choiceLocked && savingKey !== 'paste'}
           />
         </SettingsItemRow>
       </SettingsGroup>
@@ -316,40 +369,46 @@ export function AgentSettings() {
       <SettingsGroup title={t('Image generation')}>
         <SettingsItemRow
           title={t('Default image model')}
-          description={t('The image model a new image request uses. Gateway default follows the model the gateway has configured.')}
+          description={savingKey === 'imageModel' ? t('Updating…') : t('The image model a new image request uses. Gateway default follows the model the gateway has configured.')}
         >
           <SettingsSelect
-            label={t('Default image model')}
+            label={savingKey === 'imageModel' ? `${t('Default image model')} · ${t('Updating…')}` : t('Default image model')}
             value={settings.imageModel ?? ''}
             options={imageModelOptions}
-            onChange={(value) => void updateSettings({ imageModel: value || undefined })}
+            onChange={(value) => saveChoice('imageModel', { imageModel: value || undefined })}
             menuWidth={260}
+            disabled={choiceLocked}
+            busy={savingKey === 'imageModel'}
           />
         </SettingsItemRow>
 
         <SettingsItemRow
           title={t('Default image size')}
-          description={t('The shape a generated picture starts with. Auto leaves the choice to the gateway.')}
+          description={savingKey === 'imageSize' ? t('Updating…') : t('The shape a generated picture starts with. Auto leaves the choice to the gateway.')}
         >
           <SettingsSelect
-            label={t('Default image size')}
+            label={savingKey === 'imageSize' ? `${t('Default image size')} · ${t('Updating…')}` : t('Default image size')}
             value={settings.imageSize ?? ''}
             options={imageSizeOptions}
-            onChange={(value) => void updateSettings({ imageSize: value || undefined })}
+            onChange={(value) => saveChoice('imageSize', { imageSize: value || undefined })}
             menuWidth={190}
+            disabled={choiceLocked}
+            busy={savingKey === 'imageSize'}
           />
         </SettingsItemRow>
 
         <SettingsItemRow
           title={t('Default image quality')}
-          description={t('The quality a new image request starts with.')}
+          description={savingKey === 'imageQuality' ? t('Updating…') : t('The quality a new image request starts with.')}
         >
           <SettingsSelect
-            label={t('Default image quality')}
+            label={savingKey === 'imageQuality' ? `${t('Default image quality')} · ${t('Updating…')}` : t('Default image quality')}
             value={settings.imageQuality ?? 'auto'}
             options={imageQualityOptions}
-            onChange={(value) => void updateSettings({ imageQuality: value })}
+            onChange={(value) => saveChoice('imageQuality', { imageQuality: value })}
             menuWidth={170}
+            disabled={choiceLocked}
+            busy={savingKey === 'imageQuality'}
           />
         </SettingsItemRow>
 
@@ -399,12 +458,14 @@ export function AgentSettings() {
       <SettingsGroup title={t('Message folding')}>
         <SettingsItemRow
           title={t('Auto-fold the working process')}
-          description={t('Keep completed tool groups folded under a summary. Click the summary to see commands, results, and edits.')}
+          description={savingKey === 'fold' ? t('Updating…') : t('Keep completed tool groups folded under a summary. Click the summary to see commands, results, and edits.')}
         >
           <Switch
             checked={settings.autoFoldProcess !== false}
-            onChange={(checked) => void updateSettings({ autoFoldProcess: checked })}
-            label={t('Auto-fold the working process')}
+            onChange={(checked) => saveChoice('fold', { autoFoldProcess: checked })}
+            label={savingKey === 'fold' ? `${t('Auto-fold the working process')} · ${t('Updating…')}` : t('Auto-fold the working process')}
+            busy={savingKey === 'fold'}
+            disabled={choiceLocked && savingKey !== 'fold'}
           />
         </SettingsItemRow>
 
@@ -412,12 +473,14 @@ export function AgentSettings() {
             while the agent works, not about a turn that has already settled. */}
         <SettingsItemRow
           title={t('Tool call summary')}
-          description={t('Gather consecutive tool calls into one expandable summary while they run.')}
+          description={savingKey === 'summary' ? t('Updating…') : t('Gather consecutive tool calls into one expandable summary while they run.')}
         >
           <Switch
             checked={settings.toolCallSummary !== false}
-            onChange={(checked) => void updateSettings({ toolCallSummary: checked })}
-            label={t('Tool call summary')}
+            onChange={(checked) => saveChoice('summary', { toolCallSummary: checked })}
+            label={savingKey === 'summary' ? `${t('Tool call summary')} · ${t('Updating…')}` : t('Tool call summary')}
+            busy={savingKey === 'summary'}
+            disabled={choiceLocked && savingKey !== 'summary'}
           />
         </SettingsItemRow>
       </SettingsGroup>
@@ -425,12 +488,14 @@ export function AgentSettings() {
       <SettingsGroup title={t('Chat titles')}>
         <SettingsItemRow
           title={t('Auto-generate title')}
-          description={t('Name a new conversation from its first exchange. This spends one extra model call.')}
+          description={savingKey === 'title' ? t('Updating…') : t('Name a new conversation from its first exchange. This spends one extra model call.')}
         >
           <Switch
             checked={settings.autoTitle === true}
-            onChange={(checked) => void updateSettings({ autoTitle: checked })}
-            label={t('Auto-generate title')}
+            onChange={(checked) => saveChoice('title', { autoTitle: checked })}
+            label={savingKey === 'title' ? `${t('Auto-generate title')} · ${t('Updating…')}` : t('Auto-generate title')}
+            busy={savingKey === 'title'}
+            disabled={choiceLocked && savingKey !== 'title'}
           />
         </SettingsItemRow>
       </SettingsGroup>
@@ -444,10 +509,14 @@ export function AgentSettings() {
                 'Full access lets the agent read and change files outside the working folder, run commands, and access the network with your system account permissions. Tool operations will no longer ask for approval. You can switch back at any time.'
               )}
               tone="danger"
-              onCancel={() => setConfirmFullAccess(false)}
+              confirmLabel={savingPermission === 'full' ? 'Saving…' : 'Confirm'}
+              confirmBusy={savingPermission === 'full'}
+              confirmDisabled={savingPermission === 'full'}
+              onCancel={() => {
+                if (savingPermission !== 'full') setConfirmFullAccess(false)
+              }}
               onConfirm={() => {
-                setConfirmFullAccess(false)
-                savePermission('full')
+                void savePermission('full')
               }}
             />,
             document.body

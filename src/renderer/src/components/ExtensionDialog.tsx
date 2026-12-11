@@ -221,6 +221,10 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   const [custom, setCustom] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [remaining, setRemaining] = useState<number | null>(null)
+  /** Which answer is on its way. The others keep their own words. */
+  const [sending, setSending] = useState<'send' | 'cancel' | 'yes' | 'no' | null>(null)
+  const sendingLock = useRef(false)
+  const answerGen = useRef(0)
   const inputRef = useRef<HTMLTextAreaElement | HTMLInputElement>(null)
   const optionsRef = useRef<HTMLDivElement>(null)
   const declineRef = useRef<HTMLButtonElement>(null)
@@ -244,6 +248,27 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
       ? { requestId: request.id }
       : undefined
 
+  useEffect(() => {
+    answerGen.current += 1
+    sendingLock.current = false
+    setSending(null)
+  }, [request?.id])
+
+  const answer = async (kind: 'send' | 'cancel' | 'yes' | 'no', run: () => Promise<void>) => {
+    if (sendingLock.current) return
+    sendingLock.current = true
+    setSending(kind)
+    const gen = answerGen.current
+    try {
+      await run()
+    } finally {
+      if (answerGen.current === gen) {
+        sendingLock.current = false
+        setSending(null)
+      }
+    }
+  }
+
   const keepPlanning = async (cancelled = false) => {
     await respondUi(cancelled ? { cancelled: true } : { confirmed: false }, uiTarget)
     requestAnimationFrame(() => {
@@ -261,8 +286,8 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   }
 
   const closeDialog = () => {
-    if (planReview) void keepPlanning(true)
-    else void dismissUi(uiTarget)
+    if (planReview) void answer('cancel', () => keepPlanning(true))
+    else void answer('cancel', () => dismissUi(uiTarget))
   }
   const closeRef = useRef(closeDialog)
   closeRef.current = closeDialog
@@ -448,17 +473,17 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
       // clears the row, so only one of the two is ever set.
       const typed = custom.trim()
       if (typed) {
-        void respondUi({ value: typed }, uiTarget)
+        void answer('send', () => respondUi({ value: typed }, uiTarget))
         return
       }
-      if (selected) void respondUi({ value: selected }, uiTarget)
+      if (selected) void answer('send', () => respondUi({ value: selected }, uiTarget))
       return
     }
     if (request.method === 'confirm') {
-      void respondUi({ confirmed: true }, uiTarget)
+      void answer('yes', () => respondUi({ confirmed: true }, uiTarget))
       return
     }
-    void respondUi({ value }, uiTarget)
+    void answer('send', () => respondUi({ value }, uiTarget))
   }
 
   // A docked card says where it came from only when that is not already the
@@ -682,12 +707,14 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
                 className="modal__option"
                 data-active={selected === choice.value}
                 data-recommended={choice.recommended || undefined}
+                disabled={sending !== null}
                 onClick={() => {
+                  if (sending) return
                   setSelected(choice.value)
                   setCustom('')
                   optionsRef.current?.focus({ preventScroll: true })
                 }}
-                onDoubleClick={() => void respondUi({ value: choice.value }, uiTarget)}
+                onDoubleClick={() => void answer('send', () => respondUi({ value: choice.value }, uiTarget))}
               >
                 {/* The leading chip is the option's number, not a tick: the list
                     reads as a set of choices (and as a keyboard hint) even before
@@ -711,6 +738,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
             <input
               className="modal__answer-input"
               value={custom}
+              disabled={sending !== null}
               placeholder={t('Or write your own answer…')}
               aria-label={t('Custom answer')}
               onChange={(event) => {
@@ -734,6 +762,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
           ref={inputRef as React.RefObject<HTMLInputElement>}
           className="input modal__input"
           value={value}
+          disabled={sending !== null}
           placeholder={request.placeholder}
           aria-labelledby="extension-dialog-title"
           aria-describedby={request.message ? 'extension-dialog-message' : undefined}
@@ -754,6 +783,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
           className="modal__editor"
           rows={10}
           value={value}
+          disabled={sending !== null}
           placeholder={request.placeholder}
           aria-labelledby="extension-dialog-title"
           aria-describedby={request.message ? 'extension-dialog-message' : undefined}
@@ -771,8 +801,14 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
       <footer className="modal__foot">
         <span className="modal__note">{timeoutNote ?? ''}</span>
         {request.method === 'confirm' ? null : (
-          <button type="button" className="btn" onClick={() => void dismissUi(uiTarget)}>
-            {t('Cancel')}
+          <button
+            type="button"
+            className="btn"
+            disabled={sending !== null}
+            aria-busy={sending === 'cancel' || undefined}
+            onClick={() => void closeDialog()}
+          >
+            {sending === 'cancel' ? t('Sending…') : t('Cancel')}
           </button>
         )}
         {request.method === 'confirm' ? (
@@ -781,15 +817,27 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
               ref={declineRef}
               type="button"
               className="btn"
+              disabled={sending !== null}
+              aria-busy={sending === 'no' || undefined}
               onClick={() => {
-                if (planReview) void keepPlanning()
-                else void respondUi({ confirmed: false }, uiTarget)
+                if (planReview) void answer('no', () => keepPlanning())
+                else void answer('no', () => respondUi({ confirmed: false }, uiTarget))
               }}
             >
-              {t(planReview ? 'Keep planning' : request.approval ? 'Deny' : 'No')}
+              {sending === 'no'
+                ? `${t(planReview ? 'Keep planning' : request.approval ? 'Deny' : 'No')} · ${t('Sending…')}`
+                : t(planReview ? 'Keep planning' : request.approval ? 'Deny' : 'No')}
             </button>
-            <button type="button" className="btn btn--primary" onClick={submit}>
-              {t(planReview ? 'Start implementation' : request.approval ? 'Approve' : 'Yes')}
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={sending !== null}
+              aria-busy={sending === 'yes' || undefined}
+              onClick={submit}
+            >
+              {sending === 'yes'
+                ? `${t(planReview ? 'Start implementation' : request.approval ? 'Approve' : 'Yes')} · ${t('Sending…')}`
+                : t(planReview ? 'Start implementation' : request.approval ? 'Approve' : 'Yes')}
             </button>
           </>
         ) : (
@@ -797,9 +845,10 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
             type="button"
             className="btn btn--primary"
             onClick={submit}
-            disabled={request.method === 'select' && !selected && !custom.trim()}
+            disabled={sending !== null || (request.method === 'select' && !selected && !custom.trim())}
+            aria-busy={sending === 'send' || undefined}
           >
-            {t('Send')}
+            {sending === 'send' ? t('Sending…') : t('Send')}
           </button>
         )}
       </footer>

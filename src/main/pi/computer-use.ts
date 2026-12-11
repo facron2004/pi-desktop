@@ -192,7 +192,10 @@ function exchange(request) {
     }, REQUEST_TIMEOUT_MS);
     current.pending.set(id, { resolve, reject, timer });
     try {
-      current.child.stdin.write(JSON.stringify(Object.assign({ id }, request)) + '\\n');
+      // A numeric JSON line is the window-list request. The helper can parse
+      // its id without deserializing a general command.
+      const line = request.action === 'list_windows' ? String(id) : JSON.stringify({ id, ...request });
+      current.child.stdin.write(line + '\\n');
     } catch (error) {
       stopSession(current, error);
     }
@@ -405,11 +408,12 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -ReferencedAssemblies System.Drawing,System.Web.Extensions,System.Windows.Forms -TypeDefinition @"
+Add-Type -ReferencedAssemblies System.Drawing,System.Web,System.Web.Extensions,System.Windows.Forms -TypeDefinition @"
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -425,7 +429,7 @@ public class WinDesktop {
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll", ExactSpelling=true)] public static extern int GetWindowTextW(IntPtr hWnd, IntPtr lpString, int nMaxCount);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
@@ -459,11 +463,14 @@ public class WinDesktop {
   }
   public static List<WinWindow> List() {
     var rows = new List<WinWindow>();
-    var titleBuffer = new StringBuilder(512);
+    var caption = new char[512];
+    var pin = GCHandle.Alloc(caption, GCHandleType.Pinned);
+    IntPtr buffer = pin.AddrOfPinnedObject();
     EnumProc callback = (h, l) => {
       if (!IsWindowVisible(h)) return true;
-      if (GetWindowText(h, titleBuffer, titleBuffer.Capacity) == 0) return true;
-      var title = titleBuffer.ToString();
+      int length = GetWindowTextW(h, buffer, caption.Length);
+      if (length == 0) return true;
+      var title = new string(caption, 0, length);
       if (string.IsNullOrWhiteSpace(title)) return true;
       RECT r;
       if (!GetWindowRect(h, out r)) return true;
@@ -476,7 +483,11 @@ public class WinDesktop {
       rows.Add(new WinWindow { handle = h.ToInt64(), pid = pid, title = title, x = r.Left, y = r.Top, width = w, height = hgt });
       return rows.Count < 80;
     };
-    EnumWindows(callback, IntPtr.Zero);
+    try {
+      EnumWindows(callback, IntPtr.Zero);
+    } finally {
+      pin.Free();
+    }
     return rows;
   }
   public static void Move(int x, int y) { SetCursorPos(x, y); }
@@ -602,8 +613,6 @@ public class WinDesktop {
     string action = request.action;
     string summary;
     switch (action) {
-      case "list_windows":
-        return new { ok = true, id, windows = List() };
       case "screenshot":
         int[] bounds = Virtual();
         double scale = bounds[2] > 1280 ? 1280.0 / bounds[2] : 1.0;
@@ -683,23 +692,61 @@ public class WinDesktop {
     }
   }
 
+  // Write the fixed reply shape without reflecting over each window. Use the
+  // framework's string encoder because titles can contain arbitrary text.
+  static string ListReply(long id) {
+    var reply = new StringBuilder(1024);
+    reply.Append("{\\"ok\\":true,\\"id\\":").Append(id).Append(",\\"windows\\":[");
+    var windows = List();
+    for (int i = 0; i < windows.Count; i++) {
+      var window = windows[i];
+      if (i > 0) reply.Append(',');
+      reply.Append("{\\"handle\\":").Append(window.handle)
+        .Append(",\\"pid\\":").Append(window.pid)
+        .Append(",\\"title\\":").Append(System.Web.HttpUtility.JavaScriptStringEncode(window.title, true))
+        .Append(",\\"x\\":").Append(window.x).Append(",\\"y\\":").Append(window.y)
+        .Append(",\\"width\\":").Append(window.width).Append(",\\"height\\":").Append(window.height)
+        .Append('}');
+    }
+    return reply.Append("]}").ToString();
+  }
+
   public static void Run() {
     EnableDpi();
+    var thread = Thread.CurrentThread;
+    var originalPriority = thread.Priority;
+    thread.CurrentCulture = CultureInfo.InvariantCulture;
+    // Keep window reads responsive when the helper wakes up under CPU load.
+    // Screenshots and input actions use the helper's original priority.
+    thread.Priority = ThreadPriority.Highest;
     var json = new JavaScriptSerializer { MaxJsonLength = 24 * 1024 * 1024 };
     Console.WriteLine(json.Serialize(new { ok = true, ready = true }));
     string line;
     while ((line = Console.ReadLine()) != null) {
       if (string.IsNullOrWhiteSpace(line)) continue;
       long id = 0;
-      string reply;
+      bool loweredPriority = false;
       try {
-        var request = json.Deserialize<Request>(line);
-        id = request.id;
-        reply = json.Serialize(Execute(request));
+        string reply;
+        if (long.TryParse(line, NumberStyles.None, CultureInfo.InvariantCulture, out id)) {
+          reply = ListReply(id);
+        } else {
+          var request = json.Deserialize<Request>(line);
+          id = request.id;
+          if (request.action == "list_windows") {
+            reply = ListReply(id);
+          } else {
+            thread.Priority = originalPriority;
+            loweredPriority = true;
+            reply = json.Serialize(Execute(request));
+          }
+        }
+        Console.WriteLine(reply);
       } catch (Exception error) {
-        reply = json.Serialize(new { ok = false, id, error = error.Message });
+        Console.WriteLine(json.Serialize(new { ok = false, id, error = error.Message }));
+      } finally {
+        if (loweredPriority) thread.Priority = ThreadPriority.Highest;
       }
-      Console.WriteLine(reply);
     }
   }
 }

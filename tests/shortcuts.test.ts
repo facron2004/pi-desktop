@@ -310,6 +310,16 @@ test('chordFromEvent falls back to physical code for macOS Option dead keys, com
   )
 })
 
+test('a shortcut write names the row until the settings file answers', () => {
+  const list = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ShortcutsList.tsx'), 'utf8')
+  const page = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/settings/ShortcutsSettings.tsx'), 'utf8')
+  assert.match(list, /savingId === id/)
+  assert.match(list, /t\('Updating…'\)/)
+  assert.match(list, /if \(!entry\.id \|\| savingId \|\| locked\) return/)
+  assert.match(page, /resetting \? 'Resetting…' : 'Reset all'/)
+  assert.match(page, /if \(busy\) return/)
+})
+
 test('ShortcutsList restores focus within the row after removing a chord or resetting to defaults', () => {
   const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ShortcutsList.tsx'), 'utf8')
   assert.match(source, /data-shortcut-row=\{id\}/)

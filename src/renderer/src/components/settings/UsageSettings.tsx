@@ -582,24 +582,30 @@ export function UsageSettings() {
         <div className="settings-item-row">
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Compact automatically')}</span>
-            <span className="settings-item-row__desc">{t('when the context window fills up')}</span>
+            <span className="settings-item-row__desc">
+              {savingAutoCompaction ? t('Updating…') : t('when the context window fills up')}
+            </span>
           </div>
           <Switch
             checked={piState?.autoCompactionEnabled !== false}
             onChange={(value) => void handleToggleAutoCompaction(value)}
-            label={t('Compact automatically')}
+            busy={savingAutoCompaction}
+            label={savingAutoCompaction ? `${t('Compact automatically')} · ${t('Updating…')}` : t('Compact automatically')}
             disabled={savingAutoCompaction}
           />
         </div>
         <div className="settings-item-row">
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Retry automatically')}</span>
-            <span className="settings-item-row__desc">{t('on transient provider errors')}</span>
+            <span className="settings-item-row__desc">
+              {savingAutoRetry ? t('Updating…') : t('on transient provider errors')}
+            </span>
           </div>
           <Switch
             checked={piState?.autoRetryEnabled !== false}
             onChange={(value) => void handleToggleAutoRetry(value)}
-            label={t('Retry automatically')}
+            busy={savingAutoRetry}
+            label={savingAutoRetry ? `${t('Retry automatically')} · ${t('Updating…')}` : t('Retry automatically')}
             disabled={savingAutoRetry}
           />
         </div>

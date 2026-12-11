@@ -421,7 +421,7 @@ export const Composer = memo(function Composer() {
 
   // Clearing the queue is an RPC. Both controls stay disabled until it answers,
   // so a second click cannot race the first one's restore.
-  const [clearingQueue, setClearingQueue] = useState(false)
+  const [queueAction, setQueueAction] = useState<null | 'recall' | 'discard'>(null)
   const [discardQueueOpen, setDiscardQueueOpen] = useState(false)
   // A restart is in flight: the button stays on screen (disabled) until the
   // process answers, so a keyboard user does not lose their place mid-press.
@@ -646,6 +646,7 @@ export const Composer = memo(function Composer() {
   const pendingAddsByKeyRef = useRef<Map<string, number>>(new Map())
   const [addingKeys, setAddingKeys] = useState<Record<string, number>>({})
   const addingFiles = (addingKeys[draftKey] ?? 0) > 0
+  const referenceLabel = t(addingFiles ? 'Adding files…' : 'Reference')
 
   const bumpPendingAdds = useCallback((targetKey: string, delta: number) => {
     const next = Math.max(0, (pendingAddsByKeyRef.current.get(targetKey) ?? 0) + delta)
@@ -1867,12 +1868,14 @@ export const Composer = memo(function Composer() {
    */
   const clearPendingQueue = useCallback(
     (restore: boolean) => {
-      if (clearingQueue) return
-      setClearingQueue(true)
-      setDiscardQueueOpen(false)
-      void clearQueue(restore, slice.sessionKey || undefined).finally(() => setClearingQueue(false))
+      if (queueAction) return
+      setQueueAction(restore ? 'recall' : 'discard')
+      void clearQueue(restore, slice.sessionKey || undefined).finally(() => {
+        setQueueAction(null)
+        setDiscardQueueOpen(false)
+      })
     },
-    [clearQueue, clearingQueue, slice.sessionKey]
+    [clearQueue, queueAction, slice.sessionKey]
   )
 
   const openChangesInspector = useCallback(() => {
@@ -2006,10 +2009,11 @@ export const Composer = memo(function Composer() {
                       <button
                         type="button"
                         className="composer__queue-action"
-                        disabled={clearingQueue}
+                        disabled={queueAction !== null}
+                        aria-busy={queueAction === 'recall' || undefined}
                         onClick={() => clearPendingQueue(true)}
-                        title={t('Recall queued messages to editor')}
-                        aria-label={t('Recall queued messages to editor')}
+                        title={t(queueAction === 'recall' ? 'Recalling…' : 'Recall queued messages to editor')}
+                        aria-label={t(queueAction === 'recall' ? 'Recalling…' : 'Recall queued messages to editor')}
                       >
                         <CornerDownLeft size={12} />
                       </button>
@@ -2017,10 +2021,11 @@ export const Composer = memo(function Composer() {
                         type="button"
                         className="composer__queue-action"
                         data-tone="danger"
-                        disabled={clearingQueue}
+                        disabled={queueAction !== null}
+                        aria-busy={queueAction === 'discard' || undefined}
                         onClick={() => setDiscardQueueOpen(true)}
-                        title={t('Clear queued messages')}
-                        aria-label={t('Clear queued messages')}
+                        title={t(queueAction === 'discard' ? 'Discarding…' : 'Clear queued messages')}
+                        aria-label={t(queueAction === 'discard' ? 'Discarding…' : 'Clear queued messages')}
                       >
                         <Trash2 size={12} />
                       </button>
@@ -2035,9 +2040,14 @@ export const Composer = memo(function Composer() {
             <ConfirmDialog
               title={t('Discard queued messages?')}
               body={t('They will not be sent and will not return to the editor.')}
-              confirmLabel={t('Discard')}
+              confirmLabel={queueAction === 'discard' ? 'Discarding…' : 'Discard'}
+              confirmBusy={queueAction === 'discard'}
+              confirmDisabled={queueAction === 'discard'}
               tone="danger"
-              onCancel={() => setDiscardQueueOpen(false)}
+              onCancel={() => {
+                if (queueAction) return
+                setDiscardQueueOpen(false)
+              }}
               onConfirm={() => clearPendingQueue(false)}
             />
           ) : null}
@@ -2116,14 +2126,15 @@ export const Composer = memo(function Composer() {
                   onClick={() => void pickFiles({ imagesOnly: true })}
                   disabled={!canCompose || addingFiles}
                   aria-busy={addingFiles || undefined}
-                  title={t('Reference')}
+                  aria-label={referenceLabel}
+                  title={referenceLabel}
                 >
                   {addingFiles ? (
                     <Loader2 size={18} strokeWidth={1.6} className="spin" aria-hidden="true" />
                   ) : (
                     <Plus size={18} strokeWidth={1.6} aria-hidden="true" />
                   )}
-                  <span>{t('Reference')}</span>
+                  <span>{referenceLabel}</span>
                 </button>
               </div>
             </div>
@@ -2398,15 +2409,16 @@ export const Composer = memo(function Composer() {
                 // disabled while it runs, so the keyboard keeps its place
                 // instead of falling back to the page when it disappears.
                 disabled={restartingPi}
+                aria-busy={restartingPi || undefined}
                 onClick={() => {
                   setRestartingPi(true)
                   void restartSession(draftKeyOrNothing).finally(() => setRestartingPi(false))
                 }}
-                aria-label={t('Try again')}
-                title={t('Try again')}
+                aria-label={t(restartingPi ? 'Restarting…' : 'Try again')}
+                title={t(restartingPi ? 'Restarting…' : 'Try again')}
               >
                 <RotateCcw size={13} aria-hidden="true" />
-                <span>{t('Try again')}</span>
+                <span>{t(restartingPi ? 'Restarting…' : 'Try again')}</span>
               </button>
             ) : null}
 
@@ -2429,8 +2441,8 @@ export const Composer = memo(function Composer() {
                 onClick={submit}
                 disabled={!canCompose || addingFiles || submitting || !hasContent || (!isMainSurface && !draftKey)}
                 aria-busy={addingFiles || submitting || undefined}
-                aria-label={t('Send message')}
-                title={t('Send message')}
+                aria-label={t(submitting ? 'Sending…' : addingFiles ? 'Adding files…' : 'Send message')}
+                title={t(submitting ? 'Sending…' : addingFiles ? 'Adding files…' : 'Send message')}
               >
                 {addingFiles || submitting ? <Loader2 size={15} className="spin" /> : <ArrowUp size={18} strokeWidth={2.6} />}
               </button>

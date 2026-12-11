@@ -367,7 +367,9 @@ test('valid JSON with malformed workspace and path settings falls back without c
       model: { trim: false },
       customInstructions: { trim: false },
       subagentModel: { trim: false },
-      imageOutputDir: '../escape'
+      imageOutputDir: '../escape',
+      terminalFontSize: 40,
+      reduceMotion: 'yes'
     }), 'utf8')
 
     const store = new SettingsStore(fileName)
@@ -382,6 +384,10 @@ test('valid JSON with malformed workspace and path settings falls back without c
     // A folder that would leave the project is not a setting the generator can
     // honour, so the stored value falls back to the app's default.
     assert.equal(settings.imageOutputDir, 'output/generated')
+    // The terminal size is a readable whole number of pixels, and the motion
+    // switch is a boolean; anything else follows the app defaults.
+    assert.equal(settings.terminalFontSize, undefined)
+    assert.equal(settings.reduceMotion, false)
     assert.doesNotThrow(() => store.patch({ language: 'zh' }))
   } finally {
     rmSync(file, { force: true })

@@ -23,6 +23,7 @@ import {
 import { normalizeFontScale } from '@shared/font-scale'
 import { migratePresetColors } from '@shared/theme-presets'
 import { withNewProjectFirst } from '@shared/project-order'
+import { normalizeProjectChecks } from '@shared/project-checks'
 import { syncAgentDefaults } from './pi/retry-policy'
 import { isSafeImageOutputDir, normaliseImageOutputDir, OUTPUT_DIR_ERROR } from './image-generation'
 import { properLockfile } from './proper-lockfile'
@@ -173,6 +174,8 @@ export function dedupeWorkspaces(workspaces: unknown): Workspace[] {
     // file must not be able to say "trusted" with a string.
     if (typeof item.trust === 'boolean') workspace.trust = item.trust
     else delete workspace.trust
+    if (Array.isArray(item.checks)) workspace.checks = normalizeProjectChecks(item.checks)
+    else delete workspace.checks
     const key = workspaceKey(workspace.path)
     const existing = map.get(key)
     if (!existing || workspace.lastOpenedAt >= existing.lastOpenedAt) {
@@ -332,6 +335,13 @@ function normalizeChoice<T extends string>(value: unknown, allowed: readonly T[]
   return typeof value === 'string' && (allowed as readonly string[]).includes(value)
     ? value as T
     : fallback
+}
+
+/** A terminal size is a whole number of pixels in a readable range. */
+function normalizeTerminalFontSize(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  const size = Math.round(value)
+  return size >= 9 && size <= 24 ? size : undefined
 }
 
 /** Where a link in the conversation opens. */
@@ -927,6 +937,8 @@ export class SettingsStore {
       // A folder that escapes the project (an older file, a hand edit) is not
       // a setting the generator can honour; the default takes its place.
       imageOutputDir: normaliseImageOutputDir(saved.imageOutputDir),
+      terminalFontSize: normalizeTerminalFontSize(saved.terminalFontSize),
+      reduceMotion: saved.reduceMotion === true,
       externalChatFolder: optionalString(saved.externalChatFolder),
       subagentModel: optionalString(saved.subagentModel),
       subagentProvider: optionalString(saved.subagentProvider),

@@ -258,6 +258,67 @@ describe('marketplace cache hardening and managed workspace reset', () => {
   })
 })
 
+describe('managed package metadata', () => {
+  it('reads a package manifest and its skills from the local package folder', async () => {
+    const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), 'managed-metadata-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDirectory = path.join(temporaryDirectory, 'agent')
+      const packageDirectory = path.join(agentDirectory, 'npm', 'node_modules', 'demo-pkg')
+      const skillDirectory = path.join(packageDirectory, 'skills', 'demo-skill')
+      const skillsRepository = path.join(agentDirectory, 'skills', 'demo-skills')
+      mkdirSync(skillDirectory, { recursive: true })
+      mkdirSync(path.join(skillsRepository, 'one'), { recursive: true })
+      writeFileSync(
+        path.join(agentDirectory, 'settings.json'),
+        JSON.stringify({
+          packages: ['npm:demo-pkg', 'skills:github.com/acme/demo-skills']
+        })
+      )
+      writeFileSync(
+        path.join(packageDirectory, 'package.json'),
+        JSON.stringify({
+          name: 'demo-pkg',
+          version: '1.2.3',
+          description: 'A demo package',
+          homepage: 'https://example.test/demo',
+          repository: { type: 'git', url: 'git+https://github.com/acme/demo.git' },
+          author: { name: 'Acme' },
+          pi: { extensions: ['./index.ts'], skills: ['./skills'] }
+        })
+      )
+      writeFileSync(
+        path.join(skillDirectory, 'SKILL.md'),
+        ['---', 'name: demo-skill', 'description: >', '  First folded line', '  second folded line.', '---', '', '# Demo'].join('\n')
+      )
+      writeFileSync(
+        path.join(skillsRepository, 'one', 'SKILL.md'),
+        ['---', 'name: one', 'description: One skill.', '---'].join('\n')
+      )
+      process.env.PI_CODING_AGENT_DIR = agentDirectory
+
+      const rows = await listManagedPackages({})
+      const pkg = rows.find((row) => row.source === 'npm:demo-pkg')
+      assert.equal(pkg?.version, '1.2.3')
+      assert.equal(pkg?.description, 'A demo package')
+      assert.equal(pkg?.author, 'Acme')
+      assert.equal(pkg?.homepage, 'https://example.test/demo')
+      assert.deepEqual(pkg?.extensions, ['./index.ts'])
+      assert.equal(pkg?.skills?.[0]?.name, 'demo-skill')
+      assert.equal(pkg?.skills?.[0]?.description, 'First folded line second folded line.')
+      assert.equal(pkg?.path, packageDirectory)
+
+      const skillRepo = rows.find((row) => row.source === 'skills:github.com/acme/demo-skills')
+      assert.equal(skillRepo?.skills?.[0]?.name, 'one')
+      assert.equal(skillRepo?.skills?.[0]?.description, 'One skill.')
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      rmSync(temporaryDirectory, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('normaliseInstalledSource', () => {
   it('canonicalises the settings spelling of an installed package', () => {
     assert.equal(normaliseInstalledSource('npm:pi-web-access'), 'npm:pi-web-access')

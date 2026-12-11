@@ -1,0 +1,15 @@
+/* The one settings page with a draft field: its Save sits on the card's floor,
+   with the dirty state beside it, instead of the page saving on a timer the
+   reader never sees. */
+.personalization-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+}
+
+.personalization-actions__status {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-assist);
+}

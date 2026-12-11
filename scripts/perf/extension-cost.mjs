@@ -12,6 +12,11 @@
  * This measures that: the same CLI, started with none, six and twelve of the
  * app's real extension files, timed until it answers `get_state`.
  *
+ * The hooks extension (`pi-desktop-hooks.mjs`) was added after this
+ * instrument was written; add it to `files`, `staticFiles` and
+ * `mainProcessFiles` (and the tiny baseline) when re-measuring the current
+ * eleven-file loadout.
+ *
  *   node scripts/perf/extension-cost.mjs
  */
 import { execFileSync } from 'node:child_process'

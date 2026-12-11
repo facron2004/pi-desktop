@@ -632,7 +632,7 @@ function GeneratedImageStrip({ item, target }: { item: ToolItem; target: 'main' 
                 aria-busy={busy || undefined}
                 onClick={() => retryPath(path)}
               >
-                {t('Try again')}
+                {busy ? t('Retrying…') : t('Try again')}
               </button>
             </div>
           )

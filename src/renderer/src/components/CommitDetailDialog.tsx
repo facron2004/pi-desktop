@@ -7,6 +7,7 @@ import {
   ClipboardList,
   Copy,
   CornerUpLeft,
+  Loader2,
   RefreshCw,
   Search,
   X
@@ -306,19 +307,21 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
             <button
               className="icon-btn"
               onClick={() => void copyPatch()}
-              title={t('Copy the patch')}
-              aria-label={t('Copy the patch')}
+              title={t(copyingPatch ? 'Copying…' : 'Copy the patch')}
+              aria-label={t(copyingPatch ? 'Copying…' : 'Copy the patch')}
+              aria-busy={copyingPatch || undefined}
               disabled={!detail || copyingPatch}
             >
-              <ClipboardCopy size={13} />
+              {copyingPatch ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <ClipboardCopy size={13} />}
             </button>
             <button
               type="button"
               className="icon-btn"
               disabled={state === 'loading'}
+              aria-busy={state === 'loading' || undefined}
               onClick={() => void refresh()}
-              title={t('Refresh')}
-              aria-label={t('Refresh')}
+              title={t(state === 'loading' ? 'Refreshing…' : 'Refresh')}
+              aria-label={t(state === 'loading' ? 'Refreshing…' : 'Refresh')}
             >
               <RefreshCw size={13} className={state === 'loading' ? 'spin' : undefined} />
             </button>

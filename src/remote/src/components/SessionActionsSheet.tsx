@@ -124,7 +124,14 @@ export function SessionActionsSheet(): React.JSX.Element {
   }
 
   return (
-    <Sheet kind="session-actions" title={renaming ? '重命名对话' : '对话操作'} onClose={() => openSheet(null)}>
+    <Sheet
+      kind="session-actions"
+      title={renaming ? '重命名对话' : '对话操作'}
+      onClose={() => {
+        if (saving) return
+        openSheet(null)
+      }}
+    >
       {renaming ? (
         <form
           className="m-sheet__form"
@@ -142,13 +149,20 @@ export function SessionActionsSheet(): React.JSX.Element {
             value={name}
             maxLength={120}
             autoFocus
+            readOnly={saving}
+            aria-busy={saving || undefined}
             onChange={(event) => setName(event.target.value)}
           />
           <div className="m-sheet__confirm-actions">
-            <button type="button" className="m-sheet__action" onClick={() => setRenaming(false)}>
+            <button type="button" className="m-sheet__action" disabled={saving} onClick={() => setRenaming(false)}>
               取消
             </button>
-            <button type="submit" className="m-sheet__action m-sheet__action--primary" disabled={!canSave}>
+            <button
+              type="submit"
+              className="m-sheet__action m-sheet__action--primary"
+              disabled={!canSave}
+              aria-busy={saving || undefined}
+            >
               {saving ? '保存中…' : '保存'}
             </button>
           </div>
@@ -171,10 +185,12 @@ export function SessionActionsSheet(): React.JSX.Element {
             <button
               type="button"
               className="m-sheet__menu-button m-sheet__menu-button--danger"
+              disabled={conversation?.stopping}
+              aria-busy={conversation?.stopping || undefined}
               onClick={() => void stop()}
             >
               <Square size={14} aria-hidden="true" />
-              停止运行
+              {conversation?.stopping ? '正在停止…' : '停止运行'}
             </button>
           ) : null}
         </div>

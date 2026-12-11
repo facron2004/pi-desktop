@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, ChevronRight, Copy, Download, Search, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Copy, Download, Search, Upload, X } from 'lucide-react'
 import {
   ACCENT_PRESETS,
   CUSTOM_THEME_ID,
@@ -15,12 +15,15 @@ import {
   normalizeFontScale
 } from '@shared/font-scale'
 import { useT } from '../../lib/i18n'
+import { errorText } from '../../lib/ipc-error'
 import { useIsDark } from '../../lib/theme'
+import type { ThemeImportPatch } from '../../lib/theme-import'
 import { useAppStore } from '../../store/useAppStore'
 import { ColorField } from '../ColorPicker'
 import { Popover } from '../Popover'
 import { Switch } from '../Switch'
-import { SettingsGroup } from './SettingsShared'
+import { SettingsGroup, SettingsSelect, type SettingsSelectOption } from './SettingsShared'
+import { ThemeImportDialog } from './ThemeImportDialog'
 
 /** One preset's canvas with its accent sitting on it, as the menu draws it. */
 function ThemeSwatch({ bg, accent }: { bg: string; accent: string }) {
@@ -140,7 +143,13 @@ const POPULAR_FONT_FAMILIES = [
   'Inter'
 ]
 
-const ADVANCED_HIT_LABELS = ['Text size', 'Diff layout', 'Desktop notifications'] as const
+const ADVANCED_HIT_LABELS = [
+  'Text size',
+  'Diff layout',
+  'Terminal font size',
+  'Desktop notifications',
+  'Reduce motion'
+] as const
 
 export function AppearanceSettings({
   revealHit
@@ -152,6 +161,14 @@ export function AppearanceSettings({
   const isDark = useIsDark()
 
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  // The mode cards stay on the saved theme until the file answers. The pressed
+  // card says so, and another theme write waits so the two cannot overwrite.
+  const [pendingMode, setPendingMode] = useState<'system' | 'light' | 'dark' | null>(null)
+  const [resetting, setResetting] = useState(false)
+  // Text size, diff layout, the terminal size and the two switches share one
+  // write. The pressed control says so; another one waits.
+  const [savingKey, setSavingKey] = useState<string | null>(null)
 
   // Searching for a setting tucked inside Advanced must expand that section so
   // SettingsScreen's label lookup can scroll to and highlight the matched row.
@@ -351,7 +368,22 @@ export function AppearanceSettings({
     t
   ])
 
+  const terminalSizeOptions: SettingsSelectOption[] = [
+    { value: '', label: t('Follow app text size') },
+    ...[11, 12, 13, 14, 16, 18].map((size) => ({ value: String(size), label: `${size} px` }))
+  ]
+  if (
+    settings.terminalFontSize &&
+    !terminalSizeOptions.some((option) => option.value === String(settings.terminalFontSize))
+  ) {
+    terminalSizeOptions.push({
+      value: String(settings.terminalFontSize),
+      label: `${settings.terminalFontSize} px`
+    })
+  }
+
   const handleModeChange = (mode: 'system' | 'light' | 'dark') => {
+    if (pendingMode || resetting || savingKey) return
     const nextDark =
       mode === 'dark' ||
       (mode === 'system' &&
@@ -361,22 +393,20 @@ export function AppearanceSettings({
     // With no preset chosen, changing the mode must only change the mode:
     // writing the old ChatGPT colours here is what made the dialog lie.
     const preset = findThemePreset(settings.themePreset)
-    if (preset) {
-      const palette = presetPalette(preset, nextDark)
-      void updateSettings({
-        theme: mode,
-        accentColor: preset.accent,
-        customBg: palette.bg,
-        customFg: palette.fg
-      })
-    } else {
-      void updateSettings({ theme: mode })
-    }
+    const palette = preset ? presetPalette(preset, nextDark) : null
+    setPendingMode(mode)
+    void updateSettings(
+      preset && palette
+        ? { theme: mode, accentColor: preset.accent, customBg: palette.bg, customFg: palette.fg }
+        : { theme: mode }
+    )
+      .catch((error) => showToast(t(errorText(error)), 'error'))
+      .finally(() => setPendingMode((current) => (current === mode ? null : current)))
   }
 
   const handlePresetChange = (presetId: string) => {
     if (presetId === DEFAULT_THEME_ID) {
-      void updateSettings({
+      saveChoice('theme', {
         themePreset: undefined,
         accentColor: undefined,
         customBg: undefined,
@@ -385,13 +415,13 @@ export function AppearanceSettings({
       return
     }
     if (presetId === CUSTOM_THEME_ID) {
-      void updateSettings({ themePreset: CUSTOM_THEME_ID })
+      saveChoice('theme', { themePreset: CUSTOM_THEME_ID })
       return
     }
     const preset = findThemePreset(presetId)
     if (!preset) return
     const palette = presetPalette(preset, isDark)
-    void updateSettings({
+    saveChoice('theme', {
       themePreset: preset.id,
       accentColor: preset.accent,
       customBg: palette.bg,
@@ -399,7 +429,21 @@ export function AppearanceSettings({
     })
   }
 
+  const applyImportedTheme = async (patch: ThemeImportPatch): Promise<boolean> => {
+    try {
+      await updateSettings(patch)
+      setImportOpen(false)
+      showToast(t('Theme imported'))
+      return true
+    } catch (error) {
+      showToast(t(errorText(error)), 'error')
+      return false
+    }
+  }
+
   const handleResetDefaults = () => {
+    if (pendingMode || resetting || savingKey) return
+    setResetting(true)
     void updateSettings({
       theme: 'dark',
       themePreset: undefined,
@@ -411,7 +455,17 @@ export function AppearanceSettings({
       fontScale: 1,
       diffSplit: false
     })
-    showToast(t('Appearance reset to defaults'))
+      .then(() => showToast(t('Appearance reset to defaults')))
+      .catch((error) => showToast(t(errorText(error)), 'error'))
+      .finally(() => setResetting(false))
+  }
+
+  const saveChoice = (key: string, patch: Parameters<typeof updateSettings>[0]) => {
+    if (pendingMode || resetting || savingKey) return
+    setSavingKey(key)
+    void updateSettings(patch)
+      .catch((error) => showToast(t(errorText(error)), 'error'))
+      .finally(() => setSavingKey((current) => (current === key ? null : current)))
   }
 
   const copyThemeJson = async () => {
@@ -468,9 +522,11 @@ export function AppearanceSettings({
             className="appearance-mode-btn"
             data-active={settings.theme === 'system'}
             aria-pressed={settings.theme === 'system'}
+            aria-busy={pendingMode === 'system' || undefined}
+            disabled={pendingMode !== null || resetting || savingKey !== null}
             onClick={() => handleModeChange('system')}
-            title={t('System')}
-            aria-label={t('System')}
+            title={pendingMode === 'system' ? `${t('System')} · ${t('Updating…')}` : t('System')}
+            aria-label={pendingMode === 'system' ? `${t('System')} · ${t('Updating…')}` : t('System')}
           >
             <div className="mini-preview-system">
               <div className="mini-preview-system__left">
@@ -492,9 +548,11 @@ export function AppearanceSettings({
             className="appearance-mode-btn"
             data-active={settings.theme === 'light'}
             aria-pressed={settings.theme === 'light'}
+            aria-busy={pendingMode === 'light' || undefined}
+            disabled={pendingMode !== null || resetting || savingKey !== null}
             onClick={() => handleModeChange('light')}
-            title={t('Light')}
-            aria-label={t('Light')}
+            title={pendingMode === 'light' ? `${t('Light')} · ${t('Updating…')}` : t('Light')}
+            aria-label={pendingMode === 'light' ? `${t('Light')} · ${t('Updating…')}` : t('Light')}
           >
             <div className="mini-preview-light">
               <div className="mini-line mini-line--top-light" />
@@ -510,9 +568,11 @@ export function AppearanceSettings({
             className="appearance-mode-btn"
             data-active={settings.theme === 'dark'}
             aria-pressed={settings.theme === 'dark'}
+            aria-busy={pendingMode === 'dark' || undefined}
+            disabled={pendingMode !== null || resetting || savingKey !== null}
             onClick={() => handleModeChange('dark')}
-            title={t('Dark')}
-            aria-label={t('Dark')}
+            title={pendingMode === 'dark' ? `${t('Dark')} · ${t('Updating…')}` : t('Dark')}
+            aria-label={pendingMode === 'dark' ? `${t('Dark')} · ${t('Updating…')}` : t('Dark')}
           >
             <div className="mini-preview-dark">
               <div className="mini-line mini-line--top-dark" />
@@ -530,6 +590,15 @@ export function AppearanceSettings({
         <div className="appearance-row">
           <div className="appearance-row__label">{t('Theme')}</div>
           <div className="appearance-row__right">
+            <button
+              type="button"
+              className="appearance-action-btn"
+              title={t('Import theme')}
+              aria-label={t('Import theme')}
+              onClick={() => setImportOpen(true)}
+            >
+              <Upload size={14} />
+            </button>
             <button
               type="button"
               className="appearance-action-btn"
@@ -556,10 +625,16 @@ export function AppearanceSettings({
                 <button
                   type="button"
                   className="appearance-select-pill"
-                  aria-label={t('Theme')}
+                  aria-label={
+                    pendingMode || savingKey === 'theme'
+                      ? `${t('Theme')} · ${t('Updating…')}`
+                      : t('Theme')
+                  }
                   aria-haspopup="listbox"
                   aria-expanded={open}
-                  onClick={toggle}
+                  aria-busy={pendingMode !== null || savingKey === 'theme' || undefined}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
+                  onClick={() => { if (!pendingMode && !resetting && !savingKey) toggle() }}
                 >
                   <ThemeSwatch bg={effectiveBg} accent={effectiveAccent} />
                   <span>{themeLabel}</span>
@@ -608,10 +683,18 @@ export function AppearanceSettings({
                 <button
                   type="button"
                   className="appearance-select-pill"
-                  aria-label={t('Accent color')}
+                  aria-label={
+                    savingKey === 'accent'
+                      ? `${t('Accent color')} · ${t('Updating…')}`
+                      : t('Accent color')
+                  }
                   aria-haspopup="listbox"
                   aria-expanded={open}
-                  onClick={toggle}
+                  aria-busy={savingKey === 'accent' || undefined}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
+                  onClick={() => {
+                    if (!pendingMode && !resetting && !savingKey) toggle()
+                  }}
                 >
                   <AccentSwatch color={effectiveAccent} />
                   <span>{accentLabel}</span>
@@ -634,7 +717,7 @@ export function AppearanceSettings({
                         swatch={<AccentSwatch color={isCustomRow ? effectiveAccent : preset.value} />}
                         onPick={() => {
                           if (!isCustomRow) {
-                            void updateSettings({
+                            saveChoice('accent', {
                               accentColor: preset.value,
                               themePreset: CUSTOM_THEME_ID
                             })
@@ -651,6 +734,7 @@ export function AppearanceSettings({
               label={t('Accent color')}
               value={effectiveAccent}
               onChange={(hex) => {
+                if (pendingMode || resetting || savingKey) return
                 void updateSettings({ accentColor: hex, themePreset: 'custom' })
               }}
             />
@@ -665,6 +749,7 @@ export function AppearanceSettings({
               label={t('Background')}
               value={effectiveBg}
               onChange={(hex) => {
+                if (pendingMode || resetting || savingKey) return
                 void updateSettings({ customBg: hex, themePreset: 'custom' })
               }}
             />
@@ -679,6 +764,7 @@ export function AppearanceSettings({
               label={t('Foreground')}
               value={effectiveFg}
               onChange={(hex) => {
+                if (pendingMode || resetting || savingKey) return
                 void updateSettings({ customFg: hex, themePreset: 'custom' })
               }}
             />
@@ -697,10 +783,14 @@ export function AppearanceSettings({
                 <button
                   type="button"
                   className="appearance-select-pill"
-                  aria-label={t('Tone')}
+                  aria-label={savingKey === 'tone' ? `${t('Tone')} · ${t('Updating…')}` : t('Tone')}
                   aria-haspopup="listbox"
                   aria-expanded={open}
-                  onClick={toggle}
+                  aria-busy={savingKey === 'tone' || undefined}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
+                  onClick={() => {
+                    if (!pendingMode && !resetting && !savingKey) toggle()
+                  }}
                 >
                   <span>{t(matchedTone?.label ?? 'Default')}</span>
                   <ChevronDown size={13} className="appearance-select-pill__chevron" />
@@ -715,7 +805,7 @@ export function AppearanceSettings({
                       label={t(tone.label)}
                       selected={tone.id === toneValue}
                       onPick={() => {
-                        void updateSettings({ themeTone: tone.id })
+                        saveChoice('tone', { themeTone: tone.id })
                         close()
                       }}
                     />
@@ -738,10 +828,13 @@ export function AppearanceSettings({
                 <button
                   type="button"
                   className="appearance-select-pill"
-                  aria-label={t('Font')}
+                  aria-label={savingKey === 'font' ? `${t('Font')} · ${t('Updating…')}` : t('Font')}
                   aria-haspopup="listbox"
                   aria-expanded={open}
+                  aria-busy={savingKey === 'font' || undefined}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
                   onClick={(event) => {
+                    if (pendingMode || resetting || savingKey) return
                     if (!open) setFontQuery('')
                     toggle(event)
                   }}
@@ -795,7 +888,7 @@ export function AppearanceSettings({
                           }
                           if (event.key === 'Enter' && fontChoices.length > 0) {
                             event.preventDefault()
-                            void updateSettings({ fontFamily: fontChoices[0].value })
+                            saveChoice('font', { fontFamily: fontChoices[0].value })
                             close()
                           }
                         }}
@@ -872,7 +965,7 @@ export function AppearanceSettings({
                                 className="popover__item font-menu__item"
                                 data-selected={selected}
                                 onClick={() => {
-                                  void updateSettings({ fontFamily: choice.value })
+                                  saveChoice('font', { fontFamily: choice.value })
                                   close()
                                 }}
                               >
@@ -906,9 +999,11 @@ export function AppearanceSettings({
         <button
           type="button"
           className="appearance-text-btn appearance-text-btn--reset"
+          disabled={resetting || pendingMode !== null || savingKey !== null}
+          aria-busy={resetting || undefined}
           onClick={handleResetDefaults}
         >
-          {t('Reset to default settings')}
+          {t(resetting ? 'Resetting…' : 'Reset to default settings')}
         </button>
       </div>
 
@@ -927,15 +1022,18 @@ export function AppearanceSettings({
                   Math.abs(
                     normalizeFontScale(settings.fontScale) - option.value
                   ) < 0.001
+                const writing = savingKey === `scale:${option.value}`
                 return (
                   <button
                     key={option.label}
                     data-size={option.data}
                     aria-pressed={active}
                     data-active={active}
-                    onClick={() => void updateSettings({ fontScale: option.value })}
+                    aria-busy={writing || undefined}
+                    disabled={pendingMode !== null || resetting || savingKey !== null}
+                    onClick={() => saveChoice(`scale:${option.value}`, { fontScale: option.value })}
                   >
-                    {t(option.label)}
+                    {writing ? `${t(option.label)} · ${t('Updating…')}` : t(option.label)}
                   </button>
                 )
               })}
@@ -947,17 +1045,45 @@ export function AppearanceSettings({
               <button
                 aria-pressed={!settings.diffSplit}
                 data-active={!settings.diffSplit}
-                onClick={() => void updateSettings({ diffSplit: false })}
+                aria-busy={savingKey === 'diff:unified' || undefined}
+                disabled={pendingMode !== null || resetting || savingKey !== null}
+                onClick={() => saveChoice('diff:unified', { diffSplit: false })}
               >
-                {t('Unified')}
+                {savingKey === 'diff:unified' ? `${t('Unified')} · ${t('Updating…')}` : t('Unified')}
               </button>
               <button
                 aria-pressed={settings.diffSplit === true}
                 data-active={settings.diffSplit === true}
-                onClick={() => void updateSettings({ diffSplit: true })}
+                aria-busy={savingKey === 'diff:split' || undefined}
+                disabled={pendingMode !== null || resetting || savingKey !== null}
+                onClick={() => saveChoice('diff:split', { diffSplit: true })}
               >
-                {t('Side by side')}
+                {savingKey === 'diff:split' ? `${t('Side by side')} · ${t('Updating…')}` : t('Side by side')}
               </button>
+            </div>
+          </SettingsGroup>
+
+          <SettingsGroup title={t('Terminal')}>
+            <div className="settings-item-row settings-item-row--fixed-control">
+              <div className="settings-item-row__info">
+                <span className="settings-item-row__title">{t('Terminal font size')}</span>
+                <span className="settings-item-row__desc">
+                  {savingKey === 'terminal'
+                    ? t('Updating…')
+                    : t('The terminal’s text size. Follow app text size keeps it in step with the appearance scale.')}
+                </span>
+              </div>
+              <SettingsSelect
+                label={savingKey === 'terminal' ? `${t('Terminal font size')} · ${t('Updating…')}` : t('Terminal font size')}
+                value={settings.terminalFontSize ? String(settings.terminalFontSize) : ''}
+                options={terminalSizeOptions}
+                busy={savingKey === 'terminal'}
+                disabled={pendingMode !== null || resetting || savingKey !== null}
+                onChange={(value) =>
+                  saveChoice('terminal', { terminalFontSize: value ? Number(value) : undefined })
+                }
+                menuWidth={200}
+              />
             </div>
           </SettingsGroup>
 
@@ -966,19 +1092,58 @@ export function AppearanceSettings({
               <div className="settings-item-row__info">
                 <span className="settings-item-row__title">{t('Desktop notifications')}</span>
                 <span className="settings-item-row__desc">
-                  {t(
-                    'Notify when Pi finishes a turn or needs confirmation while the window is in the background.'
-                  )}
+                  {savingKey === 'notifications'
+                    ? t('Updating…')
+                    : t(
+                        'Notify when Pi finishes a turn or needs confirmation while the window is in the background.'
+                      )}
                 </span>
               </div>
               <Switch
                 checked={settings.desktopNotifications !== false}
-                onChange={(value) => void updateSettings({ desktopNotifications: value })}
-                label={t('Desktop notifications')}
+                busy={savingKey === 'notifications'}
+                disabled={pendingMode !== null || resetting || savingKey !== null}
+                onChange={(value) => saveChoice('notifications', { desktopNotifications: value })}
+                label={
+                  savingKey === 'notifications'
+                    ? `${t('Desktop notifications')} · ${t('Updating…')}`
+                    : t('Desktop notifications')
+                }
+              />
+            </div>
+          </SettingsGroup>
+
+          <SettingsGroup title={t('Motion')}>
+            <div className="settings-item-row">
+              <div className="settings-item-row__info">
+                <span className="settings-item-row__title">{t('Reduce motion')}</span>
+                <span className="settings-item-row__desc">
+                  {savingKey === 'motion'
+                    ? t('Updating…')
+                    : t('Keep animations and smooth scrolling still. Off follows the system preference.')}
+                </span>
+              </div>
+              <Switch
+                checked={settings.reduceMotion === true}
+                busy={savingKey === 'motion'}
+                disabled={pendingMode !== null || resetting || savingKey !== null}
+                onChange={(value) => saveChoice('motion', { reduceMotion: value })}
+                label={
+                  savingKey === 'motion'
+                    ? `${t('Reduce motion')} · ${t('Updating…')}`
+                    : t('Reduce motion')
+                }
               />
             </div>
           </SettingsGroup>
         </div>
+      ) : null}
+
+      {importOpen ? (
+        <ThemeImportDialog
+          onCancel={() => setImportOpen(false)}
+          onApply={applyImportedTheme}
+        />
       ) : null}
     </div>
   )

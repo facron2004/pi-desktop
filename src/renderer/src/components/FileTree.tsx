@@ -703,8 +703,9 @@ const TreeLevel = memo(function TreeLevel({
   if (!listing) {
     if (loading.has(dir)) {
       return (
-        <div className="tree__loading" style={{ paddingLeft: depth * INDENT + 18 }}>
-          <Loader2 size={12} className="spin" />
+        <div className="tree__loading" role="status" style={{ paddingLeft: depth * INDENT + 18 }}>
+          <Loader2 size={12} className="spin" aria-hidden="true" />
+          <span>{t('Loading…')}</span>
         </div>
       )
     }

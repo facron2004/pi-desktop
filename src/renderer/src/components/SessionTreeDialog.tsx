@@ -39,6 +39,7 @@ interface SessionTreeRowProps {
   row: TreeRow
   isFlashing: boolean
   isForking: boolean
+  forkingThis: boolean
   t: (text: string) => string
   onToggle: (id: string) => void
   onFork: (row: TreeRow) => void
@@ -50,6 +51,7 @@ const SessionTreeRow = memo(function SessionTreeRow({
   row,
   isFlashing,
   isForking,
+  forkingThis,
   t,
   onToggle,
   onFork,
@@ -99,8 +101,9 @@ const SessionTreeRow = memo(function SessionTreeRow({
         <span className="session-tree__actions">
           <button
             className="icon-btn"
-            title={t('Fork from this prompt')}
-            aria-label={t('Fork from this prompt')}
+            title={t(forkingThis ? 'Forking…' : 'Fork from this prompt')}
+            aria-label={t(forkingThis ? 'Forking…' : 'Fork from this prompt')}
+            aria-busy={forkingThis || undefined}
             disabled={isForking}
             onClick={() => onFork(row)}
           >
@@ -501,9 +504,10 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
             type="button"
             className="icon-btn"
             disabled={state.status === 'loading' || busyForking}
+            aria-busy={state.status === 'loading' || undefined}
             onClick={() => void load()}
-            title={t('Refresh the session tree')}
-            aria-label={t('Refresh the session tree')}
+            title={t(state.status === 'loading' ? 'Refreshing…' : 'Refresh the session tree')}
+            aria-label={t(state.status === 'loading' ? 'Refreshing…' : 'Refresh the session tree')}
           >
             <RefreshCw size={13} className={state.status === 'loading' ? 'spin' : undefined} />
           </button>
@@ -561,6 +565,7 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
                   row={row}
                   isFlashing={flash?.id === row.id}
                   isForking={busyForking}
+                  forkingThis={forking === row.id}
                   t={t}
                   onToggle={toggle}
                   onFork={fork}

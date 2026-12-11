@@ -195,7 +195,7 @@ test('Item 5 — git.ts sets GIT_TERMINAL_PROMPT=0 and ReviewView surfaces git.e
   assert.match(gitSource, /GIT_TERMINAL_PROMPT:\s*'0'/)
 
   const reviewSource = readSource('src/renderer/src/components/ReviewView.tsx')
-  assert.match(reviewSource, /!git\.isRepo \? \(\s*git\.error \? \([\s\S]{0,360}?t\(git\.error\)[\s\S]{0,240}?t\('Try again'\)/)
+  assert.match(reviewSource, /!git\.isRepo \? \(\s*git\.error \? \([\s\S]{0,360}?t\(git\.error\)[\s\S]{0,400}?t\(refreshing \? 'Retrying…' : 'Try again'\)/)
   assert.match(reviewSource, /This folder is not a git repository\./)
 })
 

@@ -5,6 +5,8 @@ import { lstat, mkdtemp, open, readFile, readlink, realpath, rm, stat, writeFile
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { applyPatch as applyTextPatch, createTwoFilesPatch, diffLines, OMIT_HEADERS } from 'diff'
+import { TURN_UNDO_FILE_BYTES, TURN_UNDO_TOTAL_BYTES, type TurnUndoEdit, type TurnUndoFile, type TurnUndoPreview } from '@shared/turn-undo'
 import type {
   GitBranch,
   GitBranches,
@@ -1989,7 +1991,8 @@ function cleanBranch(value: string): string | null {
 export async function applyPatch(
   root: string,
   patch: string,
-  reverse = false
+  reverse = false,
+  stillCurrent?: () => Promise<boolean>
 ): Promise<GitCommitResult> {
   if (!root) return { ok: false, error: 'No project is open.' }
   if (Buffer.byteLength(patch, 'utf8') > MAX_PATCH_BYTES) {
@@ -2008,9 +2011,11 @@ export async function applyPatch(
       // context line are part of the patch, even though the prefix check used
       // a trimmed copy.
       await writeFile(file, patch.endsWith('\n') ? patch : `${patch}\n`, 'utf8')
-      const args = ['apply', '--whitespace=nowarn']
+      const args = stillCurrent ? ['-c', 'apply.ignoreWhitespace=no'] : []
+      args.push('apply', '--whitespace=nowarn')
       if (reverse) args.push('--reverse')
       args.push(file)
+      if (stillCurrent && !await stillCurrent()) return { ok: false }
       const result = await git(root, args, COMMIT_TIMEOUT_MS)
       if (result.code !== 0) {
         return {
@@ -2027,6 +2032,177 @@ export async function applyPatch(
       }
     }
   })
+}
+
+function recordedUndoEdits(input: unknown): TurnUndoEdit[] | undefined {
+  if (!Array.isArray(input) || input.length === 0 || input.length > 256) return
+  let bytes = 0
+  for (const entry of input) {
+    if (!entry || typeof entry.path !== 'string' || !path.isAbsolute(entry.path) || entry.path.length > 4096 ||
+        (entry.before !== null && typeof entry.before !== 'string') || typeof entry.after !== 'string' ||
+        (entry.editPatch !== undefined && typeof entry.editPatch !== 'string')) return
+    for (const value of [entry.before, entry.after, entry.editPatch]) {
+      if (typeof value !== 'string') continue
+      const size = Buffer.byteLength(value)
+      if (size > TURN_UNDO_FILE_BYTES || value.includes('\0')) return
+      bytes += size
+    }
+  }
+  if (bytes <= 2 * TURN_UNDO_TOTAL_BYTES) return input
+}
+
+function matchesRecordedEdit(edit: TurnUndoEdit): boolean {
+  if (edit.editPatch === undefined) return true
+  if (edit.before === null) return false
+  const normalize = (value: string) => value.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  try {
+    return (edit.before.startsWith('\uFEFF') === edit.after.startsWith('\uFEFF')) &&
+      applyTextPatch(normalize(edit.before), edit.editPatch, { autoConvertLineEndings: false }) === normalize(edit.after)
+  } catch {
+    return false
+  }
+}
+
+async function readUndoFile(root: string, relative: string): Promise<{ text: string; mode: number } | undefined> {
+  const file = path.join(root, relative)
+  const resolved = await realpath(file).catch(() => '')
+  if (!resolved || path.relative(file, resolved) !== '') return
+  const result = await readWorktreeFile(root, relative, TURN_UNDO_FILE_BYTES)
+  if (!result?.buffer || result.mode === 0o120000 || result.buffer.includes(0)) return
+  const text = result.buffer.toString('utf8')
+  if (Buffer.from(text).equals(result.buffer)) return { text, mode: result.mode }
+}
+
+interface UndoSpan {
+  start: number
+  end: number
+  text: string
+}
+
+function undoSpans(base: string, target: string): UndoSpan[] | undefined {
+  const parts = diffLines(base, target, { timeout: 250 })
+  if (!parts) return
+  const changes: UndoSpan[] = []
+  let offset = 0
+  let change: UndoSpan | undefined
+  for (const part of parts) {
+    if (!part.added && !part.removed) {
+      change = undefined
+      offset += part.value.length
+      continue
+    }
+    if (!change) {
+      change = { start: offset, end: offset, text: '' }
+      changes.push(change)
+    }
+    if (part.added) change.text += part.value
+    else change.end = offset += part.value.length
+  }
+  return changes
+}
+
+/** Apply the inverse and the user's delta in the coordinate space of Pi's result. */
+function mergeUndo(base: string, current: string, before: string): string | undefined {
+  if (current === base) return before
+  if (current === before) return current
+  const inverse = undoSpans(base, before)
+  const later = undoSpans(base, current)
+  if (!inverse || !later) return
+  const spans = [...inverse, ...later].sort((a, b) => a.start - b.start || a.end - b.end)
+  const merged: string[] = []
+  let prior: UndoSpan | undefined
+  for (const span of spans) {
+    if (prior && span.start === prior.start && span.end === prior.end && span.text === prior.text) continue
+    if (prior && (span.start < prior.end || span.start === prior.start)) return
+    merged.push(base.slice(prior?.end ?? 0, span.start), span.text)
+    prior = span
+  }
+  merged.push(base.slice(prior?.end ?? 0))
+  return merged.join('')
+}
+
+function turnUndoPatch(file: TurnUndoFile, mode: number): string | undefined {
+  const left = JSON.stringify(`a/${file.path}`)
+  const right = JSON.stringify(`b/${file.path}`)
+  const header = `diff --git ${left} ${right}\n`
+  const deletion = file.restored === null
+  const modeLine = deletion ? `deleted file mode ${mode.toString(8)}\n` : ''
+  if (deletion && file.current === '') return header + modeLine
+  const body = createTwoFilesPatch('', '', file.current, file.restored ?? '',
+    undefined, undefined, { context: Infinity, headerOptions: OMIT_HEADERS, timeout: 250 })
+  if (body) return `${header}${modeLine}--- ${left}\n+++ ${deletion ? '/dev/null' : right}\n${body}`
+}
+
+/** Preview or apply the inverse of the recorded edits as one working-tree patch. */
+export async function undoTurnFiles(
+  root: string,
+  workspace: string,
+  input: unknown,
+  revision?: string
+): Promise<TurnUndoPreview> {
+  const unavailable = (paths: string[] = []): TurnUndoPreview => ({ ok: false, reason: 'unavailable', paths })
+  const edits = recordedUndoEdits(input)
+  if (!edits) return unavailable()
+  const [realRoot, realWorkspace] = await Promise.all([realpath(root), realpath(workspace)])
+  const byFile = new Map<string, TurnUndoEdit>()
+  for (const edit of edits) {
+    const file = path.resolve(edit.path)
+    const relative = path.relative(realRoot, file).split(path.sep).join('/')
+    if (!relative || !pathContains(realRoot, file) || !pathContains(realWorkspace, file) ||
+        /[\x00-\x1f\x7f:\\]/.test(relative) || relative.split('/').some(part => part.toLowerCase() === '.git')) {
+      return unavailable([edit.path])
+    }
+    if (!matchesRecordedEdit(edit)) return unavailable([relative])
+    const key = process.platform === 'win32' ? relative.toLowerCase() : relative
+    const previous = byFile.get(key)
+    if (previous && previous.after !== edit.before) return unavailable([relative])
+    byFile.set(key, previous ? { ...previous, after: edit.after } : { ...edit, path: relative })
+  }
+
+  const conflicts: string[] = []
+  const files: TurnUndoFile[] = []
+  const currentFiles: { path: string; text: string; mode: number }[] = []
+  const patches: string[] = []
+  for (const edit of byFile.values()) {
+    if (edit.before === edit.after) continue
+    const current = await readUndoFile(realRoot, edit.path)
+    if (!current || (edit.before === null && current.text !== edit.after)) {
+      conflicts.push(edit.path)
+      continue
+    }
+    currentFiles.push({ path: edit.path, ...current })
+    const restored = edit.before === null ? null : mergeUndo(edit.after, current.text, edit.before)
+    if (restored === undefined) {
+      conflicts.push(edit.path)
+      continue
+    }
+    if (restored === current.text) continue
+    const file = { path: edit.path, current: current.text, restored }
+    const patch = turnUndoPatch(file, current.mode)
+    if (!patch) return unavailable([file.path])
+    patches.push(patch)
+    files.push(file)
+  }
+  if (conflicts.length) return { ok: false, reason: 'conflict', paths: conflicts }
+  const patch = patches.join('')
+  if (Buffer.byteLength(patch) > MAX_PATCH_BYTES) return unavailable()
+
+  const version = createHash('sha256').update(JSON.stringify([realRoot, currentFiles, patch])).digest('hex')
+  if (revision !== undefined) {
+    const stale: TurnUndoPreview = { ok: false, reason: 'stale', paths: [] }
+    if (revision !== version) return stale
+    if (patch) {
+      const result = await applyPatch(realRoot, patch, false, async () => {
+        for (const file of currentFiles) {
+          const current = await readUndoFile(realRoot, file.path)
+          if (current?.text !== file.text || current.mode !== file.mode) return false
+        }
+        return true
+      })
+      if (!result.ok) return { ...stale, error: result.error }
+    }
+  }
+  return { ok: true, revision: version, changes: files }
 }
 
 /** Local branches and worktrees of the open repository. */

@@ -54,7 +54,9 @@ export function ModelSelect({
   groups,
   emptyLabel,
   onChange,
-  className
+  className,
+  disabled = false,
+  busy = false
 }: {
   label: string
   value: string
@@ -62,6 +64,8 @@ export function ModelSelect({
   emptyLabel?: string
   onChange: (spec: string) => void
   className?: string
+  disabled?: boolean
+  busy?: boolean
 }) {
   const t = useT()
   // A saved pair the catalog no longer offers still has to appear in the
@@ -91,6 +95,8 @@ export function ModelSelect({
       }}
       menuWidth={300}
       className={className}
+      disabled={disabled}
+      busy={busy}
     />
   )
 }

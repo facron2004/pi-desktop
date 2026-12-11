@@ -193,7 +193,13 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
         {running ? (
           <div className="m-conv__running" data-running>
             <span className="m-dot m-dot--live" aria-hidden="true" />
-            <span>{conversation?.dialog ? '等待你的回答' : 'Pi 正在工作'}</span>
+            <span>
+              {conversation?.dialog
+                ? conversation.answeringDialog
+                  ? '正在发送回答…'
+                  : '等待你的回答'
+                : 'Pi 正在工作'}
+            </span>
           </div>
         ) : null}
 

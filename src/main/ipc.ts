@@ -106,6 +106,7 @@ import { readTraceHint } from './pi/trace'
 import type { SessionSupervisor } from './pi/supervisor'
 import { describeRunCompletion, showDesktopNotification } from './desktop-notification'
 import { readMcpConfig, removeMcpServer, setMcpServerEnabled } from './mcp'
+import { hooksFilePath, readHooksFile, writeHooksFile } from './hooks'
 import {
   createResource,
   installGitRepository,
@@ -127,6 +128,7 @@ import { nativeAppIcons } from './native-icons'
 import {
   addWorktree,
   applyPatch,
+  undoTurnFiles,
   commitWorkingTree,
   createBranch,
   readBranches,
@@ -152,9 +154,15 @@ import {
   pullBranch
 } from './git'
 import { SettingsStore } from './settings'
-import { isPathWithin, openWorkspaceFile, resolveWorkspaceLocation, resolveWorkspacePath } from './workspace-files'
+import {
+  isPathWithin,
+  openExternalFile,
+  openWorkspaceFile,
+  resolveWorkspaceLocation,
+  resolveWorkspacePath
+} from './workspace-files'
 
-export { openWorkspaceFile, resolveWorkspacePath }
+export { openExternalFile, openWorkspaceFile, resolveWorkspacePath }
 import {
   configureSessionIndexSnapshot,
   configureUsageIndex,
@@ -183,6 +191,8 @@ import { launchEditor } from './editor-launch'
 import { registerProviderIpc } from './providers/ipc'
 import { TerminalManager } from './terminal'
 import type { ScheduledTaskService } from './scheduled-tasks'
+import type { ProjectCheckService } from './project-checks'
+import type { ProjectCheck } from '@shared/project-checks'
 import type { SideChatBindingService } from './side-chats'
 import type { MainConversationMirror } from './pi/main-mirror'
 import type { SideChatBridgeServer } from './pi/side-chat-bridge'
@@ -197,6 +207,7 @@ export interface IpcContext {
   remote: RemoteAccessService
   remoteReady: Promise<void>
   scheduledTasks: ScheduledTaskService
+  projectChecks?: ProjectCheckService
   imChannels?: ImChannelService
   sideChatBindings?: SideChatBindingService
   mainMirror?: MainConversationMirror
@@ -673,9 +684,62 @@ export async function readImageDataUrl(
   }
 }
 
+/**
+ * The file the Files page shows, read from the handle it was opened with.
+ *
+ * The workspace is the normal answer. A path that belongs to another
+ * registered project is read through the same verified gate, as pictures are
+ * (`readImageDataUrl`), so a conversation opened from a nested project still
+ * shows the files it names. A path outside every registered project is still a
+ * file the reader asked to see — Pi writes extensions under the user's home and
+ * helper files under the app's data folder — so it is read bounded from its own
+ * handle. The gate's refusals *inside* a project (a hard link, a link that
+ * escapes it) are never retried through that door: containment is what those
+ * paths were judged under.
+ */
+export async function readFileForViewer(
+  context: IpcContext,
+  file: string
+): Promise<FileContent | null> {
+  const root = workspaceRoot(context)
+  let opened = await openWorkspaceFile(root, file)
+  if (!opened && typeof file === 'string' && path.isAbsolute(file)) {
+    const absolute = path.resolve(file)
+    const projects = (context.settings.get().workspaces ?? []).filter((workspace) => workspace.path)
+    if (projects.some((workspace) => isPathWithin(workspace.path, absolute))) {
+      // A registered project the active read did not cover: same rules.
+      for (const workspace of projects) {
+        if (workspace.path === root) continue
+        opened = await openWorkspaceFile(workspace.path, absolute)
+        if (opened) break
+      }
+    } else {
+      opened = await openExternalFile(absolute)
+    }
+  }
+  if (!opened) return null
+  try {
+    const result = await readBoundedHandle(opened.handle, MAX_FILE_BYTES)
+    if (!result) return null
+    return {
+      path: opened.target,
+      content: result.content,
+      truncated: result.truncated,
+      size: result.size,
+      language: languageForFilePath(opened.target) || 'text'
+    }
+  } finally {
+    await opened.handle.close().catch(() => {})
+  }
+}
+
 function workspaceName(dir: string): string {
   const base = path.basename(dir)
   return base || dir
+}
+
+function createWorkspace(dir: string): Workspace {
+  return { id: randomUUID(), path: dir, name: workspaceName(dir), lastOpenedAt: Date.now() }
 }
 
 function workspacePathKey(value: string): string {
@@ -1899,6 +1963,53 @@ export function registerIpc(context: IpcContext): void {
     await settings.waitForLock?.()
   }
 
+  const checkWorkspace = (id: unknown, expectedRoot: unknown): Workspace => {
+    const workspace = settings.get().workspaces.find(item => item.id === id)
+    if (!workspace || typeof expectedRoot !== 'string' || !path.isAbsolute(expectedRoot) ||
+        workspacePathKey(workspace.path) !== workspacePathKey(expectedRoot)) {
+      throw new Error('The project folder changed before the check could start.')
+    }
+    return workspace
+  }
+
+  ipcMain.handle('projectChecks:list', (_event, id: unknown, root: unknown) =>
+    context.projectChecks?.snapshot(checkWorkspace(id, root)) ?? { results: {} }
+  )
+  ipcMain.handle('projectChecks:log', (_event, id: unknown, root: unknown, checkId: unknown, runId?: unknown) => {
+    const workspace = checkWorkspace(id, root)
+    const check = workspace.checks?.find(item => item.id === checkId)
+    if (!check || (runId !== undefined && typeof runId !== 'string')) return null
+    return context.projectChecks?.log(workspace, check, runId) ?? null
+  })
+  ipcMain.handle('projectChecks:stop', (_event, id: unknown, root: unknown, checkId: unknown, runId: unknown) => {
+    const workspace = checkWorkspace(id, root)
+    const check = workspace.checks?.find(item => item.id === checkId)
+    if (check) context.projectChecks?.stop(workspace, check, runId)
+  })
+  ipcMain.handle('projectChecks:stopAll', (_event, id: unknown, root: unknown, runId: unknown) => {
+    context.projectChecks?.stopAll(checkWorkspace(id, root), runId)
+  })
+  const runProjectChecks = async (id: unknown, root: unknown, request: { checkId: unknown } | { all: true }) => {
+    const workspace = checkWorkspace(id, root)
+    const service = context.projectChecks
+    if (!service) throw new Error('This project check is unavailable.')
+    const withLock = (action: () => Promise<void>) => supervisor.withCwdLock(workspace.path, action)
+    const verify = (check: ProjectCheck) => {
+      const current = checkWorkspace(id, root).checks?.find(item => item.id === check.id)
+      if (current?.command !== check.command) throw new Error('This check changed before it could start.')
+    }
+    if ('all' in request) return service.runAll(workspace, withLock, verify)
+    const check = workspace.checks?.find(item => item.id === request.checkId)
+    if (!check) throw new Error('This project check is unavailable.')
+    return service.run(workspace, check, withLock, verify)
+  }
+  ipcMain.handle('projectChecks:run', (_event, id: unknown, root: unknown, checkId: unknown) =>
+    runProjectChecks(id, root, { checkId })
+  )
+  ipcMain.handle('projectChecks:runAll', (_event, id: unknown, root: unknown) =>
+    runProjectChecks(id, root, { all: true })
+  )
+
   ipcMain.handle('settings:get', (): AppSettings => settings.get())
 
   ipcMain.handle('settings:patch', async (_event, patch: Partial<AppSettings>, baseline?: SettingsPatchBaseline): Promise<AppSettings> => {
@@ -2001,12 +2112,7 @@ export function registerIpc(context: IpcContext): void {
           (item) => workspacePathKey(item.path) === workspacePathKey(dir)
         )
         if (existing) return existing
-        const workspace: Workspace = {
-          id: randomUUID(),
-          path: dir,
-          name: workspaceName(dir),
-          lastOpenedAt: Date.now()
-        }
+        const workspace = createWorkspace(dir)
         const next = settings.addWorkspace(workspace)
         return next.workspaces.find((item) => workspacePathKey(item.path) === workspacePathKey(dir)) ?? workspace
       })
@@ -2071,12 +2177,7 @@ export function registerIpc(context: IpcContext): void {
           (item) => workspacePathKey(item.path) === key
         )
         if (existing) return { workspace: existing, settings: current }
-        const workspace: Workspace = {
-          id: randomUUID(),
-          path: dir,
-          name: workspaceName(dir),
-          lastOpenedAt: Date.now()
-        }
+        const workspace = createWorkspace(dir)
         // The renderer commits the selection only while the switch still owns the view.
         const next = settings.addWorkspace(workspace, false)
         const saved = next.workspaces.find((item) => workspacePathKey(item.path) === key) ?? workspace
@@ -2452,6 +2553,16 @@ export function registerIpc(context: IpcContext): void {
     gitWrite(context, root => applyPatch(root, patch, reverse === true), expectedRoot)
   )
 
+  ipcMain.handle('git:undoTurn', async (_event, edits: unknown, expectedRoot: unknown, revision?: unknown) => {
+    if (typeof expectedRoot !== 'string' || (revision !== undefined &&
+        (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)))) {
+      return { ok: false, reason: 'unavailable', paths: [] }
+    }
+    const result = await gitWrite(context, root => undoTurnFiles(root, expectedRoot, edits, revision), expectedRoot)
+    if ('revision' in result || 'reason' in result) return result
+    return { ok: false, reason: 'unavailable', paths: [], error: result.error }
+  })
+
   ipcMain.handle('git:branches', (_event, expectedRoot?: unknown) =>
     readBranches(gitWorkspaceRoot(context, expectedRoot))
   )
@@ -2467,7 +2578,29 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(
     'git:addWorktree',
     (_event, worktreePath: string, branch: string, create: boolean, expectedRoot: unknown) =>
-      gitWrite(context, root => addWorktree(root, worktreePath, branch, create !== false), expectedRoot)
+      gitWrite(context, async root => {
+        const source = settings.get().workspaces.find(item => typeof expectedRoot === 'string' &&
+          workspacePathKey(item.path) === workspacePathKey(expectedRoot))
+        const result = await addWorktree(root, worktreePath, branch, create !== false)
+        if (!result.ok || !result.path || !source?.checks?.length) return result
+
+        const target = result.path
+        try {
+          const [sourceFolder, gitFolder] = await Promise.all([realpath(source.path), realpath(root)])
+          if (workspacePathKey(sourceFolder) !== workspacePathKey(gitFolder)) {
+            return { ...result, warning: 'The worktree opens at the repository root. Checks for the project subfolder were not copied.' }
+          }
+          await waitForSettingsLock()
+          await serializeWorkspaceMutation(target, () => {
+            const checks = settings.get().workspaces.find(item => item.id === source.id &&
+              workspacePathKey(item.path) === workspacePathKey(source.path))?.checks
+            if (checks?.length) settings.addWorkspace({ ...createWorkspace(target), checks }, false)
+          })
+        } catch {
+          return { ...result, warning: 'The worktree was created, but its project checks could not be copied.' }
+        }
+        return result
+      }, expectedRoot)
   )
 
   ipcMain.handle('git:removeWorktree', async (_event, worktreePath: unknown, expectedRoot: unknown): Promise<GitRemoveWorktreeResult> => {
@@ -2577,24 +2710,9 @@ export function registerIpc(context: IpcContext): void {
     return { entries: listed, truncated }
   })
 
-  ipcMain.handle('fs:read', async (_event, file: string): Promise<FileContent | null> => {
-    const root = workspaceRoot(context)
-    const opened = await openWorkspaceFile(root, file)
-    if (!opened) return null
-    try {
-      const result = await readBoundedHandle(opened.handle, MAX_FILE_BYTES)
-      if (!result) return null
-      return {
-        path: opened.target,
-        content: result.content,
-        truncated: result.truncated,
-        size: result.size,
-        language: languageForFilePath(opened.target) || 'text'
-      }
-    } finally {
-      await opened.handle.close().catch(() => {})
-    }
-  })
+  ipcMain.handle('fs:read', (_event, file: string): Promise<FileContent | null> =>
+    readFileForViewer(context, file)
+  )
 
   ipcMain.handle('fs:search', async (
     event,
@@ -3162,6 +3280,11 @@ export function registerIpc(context: IpcContext): void {
     const current = settings.get()
     const root = workspaceRoot(context)
     return setMcpServerEnabled(name, enabled, root, effectiveTrust(current, root))
+  })
+  ipcMain.handle('hooks:read', () => readHooksFile(hooksFilePath()))
+  ipcMain.handle('hooks:save', async (_event, input: unknown) => {
+    const hooks = await writeHooksFile(hooksFilePath(), input)
+    return { hooks }
   })
   ipcMain.handle('mcp:remove', (_event, name: string) => {
     const current = settings.get()

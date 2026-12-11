@@ -98,6 +98,12 @@ export function AppToast() {
 
   // A toast that names a file is also a way to it: the reader just exported
   // something and may want to open it, or retry a viewer that failed.
+  // A toast's Open action is named by what it opens: the default is the export
+  // it was built for, and a created scaffold names itself.
+  const openError =
+    toast?.openLabel === 'Open the created file'
+      ? 'Could not open the created file: {message}'
+      : 'Could not open the exported file: {message}'
   const openFile = toast?.openPath
     ? () => {
         const target = toast.openPath!
@@ -110,19 +116,13 @@ export function AppToast() {
             }
             useAppStore
               .getState()
-              .showToast(
-                t('Could not open the exported file: {message}').replace('{message}', () => t(failure)),
-                'error'
-              )
+              .showToast(t(openError).replace('{message}', () => t(failure)), 'error')
           })
           .catch((error: unknown) => {
             const reason = errorText(error)
             useAppStore
               .getState()
-              .showToast(
-                t('Could not open the exported file: {message}').replace('{message}', () => t(reason)),
-                'error'
-              )
+              .showToast(t(openError).replace('{message}', () => t(reason)), 'error')
           })
       }
     : undefined
@@ -179,7 +179,7 @@ export function AppToast() {
               type="button"
               className="app-toast__action"
               onClick={openFile}
-              aria-label={t('Open the exported file')}
+              aria-label={t(toast.openLabel ?? 'Open the exported file')}
             >
               {t('Open')}
             </button>

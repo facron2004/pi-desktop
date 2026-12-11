@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Pencil, Plus, Server, Trash2 } from 'lucide-react'
+import { ChevronRight, Loader2, Plus, Server, Trash2 } from 'lucide-react'
 import type { ProviderProfile } from '@shared/providers'
 import { useProviders } from '../../hooks/useProviders'
 import { useT } from '../../lib/i18n'
@@ -8,15 +8,35 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { ProviderEditor } from './ProviderEditor'
 import '../../styles/providers.css'
 
+/**
+ * Where the editor is about to go when the reader leaves it with unsaved
+ * edits: another provider, a new one, or just away (`close`).
+ */
+type ProviderSwitch = { target: ProviderProfile | 'new' | 'close' }
+
+/**
+ * The models page is a workbench: the provider list on the left of one card,
+ * the selected provider's form beside it. It used to swap the whole page for
+ * the editor, so the list disappeared while a connection was being edited and
+ * coming back to another provider was a second navigation.
+ */
 export function ModelsSettings() {
   const controller = useProviders()
-  const settings = useAppStore(state => state.settings)
+  const settings = useAppStore((state) => state.settings)
   const t = useT()
   const [pendingRemove, setPendingRemove] = useState<ProviderProfile | null>(null)
+  // The editor shares the card with the list now, so switching providers (or
+  // closing the editor) is the old back button's unsaved-changes guard: the
+  // form stays where it is until the reader answers.
+  const [pendingSwitch, setPendingSwitch] = useState<ProviderSwitch | null>(null)
   const pageRef = useRef<HTMLDivElement>(null)
   const lastEditedId = useRef<string | null>(null)
   const wasEditing = useRef(false)
+  /** The initial selection happens once; a reader's own choice always wins. */
+  const autoOpened = useRef(false)
 
+  // When the editor closes (save, cancel or a refused save), the keyboard
+  // returns to the row it was opened from, or to the add control.
   useEffect(() => {
     const editing = Boolean(controller.draft)
     if (wasEditing.current && !editing) {
@@ -37,88 +57,218 @@ export function ModelsSettings() {
   }, [controller.draft])
 
   const openEditor = (provider?: ProviderProfile) => {
+    autoOpened.current = true
     lastEditedId.current = provider?.id ?? '__new__'
+    // Replacing a draft must invalidate whatever was in flight for it — a
+    // model fetch that resolves afterwards would install the old provider's
+    // models in the new form.
+    if (controller.draft) controller.cancel()
     controller.edit(provider)
   }
 
-  if (controller.draft) return <div className="settings-page provider-settings" ref={pageRef}><ProviderEditor controller={controller} /></div>
+  // The pane starts on the provider the app is using, not on an empty stage:
+  // the list beside it is for choosing another one. This opens once, on the
+  // first answer the list gives, and never takes a reader's place again.
+  const editRef = useRef(controller.edit)
+  editRef.current = controller.edit
+  useEffect(() => {
+    if (autoOpened.current || controller.loading || controller.loadError) return
+    if (controller.draft || !controller.providers.length) return
+    autoOpened.current = true
+    const provider =
+      controller.providers.find(
+        (item) => settings.provider === item.id || settings.model?.startsWith(`${item.id}/`)
+      ) ?? controller.providers[0]
+    lastEditedId.current = provider.id
+    editRef.current(provider)
+  }, [controller.draft, controller.loadError, controller.loading, controller.providers, settings.model, settings.provider])
+
+  const requestEditor = (provider?: ProviderProfile) => {
+    if (controller.busy === 'save') return
+    // A dirty draft keeps the form where it is until the reader answers.
+    if (controller.draft && controller.dirty) {
+      setPendingSwitch({ target: provider ?? 'new' })
+      return
+    }
+    openEditor(provider)
+  }
+
+  const requestClose = () => {
+    if (controller.busy === 'save') return
+    if (controller.draft && controller.dirty) {
+      setPendingSwitch({ target: 'close' })
+      return
+    }
+    controller.cancel()
+  }
+
+  const requestRemove = (provider: ProviderProfile) => {
+    if (!provider.revision || controller.removingId) return
+    setPendingRemove(provider)
+  }
+
+  const configured = controller.providers.filter((provider) => !provider.external)
+  const managed = controller.providers.filter((provider) => provider.external)
+  const noProviders = !controller.loading && !controller.loadError && !controller.providers.length
+  const draft = controller.draft
+  const emptyTitle = noProviders ? t('Connect your first provider') : t('Select a provider')
+  const emptyLine = noProviders
+    ? t('Add a Base URL and API key to get started.')
+    : t('Pick a provider on the left, or add a new one.')
+  const editingProvider = draft ? controller.providers.find((provider) => provider.id === draft.id) : undefined
+
+  const renderProvider = (provider: ProviderProfile) => {
+    const editing = controller.draft?.id === provider.id
+    const removing = controller.removingId === provider.id
+    return (
+      <button
+        key={provider.id}
+        className="provider-row"
+        type="button"
+        data-provider-edit={provider.id}
+        data-active={editing || undefined}
+        aria-current={editing ? 'true' : undefined}
+        aria-label={`${t(removing ? 'Deleting…' : 'Edit provider')}: ${provider.name}`}
+        aria-busy={removing || undefined}
+        disabled={Boolean(controller.removingId)}
+        onClick={() => requestEditor(provider)}
+      >
+        <span className="provider-row__icon">
+          <Server size={15} />
+        </span>
+        <span className="provider-row__text">
+          <span className="provider-row__name">{provider.name}</span>
+          {/* The group heading already says "Managed by Pi" for the rows that
+              have no address of their own; repeating it under the name was a
+              second label for the same fact. */}
+          {provider.baseUrl ? <span className="provider-row__meta">{provider.baseUrl}</span> : null}
+        </span>
+        {removing ? (
+          <Loader2 size={14} className="spin" aria-hidden="true" />
+        ) : (
+          <ChevronRight size={14} className="provider-row__chevron" aria-hidden="true" />
+        )}
+      </button>
+    )
+  }
+
   return (
     <div className="settings-page provider-settings" ref={pageRef}>
-      <header className="settings-page-head provider-page-head">
+      <header className="settings-page-head">
         <p>{t('Configure providers, fetch their models, and choose where Pi connects.')}</p>
-        <button className="btn btn--primary btn--sm" type="button" data-add-provider="true" onClick={() => openEditor()}><Plus size={13} />{t('Add provider')}</button>
       </header>
-      <div className="provider-list" aria-label={t('Providers')}>
-        {controller.loading ? <div className="settings-empty" role="status">{t('Loading providers…')}</div> : null}
-        {!controller.loading && controller.loadError && !controller.providers.length ? (
-          <div className="provider-error provider-error--retry" role="alert">
-            <span>{t(controller.loadError)}</span>
-            <button className="btn btn--sm" type="button" onClick={() => void controller.reload()}>
-              {t('Try again')}
-            </button>
-          </div>
-        ) : null}
-        {!controller.loading && !controller.loadError && !controller.providers.length ? <div className="provider-empty">
-          <Server size={24} /><h4>{t('Connect your first provider')}</h4>
-          <p>{t('Add a Base URL and API key to get started.')}</p>
-          <button className="btn" type="button" onClick={() => openEditor()}><Plus size={13} />{t('Add provider')}</button>
-        </div> : null}
-        {!controller.loading && controller.loadError && controller.providers.length > 0 ? (
-          <div className="provider-error provider-error--retry" role="alert">
-            <span>{t(controller.loadError)}</span>
-            <button className="btn btn--sm" type="button" onClick={() => void controller.reload()}>
-              {t('Try again')}
-            </button>
-          </div>
-        ) : null}
-        {controller.providers.map(provider => {
-          const isDefault = settings.provider === provider.id || settings.model?.startsWith(`${provider.id}/`)
-          const stored = Boolean(provider.revision)
-          const removeBusy = Boolean(controller.removingId)
-          return <article className="provider-card" key={provider.id} data-active={Boolean(isDefault)}>
-            <span className="provider-card__icon"><Server size={17} /></span>
-            <span className="provider-card__body">
-              <span className="provider-card__title">{provider.name}</span>
-              <span className="provider-card__url">{provider.baseUrl || t('Managed by Pi')}</span>
-            </span>
-            <span className="provider-card__actions">
-              <button
-                className="icon-btn provider-card__edit"
-                type="button"
-                data-provider-edit={provider.id}
-                aria-label={`${t('Edit provider')}: ${provider.name}`}
-                title={t('Edit provider')}
-                disabled={removeBusy}
-                onClick={() => openEditor(provider)}
-              >
-                <Pencil size={14} />
+      <div className="provider-workbench">
+        <div className="provider-rail" role="group" aria-label={t('Providers')}>
+          {controller.loading ? (
+            <div className="provider-rail__note" role="status">{t('Loading providers…')}</div>
+          ) : null}
+          {!controller.loading && controller.loadError ? (
+            <div className="provider-error provider-error--retry" role="alert">
+              <span>{t(controller.loadError)}</span>
+              <button className="btn btn--sm" type="button" onClick={() => void controller.reload()}>
+                {t('Try again')}
               </button>
-              <button
-                className="icon-btn provider-card__delete"
-                type="button"
-                aria-label={`${t('Delete provider')}: ${provider.name}`}
-                title={stored ? t('Delete provider') : t('This provider is managed by Pi')}
-                disabled={!stored || removeBusy}
-                onClick={() => setPendingRemove(provider)}
-              >
-                <Trash2 size={14} />
-              </button>
-            </span>
-          </article>
-        })}
+            </div>
+          ) : null}
+          {configured.length ? (
+            <section className="provider-rail__group">
+              <div className="provider-rail__label">{t('Configured providers')}</div>
+              {configured.map(renderProvider)}
+            </section>
+          ) : null}
+          {managed.length ? (
+            <section className="provider-rail__group">
+              <div className="provider-rail__label">{t('Managed by Pi')}</div>
+              {managed.map(renderProvider)}
+            </section>
+          ) : null}
+          <button
+            className="provider-rail__add"
+            type="button"
+            data-add-provider="true"
+            data-active={Boolean(controller.draft && !controller.draft.id)}
+            disabled={controller.busy === 'save'}
+            onClick={() => requestEditor()}
+          >
+            <Plus size={14} />
+            {t('Add provider')}
+          </button>
+        </div>
+        <div className="provider-detail">
+          {draft ? (
+            <>
+              <div className="provider-detail__head">
+                <span className="provider-detail__title">{draft.name.trim() || t('New provider')}</span>
+                {draft.external ? (
+                  <span className="provider-detail__badge">{t('Managed by Pi')}</span>
+                ) : null}
+                {editingProvider?.revision && !draft.external ? (
+                  <button
+                    className="icon-btn provider-detail__delete"
+                    type="button"
+                    aria-label={`${t(controller.removingId === editingProvider.id ? 'Deleting…' : 'Delete provider')}: ${editingProvider.name}`}
+                    title={t(controller.removingId === editingProvider.id ? 'Deleting…' : 'Delete provider')}
+                    aria-busy={controller.removingId === editingProvider.id || undefined}
+                    disabled={Boolean(controller.busy) || Boolean(controller.removingId)}
+                    onClick={() => requestRemove(editingProvider)}
+                  >
+                    {controller.removingId === editingProvider.id ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Trash2 size={14} aria-hidden="true" />
+                    )}
+                  </button>
+                ) : null}
+              </div>
+              <ProviderEditor controller={controller} onCancel={requestClose} />
+            </>
+          ) : (
+            <div className="provider-detail__empty">
+              <span className="provider-detail__empty-icon">
+                <Server size={20} />
+              </span>
+              <h4>{emptyTitle}</h4>
+              <p>{emptyLine}</p>
+              {noProviders ? (
+                <button className="btn btn--sm" type="button" onClick={() => requestEditor()}>
+                  <Plus size={13} />
+                  {t('Add provider')}
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
       </div>
       {controller.error ? <div className="provider-error" role="alert">{t(controller.error)}</div> : null}
       {pendingRemove ? (
         <ConfirmDialog
           title={t('Delete this provider?')}
           body={t('The saved connection is removed. Pi sign-in is left as Pi stored it.')}
+          detail={pendingRemove.name}
           confirmLabel={t('Delete')}
           tone="danger"
           onCancel={() => setPendingRemove(null)}
           onConfirm={() => {
             const provider = pendingRemove
             setPendingRemove(null)
+            if (controller.draft?.id === provider.id) controller.cancel()
             void controller.remove(provider)
+          }}
+        />
+      ) : null}
+      {pendingSwitch ? (
+        <ConfirmDialog
+          title={t('Unsaved changes')}
+          body={t('Leave this editor without saving your changes?')}
+          confirmLabel={t('Discard changes')}
+          cancelLabel={t('Keep editing')}
+          tone="danger"
+          onCancel={() => setPendingSwitch(null)}
+          onConfirm={() => {
+            const target = pendingSwitch.target
+            setPendingSwitch(null)
+            if (target === 'close') controller.cancel()
+            else openEditor(target === 'new' ? undefined : target)
           }}
         />
       ) : null}

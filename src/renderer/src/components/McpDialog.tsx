@@ -74,9 +74,10 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
             type="button"
             className="icon-btn"
             disabled={state === 'loading'}
+            aria-busy={state === 'loading' || undefined}
             onClick={() => void load()}
-            aria-label={t('Refresh')}
-            title={t('Refresh')}
+            aria-label={t(state === 'loading' ? 'Refreshing…' : 'Refresh')}
+            title={t(state === 'loading' ? 'Refreshing…' : 'Refresh')}
           >
             <RefreshCw size={13} className={state === 'loading' ? 'spin' : undefined} />
           </button>

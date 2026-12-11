@@ -19,6 +19,7 @@ import { marketplaceEntryKeys } from '@shared/marketplace'
 import type {
   CreateResourceInput,
   ManagedPackage,
+  ManagedPackageSkill,
   MarketplaceActionResult,
   MarketplaceEntry,
   MarketplaceInstallResult,
@@ -760,6 +761,279 @@ async function withPackageSettingsDocument<T>(
   })
 }
 
+/** Bounded reads for the metadata a management row/tooltip shows. */
+const PACKAGE_MANIFEST_MAX_BYTES = 512 * 1024
+const SKILL_FILE_MAX_BYTES = 64 * 1024
+const MAX_PACKAGE_SKILLS = 30
+const MAX_PACKAGE_EXTENSIONS = 20
+const MAX_SKILL_DESCRIPTION = 500
+
+function readBoundedText(file: string, maxBytes: number): string | null {
+  try {
+    const info = statSync(file)
+    if (!info.isFile() || info.size > maxBytes) return null
+    return readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
+  } catch {
+    return null
+  }
+}
+
+function isDirectory(target: string): boolean {
+  try {
+    return statSync(target).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function stringList(value: unknown): string[] {
+  if (typeof value === 'string') return value.trim() ? [value.trim()] : []
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+}
+
+/**
+ * Where a managed package's own directory lives.
+ *
+ * Pi keeps the user store under the agent directory (`npm`, `git`, `skills`);
+ * a project declares its own packages under `<project>/.pi` and may share the
+ * user store, so both are tried. A source that cannot be resolved simply has
+ * no metadata; the declaration is still shown.
+ */
+function resolveManagedPackageDirectory(
+  source: string,
+  scope: ManagedPackage['scope'],
+  cwd: string | undefined
+): string | null {
+  const candidates: string[] = []
+  const pushWithin = (root: string, target: string) => {
+    if (isPathWithin(root, target)) candidates.push(target)
+  }
+  const roots: string[] = []
+  if (scope === 'project' && cwd) roots.push(path.join(cwd, '.pi'))
+  roots.push(agentDirectory())
+
+  const value = source.trim()
+  const lower = value.toLowerCase()
+  const npmName = npmNameFromSource(value)
+  const normalized = normaliseInstalledSource(value)
+
+  if (npmName) {
+    for (const root of roots) pushWithin(root, path.join(root, 'npm', 'node_modules', npmName))
+  } else if (normalized?.startsWith('git:')) {
+    const rest = normalized.slice('git:'.length).replace(/^\/+/, '')
+    for (const root of roots) pushWithin(root, path.join(root, 'git', ...rest.split('/')))
+  } else if (normalized?.startsWith('skills:')) {
+    const rest = normalized.slice('skills:'.length).replace(/^\/+/, '')
+    const parts = rest.split('/')
+    const repo = parts[parts.length - 1]
+    for (const root of roots) {
+      if (repo) pushWithin(root, path.join(root, 'skills', repo))
+      if (parts.length > 1) pushWithin(root, path.join(root, 'skills', ...parts))
+    }
+  } else if (path.isAbsolute(value)) {
+    candidates.push(value)
+  } else if (lower.startsWith('file:')) {
+    const local = value.slice('file:'.length).trim()
+    if (path.isAbsolute(local)) candidates.push(local)
+  }
+
+  return candidates.find(isDirectory) ?? null
+}
+
+interface PackageManifest {
+  name?: string
+  version?: string
+  description?: string
+  homepage?: string
+  repository?: string
+  author?: string
+  skills: string[]
+  extensions: string[]
+}
+
+function readPackageManifest(dir: string): PackageManifest | null {
+  const raw = readBoundedText(path.join(dir, 'package.json'), PACKAGE_MANIFEST_MAX_BYTES)
+  if (!raw) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed)) return null
+  const pi = isRecord(parsed.pi) ? parsed.pi : null
+  const repository = parsed.repository
+  const author = parsed.author
+  return {
+    name: typeof parsed.name === 'string' ? parsed.name : undefined,
+    version: typeof parsed.version === 'string' ? parsed.version : undefined,
+    description: typeof parsed.description === 'string' ? parsed.description : undefined,
+    homepage: typeof parsed.homepage === 'string' ? parsed.homepage : undefined,
+    repository: typeof repository === 'string'
+      ? repository
+      : isRecord(repository) && typeof repository.url === 'string'
+        ? repository.url
+        : undefined,
+    author: typeof author === 'string'
+      ? author
+      : isRecord(author) && typeof author.name === 'string'
+        ? author.name
+        : undefined,
+    skills: stringList(pi?.skills),
+    extensions: stringList(pi?.extensions)
+  }
+}
+
+/**
+ * Read the first heading of a SKILL.md.
+ *
+ * The file's frontmatter is the one place a skill states what it is for; a
+ * full YAML parser is not worth a dependency for `name` and `description`.
+ * Folded (`>`) and literal (`|`) descriptions are joined into one line.
+ */
+function readSkillDocument(file: string, fallbackName: string): ManagedPackageSkill | null {
+  const raw = readBoundedText(file, SKILL_FILE_MAX_BYTES)
+  if (!raw) return null
+  let name = fallbackName
+  let description = ''
+  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw)
+  if (header) {
+    const lines = header[1].split(/\r?\n/)
+    for (let index = 0; index < lines.length; index += 1) {
+      const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[index])
+      if (!match) continue
+      const key = match[1]
+      if (key !== 'name' && key !== 'description') continue
+      let value = match[2].trim()
+      if (/^[>|][+-]?$/.test(value)) {
+        const folded: string[] = []
+        while (index + 1 < lines.length && (lines[index + 1] === '' || /^\s/.test(lines[index + 1]))) {
+          index += 1
+          folded.push(lines[index].trim())
+        }
+        value = folded.join(' ').replace(/\s+/g, ' ').trim()
+      } else {
+        value = value.replace(/^(['"])([\s\S]*)\1$/, '$2').trim()
+      }
+      if (!value) continue
+      if (key === 'name') name = value
+      else description = value
+    }
+  }
+  if (name.trim().length === 0) return null
+  return {
+    name: name.trim(),
+    ...(description
+      ? {
+          description:
+            description.length > MAX_SKILL_DESCRIPTION
+              ? `${description.slice(0, MAX_SKILL_DESCRIPTION - 1)}…`
+              : description
+        }
+      : {}),
+    path: file
+  }
+}
+
+function collectSkillDocuments(
+  dir: string,
+  entry: string,
+  files: string[],
+  seen: Set<string>
+): void {
+  if (files.length >= MAX_PACKAGE_SKILLS) return
+  const clean = entry.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  if (!clean || clean.startsWith('/') || clean.startsWith('..')) return
+
+  if (clean.includes('*')) {
+    const slash = clean.lastIndexOf('/')
+    const parent = slash >= 0 ? clean.slice(0, slash) : ''
+    const parentDir = parent ? path.join(dir, ...parent.split('/')) : dir
+    if (!isPathWithin(dir, parentDir) || !isDirectory(parentDir)) return
+    let children: string[]
+    try {
+      children = readdirSync(parentDir)
+    } catch {
+      return
+    }
+    for (const child of children.sort((a, b) => a.localeCompare(b))) {
+      if (files.length >= MAX_PACKAGE_SKILLS) return
+      const candidate = path.join(parentDir, child, 'SKILL.md')
+      if (existsSync(candidate) && !seen.has(candidate)) {
+        seen.add(candidate)
+        files.push(candidate)
+      }
+    }
+    return
+  }
+
+  const target = path.join(dir, ...clean.split('/'))
+  if (!isPathWithin(dir, target)) return
+  const direct = path.basename(target).toLowerCase() === 'skill.md'
+    ? target
+    : path.join(target, 'SKILL.md')
+  if (existsSync(direct) && !seen.has(direct)) {
+    seen.add(direct)
+    files.push(direct)
+    return
+  }
+  if (!isDirectory(target)) return
+  let children: string[]
+  try {
+    children = readdirSync(target)
+  } catch {
+    return
+  }
+  for (const child of children.sort((a, b) => a.localeCompare(b))) {
+    if (files.length >= MAX_PACKAGE_SKILLS) return
+    const candidate = path.join(target, child, 'SKILL.md')
+    if (existsSync(candidate) && !seen.has(candidate)) {
+      seen.add(candidate)
+      files.push(candidate)
+    }
+  }
+}
+
+function readPackageSkills(dir: string, manifest: PackageManifest | null): ManagedPackageSkill[] {
+  const entries = manifest?.skills.length
+    ? manifest.skills
+    : isDirectory(path.join(dir, 'skills'))
+      ? ['./skills']
+      : ['*']
+  const files: string[] = []
+  const seen = new Set<string>()
+  const rootSkill = path.join(dir, 'SKILL.md')
+  if (existsSync(rootSkill)) {
+    seen.add(rootSkill)
+    files.push(rootSkill)
+  }
+  for (const entry of entries) collectSkillDocuments(dir, entry, files, seen)
+  const skills: ManagedPackageSkill[] = []
+  for (const file of files.slice(0, MAX_PACKAGE_SKILLS)) {
+    const skill = readSkillDocument(file, path.basename(path.dirname(file)))
+    if (skill) skills.push(skill)
+  }
+  return skills.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function enrichManagedPackage(row: ManagedPackage, cwd: string | undefined): void {
+  const dir = resolveManagedPackageDirectory(row.source, row.scope, cwd)
+  if (!dir) return
+  row.path = dir
+  const manifest = readPackageManifest(dir)
+  if (manifest) {
+    if (manifest.version) row.version = manifest.version
+    if (manifest.description) row.description = manifest.description
+    if (manifest.homepage) row.homepage = manifest.homepage
+    if (manifest.repository) row.repository = manifest.repository
+    if (manifest.author) row.author = manifest.author
+    if (manifest.extensions.length) row.extensions = manifest.extensions.slice(0, MAX_PACKAGE_EXTENSIONS)
+  }
+  const skills = readPackageSkills(dir, manifest)
+  if (skills.length) row.skills = skills
+}
+
 /**
  * Packages configured in Pi's user settings and the open project's settings,
  * shaped for the management view. One row per (scope, source).
@@ -799,6 +1073,10 @@ export async function listManagedPackages(
       })
     }
   }
+  // The settings entry is the declaration; the package's own folder is what
+  // the detail sheet reads. A package that cannot be found keeps its row and
+  // the declaration, with no metadata.
+  for (const row of rows) enrichManagedPackage(row, cwd)
   return rows
 }
 

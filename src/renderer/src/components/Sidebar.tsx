@@ -94,6 +94,7 @@ import {
 } from '../lib/session-indicator'
 import { needsSessionHydration } from '../lib/session-scope'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import {
   MIN_SESSION_SEARCH_LENGTH,
   projectNameForHit,
@@ -355,6 +356,16 @@ export const Sidebar = memo(function Sidebar({
   const updateSettings = useAppStore((state) => state.updateSettings)
   const switchProject = useAppStore((state) => state.switchProject)
   const t = useT()
+  // Group, sort and archive are one menu. It closes on the click, so the
+  // button that opened it says the write is still going, and will not open again.
+  const [savingView, setSavingView] = useState(false)
+  const saveView = (patch: Parameters<typeof updateSettings>[0]) => {
+    if (savingView) return
+    setSavingView(true)
+    void updateSettings(patch)
+      .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
+      .finally(() => setSavingView(false))
+  }
   // Tooltips name the reader's own binding, like the corner toggles do.
   const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
   const [query, setQuery] = useState('')
@@ -380,18 +391,29 @@ export const Sidebar = memo(function Sidebar({
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchTriggerRef = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
+  const [renameBusyFile, setRenameBusyFile] = useState<string | null>(null)
+  const renameBusyRef = useRef<string | null>(null)
   const [draft, setDraft] = useState('')
   const renamingRef = useRef(renaming)
   renamingRef.current = renaming
   const draftRef = useRef(draft)
   draftRef.current = draft
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null)
+  const projectRenameBusyRef = useRef(false)
+  const skipProjectRenameBlur = useRef(false)
+  const [projectRenameBusy, setProjectRenameBusy] = useState(false)
   // Renaming a project unmounts its input, so the row has to take focus back
   // or a keyboard user is dropped onto <body>.
   const projectRowRefs = useRef(new Map<string, HTMLButtonElement | null>())
   const [projectDraft, setProjectDraft] = useState('')
   const [pendingDelete, setPendingDelete] = useState<SessionMeta | null>(null)
+  // The confirm closes before the file is gone: stopping the runtime is the
+  // slow part, and the row has to say which conversation that wait belongs to.
+  const [deletingFiles, setDeletingFiles] = useState<ReadonlySet<string>>(() => new Set())
   const [pendingRemove, setPendingRemove] = useState<{ id?: string; path: string; name: string } | null>(null)
+  // The confirm closes before the settings write, and before the switch when
+  // the project being removed is the one on screen.
+  const [removingPaths, setRemovingPaths] = useState<ReadonlySet<string>>(() => new Set())
   const [searchFocused, setSearchFocused] = useState(false)
   const [recentsOpen, setRecentsOpen] = useState(false)
   const [recentIndex, setRecentIndex] = useState(-1)
@@ -1019,6 +1041,29 @@ export const Sidebar = memo(function Sidebar({
     patchActiveWorkspace(projectId, { name })
   }
 
+  const commitProjectRename = (projectId: string, currentName: string) => {
+    if (projectRenameBusyRef.current) return
+    const trimmed = projectDraft.trim()
+    if (!projectId || !trimmed || trimmed === currentName.trim()) {
+      setRenamingProjectId(null)
+      requestAnimationFrame(() => projectRowRefs.current.get(projectId)?.focus())
+      return
+    }
+    projectRenameBusyRef.current = true
+    setProjectRenameBusy(true)
+    void renameProject(projectId, trimmed).then(
+      () => {
+        skipProjectRenameBlur.current = true
+        setRenamingProjectId(null)
+        requestAnimationFrame(() => projectRowRefs.current.get(projectId)?.focus())
+      },
+      (error: unknown) => showToast(t(errorText(error)), 'error')
+    ).finally(() => {
+      projectRenameBusyRef.current = false
+      setProjectRenameBusy(false)
+    })
+  }
+
   // Dragging starts as soon as the pointer travels a few pixels. The row is a
   // button, so a plain click still folds the list; only a real move starts the
   // drag and suppresses the click that follows.
@@ -1250,8 +1295,21 @@ export const Sidebar = memo(function Sidebar({
   }, [startRename])
 
   const handleCommitRename = useCallback((file: string) => {
-    setRenaming(null)
-    void renameSessionFile(file, draftRef.current)
+    if (renameBusyRef.current) return
+    const name = draftRef.current.trim()
+    const current = useAppStore.getState().sessions.find((entry) => entry.file === file)?.name?.trim() ?? ''
+    if (!name || name === current) {
+      setRenaming(null)
+      return
+    }
+    renameBusyRef.current = file
+    setRenameBusyFile(file)
+    void renameSessionFile(file, draftRef.current).then((ok) => {
+      if (ok) setRenaming(null)
+    }).finally(() => {
+      renameBusyRef.current = null
+      setRenameBusyFile(null)
+    })
   }, [renameSessionFile])
 
   const handleCancelRename = useCallback(() => {
@@ -1308,6 +1366,8 @@ export const Sidebar = memo(function Sidebar({
         pinned={pinned.has(session.file)}
         archived={archivedFiles.has(archiveSessionKey(session.file))}
         renaming={renaming === session.file}
+        renamingBusy={renameBusyFile === session.file}
+        deleting={deletingFiles.has(session.file)}
         draft={renaming === session.file ? draft : ''}
         project={showProject && session.cwd ? basename(session.cwd) : undefined}
         onSelect={handleSelectSession}
@@ -1633,13 +1693,15 @@ export const Sidebar = memo(function Sidebar({
                 renderTrigger={({ open, toggle }) => (
                   <button
                     className="sidebar__section-action"
-                    aria-label={t('View options')}
-                    title={t('View options')}
+                    disabled={savingView}
+                    aria-busy={savingView || undefined}
+                    aria-label={t(savingView ? 'Updating…' : 'View options')}
+                    title={t(savingView ? 'Updating…' : 'View options')}
                     aria-expanded={open}
                     data-active={open}
-                    onClick={(event) => toggle(event)}
+                    onClick={(event) => { if (!savingView) toggle(event) }}
                   >
-                    <ViewFilterIcon size={14} />
+                    {savingView ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <ViewFilterIcon size={14} />}
                   </button>
                 )}
               >
@@ -1651,7 +1713,7 @@ export const Sidebar = memo(function Sidebar({
                       className="popover__item"
                       role="menuitemradio"
                       aria-checked={active}
-                      onClick={() => { close(); onSelect() }}
+                      onClick={() => { if (savingView) return; close(); onSelect() }}
                     >
                       <span className="popover__item-text">{t(label)}</span>
                       {active ? <Check size={13} /> : null}
@@ -1661,32 +1723,32 @@ export const Sidebar = memo(function Sidebar({
                     <div className="view-option-menu" role="menu" aria-label={t('View options')}>
                       <div className="popover__label">{t('Group by')}</div>
                       {radio('By workspace', sidebarGroupBy === 'workspace', () => {
-                        void updateSettings({ sidebarGroupBy: 'workspace' })
+                        saveView({ sidebarGroupBy: 'workspace' })
                       })}
                       {radio('By workspace tree', sidebarGroupBy === 'tree', () => {
-                        void updateSettings({ sidebarGroupBy: 'tree' })
+                        saveView({ sidebarGroupBy: 'tree' })
                       })}
                       {radio('Single list', sidebarGroupBy === 'flat', () => {
-                        void updateSettings({ sidebarGroupBy: 'flat' })
+                        saveView({ sidebarGroupBy: 'flat' })
                       })}
                       <div className="popover__divider" role="separator" />
                       <div className="popover__label">{t('Sort by')}</div>
                       {radio('Manual order', sidebarSortBy === 'manual', () => {
-                        void updateSettings({ sidebarSortBy: 'manual' })
+                        saveView({ sidebarSortBy: 'manual' })
                       })}
                       {radio('Recently updated', sidebarSortBy === 'updated', () => {
-                        void updateSettings({ sidebarSortBy: 'updated' })
+                        saveView({ sidebarSortBy: 'updated' })
                       })}
                       <div className="popover__divider" role="separator" />
                       <div className="popover__label">{t('Filter sessions')}</div>
                       {radio('Hide archived', sidebarArchiveFilter === 'hidden', () => {
-                        void updateSettings({ sidebarArchiveFilter: 'hidden' })
+                        saveView({ sidebarArchiveFilter: 'hidden' })
                       })}
                       {radio('All conversations (show archived)', sidebarArchiveFilter === 'all', () => {
-                        void updateSettings({ sidebarArchiveFilter: 'all' })
+                        saveView({ sidebarArchiveFilter: 'all' })
                       })}
                       {radio('Archived only', sidebarArchiveFilter === 'archived', () => {
-                        void updateSettings({ sidebarArchiveFilter: 'archived' })
+                        saveView({ sidebarArchiveFilter: 'archived' })
                       })}
                     </div>
                   )
@@ -1836,6 +1898,9 @@ export const Sidebar = memo(function Sidebar({
               ) : null}
               {groups.map(({ project, sessions: projectSessions }) => {
                 const projectId = project.id
+                const removing = removingPaths.has(project.path)
+                const pendingSwitch =
+                  pendingProject?.path != null && samePath(pendingProject.path, project.path)
                 const projectIndex = shown.findIndex((item) => samePath(item.path, project.path))
                 const active = Boolean(workspace && samePath(workspace.path, project.path))
                 const expanded = Boolean(needle) || !collapsedProjects.has(project.path)
@@ -1888,11 +1953,7 @@ export const Sidebar = memo(function Sidebar({
                     data-expanded={expanded}
                     data-running={runningCollapsed ? 'true' : undefined}
                     data-indicator={projectRowIndicator !== 'idle' ? projectRowIndicator : undefined}
-                    data-pending={
-                      pendingProject?.path != null
-                        ? samePath(pendingProject.path, project.path)
-                        : undefined
-                    }
+                    data-pending={pendingSwitch ? 'true' : undefined}
                   >
                     <div className="project__row">
                       {renamingProjectId === projectId ? (
@@ -1909,34 +1970,34 @@ export const Sidebar = memo(function Sidebar({
                           <span className="project__text">
                             <input
                               className="project__rename-input"
-                              aria-label={`${t('Rename')}: ${project.name}`}
+                              aria-label={projectRenameBusy ? t('Renaming…') : `${t('Rename')}: ${project.name}`}
+                              aria-busy={projectRenameBusy || undefined}
+                              readOnly={projectRenameBusy}
                               autoFocus
                               value={projectDraft}
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) => setProjectDraft(e.target.value)}
-                              onKeyDown={async (e) => {
+                              onKeyDown={(e) => {
                                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
                                 if (e.key === 'Enter') {
                                   e.preventDefault()
-                                  const trimmed = projectDraft.trim()
-                                  if (trimmed && projectId) await renameProject(projectId, trimmed)
-                                  setRenamingProjectId(null)
-                                  if (projectId) requestAnimationFrame(() => projectRowRefs.current.get(projectId)?.focus())
+                                  if (projectId) commitProjectRename(projectId, project.name)
                                 } else if (e.key === 'Escape') {
                                   // This field owns Escape while it is open: the
                                   // composer's window handler stops a run on any
                                   // Escape that nobody has marked as handled.
                                   e.preventDefault()
+                                  if (projectRenameBusyRef.current) return
                                   setRenamingProjectId(null)
                                   if (projectId) requestAnimationFrame(() => projectRowRefs.current.get(projectId)?.focus())
                                 }
                               }}
-                              onBlur={async () => {
-                                const trimmed = projectDraft.trim()
-                                if (trimmed && projectId && trimmed !== project.name) {
-                                  await renameProject(projectId, trimmed)
+                              onBlur={() => {
+                                if (projectRenameBusyRef.current || skipProjectRenameBlur.current) {
+                                  skipProjectRenameBlur.current = false
+                                  return
                                 }
-                                setRenamingProjectId(null)
+                                if (projectId) commitProjectRename(projectId, project.name)
                               }}
                             />
                           </span>
@@ -1946,6 +2007,8 @@ export const Sidebar = memo(function Sidebar({
                           className="project__main"
                           type="button"
                           data-sidebar-row
+                          disabled={removing}
+                          aria-busy={removing || undefined}
                           ref={(element) => {
                             if (!projectId) return
                             if (element) projectRowRefs.current.set(projectId, element)
@@ -1964,6 +2027,7 @@ export const Sidebar = memo(function Sidebar({
                           aria-expanded={expanded}
                           onPointerDown={(event) => onProjectPointerDown(project, event)}
                           onClick={() => {
+                            if (removing) return
                             if (suppressClick.current) {
                               suppressClick.current = false
                               return
@@ -1989,7 +2053,7 @@ export const Sidebar = memo(function Sidebar({
                       {/* The icon is a control of its own: clicking it opens the
                           picker instead of folding the list, so the row keeps
                           its "only expands" meaning. */}
-                      {project.registered && projectId ? (
+                      {project.registered && projectId && !removing ? (
                         <div className="project__icon-wrap">
                           <Popover
                             placement="bottom"
@@ -2031,7 +2095,16 @@ export const Sidebar = memo(function Sidebar({
                       ) : null}
 
                       <div className="project__actions">
-                        {projectRowIndicator !== 'idle' ? (
+                        {removing ? (
+                          <span className="project__removing" role="status">
+                            <Loader2 size={12} className="spin" aria-hidden="true" />
+                            {t('Removing…')}
+                          </span>
+                        ) : pendingSwitch ? (
+                          <span className="project__waiting" role="status">
+                            {t('Waiting…')}
+                          </span>
+                        ) : projectRowIndicator !== 'idle' ? (
                           <span
                             className="project__indicator"
                             data-indicator={projectRowIndicator}
@@ -2062,6 +2135,7 @@ export const Sidebar = memo(function Sidebar({
                             ) : null}
                           </span>
                         ) : null}
+                        {!removing ? (
                         <div className="project__buttons">
                           <Popover
                             placement="bottom"
@@ -2213,6 +2287,7 @@ export const Sidebar = memo(function Sidebar({
                             <Plus size={13} strokeWidth={1.6} />
                           </button>
                         </div>
+                        ) : null}
                       </div>
                     </div>
                     {expanded ? (
@@ -2387,7 +2462,19 @@ export const Sidebar = memo(function Sidebar({
           onConfirm={() => {
             const target = pendingRemove
             setPendingRemove(null)
-            void removeWorkspace({ id: target.id, path: target.path })
+            setRemovingPaths((current) => {
+              const next = new Set(current)
+              next.add(target.path)
+              return next
+            })
+            void removeWorkspace({ id: target.id, path: target.path }).finally(() => {
+              setRemovingPaths((current) => {
+                if (!current.has(target.path)) return current
+                const next = new Set(current)
+                next.delete(target.path)
+                return next
+              })
+            })
           }}
         />
       ) : null}
@@ -2405,7 +2492,20 @@ export const Sidebar = memo(function Sidebar({
           onConfirm={() => {
             const target = pendingDelete
             setPendingDelete(null)
-            void deleteSession(target.file)
+            setDeletingFiles((current) => {
+              if (current.has(target.file)) return current
+              const next = new Set(current)
+              next.add(target.file)
+              return next
+            })
+            void deleteSession(target.file).finally(() => {
+              setDeletingFiles((current) => {
+                if (!current.has(target.file)) return current
+                const next = new Set(current)
+                next.delete(target.file)
+                return next
+              })
+            })
           }}
         />
       ) : null}
@@ -2739,11 +2839,17 @@ interface SessionRowProps {
   session: ConversationRow
   active: boolean
   running: boolean
+  /** The run was asked to stop and has not settled yet. */
+  stopping: boolean
   /** The one mark the row carries. */
   indicator: SessionIndicator
   pinned: boolean
   archived: boolean
   renaming: boolean
+  /** The rename has been sent and the file has not answered yet. */
+  renamingBusy: boolean
+  /** This conversation's file is being removed; the confirm has already closed. */
+  deleting: boolean
   draft: string
   /** The project the conversation belongs to, when it is pinned. */
   project?: string
@@ -2762,10 +2868,13 @@ const SessionRow = memo(function SessionRow({
   session,
   active,
   running,
+  stopping,
   indicator,
   pinned,
   archived,
   renaming,
+  renamingBusy,
+  deleting,
   draft,
   project,
   onSelect,
@@ -2829,11 +2938,14 @@ const SessionRow = memo(function SessionRow({
         <input
           className="session-item__input"
           value={draft}
-          aria-label={t('Rename conversation')}
+          aria-label={t(renamingBusy ? 'Renaming…' : 'Rename conversation')}
+          aria-busy={renamingBusy || undefined}
+          readOnly={renamingBusy}
           autoFocus
           onChange={(event) => onRenameDraft(event.target.value)}
           onBlur={() => onCommitRename(session.file)}
           onKeyDown={(event) => {
+            if (renamingBusy) return
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
             if (event.key === 'Enter') {
               event.preventDefault()
@@ -2854,6 +2966,7 @@ const SessionRow = memo(function SessionRow({
           className="session-item__main"
           data-sidebar-row
           onClick={() => onSelect(session)}
+          disabled={deleting}
           // The card replaces the native tooltip, which could only carry the
           // name the row already shows.
           aria-describedby={tip.tip ? SIDEBAR_TIP_ID : undefined}
@@ -2862,10 +2975,14 @@ const SessionRow = memo(function SessionRow({
           onFocus={tip.enter(tipRows)}
           onBlur={tip.leave}
           aria-current={active ? 'page' : undefined}
-          aria-busy={running ? true : undefined}
+          aria-busy={deleting || running ? true : undefined}
         >
-          {running ? (
-            <span className="session-item__status" role="status" aria-label={t('running')}>
+          {deleting || running ? (
+            <span
+              className="session-item__status"
+              role="status"
+              aria-label={t(deleting ? 'Deleting…' : stopping ? 'Stopping…' : 'running')}
+            >
               <Loader2 size={12} strokeWidth={1.5} className="spin" />
             </span>
           ) : mark === 'alert' ? (
@@ -2895,7 +3012,11 @@ const SessionRow = memo(function SessionRow({
       ) : null}
       {!renaming ? (
         <div className="session-item__actions">
-          {running ? (
+          {deleting ? (
+            <span className="session-item__deleting" role="status">{t('Deleting…')}</span>
+          ) : stopping ? (
+            <span className="session-item__stopping" role="status">{t('Stopping…')}</span>
+          ) : running ? (
             <button
               type="button"
               className="session-item__stop"
@@ -2906,7 +3027,7 @@ const SessionRow = memo(function SessionRow({
               <Square size={9} strokeWidth={2.4} fill="currentColor" />
             </button>
           ) : null}
-          {session.onDisk || running ? (
+          {!deleting && (session.onDisk || running) ? (
             <Popover
               align="right"
               width={208}
@@ -2951,13 +3072,15 @@ const SessionRow = memo(function SessionRow({
                       type="button"
                       className="popover__item"
                       role="menuitem"
+                      disabled={stopping}
                       onClick={() => {
+                        if (stopping) return
                         close()
                         onStop(session.file)
                       }}
                     >
                       <Square size={12} />
-                      {t('Stop this conversation')}
+                      {stopping ? t('Stopping…') : t('Stop this conversation')}
                     </button>
                   ) : null}
                   {session.onDisk ? (
@@ -3018,6 +3141,8 @@ const SessionRowItem = memo(function SessionRowItem({
   pinned,
   archived,
   renaming,
+  renamingBusy,
+  deleting,
   draft,
   project,
   onSelect,
@@ -3029,7 +3154,7 @@ const SessionRowItem = memo(function SessionRowItem({
   onToggleArchive,
   onStop,
   onTogglePin
-}: Omit<SessionRowProps, 'running' | 'indicator'>) {
+}: Omit<SessionRowProps, 'running' | 'stopping' | 'indicator'>) {
   const indicatorKey = useAppStore(
     useCallback(
       (state) => {
@@ -3041,12 +3166,13 @@ const SessionRowItem = memo(function SessionRowItem({
         const streaming = thread.isStreaming ? '1' : '0'
         const notice = thread.notice ?? state.sessionNotices[session.file] ?? ''
         const needsInput = thread.uiRequest || thread.uiRequests?.length ? '1' : '0'
-        return `${streaming}|${notice}|${needsInput}`
+        const stopping = thread.run.phase === 'aborting' ? '1' : '0'
+        return `${streaming}|${notice}|${needsInput}|${stopping}`
       },
       [session.file]
     )
   )
-  const [streamingFlag, noticeRaw, needsInputFlag] = indicatorKey.split('|')
+  const [streamingFlag, noticeRaw, needsInputFlag, stoppingFlag] = indicatorKey.split('|')
   const isStreaming = streamingFlag === '1'
   const notice = noticeRaw === 'error' || noticeRaw === 'unread' ? noticeRaw : undefined
   const needsInput = needsInputFlag === '1'
@@ -3061,10 +3187,13 @@ const SessionRowItem = memo(function SessionRowItem({
       session={session}
       active={active}
       running={isStreaming}
+      stopping={stoppingFlag === '1'}
       indicator={indicator}
       pinned={pinned}
       archived={archived}
       renaming={renaming}
+      renamingBusy={renamingBusy}
+      deleting={deleting}
       draft={draft}
       project={project}
       onSelect={onSelect}

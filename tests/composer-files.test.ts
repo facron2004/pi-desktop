@@ -546,6 +546,21 @@ test('Side Chat composer treats attached sideQuotes as sendable content', () => 
   assert.match(composer, /sideQuotesCount: hasTargetSideQuotes \? 1 : 0/)
 })
 
+test('the send control names the wait, because the button itself is only an icon', () => {
+  const composer = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Composer.tsx'), 'utf8')
+  assert.match(
+    composer,
+    /aria-label=\{t\(submitting \? 'Sending…' : addingFiles \? 'Adding files…' : 'Send message'\)\}/
+  )
+  assert.match(
+    composer,
+    /title=\{t\(submitting \? 'Sending…' : addingFiles \? 'Adding files…' : 'Send message'\)\}/
+  )
+  assert.match(composer, /const referenceLabel = t\(addingFiles \? 'Adding files…' : 'Reference'\)/)
+  assert.match(composer, /aria-label=\{referenceLabel\}/)
+  assert.match(composer, /title=\{referenceLabel\}/)
+})
+
 test('FileTree drags non-deleted changed files, gates search spinner on workspaceSynced, and refreshes git without counts', () => {
   const tree = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/FileTree.tsx'), 'utf8')
 

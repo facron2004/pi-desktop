@@ -162,7 +162,7 @@ export function SubagentConversation({
 }: {
   target: SubagentConversationTarget
   onBack: () => void
-  onCancel?: () => void
+  onCancel?: () => void | Promise<void>
   /** Loading and retry state when fetching a truncated reopened child transcript. */
   transcriptLoad?: SubagentTranscriptLoadState
   /**
@@ -194,7 +194,18 @@ export function SubagentConversation({
   const { copied, copy } = useCopy()
   const active = task.status === 'running' || task.status === 'queued'
   const canStop = Boolean(onCancel) && active && task.source !== 'swarm'
+  const [stopping, setStopping] = useState(false)
   const [now, setNow] = useState(Date.now)
+
+  useEffect(() => {
+    setStopping(false)
+  }, [task.id])
+
+  const stopTask = () => {
+    if (stopping || !onCancel) return
+    setStopping(true)
+    void Promise.resolve(onCancel()).finally(() => setStopping(false))
+  }
 
   useEffect(() => {
     if (!active || task.finishedAt !== undefined) return
@@ -243,12 +254,14 @@ export function SubagentConversation({
             <button
               type="button"
               className="subagent-conversation__stop"
-              title={t('Stop')}
-              aria-label={t('Stop')}
-              onClick={onCancel}
+              title={t(stopping ? 'Stopping…' : 'Stop')}
+              aria-label={t(stopping ? 'Stopping…' : 'Stop')}
+              aria-busy={stopping || undefined}
+              disabled={stopping}
+              onClick={stopTask}
             >
               <Square size={10} aria-hidden="true" />
-              {t('Stop')}
+              {stopping ? t('Stopping…') : t('Stop')}
             </button>
           ) : null}
         </span>

@@ -1,12 +1,15 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUpRight, ChevronDown, FileDiff, Undo2 } from 'lucide-react'
+import { ChevronDown, FileDiff, Undo2 } from 'lucide-react'
+import type { TurnUndoEdit, TurnUndoPreview } from '@shared/turn-undo'
 import type { FileChange } from '../lib/changes'
+import { buildDiff } from '../lib/diff-fold'
+import type { ToolItem } from '../lib/thread'
 import { useAppStore } from '../store/useAppStore'
-import { relativePath } from '../lib/path'
 import { useT } from '../lib/i18n'
 import { ConfirmDialog } from './ConfirmDialog'
-import { FileChangePreview, FileChangeRow, previewAnchor } from './conversation/FileChangeRow'
+import { DiffView } from './DiffView'
+import { FileChangePreview, FileChangeRow, changeStats, previewAnchor } from './conversation/FileChangeRow'
 
 /** Grace window so the pointer can cross the 6px gap into the preview card. */
 const PREVIEW_CLOSE_DELAY_MS = 150
@@ -15,13 +18,16 @@ const PREVIEW_CLOSE_DELAY_MS = 150
  * What a turn changed, as one row per file.
  *
  * The row names the file and its line counts. Hovering floats the changed
- * lines; clicking opens the file in the side panel.
+ * lines; clicking opens the file in the side panel. The head sums those
+ * counts and keeps a single View changes control beside Undo.
  */
 export const FileChangeSummary = memo(function FileChangeSummary({
   changes,
+  tools,
   onReview
 }: {
   changes: FileChange[]
+  tools: ToolItem[]
   onReview: () => void
 }) {
   const t = useT()
@@ -29,8 +35,9 @@ export const FileChangeSummary = memo(function FileChangeSummary({
   const refreshGit = useAppStore((state) => state.refreshGit)
   const showToast = useAppStore((state) => state.showToast)
   const [expanded, setExpanded] = useState(false)
-  const [undoTarget, setUndoTarget] = useState<{ root: string; changes: FileChange[] } | null>(null)
-  const [undoing, setUndoing] = useState(false)
+  const [undoTarget, setUndoTarget] = useState<{ root: string; edits: TurnUndoEdit[]; preview: TurnUndoPreview } | null>(null)
+  const [loadingUndo, setLoadingUndo] = useState(false)
+  const [applyingUndo, setApplyingUndo] = useState(false)
   const [hovered, setHovered] = useState<FileChange | null>(null)
   const [anchor, setAnchor] = useState<ReturnType<typeof previewAnchor> | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -38,6 +45,16 @@ export const FileChangeSummary = memo(function FileChangeSummary({
   const closeTimerRef = useRef<number | null>(null)
   const visibleChanges = expanded ? changes : changes.slice(0, 3)
   const hiddenCount = changes.length - visibleChanges.length
+  const totals = useMemo(() => {
+    let added = 0
+    let removed = 0
+    for (const change of changes) {
+      const stats = changeStats(change)
+      added += stats.added
+      removed += stats.removed
+    }
+    return { added, removed }
+  }, [changes])
 
   const cancelClose = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -56,28 +73,63 @@ export const FileChangeSummary = memo(function FileChangeSummary({
 
   useEffect(() => cancelClose, [cancelClose])
 
-  const undo = async () => {
-    const target = undoTarget
-    if (!target) return
-    setUndoTarget(null)
-    setUndoing(true)
-    let restored = 0
-    let failure: string | undefined
+  const previewUndo = async () => {
+    if (!workspace || loadingUndo) return
+    setHovered(null)
+    setLoadingUndo(true)
+    const edits: TurnUndoEdit[] = []
+    const missing = new Set<string>()
     try {
-      for (const change of target.changes) {
-        const path = relativePath(target.root, change.path).replace(/\\/g, '/')
-        const result = await window.pi.git.revertFile(path, target.root)
-        if (result.ok) restored += 1
-        else failure ??= result.error ?? t('The file could not be reverted')
+      for (const tool of tools) {
+        if (tool.status !== 'ok' || (tool.toolName !== 'edit' && tool.toolName !== 'write')) continue
+        const edit = (tool.details as { desktopUndo?: TurnUndoEdit } | undefined)?.desktopUndo
+        if (edit && (tool.toolName === 'write' || typeof edit.editPatch === 'string')) edits.push(edit)
+        else missing.add(String(tool.args.path ?? tool.toolName))
       }
-      await refreshGit()
-      if (failure) showToast(failure, restored ? 'warning' : 'error')
-      else if (restored > 0) showToast(t('The changes were reverted'))
-      else showToast(t('The file could not be reverted'), 'error')
+      const preview: TurnUndoPreview = missing.size > 0
+        ? { ok: false, reason: 'unavailable', paths: [...missing] }
+        : await window.pi.git.undoTurn(edits, workspace)
+      setUndoTarget({ root: workspace, edits, preview })
+    } catch {
+      showToast('The undo preview could not be loaded.', 'error')
     } finally {
-      setUndoing(false)
+      setLoadingUndo(false)
     }
   }
+
+  const undo = async () => {
+    const target = undoTarget
+    if (!target?.preview.ok || !target.preview.changes.length || applyingUndo) return
+    setApplyingUndo(true)
+    try {
+      const result = await window.pi.git.undoTurn(target.edits, target.root, target.preview.revision)
+      if (result.ok) {
+        setUndoTarget(null)
+        showToast('This turn’s recorded changes were undone.')
+        void refreshGit()
+      } else {
+        setUndoTarget({ ...target, preview: result })
+      }
+    } catch {
+      setUndoTarget({ ...target, preview: { ok: false, reason: 'stale', paths: [] } })
+    } finally {
+      setApplyingUndo(false)
+    }
+  }
+
+  const undoPreview = undoTarget?.preview
+  const undoDiffs = useMemo(() => undoPreview?.ok
+    ? undoPreview.changes.map(file => ({ ...file, diffs: [buildDiff(file.current, file.restored ?? '')] }))
+    : [], [undoPreview])
+  const undoMessage = !undoPreview ? '' : undoPreview.ok
+    ? undoDiffs.length
+      ? t('Review what will change in your working tree. This covers the recorded file edits and writes from this turn.')
+      : t('There are no recorded changes left to undo.')
+    : undoPreview.reason === 'conflict'
+      ? t('These files conflict with the undo. No files were changed.')
+      : undoPreview.reason === 'stale'
+        ? t('The preview could not be applied. Close it and preview the undo again.')
+        : t('This turn has file changes without a usable undo record. No files were changed.')
 
   // The preview is fixed to the viewport, so its anchor stops matching the row
   // the moment the conversation scrolls. Dismiss it rather than leave a card
@@ -128,19 +180,23 @@ export const FileChangeSummary = memo(function FileChangeSummary({
           <span className="file-changes__count">
             {t(`Edited ${changes.length} ${changes.length === 1 ? 'file' : 'files'}`)}
           </span>
-          <button type="button" className="file-changes__sublink" onClick={onReview}>
-            {t('View changes')}
-            <ArrowUpRight size={12} />
-          </button>
+          {totals.added > 0 || totals.removed > 0 ? (
+            <span className="file-changes__stats">
+              {totals.added > 0 ? <span className="file-changes__add">+{totals.added}</span> : null}
+              {totals.removed > 0 ? <span className="file-changes__del">-{totals.removed}</span> : null}
+            </span>
+          ) : null}
         </div>
         <div className="file-changes__actions">
           <button
             type="button"
             className="file-changes__undo"
-            onClick={() => { if (workspace) setUndoTarget({ root: workspace, changes }) }}
-            disabled={undoing || !workspace}
+            onClick={() => void previewUndo()}
+            disabled={!workspace}
+            aria-disabled={loadingUndo || undefined}
+            aria-busy={loadingUndo}
           >
-            {t('Undo')}
+            {loadingUndo ? t('Previewing undo…') : t('Undo')}
             <Undo2 size={13} />
           </button>
           <button type="button" className="file-changes__review" onClick={onReview}>
@@ -209,15 +265,33 @@ export const FileChangeSummary = memo(function FileChangeSummary({
             document.body
           )
         : null}
-      {undoTarget ? (
+      {undoPreview ? (
         <ConfirmDialog
-          title={t('Undo these changes')}
-          body={t('Discard the uncommitted changes in these files? A file that was never committed is left alone.')}
-          confirmLabel={t('Undo')}
+          className="modal--turn-undo"
+          title={t('Preview undo for this turn')}
+          body={undoMessage}
+          detail={!undoPreview.ok ? undoPreview.error : undefined}
+          confirmLabel={undoDiffs.length ? (applyingUndo ? 'Applying…' : 'Undo this turn') : null}
+          confirmDisabled={applyingUndo}
+          confirmBusy={applyingUndo}
           tone="danger"
           onConfirm={() => void undo()}
-          onCancel={() => setUndoTarget(null)}
-        />
+          onCancel={() => { if (!applyingUndo) setUndoTarget(null) }}
+        >
+          {undoPreview.ok ? undoDiffs.map((file, index) => (
+            <details key={file.path} className="turn-undo__file" open={index === 0 || undefined}>
+              <summary>
+                <code>{file.path}</code>
+                {file.restored === null ? <span>{t('File will be removed')}</span> : null}
+              </summary>
+              <DiffView diffs={file.diffs} />
+            </details>
+          )) : undoPreview.paths.length ? (
+            <ul className="turn-undo__paths">
+              {undoPreview.paths.map(file => <li key={file}><code>{file}</code></li>)}
+            </ul>
+          ) : null}
+        </ConfirmDialog>
       ) : null}
     </div>
   )

@@ -18,6 +18,7 @@ export function RemoteAccessSettings() {
   const [status, setStatus] = useState<RemoteAccessStatus>()
   const [qrCode, setQrCode] = useState('')
   const [busy, setBusy] = useState(false)
+  const [action, setAction] = useState<'pairing' | 'revoke' | null>(null)
   const [pollError, setPollError] = useState('')
   const [actionError, setActionError] = useState('')
   const [pendingRevoke, setPendingRevoke] = useState<{ id: string; name: string } | null>(null)
@@ -71,6 +72,7 @@ export function RemoteAccessSettings() {
 
   const createPairing = async () => {
     setBusy(true)
+    setAction('pairing')
     setActionError('')
     try {
       const next = await window.pi.remote.newPairing()
@@ -80,19 +82,27 @@ export function RemoteAccessSettings() {
       setActionError(errorTextOr(cause, t('Could not create a pairing code')))
     } finally {
       setBusy(false)
+      setAction(null)
     }
   }
 
-  const revoke = async (id: string) => {
+  const confirmRevoke = async () => {
+    const target = pendingRevoke
+    if (!target || action === 'revoke') return
+    // The question stays up until the phone is actually removed. Closing it
+    // first left every row disabled, with nothing saying which write was running.
     setBusy(true)
+    setAction('revoke')
     setActionError('')
     try {
-      setStatus(await window.pi.remote.revokeDevice(id))
+      setStatus(await window.pi.remote.revokeDevice(target.id))
       setPollError('')
     } catch (cause) {
       setActionError(errorTextOr(cause, t('Could not remove the paired phone')))
     } finally {
       setBusy(false)
+      setAction(null)
+      setPendingRevoke(null)
     }
   }
 
@@ -109,6 +119,9 @@ export function RemoteAccessSettings() {
   }
 
   const displayError = actionError || status?.error || pollError
+  // Pairing and revoke name themselves. Turning the server on or off is the
+  // remaining busy state, and the switch stays on the old side until it returns.
+  const enabling = busy && action === null
 
   return (
     <div className="settings-page settings-page--compact remote-access-settings">
@@ -121,13 +134,16 @@ export function RemoteAccessSettings() {
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Enable remote access')}</span>
             <span className="settings-item-row__desc">
-              {t('The mobile page can browse registered projects and send messages to existing conversations.')}
+              {enabling
+                ? t('Updating…')
+                : t('The mobile page can browse registered projects and send messages to existing conversations.')}
             </span>
           </div>
           <Switch
             checked={status?.enabled === true}
+            busy={enabling}
             disabled={busy || !status}
-            label={t('Enable remote access')}
+            label={enabling ? `${t('Enable remote access')} · ${t('Updating…')}` : t('Enable remote access')}
             onChange={(value) => void setEnabled(value)}
           />
         </div>
@@ -165,8 +181,15 @@ export function RemoteAccessSettings() {
             ) : (
               <div className="remote-access-new-pairing">
                 <span>{t('No pairing code is active. Create one to connect another phone.')}</span>
-                <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void createPairing()}>
-                  <RefreshCw size={13} /> {t('Create pairing QR code')}
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={busy}
+                  aria-busy={action === 'pairing' || undefined}
+                  onClick={() => void createPairing()}
+                >
+                  <RefreshCw size={13} className={action === 'pairing' ? 'spin' : undefined} />{' '}
+                  {t(action === 'pairing' ? 'Creating…' : 'Create pairing QR code')}
                 </button>
               </div>
             )}
@@ -204,14 +227,14 @@ export function RemoteAccessSettings() {
             '{name}',
             () => pendingRevoke.name
           )}
-          confirmLabel="Remove"
+          confirmLabel={action === 'revoke' ? 'Removing…' : 'Remove'}
+          confirmBusy={action === 'revoke'}
           tone="danger"
-          onConfirm={() => {
-            const target = pendingRevoke
+          onConfirm={() => void confirmRevoke()}
+          onCancel={() => {
+            if (action === 'revoke') return
             setPendingRevoke(null)
-            void revoke(target.id)
           }}
-          onCancel={() => setPendingRevoke(null)}
         />
       ) : null}
     </div>

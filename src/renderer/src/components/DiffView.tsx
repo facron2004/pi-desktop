@@ -405,8 +405,7 @@ export const DiffView = memo(function DiffView({
 
   const confirmRevert = async () => {
     const target = pendingRevert
-    setPendingRevert(null)
-    if (!target) return
+    if (!target || reverting) return
     setReverting(true)
     try {
       const result = await window.pi.git.applyPatch(target.patch, true, target.root)
@@ -414,6 +413,7 @@ export const DiffView = memo(function DiffView({
         showToast(result.error ?? t('The hunk could not be reverted'), 'error')
         return
       }
+      setPendingRevert(null)
       showToast(t('The hunk was reverted'))
       onReverted?.()
     } catch {
@@ -469,9 +469,13 @@ export const DiffView = memo(function DiffView({
     <ConfirmDialog
       title={t('Revert this hunk')}
       body={t('Only this hunk is reverted. The other changes in this file stay as they are.')}
-      confirmLabel={t('Revert')}
+      confirmLabel={reverting ? 'Reverting…' : 'Revert'}
+      confirmBusy={reverting}
       tone="danger"
-      onCancel={() => setPendingRevert(null)}
+      onCancel={() => {
+        if (reverting) return
+        setPendingRevert(null)
+      }}
       onConfirm={() => void confirmRevert()}
     />
   ) : null

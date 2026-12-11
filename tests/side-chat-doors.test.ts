@@ -64,6 +64,8 @@ test('the shared types no longer describe a side-chat preset', () => {
 test('the side chat panel keeps its clear control and nothing that starts work', () => {
   const header = read('src/renderer/src/components/side-chat/SideChatHeader.tsx')
   assert.match(header, /t\('Clear side chat'\)/, 'the header lost its clear control')
+  assert.match(header, /clearing \? 'Clearing…' : 'Clear side chat'/)
+  assert.doesNotMatch(header, /setConfirmClearOpen\(false\)\s*onClear\(\)/)
   assert.doesNotMatch(header, /onRunPreset/, 'the header still starts a preset')
   const empty = read('src/renderer/src/components/side-chat/SideChatEmptyState.tsx')
   assert.doesNotMatch(empty, /onSelectPreset|side-empty__chip/, 'the empty state still offers starters')

@@ -191,6 +191,7 @@ test('DiffView/ReviewView gap toggling, BrowserView listener re-attach, ToolPane
     /Could not read the changes of this file\.[\s\S]{0,240}?Try again/
   )
   assert.match(reviewView, /state\.diff\.error[\s\S]{0,240}?Try again/)
+  assert.match(reviewView, /t\(refreshing \? 'Retrying…' : 'Try again'\)/)
 
   // The embedded inspector hides its drawer header, so a drawer tab needs a
   // panel view of its own or it has no door at all.
@@ -252,4 +253,19 @@ test('ReviewView unfolds the changed-files sidebar when opening Filter the worki
   const { resolve } = await import('node:path')
   const review = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/ReviewView.tsx'), 'utf8')
   assert.match(review, /setFilesOpen\(true\)\s*setFilterOpen\(true\)/)
+})
+
+test('a revert confirmation stays up until the write finishes', () => {
+  const source = (rel: string) => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
+  const diff = source('src/renderer/src/components/DiffView.tsx')
+  const review = source('src/renderer/src/components/ReviewView.tsx')
+  const dialog = source('src/renderer/src/components/ConfirmDialog.tsx')
+  assert.match(diff, /confirmLabel=\{reverting \? 'Reverting…' : 'Revert'\}/)
+  assert.match(diff, /confirmBusy=\{reverting\}/)
+  assert.doesNotMatch(diff, /setPendingRevert\(null\)\s*if \(!target\)/, 'the hunk question must not close before git apply')
+  assert.match(review, /confirmLabel=\{reverting \? 'Reverting…' : 'Revert'\}/)
+  assert.match(review, /confirmBusy=\{reverting\}/)
+  assert.doesNotMatch(review, /setRevertTarget\(null\)\s*if \(!target/, 'the file question must not close before the revert')
+  assert.match(dialog, /if \(confirmBusy\) return/, 'a busy confirm cannot be dismissed')
+  assert.match(dialog, /disabled=\{confirmBusy \|\| undefined\}/)
 })

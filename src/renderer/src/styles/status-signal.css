@@ -5,8 +5,9 @@
  * drawing: amber while the work runs, green when it completed, red when it
  * failed, grey when it was stopped. The parent carries `data-status`.
  *
- * The soft ring is the lens, not a pulse: nothing in this app breathes for
- * its own sake.
+ * A running lamp breathes. That is the rail's one live cue, which is why the
+ * section head carries no running count; the soft ring stays a lens, only the
+ * lamp's opacity moves, and every settled state holds perfectly still.
  * ------------------------------------------------------------------ */
 
 .status-signal {
@@ -23,6 +24,24 @@
 [data-status='running'] .status-signal {
   color: var(--status-warning);
   box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 28%, transparent);
+  animation: status-signal-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes status-signal-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-status='running'] .status-signal {
+    animation: none;
+  }
 }
 
 [data-status='ok'] .status-signal {

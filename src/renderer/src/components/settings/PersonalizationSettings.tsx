@@ -1,12 +1,19 @@
 import { useT } from '../../lib/i18n'
 import { PageIntro, SettingsGroup } from './SettingsShared'
+import '../../styles/personalization.css'
 
 export function PersonalizationSettings({
   value,
-  onChange
+  dirty,
+  saving,
+  onChange,
+  onSave
 }: {
   value: string
+  dirty: boolean
+  saving: boolean
   onChange: (value: string) => void
+  onSave: () => void
 }) {
   const t = useT()
 
@@ -31,6 +38,20 @@ export function PersonalizationSettings({
           <span className="field__hint">
             {t('Appended to Pi’s system prompt when the runtime starts. Project AGENTS.md files continue to provide project-specific context.')}
           </span>
+        </div>
+        <div className="personalization-actions">
+          <span className="personalization-actions__status" role="status">
+            {dirty ? t('Unsaved changes') : t('Saved')}
+          </span>
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={!dirty || saving}
+            aria-busy={saving || undefined}
+            onClick={onSave}
+          >
+            {saving ? t('Saving…') : t('Save')}
+          </button>
         </div>
       </SettingsGroup>
     </div>

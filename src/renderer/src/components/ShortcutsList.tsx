@@ -19,6 +19,7 @@ import {
   type ShortcutId
 } from '../lib/shortcuts'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
 import '../styles/shortcuts.css'
 
 type RecordingTarget =
@@ -33,16 +34,25 @@ type RecordingTarget =
  */
 export function ShortcutsList({
   editable = false,
-  searchable = true
+  searchable = true,
+  locked = false,
+  onSavingChange
 }: {
   editable?: boolean
   searchable?: boolean
+  /** Another shortcut write, such as Reset all, is already in flight. */
+  locked?: boolean
+  onSavingChange?: (saving: boolean) => void
 }) {
   const t = useT()
   const platform = useAppStore((state) => state.info?.platform)
   const bindings = useAppStore((state) => state.settings.shortcutBindings)
   const sendShortcut = useAppStore((state) => state.settings.sendShortcut ?? 'enter')
   const updateSettings = useAppStore((state) => state.updateSettings)
+  const showToast = useAppStore((state) => state.showToast)
+  // The pill shows the saved chord. Until the file answers, that row says so
+  // instead of looking as if the key had been refused.
+  const [savingId, setSavingId] = useState<ShortcutId | null>(null)
 
   const [query, setQuery] = useState('')
   const [recording, setRecording] = useState<RecordingTarget | null>(null)
@@ -102,25 +112,41 @@ export function ShortcutsList({
 
   const saveChords = useCallback(
     (entry: ShortcutEntry, chords: ShortcutChord[]) => {
-      if (!entry.id) return
+      if (!entry.id || savingId || locked) return
       const next = { ...(bindings ?? {}) }
       const serialized = serializeChords(entry, chords)
       if (serialized === undefined) delete next[entry.id]
       else next[entry.id] = serialized
+      const id = entry.id
+      setSavingId(id)
+      onSavingChange?.(true)
       void updateSettings({ shortcutBindings: next }, { shortcutBindings: bindings })
+        .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
+        .finally(() => {
+          setSavingId((current) => (current === id ? null : current))
+          onSavingChange?.(false)
+        })
     },
-    [bindings, updateSettings]
+    [bindings, locked, onSavingChange, savingId, showToast, t, updateSettings]
   )
 
   const resetRow = useCallback(
     (id: ShortcutId) => {
+      if (savingId || locked) return
       if (recording?.id === id) cancelRecording()
       const next = { ...(bindings ?? {}) }
       delete next[id]
+      setSavingId(id)
+      onSavingChange?.(true)
       void updateSettings({ shortcutBindings: next }, { shortcutBindings: bindings })
+        .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
+        .finally(() => {
+          setSavingId((current) => (current === id ? null : current))
+          onSavingChange?.(false)
+        })
       focusShortcutRow(id)
     },
-    [bindings, cancelRecording, focusShortcutRow, recording?.id, updateSettings]
+    [bindings, cancelRecording, focusShortcutRow, locked, onSavingChange, recording?.id, savingId, showToast, t, updateSettings]
   )
 
   const removeChord = useCallback(
@@ -136,6 +162,7 @@ export function ShortcutsList({
   )
 
   const startReplace = (id: ShortcutId, slotIndex: number) => {
+    if (savingId || locked) return
     if (
       recording?.id === id &&
       recording.mode === 'replace' &&
@@ -150,6 +177,7 @@ export function ShortcutsList({
   }
 
   const startAdd = (id: ShortcutId) => {
+    if (savingId || locked) return
     if (recording?.id === id && recording.mode === 'add') {
       cancelRecording()
       return
@@ -329,10 +357,17 @@ export function ShortcutsList({
                     const isAddingThis = Boolean(isRecordingThis && recording?.mode === 'add')
 
                     return (
-                      <div className="shortcut-row" key={`${group}-${entry.label}`} data-shortcut-row={id}>
+                      <div
+                        className="shortcut-row"
+                        key={`${group}-${entry.label}`}
+                        data-shortcut-row={id}
+                        aria-busy={id && savingId === id ? true : undefined}
+                      >
                         <span className="shortcut-row__label">{t(entry.label)}</span>
 
-                        {canEdit && id ? (
+                        {canEdit && id && savingId === id ? (
+                          <span className="shortcut-row__status" role="status">{t('Updating…')}</span>
+                        ) : canEdit && id ? (
                           <div className="shortcut-row__controls">
                             {customized ? (
                               <button

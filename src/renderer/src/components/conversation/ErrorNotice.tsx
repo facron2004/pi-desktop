@@ -72,9 +72,10 @@ export function ThreadErrorBanner({
               type="button"
               className="btn btn--sm thread-error-banner__retry"
               disabled={retrying}
+              aria-busy={retrying || undefined}
               onClick={onRetry}
             >
-              {t('Try again')}
+              {t(retrying ? 'Restarting…' : 'Try again')}
             </button>
           ) : null}
           {onDismiss ? (

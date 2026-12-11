@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Archive, ArchiveRestore, ChevronDown, Folder, Search, Trash2, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ChevronDown, Folder, Loader2, Search, Trash2, X } from 'lucide-react'
 import {
   readCollapsedArchiveGroups,
   toggleCollapsedArchiveGroup,
@@ -53,6 +53,8 @@ export function ArchivedSessionsSettings() {
   const [time, setTime] = useState<TimeFilter>('all')
   const [project, setProject] = useState('all')
   const [pendingDelete, setPendingDelete] = useState<{ file: string; name: string } | null>(null)
+  // Same wait as the sidebar: the confirm closes before the runtime has stopped.
+  const [deletingFiles, setDeletingFiles] = useState<ReadonlySet<string>>(() => new Set())
 
   const rows = useMemo(() => {
     const archived = new Set((settings.archivedSessions ?? []).map(archiveSessionKey))
@@ -249,8 +251,9 @@ export function ArchivedSessionsSettings() {
                       <div className="archived-group__rows">
                         {group.sessions.map((session) => {
                           const title = session.name || session.preview || t('Untitled session')
+                          const deleting = deletingFiles.has(session.file)
                           return (
-                            <div className="archived-session" key={session.file}>
+                            <div className="archived-session" key={session.file} aria-busy={deleting || undefined}>
                               <div className="archived-session__main">
                                 <span className="archived-session__title" title={title}>
                                   {title}
@@ -263,23 +266,32 @@ export function ArchivedSessionsSettings() {
                                 </span>
                               </div>
                               <div className="archived-session__actions">
-                                <button
-                                  type="button"
-                                  className="icon-btn archived-session__delete"
-                                  aria-label={t('Delete this conversation')}
-                                  title={t('Delete this conversation')}
-                                  onClick={() => setPendingDelete({ file: session.file, name: title })}
-                                >
-                                  <Trash2 size={14} aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn--sm"
-                                  onClick={() => void restoreSession(session.file)}
-                                >
-                                  <ArchiveRestore size={13} aria-hidden="true" />
-                                  {t('Unarchive')}
-                                </button>
+                                {deleting ? (
+                                  <span className="archived-session__deleting" role="status">
+                                    <Loader2 size={13} className="spin" aria-hidden="true" />
+                                    {t('Deleting…')}
+                                  </span>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="icon-btn archived-session__delete"
+                                      aria-label={t('Delete this conversation')}
+                                      title={t('Delete this conversation')}
+                                      onClick={() => setPendingDelete({ file: session.file, name: title })}
+                                    >
+                                      <Trash2 size={14} aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn--sm"
+                                      onClick={() => void restoreSession(session.file)}
+                                    >
+                                      <ArchiveRestore size={13} aria-hidden="true" />
+                                      {t('Unarchive')}
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </div>
                           )
@@ -304,7 +316,20 @@ export function ArchivedSessionsSettings() {
           onConfirm={() => {
             const target = pendingDelete
             setPendingDelete(null)
-            void deleteSession(target.file)
+            setDeletingFiles((current) => {
+              if (current.has(target.file)) return current
+              const next = new Set(current)
+              next.add(target.file)
+              return next
+            })
+            void deleteSession(target.file).finally(() => {
+              setDeletingFiles((current) => {
+                if (!current.has(target.file)) return current
+                const next = new Set(current)
+                next.delete(target.file)
+                return next
+              })
+            })
           }}
           onCancel={() => setPendingDelete(null)}
         />

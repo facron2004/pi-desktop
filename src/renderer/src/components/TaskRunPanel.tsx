@@ -29,9 +29,8 @@ function durationOf(item: ToolItem): number | undefined {
  * The rail's rows are a glance; this page is the reading. It shows the exact
  * command Pi ran (the input) and the tool's newest output — the partial result
  * while it runs, the result once it ended — with the same traffic-light signal
- * the row wears. The conversation's rule still holds: the transcript is the
- * full record, so the page offers the door back to it instead of growing a
- * second transcript.
+ * the row wears. The transcript stays the full record; the rail's row and this
+ * page are the two readings, and neither pretends to be the other.
  */
 export const TaskRunPanel = memo(function TaskRunPanel({ taskId }: { taskId: string | null }) {
   const t = useT()
@@ -65,9 +64,6 @@ export const TaskRunPanel = memo(function TaskRunPanel({ taskId }: { taskId: str
       ? `${t('exit')} ${item.exitCode}`
       : ''
   const output = running ? item.progress : item.result
-  const reveal = () => {
-    window.dispatchEvent(new CustomEvent('pi:reveal-tool-call', { detail: { toolId: item.id } }))
-  }
   return (
     <div className="task-run" data-status={item.status}>
       <header className="task-run__head">
@@ -78,9 +74,6 @@ export const TaskRunPanel = memo(function TaskRunPanel({ taskId }: { taskId: str
         <span className="task-run__state">{stateLabel}</span>
         {time ? <span className="task-run__time">{time}</span> : null}
         {exit ? <span className="task-run__exit">{exit}</span> : null}
-        <button type="button" className="task-run__action" onClick={reveal}>
-          {t('Show in conversation')}
-        </button>
       </header>
       <div className="task-run__body">
         <section className="task-run__section">

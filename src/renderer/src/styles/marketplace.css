@@ -691,6 +691,15 @@
   gap: var(--sp-3);
 }
 
+/* The embedded manager's doors: the marketplace and the create/install sheet.
+   The settings page draws the title, so these take its first line. */
+.marketplace-manage__embedded-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
 .marketplace-manage__filters {
   display: flex;
   flex-wrap: wrap;
@@ -738,6 +747,73 @@
   font-size: var(--text-body);
   font-weight: var(--weight-medium);
   line-height: var(--leading-body);
+}
+
+/* An empty section whose sentence offers its own door reads as one column:
+   inline, the button crowded the last word it was answering. */
+.marketplace-manage .settings-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+/* A row's main area is the door to its detail sheet. It is a button over the
+   same box the row used to draw, so the switch and remove controls stay
+   separate and nothing about the row's metrics moves. */
+.marketplace-manage__row .resource-row__open {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: row;
+  gap: var(--sp-3);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.marketplace-manage__row .resource-row__open:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.resource-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.resource-row__summary {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resource-row__meta {
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-assist);
+}
+
+.resource-row__chevron {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+}
+
+.marketplace-manage__row:hover .resource-row__chevron {
+  color: var(--text-muted);
 }
 
 .marketplace-manage__row[data-busy='true'] {

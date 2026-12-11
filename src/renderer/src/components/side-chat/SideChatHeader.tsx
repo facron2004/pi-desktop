@@ -7,7 +7,7 @@ import { ConfirmDialog } from '../ConfirmDialog'
 
 export interface SideChatHeaderProps {
   sideSessionKey?: string
-  onClear: () => void
+  onClear: () => void | Promise<unknown>
 }
 
 /**
@@ -42,6 +42,7 @@ export const SideChatHeader = memo(function SideChatHeader({
   const canClear = sideItemCount > 0 || sideStreaming || hasDraftOrRefs
 
   const [confirmClearOpen, setConfirmClearOpen] = useState(false)
+  const [clearing, setClearing] = useState(false)
 
   const handleRequestClear = () => {
     if (!canClear) return
@@ -86,13 +87,22 @@ export const SideChatHeader = memo(function SideChatHeader({
           body={t(
             'This starts a fresh side chat for the current conversation. The main conversation is not affected.'
           )}
-          confirmLabel={t('Clear side chat')}
+          confirmLabel={clearing ? 'Clearing…' : 'Clear side chat'}
+          confirmBusy={clearing}
+          confirmDisabled={clearing}
           tone="danger"
           onConfirm={() => {
-            setConfirmClearOpen(false)
-            onClear()
+            if (clearing) return
+            setClearing(true)
+            void Promise.resolve(onClear()).finally(() => {
+              setClearing(false)
+              setConfirmClearOpen(false)
+            })
           }}
-          onCancel={() => setConfirmClearOpen(false)}
+          onCancel={() => {
+            if (clearing) return
+            setConfirmClearOpen(false)
+          }}
         />
       ) : null}
     </header>

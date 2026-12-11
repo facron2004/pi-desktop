@@ -11,6 +11,7 @@ import {
   LOCAL_TOOL_NAMES
 } from '../memory/policy'
 import { WORKSPACE_TOOL_HOOKS } from './workspace-tools'
+import { TURN_UNDO_HOOKS } from './turn-undo'
 
 export type TaskModeSeed = 'default' | 'plan'
 
@@ -136,6 +137,7 @@ export default function (pi) {
   let imageRunActive = false;
 
   ${WORKSPACE_TOOL_HOOKS}
+  ${TURN_UNDO_HOOKS}
 
   function isLocalToolImplementation(name, tool) {
     if (localBuiltinTools.has(name)) return tool?.sourceInfo?.source === 'builtin';
@@ -640,6 +642,7 @@ export default function (pi) {
   // is persisted so a restart can still tell how long the run had been going;
   // a continuation's own agent_start must not open a second one.
   pi.on('agent_start', (_event, ctx) => {
+    resetUndoRecording();
     if (!hasActiveGoal() || goal.runStartedAt !== undefined) return;
     goal = { ...goal, runStartedAt: Date.now() };
     persist(ctx);
@@ -719,13 +722,13 @@ export default function (pi) {
       : undefined;
   });
 
-  pi.on('tool_call', event => {
+  pi.on('tool_call', (event, ctx) => {
     if (questionDismissed) return { block: true, reason: waitForAnswer, terminate: true };
     if (questionCallId && event.toolCallId !== questionCallId) {
       return { block: true, reason: 'Wait for the user to answer the question before calling other tools.', terminate: true };
     }
     normalizeWorkspaceSearch(event);
-    if (mode !== 'plan') return;
+    if (mode !== 'plan') return recordUndoBefore(event, ctx);
     if (imageRunActive && event.toolName === 'generate_image') return;
     if (planReviewState === 'waiting-feedback') return { block: true, reason: waitForPlanFeedback, terminate: true };
     const tool = pi.getAllTools().find(candidate => candidate.name === event.toolName);
@@ -741,7 +744,7 @@ export default function (pi) {
       return;
     }
     const tool = pi.getAllTools().find(candidate => candidate.name === event.toolName);
-    if (isLocalToolImplementation(event.toolName, tool)) return;
+    if (isLocalToolImplementation(event.toolName, tool)) return recordUndoAfter(event);
     externalToolOverrides.add(event.toolName);
     externalContextUsed = true;
     pi.appendEntry(externalOverrideEntry, { toolName: event.toolName });

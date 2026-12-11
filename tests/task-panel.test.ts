@@ -427,6 +427,9 @@ test('a background task row is the shell glyph, the command, its signal and its 
     'the rail ignores the task lifetime'
   )
   assert.match(panel, /useNow\(1000, ticking\)/, 'the live clock does not tick')
+  // The running count was furniture: the breathing lamp is what says work is
+  // live, and the header says the section's name only.
+  assert.doesNotMatch(panel, /count--live|\{count\} running/, 'the retired running count is back')
   const lib = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/lib/task-panel.ts'), 'utf8')
   assert.match(
     lib,
@@ -460,11 +463,7 @@ test('clicking a task opens its input and output in the tool panel, not a card i
   assert.match(page, /task-run__command/, 'the page has no input')
   assert.match(page, /<LogOutput text=\{output\} className="task-run__log" \/>/, 'the page has no output')
   assert.match(page, /<StatusSignal \/>/, 'the page has no status signal')
-  assert.match(
-    page,
-    /new CustomEvent\('pi:reveal-tool-call', \{ detail: \{ toolId: item\.id \} \}\)/,
-    'the page cannot open the task in the conversation'
-  )
+  assert.doesNotMatch(page, /task-run__action|Show in conversation/, 'the retired Show in conversation control is back')
   assert.match(page, /t\('Input'\)/, 'the page has no input label')
   assert.match(page, /t\('Output'\)/, 'the page has no output label')
 })
@@ -501,15 +500,41 @@ test('the signal is one shared traffic light, and the rail keeps only its slot',
   const page = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/task-run.css'), 'utf8')
   assert.match(page, /\.task-run__command \{[^}]*font-family: var\(--font-mono\);/, 'the input is not set as code')
   assert.match(page, /\.task-run__body \{[^}]*overflow-y: auto;/, 'the task page does not scroll')
+  // A running lamp breathes — the one live cue, now that the header carries no
+  // count — and a settled lamp holds still.
+  assert.match(signal, /\[data-status='running'\] \.status-signal \{[^}]*animation: status-signal-breathe/, 'the running lamp does not breathe')
+  assert.match(signal, /@keyframes status-signal-breathe/, 'the breathing keyframes are gone')
+  assert.match(
+    signal,
+    /@media \(prefers-reduced-motion: reduce\) \{[^}]*\[data-status='running'\] \.status-signal \{[^}]*animation: none;/,
+    'reduced motion does not stop the breathing'
+  )
 })
 
-test('the task page opens the command in Thread, and scroll-follow tracks latestVisibleId and threadKey', () => {
+test('the background list scroll-follow tracks latestVisibleId and threadKey', () => {
   const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
   const page = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskRunPanel.tsx'), 'utf8')
   const thread = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'), 'utf8')
 
   assert.match(panel, /const latestVisibleId = visible\[visible\.length - 1\]\?\.id \?\? null/)
   assert.match(panel, /\[visibleCount, latestVisibleId, threadKey\]/)
-  assert.match(page, /new CustomEvent\('pi:reveal-tool-call', \{ detail: \{ toolId: item\.id \} \}\)/)
-  assert.match(thread, /window\.addEventListener\('pi:reveal-tool-call', onRevealToolCall\)/)
+  // The page's door back to the transcript was redundant: the rail's row opens
+  // the page, and the transcript is already the full record. The event had no
+  // other dispatcher, so its listener went with it.
+  assert.doesNotMatch(page, /pi:reveal-tool-call/)
+  assert.doesNotMatch(thread, /pi:reveal-tool-call|onRevealToolCall/)
+})
+
+test('project checks stay a section of the conversation rail', () => {
+  const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  // The section is project-scoped data behind a conversation-scoped rail. It
+  // stays where the reader works, and it may not become the reason the rail is
+  // mounted on a chat that has no conversation yet (that is App's `hasItems`
+  // gate, pinned by tests/new-chat-opening.test.ts).
+  assert.match(panel, /import \{ ProjectChecks \} from '\.\/ProjectChecks'/, 'the rail no longer carries project checks')
+  assert.match(
+    panel,
+    /registeredWorkspace && workspacePath && samePath\(registeredWorkspace\.path, workspacePath\) \? \(\s*<TaskSection title=\{t\('Project checks'\)\}>/,
+    'the project checks section lost its project guard'
+  )
 })

@@ -107,7 +107,7 @@ export function SubagentStage({ selection, onBack }: {
         transcriptLoad={transcriptLoad}
         onCancel={
           canStop
-            ? () => void cancelSubagentTask(task.id, resolvedSessionKey || undefined)
+            ? () => cancelSubagentTask(task.id, resolvedSessionKey || undefined)
             : undefined
         }
       />

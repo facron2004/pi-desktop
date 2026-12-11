@@ -177,6 +177,68 @@ test('sanitizeCommand masks space-separated secrets with quotes and escapes', ()
   assert.equal(sanitizeCommand('uvx --port 8080 --name public-value'), 'uvx --port 8080 --name public-value')
 })
 
+test('readMcpConfig reports cached capabilities without opening a connection', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcp-capabilities-'))
+  try {
+    const userPath = path.join(dir, 'mcp.json')
+    const cachePath = path.join(dir, 'mcp-cache.json')
+    writeFileSync(
+      userPath,
+      JSON.stringify({
+        mcpServers: {
+          alpha: { command: 'node', args: ['alpha.js'] },
+          beta: { url: 'https://example.test/mcp' },
+          gamma: { command: 'node', args: ['gamma.js'] }
+        }
+      })
+    )
+    writeFileSync(
+      cachePath,
+      JSON.stringify({
+        version: 1,
+        servers: {
+          alpha: {
+            tools: [
+              { name: 'one', description: 'First tool' },
+              { name: 'two' }
+            ],
+            resources: [{}],
+            prompts: [{}, {}],
+            cachedAt: '2026-01-01T00:00:00.000Z'
+          },
+          beta: {
+            tools: [],
+            resources: [],
+            prompts: [],
+            discoveryFailed: true
+          }
+        }
+      })
+    )
+
+    const config = readMcpConfig('', true, { userPath, projectPath: '', cachePath })
+    const alpha = config.servers.find((server) => server.name === 'alpha')
+    assert.equal(alpha?.capabilities?.tools, 2)
+    assert.equal(alpha?.capabilities?.resources, 1)
+    assert.equal(alpha?.capabilities?.prompts, 2)
+    assert.deepEqual(alpha?.capabilities?.toolsList, [
+      { name: 'one', description: 'First tool' },
+      { name: 'two' }
+    ])
+    assert.equal(alpha?.capabilities?.cachedAt, '2026-01-01T00:00:00.000Z')
+
+    const beta = config.servers.find((server) => server.name === 'beta')
+    assert.equal(beta?.capabilities?.discoveryFailed, true)
+    assert.equal(beta?.capabilities?.tools, 0)
+
+    // A server Pi has never cached has no capabilities, not a zero reading.
+    const gamma = config.servers.find((server) => server.name === 'gamma')
+    assert.equal(gamma?.capabilities, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('readMcpConfig sanitizes server URLs and STDIO args from project config', () => {
   const temp = realpathSync(os.tmpdir())
   const dir = mkdtempSync(path.join(temp, 'pi-desktop-mcp-test-'))

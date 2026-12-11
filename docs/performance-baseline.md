@@ -263,7 +263,10 @@ Instrument: `scripts/perf/session-scan.mjs`.
 Pi's bare start-up on this machine — same CLI, no extensions, no MCP servers —
 is **614 ms**. The app hands a conversation's process **ten** extension files
 (it writes twelve, but the subagent's permissions and the workspace tools only
-go to the child process the subagent spawns):
+go to the child process the subagent spawns). The hooks extension
+(`pi-desktop-hooks.mjs`) was added after this reading, so the current count is
+eleven loaded / thirteen written; it is one more thin static file, about 10 ms
+by the per-file reading below, and the table measures the ten-file shape:
 
 | Pi loads | time to the first state read |
 | --- | --- |
@@ -773,6 +776,27 @@ the tool with a warm helper. It also takes five screenshots on interactive
 desktops. The capture scales directly into a bitmap with `StretchBlt` and
 sends JPEG at quality 95. This replaces the full-size bitmap, separate
 bicubic downscale and PNG encoder used by the previous tool.
+
+Window enumeration sends a numeric request ID and serializes its fixed reply
+with an invariant culture and the framework's title encoder. The helper calls
+`EnumWindows` on every request and reuses one pinned UTF-16 buffer across
+the callbacks for that request. Its waiting thread wakes at a higher scheduling
+priority for short queries and uses its original priority for screenshots and
+input actions.
+
+Three consecutive runs of the 25-check gate passed on the Windows host with
+16 logical processors. Eight CPU-bound workers ran during the Computer Use
+check in each round. The gate used its existing three fresh processes and
+30 warm calls per round.
+
+| Round | Fresh median | Warm median | Speedup |
+| --- | --- | --- | --- |
+| 1 | 1 151.43 ms | 0.33 ms | 3 481.8x |
+| 2 | 998.17 ms | 0.29 ms | 3 396.3x |
+| 3 | 1 207.40 ms | 0.34 ms | 3 578.0x |
+
+The earlier loaded gate measured 1.83 ms warm and 798.1x. Ratios use unrounded
+medians, and the gate's shared-machine budgets are unchanged.
 
 ### A streamed answer, parsed twice
 
@@ -2133,8 +2157,9 @@ node output/audit/check-cold-start.mjs       # send → model, budget 500 ms
 node output/audit/check-long-session.mjs     # a 400-turn conversation
 ```
 
-**Why the extension cost is not a gate.** The app's ten extensions cost Pi
-about 190 ms on top of a 614 ms bare start-up — a share of **1.3×**. That share
+**Why the extension cost is not a gate.** The app's ten extensions (eleven
+after the hooks file was added) cost Pi about 190 ms on top of a 614 ms bare
+start-up — a share of **1.3×**. That share
 is the number worth watching, and it is a *ratio*, so it should survive a slow
 machine. It does not: two consecutive runs on an idle machine read **1.24** and
 **1.92**, because the extension cost is mostly fixed work per file while the

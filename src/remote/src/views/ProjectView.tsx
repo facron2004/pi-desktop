@@ -132,7 +132,8 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
                 type="button"
                 className="m-newchat__send"
                 data-send
-                aria-label="发送"
+                aria-label={busy ? '发送中…' : '发送'}
+                aria-busy={busy || undefined}
                 disabled={!canSend}
                 onClick={() => void submit()}
               >

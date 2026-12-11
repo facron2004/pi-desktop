@@ -3,12 +3,15 @@ export function Switch({
   checked,
   onChange,
   label,
-  disabled = false
+  disabled = false,
+  busy = false
 }: {
   checked: boolean
   onChange: (value: boolean) => void
   label: string
   disabled?: boolean
+  /** The switch is applying a change, not merely unavailable. */
+  busy?: boolean
 }) {
   return (
     <button
@@ -18,6 +21,7 @@ export function Switch({
       aria-checked={checked}
       aria-label={label}
       title={label}
+      aria-busy={busy || undefined}
       disabled={disabled}
       onClick={() => onChange(!checked)}
     >

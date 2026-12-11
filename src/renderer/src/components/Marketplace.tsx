@@ -1007,15 +1007,18 @@ export function Marketplace() {
               <button
                 type="button"
                 className="icon-btn"
-                aria-label={t('Refresh')}
+                aria-busy={refreshing || undefined}
+                aria-label={t(refreshing ? 'Refreshing…' : 'Refresh')}
                 onClick={() => void refresh()}
                 disabled={refreshing || !canRefresh}
                 title={
-                  canRefresh
-                    ? updatedLabel
-                      ? t('Updated {time}').replace('{time}', updatedLabel)
-                      : t('Refresh')
-                    : t('The marketplace is not available in this build.')
+                  refreshing
+                    ? t('Refreshing…')
+                    : canRefresh
+                      ? updatedLabel
+                        ? t('Updated {time}').replace('{time}', updatedLabel)
+                        : t('Refresh')
+                      : t('The marketplace is not available in this build.')
                 }
               >
                 <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />

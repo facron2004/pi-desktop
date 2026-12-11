@@ -1094,10 +1094,12 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     await until(() => railSection('Background tasks')?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command,
       'The quiet shell command did not appear by name while running')
     check(Date.now() - liveCommand.startedAt >= 2000, 'A shell command appeared during its grace period')
-    // The header counts what is live, and the live row carries an elapsed clock
-    // instead of a dot: the reading says it is still going.
-    const backgroundMeta = () => railSection('Background tasks')?.querySelector('.task-panel__section-meta')?.textContent ?? ''
-    check(backgroundMeta().includes('1 running'), 'The background header does not count the running task')
+    // The live row says it is still going through its elapsed clock and its
+    // breathing lamp; the section head carries no running count.
+    check(
+      !(railSection('Background tasks')?.querySelector('.task-panel__section-meta')?.textContent ?? '').includes('running'),
+      'The retired running count is back in the header'
+    )
     // The row is the li that carries the status; the button inside it is the
     // disclosure, so the click and the aria attributes live on the button.
     const liveRow = railSection('Background tasks')?.querySelector(
@@ -1127,9 +1129,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       `A running task is not the amber signal (${signalColor(liveRow)} vs ${tokenColor('--status-warning')})`
     )
     // Clicking the row opens the task in the right tool panel: the exact command
-    // under Input and the tool's newest output under Output, with the door back
-    // to the transcript. The rail folds while the panel is open; closing the
-    // panel brings it back.
+    // under Input and the tool's newest output under Output. The rail folds
+    // while the panel is open; closing the panel brings it back.
     liveRow.click()
     const taskPage = await until(
       () => visibleToolPanel()?.querySelector('.tool-panel__body[data-view="task"] .task-run'),
@@ -1141,7 +1142,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     )
     const sectionTitles = [...taskPage.querySelectorAll('.task-run__section-title')].map((node) => node.textContent)
     check(sectionTitles.join('|') === 'Input|Output', `The task page sections are ${sectionTitles.join('|')}`)
-    check(Boolean(taskPage.querySelector('.task-run__action')), 'The task page cannot open the conversation')
+    check(!taskPage.querySelector('.task-run__action'), 'The retired Show in conversation control is back')
     check(Boolean(taskPage.querySelector('.status-signal')), 'The task page has no status signal')
     const hidePanelButton = [...document.querySelectorAll('button')].find(
       (node) => node.getAttribute('aria-label') === 'Hide tools panel'
@@ -1163,7 +1164,6 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       signalColor(settledRow) === tokenColor('--status-success'),
       `A completed task is not the green signal (${signalColor(settledRow)} vs ${tokenColor('--status-success')})`
     )
-    check(!backgroundMeta().includes('running'), 'The background header still counts a task that finished')
     check(
       store.getState().items.some((item) => item.toolCallId === 'ui-background-command' && item.status === 'ok'),
       'The finished command left the conversation'
@@ -2152,7 +2152,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   passed.push('the File menu offers the Markdown export beside the HTML one')
 
-  // Settings has twelve pages; the search field finds a page by a setting's
+  // Settings has sixteen pages; the search field finds a page by a setting's
   // name and says which setting matched. Escape clears the field before it
   // closes the page, so a typed filter is not the only way out.
   const settingsButton = [...document.querySelectorAll('.sidebar__foot-btn')]
@@ -2744,6 +2744,19 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
 
   // The task rail beside the conversation, with a command and subagents in separate sections.
   await store.getState().newChat()
+  // A chat with nothing sent has no conversation for the rail to answer. The
+  // rail and its title-bar door belong to the conversation, so they appear
+  // with its first item — not for the project the chat happens to be opened in.
+  // The reported bug was exactly that: a new chat wore the rail and its
+  // conversation empty states ("this conversation has no checklist yet").
+  await until(() => document.querySelector('.welcome'), 'A new chat did not draw the welcome screen')
+  const fixtureProjectRegistered = store.getState().settings.workspaces.some(
+    (entry) => entry.id === store.getState().workspace?.id
+  )
+  check(fixtureProjectRegistered, 'The fixture project is not registered; the rail absence check would be vacuous')
+  check(!document.querySelector('.task-rail'), 'A new chat drew the task rail')
+  check(!document.querySelector('.titlebar__task'), 'A new chat drew the task-status door')
+  passed.push('a new chat with no conversation draws no task rail and no task-status door')
   const railItems = [
     { id: 'rail-user', kind: 'user', text: 'Ship the panel', images: [], timestamp: 1, order: 1 },
     {
@@ -5430,15 +5443,19 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 91 : 85)) {
+  if (passed.length !== (process.platform === 'win32' ? 93 : 86)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 91 on Windows / 85 elsewhere: the Subagents page retired from the side panel
+  // 93 on Windows / 86 elsewhere: the Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
   // is gone and the remaining rail checks above are the same ones. The composer
   // adds one platform-neutral check: the round button is the only stop control.
   // The context bar adds the one that its fill is split into the legend colours.
-  assert.equal(passed.length, process.platform === 'win32' ? 91 : 85)
+  // The new-chat rail adds one: a chat with nothing sent draws neither the rail
+  // nor its title-bar door, while a conversation with an item draws both.
+  // Windows adds the seven terminal checks, which the ConPTY-only block below
+  // runs (`process.platform` is not available in the renderer).
+  assert.equal(passed.length, process.platform === 'win32' ? 93 : 86)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

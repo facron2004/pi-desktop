@@ -87,6 +87,9 @@ export function ImChannelSettings() {
   const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, SessionMeta[]>>({})
   const fetchedWorkspacesRef = useRef<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  const [formSaving, setFormSaving] = useState(false)
+  const [enablingId, setEnablingId] = useState<string | null>(null)
+  const [removingId, setRemovingId] = useState<string | null>(null)
   const [testingId, setTestingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
@@ -174,8 +177,9 @@ export function ImChannelSettings() {
   }
 
   const saveChannel = async () => {
-    if (!editing) return
+    if (!editing || busy) return
     setBusy(true)
+    setFormSaving(true)
     setError('')
     try {
       const config: ImChannelConfig = {
@@ -209,11 +213,14 @@ export function ImChannelSettings() {
       setError(errorTextOr(cause, t('Could not save the channel')))
     } finally {
       setBusy(false)
+      setFormSaving(false)
     }
   }
 
   const setChannelEnabled = async (status: ImChannelStatus, enabled: boolean) => {
+    if (busy) return
     setBusy(true)
+    setEnablingId(status.id)
     setError('')
     try {
       const next = await window.pi.imChannels.save({
@@ -239,11 +246,14 @@ export function ImChannelSettings() {
       setError(errorTextOr(cause, t('Could not change the channel')))
     } finally {
       setBusy(false)
+      setEnablingId(null)
     }
   }
 
   const removeChannel = async (id: string) => {
+    if (removingId) return
     setBusy(true)
+    setRemovingId(id)
     setError('')
     try {
       setChannels(await window.pi.imChannels.remove(id))
@@ -252,6 +262,7 @@ export function ImChannelSettings() {
       setError(errorTextOr(cause, t('Could not remove the channel')))
     } finally {
       setBusy(false)
+      setRemovingId(null)
     }
   }
 
@@ -346,8 +357,14 @@ export function ImChannelSettings() {
                 </button>
                 {confirmRemove === channel.id ? (
                   <>
-                    <button type="button" className="btn btn--sm btn--danger" disabled={busy} onClick={() => void removeChannel(channel.id)}>
-                      {t('Confirm removal')}
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--danger"
+                      disabled={busy}
+                      aria-busy={removingId === channel.id || undefined}
+                      onClick={() => void removeChannel(channel.id)}
+                    >
+                      {removingId === channel.id ? t('Removing…') : t('Confirm removal')}
                     </button>
                     <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setConfirmRemove(null)}>
                       {t('Cancel')}
@@ -366,7 +383,8 @@ export function ImChannelSettings() {
                 <Switch
                   checked={channel.enabled}
                   disabled={busy}
-                  label={t('Enable channel')}
+                  busy={enablingId === channel.id}
+                  label={enablingId === channel.id ? `${t('Enable channel')} · ${t('Updating…')}` : t('Enable channel')}
                   onChange={(value) => void setChannelEnabled(channel, value)}
                 />
               </div>
@@ -535,7 +553,7 @@ export function ImChannelSettings() {
 
             <div className="im-channel-form__actions">
               <button type="submit" className="btn btn--primary btn--sm" disabled={busy || !editing.workspaceId || !editing.sessionId}>
-                {busy ? t('Saving…') : t('Save')}
+                {formSaving ? t('Saving…') : t('Save')}
               </button>
               <button type="button" className="btn btn--sm" disabled={busy} onClick={cancelEditor}>
                 {t('Cancel')}

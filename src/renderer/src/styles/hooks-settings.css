@@ -1,0 +1,165 @@
+/* Settings → Extensions → Hooks.
+ *
+ * A hook row is the settings row it already is: the friendly event name, the
+ * protocol name a command receives, the command itself in the mono face, and
+ * its switch/edit/remove controls. The form below adds only the vertical
+ * field rhythm the shared settings rows do not have.
+ */
+
+/* An empty page is the feature's first explanation, not a dashed hole: a mark,
+   a title, one sentence and the event names a command can hook, then the one
+   action the page exists for. */
+.hooks-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-6);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
+  text-align: center;
+}
+
+.hooks-empty__mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: var(--sp-1);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.hooks-empty__title {
+  color: var(--text);
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-body);
+}
+
+.hooks-empty__desc {
+  max-width: 52ch;
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.hooks-empty__events {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-1);
+  margin: var(--sp-1) 0;
+}
+
+.hooks-empty__events code {
+  padding: 1px var(--sp-2);
+  border-radius: var(--r-full);
+  background: var(--bg-active);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.hooks-empty .btn {
+  margin-top: var(--sp-1);
+}
+
+.hooks-settings__row .settings-item-row__title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.hooks-settings__event {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.hooks-settings__command {
+  overflow: hidden;
+  max-width: 56ch;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hooks-settings__actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--sp-2);
+}
+
+.hooks-settings__delete:hover:not(:disabled) {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.hooks-settings__error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.hooks-settings__error-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.hooks-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.hooks-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.hooks-form__field .input {
+  width: 100%;
+}
+
+.hooks-form__command {
+  min-height: 72px;
+  font-family: var(--font-mono);
+  resize: vertical;
+}
+
+.hooks-form__timeout {
+  max-width: 160px;
+}
+
+.hooks-form__hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.hooks-settings__form-error {
+  margin: 0;
+  color: var(--status-danger);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.hooks-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}

@@ -64,7 +64,14 @@ export function Composer({ value, onChange, onSend, busy, disabled, placeholder,
           }
         }}
       />
-      <button type="submit" className="m-composer__send" data-send disabled={!canSend} aria-label="发送">
+      <button
+        type="submit"
+        className="m-composer__send"
+        data-send
+        disabled={!canSend}
+        aria-busy={busy || undefined}
+        aria-label={busy ? '发送中…' : '发送'}
+      >
         {busy ? <span className="m-spinner m-spinner--light" /> : <ArrowUp size={19} />}
       </button>
     </form>

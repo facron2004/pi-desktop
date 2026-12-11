@@ -214,6 +214,11 @@ export const BranchMenu = memo(function BranchMenu({
     }
   }
 
+  // 'create' has its own button word. Everything else is a checkout or a
+  // removal, and the menu should say which, not a generic "Working…".
+  const switching = Boolean(busy) && busy !== 'create' && busy !== 'remove-worktree'
+  const busyLabel = busy === 'remove-worktree' ? 'Removing…' : switching ? 'Switching…' : null
+
   return [
     <Popover
       key="branch-menu"
@@ -335,6 +340,7 @@ export const BranchMenu = memo(function BranchMenu({
                     data-current={isCurrent || undefined}
                     data-highlighted={index === highlighted || undefined}
                     disabled={Boolean(busy)}
+                    aria-busy={busy === branch.name || undefined}
                     onMouseEnter={() => setHighlighted(index)}
                     onClick={() => void chooseBranch(branch.name, close)}
                     title={branch.subject ?? branch.name}
@@ -351,7 +357,9 @@ export const BranchMenu = memo(function BranchMenu({
                       className="branch-menu__changes-badge"
                       aria-label={`${git.files.length} ${t('uncommitted files')}${diffLabel} · ${t('Review changes')}`}
                       title={`${git.files.length} ${t('uncommitted files')}${diffLabel} · ${t('Review changes')}`}
+                      disabled={Boolean(busy)}
                       onClick={() => {
+                        if (busy) return
                         close()
                         onOpenChanges()
                       }}
@@ -402,6 +410,7 @@ export const BranchMenu = memo(function BranchMenu({
                         className="branch-menu__row"
                         data-current={worktree.current || undefined}
                         disabled={Boolean(busy)}
+                        aria-busy={busy === worktree.path || undefined}
                         aria-label={`${name}, ${branch}${dirtyLabel ? `, ${dirtyLabel}` : ''}`}
                         title={dirtyLabel ? `${worktree.path} · ${dirtyLabel}` : worktree.path}
                         onClick={() => (worktree.current ? close() : void openWorktree(worktree.path, close))}
@@ -428,8 +437,8 @@ export const BranchMenu = memo(function BranchMenu({
                           title={
                             dirty
                               ? t('Commit or discard changes before removing')
-                              : busy
-                                ? t('Working…')
+                              : busyLabel
+                                ? t(busyLabel)
                                 : `${t('Remove worktree')}: ${worktree.path}`
                           }
                           onClick={() => {
@@ -485,8 +494,9 @@ export const BranchMenu = memo(function BranchMenu({
                     type="submit"
                     className="branch-menu__create-btn branch-menu__create-btn--submit"
                     disabled={!newBranch.trim() || Boolean(busy)}
-                    aria-label={t('Create and checkout branch')}
-                    title={t('Create and checkout branch')}
+                    aria-busy={busy === 'create' || undefined}
+                    aria-label={t(busy === 'create' ? 'Creating…' : 'Create and checkout branch')}
+                    title={t(busy === 'create' ? 'Creating…' : 'Create and checkout branch')}
                   >
                     {busy === 'create' ? <Loader2 size={11} className="spin" /> : <Check size={12} />}
                   </button>
@@ -538,10 +548,10 @@ export const BranchMenu = memo(function BranchMenu({
             )}
           </div>
 
-          {busy && busy !== 'create' ? (
+          {busyLabel ? (
             <div className="branch-menu__busy">
               <Loader2 size={11} className="spin" />
-              <span>{t('Working…')}</span>
+              <span>{t(busyLabel)}</span>
             </div>
           ) : null}
         </div>
@@ -552,7 +562,8 @@ export const BranchMenu = memo(function BranchMenu({
         key="remove-worktree"
         title={`${t('Remove worktree')}: ${basename(worktreeToRemove.worktree.path)}`}
         body={t('The worktree folder will be removed from disk. Its branch will remain.')}
-        confirmLabel={busy === 'remove-worktree' ? 'Working…' : 'Remove worktree'}
+        confirmLabel={busy === 'remove-worktree' ? 'Removing…' : 'Remove worktree'}
+        confirmBusy={busy === 'remove-worktree'}
         tone="danger"
         onCancel={() => {
           if (!busy) {

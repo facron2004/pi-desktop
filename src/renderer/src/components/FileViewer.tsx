@@ -612,8 +612,11 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   }
   if (!content) {
     return (
-      <div className="drawer__empty">
-        <span className="spinner" />
+      <div className="drawer__empty" role="status">
+        <span className="drawer__empty-loading">
+          <span className="spinner" aria-hidden="true" />
+          <span>{t('Loading…')}</span>
+        </span>
       </div>
     )
   }

@@ -18,10 +18,11 @@ description, metadata, tags and install source. Keeping the
 page to two sections and one search row is deliberate: themes and prompt
 templates are files the agent reads, not packages this page installs, and the
 old sort control and **我的 / Mine** filter were catalog chrome the reader does
-not need to reach a package. The old plugin/MCP management page is gone from
-Settings: the desk page's **管理** view owns installed packages, the installed
-marks on the cards and MCP servers, and the project-trust switch lives in
-General → Project safety.
+not need to reach a package. Installed resources are managed in two places that
+share one implementation: the desk page's **管理** view keeps the full set of
+tabs, and Settings → Extensions carries separate **插件 / Plugins**,
+**技能 / Skills** and **MCP** pages, each the same manager with one resource
+pinned. The project-trust switch lives in General → Project safety.
 
 An installed package still shows **已安装 / Installed** on its card: the page
 reads Pi's `packages` settings (agent and project `settings.json`) and checks the

@@ -51,7 +51,7 @@
 .session-tree__row[data-active='true'],
 .modal__option[data-active='true'],
 .modal__switcher-tab[data-active='true'],
-.provider-card[data-active='true'],
+.provider-row[data-active='true'],
 .settings-card[data-active='true'],
 .change-file[data-active],
 .viewer .ghost-btn[data-active='true'] {

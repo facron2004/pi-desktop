@@ -10,6 +10,8 @@
  * few frames so a held key reads as one movement instead of a stutter.
  */
 
+import { prefersReducedMotion } from './motion'
+
 /** Air kept between the row and the list's edge, in pixels. */
 export const REVEAL_MARGIN = 4
 
@@ -52,10 +54,6 @@ function stopReveal(list: HTMLElement): void {
   if (frame === undefined) return
   cancelAnimationFrame(frame)
   running.delete(list)
-}
-
-function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
 }
 
 function scrollToOffset(list: HTMLElement, target: number): void {

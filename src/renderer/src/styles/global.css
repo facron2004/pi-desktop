@@ -799,11 +799,21 @@ transition: background var(--dur-fast) var(--ease);
 }
 
 /* A project the user asked for while a run was going. The run has to settle
-   first, so the row says what is being waited for. */
-.project[data-pending] > .project__row .project__name::after {
-  content: '·';
-  margin-left: var(--sp-2);
+   first. The word sits in the action slot — a middot after the name said
+   nothing, and a boolean false still set the attribute, so every row wore it. */
+.project__waiting {
+  position: absolute;
+  right: var(--sp-3);
+  top: 50%;
+  transform: translateY(-50%);
   color: var(--amber);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.project__row:has(.project__waiting) .project__main {
+  padding-right: 72px;
 }
 
 /* The actions live in a slot of their own, the width of the two icons plus
@@ -1316,6 +1326,13 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   min-height: 0;
   overflow: auto;
   background: var(--surface-canvas);
+}
+
+/* A desk page takes the keyboard when it replaces the settings view it was
+   opened from. It is a place, not a control, so it draws no ring. */
+.desk-page:focus,
+.desk-page:focus-visible {
+  outline: none;
 }
 
 .desk-page > .settings-page {
@@ -6944,7 +6961,10 @@ animation: fade var(--dur-fast) var(--ease);
    the left — back, search, grouped sections — and the selected page beside it. */
 .settings-screen {
   display: grid;
-  grid-template-columns: 264px minmax(0, 1fr);
+  /* The pane is an index, not a reading column: 224px still holds the longest
+     section label ("Agent and conversation") at every text size, while the
+     page beside it gets the rest of the window. */
+  grid-template-columns: 224px minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -9109,6 +9129,12 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-faint);
 }
 
+.tree__loading {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 .tree__empty--center {
   padding: var(--sp-6) var(--sp-3);
   text-align: center;
@@ -9596,6 +9622,12 @@ body.is-resizing {
 
 .drawer__empty-action {
   margin-top: var(--sp-3);
+}
+
+.drawer__empty-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
 }
 
 .drawer__body--changes {
@@ -11664,4 +11696,18 @@ button:focus-visible,
   .change-preview__name {
     flex: 1 1 auto;
   }
+}
+
+/* Appearance → Reduce motion is the app's own version of the platform
+   preference: the media queries above stay the system's say, and this
+   attribute is the reader's. Durations go to zero, not to `none`, so a
+   transitionend listener still hears the end of the move. */
+html[data-reduce-motion='true'] *,
+html[data-reduce-motion='true'] *::before,
+html[data-reduce-motion='true'] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
 }

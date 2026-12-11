@@ -127,6 +127,14 @@ export interface MarketplaceInstallProgress {
   line: string
 }
 
+/** A skill a package declares, read from its SKILL.md. */
+export interface ManagedPackageSkill {
+  name: string
+  description?: string
+  /** Absolute path of the SKILL.md, when the package was found on disk. */
+  path?: string
+}
+
 /** One package entry from Pi's `packages` settings, shown in the management view. */
 export interface ManagedPackage {
   /** Stable key: `<scope>:<source>`. */
@@ -136,6 +144,18 @@ export interface ManagedPackage {
   kind: 'plugin' | 'skill' | 'package'
   enabled: boolean
   scope: 'user' | 'project'
+  /** The package's own package.json, when it could be found on disk. */
+  version?: string
+  description?: string
+  homepage?: string
+  repository?: string
+  author?: string
+  /** Absolute package directory, so the detail sheet can name where it lives. */
+  path?: string
+  /** The skills the package declares. */
+  skills?: ManagedPackageSkill[]
+  /** The extension entries the package declares (`pi.extensions`). */
+  extensions?: string[]
 }
 
 /** Result of a management/create action. */

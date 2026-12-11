@@ -57,7 +57,12 @@ export default tseslint.config(
       // Agent teamwork scratch (gitignored): a sibling worktree carries its own
       // tsconfig, and two candidate roots make every config file inside it a
       // parse error for the whole run.
-      '.agents/'
+      '.agents/',
+      // The same rule for the worktrees Claude Code keeps under the project.
+      // They are agent scratch outside the repository's sources, and linting
+      // them turns the whole run into a tsconfigRootDir parse error. The repo
+      // linter skips `.claude` for the same reason.
+      '.claude/worktrees/'
     ]
   },
   js.configs.recommended,

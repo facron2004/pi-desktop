@@ -33,7 +33,10 @@ test('dragging past the maximum eases the panel into the full work area', () => 
   assert.match(panel, /if \(mode === 'restore'\) setMaximized\(false\)/)
 
   // Reduced motion lands the state change without a timer or a transition.
-  assert.match(panel, /const prefersReducedMotion = \(\) =>/)
+  // The helper is shared with the Appearance page's own switch, so the panel
+  // imports it instead of keeping a local copy of the media query.
+  assert.match(panel, /import \{ prefersReducedMotion \} from '\.\.\/lib\/motion'/)
+  assert.doesNotMatch(panel, /const prefersReducedMotion = \(\) =>/)
   assert.match(panel, /if \(prefersReducedMotion\(\)\) \{/)
 
   // A transition that never reports still settles on the fallback timer.

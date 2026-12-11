@@ -480,3 +480,12 @@ test('the dialog projects the rule and names why it did not dock', () => {
   const lib = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/lib/ask-dock.ts'), 'utf8')
   assert.match(lib, /export function askDockDecision/)
 })
+
+test('an answer in flight names only the control that was pressed', () => {
+  const dialog = read('src/renderer/src/components/ExtensionDialog.tsx')
+  assert.match(dialog, /sending === 'send' \? t\('Sending…'\) : t\('Send'\)/)
+  assert.match(dialog, /sending === 'cancel' \? t\('Sending…'\) : t\('Cancel'\)/)
+  assert.match(dialog, /sending === 'yes'[\s\S]{0,180}?· \$\{t\('Sending…'\)\}/)
+  assert.match(dialog, /sending === 'no'[\s\S]{0,180}?· \$\{t\('Sending…'\)\}/)
+  assert.match(dialog, /if \(sendingLock\.current\) return/)
+})

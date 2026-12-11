@@ -61,6 +61,9 @@ test('ImChannelSettings uses styled fields, separate checkbox label, cancelable 
   assert.match(tsx, /Confirm removal[\s\S]{0,240}setConfirmRemove\(null\)/)
   assert.match(tsx, /t\(result\.error \?\? 'Connection failed'\)/)
   assert.match(tsx, /testingId === channel\.id \? t\('Testing…'\) : t\('Test'\)/)
+  assert.match(tsx, /removingId === channel\.id \? t\('Removing…'\) : t\('Confirm removal'\)/)
+  assert.match(tsx, /enablingId === channel\.id \? `\$\{t\('Enable channel'\)\} · \$\{t\('Updating…'\)\}` : t\('Enable channel'\)/)
+  assert.match(tsx, /formSaving \? t\('Saving…'\) : t\('Save'\)/)
   assert.match(tsx, /showToast\(t\('Copied to clipboard'\)\)/)
   assert.match(tsx, /className="remote-access-error" role="alert"/)
 })
@@ -124,6 +127,20 @@ test('settings is a page of the shell, not a dialog over it', () => {
   // The pane replaces the title bar, which is where the window is dragged.
   assert.match(css, /\.app\[data-desk='settings'\] > \.main > \.titlebar \{\s*display: none;/)
   assert.match(css, /\.settings-screen \{[^}]*width: 100%;/)
+  // The pane is an index, not a reading column: a narrow fixed column that
+  // still holds the longest section label at every text size.
+  assert.match(
+    css,
+    /\.settings-screen \{[^}]*grid-template-columns: 224px minmax\(0, 1fr\);/,
+    'the settings pane widened back into a reading column'
+  )
+  // A provider row is chrome, not content: its name and URL take no selection.
+  const providersCss = read('src/renderer/src/styles/providers.css')
+  assert.match(
+    providersCss,
+    /\.provider-row \{[^}]*user-select: none;/,
+    'the provider row lets a drag select its labels'
+  )
   assert.match(css, /\.settings-pane__top \{[^}]*app-region: drag;/)
   assert.match(css, /\.settings-back \{[^}]*app-region: no-drag;/)
   // A way back is a link, not a pill: the row is the hit area, but it paints no
@@ -164,10 +181,35 @@ test('AppearanceSettings fixes export/copy labels, mode toggle ARIA, and expands
   assert.match(appearance, /revealHit\?:\s*\{\s*text:\s*string;\s*seq:\s*number\s*\}/)
 })
 
+test('the agent page keeps full access open until the default is written', () => {
+  const page = read('src/renderer/src/components/settings/AgentSettings.tsx')
+  assert.match(page, /confirmLabel=\{savingPermission === 'full' \? 'Saving…' : 'Confirm'\}/)
+  assert.doesNotMatch(page, /setConfirmFullAccess\(false\)\s*savePermission\('full'\)/, 'the question must not close before the write')
+  assert.match(page, /savingPermission\s*\?\s*t\('Updating…'\)/)
+  assert.match(page, /if \(choiceLocked\) return/)
+  assert.match(page, /saveChoice\('model'/)
+  assert.match(page, /saveChoice\('thinking'/)
+  assert.match(page, /saveChoice\('plan'/)
+  assert.match(page, /saveChoice\('title'/)
+  assert.match(page, /savingKey === 'model' \? t\('Updating…'\)/)
+})
+
+test('the permission chip keeps full access open until the setting is written', () => {
+  const picker = read('src/renderer/src/components/PermissionPicker.tsx')
+  assert.match(picker, /confirmLabel=\{saving \? 'Saving…' : 'Confirm'\}/)
+  assert.match(picker, /confirmBusy=\{saving\}/)
+  assert.doesNotMatch(picker, /setConfirmFullAccess\(false\)\s*void save\('full'\)/, 'the question must not close before the write')
+  assert.match(picker, /saving \? `\$\{t\('Agent permissions'\)\} · \$\{t\('Updating…'\)\}`/)
+})
+
 test('UsageSettings renders visible switch titles and error/retry state', () => {
   const usage = read('src/renderer/src/components/settings/UsageSettings.tsx')
   assert.match(usage, /className="settings-item-row__title">\{t\('Compact automatically'\)\}/)
   assert.match(usage, /className="settings-item-row__title">\{t\('Retry automatically'\)\}/)
+  assert.match(usage, /savingAutoCompaction \? t\('Updating…'\) : t\('when the context window fills up'\)/)
+  assert.match(usage, /savingAutoRetry \? t\('Updating…'\) : t\('on transient provider errors'\)/)
+  assert.match(usage, /busy=\{savingAutoCompaction\}/)
+  assert.match(usage, /busy=\{savingAutoRetry\}/)
   assert.match(usage, /role="alert"[\s\S]{0,240}?t\('Try again'\)/)
 })
 
@@ -205,7 +247,11 @@ test('ProjectTrustDialog guards saving, surfaces errors, and lets Use the defaul
   const dialog = read('src/renderer/src/components/ProjectTrustDialog.tsx')
   assert.match(dialog, /state\.trustPrompt/)
   assert.match(dialog, /Trust this workspace\?/)
-  assert.match(dialog, /const \[saving, setSaving\] = useState\(false\)/)
+  assert.match(dialog, /const \[pending, setPending\] = useState<boolean \| 'default' \| null>\(null\)/)
+  assert.match(dialog, /const saving = pending !== null/)
+  assert.match(dialog, /pending === true \? t\('Saving…'\) : t\('Trust this workspace'\)/)
+  assert.match(dialog, /pending === false \? t\('Saving…'\) : t\("Don't trust"\)/)
+  assert.match(dialog, /pending === 'default' \? t\('Saving…'\) : t\('Use the default'\)/)
   assert.match(dialog, /const \[error, setError\] = useState\(''\)/)
   assert.match(dialog, /choose\(false\)/)
   assert.match(dialog, /choose\(undefined\)/)
@@ -230,6 +276,14 @@ test('RemoteAccessSettings, UpdateResultDialog, CommitDetailDialog, ModelList, a
   assert.match(remote, /const \[pollError, setPollError\]/)
   assert.match(remote, /const \[actionError, setActionError\]/)
   assert.match(remote, /<ConfirmDialog[\s\S]{0,200}?Remove paired phone\?/)
+  assert.match(remote, /const enabling = busy && action === null/)
+  assert.match(remote, /busy=\{enabling\}/)
+  assert.match(remote, /enabling\s*\?\s*t\('Updating…'\)/)
+  assert.match(remote, /enabling \? `\$\{t\('Enable remote access'\)\} · \$\{t\('Updating…'\)\}`/)
+  assert.match(remote, /action === 'pairing' \? 'Creating…' : 'Create pairing QR code'/)
+  assert.match(remote, /confirmLabel=\{action === 'revoke' \? 'Removing…' : 'Remove'\}/)
+  assert.match(remote, /confirmBusy=\{action === 'revoke'\}/)
+  assert.doesNotMatch(remote, /setPendingRevoke\(null\)\s*void revoke/, 'the question must not close before the phone is removed')
   assert.match(remote, /showToast\(t\('Copied to clipboard'\)\)/)
   assert.match(remote, /className="remote-access-error" role="alert"/)
 
@@ -267,7 +321,13 @@ test('RemoteAccessSettings, UpdateResultDialog, CommitDetailDialog, ModelList, a
   assert.match(archived, /event\.key !== 'Escape' \|\| !query/)
   assert.match(archived, /className="archived-session"[\s\S]*?archived-session__title[\s\S]*?archived-session__meta/)
   assert.match(archived, /className="icon-btn archived-session__delete"[\s\S]*?Delete this conversation/)
-  assert.match(archived, /<ConfirmDialog[\s\S]{0,400}?Delete this conversation\?[\s\S]{0,400}?deleteSession\(target\.file\)/)
+  assert.match(archived, /<ConfirmDialog[\s\S]{0,500}?Delete this conversation\?/)
+  assert.match(
+    archived,
+    /setDeletingFiles\(\(current\) => \{[\s\S]{0,180}?next\.add\(target\.file\)[\s\S]{0,220}?void deleteSession\(target\.file\)\.finally/,
+    'an archived delete must name its row before the runtime stops'
+  )
+  assert.match(archived, /archived-session__deleting[\s\S]{0,240}?t\('Deleting…'\)/, 'the row must say the deletion in words')
   assert.match(archived, /onClick=\{\(\) => void restoreSession\(session\.file\)\}/)
 
   const archivedCss = read('src/renderer/src/styles/archived-settings.css')
@@ -389,6 +449,12 @@ test('AboutSettings surfaces inline app-update controls, ArchivedSessionsSetting
   assert.match(about, /settings-upgrade-progress/)
   const aboutHint = 'Check for new versions in the background and download them; restart here or from the icon beside Settings'
   assert.notEqual(translate(aboutHint, 'zh-CN'), aboutHint)
+  assert.match(about, /if \(savingUpdates\) return/)
+  assert.match(about, /savingUpdates\s*\?\s*t\('Updating…'\)/)
+
+  const safety = read('src/renderer/src/components/settings/SettingsShared.tsx')
+  assert.match(safety, /if \(saving\) return/)
+  assert.match(safety, /saving\s*\?\s*t\('Updating…'\)/)
 
   const archived = read('src/renderer/src/components/ArchivedSessionsSettings.tsx')
   assert.match(archived, /archiveSessionKey\(session\.file\)/)
@@ -434,8 +500,12 @@ test('Wave 3 Popover, ProjectIconPicker, Font/Select pickers, and ProviderEditor
   assert.match(hook, /setError\(t\(errorText\(cause\)\)\)/)
   assert.match(hook, /\$\{t\(applyError\)\}/)
   assert.match(hook, /const dirty = Boolean\(/)
-  assert.match(editor, /if \(dirty\) setConfirmLeave\(true\)/)
-  assert.match(editor, /Leave this editor without saving your changes\?/)
+  // The editor shares the workbench with the provider list, so the unsaved-
+  // changes question belongs to the page that switches rows, not to a Back
+  // button inside the form.
+  assert.match(modelsSettings, /if \(controller\.draft && controller\.dirty\)/)
+  assert.match(modelsSettings, /Leave this editor without saving your changes\?/)
   assert.match(modelsSettings, /data-provider-edit=\{provider\.id\}/)
   assert.match(modelsSettings, /data-add-provider="true"/)
+  assert.doesNotMatch(editor, /provider-editor__back/, 'the pane still draws a Back button')
 })

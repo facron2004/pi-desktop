@@ -1104,6 +1104,39 @@
   font-weight: 500;
 }
 
+/* Import theme: the pasted JSON is the point of the dialog, so it gets the
+   room and the code face. */
+.theme-import__hint {
+  margin: 0 0 var(--sp-3);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.theme-import__text {
+  width: 100%;
+  min-height: 170px;
+  height: auto;
+  padding: var(--sp-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.theme-import__actions {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: var(--sp-2);
+}
+
+.theme-import__error {
+  margin-top: var(--sp-2);
+  color: var(--status-danger);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
 .settings-about-card {
   overflow: hidden;
   border-radius: var(--r-lg);

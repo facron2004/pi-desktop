@@ -7,7 +7,7 @@ import { SubagentAvatar } from './SubagentAvatar'
 import { draftKeyOf, PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { changedFilePaths } from '../lib/changes'
-import { relativePath, resolveAgainst } from '../lib/path'
+import { relativePath, resolveAgainst, samePath } from '../lib/path'
 import { isImageName } from '../lib/files'
 import { extractPlan } from '../lib/plan'
 import type { SubagentTreeTask } from '../lib/subagents'
@@ -23,6 +23,7 @@ import {
 } from '../lib/task-panel'
 import { formatElapsed } from '../lib/elapsed'
 import { StatusSignal } from './StatusSignal'
+import { ProjectChecks } from './ProjectChecks'
 import { toolIconOf } from '../lib/tool-icons'
 import { useNow } from '../hooks/useNow'
 import { useT } from '../lib/i18n'
@@ -207,18 +208,8 @@ const BackgroundTasksSection = memo(function BackgroundTasksSection({
     list.scrollTop = list.scrollHeight
   }, [visibleCount, latestVisibleId, threadKey])
   if (!visible.length) return null
-  const runningCount = visible.filter((task) => task.status === 'running').length
   return (
-    <TaskSection
-      title={t('Background tasks')}
-      meta={
-        runningCount > 0 ? (
-          <span className="task-panel__count task-panel__count--live">
-            {t('{count} running').replace('{count}', String(runningCount))}
-          </span>
-        ) : undefined
-      }
-    >
+    <TaskSection title={t('Background tasks')}>
       <ul className="task-panel__list task-panel__list--commands" ref={listRef}>
         {visible.map((task) => (
           <BackgroundTaskRow
@@ -354,6 +345,9 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenRun }: {
   const language = useAppStore((state) => state.settings.language ?? 'en')
   const git = useAppStore((state) => state.git)
   const workspacePath = useAppStore((state) => state.workspace?.path)
+  const registeredWorkspace = useAppStore((state) =>
+    state.settings.workspaces.find(workspace => workspace.id === state.workspace?.id)
+  )
   const refreshGit = useAppStore((state) => state.refreshGit)
   // The rail's diff badge shows ± line counts, which a background status read
   // skips: ask for them while a badge is on screen.
@@ -482,6 +476,12 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenRun }: {
           language={language}
           onOpenRun={onOpenRun}
         />
+
+        {registeredWorkspace && workspacePath && samePath(registeredWorkspace.path, workspacePath) ? (
+          <TaskSection title={t('Project checks')}>
+            <ProjectChecks key={`${registeredWorkspace.id}:${registeredWorkspace.path}`} workspace={registeredWorkspace} />
+          </TaskSection>
+        ) : null}
 
         {subagents.length > 0 ? (
           <TaskSection

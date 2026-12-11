@@ -97,7 +97,10 @@ test('item 4: ImageViewer steps zoom out one notch at a time and disables Save a
   const viewer = read('src/renderer/src/components/ImageViewer.tsx')
 
   assert.match(viewer, /for \(let i = ZOOM_STEPS\.length - 1; i >= 0; i -= 1\)/)
-  assert.match(viewer, /disabled=\{!activeSource\}/)
+  assert.match(viewer, /disabled=\{!activeSource \|\| saving\}/)
+  assert.match(viewer, /disabled=\{!activeSource \|\| copying\}/)
+  assert.match(viewer, /aria-label=\{t\(saving \? 'Saving…' : 'Save a copy'\)\}/)
+  assert.match(viewer, /aria-label=\{t\(copying \? 'Copying…' : 'Copy image'\)\}/)
   assert.match(viewer, /const payload = activeSource \? imagePayloadOf\(activeSource\) : null/)
 
   // Verify step-down math matches the implementation.
@@ -176,6 +179,7 @@ test('item 7: search empty state, ArrowDown navigation, FileTree retry/IME, and 
   assert.match(fileTree, /const \[failedDirs, setFailedDirs\] = useState<Set<string>>/)
   assert.match(fileTree, /if \(hasQuery && openIndex === null && indexChosen\) setOpenIndex\(mode\)/)
   assert.match(fileTree, /t\('File read failed'\)/)
+  assert.match(fileTree, /className="tree__loading" role="status"[\s\S]{0,160}?t\('Loading…'\)/)
   assert.match(fileTree, /onRetry\(dir\)/)
   assert.match(fileTree, /if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return/)
   assert.match(fileTree, /firstResult\(\) \?\? firstRow\(\)/)
@@ -200,6 +204,12 @@ test('item 8: BranchMenu and ProjectSelector keyboard, retry, non-nested badge, 
   assert.match(branchMenu, /aria-label=\{t\('Clear'\)\}/)
   assert.doesNotMatch(branchMenu, /aria-label="Clear"/)
   assert.match(branchMenu, /aria-label=\{t\('Branch name'\)\}/)
+  assert.match(branchMenu, /aria-label=\{t\(busy === 'create' \? 'Creating…' : 'Create and checkout branch'\)\}/)
+  assert.match(branchMenu, /busy === 'remove-worktree' \? 'Removing…' : switching \? 'Switching…'/)
+  assert.match(branchMenu, /aria-busy=\{busy === branch\.name \|\| undefined\}/)
+  assert.match(branchMenu, /aria-busy=\{busy === worktree\.path \|\| undefined\}/)
+  assert.match(branchMenu, /confirmLabel=\{busy === 'remove-worktree' \? 'Removing…' : 'Remove worktree'\}/)
+  assert.doesNotMatch(branchMenu, /t\('Working…'\)/)
   assert.match(branchMenu, /data-highlighted=\{index === highlighted \|\| undefined\}/)
   assert.match(branchMenu, /className="branch-menu__branch"/)
   assert.match(branchMenu, /<button[\s\S]{0,120}?className="branch-menu__changes-badge"/)

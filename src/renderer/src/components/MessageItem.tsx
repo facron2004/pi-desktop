@@ -77,6 +77,9 @@ export const UserMessage = memo(function UserMessage({
     input.setSelectionRange(input.value.length, input.value.length)
   }, [editing, item.text])
   const closeEditor = () => {
+    // A send already rewinding the branch is not a Cancel: closing here would
+    // hide the editor while the write is still going.
+    if (sending) return
     onCancelEdit?.()
     // Escape and Cancel both close the editor; the keyboard returns to the
     // control that opened it (the row is repainted after this state change).
@@ -133,6 +136,7 @@ export const UserMessage = memo(function UserMessage({
                 rows={1}
                 spellCheck={false}
                 aria-label={t('Edit message')}
+                disabled={sending}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return
@@ -154,7 +158,7 @@ export const UserMessage = memo(function UserMessage({
                 }}
               />
               <div className="user-msg__editor-actions">
-                <button type="button" className="btn btn--sm" onClick={closeEditor}>
+                <button type="button" className="btn btn--sm" disabled={sending} onClick={closeEditor}>
                   {t('Cancel')}
                 </button>
                 <button
@@ -162,8 +166,9 @@ export const UserMessage = memo(function UserMessage({
                   className="btn btn--sm btn--primary"
                   onClick={submitEdit}
                   disabled={sending || (!draft.trim() && item.images.length === 0)}
+                  aria-busy={sending || undefined}
                 >
-                  {t('Send')}
+                  {t(sending ? 'Sending…' : 'Send')}
                 </button>
               </div>
             </div>
@@ -236,9 +241,12 @@ export { StreamingText as AssistantText } from './conversation/StreamingText'
  */
 export const AssistantImage = memo(function AssistantImage({ data, mimeType }: { data: string; mimeType: string }) {
   const [saved, setSaved] = useState(false)
+  const [saving, setSaving] = useState(false)
   const t = useT()
 
   const save = async () => {
+    if (saving) return
+    setSaving(true)
     try {
       const path = await window.pi.fs.saveImage(data, mimeType)
       if (!path) return
@@ -246,6 +254,8 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType }: {
       window.setTimeout(() => setSaved(false), 1600)
     } catch {
       /* the user may have cancelled the dialog */
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -257,9 +267,14 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType }: {
         inline={{ data, mimeType }}
       />
       <figcaption>
-        <button className="ghost-btn" onClick={() => void save()}>
+        <button
+          className="ghost-btn"
+          onClick={() => void save()}
+          disabled={saving}
+          aria-busy={saving || undefined}
+        >
           {saved ? <Check size={12} /> : <Download size={12} />}
-          {saved ? t('Saved') : t('Save')}
+          {saving ? t('Saving…') : saved ? t('Saved') : t('Save')}
         </button>
       </figcaption>
     </figure>
