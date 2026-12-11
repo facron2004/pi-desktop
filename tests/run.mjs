@@ -156,6 +156,7 @@ const suites = [
   'ipc-stream-coalescing.test.ts',
   'screenshot-window.test.ts',
   'search-cancel.test.ts',
+  'search-clear.test.ts',
   'workspace-panel.test.ts',
   'task-panel.test.ts',
   'scheduled-tasks.test.ts',

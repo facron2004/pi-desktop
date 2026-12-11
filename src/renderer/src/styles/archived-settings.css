@@ -46,12 +46,6 @@
   color: var(--text-tertiary);
 }
 
-/* The app's own clear control, because the UA cancel glyph is a dark mark that
-   disappears on the dark surface; Escape clears the field the same way. */
-.archive-search input::-webkit-search-cancel-button {
-  display: none;
-}
-
 .archive-search__clear {
   flex: 0 0 auto;
   width: 24px;

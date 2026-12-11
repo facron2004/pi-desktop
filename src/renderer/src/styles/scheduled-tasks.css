@@ -166,10 +166,6 @@
   color: var(--text-faint);
 }
 
-.scheduled-tasks__search-field input::-webkit-search-cancel-button {
-  display: none;
-}
-
 .scheduled-tasks__search-clear {
   width: 28px;
   height: 28px;

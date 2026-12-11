@@ -198,6 +198,14 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   font-family: var(--font-ui);
 }
 
+/* Every search field in the app draws its own clear control, so the UA cancel
+   glyph would be a second × beside it — and on the dark surface it is a mark
+   that disappears into the field. One rule, everywhere; do not re-hide it per
+   surface. */
+input[type='search']::-webkit-search-cancel-button {
+  display: none;
+}
+
 .segmented {
   display: inline-flex;
   padding: var(--sp-1);
