@@ -5,6 +5,7 @@ export type SearchSource = 'You' | 'Pi' | 'Tool'
 export interface SearchableChunk {
   turnId: string
   messageId?: string
+  blockKey?: string
   source: SearchSource
   text: string
 }
@@ -14,6 +15,9 @@ export interface SearchHit {
   key: string
   turnId: string
   messageId?: string
+  blockKey?: string
+  /** Zero-based occurrence within the chunk. */
+  occurrence: number
   source: SearchSource
   /** A short piece of text around the match. */
   snippet: string
@@ -68,13 +72,15 @@ export function findMatches(
         complete: index === -1
       })
     }
-    for (const index of indexes) {
+    for (const [occurrence, index] of indexes.entries()) {
       hits.push({
         key: `${chunk.turnId}:${chunkIndex}:${index}`,
         turnId: chunk.turnId,
         ...(chunk.messageId ? { messageId: chunk.messageId } : {}),
+        ...(chunk.blockKey ? { blockKey: chunk.blockKey } : {}),
         source: chunk.source,
         snippet: snippetAround(chunk.text, index, needle.length),
+        occurrence,
         index
       })
       if (hits.length >= limit) return hits

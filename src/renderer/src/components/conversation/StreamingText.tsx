@@ -284,7 +284,7 @@ export const StreamingText = memo(function StreamingText({
   )
 
   return (
-    <div className="assistant__text" data-commentary={commentary || undefined}>
+    <div className="assistant__text" data-search-chunk={revealKey} data-commentary={commentary || undefined}>
       <div className="md">
         {finishedBlocks}
         {codeTail ? (

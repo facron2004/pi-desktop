@@ -5106,6 +5106,19 @@ when a branch makes the index miss, scrolls and flashes that turn, opens the
 in-thread search on the same words, and clears the request. Do not scroll from the
 sidebar — a conversation that is not mounted has nothing to scroll.
 
+**A hit lands on its own match, not on the turn.** A searchable chunk carries
+the block's key (`<message id>-<block index>`) and the occurrence of the match
+inside it, and the rendered block carries the same key as `data-search-chunk`
+(a prompt or an interjection carries its item id). `placeSearchHit` finds that
+block under the turn, marks the occurrence with `.thread-search-current` and
+centres it below the search bar; the block, then the turn, is the fallback when
+the mark is not rendered (a tool card, a block whose text was stripped). A hit
+inside a folded history opens the fold and is placed once the turn mounts.
+Prompts, interjections and replies are indexed in the order they landed, so
+Enter / Shift+Enter walk repeated matches and a steer in one list. While the
+search bar is open the floating task rail is hidden, or its card covers the
+bar's controls and a right-aligned match at a narrow width.
+
 ## Style
 
 - TypeScript everywhere, `strict` on. No `any` in the IPC boundary.
