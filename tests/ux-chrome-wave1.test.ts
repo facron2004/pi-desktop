@@ -244,7 +244,10 @@ test('item 10: a11y, ReviewView line navigation and icon, embedded terminal focu
 
   // Project rename renders inside a div.project__main (never nested inside a button) with aria-label.
   assert.match(sidebar, /renamingProjectId === projectId \? \(\s*<div className="project__main">/)
-  assert.match(sidebar, /aria-label=\{`\$\{t\('Rename'\)\}: \$\{project\.name\}`\}/)
+  assert.match(
+    sidebar,
+    /aria-label=\{projectRenameBusy \? t\('Renaming…'\) : `\$\{t\('Rename'\)\}: \$\{project\.name\}`\}/
+  )
   // Draft sessions without a disk file do not offer file-backed Rename conversation.
   assert.match(sidebar, /\{session\.onDisk \? \([\s\S]{0,420}?t\('Rename conversation'\)/)
 
