@@ -23,7 +23,7 @@ import type {
   SessionRuntimeRole
 } from '@shared/types'
 import { resolvePiLaunch } from './locate'
-import { formatProcessExit, PiRpcClient } from './rpc-client'
+import { formatProcessExit, PiRpcClient, PiRpcTimeoutError } from './rpc-client'
 import { markBoot } from './boot-timing'
 import { buildRpcArgs } from './rpc-args'
 import { canAutoApprove, parseToolApproval, permissionExtension } from './permissions'
@@ -51,6 +51,9 @@ import {
   shouldProbeState,
   type RpcOutboundMeta
 } from './trace'
+
+// Pi reads its first command after loading resources and awaiting session_start hooks.
+const STARTUP_STATE_TIMEOUT_MS = 90_000
 
 export interface RuntimeOptions {
   customPiPath?: string
@@ -529,7 +532,7 @@ export class PiRuntime extends EventEmitter {
       this.client = client
       const state = await client.request<PiState>(
         { type: 'get_state' },
-        30_000,
+        STARTUP_STATE_TIMEOUT_MS,
         this.outbound(trace?.sourceAction ?? 'runtime-start', trace)
       )
       markBoot('runtime-state', { key: bootKey, ms: Date.now() - bootStartedAt })
@@ -556,7 +559,9 @@ export class PiRuntime extends EventEmitter {
       if (generation !== this.generation || (this.client !== null && this.client !== client)) {
         return { ok: false }
       }
-      const message = error instanceof Error ? error.message : String(error)
+      const message = error instanceof PiRpcTimeoutError
+        ? 'Pi did not start in time. Try again.'
+        : error instanceof Error ? error.message : String(error)
       // Pi usually explains itself on stderr before it gives up; prefer real
       // error lines over trailing stack frames.
       const tail = summarizeStderr(client.stderrTail, 2)

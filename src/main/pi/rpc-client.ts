@@ -88,6 +88,13 @@ export function isPreSendRpcError(error: unknown): boolean {
   )
 }
 
+export class PiRpcTimeoutError extends Error {
+  constructor(command: string) {
+    super(`Timed out waiting for "${command}" response`)
+    this.name = 'PiRpcTimeoutError'
+  }
+}
+
 /**
  * Error raised when Pi answered an RPC request with an explicit
  * `{ type: 'response', success: false }` record. For `prompt`, Pi only sends
@@ -425,7 +432,7 @@ export class PiRpcClient extends EventEmitter {
           if (this.removeQueuedWrite(id)) {
             reject(new PiRpcPreSendError(`Timed out before sending "${request.type}" to Pi`, 'queue-timeout'))
           } else {
-            reject(new Error(`Timed out waiting for "${request.type}" response`))
+            reject(new PiRpcTimeoutError(request.type))
           }
         }, timeoutMs)
       }

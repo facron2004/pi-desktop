@@ -9,8 +9,9 @@ import { app, ipcMain } from 'electron'
 import type { PiEvent, PiState } from '@shared/types'
 import { registerIpc } from '../src/main/ipc'
 import type { IpcContext } from '../src/main/ipc'
-import { findBundledCli } from '../src/main/pi/locate'
+import { findBundledCli, forgetPiLaunchCache } from '../src/main/pi/locate'
 import { RETRY_FLOOR } from '../src/main/pi/retry-policy'
+import { PiRpcClient, type RpcRequest } from '../src/main/pi/rpc-client'
 import { PiRuntime } from '../src/main/pi/runtime'
 import { SessionSupervisor } from '../src/main/pi/supervisor'
 
@@ -165,6 +166,53 @@ test('a normal conversation launch uses its options without replacing newer Pi d
     assert.equal(confirmed.id, 'saved')
     assert.equal((await runtime.request<PiState>('get_state')).model?.provider, 'added')
   })
+})
+
+test('the first send can join a prewarm that outlasts a normal RPC deadline', { timeout: 30_000 }, async (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'pi-runtime-slow-prewarm-'))
+  const previousAgent = process.env.PI_CODING_AGENT_DIR
+  const previousTrace = process.env.PI_DESKTOP_RPC_TRACE
+  process.env.PI_CODING_AGENT_DIR = directory
+  process.env.PI_DESKTOP_RPC_TRACE = '0'
+  forgetPiLaunchCache()
+  t.mock.method(app, 'getPath', () => directory)
+  const supervisor = new SessionSupervisor(() => new PiRuntime())
+  t.after(async () => {
+    await supervisor.stop()
+    if (previousAgent === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgent
+    if (previousTrace === undefined) delete process.env.PI_DESKTOP_RPC_TRACE
+    else process.env.PI_DESKTOP_RPC_TRACE = previousTrace
+    forgetPiLaunchCache()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  // The child still answers over the real RPC pipe. Advance only the first
+  // request's timer to simulate a slow extension without a 30-second sleep.
+  const request = PiRpcClient.prototype.request
+  const waitingForState = Promise.withResolvers<void>()
+  const mock = t.mock.method(PiRpcClient.prototype, 'request', function <T>(
+    this: PiRpcClient, rpc: RpcRequest, timeoutMs?: number
+  ): Promise<T> {
+    assert.equal(rpc.type, 'get_state')
+    mock.mock.restore()
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const reply = request.call(this, rpc, timeoutMs) as Promise<T>
+    t.mock.timers.tick(31_000)
+    waitingForState.resolve()
+    return reply.finally(() => t.mock.timers.reset())
+  })
+
+  const options = { sessionKey: 'draft:slow-prewarm', cwd: directory }
+  const prewarm = supervisor.ensure({ ...options, prewarm: true })
+  await Promise.race([waitingForState.promise, prewarm])
+  const firstSend = await supervisor.ensure(options)
+  assert.equal(firstSend.ok, true, firstSend.error)
+  assert.equal((await prewarm).ok, true)
+  assert.deepEqual(
+    await supervisor.request(options.sessionKey, 'prompt', { message: '/desktop-refresh-models' }),
+    { disposition: 'handled' }
+  )
 })
 
 test('bundled Pi delivers a side follow-up in the active run and rejects one after settle', { timeout: 30_000 }, async (t) => {

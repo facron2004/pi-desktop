@@ -64,8 +64,7 @@ const CHECKS = [
   {
     name: 'computer-use',
     script: 'computer-use.mjs',
-    budget: 'one warm helper answers every action, a warm round trip stays under 50 ms, the per-call start-up it removes is at least 200x a warm call, a window list stays under 100 ms, and a screenshot stays under 500 ms with a JPEG image',
-    baseline: 'one-shot 1 041-1 108 ms against a warm ping of 0.5-1 ms (about 1 500x); a warm window list 1.2 ms; a screenshot 46-56 ms; the old tool was 1.2-1.6 s per call and 1 634 ms per screenshot',
+    budget: 'one helper handles the run, window enumeration stays under 10 ms and at least 200x faster than starting a process per call, and a screenshot stays under 500 ms with a JPEG image',
     check: (data) => {
       if (data.skipped) return null
       // A count first: the helper is the mechanism, and it does not move with
@@ -73,14 +72,11 @@ const CHECKS = [
       if (data.spawns !== 1) {
         return `${data.spawns} PowerShell helpers for ${data.actions} actions`
       }
-      if (!(data.warm.pingMedianMs <= 50)) {
-        return `${data.warm.pingMedianMs} ms per warm round trip`
-      }
-      if (!(data.warm.listWindowsMedianMs <= 100)) {
+      if (!(data.warm.listWindowsMedianMs <= 10)) {
         return `${data.warm.listWindowsMedianMs} ms per window list`
       }
-      if (!(data.fixedCostRatio >= 200)) {
-        return `${Math.round(data.fixedCostRatio)}x between a one-shot call and a warm one`
+      if (!(data.windowListRatio >= 200)) {
+        return `${Math.round(data.windowListRatio)}x between a one-shot window list and a warm one`
       }
       if (data.screenshots.available) {
         if (!(data.screenshots.medianMs <= 500)) return `${data.screenshots.medianMs} ms per screenshot`
@@ -97,8 +93,7 @@ const CHECKS = [
         ? `screenshot ${data.screenshots.medianMs} ms, ${Math.round((data.screenshots.chars ?? 0) / 1024)} KB base64`
         : `screenshot unavailable: ${data.screenshots.reason}`
       return [
-        `one-shot ${data.oldPerCall.medianMs} ms against warm ${data.warm.pingMedianMs} ms (${data.fixedCostRatio}x)`,
-        `window list ${data.warm.listWindowsMedianMs} ms`,
+        `window list ${data.fresh.medianMs} ms one-shot and ${data.warm.listWindowsMedianMs} ms warm (${data.windowListRatio}x)`,
         `first call ${data.coldMs} ms`,
         shot
       ].join(', ')

@@ -110,6 +110,28 @@ test('one warm helper answers every action instead of one process per call', asy
   assert.equal(spawnCalls - before, 1)
 })
 
+test('cancelled and retired requests cannot restart the desktop helper', async () => {
+  if (process.platform !== 'win32') return
+  const extension = await loadExtension()
+  const shutdown = extension.handlers.get('session_shutdown')
+  assert.ok(shutdown)
+  shutdown()
+  const before = spawnCalls
+
+  const controller = new AbortController()
+  controller.abort()
+  const cancelled = extension.tool.execute('cancelled', { action: 'list_windows' }, controller.signal)
+  const retired = extension.tool.execute('retired', { action: 'list_windows' })
+  // Let the first request reach the queue before retiring this session.
+  await Promise.resolve()
+  shutdown()
+  for (const result of await Promise.all([cancelled, retired])) {
+    assert.equal(result.isError, true)
+    assert.match(result.content[0]?.text ?? '', /aborted/)
+  }
+  assert.equal(spawnCalls, before)
+})
+
 test('the helper is warmed when the tool is active and stopped when it leaves', async () => {
   if (process.platform !== 'win32') return
   const extension = await loadExtension()

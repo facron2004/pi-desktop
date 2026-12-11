@@ -4,10 +4,8 @@
  * The tool runs in the Pi process, not in Electron. It drives the desktop
  * through one PowerShell helper that stays warm for the life of the process:
  * the helper compiles its C# once, then answers newline-delimited JSON
- * requests on stdin. The per-call cost of the old shape was the helper's
- * whole start-up (PowerShell launch, `Add-Type` compiling the interop class)
- * paid again for every action; measured on a real desktop that was 1.2-1.6
- * seconds per call, and a warm round trip is 1-3 milliseconds.
+ * requests on stdin. Action dispatch stays in the compiled helper to avoid
+ * a PowerShell pipeline on each request.
  *
  * Coordinates are pixels of the latest screenshot: the helper owns the
  * virtual-screen origin and the scale, and the model must not copy window
@@ -43,22 +41,30 @@ let frame;
 let session;
 let tail = Promise.resolve();
 let requestSeq = 0;
+let generation = 0;
 let idleTimer;
-let exitHooked = false;
 
 function abortError() {
   return new Error('Computer Use was aborted');
 }
 
-function stopSession(current) {
-  if (!current) return;
-  if (session === current) session = undefined;
-  const pending = Array.from(current.pending.values());
-  current.pending.clear();
-  for (const entry of pending) {
-    clearTimeout(entry.timer);
-    entry.reject(new Error('Computer Use helper stopped'));
+function retireSession(current, error) {
+  if (session === current) {
+    session = undefined;
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
   }
+  current.failReady(error);
+  for (const entry of current.pending.values()) {
+    clearTimeout(entry.timer);
+    entry.reject(error);
+  }
+  current.pending.clear();
+}
+
+function stopSession(current, error = new Error('Computer Use helper stopped')) {
+  if (session !== current) return;
+  retireSession(current, error);
   try { current.child.kill(); } catch {}
 }
 
@@ -73,13 +79,13 @@ function armIdle() {
 }
 
 function finishLine(current, line) {
+  if (session !== current) return;
   let message;
   try { message = JSON.parse(line); } catch { return; }
   if (message && message.ready === true) {
     if (message.ok === false) {
       const error = new Error(message.error || 'Computer Use helper failed to start');
-      current.failReady(error);
-      stopSession(current);
+      stopSession(current, error);
       return;
     }
     current.readyNow();
@@ -98,8 +104,7 @@ function finishLine(current, line) {
 function onOutput(current, chunk) {
   current.buffer += chunk;
   if (current.buffer.length > MAX_LINE_CHARS) {
-    current.failReady(new Error('Computer Use helper produced an oversized reply'));
-    stopSession(current);
+    stopSession(current, new Error('Computer Use helper produced an oversized reply'));
     return;
   }
   let index;
@@ -110,13 +115,13 @@ function onOutput(current, chunk) {
   }
 }
 
-function startHelper() {
+async function startHelper() {
   if (session) return session.ready;
   const dir = mkdtempSync(join(tmpdir(), 'pi-computer-'));
   const file = join(dir, 'computer.ps1');
-  writeFileSync(file, SCRIPT, 'utf8');
   let child;
   try {
+    writeFileSync(file, SCRIPT, 'utf8');
     child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', file], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -124,7 +129,7 @@ function startHelper() {
     });
   } catch (error) {
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
-    return Promise.reject(error);
+    throw error;
   }
   const current = {
     child,
@@ -132,7 +137,6 @@ function startHelper() {
     buffer: '',
     stderr: '',
     pending: new Map(),
-    closed: false,
     ready: undefined,
     readyNow: () => {},
     failReady: () => {}
@@ -140,8 +144,7 @@ function startHelper() {
   session = current;
   current.ready = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error('Computer Use helper did not start'));
-      stopSession(current);
+      stopSession(current, new Error('Computer Use helper did not start'));
     }, START_TIMEOUT_MS);
     current.readyNow = () => {
       clearTimeout(timer);
@@ -155,43 +158,28 @@ function startHelper() {
   // A prewarm nobody awaits yet must not surface as an unhandled rejection:
   // every caller gets the same promise, and the tool reports the failure.
   current.ready.catch(() => {});
+  const onExit = () => stopSession(current);
+  process.once('exit', onExit);
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   child.stdout.on('data', (chunk) => onOutput(current, chunk));
   child.stderr.on('data', (chunk) => {
     current.stderr = (current.stderr + chunk).slice(-16000);
   });
-  child.on('error', (error) => {
-    current.failReady(error);
-    stopSession(current);
-  });
-  child.on('close', () => {
-    if (current.closed) return;
-    current.closed = true;
+  child.stdin.on('error', (error) => stopSession(current, error));
+  child.on('error', (error) => stopSession(current, error));
+  child.once('close', () => {
+    process.removeListener('exit', onExit);
     const detail = current.stderr.trim();
-    current.failReady(new Error(detail || 'Computer Use helper stopped'));
-    if (session === current) session = undefined;
-    const pending = Array.from(current.pending.values());
-    current.pending.clear();
-    for (const entry of pending) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error('Computer Use helper stopped'));
-    }
+    retireSession(current, new Error(detail || 'Computer Use helper stopped'));
     try { rmSync(current.dir, { recursive: true, force: true }); } catch {}
   });
   return current.ready;
 }
 
 function shutdown() {
-  if (idleTimer) {
-    clearTimeout(idleTimer);
-    idleTimer = undefined;
-  }
-  const current = session;
-  if (!current) return;
-  session = undefined;
-  try { current.child.stdin.end(); } catch {}
-  stopSession(current);
+  generation += 1;
+  if (session) stopSession(session);
 }
 
 function exchange(request) {
@@ -200,26 +188,24 @@ function exchange(request) {
   const id = ++requestSeq;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      current.pending.delete(id);
-      reject(new Error('Computer Use timed out'));
-      stopSession(current);
+      stopSession(current, new Error('Computer Use timed out'));
     }, REQUEST_TIMEOUT_MS);
     current.pending.set(id, { resolve, reject, timer });
     try {
       current.child.stdin.write(JSON.stringify(Object.assign({ id }, request)) + '\\n');
     } catch (error) {
-      clearTimeout(timer);
-      current.pending.delete(id);
-      reject(error);
+      stopSession(current, error);
     }
   });
 }
 
 function desktop(request, signal) {
   if (process.platform !== 'win32') return Promise.reject(new Error('Computer Use currently supports Windows only'));
+  const queuedGeneration = generation;
   const wire = tail.then(async () => {
-    await startHelper();
-    if (signal && signal.aborted) throw abortError();
+    if (signal?.aborted || queuedGeneration !== generation) throw abortError();
+    await (session?.ready ?? startHelper());
+    if (signal?.aborted || queuedGeneration !== generation) throw abortError();
     return exchange(request);
   });
   // The queue follows the wire, not the caller: an aborted call still lets
@@ -260,6 +246,7 @@ function prewarm() {
 
 /** The helper is this tool's engine, so it lives exactly while the tool is active. */
 function syncActiveTools(pi) {
+  if (process.platform !== 'win32') return;
   let active = false;
   try {
     active = typeof pi.getActiveTools === 'function' && pi.getActiveTools().indexOf('computer') >= 0;
@@ -294,11 +281,10 @@ export default function (pi) {
   pi.on('session_start', () => syncActiveTools(pi));
   pi.on('agent_start', () => syncActiveTools(pi));
   pi.on('before_agent_start', () => syncActiveTools(pi));
-  pi.on('session_shutdown', shutdown);
-  if (!exitHooked) {
-    exitHooked = true;
-    process.once('exit', shutdown);
-  }
+  pi.on('session_shutdown', () => {
+    frame = undefined;
+    shutdown();
+  });
 
   pi.registerTool({
     name: 'computer',
@@ -407,36 +393,29 @@ export default function (pi) {
 }
 
 /**
- * The helper. PowerShell boots once, the interop class compiles once, and then
- * every request is a line in and a line out.
+ * PowerShell hosts the Windows interop class. Its compiled request loop
+ * reads and writes one line per message.
  *
  * A screenshot is captured straight into a 32-bit DIB under the screen DC with
- * one `StretchBlt` (COLORONCOLOR), then encoded to JPEG from those pixels. The
- * old shape allocated a full-size bitmap, copied into it, drew a bicubic
- * downscale, and PNG-encoded it: measured at this machine's 2560x1600 desktop,
- * capture is 40-50 ms and JPEG is 15 ms, against 380 ms for the PNG encoder
- * alone. JPEG at quality 95 keeps UI text readable and is a seventh of the
- * bytes, which also matters because the image travels back through Pi.
+ * one `StretchBlt` (COLORONCOLOR), then encoded to JPEG from those pixels.
+ * Quality 95 preserves text legibility while keeping the image small.
  */
 const HELPER_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
-function Write-Result($value) {
-  $json = $value | ConvertTo-Json -Compress -Depth 6
-  [Console]::Out.WriteLine($json)
-}
-Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -ReferencedAssemblies System.Drawing,System.Web.Extensions,System.Windows.Forms -TypeDefinition @"
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
 public class WinDesktop {
   public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
@@ -459,9 +438,7 @@ public class WinDesktop {
   [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
   [DllImport("gdi32.dll")] public static extern bool StretchBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, uint rop);
   [DllImport("gdi32.dll")] public static extern int SetStretchBltMode(IntPtr hdc, int mode);
-  [DllImport("gdi32.dll")] public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, out POINT pt);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
-  public struct POINT { public int x; public int y; }
   [StructLayout(LayoutKind.Sequential)] public struct BITMAPINFOHEADER {
     public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount;
     public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant;
@@ -471,10 +448,8 @@ public class WinDesktop {
     public long handle; public uint pid; public string title;
     public int x; public int y; public int width; public int height;
   }
-  static EnumProc callback;
-  static IntPtr screenDc, memDc, dib, oldDib, dibBits;
+  static IntPtr memDc, dib, oldDib, dibBits;
   static int dibWidth, dibHeight;
-  static Stopwatch watch = new Stopwatch();
   public static void EnableDpi() {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
     catch { try { SetProcessDPIAware(); } catch { } }
@@ -484,11 +459,11 @@ public class WinDesktop {
   }
   public static List<WinWindow> List() {
     var rows = new List<WinWindow>();
-    callback = (h, l) => {
+    var titleBuffer = new StringBuilder(512);
+    EnumProc callback = (h, l) => {
       if (!IsWindowVisible(h)) return true;
-      var sb = new StringBuilder(512);
-      GetWindowText(h, sb, sb.Capacity);
-      var title = sb.ToString();
+      if (GetWindowText(h, titleBuffer, titleBuffer.Capacity) == 0) return true;
+      var title = titleBuffer.ToString();
       if (string.IsNullOrWhiteSpace(title)) return true;
       RECT r;
       if (!GetWindowRect(h, out r)) return true;
@@ -556,15 +531,19 @@ public class WinDesktop {
       default: return -1;
     }
   }
-  static void EnsureCapture(int w, int h) {
-    if (screenDc == IntPtr.Zero) screenDc = GetDC(IntPtr.Zero);
-    if (dib != IntPtr.Zero && w == dibWidth && h == dibHeight) return;
+  static void ReleaseCapture() {
     if (memDc != IntPtr.Zero) {
-      SelectObject(memDc, oldDib);
-      if (dib != IntPtr.Zero) DeleteObject(dib);
+      if (oldDib != IntPtr.Zero) SelectObject(memDc, oldDib);
       DeleteDC(memDc);
     }
+    if (dib != IntPtr.Zero) DeleteObject(dib);
+    memDc = dib = oldDib = dibBits = IntPtr.Zero;
+  }
+  static void EnsureCapture(IntPtr screenDc, int w, int h) {
+    if (dib != IntPtr.Zero && w == dibWidth && h == dibHeight) return;
+    ReleaseCapture();
     memDc = CreateCompatibleDC(screenDc);
+    if (memDc == IntPtr.Zero) throw new Exception("Could not create the capture context");
     var bmi = new BITMAPINFO();
     bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
     bmi.bmiHeader.biWidth = w;
@@ -575,19 +554,25 @@ public class WinDesktop {
     dib = CreateDIBSection(screenDc, ref bmi, 0, out dibBits, IntPtr.Zero, 0);
     if (dib == IntPtr.Zero) throw new Exception("Could not create the capture surface");
     oldDib = SelectObject(memDc, dib);
+    if (oldDib == IntPtr.Zero) throw new Exception("Could not select the capture surface");
     dibWidth = w;
     dibHeight = h;
   }
-  public static double Grab(int sx, int sy, int sw, int sh, int dw, int dh) {
-    EnsureCapture(dw, dh);
-    watch.Restart();
-    SetStretchBltMode(memDc, 3);
-    POINT origin;
-    SetBrushOrgEx(memDc, 0, 0, out origin);
-    bool ok = StretchBlt(memDc, 0, 0, dw, dh, screenDc, sx, sy, sw, sh, 0x00CC0020);
-    watch.Stop();
-    if (!ok) throw new Exception("Could not capture the screen");
-    return watch.Elapsed.TotalMilliseconds;
+  public static void Grab(int sx, int sy, int sw, int sh, int dw, int dh) {
+    IntPtr screenDc = GetDC(IntPtr.Zero);
+    if (screenDc == IntPtr.Zero) throw new Exception("Could not capture the screen");
+    try {
+      EnsureCapture(screenDc, dw, dh);
+      SetStretchBltMode(memDc, 3);
+      if (!StretchBlt(memDc, 0, 0, dw, dh, screenDc, sx, sy, sw, sh, 0x00CC0020)) {
+        throw new Exception("Could not capture the screen");
+      }
+    } catch {
+      ReleaseCapture();
+      throw;
+    } finally {
+      ReleaseDC(IntPtr.Zero, screenDc);
+    }
   }
   public static byte[] Jpeg(int quality) {
     using (var bitmap = new Bitmap(dibWidth, dibHeight, dibWidth * 4, System.Drawing.Imaging.PixelFormat.Format32bppRgb, dibBits))
@@ -605,123 +590,119 @@ public class WinDesktop {
       return stream.ToArray();
     }
   }
-}
-"@
-[WinDesktop]::EnableDpi()
-Write-Result ([ordered]@{ ok = $true; ready = $true })
-while ($true) {
-  $line = [Console]::In.ReadLine()
-  if ($null -eq $line) { break }
-  if ([string]::IsNullOrWhiteSpace($line)) { continue }
-  $id = 0
-  try {
-    $req = $line | ConvertFrom-Json
-    $id = [int]$req.id
-    $action = [string]$req.action
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    if ($action -eq 'ping') {
-      Write-Result ([ordered]@{ ok = $true; id = $id; action = $action; summary = 'pong'; ms = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2) })
-      continue
+
+  public class Request {
+    public long id;
+    public string action, button, text, key, direction;
+    public int x, y, clicks, amount;
+  }
+
+  static object Execute(Request request) {
+    long id = request.id;
+    string action = request.action;
+    string summary;
+    switch (action) {
+      case "list_windows":
+        return new { ok = true, id, windows = List() };
+      case "screenshot":
+        int[] bounds = Virtual();
+        double scale = bounds[2] > 1280 ? 1280.0 / bounds[2] : 1.0;
+        int width = Math.Max(1, (int)Math.Round(bounds[2] * scale));
+        int height = Math.Max(1, (int)Math.Round(bounds[3] * scale));
+        Grab(bounds[0], bounds[1], bounds[2], bounds[3], width, height);
+        return new {
+          ok = true, id, width, height, scale, originX = bounds[0], originY = bounds[1],
+          mimeType = "image/jpeg", image = Convert.ToBase64String(Jpeg(95))
+        };
+      case "move":
+        Move(request.x, request.y);
+        summary = "Moved";
+        break;
+      case "click":
+        Click(request.x, request.y, request.button, request.clicks);
+        summary = "Clicked";
+        break;
+      case "scroll":
+        Scroll(request);
+        summary = "Scrolled " + request.direction;
+        break;
+      case "type":
+        Paste(request.text);
+        summary = "Typed";
+        break;
+      case "key":
+        PressKey(request.key);
+        summary = "Pressed " + request.key;
+        break;
+      default:
+        throw new ArgumentException("Unknown computer action: " + action);
     }
-    if ($action -eq 'list_windows') {
-      $windows = @([WinDesktop]::List() | ForEach-Object {
-        [ordered]@{ handle = $_.handle; pid = $_.pid; title = $_.title; x = $_.x; y = $_.y; width = $_.width; height = $_.height }
-      })
-      Write-Result ([ordered]@{ ok = $true; id = $id; action = $action; windows = $windows; ms = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2) })
-      continue
+    return new { ok = true, id, summary };
+  }
+
+  static void Scroll(Request request) {
+    int delta = 120 * Math.Max(1, Math.Min(20, request.amount));
+    switch (request.direction) {
+      case "up": Wheel(request.x, request.y, delta, false); break;
+      case "down": Wheel(request.x, request.y, -delta, false); break;
+      case "right": Wheel(request.x, request.y, delta, true); break;
+      case "left": Wheel(request.x, request.y, -delta, true); break;
+      default: throw new ArgumentException("Unknown scroll direction: " + request.direction);
     }
-    if ($action -eq 'screenshot') {
-      $v = [WinDesktop]::Virtual()
-      $max = 1280
-      $scale = 1.0
-      if ($v[2] -gt $max -and $v[2] -gt 0) { $scale = $max / $v[2] }
-      $width = [Math]::Max(1, [int][Math]::Round($v[2] * $scale))
-      $height = [Math]::Max(1, [int][Math]::Round($v[3] * $scale))
-      $grabMs = [WinDesktop]::Grab($v[0], $v[1], $v[2], $v[3], $width, $height)
-      $encode = [System.Diagnostics.Stopwatch]::StartNew()
-      $bytes = [WinDesktop]::Jpeg(95)
-      $encodeMs = $encode.Elapsed.TotalMilliseconds
-      $image = [Convert]::ToBase64String($bytes)
-      Write-Result ([ordered]@{
-        ok = $true; id = $id; action = $action; width = $width; height = $height; scale = $scale
-        originX = $v[0]; originY = $v[1]; mimeType = 'image/jpeg'; image = $image
-        grabMs = [Math]::Round($grabMs, 1); encodeMs = [Math]::Round($encodeMs, 1)
-        ms = [Math]::Round($watch.Elapsed.TotalMilliseconds, 1)
-      })
-      continue
+  }
+
+  static void PressKey(string key) {
+    var keys = new List<byte>();
+    foreach (string part in key.Split('+')) {
+      string name = part.Trim().ToLowerInvariant();
+      if (name.Length == 0) continue;
+      int code = VirtualKey(name);
+      if (code < 0) throw new ArgumentException("Unknown key: " + name);
+      keys.Add((byte)code);
     }
-    if ($action -eq 'move') {
-      [WinDesktop]::Move([int]$req.x, [int]$req.y)
-      Write-Result ([ordered]@{ ok = $true; id = $id; action = $action; summary = 'Moved'; ms = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2) })
-      continue
-    }
-    if ($action -eq 'click') {
-      $button = if ($req.button) { [string]$req.button } else { 'left' }
-      $clicks = if ($req.clicks) { [int]$req.clicks } else { 1 }
-      [WinDesktop]::Click([int]$req.x, [int]$req.y, $button, $clicks)
-      Write-Result ([ordered]@{ ok = $true; id = $id; action = $action; summary = 'Clicked'; ms = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2) })
-      continue
-    }
-    if ($action -eq 'scroll') {
-      $direction = if ($req.direction) { [string]$req.direction } else { 'down' }
-      $amount = if ($req.amount) { [int]$req.amount } else { 3 }
-      if ($amount -lt 1) { $amount = 1 }
-      if ($amount -gt 20) { $amount = 20 }
-      $delta = 120 * $amount
-      $horizontal = $false
-      if ($direction -eq 'up') { }
-      elseif ($direction -eq 'down') { $delta = -$delta }
-      elseif ($direction -eq 'right') { $horizontal = $true }
-      elseif ($direction -eq 'left') { $horizontal = $true; $delta = -$delta }
-      else { throw "Unknown scroll direction: $direction" }
-      [WinDesktop]::Wheel([int]$req.x, [int]$req.y, $delta, $horizontal)
-      Write-Result ([ordered]@{ ok = $true; id = $id; action = $action; summary = "Scrolled $direction"; ms = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2) })
-      continue
-    }
-    if ($action -eq 'type') {
-      Add-Type -AssemblyName System.Windows.Forms
-      $text = [string]$req.text
-      $had = $false
-      $backup = ''
+    if (keys.Count == 0) throw new ArgumentException("key is empty");
+    foreach (byte code in keys) KeyDown(code);
+    for (int i = keys.Count - 1; i >= 0; i--) KeyUp(keys[i]);
+  }
+
+  static void Paste(string text) {
+    string backup = null;
+    try {
+      if (Clipboard.ContainsText()) backup = Clipboard.GetText();
+    } catch {}
+    Clipboard.SetText(text);
+    try {
+      Thread.Sleep(40);
+      PressKey("ctrl+v");
+      Thread.Sleep(40);
+    } finally {
       try {
-        if ([System.Windows.Forms.Clipboard]::ContainsText()) {
-          $backup = [System.Windows.Forms.Clipboard]::GetText()
-          $had = $true
-        }
+        if (backup != null) Clipboard.SetText(backup);
+        else Clipboard.Clear();
       } catch {}
-      [System.Windows.Forms.Clipboard]::SetText($text)
-      Start-Sleep -Milliseconds 40
-      [WinDesktop]::KeyDown(0x11)
-      [WinDesktop]::KeyDown(0x56)
-      [WinDesktop]::KeyUp(0x56)
-      [WinDesktop]::KeyUp(0x11)
-      Start-Sleep -Milliseconds 40
-      try {
-        if ($had) { [System.Windows.Forms.Clipboard]::SetText($backup) }
-        else { [System.Windows.Forms.Clipboard]::Clear() }
-      } catch {}
-      Write-Result ([ordered]@{ ok = $true; id = $id; action = $action; summary = 'Typed'; ms = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2) })
-      continue
     }
-    if ($action -eq 'key') {
-      $parts = @([string]$req.key -split '\\+' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
-      if ($parts.Count -eq 0) { throw 'key is empty' }
-      $vks = New-Object System.Collections.Generic.List[int]
-      foreach ($part in $parts) {
-        $vk = [WinDesktop]::VirtualKey($part)
-        if ($vk -lt 0) { throw "Unknown key: $part" }
-        $vks.Add($vk)
+  }
+
+  public static void Run() {
+    EnableDpi();
+    var json = new JavaScriptSerializer { MaxJsonLength = 24 * 1024 * 1024 };
+    Console.WriteLine(json.Serialize(new { ok = true, ready = true }));
+    string line;
+    while ((line = Console.ReadLine()) != null) {
+      if (string.IsNullOrWhiteSpace(line)) continue;
+      long id = 0;
+      string reply;
+      try {
+        var request = json.Deserialize<Request>(line);
+        id = request.id;
+        reply = json.Serialize(Execute(request));
+      } catch (Exception error) {
+        reply = json.Serialize(new { ok = false, id, error = error.Message });
       }
-      for ($i = 0; $i -lt $vks.Count - 1; $i++) { [WinDesktop]::KeyDown([byte]$vks[$i]) }
-      [WinDesktop]::KeyDown([byte]$vks[$vks.Count - 1])
-      [WinDesktop]::KeyUp([byte]$vks[$vks.Count - 1])
-      for ($i = $vks.Count - 2; $i -ge 0; $i--) { [WinDesktop]::KeyUp([byte]$vks[$i]) }
-      Write-Result ([ordered]@{ ok = $true; id = $id; action = $action; summary = ('Pressed ' + [string]$req.key); ms = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2) })
-      continue
+      Console.WriteLine(reply);
     }
-    throw "Unknown computer action: $action"
-  } catch {
-    Write-Result ([ordered]@{ ok = $false; id = $id; error = $_.Exception.Message })
   }
 }
+"@
+[WinDesktop]::Run()
 `
