@@ -70,7 +70,9 @@
 - **内置 Pi 1.9.1**：`@earendil-works/pi-coding-agent` 及其 `pi-*` 依赖随包更新到 1.9.1。
 - **电脑操作的窗口列表走快路径**：`list_windows` 在常驻助手的 stdin 上只发一个数字请求 id，编译后的 C# 直接按固定形状拼 JSON（标题用框架自带的编码器），不再反射序列化每个窗口；一次 `EnumWindows` 回调复用一块固定的 UTF-16 缓冲区（`GetWindowTextW`，`ExactSpelling`），线程在短查询时提高调度优先级、截图与输入动作保持原优先级。三次 25 项闸门（16 逻辑处理器，Computer Use 检查期间八个 CPU 密集 worker）：全新进程 1 151/998/1 207 ms，热调用中位数 0.33/0.29/0.34 ms，加速比 3 482/3 396/3 578 倍；此前的加载闸门是热 1.83 ms、798 倍。
 - **项目之外的文件也能读**：Files 查看器以前对每个不属于任何项目的绝对路径回答「无法读取」；现在 `readFileForViewer` 先走当前项目的验证句柄，再走其他已注册项目的同一道门，最后才用 `openExternalFile` 读取读者自己点名的项目外文件（同一个已打开句柄、512 KB 上限、不执行内容）。相对路径、目录、Windows 设备名与 UNC 路径仍被拒绝；项目内被门拒绝的硬链接/逃逸链接不会从这个门重试。
-- **工程**：lint 忽略 `.claude` 与 `.claude/worktrees/`（代理工作树有自己的 tsconfig，会把整次运行变成解析错误）。新增 9 个测试套件（`plugins-settings`、`resource-details`、`hooks`、`theme-import`、`terminal-font`、`turn-undo`、`project-checks`、`file-change-summary`、`personalization-save`），另有 31 个既有套件跟进这一批的措辞与行为。本版验证：`npm run lint` 0 error / 29 warning（均为 `react-hooks/exhaustive-deps` 一类建议）；`npm run typecheck` 通过；单元测试 2 589 项（2 582 通过 / 0 失败 / 7 跳过）；`npm run build` 通过。
+- **会话搜索的命中会落到它自己身上**：在折叠的历史与插话之间，Enter 会把当前匹配滚到可见位置并高亮，而不是停在最早的一处；同一段回复里的第二次出现也能逐个走过。
+- **已结束的回复会追赶显示，而不是一次打完积压**：回复落定后，逐字显示继续把剩余文字补完，而不是把整段积压一口气刷到屏幕上。
+- **工程**：lint 忽略 `.claude` 与 `.claude/worktrees/`（代理工作树有自己的 tsconfig，会把整次运行变成解析错误）。新增 9 个测试套件（`plugins-settings`、`resource-details`、`hooks`、`theme-import`、`terminal-font`、`turn-undo`、`project-checks`、`file-change-summary`、`personalization-save`），另有 31 个既有套件跟进这一批的措辞与行为。本版验证：`npm run lint` 0 error / 29 warning（均为 `react-hooks/exhaustive-deps` 一类建议）；`npm run typecheck` 通过；单元测试 2 597 项（2 590 通过 / 0 失败 / 7 跳过）；`npm run build` 通过。
 
 ## v0.13.8 · 2026-12-11
 
