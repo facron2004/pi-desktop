@@ -268,8 +268,9 @@ What that buys, and what it costs:
   + `lib/streaming-reveal.ts`) that advances the visible prefix toward the
   store's full text. The cursor is not state the store owns — the store still
   holds the complete text. It advances with `requestAnimationFrame`, stops
-  when it catches up, and resumes after `text_end`/`message_end` flip
-  `streaming` false so a big chunk is not cut short. `prefers-reduced-motion`
+  when it catches up, and finishes a short tail after `text_end`/`message_end`
+  flip `streaming` false. A final block with more than 2,400 characters still
+  queued displays them on the next reveal frame. `prefers-reduced-motion`
   shows the full text immediately, and a block that mounts already settled is
   a history message that is never typed out. The split and the reveal use the
   same visible prefix, so a finished block is never revealed before the text
@@ -3751,7 +3752,7 @@ rule names one of Pi's events (`session_start`, `agent_start`, `turn_start`,
 `tool_call`, `tool_result`, `turn_end`, `agent_settled`, `session_shutdown`),
 an optional exact tool filter for the two tool events, a shell command, a
 1–60 s timeout and an enabled flag; the page adds, edits, toggles and removes
-them, and warns that commands run with the reader's permissions. Removing one keeps the confirmation up until `hooks.json` finishes writing, and the button reads *Removing…* for that wait. The generated
+them, and warns that commands run with the reader's permissions. Removing one keeps the confirmation up until `hooks.json` finishes writing, and the button reads *Removing…* for that wait. Enabling or disabling one keeps the new side and reads *Updating…* until that write finishes; resetting a file that would not load reads *Resetting…*. The generated
 `pi-desktop-hooks.mjs` is one of the static extension files every conversation
 loads; it reads the file at event time (so a saved change reaches the next
 event without restarting Pi), matches the event and tool, and spawns each rule
@@ -5462,6 +5463,19 @@ message of the file) to a turn, falls back to the first turn containing the quer
 when a branch makes the index miss, scrolls and flashes that turn, opens the
 in-thread search on the same words, and clears the request. Do not scroll from the
 sidebar — a conversation that is not mounted has nothing to scroll.
+
+**A hit lands on its own match, not on the turn.** A searchable chunk carries
+the block's key (`<message id>-<block index>`) and the occurrence of the match
+inside it, and the rendered block carries the same key as `data-search-chunk`
+(a prompt or an interjection carries its item id). `placeSearchHit` finds that
+block under the turn, marks the occurrence with `.thread-search-current` and
+centres it below the search bar; the block, then the turn, is the fallback when
+the mark is not rendered (a tool card, a block whose text was stripped). A hit
+inside a folded history opens the fold and is placed once the turn mounts.
+Prompts, interjections and replies are indexed in the order they landed, so
+Enter / Shift+Enter walk repeated matches and a steer in one list. While the
+search bar is open the floating task rail is hidden, or its card covers the
+bar's controls and a right-aligned match at a narrow width.
 
 ## Style
 

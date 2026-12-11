@@ -62,6 +62,7 @@ type TurnJumpAlign = 'center' | 'top'
 const searchableChunksByTurn = new WeakMap<Turn, { root?: string; chunks: SearchableChunk[] }>()
 
 type IndexedSearchHit = SearchHit & { turnIndex: number }
+type SearchJumpTarget = Pick<SearchHit, 'turnId' | 'messageId' | 'blockKey' | 'source' | 'occurrence'>
 
 interface SearchSnapshot {
   query: string
@@ -85,18 +86,25 @@ function searchableChunks(turns: Turn[], root?: string): SearchableChunk[] {
       continue
     }
     const turnChunks: SearchableChunk[] = []
-    if (turn.user?.text.trim()) {
-      turnChunks.push({
-        turnId: turn.id,
-        messageId: turn.user.id,
-        source: 'You',
-        text: turn.user.text
-      })
-    }
-    for (const assistant of turn.assistants) {
-      for (const block of assistant.blocks) {
+    const messages = [...turn.assistants, ...turn.steers]
+    if (turn.user) messages.push(turn.user)
+    messages.sort((left, right) => left.order - right.order)
+    for (const message of messages) {
+      if (message.kind === 'user') {
+        if (message.text.trim()) {
+          turnChunks.push({ turnId: turn.id, messageId: message.id, source: 'You', text: message.text })
+        }
+        continue
+      }
+      for (const [index, block] of message.blocks.entries()) {
         if (block.type === 'text' && block.text.trim()) {
-          turnChunks.push({ turnId: turn.id, messageId: assistant.id, source: 'Pi', text: block.text })
+          turnChunks.push({
+            turnId: turn.id,
+            messageId: message.id,
+            blockKey: `${message.id}-${index}`,
+            source: 'Pi',
+            text: block.text
+          })
         }
       }
     }
@@ -384,7 +392,7 @@ export const Thread = memo(function Thread() {
   /**
    * A jump that has to wait for the history fold to open. `align` decides what
    * "reached the turn" means: a rail pick reads forward from its own prompt, so
-   * the prompt goes to the top; a search hit stays centred around the match.
+   * the prompt goes to the top; a side-chat reference centers its turn.
    */
   const pendingTurnJumpRef = useRef<{ turnId: string; align: TurnJumpAlign } | null>(null)
   const { copied, copy } = useCopy()
@@ -399,7 +407,8 @@ export const Thread = memo(function Thread() {
   const searchReturnFocusRef = useRef<HTMLElement | null>(null)
   const searchJumpedRef = useRef(false)
   const jumpHitIndexRef = useRef<number | null>(null)
-  const pendingJumpTargetRef = useRef<{ turnId: string; query: string } | null>(null)
+  const pendingJumpTargetRef = useRef<{ target: SearchJumpTarget; query: string } | null>(null)
+  const activeSearchMarkRef = useRef<HTMLElement | null>(null)
 
   const openSearch = useCallback(() => {
     const active = document.activeElement
@@ -416,6 +425,7 @@ export const Thread = memo(function Thread() {
     const returnTo = searchReturnFocusRef.current
     searchReturnFocusRef.current = null
     searchJumpedRef.current = false
+    pendingJumpTargetRef.current = null
     setSearchOpen(false)
     setSearchResultsOpen(false)
     setQuery('')
@@ -910,8 +920,7 @@ export const Thread = memo(function Thread() {
 
   /**
    * Put a turn where its reader asked for it. A rail pick reads forward from
-   * the prompt it picked, so the prompt becomes the top of the viewport; a
-   * search hit stays centred, because the match can sit anywhere in the turn.
+   * the prompt it picked, so the prompt becomes the top of the viewport.
    */
   const placeTurn = useCallback((node: HTMLElement, align: TurnJumpAlign) => {
     const container = scrollRef.current
@@ -954,13 +963,43 @@ export const Thread = memo(function Thread() {
     [jumpToTurn]
   )
 
-  const jumpToHit = useCallback(
-    (hit: SearchHit | undefined) => {
-      if (!hit) return
-      jumpToTurn(hit.turnId)
-    },
-    [jumpToTurn]
-  )
+  const placeSearchHit = useCallback((target: SearchJumpTarget) => {
+    const container = scrollRef.current
+    const turn = container?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(target.turnId)}"]`)
+    if (!container || !turn) return false
+
+    const key = target.blockKey ?? target.messageId
+    const attribute = target.source === 'Tool' ? 'data-tool-id' : 'data-search-chunk'
+    const chunk = key ? turn.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(key)}"]`) : null
+    const mark = chunk?.querySelectorAll<HTMLElement>('.md mark')[target.occurrence]
+    activeSearchMarkRef.current?.classList.remove('thread-search-current')
+    activeSearchMarkRef.current = mark ?? null
+    mark?.classList.add('thread-search-current')
+
+    const destination = mark ?? chunk ?? turn
+    const bounds = destination.getBoundingClientRect()
+    const searchHeight = container.querySelector<HTMLElement>('.thread-search')?.offsetHeight ?? 0
+    const viewportTop = container.getBoundingClientRect().top
+    const readingHeight = container.clientHeight - searchHeight
+    const centerOffset = Math.max(0, (readingHeight - bounds.height) / 2)
+    stickRef.current = false
+    setAtBottom(false)
+    container.scrollTo({
+      top: container.scrollTop + bounds.top - viewportTop - searchHeight - centerOffset,
+      behavior: scrollBehavior()
+    })
+    if (!mark) flashTurn(destination)
+    return true
+  }, [flashTurn])
+
+  const jumpToHit = useCallback((hit: SearchHit | undefined) => {
+    if (!hit) return
+    pendingJumpTargetRef.current = null
+    if (deferredSearchQuery === query && placeSearchHit(hit)) return
+    pendingJumpTargetRef.current = { target: hit, query }
+    const turnIndex = turnsRef.current.findIndex((turn) => turn.id === hit.turnId)
+    if (turnIndex >= 0 && turnIndex < firstVisibleTurn) expandHistory()
+  }, [deferredSearchQuery, query, placeSearchHit, firstVisibleTurn, expandHistory])
 
   useLayoutEffect(() => {
     const jump = pendingTurnJumpRef.current
@@ -1088,6 +1127,11 @@ export const Thread = memo(function Thread() {
   const consumeJump = useAppStore((state) => state.consumeJump)
   const showToast = useAppStore((state) => state.showToast)
 
+  useLayoutEffect(() => () => {
+    activeSearchMarkRef.current?.classList.remove('thread-search-current')
+    activeSearchMarkRef.current = null
+  }, [query, sessionKey])
+
   // A query belongs to the conversation it was typed in. Clearing it here
   // keeps a jump highlight from following the reader into the next one; the
   // jump effect below sets it again when the hit lands.
@@ -1143,6 +1187,7 @@ export const Thread = memo(function Thread() {
       ? turns.find(
           (turn) =>
             turn.user?.id === target.id ||
+            turn.steers.some((steer) => steer.id === target.id) ||
             turn.assistants.some((assistant) => assistant.id === target.id)
         )?.id
       : undefined
@@ -1159,7 +1204,7 @@ export const Thread = memo(function Thread() {
     // it is obvious why this turn was picked and the reader can walk the rest
     // of the hits from here.
     if (pendingJump.query.trim()) {
-      const localHits = findMatches(searchableChunks(turns, workspacePath), pendingJump.query)
+      const localHits = buildSearchSnapshot(turns, pendingJump.query, workspacePath, sessionKey, null).hits
       const targetHitIndex = target
         ? localHits.findIndex((hit) => hit.messageId === target.id)
         : -1
@@ -1170,8 +1215,17 @@ export const Thread = memo(function Thread() {
       } else {
         jumpHitIndexRef.current = targetHitIndex >= 0 ? targetHitIndex : null
       }
-      pendingJumpTargetRef.current = turnId
-        ? { turnId, query: pendingJump.query }
+      const targetHit = localHits[targetHitIndex]
+      pendingJumpTargetRef.current = turnId && target
+        ? {
+            target: targetHit ?? {
+              turnId,
+              messageId: target.id,
+              source: target.kind === 'user' ? 'You' : 'Pi',
+              occurrence: 0
+            },
+            query: pendingJump.query
+          }
         : null
       if (hidden) expandHistory()
       setQuery(pendingJump.query)
@@ -1195,22 +1249,10 @@ export const Thread = memo(function Thread() {
   }, [pendingJump, isMainSurface, expandHistory, items, turns, firstVisibleTurn, sessionKey, workspacePath, query, consumeJump, showToast])
 
   useEffect(() => {
-    const target = pendingJumpTargetRef.current
-    if (!target || (target.query && (!searchOpen || query !== target.query))) return
-
-    const node = scrollRef.current?.querySelector<HTMLElement>(`[data-turn="${target.turnId}"]`)
-    pendingJumpTargetRef.current = null
-    if (!node) return
-
-    stickRef.current = false
-    setAtBottom(false)
-    node.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
-    node.classList.remove('turn--flash')
-    // Force a reflow so the animation runs again after the search bar opens.
-    void node.offsetWidth
-    node.classList.add('turn--flash')
-    window.setTimeout(() => node.classList.remove('turn--flash'), 1600)
-  }, [pendingJump, query, searchOpen, turns, firstVisibleTurn])
+    const jump = pendingJumpTargetRef.current
+    if (!jump || !searchOpen || query !== jump.query || deferredSearchQuery !== jump.query) return
+    if (placeSearchHit(jump.target)) pendingJumpTargetRef.current = null
+  }, [pendingJump, query, deferredSearchQuery, searchOpen, turns, firstVisibleTurn, placeSearchHit])
 
   // One chevron at a time. The way to the latest is what a reader who has
   // scrolled away is looking for; the way to the top replaces it only once
@@ -1248,7 +1290,10 @@ export const Thread = memo(function Thread() {
               placeholder={t('Search this conversation')}
               aria-label={t('Search this conversation')}
               autoFocus
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                pendingJumpTargetRef.current = null
+                setQuery(event.target.value)
+              }}
               onKeyDown={(event) => {
                 // A composing IME uses Enter to commit its candidate; jumping to
                 // a hit here would move the view while the reader is typing.

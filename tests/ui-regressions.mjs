@@ -2372,6 +2372,63 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(!document.querySelector('.thread__history'), 'The history row stayed after the whole history loaded')
   const longTurns = document.querySelectorAll('.turn').length
   check(longTurns === 60, `Load all rendered ${longTurns} of 60 turns`)
+
+  // The two matches sit far apart within one text block, in a turn that must
+  // first be unfolded. The interjection is the third match in that same turn.
+  const matchQuery = 'SEARCH_ANCHOR'
+  const searchItems = [
+    longItems[0],
+    {
+      ...longItems[1],
+      blocks: [{ type: 'text', text: [
+        `First ${matchQuery}`,
+        ...Array.from({ length: 40 }, (_, index) => `Long answer paragraph ${index}`),
+        `Second ${matchQuery}`
+      ].join('\n\n') }]
+    },
+    { ...longItems[0], id: 'long-steer', text: `Interjection ${matchQuery}`, order: 3, steering: true },
+    ...longItems.slice(2)
+  ]
+  store.setState({ draftId: 'draft:search-history', items: searchItems })
+  await until(() => document.querySelector('.thread__history'), 'The search fixture did not collapse old turns')
+  const searchTaskRail = document.querySelector('.main__stage > .task-rail')
+  const taskRailVisibility = searchTaskRail ? getComputedStyle(searchTaskRail).visibility : undefined
+  window.dispatchEvent(new Event('pi:search-conversation'))
+  const historySearch = await until(() => document.querySelector('.thread-search input'), 'History search did not open')
+  setInputValue(historySearch, matchQuery)
+  await until(() => document.querySelector('.thread-search__next:enabled'), 'History search found no matches')
+  const activeMatchIsVisible = (prefix) => {
+    const mark = document.querySelector('mark.thread-search-current')
+    if (!mark?.parentElement?.textContent?.startsWith(prefix)) return false
+    const markBox = mark.getBoundingClientRect()
+    const visibleNode = document.elementFromPoint(markBox.x + markBox.width / 2, markBox.y + markBox.height / 2)
+    return markBox.top >= document.querySelector('.thread-search').getBoundingClientRect().bottom &&
+      markBox.bottom <= document.querySelector('.thread').getBoundingClientRect().bottom && mark.contains(visibleNode)
+  }
+  const pressSearchEnter = (shiftKey = false) =>
+    historySearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey, bubbles: true }))
+  pressSearchEnter()
+  await until(() => activeMatchIsVisible('First'), 'Enter did not reveal the first match in folded history')
+  pressSearchEnter()
+  await until(() => activeMatchIsVisible('Second'), 'Enter did not move to the next occurrence in the same reply')
+  pressSearchEnter(true)
+  await until(() => activeMatchIsVisible('First'), 'Shift+Enter did not return to the previous occurrence')
+  const resultsToggle = document.querySelector('.thread-search__toggle')
+  const toggleBox = resultsToggle.getBoundingClientRect()
+  check(resultsToggle.contains(document.elementFromPoint(toggleBox.x + toggleBox.width / 2, toggleBox.y + toggleBox.height / 2)),
+    'The task rail covered the search controls')
+  resultsToggle.click()
+  const steerHit = await until(
+    () => [...document.querySelectorAll('.thread-search__hit')].find((hit) => hit.textContent.includes('Interjection')),
+    'Search did not include the interjection'
+  )
+  steerHit.click()
+  await until(() => activeMatchIsVisible('Interjection'), 'Selecting the interjection did not reveal its bubble')
+  historySearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await until(() => !document.querySelector('.thread-search, mark.thread-search-current'), 'Closing search left a selected match')
+  check(!searchTaskRail || getComputedStyle(searchTaskRail).visibility === taskRailVisibility,
+    'Closing search did not restore the task rail')
+  passed.push('conversation search reveals repeated matches and interjections in folded history')
   store.setState(historyBefore)
   passed.push('a folded history opens to the beginning in one action')
 
@@ -5443,19 +5500,21 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 93 : 86)) {
+  if (passed.length !== (process.platform === 'win32' ? 95 : 88)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 93 on Windows / 86 elsewhere: the Subagents page retired from the side panel
+  // 95 on Windows / 88 elsewhere: the Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
   // is gone and the remaining rail checks above are the same ones. The composer
   // adds one platform-neutral check: the round button is the only stop control.
   // The context bar adds the one that its fill is split into the legend colours.
   // The new-chat rail adds one: a chat with nothing sent draws neither the rail
   // nor its title-bar door, while a conversation with an item draws both.
+  // The conversation search adds two more: it walks repeated matches and an
+  // interjection in a folded history.
   // Windows adds the seven terminal checks, which the ConPTY-only block below
   // runs (`process.platform` is not available in the renderer).
-  assert.equal(passed.length, process.platform === 'win32' ? 93 : 86)
+  assert.equal(passed.length, process.platform === 'win32' ? 95 : 88)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

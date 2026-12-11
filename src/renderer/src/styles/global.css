@@ -1491,6 +1491,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
     border: 1px solid var(--border-subtle);
   }
 
+  .main__stage:has(.main__body .thread-search) > .task-rail {
+    visibility: hidden;
+  }
+
   .main__stage {
     position: relative;
   }
@@ -1631,6 +1635,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
     box-shadow: var(--shadow-md);
     border-radius: var(--r-lg);
     border: 1px solid var(--border-subtle);
+  }
+
+  /* Keep both the search controls and right-aligned matches clear of the floating rail. */
+  .main__stage:has(.main__body .thread-search) > .task-rail {
+    visibility: hidden;
   }
 
   .main__stage {
@@ -2295,6 +2304,11 @@ transition: background var(--dur-fast) var(--ease);
 
 .turn--flash {
   animation: turn-flash 1.2s var(--ease);
+}
+
+.md mark.thread-search-current {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 @keyframes turn-flash {

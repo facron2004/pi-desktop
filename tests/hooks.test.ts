@@ -211,6 +211,8 @@ test('the page, the bridge and the settings menu are wired', () => {
   assert.match(page, /PI_HOOK_EVENT/)
   assert.match(page, /<ConfirmDialog/)
   assert.match(page, /confirmLabel=\{saving \? 'Removing…' : 'Remove'\}/)
+  assert.match(page, /togglingId === rule\.id[\s\S]{0,160}?t\('Updating…'\)/)
+  assert.match(page, /resetting \? t\('Resetting…'\) : t\('Reset'\)/)
   assert.match(page, /confirmBusy=\{saving\}/)
   assert.doesNotMatch(page, /setRemoveTarget\(null\)\s*if \(!target\)/, 'the question must not close before the file write')
   // The empty page is designed, not a dashed hole: a mark, a title, the event

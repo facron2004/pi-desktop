@@ -15,7 +15,7 @@ test('a large incoming chunk is revealed over many frames, not in one', () => {
   const target = 10_000
   let frames = 0
   while (shown < target && frames < 10_000) {
-    shown = advanceReveal(shown, target, 16)
+    shown = advanceReveal(shown, target, 16, true)
     frames += 1
   }
   assert.equal(shown, target)
@@ -25,21 +25,37 @@ test('a large incoming chunk is revealed over many frames, not in one', () => {
 test('the reveal never overshoots and stops at the full text', () => {
   const target = 42
   let shown = 0
-  while (shown < target) shown = advanceReveal(shown, target, 16)
+  while (shown < target) shown = advanceReveal(shown, target, 16, false)
   assert.equal(shown, target, 'lands exactly on the target')
-  assert.equal(advanceReveal(shown, target, 16), target, 'stays there once caught up')
+  assert.equal(advanceReveal(shown, target, 16, false), target, 'stays there once caught up')
 })
 
 test('a lagging tab cannot dump the whole answer in one frame', () => {
-  const next = advanceReveal(0, 5_000, 10_000)
+  const next = advanceReveal(0, 5_000, 10_000, true)
   assert.ok(next < 200, `elapsed time is clamped per frame, got ${next}`)
 })
 
 test('a slow provider is not slowed further by the reveal cursor', () => {
   // One or two characters per frame closes immediately: the cursor never
   // becomes a queue that delays text the provider already paced out.
-  assert.equal(advanceReveal(0, 1, 16), 1)
-  assert.equal(advanceReveal(0, 2, 16), 2)
+  assert.equal(advanceReveal(0, 1, 16, true), 1)
+  assert.equal(advanceReveal(0, 2, 16, true), 2)
+})
+
+test('a settled reply shows a large backlog on the next frame', () => {
+  const shown = 74_000
+  const target = 100_000
+  assert.equal(advanceReveal(shown, target, 16, false), target)
+  assert.ok(advanceReveal(shown, target, 16, true) < target)
+})
+
+test('a settled reply still reveals a short tail at the same pace as a live one', () => {
+  const target = 100_000
+  const shown = target - 2400
+  const next = advanceReveal(shown, target, 16, false)
+  assert.ok(next > shown && next < target)
+  assert.equal(next, advanceReveal(shown, target, 16, true))
+  assert.equal(advanceReveal(shown - 1, target, 16, false), target)
 })
 
 test('a very long answer accelerates so the reader is not kept waiting', () => {

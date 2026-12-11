@@ -173,14 +173,21 @@ export function HooksSettings() {
     }
   }
 
+  const [togglingId, setTogglingId] = useState<string | null>(null)
+  const [resetting, setResetting] = useState(false)
+
   const toggle = (rule: HookRule, enabled: boolean) => {
+    if (saving) return
     const next = hooks.map((candidate) =>
       candidate.id === rule.id ? { ...candidate, enabled } : candidate
     )
     setHooks(next)
-    void persist(next).then((ok) => {
-      if (!ok) void load()
-    })
+    setTogglingId(rule.id)
+    void persist(next)
+      .then((ok) => {
+        if (!ok) void load()
+      })
+      .finally(() => setTogglingId((current) => (current === rule.id ? null : current)))
   }
 
   const confirmRemove = async () => {
@@ -193,7 +200,9 @@ export function HooksSettings() {
   }
 
   const resetFile = () => {
-    void persist([])
+    if (saving) return
+    setResetting(true)
+    void persist([]).finally(() => setResetting(false))
   }
 
   // The empty state owns the call to action; a second Add button in the group
@@ -237,8 +246,8 @@ export function HooksSettings() {
               <button type="button" className="btn btn--sm" onClick={() => void load()}>
                 {t('Try again')}
               </button>
-              <button type="button" className="btn btn--sm" onClick={resetFile} disabled={saving}>
-                {t('Reset')}
+              <button type="button" className="btn btn--sm" onClick={resetFile} disabled={saving} aria-busy={resetting || undefined}>
+                {resetting ? t('Resetting…') : t('Reset')}
               </button>
             </div>
           </div>
@@ -288,7 +297,10 @@ export function HooksSettings() {
                   <Switch
                     checked={rule.enabled}
                     onChange={(value) => toggle(rule, value)}
-                    label={`${t(EVENT_LABELS[rule.event])}: ${rule.enabled ? t('enabled') : t('disabled')}`}
+                    busy={togglingId === rule.id}
+                    label={togglingId === rule.id
+                      ? `${t(EVENT_LABELS[rule.event])}: ${rule.enabled ? t('enabled') : t('disabled')} · ${t('Updating…')}`
+                      : `${t(EVENT_LABELS[rule.event])}: ${rule.enabled ? t('enabled') : t('disabled')}`}
                     disabled={saving}
                   />
                   <button

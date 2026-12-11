@@ -95,6 +95,7 @@ export const UserMessage = memo(function UserMessage({
   return (
     <div
       className="user-msg"
+      data-search-chunk={item.id}
       // An interjection that Pi is holding reads as sent: the agent has it and
       // will read it at its next step, and the composer is already empty. Only
       // a prompt still on its way to Pi (a folder waiting behind another
