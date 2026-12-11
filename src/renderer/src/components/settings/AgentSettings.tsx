@@ -1,8 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { PermissionMode } from '@shared/types'
+import { DEFAULT_IMAGE_OUTPUT_DIR, IMAGE_MODELS, IMAGE_QUALITIES } from '@shared/types'
 import { resolveSavedModel } from '@shared/provider-models'
 import { useT } from '../../lib/i18n'
+import { IMAGE_RATIO_OPTIONS, imageModelName, imageQualityLabel } from '../../lib/image-options'
+import { errorText } from '../../lib/ipc-error'
 import { DEFAULT_THINKING_LEVELS } from '../../lib/thinking'
 import { useAppStore } from '../../store/useAppStore'
 import { ConfirmDialog } from '../ConfirmDialog'
@@ -100,9 +103,39 @@ export function AgentSettings() {
   const updateSettings = useAppStore((state) => state.updateSettings)
   const refreshModelCatalog = useAppStore((state) => state.refreshModelCatalog)
   const liveLevels = useAppStore((state) => state.thinkingLevels)
+  const showToast = useAppStore((state) => state.showToast)
   const t = useT()
   const { models, groups } = useModelChoices()
   const [confirmFullAccess, setConfirmFullAccess] = useState(false)
+  // The output folder is a text field, so it commits on blur or Enter; the
+  // main process refuses a path that would leave the project.
+  const [imageOutputDirDraft, setImageOutputDirDraft] = useState(
+    settings.imageOutputDir ?? DEFAULT_IMAGE_OUTPUT_DIR
+  )
+  const pendingImageOutputDir = useRef<string | undefined | null>(null)
+
+  useEffect(() => {
+    setImageOutputDirDraft(settings.imageOutputDir ?? DEFAULT_IMAGE_OUTPUT_DIR)
+  }, [settings.imageOutputDir])
+
+  const saveImageOutputDir = async (next: string | undefined) => {
+    try {
+      await updateSettings({ imageOutputDir: next })
+      showToast(t('Settings saved'))
+    } catch (error) {
+      showToast(t(errorText(error)), 'error')
+    }
+  }
+
+  const commitImageOutputDir = () => {
+    const next = imageOutputDirDraft.trim() || undefined
+    const saved = settings.imageOutputDir?.trim() || undefined
+    if (next === saved || next === pendingImageOutputDir.current) return
+    pendingImageOutputDir.current = next
+    void saveImageOutputDir(next).finally(() => {
+      pendingImageOutputDir.current = null
+    })
+  }
 
   // A provider saved in the Model page is not in this store until the catalog is
   // re-read, and this page has to work with no Pi process to tell it otherwise.
@@ -116,6 +149,21 @@ export function AgentSettings() {
   const permissionMode = settings.permissionMode ?? 'ask'
   const defaultModel = resolveSavedModel(settings.model, settings.provider, models)
   const subagentModel = resolveSavedModel(settings.subagentModel, settings.subagentProvider, models)
+
+  // The same vocabulary the composer's image mode offers, so a default picked
+  // here reads exactly like the chip a writer meets while drawing.
+  const imageModelOptions: SettingsSelectOption[] = [
+    { value: '', label: t('Gateway default') },
+    ...IMAGE_MODELS.map((id) => ({ value: id, label: imageModelName(id) }))
+  ]
+  const imageSizeOptions: SettingsSelectOption[] = IMAGE_RATIO_OPTIONS.map((option) => ({
+    value: option.value,
+    label: option.value ? option.label : t('Auto')
+  }))
+  const imageQualityOptions: SettingsSelectOption[] = IMAGE_QUALITIES.map((value) => ({
+    value,
+    label: imageQualityLabel(value, t)
+  }))
 
   const saveModel = (spec: string) => {
     if (!spec) {
@@ -262,6 +310,89 @@ export function AgentSettings() {
             onChange={(checked) => void updateSettings({ pasteMentions: checked })}
             label={t('Auto-mention pasted images')}
           />
+        </SettingsItemRow>
+      </SettingsGroup>
+
+      <SettingsGroup title={t('Image generation')}>
+        <SettingsItemRow
+          title={t('Default image model')}
+          description={t('The image model a new image request uses. Gateway default follows the model the gateway has configured.')}
+        >
+          <SettingsSelect
+            label={t('Default image model')}
+            value={settings.imageModel ?? ''}
+            options={imageModelOptions}
+            onChange={(value) => void updateSettings({ imageModel: value || undefined })}
+            menuWidth={260}
+          />
+        </SettingsItemRow>
+
+        <SettingsItemRow
+          title={t('Default image size')}
+          description={t('The shape a generated picture starts with. Auto leaves the choice to the gateway.')}
+        >
+          <SettingsSelect
+            label={t('Default image size')}
+            value={settings.imageSize ?? ''}
+            options={imageSizeOptions}
+            onChange={(value) => void updateSettings({ imageSize: value || undefined })}
+            menuWidth={190}
+          />
+        </SettingsItemRow>
+
+        <SettingsItemRow
+          title={t('Default image quality')}
+          description={t('The quality a new image request starts with.')}
+        >
+          <SettingsSelect
+            label={t('Default image quality')}
+            value={settings.imageQuality ?? 'auto'}
+            options={imageQualityOptions}
+            onChange={(value) => void updateSettings({ imageQuality: value })}
+            menuWidth={170}
+          />
+        </SettingsItemRow>
+
+        <SettingsItemRow
+          title={t('Image output folder')}
+          description={t('The folder inside the project where generated pictures are saved. Use a path relative to the project; the app creates it when needed.')}
+        >
+          <div className="settings-path-field">
+            <input
+              className="input settings-path-input"
+              value={imageOutputDirDraft}
+              placeholder={DEFAULT_IMAGE_OUTPUT_DIR}
+              aria-label={t('Image output folder')}
+              spellCheck={false}
+              onChange={(event) => setImageOutputDirDraft(event.target.value)}
+              onBlur={commitImageOutputDir}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  commitImageOutputDir()
+                  return
+                }
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setImageOutputDirDraft(settings.imageOutputDir ?? DEFAULT_IMAGE_OUTPUT_DIR)
+                  event.currentTarget.blur()
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn--sm"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setImageOutputDirDraft(DEFAULT_IMAGE_OUTPUT_DIR)
+                if (settings.imageOutputDir) void saveImageOutputDir(undefined)
+              }}
+            >
+              {t('Reset')}
+            </button>
+          </div>
         </SettingsItemRow>
       </SettingsGroup>
 

@@ -246,6 +246,10 @@ test('settings:patch refuses a chat folder or Pi path that is not a safe path', 
       /filesystem root/
     )
     assert.throws(() => store.patch({ piPath: 'pi' }), /absolute path/)
+    // The image folder is resolved against whichever project generates the
+    // picture, so a value that escapes one project is never a valid setting.
+    assert.throws(() => store.patch({ imageOutputDir: '../outside' }), /inside the project/)
+    assert.throws(() => store.patch({ imageOutputDir: 'C:\\Windows' }), /inside the project/)
     assert.throws(() => store.patch(null as never), /expects an object/)
     // A refused patch writes nothing: the stored file still has no such folder.
     assert.equal(new SettingsStore(fileName).get().externalChatFolder, undefined)
@@ -253,6 +257,8 @@ test('settings:patch refuses a chat folder or Pi path that is not a safe path', 
     const folder = path.join(path.parse(path.resolve('C:/')).root, 'tmp', 'pi-chat-folder-guard')
     store.patch({ externalChatFolder: folder })
     assert.equal(new SettingsStore(fileName).get().externalChatFolder, folder)
+    store.patch({ imageOutputDir: 'pictures/generated' })
+    assert.equal(new SettingsStore(fileName).get().imageOutputDir, 'pictures/generated')
   } finally {
     rmSync(file, { force: true })
   }
@@ -360,7 +366,8 @@ test('valid JSON with malformed workspace and path settings falls back without c
       piPath: { trim: false },
       model: { trim: false },
       customInstructions: { trim: false },
-      subagentModel: { trim: false }
+      subagentModel: { trim: false },
+      imageOutputDir: '../escape'
     }), 'utf8')
 
     const store = new SettingsStore(fileName)
@@ -372,6 +379,9 @@ test('valid JSON with malformed workspace and path settings falls back without c
     assert.equal(settings.model, undefined)
     assert.equal(settings.customInstructions, undefined)
     assert.equal(settings.subagentModel, undefined)
+    // A folder that would leave the project is not a setting the generator can
+    // honour, so the stored value falls back to the app's default.
+    assert.equal(settings.imageOutputDir, 'output/generated')
     assert.doesNotThrow(() => store.patch({ language: 'zh' }))
   } finally {
     rmSync(file, { force: true })

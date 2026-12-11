@@ -20,12 +20,15 @@ import {
   extensionForMime,
   generateImages,
   imageFileName,
+  isSafeImageOutputDir,
+  normaliseImageOutputDir,
   parseImageResponse,
   pngDimensions,
   readMagpieImageConfig,
   resolveOutputDirectory,
   sanitiseImageName
 } from '../src/main/image-generation'
+import { DEFAULT_IMAGE_OUTPUT_DIR } from '../src/shared/types'
 
 /** A 24-byte PNG header: signature + IHDR length/type + width(2)/height(3). */
 const PNG_HEADER = Buffer.alloc(24)
@@ -130,6 +133,20 @@ test('pngDimensions reads width/height from a real PNG header', () => {
   const badSignature = Buffer.from(PNG_HEADER)
   badSignature[0] = 0
   assert.equal(pngDimensions(badSignature), undefined)
+})
+
+test('a configured image folder is only accepted when it stays inside the project', () => {
+  for (const value of ['output/generated', 'pictures', 'pictures/2026', 'a\\b', '  images  ']) {
+    assert.equal(isSafeImageOutputDir(value), true, value)
+  }
+  for (const value of ['', '   ', '/etc/absolute', 'C:\\Windows', 'C:pictures', '..', '../outside', 'a/../../b', 42, null, undefined]) {
+    assert.equal(isSafeImageOutputDir(value), false, String(value))
+  }
+  assert.equal(normaliseImageOutputDir('pictures'), 'pictures')
+  assert.equal(normaliseImageOutputDir('  pictures/2026  '), 'pictures/2026')
+  assert.equal(normaliseImageOutputDir('../escape'), DEFAULT_IMAGE_OUTPUT_DIR)
+  assert.equal(normaliseImageOutputDir(undefined), DEFAULT_IMAGE_OUTPUT_DIR)
+  assert.equal(normaliseImageOutputDir(''), DEFAULT_IMAGE_OUTPUT_DIR)
 })
 
 test('resolveOutputDirectory rejects escapes and creates a dir inside the root', () => {

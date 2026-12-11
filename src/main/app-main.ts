@@ -809,6 +809,7 @@ async function start(): Promise<void> {
     },
     getPermissionMode: () => settingsStore.get().permissionMode ?? 'ask',
     getComputerUse: () => settingsStore.get().computerUse === true,
+    getImageOutputDir: () => settingsStore.get().imageOutputDir ?? '',
     // Read when a process is built, and only applied to a session Pi has never
     // written — a conversation already under way keeps the mode it stored.
     getDefaultPlanMode: () => settingsStore.get().defaultPlanMode === true,

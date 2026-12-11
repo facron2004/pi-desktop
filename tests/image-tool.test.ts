@@ -39,6 +39,7 @@ test('the generated source advertises the gateway contract without leaking the k
   assert.ok(source.includes('response_format'))
   assert.ok(source.includes('/images/generations'))
   assert.ok(source.includes('output/generated'))
+  assert.ok(source.includes('PI_DESKTOP_IMAGE_OUTPUT_DIR'))
   assert.ok(source.includes("type: 'image'"))
   assert.ok(source.includes('AbortSignal.timeout'))
   // The key must be read from models.json at runtime, never hard-coded.
@@ -132,6 +133,44 @@ test('generate_image writes a decoded picture into the project and returns it in
     globalThis.fetch = originalFetch
     process.chdir(originalCwd)
     rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('generate_image saves into the configured output folder and ignores an unsafe one', async () => {
+  const tool = await loadTool()
+  const parent = mkdtempSync(path.join(process.cwd(), '.tmp-image-tool-configured-'))
+  const project = path.join(parent, 'project')
+  mkdirSync(project)
+  const originalCwd = process.cwd()
+  const originalFetch = globalThis.fetch
+  const originalDir = process.env.PI_DESKTOP_IMAGE_OUTPUT_DIR
+  globalThis.fetch = (async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }] }),
+    text: async () => ''
+  })) as unknown as typeof globalThis.fetch
+
+  process.chdir(project)
+  try {
+    process.env.PI_DESKTOP_IMAGE_OUTPUT_DIR = 'pictures/2026'
+    const configured = (await tool.execute('call-dir', { prompt: 'A test dot' })) as { isError?: boolean }
+    assert.equal(configured.isError, undefined)
+    assert.equal(readdirSync(path.join(project, 'pictures', '2026')).length, 1)
+
+    // A setting that would leave the project falls back to the default folder
+    // instead of writing outside it.
+    process.env.PI_DESKTOP_IMAGE_OUTPUT_DIR = '../outside'
+    const escaped = (await tool.execute('call-dir-escape', { prompt: 'Another dot' })) as { isError?: boolean }
+    assert.equal(escaped.isError, undefined)
+    assert.equal(readdirSync(path.join(project, 'output', 'generated')).length, 1)
+    assert.equal(existsSync(path.join(parent, 'outside')), false)
+  } finally {
+    if (originalDir === undefined) delete process.env.PI_DESKTOP_IMAGE_OUTPUT_DIR
+    else process.env.PI_DESKTOP_IMAGE_OUTPUT_DIR = originalDir
+    globalThis.fetch = originalFetch
+    process.chdir(originalCwd)
+    rmSync(parent, { recursive: true, force: true })
   }
 })
 

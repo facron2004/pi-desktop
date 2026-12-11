@@ -35,6 +35,7 @@ import { swarmExtension } from './swarm'
 import type { AgentPreset } from './agents'
 import { computerUseExtension } from './computer-use'
 import { imageToolExtension } from './image-tool'
+import { normaliseImageOutputDir } from '../image-generation'
 import { contextBreakdownExtension } from './context-breakdown'
 import { generationTimingExtension } from './generation-timing'
 import { mermaidPolicyExtension } from './mermaid'
@@ -83,6 +84,13 @@ export interface RuntimeOptions {
    * Read when the extension is generated; empty follows the dispatching session.
    */
   getSubagentModel?: () => { model?: string; thinking?: string }
+  /**
+   * The folder generated pictures are saved in, relative to the project. Read
+   * at process start and handed to the child through its environment: the
+   * image tool is a static extension file shared by every conversation, so the
+   * folder cannot be baked into its source.
+   */
+  getImageOutputDir?: () => string
   /**
    * Named agent presets readable from the workspace. Read when the extension
    * is generated, so a preset file change reaches the next conversation, not a
@@ -355,11 +363,18 @@ export class PiRuntime extends EventEmitter {
     }
 
     const traceOn = this.tracing
+    // The image tool reads this at call time. Subagent processes spawned from
+    // this one inherit it, so a delegated `generate_image` lands in the same
+    // folder as the conversation's own.
+    const childEnv = {
+      ...launch.env,
+      PI_DESKTOP_IMAGE_OUTPUT_DIR: normaliseImageOutputDir(this.options.getImageOutputDir?.())
+    }
     const client = new PiRpcClient({
       command: launch.command,
       args,
       cwd: options.cwd,
-      env: launch.env,
+      env: childEnv,
       onBoot: traceOn
         ? (info) => {
             emitTrace({
@@ -370,7 +385,7 @@ export class PiRuntime extends EventEmitter {
               executablePath: info.executablePath,
               argv: redactArgv(info.argv),
               cwd: info.cwd,
-              envKeyAllowlist: allowlistedEnv(launch.env),
+              envKeyAllowlist: allowlistedEnv(childEnv),
               uiSessionId: trace?.uiSessionId,
               requestedSessionPath: options.sessionFile,
               sourceAction: trace?.sourceAction

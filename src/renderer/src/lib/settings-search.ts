@@ -36,6 +36,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'general', label: 'Send shortcut', keywords: ['enter', 'ctrl enter', 'send', '发送', '回车'] },
   { page: 'general', label: 'Integrated terminal shell', keywords: ['terminal', 'shell', 'powershell', 'bash', '终端', '外壳'] },
   { page: 'general', label: 'Agent environment', keywords: ['windows', 'native', 'environment', '环境', '原生'] },
+  { page: 'general', label: 'Pi CLI path', keywords: ['pi', 'cli', 'executable', 'binary', 'agent', 'path', '命令行', '可执行文件', '路径', '智能体'] },
   // Agent and conversation
   { page: 'agent', label: 'Default model', keywords: ['model', 'provider', '模型', '提供商'] },
   { page: 'agent', label: 'Default permission', keywords: ['permission', 'approval', 'tools', 'full access', 'yolo', '权限', '批准', '审批', '完全访问'] },
@@ -47,6 +48,10 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'agent', label: 'Auto-fold the working process', keywords: ['fold', 'process', 'tools', '折叠', '过程', '工具'] },
   { page: 'agent', label: 'Tool call summary', keywords: ['tool', 'summary', 'group', '工具', '汇总', '合并'] },
   { page: 'agent', label: 'Auto-generate title', keywords: ['title', 'name', 'rename', '标题', '命名'] },
+  { page: 'agent', label: 'Default image model', keywords: ['image', 'model', 'picture', '图片', '模型'] },
+  { page: 'agent', label: 'Default image size', keywords: ['image', 'size', 'ratio', 'shape', '图片', '尺寸', '比例'] },
+  { page: 'agent', label: 'Default image quality', keywords: ['image', 'quality', '图片', '质量'] },
+  { page: 'agent', label: 'Image output folder', keywords: ['image', 'folder', 'output', 'save', '图片', '文件夹', '输出', '保存'] },
   // Models
   { page: 'models', label: 'Add provider', keywords: ['provider', 'api', 'key', 'base url', '提供商', '接口', '密钥'] },
   { page: 'models', label: 'Providers', keywords: ['provider', 'model list', '提供商', '模型列表'] },

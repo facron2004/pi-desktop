@@ -24,6 +24,7 @@ import { normalizeFontScale } from '@shared/font-scale'
 import { migratePresetColors } from '@shared/theme-presets'
 import { withNewProjectFirst } from '@shared/project-order'
 import { syncAgentDefaults } from './pi/retry-policy'
+import { isSafeImageOutputDir, normaliseImageOutputDir, OUTPUT_DIR_ERROR } from './image-generation'
 import { properLockfile } from './proper-lockfile'
 
 /** Same folder, whatever slash style or drive-letter case it was opened with. */
@@ -860,6 +861,12 @@ function assertSafeSettingsPatch(patch: Partial<AppSettings>): void {
       throw new Error(`The Pi CLI path must be an absolute path: ${cli}`)
     }
   }
+  if (Object.prototype.hasOwnProperty.call(patch, 'imageOutputDir')) {
+    // The folder is resolved against whichever project generates the picture,
+    // so a value that escapes one project is never a valid setting.
+    const dir = typeof patch.imageOutputDir === 'string' ? patch.imageOutputDir.trim() : ''
+    if (dir && !isSafeImageOutputDir(dir)) throw new Error(OUTPUT_DIR_ERROR)
+  }
 }
 
 /**
@@ -917,6 +924,9 @@ export class SettingsStore {
       thinkingLevel: optionalString(saved.thinkingLevel),
       customInstructions: optionalString(saved.customInstructions),
       memoryModel: optionalString(saved.memoryModel),
+      // A folder that escapes the project (an older file, a hand edit) is not
+      // a setting the generator can honour; the default takes its place.
+      imageOutputDir: normaliseImageOutputDir(saved.imageOutputDir),
       externalChatFolder: optionalString(saved.externalChatFolder),
       subagentModel: optionalString(saved.subagentModel),
       subagentProvider: optionalString(saved.subagentProvider),

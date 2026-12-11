@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import type { AuthStatus } from '@shared/types'
 import { useT } from '../../lib/i18n'
+import { errorText } from '../../lib/ipc-error'
 import { formatPlatformShortcut } from '../../lib/shortcuts'
 import { useAppStore } from '../../store/useAppStore'
 import { handleListboxTriggerKeyDown, Popover } from '../Popover'
@@ -103,10 +104,41 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const info = useAppStore((state) => state.info)
+  const refreshInfo = useAppStore((state) => state.refreshInfo)
   const showToast = useAppStore((state) => state.showToast)
   const t = useT()
+  // The CLI path is a text field, so it commits on blur or Enter: patching a
+  // half-typed path would be refused by the main process on every keystroke.
+  const [piPathDraft, setPiPathDraft] = useState(settings.piPath ?? '')
+  // Enter followed by a click elsewhere blurs the field while the first patch
+  // is still in flight; a pending value stops the second, identical write.
+  const pendingPiPath = useRef<string | undefined | null>(null)
 
   const currentChatFolder = settings.externalChatFolder || info?.sessionRoot || ''
+
+  useEffect(() => {
+    setPiPathDraft(settings.piPath ?? '')
+  }, [settings.piPath])
+
+  const savePiPath = async (next: string | undefined) => {
+    try {
+      await updateSettings({ piPath: next })
+      showToast(t('Settings saved'))
+      void refreshInfo()
+    } catch (error) {
+      showToast(t(errorText(error)), 'error')
+    }
+  }
+
+  const commitPiPath = () => {
+    const next = piPathDraft.trim() || undefined
+    const saved = settings.piPath?.trim() || undefined
+    if (next === saved || next === pendingPiPath.current) return
+    pendingPiPath.current = next
+    void savePiPath(next).finally(() => {
+      pendingPiPath.current = null
+    })
+  }
   const [nativeIcons, setNativeIcons] = useState<Record<string, string>>({})
   useEffect(() => {
     let cancel = false
@@ -255,6 +287,56 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
               { value: 'en', label: 'English', icon: '' }
             ]}
           />
+        </div>
+
+        {/* Pi CLI 路径：智能体实际启动的可执行文件 */}
+        <div className="settings-item-row settings-item-row--fixed-control">
+          <div className="settings-item-row__info">
+            <span className="settings-item-row__title">{t('Pi CLI path')}</span>
+            <span className="settings-item-row__desc">
+              {t('Point this at a `pi` executable or at the CLI script of a checkout. When empty, Pi Desktop uses the copy bundled with the app.')}
+            </span>
+          </div>
+          <div className="settings-path-field">
+            <input
+              className="input settings-path-input"
+              value={piPathDraft}
+              placeholder={t('Leave empty to use the bundled Pi')}
+              aria-label={t('Pi CLI path')}
+              spellCheck={false}
+              onChange={(event) => setPiPathDraft(event.target.value)}
+              onBlur={commitPiPath}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  commitPiPath()
+                  return
+                }
+                if (event.key === 'Escape') {
+                  // Cancel: restore the saved path and keep the stop key away
+                  // from the conversation underneath.
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setPiPathDraft(settings.piPath ?? '')
+                  event.currentTarget.blur()
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn--sm"
+              // Keep the field from committing a draft the button is about to
+              // clear.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setPiPathDraft('')
+                if (settings.piPath) void savePiPath(undefined)
+              }}
+            >
+              {t('Reset')}
+            </button>
+          </div>
         </div>
 
         {/* 6. 压缩本地保存的聊天历史记录 */}

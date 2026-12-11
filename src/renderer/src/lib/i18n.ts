@@ -1181,6 +1181,18 @@ Unarchive: '取消归档',
   'Hide tools panel': '隐藏工具栏',
   /* ---- image generation ---- */
   'Image generation': '图片生成',
+  'Default image model': '默认图片模型',
+  'Default image size': '默认图片尺寸',
+  'Default image quality': '默认图片质量',
+  'Image output folder': '图片输出文件夹',
+  'The image model a new image request uses. Gateway default follows the model the gateway has configured.':
+    '新的图片请求使用的模型。网关默认会沿用网关已配置的模型。',
+  'The shape a generated picture starts with. Auto leaves the choice to the gateway.':
+    '生成图片时默认采用的形状。选择自动则交由网关决定。',
+  'The quality a new image request starts with.': '新的图片请求默认使用的质量。',
+  'The folder inside the project where generated pictures are saved. Use a path relative to the project; the app creates it when needed.':
+    '生成的图片保存在项目内的这个文件夹中。请使用相对于项目的路径；应用会在需要时创建它。',
+  'Image output directory must stay inside the project': '图片输出目录必须位于项目内',
   'Generate image': '生成图片',
   'Generating an image': '正在生成图片',
   Auto: '自动',

@@ -29,7 +29,29 @@ export const MAX_IMAGE_COUNT = 4
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
-const OUTPUT_DIR_ERROR = 'Image output directory must stay inside the project'
+export const OUTPUT_DIR_ERROR = 'Image output directory must stay inside the project'
+
+/**
+ * A configured output folder is only usable when it is workspace-relative.
+ *
+ * The settings page lets the reader name the folder once for every project, so
+ * the value must never be able to point the writer outside the project the
+ * pictures belong to: an absolute path, a drive letter or a `..` segment is not
+ * a folder in here.
+ */
+export function isSafeImageOutputDir(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const raw = value.trim()
+  if (!raw) return false
+  const segments = raw.split(/[/\\]+/).filter(Boolean)
+  if (segments.length === 0) return false
+  return !path.isAbsolute(raw) && !/^[A-Za-z]:/.test(raw) && !segments.includes('..')
+}
+
+/** The configured folder when it is usable, else the app's default. */
+export function normaliseImageOutputDir(value: unknown): string {
+  return isSafeImageOutputDir(value) ? String(value).trim() : DEFAULT_IMAGE_OUTPUT_DIR
+}
 
 interface OutputDirectoryTarget {
   base: string

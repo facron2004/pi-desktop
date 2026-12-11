@@ -63,7 +63,7 @@ import type {
   VersionItemStatus,
   Workspace
 } from '@shared/types'
-import { generateImages } from './image-generation'
+import { generateImages, normaliseImageOutputDir } from './image-generation'
 import { isQuitting, setTrayConversations, setTrayTheme } from './tray'
 import {
   APP_RELEASE_PAGE_URL,
@@ -2792,8 +2792,13 @@ export function registerIpc(context: IpcContext): void {
     if (target) shell.showItemInFolder(target)
   })
 
-  ipcMain.handle('image:generate', async (_event, request: ImageGenerationRequest) =>
-    generateImages(request, workspaceRoot(context)))
+  ipcMain.handle('image:generate', async (_event, request: ImageGenerationRequest) => {
+    // The composer names the prompt and the picture's shape, not where it
+    // lands: the folder is the app-wide setting, resolved per project, and a
+    // request may still override it (an older client, a test).
+    const outputDir = request?.outputDir || normaliseImageOutputDir(context.settings.get().imageOutputDir)
+    return generateImages({ ...request, outputDir }, workspaceRoot(context))
+  })
 
   /**
    * A picture pasted into the composer, written next to the conversation.

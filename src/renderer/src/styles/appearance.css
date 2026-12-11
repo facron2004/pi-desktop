@@ -1073,6 +1073,37 @@
   font-weight: 500;
 }
 
+/* A path setting is a field and its Reset on one line. The field is set in the
+   mono face, because the value is a path, and it keeps the compact height the
+   selects beside it use. */
+.settings-path-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 60%;
+}
+
+.settings-path-input {
+  flex: 1 1 auto;
+  width: 240px;
+  min-width: 0;
+  height: 25px;
+  padding: 0 8px;
+  font-size: var(--text-2xs);
+  font-family: var(--font-mono);
+}
+
+.settings-path-field .btn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--text-2xs);
+  border-radius: var(--r-xs);
+  font-weight: 500;
+}
+
 .settings-about-card {
   overflow: hidden;
   border-radius: var(--r-lg);
