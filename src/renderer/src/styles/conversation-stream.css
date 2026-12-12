@@ -1709,6 +1709,13 @@
   white-space: nowrap;
 }
 
+/* The marks are decoration drawn beside the clipped ellipsis, so a selection
+   still reads "Working…" and never the dots or 39 falling glyphs. */
+.ellipsis-anim__dots,
+.ellipsis-anim__rain {
+  user-select: none;
+}
+
 .ellipsis-anim__dots {
   display: inline-flex;
   margin-left: 1px;
@@ -1744,11 +1751,119 @@
   }
 }
 
+/* The matrix variant swaps the dots for three clipped columns. Each column is
+   a strip of glyphs that steps through the window, so the rain is a transform
+   on the compositor rather than a timer in the renderer. */
+.ellipsis-anim--matrix .ellipsis-anim__dots {
+  display: none;
+}
+
+/* The variant owns its own one-line box instead of inheriting the inline-flex
+   baseline: the rain is positioned inside it, so the label beside it never
+   moves when a column steps. `vertical-align` places the glyph window on the
+   text's baseline the way the dots sit on it. */
+.ellipsis-anim--matrix {
+  display: inline-block;
+  width: 2em;
+  height: 1em;
+  vertical-align: -0.2em;
+}
+
+.ellipsis-anim__rain {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  gap: 0.06em;
+  font-family: var(--font-mono);
+  line-height: 1;
+  color: var(--matrix-ink);
+}
+
+.ellipsis-anim__rain-col {
+  display: block;
+  width: 0.62em;
+  height: 1em;
+  overflow: hidden;
+}
+
+.ellipsis-anim__rain-stream {
+  display: flex;
+  flex-direction: column;
+  animation: matrix-rain-fall 1.35s steps(12, end) infinite;
+}
+
+.ellipsis-anim__rain-glyph {
+  display: block;
+  height: 1em;
+  line-height: 1em;
+  text-align: center;
+  opacity: 0.55;
+}
+
+.ellipsis-anim__rain-glyph:last-child {
+  color: var(--matrix-glow);
+  opacity: 1;
+  text-shadow: 0 0 6px color-mix(in srgb, var(--matrix-glow) 55%, transparent);
+}
+
+@keyframes matrix-rain-fall {
+  from {
+    transform: translateY(-12em);
+  }
+
+  to {
+    transform: translateY(0);
+  }
+}
+
+/* Reduced motion shows the three static dots instead of a frozen column: a
+   stopped rain would leave one lone glyph where the reader expects an
+   ellipsis. */
 @media (prefers-reduced-motion: reduce) {
   .ellipsis-anim__dots > span {
     animation: none;
     opacity: 0.65;
   }
+
+  .ellipsis-anim--matrix {
+    display: inline-flex;
+    width: auto;
+    height: auto;
+    vertical-align: baseline;
+    align-items: baseline;
+  }
+
+  .ellipsis-anim--matrix .ellipsis-anim__rain {
+    display: none;
+  }
+
+  .ellipsis-anim--matrix .ellipsis-anim__dots {
+    display: inline-flex;
+  }
+}
+
+html[data-reduce-motion='true'] .ellipsis-anim--matrix {
+  display: inline-flex;
+  width: auto;
+  height: auto;
+  vertical-align: baseline;
+  align-items: baseline;
+}
+
+html[data-reduce-motion='true'] .ellipsis-anim--matrix .ellipsis-anim__rain {
+  display: none;
+}
+
+html[data-reduce-motion='true'] .ellipsis-anim--matrix .ellipsis-anim__dots {
+  display: inline-flex;
+}
+
+/* The blanket rule ends the dots' animation at its dimmest keyframe; the
+   fallback is a static mark, so it takes the same reading as the system
+   preference's static dots. */
+html[data-reduce-motion='true'] .ellipsis-anim--matrix .ellipsis-anim__dots > span {
+  opacity: 0.65;
 }
 
 .run-outcome[data-running='true'] {

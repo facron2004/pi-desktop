@@ -355,6 +355,21 @@ test('a transient settings read error cannot overwrite the persisted file with d
   assert.deepEqual(saved.pinnedSessions, [pinned])
 })
 
+test('the matrix live animation survives a save and a fresh read', () => {
+  const fileName = `settings-live-animation-${process.pid}.json`
+  const file = settingsFile(fileName)
+  try {
+    const store = new SettingsStore(fileName)
+    store.patch({ progressAnimation: 'matrix' })
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).progressAnimation, 'matrix')
+    // A new store is the next launch: the choice must not fall back to the
+    // dots on the read path that normalises every other appearance field.
+    assert.equal(new SettingsStore(fileName).get().progressAnimation, 'matrix')
+  } finally {
+    rmSync(file, { force: true })
+  }
+})
+
 test('valid JSON with malformed workspace and path settings falls back without crashing', () => {
   const fileName = `settings-malformed-values-${process.pid}.json`
   const file = settingsFile(fileName)
@@ -369,7 +384,8 @@ test('valid JSON with malformed workspace and path settings falls back without c
       subagentModel: { trim: false },
       imageOutputDir: '../escape',
       terminalFontSize: 40,
-      reduceMotion: 'yes'
+      reduceMotion: 'yes',
+      progressAnimation: 'rainbow'
     }), 'utf8')
 
     const store = new SettingsStore(fileName)
@@ -388,6 +404,9 @@ test('valid JSON with malformed workspace and path settings falls back without c
     // switch is a boolean; anything else follows the app defaults.
     assert.equal(settings.terminalFontSize, undefined)
     assert.equal(settings.reduceMotion, false)
+    // A live animation is one of the two the renderer can draw; anything else
+    // falls back to the dots the app has always shown.
+    assert.equal(settings.progressAnimation, 'dots')
     assert.doesNotThrow(() => store.patch({ language: 'zh' }))
   } finally {
     rmSync(file, { force: true })

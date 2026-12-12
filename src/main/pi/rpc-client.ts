@@ -664,7 +664,11 @@ export class PiRpcClient extends EventEmitter {
       this.emit('protocol-error', { line, error })
       return
     }
-    if (record?.type === 'response') {
+    if (typeof record?.type !== 'string' || !record.type) {
+      this.emit('protocol-error', { line })
+      return
+    }
+    if (record.type === 'response') {
       this.settle(record)
       return
     }

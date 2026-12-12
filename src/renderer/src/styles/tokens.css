@@ -197,6 +197,12 @@
      3.24:1). A single value would be wrong in one of the two. */
   --status-danger-ink: #0b0d11;
 
+  /* ---- live animation -------------------------------------------- *
+   * The matrix rain is decorative ink, not a status: bright enough to read as
+   * falling glyphs on the dark canvas without borrowing the success mark. */
+  --matrix-ink: #3ddc84;
+  --matrix-glow: #c8ffdd;
+
   /* ---- diff ------------------------------------------------------ */
   --diff-add-bg: #112a1d;
   --diff-add-text: #7ee2a8;
@@ -591,6 +597,11 @@
   --status-danger: #b91c1c;
   --status-danger-soft: rgba(185, 28, 28, 0.1);
   --status-danger-ink: #ffffff;
+
+  /* The rain deepens with the light theme so its trailing glyphs stay visible
+     on white instead of washing out to a pale mint. */
+  --matrix-ink: #0f7a3a;
+  --matrix-glow: #16a34a;
 
   --diff-add-bg: #e6f6ec;
   --diff-add-text: #147236;

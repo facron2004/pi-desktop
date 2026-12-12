@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, linkSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { addWorktree, createBranch, readBranches, readStatus, readFileDiff, removeWorktree } from '../src/main/git'
+import { addWorktree, createBranch, readBranches, readStatus, readFileDiff, removeWorktree, switchBranch } from '../src/main/git'
 
 function createTempDir(prefix: string): { dir: string; cleanup: () => void } {
   const temp = realpathSync(os.tmpdir())
@@ -67,6 +67,30 @@ test('readBranches returns { isRepo: true } and active branches on a real git re
   } finally {
     cleanup()
   }
+})
+
+test('switching to a deleted branch cannot restore a tracked file of the same name', async (t) => {
+  const { root, git, cleanup } = gitRepoFixture()
+  t.after(cleanup)
+  const file = path.join(root, 'topic')
+  writeFileSync(file, 'original\n')
+  git('add', 'topic')
+  git('commit', '-qm', 'initial')
+  const originalBranch = git('symbolic-ref', '--short', 'HEAD').trim()
+  git('branch', 'topic')
+  assert.equal((await switchBranch(root, 'topic')).ok, true)
+  assert.equal(git('symbolic-ref', '--short', 'HEAD').trim(), 'topic')
+  assert.equal((await switchBranch(root, originalBranch)).ok, true)
+  git('branch', '-d', 'topic')
+  writeFileSync(file, 'staged\n')
+  git('add', 'topic')
+  writeFileSync(file, 'unsaved work\n')
+
+  const result = await switchBranch(root, 'topic')
+  assert.equal(readFileSync(file, 'utf8'), 'unsaved work\n')
+  assert.equal(git('show', ':topic'), 'staged\n')
+  assert.equal(git('symbolic-ref', '--short', 'HEAD').trim(), originalBranch)
+  assert.equal(result.ok, false)
 })
 
 test('removeWorktree stops its runtime only after validating the registered target', async () => {

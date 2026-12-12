@@ -4,14 +4,14 @@ import path from 'node:path'
 /** One file the installer has to copy; an asar archive is one opaque file. */
 export interface SourceEntry {
   relative: string
-  /** Byte length, or 0 when it could not be read (see `statPayloadFile`). */
-  size: number
+  /** Byte length, or null when the archive's size could not be read. */
+  size: number | null
 }
 
 /** A file the copy did not deliver as it is in the payload. */
 export interface PayloadMismatch {
   relative: string
-  expected: number
+  expected: number | null
   actual: number | null
 }
 
@@ -72,14 +72,14 @@ export function removeTree(target: string): void {
  *
  * An archive is compared by its size like any other file — it is one file to
  * the copy, and reading its length is what `statPayloadFile` is for. A size of
- * 0 means the payload side could not be read, and then a present, non-empty
+ * null means the payload side could not be read, and then a present, non-empty
  * file is the whole contract.
  */
 export function verifyPayload(target: string, entries: readonly SourceEntry[]): PayloadMismatch[] {
   const mismatches: PayloadMismatch[] = []
   for (const entry of entries) {
     const actual = statPayloadFile(path.join(target, entry.relative))
-    if (entry.size === 0 ? actual === null || actual === 0 : actual !== entry.size) {
+    if (entry.size === null ? actual === null || actual === 0 : actual !== entry.size) {
       mismatches.push({ relative: entry.relative, expected: entry.size, actual })
     }
   }

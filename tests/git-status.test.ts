@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -20,6 +20,7 @@ import {
   readStatus,
   revertFile,
   stageFile,
+  unstageAll,
   unstageFile
 } from '../src/main/git'
 
@@ -165,6 +166,44 @@ test('commit patches are byte capped and oversized multibyte patch input is reje
   } finally {
     cleanup()
   }
+})
+
+test('unstaging all changes preserves a pending merge and its eventual second parent', async (t) => {
+  const { root, git, cleanup } = fixture()
+  t.after(cleanup)
+  git('commit', '--allow-empty', '-qm', 'base')
+  const main = git('symbolic-ref', '--short', 'HEAD').trim()
+  git('checkout', '-qb', 'merge-source')
+  const file = path.join(root, 'from-merge.txt')
+  writeFileSync(file, 'merged work\n')
+  git('add', '.')
+  git('commit', '-qm', 'incoming')
+  const incoming = git('rev-parse', 'HEAD').trim()
+  git('checkout', '-q', main)
+  git('merge', '--no-ff', '--no-commit', 'merge-source')
+  const worktreeText = readFileSync(file, 'utf8')
+
+  assert.equal((await unstageAll(root)).ok, true)
+  assert.equal(git('diff', '--cached', '--name-only'), '')
+  assert.equal(readFileSync(file, 'utf8'), worktreeText)
+  assert.equal(git('rev-parse', '--verify', 'MERGE_HEAD').trim(), incoming)
+  git('add', '.')
+  git('commit', '-qm', 'finish merge')
+  assert.equal(git('rev-parse', 'HEAD^2').trim(), incoming)
+})
+
+test('unstaging all before the first commit includes files outside the current subdirectory', async (t) => {
+  const { root, git, cleanup } = fixture()
+  t.after(cleanup)
+  const nested = path.join(root, 'nested')
+  mkdirSync(nested)
+  writeFileSync(path.join(root, 'outside.txt'), 'outside\n')
+  writeFileSync(path.join(nested, 'inside.txt'), 'inside\n')
+  git('add', '.')
+  assert.equal((await unstageAll(nested)).ok, true)
+  assert.equal(git('ls-files'), '')
+  assert.equal(readFileSync(path.join(root, 'outside.txt'), 'utf8'), 'outside\n')
+  assert.equal(readFileSync(path.join(nested, 'inside.txt'), 'utf8'), 'inside\n')
 })
 
 test('single-file staging treats pathspec syntax as a literal filename', async () => {

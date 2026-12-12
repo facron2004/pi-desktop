@@ -8589,8 +8589,13 @@ animation: fade var(--dur-fast) var(--ease);
   box-shadow: var(--shadow-sm);
 }
 
+/* One sheet, with one seam. The outer border and the elevation belong to the
+   stack; the hairline under the question's actions is what separates them from
+   the prompt field. Without it the two halves read as one form: the placeholder
+   sat directly under Cancel/Send, and the question's Send next to the box's own
+   appeared to belong to the same control group. */
 .composer-stack:has(.composer-ask:not(:empty)) .composer {
-  border-top: 0;
+  border-top: 1px solid var(--border-subtle);
   border-radius: 0 0 var(--composer-radius) var(--composer-radius);
   box-shadow: none;
 }
@@ -8648,7 +8653,9 @@ animation: fade var(--dur-fast) var(--ease);
 :root .composer-ask .modal__head--prompt {
   align-items: flex-start;
   gap: var(--sp-3);
-  padding: var(--sp-4) var(--sp-3) 0 var(--sp-5);
+  /* The choices are the question's next line, not a second block: the header
+     and the list share one gap instead of two stacked margins. */
+  padding: var(--sp-4) var(--sp-3) var(--sp-2) var(--sp-5);
 }
 
 /* A side chat's question still says where it came from, but as an eyebrow above
@@ -8727,7 +8734,7 @@ animation: fade var(--dur-fast) var(--ease);
   max-height: none;
   overflow: visible;
   gap: 0;
-  margin: var(--sp-1) 0 0;
+  margin: 0;
   padding: 0 var(--sp-2) var(--sp-2);
 }
 
@@ -8744,37 +8751,46 @@ animation: fade var(--dur-fast) var(--ease);
   margin: 0 var(--sp-3) var(--sp-1);
 }
 
-/* The number is a round chip. The picked row is an accent wash, and its chip
-   fills with the accent — the same decision as Send, not a grey slab. */
+/* The number is a round chip. */
 :root .composer-ask .modal__option-mark {
   border-radius: var(--r-full);
 }
 
 /* The picked row is a quiet grey wash, Codex's selected line, and its number
    stays a number: the accent belongs to Send, not to a list the reader is
-   reading. */
+   reading. The chip lifts to the card's own surface so the number still reads
+   on the wash — a grey chip on a grey row dissolved in the light theme. */
 :root .composer-ask .modal__option[data-active='true'] {
   background: var(--bg-active);
   border-color: var(--border-subtle);
 }
 
 :root .composer-ask .modal__option[data-active='true'] .modal__option-mark {
-  background: var(--bg-hover);
+  background: var(--surface-raised);
   color: var(--text-secondary);
 }
 
-/* The typed answer is the docked card's other picked row: the accent wash and
-   the accent pencil, so a card with a marked option and a card with typed
-   words both show exactly one answer. */
+/* The answer line is a field, not a fifth choice: its pencil keeps the number
+   chip's slot but gives up the chip, so the four numbered rows above read as
+   the list and this row as the other door. */
+:root .composer-ask .modal__answer .modal__option-mark {
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+:root .composer-ask .modal__answer:focus-within .modal__option-mark,
+:root .composer-ask .modal__answer[data-active='true'] .modal__option-mark {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+/* The typed answer is the docked card's other picked row, so a card with a
+   marked option and a card with typed words both show exactly one answer. Its
+   pencil stays a mark, not a chip: the field is the chosen thing. */
 :root .composer-ask .modal__answer:focus-within,
 :root .composer-ask .modal__answer[data-active='true'] {
   background: var(--bg-active);
   border-color: var(--border-subtle);
-}
-
-:root .composer-ask .modal__answer[data-active='true'] .modal__option-mark {
-  background: var(--bg-hover);
-  color: var(--text-secondary);
 }
 
 /* The inline question glyph, aligned to the title's first line. The pane is a
@@ -8791,16 +8807,26 @@ animation: fade var(--dur-fast) var(--ease);
   color: var(--text-tertiary);
 }
 
-/* The list is one Tab stop and the arrows walk its rows, so the ring belongs to
-   the row the keyboard is on. A box around the whole list drew a second, heavier
-   frame inside the card and read as a layout bug. */
+/* The list is one Tab stop and the arrows walk its rows, so the focus cue
+   belongs to the row the keyboard is on. It is a rail on that row's edge, not a
+   rectangle around it: a 2px box inside the card made the selection look like a
+   focused text field — and in the light theme its black ring was the loudest
+   mark on a card whose selection is meant to stay quiet. When a typed answer has
+   cleared the rows there is no row to wear it, so the list takes the same rail
+   on its own edge — never a box around the list, which drew a second frame
+   inside the card. */
 :root .composer-ask .modal__options:focus-visible {
   outline: none;
 }
 
 :root .composer-ask .modal__options:focus-visible .modal__option[data-active='true'] {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
+  outline: none;
+  box-shadow: inset 2px 0 0 var(--focus-ring);
+}
+
+:root .composer-ask .modal__options:focus-visible:not(:has(.modal__option[data-active='true'])) {
+  outline: none;
+  box-shadow: inset 2px 0 0 var(--focus-ring);
 }
 
 /* Footer: the note on the left, the two answers on the right, with the card's

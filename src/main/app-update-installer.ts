@@ -25,6 +25,7 @@ import {
   releaseDownloadUrl
 } from './app-updates'
 import { properLockfile } from './proper-lockfile'
+import { isInstalledFolder } from './setup/installed-folder'
 
 const RELEASES_API = 'https://api.github.com/repos/facron2004/pi-desktop/releases/tags/'
 const MAX_INSTALLER_BYTES = 1024 * 1024 * 1024
@@ -218,8 +219,7 @@ export function clearStaleDownloads(directory: string, now = Date.now()): void {
 /** Portable folders have no install record and must not be silently converted to installs. */
 export function supportsAppUpdate(isPackaged: boolean, platform: string, executable: string): boolean {
   if (!isPackaged || platform !== 'win32') return false
-  const directory = path.dirname(executable)
-  return existsSync(path.join(directory, 'install.json')) || existsSync(path.join(directory, 'Uninstall Pi Desktop.exe'))
+  return isInstalledFolder(path.dirname(executable))
 }
 
 interface InstallerOptions {

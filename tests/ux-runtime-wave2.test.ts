@@ -3,10 +3,14 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server.browser'
 import { app, dialog, ipcMain, shell } from 'electron'
 import { registerIpc } from '../src/main/ipc'
 import { fitBoundsToDisplay } from '../src/main/window-state'
 import { remoteToolStatusLabel, shouldClearSubmittedMessage } from '../src/remote/src/lib/format'
+import { Composer } from '../src/remote/src/components/Composer'
+import { DialogCard } from '../src/remote/src/components/DialogCard'
 import {
   clearAllRevealedOffsets,
   clearRevealedOffset,
@@ -220,7 +224,12 @@ test('F5 — Remote composer clears trailing whitespace, scopes drafts per chat/
   assert.match(composer, /Math\.min\(element\.scrollHeight, MAX_HEIGHT_PX\)/)
   assert.match(composer, /nativeEvent\.isComposing/)
   // The phone send control is an icon too, so a send in flight has to rename it.
-  assert.match(composer, /aria-label=\{busy \? '发送中…' : '发送'\}/)
+  for (const busy of [false, true]) {
+    const html = renderToStaticMarkup(createElement(Composer, {
+      value: 'hello', busy, onChange() {}, onSend() {}
+    }))
+    assert.match(html, busy ? /<button\b[^>]*aria-label="发送中…"/ : /<button\b[^>]*aria-label="发送"/)
+  }
   const project = readSource('src/remote/src/views/ProjectView.tsx')
   assert.match(project, /aria-label=\{busy \? '发送中…' : '发送'\}/)
   const banner = readSource('src/remote/src/components/ConnectionBanner.tsx')
@@ -258,16 +267,20 @@ test('F6 — Remote UI confirms unpair, allows dismissing errors + retrying proj
   assert.match(home, /refreshHome\(\)/)
 
   // A forwarded select dialog always offers Cancel with { cancelled: true } (AGENTS.md #7)
-  const selectBlock = dialogCard.match(/dialog\.method === 'select' && dialog\.options \? \([\s\S]*?\) : null/)
-  assert.ok(selectBlock, 'select dialog block must exist')
-  assert.match(selectBlock[0], /onAnswer\(\{ cancelled: true \}\)/)
-  assert.match(dialogCard, /sending \? `\$\{choice\.label\} · 发送中…`/)
+  const select = renderToStaticMarkup(createElement(DialogCard, {
+    dialog: { type: 'remote_dialog_request', id: 'question', method: 'select', options: ['继续'] },
+    busy: false, onAnswer() {}
+  }))
+  assert.match(select, /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*取消<\/button>/)
+  assert.match(dialogCard, /setPending\('cancel'\)\s*onAnswer\(\{ cancelled: true \}\)/)
+  assert.match(dialogCard, /sending \? `\$\{[^}]+\} · 发送中…`/)
   // A typed answer names only the press that is in flight. Cancel must not
   // leave Send saying it is the one going out.
   assert.match(dialogCard, /pending === 'cancel' \? '发送中…' : '取消'/)
   assert.match(dialogCard, /pending === 'submit' \? '发送中…' : '发送'/)
   const conversation = readSource('src/remote/src/views/ConversationView.tsx')
-  assert.match(conversation, /answeringDialog\s*\?\s*'正在发送回答…'/)
+  assert.match(conversation, /const answering = [^\n]*answeringDialog === true/)
+  assert.match(conversation, /answering\s*\?\s*'正在发送回答…'/)
 
   // The primary button's ink clears WCAG AA against the accent it sits on.
   const accentMatch = tokens.match(/--m-accent:\s*(#[0-9a-fA-F]{3,6})/)

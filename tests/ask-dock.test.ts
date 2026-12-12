@@ -150,10 +150,13 @@ test('the dock rests on the composer and never dims the window', () => {
     /:root \.composer-ask \.modal \{[^}]*border-radius: var\(--composer-radius\) var\(--composer-radius\) 0 0/,
     'the pane does not join the input box'
   )
+  // The two halves share the stack's outer border and elevation; the seam under
+  // the question's actions is a hairline, so the prompt field below does not read
+  // as part of the question's form.
   assert.match(
     css,
-    /\.composer-stack:has\(\.composer-ask:not\(:empty\)\) \.composer \{[^}]*border-top: 0/,
-    'the input still draws its own edge under the question'
+    /\.composer-stack:has\(\.composer-ask:not\(:empty\)\) \.composer \{[^}]*border-top: 1px solid var\(--border-subtle\)/,
+    'the question pane has no seam against the prompt field'
   )
   // The card wears the input's own surface and radius, one elevation step up,
   // and a dialog's banner rule is taken away: it is a card on the box, not a
@@ -183,6 +186,38 @@ test('the dock rests on the composer and never dims the window', () => {
     css,
     /:root \.composer-ask \.modal__option\[data-active='true'\] \.modal__option-mark \{[^}]*var\(--accent/,
     'the picked number chip still fills with the accent'
+  )
+  // The picked chip lifts to the card's own surface: a grey chip on the grey
+  // wash dissolved in the light theme, and the number is the row's shortcut.
+  assert.match(
+    css,
+    /:root \.composer-ask \.modal__option\[data-active='true'\] \.modal__option-mark \{[^}]*background: var\(--surface-raised\)/,
+    'the picked row lost its number against the wash'
+  )
+  // The keyboard cue is a rail on the active row's edge, not a box around it:
+  // the rectangle read as a focused form field inside a list of choices, and in
+  // the light theme its ring was the loudest mark on a quiet card.
+  assert.match(
+    css,
+    /:root \.composer-ask \.modal__options:focus-visible \.modal__option\[data-active='true'\] \{[^}]*box-shadow: inset 2px 0 0 var\(--focus-ring\)/,
+    'the keyboard cue is not a rail on the active choice'
+  )
+  assert.doesNotMatch(
+    css,
+    /:root \.composer-ask \.modal__options:focus-visible \.modal__option\[data-active='true'\] \{[^}]*outline: 2px solid/,
+    'the active choice still wears a focus rectangle'
+  )
+  // The answer line is the other door, not a fifth choice: its pencil keeps the
+  // chip slot but not the chip.
+  assert.match(
+    css,
+    /:root \.composer-ask \.modal__answer \.modal__option-mark \{[^}]*background: transparent/,
+    'the answer line still wears an option chip'
+  )
+  assert.doesNotMatch(
+    css,
+    /:root \.composer-ask \.modal__answer\[data-active='true'\] \.modal__option-mark \{[^}]*background: var\(--bg-hover\)/,
+    'a typed answer still wears an option chip'
   )
   assert.match(
     css,

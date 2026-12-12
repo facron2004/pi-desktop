@@ -51,6 +51,23 @@ test('RPC preserves fragmented UTF-8, Unicode line separators and out-of-order r
   }
 })
 
+test('RPC reports invalid event records and continues through the next response', async () => {
+  const invalid = ['null', '[]', '{}', '42', '{"type":3}']
+  const stream = [...invalid, '{"type":"extension_event"}'].join('\n') + '\n'
+  const client = clientFor(`process.stdout.write(${JSON.stringify(stream)});\n${echo}`)
+  const warnings: string[] = []
+  const events: unknown[] = []
+  client.on('protocol-error', ({ line }) => warnings.push(line))
+  client.on('event', event => events.push(event))
+  try {
+    assert.equal(await client.request({ type: 'echo', value: 'ready' }), 'ready')
+    assert.deepEqual(warnings, invalid)
+    assert.deepEqual(events, [{ type: 'extension_event' }])
+  } finally {
+    await client.stop()
+  }
+})
+
 test('RPC launches a Windows batch shim from a path with spaces', {
   skip: process.platform !== 'win32'
 }, async () => {

@@ -16,6 +16,7 @@ import {
   DEFAULT_IMAGE_OUTPUT_DIR,
   DEFAULT_IMAGE_QUALITY,
   DEFAULT_IMAGE_SIZE,
+  PROGRESS_ANIMATIONS,
   SIDEBAR_ARCHIVE_FILTERS,
   SIDEBAR_GROUP_MODES,
   SIDEBAR_SORT_MODES
@@ -391,7 +392,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   imageModel: '',
   imageSize: DEFAULT_IMAGE_SIZE,
   imageQuality: DEFAULT_IMAGE_QUALITY,
-  imageOutputDir: DEFAULT_IMAGE_OUTPUT_DIR
+  imageOutputDir: DEFAULT_IMAGE_OUTPUT_DIR,
+  // The three dots are the app's original live animation; the matrix rain is
+  // an opt-in appearance choice, so a settings file without the field keeps
+  // the reading it has always had.
+  progressAnimation: 'dots'
 }
 
 /** "Segoe UI" was the old explicit choice; MCode's system recipe is the same
@@ -936,6 +941,9 @@ export class SettingsStore {
       imageOutputDir: normaliseImageOutputDir(saved.imageOutputDir),
       terminalFontSize: normalizeTerminalFontSize(saved.terminalFontSize),
       reduceMotion: saved.reduceMotion === true,
+      // An unknown animation is not a choice the renderer can draw; the dots
+      // are the default, and a hand-edited file falls back to them.
+      progressAnimation: normalizeChoice(saved.progressAnimation, PROGRESS_ANIMATIONS, 'dots'),
       externalChatFolder: optionalString(saved.externalChatFolder),
       subagentModel: optionalString(saved.subagentModel),
       subagentProvider: optionalString(saved.subagentProvider),

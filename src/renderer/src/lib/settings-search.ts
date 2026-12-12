@@ -86,6 +86,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'appearance', label: 'Desktop notifications', keywords: ['notification', 'notify', '通知', '提醒'] },
   { page: 'appearance', label: 'Import theme', keywords: ['import', 'theme', 'json', 'file', '导入', '主题', '文件'] },
   { page: 'appearance', label: 'Terminal font size', keywords: ['terminal', 'font', 'size', '终端', '字体', '字号'] },
+  { page: 'appearance', label: 'In-progress animation', keywords: ['animation', 'progress', 'loading', 'working', 'matrix', 'dots', 'ellipsis', '动画', '进行中', '矩阵', '三点'] },
   { page: 'appearance', label: 'Reduce motion', keywords: ['motion', 'animation', 'reduce', 'accessibility', '动态', '动画', '减少'] },
   { page: 'appearance', label: 'Reset to default settings', keywords: ['reset', 'reset appearance', 'default', 'appearance', 'restore', '重置', '恢复默认', '外观'] },
   // Usage
@@ -115,6 +116,10 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'im-channels', label: 'Receive token', keywords: ['receive', 'token', 'secret', 'webhook', 'wechat', '接收', '令牌', '微信'] },
   { page: 'im-channels', label: 'Allowed chat IDs (optional, one per line)', keywords: ['chat id', 'allowed', '群', '会话', '允许'] },
   { page: 'im-channels', label: 'Remove channel', keywords: ['remove', 'delete', '移除', '删除'] },
+  // Storage and data
+  { page: 'storage', label: 'Disk usage', keywords: ['disk', 'storage', 'space', 'size', 'data folder', '磁盘', '存储', '空间', '占用', '大小', '数据目录'] },
+  { page: 'storage', label: 'Clean up', keywords: ['clean', 'cleanup', 'cache', 'indexes', 'logs', 'updates', '清理', '缓存', '索引', '日志', '更新'] },
+  { page: 'storage', label: 'Import from other apps', keywords: ['import', 'migrate', 'migration', 'claude code', 'codex', '导入', '迁移', '其他应用'] },
   // Memory
   { page: 'memory', label: 'Use memories in new conversations', keywords: ['memory', 'memories', '记忆', '记忆库'] },
   { page: 'memory', label: 'Learn from finished conversations', keywords: ['learn', 'learning', '学习', '记忆'] },

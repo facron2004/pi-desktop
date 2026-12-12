@@ -46,6 +46,10 @@ import type {
   ImChannelConfig,
   ImChannelStatus,
   ImChannelTestResult,
+  ImportProgress,
+  ImportRequest,
+  ImportResult,
+  ImportScanResult,
   McpConfig,
   MemoryGenerateOptions,
   MemoryState,
@@ -69,6 +73,10 @@ import type {
   SessionNameChange,
   SideChatStagePromptInput,
   SideChatStateSnapshot,
+  StorageCleanupId,
+  StorageCleanupResult,
+  StorageReport,
+  StorageRevealTarget,
   TerminalCreateOptions,
   TerminalDataPayload,
   TerminalExitPayload,
@@ -208,6 +216,18 @@ const bridge: PiDesktopBridge = {
     generate: (options?: MemoryGenerateOptions) => ipcRenderer.invoke('memory:generate', options),
     openFolder: (): Promise<void> => ipcRenderer.invoke('memory:openFolder'),
     onChanged: (handler: (state: MemoryState) => void) => subscribe<MemoryState>('memory:changed', handler)
+  },
+  storage: {
+    report: (): Promise<StorageReport> => ipcRenderer.invoke('storage:report'),
+    cleanup: (id: StorageCleanupId): Promise<StorageCleanupResult> =>
+      ipcRenderer.invoke('storage:cleanup', id),
+    reveal: (target: StorageRevealTarget): Promise<void> =>
+      ipcRenderer.invoke('storage:reveal', target),
+    scanSources: (): Promise<ImportScanResult> => ipcRenderer.invoke('storage:scan-sources'),
+    importSessions: (request: ImportRequest): Promise<ImportResult> =>
+      ipcRenderer.invoke('storage:import', request),
+    onImportProgress: (handler: (progress: ImportProgress) => void) =>
+      subscribe<ImportProgress>('storage:import-progress', handler)
   },
   workspaces: {
     pick: (): Promise<Workspace | null> => ipcRenderer.invoke('workspaces:pick'),

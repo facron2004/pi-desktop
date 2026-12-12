@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
+  clearStaleStaging,
   copyPayload,
   installApp,
   launchInstalled,
@@ -14,6 +15,7 @@ import {
   uninstallCleanupSpec,
   validateTarget
 } from '../src/main/setup/install'
+import { isInstalledFolder } from '../src/main/setup/installed-folder'
 
 /**
  * A staged payload that looks like a packaged app.
@@ -99,6 +101,67 @@ test('copying a payload keeps the archive bytes and the unpacked folders', async
 
 test('robocopy discards stderr to prevent pipe-buffer deadlocks', () => {
   assert.deepEqual(ROBOCOPY_STDIO, ['ignore', 'pipe', 'ignore'])
+})
+
+test('only empty folders and recognized installations can be replaced', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'pi-setup-target-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  assert.equal(validateTarget(root), null)
+  assert.equal(isInstalledFolder(root), false)
+  await writeFile(path.join(root, 'notes.txt'), 'user data')
+  await writeFile(path.join(root, 'Pi Desktop.exe'), 'portable')
+  assert.ok(validateTarget(root))
+  const marker = path.join(root, 'install.json')
+  await writeFile(marker, '{}')
+  assert.ok(validateTarget(root))
+  await writeFile(marker, JSON.stringify({ installDir: path.join(root, 'other'), version: '1.0.0' }))
+  assert.ok(validateTarget(root))
+  await writeFile(marker, JSON.stringify({ installDir: root, version: '1.0.0' }))
+  assert.equal(validateTarget(root), null)
+  assert.equal(isInstalledFolder(root), true)
+  assert.ok(validateTarget(path.join(root, 'notes.txt')))
+  assert.equal(await readFile(path.join(root, 'notes.txt'), 'utf8'), 'user data')
+})
+
+test('staging cleanup preserves a similarly named user folder', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'pi-setup-clean-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const userFolder = path.join(root, '.Pi Desktop-install-notes')
+  const abandoned = path.join(root, '.Pi Desktop-install-2c38865a-f356-4353-ad58-2a8fcc380c10')
+  for (const folder of [userFolder, abandoned]) {
+    await mkdir(folder)
+    await writeFile(path.join(folder, 'file'), 'contents')
+    const old = new Date(Date.now() - 60 * 60_000)
+    await utimes(folder, old, old)
+  }
+  await clearStaleStaging(path.join(root, 'Pi Desktop'))
+  assert.equal(await readFile(path.join(userFolder, 'file'), 'utf8'), 'contents')
+  await assert.rejects(stat(abandoned), { code: 'ENOENT' })
+})
+
+test('a missing or empty application archive cannot replace a working install', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'pi-setup-incomplete-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const source = path.join(root, 'source')
+  const target = path.join(root, 'Pi Desktop')
+  const archive = path.join('resources', 'app.asar')
+  const originalSource = process.env.PI_SETUP_SOURCE
+  process.env.PI_SETUP_SOURCE = source
+  t.after(() => {
+    if (originalSource === undefined) delete process.env.PI_SETUP_SOURCE
+    else process.env.PI_SETUP_SOURCE = originalSource
+  })
+  for (const dir of [source, target]) {
+    await mkdir(path.join(dir, 'resources'), { recursive: true })
+    await writeFile(path.join(dir, 'Pi Desktop.exe'), 'exe')
+  }
+  await writeFile(path.join(target, archive), 'working archive')
+  await writeFile(path.join(target, 'install.json'), JSON.stringify({ version: '1.0.0', installDir: target }))
+  for (const size of ['missing', 'empty']) {
+    if (size === 'empty') await writeFile(path.join(source, archive), '')
+    await assert.rejects(installApp({ targetDir: target, launchAfterInstall: false, locale: 'en' }), /non-empty .*app\.asar/)
+    assert.equal(await readFile(path.join(target, archive), 'utf8'), 'working archive')
+  }
 })
 
 test('an interrupted update restores the previous installation even if the retry has no payload', async (t) => {

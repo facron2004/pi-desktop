@@ -7,6 +7,7 @@ import {
   Brain,
   Cpu,
   Gauge,
+  HardDrive,
   Info,
   Keyboard,
   MessageSquare,
@@ -104,6 +105,10 @@ const ImChannelSettings = lazyDoor(
   () => import('./ImChannelSettings').then((m) => ({ default: m.ImChannelSettings })),
   <FeatureLoading />
 )
+const StorageSettings = lazyDoor(
+  () => import('./settings/StorageSettings').then((m) => ({ default: m.StorageSettings })),
+  <FeatureLoading />
+)
 
 export type { SettingsPage } from '../lib/settings-pages'
 
@@ -121,13 +126,14 @@ const PAGES = [
   { id: 'personalization', label: SETTINGS_PAGE_LABELS.personalization, Icon: UserRound },
   { id: 'remote', label: SETTINGS_PAGE_LABELS.remote, Icon: Smartphone },
   { id: 'im-channels', label: SETTINGS_PAGE_LABELS['im-channels'], Icon: MessageSquare },
+  { id: 'storage', label: SETTINGS_PAGE_LABELS.storage, Icon: HardDrive },
   { id: 'memory', label: SETTINGS_PAGE_LABELS.memory, Icon: Brain },
   { id: 'archived', label: SETTINGS_PAGE_LABELS.archived, Icon: Archive },
   { id: 'about', label: SETTINGS_PAGE_LABELS.about, Icon: Info }
 ] as const
 
 /**
- * The nav's groups: sixteen sections are read as six groups, the way a
+ * The nav's groups: seventeen sections are read as six groups, the way a
  * preferences window is scanned — a heading, then the rows under it.
  */
 const NAV_GROUPS: { id: string; label: string; pages: SettingsPage[] }[] = [
@@ -135,7 +141,7 @@ const NAV_GROUPS: { id: string; label: string; pages: SettingsPage[] }[] = [
   { id: 'agent', label: 'Agent', pages: ['agent', 'models', 'usage'] },
   { id: 'extensions', label: 'Extensions', pages: ['plugins', 'skills', 'mcp', 'hooks'] },
   { id: 'connections', label: 'Connections', pages: ['remote', 'im-channels'] },
-  { id: 'data', label: 'Data', pages: ['memory', 'archived'] },
+  { id: 'data', label: 'Data', pages: ['storage', 'memory', 'archived'] },
   { id: 'other', label: 'Other', pages: ['about'] }
 ]
 
@@ -196,7 +202,7 @@ export function SettingsScreen({
   const searchRef = useRef<HTMLInputElement>(null)
   const navRef = useRef<HTMLElement>(null)
   // The search reads the curated index in lib/settings-search.ts, never the
-  // lazy pages themselves: mounting all sixteen to read their labels would
+  // lazy pages themselves: mounting all seventeen to read their labels would
   // start provider, update and memory requests the reader never asked for.
   const pageResults = useMemo(() => searchSettings(PAGES, pageQuery, t), [pageQuery, t])
   /** Open a result from a click, Enter in the field or a keyboard pick. */
@@ -550,6 +556,7 @@ export function SettingsScreen({
               ) : null}
               {page === 'remote' ? <RemoteAccessSettings /> : null}
               {page === 'im-channels' ? <ImChannelSettings /> : null}
+              {page === 'storage' ? <StorageSettings /> : null}
               {page === 'memory' ? <MemorySettings /> : null}
               {page === 'archived' ? <ArchivedSessionsSettings /> : null}
               {page === 'about' ? (

@@ -53,7 +53,7 @@ const appCopy = mkdtempSync(path.join(output, 'app-'))
 cpSync(unpacked, appCopy, { recursive: true })
 // What an installed copy carries; without it a portable folder is not allowed
 // to replace itself.
-writeFileSync(path.join(appCopy, 'install.json'), '{}', 'utf8')
+writeFileSync(path.join(appCopy, 'install.json'), JSON.stringify({ version, installDir: appCopy, installedAt: Date.now() }), 'utf8')
 
 const installer = Buffer.from('MZ fixture installer; the harness never runs it')
 

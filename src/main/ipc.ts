@@ -34,6 +34,7 @@ import type {
   ImageListResult,
   ImChannelConfig,
   ImChannelStatus,
+  ImportRequest,
   MemoryGenerateOptions,
   MemoryState,
   PickFilesOptions,
@@ -53,6 +54,8 @@ import type {
   SettingsPatchBaseline,
   SideChatStagePromptInput,
   SideChatStateSnapshot,
+  StorageCleanupId,
+  StorageRevealTarget,
   TerminalCreateOptions,
   TextSearchHit,
   TextSearchResult,
@@ -189,6 +192,8 @@ import { querySystemFonts } from './fonts'
 import { searchWorkspaceFiles, walkProjectFiles } from './file-search'
 import { launchEditor } from './editor-launch'
 import { registerProviderIpc } from './providers/ipc'
+import { cleanupStorage, readStorageUsage } from './storage-usage'
+import { importSourceRoot, runImport, scanImportSources, type DataImportPaths } from './data-import'
 import { TerminalManager } from './terminal'
 import type { ScheduledTaskService } from './scheduled-tasks'
 import type { SideChatBindingService } from './side-chats'
@@ -2057,6 +2062,74 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('memory:openFolder', async (): Promise<void> => {
     const error = await shell.openPath(context.memory.root)
     if (error) throw new Error(error)
+  })
+
+  /** Every path the storage page measures comes from the main process. */
+  const storagePaths = () => ({
+    userData: app.getPath('userData'),
+    sessionRoots: resolveSessionRoots(settings.get().externalChatFolder),
+    logsDir: app.getPath('logs'),
+    piCliDir: path.join(app.getPath('userData'), 'pi-cli'),
+    updatesDir: path.join(app.getPath('userData'), 'updates')
+  })
+  const importPaths = (): DataImportPaths => ({
+    userData: app.getPath('userData'),
+    sessionRoot: resolveSessionRoot(),
+    projectlessRoot: path.join(app.getPath('userData'), 'chats')
+  })
+
+  ipcMain.handle('storage:report', () => readStorageUsage(storagePaths()))
+  ipcMain.handle('storage:cleanup', async (_event, id: unknown) => {
+    const cleanup = id as StorageCleanupId
+    if (cleanup !== 'indexes' && cleanup !== 'updates' && cleanup !== 'cli' && cleanup !== 'logs') {
+      throw new Error('Unknown storage category.')
+    }
+    // The updater npm-installs the next Pi CLI into its own version folder and
+    // only writes `current.json` afterwards; until then that tree is not the
+    // active version, and removing it would break the upgrade mid-flight.
+    if (cleanup === 'cli' && piCliUpgradeInFlight) {
+      throw new Error('A Pi CLI update is running.')
+    }
+    const result = await cleanupStorage(cleanup, storagePaths())
+    // Removing the search sidecars leaves any in-memory answer in place; point
+    // the index at its folder again so a build that was writing into it is
+    // cancelled and the next search starts from what is left on disk.
+    configureSessionSearchIndex(path.join(app.getPath('userData'), 'session-search-index'))
+    invalidateSessionCache()
+    return result
+  })
+  ipcMain.handle('storage:reveal', async (_event, target: unknown) => {
+    const paths = storagePaths()
+    const sources = importPaths()
+    const reveal = target as StorageRevealTarget
+    let directory: string
+    if (reveal === 'userData') directory = paths.userData
+    else if (reveal === 'sessions') directory = resolveSessionRoot()
+    else if (reveal === 'logs') directory = paths.logsDir
+    else if (reveal === 'claude') directory = importSourceRoot('claude-code', sources)
+    else if (reveal === 'codex') directory = importSourceRoot('codex', sources)
+    else throw new Error('Unknown storage location.')
+    const error = await shell.openPath(directory)
+    if (error) throw new Error(error)
+  })
+  ipcMain.handle('storage:scan-sources', () => scanImportSources(importPaths()))
+  ipcMain.handle('storage:import', async (event, request: unknown) => {
+    if (!request || typeof request !== 'object') throw new Error('The import request is invalid.')
+    const value = request as Partial<ImportRequest>
+    if (value.source !== 'claude-code' && value.source !== 'codex') {
+      throw new Error('Unknown import source.')
+    }
+    if (
+      value.sessionIds !== undefined &&
+      (!Array.isArray(value.sessionIds) || value.sessionIds.some((id) => typeof id !== 'string'))
+    ) {
+      throw new Error('The import request is invalid.')
+    }
+    const sessionIds = value.sessionIds
+    const window = BrowserWindow.fromWebContents(event.sender)
+    return runImport({ source: value.source, sessionIds }, importPaths(), (progress) => {
+      if (window && !window.isDestroyed()) sendToWindow(window, 'storage:import-progress', progress)
+    })
   })
 
   ipcMain.handle('scheduled-tasks:list', (): ScheduledTask[] => context.scheduledTasks.list())

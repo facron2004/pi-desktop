@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { SetupInfo, SetupLocale, SetupProgress, SetupResult } from '@shared/setup'
 import { parseSetupArgs } from './args'
+import { isInstalledFolder } from './installed-folder'
 import {
   defaultInstallDir,
   existingInstallDir,
@@ -96,7 +97,7 @@ async function runSilent(): Promise<void> {
     // the log for the next report.
     try {
       const fallback = installDirArg || (await existingInstallDir())
-      if (fallback && existsSync(path.join(fallback, 'Pi Desktop.exe'))) {
+      if (!uninstallMode && fallback && isInstalledFolder(fallback) && existsSync(path.join(fallback, 'Pi Desktop.exe'))) {
         await launchInstalled(fallback, [], locale)
       }
     } catch {
@@ -220,6 +221,9 @@ function registerIpc(): void {
 
   ipcMain.handle('setup:uninstall', async (_event, removeUserData: boolean): Promise<SetupResult> => {
     const locale = currentLocale()
+    if (!uninstallMode) {
+      return { success: false, error: setupText(locale, '请从卸载程序启动。', 'Start the uninstaller to remove Pi Desktop.') }
+    }
     if (installing) {
       return { success: false, error: setupText(locale, '卸载正在进行中。', 'Uninstallation is already in progress.') }
     }

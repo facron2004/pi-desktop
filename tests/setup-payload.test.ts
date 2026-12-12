@@ -20,7 +20,7 @@ function scratch(t: { after: (fn: () => void) => void }): string {
 
 const entries: SourceEntry[] = [
   { relative: 'Pi Desktop.exe', size: 6 },
-  { relative: path.join('resources', 'app.asar'), size: 0 },
+  { relative: path.join('resources', 'app.asar'), size: null },
   { relative: path.join('locales', 'en-US.pak'), size: 7 }
 ]
 
@@ -55,7 +55,7 @@ test('a missing or truncated file is reported with what was found', (t) => {
   assert.equal(pak?.actual, null)
 })
 
-test('an archive only has to be a non-empty file', (t) => {
+test('an archive of unknown size has to be a non-empty file', (t) => {
   const root = scratch(t)
   writeTree(root)
   const asar = path.join(root, 'resources', 'app.asar')
@@ -63,6 +63,16 @@ test('an archive only has to be a non-empty file', (t) => {
   // copy failed to deliver it.
   writeFileSync(asar, '')
   assert.deepEqual(verifyPayload(root, entries).map((entry) => entry.relative), [path.join('resources', 'app.asar')])
+})
+
+test('a known zero-byte payload file must arrive empty', (t) => {
+  const root = scratch(t)
+  const file = path.join(root, 'empty.txt')
+  const empty = [{ relative: 'empty.txt', size: 0 }]
+  writeFileSync(file, '')
+  assert.deepEqual(verifyPayload(root, empty), [])
+  writeFileSync(file, 'x')
+  assert.deepEqual(verifyPayload(root, empty), [{ relative: 'empty.txt', expected: 0, actual: 1 }])
 })
 
 test('an archive whose length is known is checked like any other file', (t) => {

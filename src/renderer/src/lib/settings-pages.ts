@@ -20,6 +20,7 @@ export type SettingsPage =
   | 'personalization'
   | 'remote'
   | 'im-channels'
+  | 'storage'
   | 'memory'
   | 'archived'
   | 'about'
@@ -39,6 +40,7 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPage, string> = {
   personalization: 'Personalization',
   remote: 'Remote access',
   'im-channels': 'IM channels',
+  storage: 'Storage and data',
   memory: 'Memory',
   archived: 'Archived conversations',
   about: 'About'
@@ -59,6 +61,7 @@ export const SETTINGS_PAGE_IDS: readonly SettingsPage[] = [
   'personalization',
   'remote',
   'im-channels',
+  'storage',
   'memory',
   'archived',
   'about'

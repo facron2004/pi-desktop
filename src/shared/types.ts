@@ -1000,6 +1000,10 @@ export const SIDEBAR_GROUP_MODES: readonly SidebarGroupBy[] = ['workspace', 'tre
 export const SIDEBAR_SORT_MODES: readonly SidebarSortBy[] = ['manual', 'updated']
 export const SIDEBAR_ARCHIVE_FILTERS: readonly SidebarArchiveFilter[] = ['hidden', 'all', 'archived']
 
+/** The animation drawn in a live label's ellipsis slot while Pi is working. */
+export type ProgressAnimation = 'dots' | 'matrix'
+export const PROGRESS_ANIMATIONS: readonly ProgressAnimation[] = ['dots', 'matrix']
+
 export interface AppSettings {
   workspaces: Workspace[]
   /**
@@ -1163,6 +1167,11 @@ export interface AppSettings {
    * platform's own reduce-motion preference.
    */
   reduceMotion?: boolean
+  /**
+   * What a live label draws while Pi is working: the three-dot ellipsis or a
+   * small matrix rain. Decorative either way; reduced motion stops both.
+   */
+  progressAnimation?: ProgressAnimation
 }
 
 /** Values shown to the editor before it changed a collection setting. */
@@ -1560,6 +1569,121 @@ export interface ImChannelTestResult {
   error?: string
 }
 
+/** Where one line of the storage page's numbers comes from. */
+export type StorageAreaId =
+  | 'conversations'
+  | 'sideChats'
+  | 'chats'
+  | 'memories'
+  | 'indexes'
+  | 'updates'
+  | 'cli'
+  | 'logs'
+  | 'state'
+
+export interface StorageAreaPart {
+  path: string
+  bytes: number
+  files: number
+}
+
+export interface StorageAreaReport {
+  id: StorageAreaId
+  bytes: number
+  files: number
+  paths: string[]
+  /** Per-folder readings for an area that spans several roots. */
+  parts?: StorageAreaPart[]
+  /** The walk hit its file cap; the number is a floor, not the whole area. */
+  truncated?: boolean
+}
+
+export interface StorageReport {
+  areas: StorageAreaReport[]
+  totalBytes: number
+  /** Conversations, chats, memories and settings — the app's own user data. */
+  userBytes: number
+  /** Caches, updates, CLI copies and logs — safe to remove or re-fetch. */
+  rebuildableBytes: number
+  scannedAt: number
+  truncated: boolean
+}
+
+export type StorageCleanupId = 'indexes' | 'updates' | 'cli' | 'logs'
+
+export interface StorageCleanupResult {
+  freedBytes: number
+  freedFiles: number
+  skipped: string[]
+  report: StorageReport
+}
+
+/** A folder the storage page can open in the system file manager. */
+export type StorageRevealTarget = 'userData' | 'sessions' | 'logs' | 'claude' | 'codex'
+
+/** The other apps whose conversations can be imported. */
+export type ImportSourceId = 'claude-code' | 'codex'
+
+export interface ImportSourceSummary {
+  id: ImportSourceId
+  /** The folder the app scans, whether or not it exists. */
+  path: string
+  exists: boolean
+  sessions: number
+  bytes: number
+  imported: number
+  /** The newest source session's mtime, or null when the folder is empty. */
+  latestAt: number | null
+}
+
+export interface ImportSessionInfo {
+  source: ImportSourceId
+  /** Opaque to the renderer: an id from the last scan, never a path. */
+  id: string
+  title: string
+  bytes: number
+  modifiedAt: number
+  imported: boolean
+}
+
+export interface ImportScanResult {
+  sources: ImportSourceSummary[]
+  /** The newest sessions of every source, capped; the summaries carry totals. */
+  sessions: ImportSessionInfo[]
+  truncated: boolean
+}
+
+export interface ImportRequest {
+  source: ImportSourceId
+  /** Ids from `ImportScanResult.sessions`; omitted means every scanned session. */
+  sessionIds?: string[]
+}
+
+export interface ImportProgress {
+  source: ImportSourceId
+  done: number
+  total: number
+  title: string
+}
+
+export type ImportSkipReason = 'already-imported' | 'no-conversation' | 'unreadable' | 'empty'
+
+export interface ImportFailure {
+  id: string
+  reason: ImportSkipReason
+  detail?: string
+}
+
+export interface ImportResult {
+  imported: number
+  skipped: number
+  /** Sessions written with a cut-down transcript because the source was long. */
+  truncated: number
+  failed: ImportFailure[]
+  /** Pi session files this run wrote. */
+  files: string[]
+}
+
 export interface PiDesktopBridge {
   modelCatalog: {
     /** Supported effort levels for a configured Pi model, without starting a conversation. */
@@ -1722,6 +1846,20 @@ export interface PiDesktopBridge {
     openFolder(): Promise<void>
     /** Fires after a background extraction or a manual change. */
     onChanged(handler: (state: MemoryState) => void): () => void
+  }
+  storage: {
+    /** What the app keeps on disk, grouped by area. */
+    report(): Promise<StorageReport>
+    /** Remove one rebuildable area and answer with a fresh report. */
+    cleanup(id: StorageCleanupId): Promise<StorageCleanupResult>
+    /** Open one known folder in the system file manager. */
+    reveal(target: StorageRevealTarget): Promise<void>
+    /** Look for conversations in Claude Code and Codex. */
+    scanSources(): Promise<ImportScanResult>
+    /** Import scanned conversations as Pi sessions. */
+    importSessions(request: ImportRequest): Promise<ImportResult>
+    /** One line per processed source session while an import runs. */
+    onImportProgress(handler: (progress: ImportProgress) => void): () => void
   }
   workspaces: {
     pick(): Promise<Workspace | null>

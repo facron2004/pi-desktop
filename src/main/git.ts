@@ -1163,10 +1163,9 @@ export async function stageAll(root: string): Promise<GitCommitResult> {
 export async function unstageAll(root: string): Promise<GitCommitResult> {
   if (!root) return { ok: false, error: 'No project is open.' }
   return withGitMutation(root, async () => {
-    let result = await git(root, ['reset', '-q'], COMMIT_TIMEOUT_MS)
-    if (result.code !== 0) {
-      result = await git(root, ['rm', '-r', '--cached', '-q', '.'], COMMIT_TIMEOUT_MS)
-    }
+    // The explicit repository-wide pathspec resets only index entries. A bare
+    // reset also clears MERGE_HEAD and other in-progress operation state.
+    const result = await git(root, ['reset', '-q', '--', ':/'], COMMIT_TIMEOUT_MS)
     if (result.code !== 0) {
       return { ok: false, error: cleanError(result.stderr) || 'git reset failed.' }
     }
@@ -2389,9 +2388,10 @@ export async function switchBranch(root: string, name: string): Promise<GitCommi
   return withGitMutation(root, async () => {
     let result = await git(root, ['switch', branch], COMMIT_TIMEOUT_MS)
     if (result.code !== 0) {
-      // Older git or a branch that only exists as a path: checkout understands
-      // both, so it is the fallback rather than a second command to maintain.
-      result = await git(root, ['checkout', branch], COMMIT_TIMEOUT_MS)
+      // Older Git uses checkout. Only retry a local branch, and keep the path
+      // list explicitly empty in case that branch disappears after this check.
+      const local = await git(root, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+      if (local.code === 0) result = await git(root, ['checkout', branch, '--'], COMMIT_TIMEOUT_MS)
     }
     if (result.code !== 0) {
       return { ok: false, error: cleanError(result.stderr) || 'Could not switch branch.' }

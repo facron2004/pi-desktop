@@ -1,0 +1,259 @@
+/*
+ * The Storage and data page.
+ *
+ * The rows use the settings vocabulary (`settings-item-row`, `settings-badge`);
+ * this sheet only adds the readings that are specific to a storage report and
+ * the source cards of the import section.
+ */
+
+.storage-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.storage-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.storage-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.storage-summary__reading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.storage-summary__label {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.storage-summary__value {
+  color: var(--text-primary);
+  font-size: var(--text-large);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-large);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-area__meta {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+  flex: 0 0 auto;
+}
+
+.storage-area__size {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.storage-area__files {
+  color: var(--text-faint);
+  font-size: var(--text-small);
+  min-width: 3ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-path,
+.storage-parts__path,
+.storage-source__path {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-path,
+.storage-source__path {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  color: var(--text-faint);
+}
+
+.storage-parts {
+  display: grid;
+  gap: 2px;
+  margin-top: var(--sp-1);
+}
+
+.storage-parts__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: var(--text-small);
+}
+
+.storage-parts__path {
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+.storage-parts__size {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-note {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.storage-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-4);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.storage-source:first-of-type {
+  border-top: 0;
+}
+
+.storage-source__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.storage-source__name {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+.storage-source__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.storage-source__path {
+  color: var(--text-tertiary);
+}
+
+.storage-source__meta {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.storage-source__toggle {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: var(--text-small);
+  cursor: pointer;
+  border-radius: var(--r-sm);
+}
+
+.storage-source__toggle:hover {
+  text-decoration: underline;
+}
+
+.storage-source__toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.storage-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.storage-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: var(--sp-1) 0;
+}
+
+.storage-session__info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.storage-session__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+}
+
+.storage-session__meta {
+  color: var(--text-faint);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.storage-status[data-tone='warning'] {
+  color: var(--status-warning);
+}
+
+.storage-status[data-tone='error'] {
+  color: var(--status-danger);
+}
+
+.storage-spin {
+  animation: storage-spin 0.9s linear infinite;
+}
+
+@keyframes storage-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 720px) {
+  .storage-summary {
+    grid-template-columns: 1fr;
+  }
+}

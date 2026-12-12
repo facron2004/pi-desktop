@@ -148,6 +148,7 @@ const ADVANCED_HIT_LABELS = [
   'Diff layout',
   'Terminal font size',
   'Desktop notifications',
+  'In-progress animation',
   'Reduce motion'
 ] as const
 
@@ -241,6 +242,7 @@ export function AppearanceSettings({
     (p) => p.value.toLowerCase() === effectiveAccent.toLowerCase()
   )
 
+  const progressAnimation = settings.progressAnimation === 'matrix' ? 'matrix' : 'dots'
   const toneValue = settings.themeTone === 'contrast' ? 'contrast' : 'neutral'
   const matchedTone = TONE_PRESETS.find((tone) => tone.id === toneValue)
   const currentFontVal = settings.fontFamily ?? 'system'
@@ -1114,6 +1116,40 @@ export function AppearanceSettings({
           </SettingsGroup>
 
           <SettingsGroup title={t('Motion')}>
+            <div className="settings-item-row settings-item-row--fixed-control">
+              <div className="settings-item-row__info">
+                <span className="settings-item-row__title">{t('In-progress animation')}</span>
+                <span className="settings-item-row__desc">
+                  {savingKey?.startsWith('progress:')
+                    ? t('Updating…')
+                    : t('The animation beside a live label while Pi is working.')}
+                </span>
+              </div>
+              <div className="segmented" role="group" aria-label={t('In-progress animation')}>
+                <button
+                  aria-pressed={progressAnimation === 'dots'}
+                  data-active={progressAnimation === 'dots'}
+                  aria-busy={savingKey === 'progress:dots' || undefined}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
+                  onClick={() => saveChoice('progress:dots', { progressAnimation: 'dots' })}
+                >
+                  {savingKey === 'progress:dots'
+                    ? `${t('Dots')} · ${t('Updating…')}`
+                    : t('Dots')}
+                </button>
+                <button
+                  aria-pressed={progressAnimation === 'matrix'}
+                  data-active={progressAnimation === 'matrix'}
+                  aria-busy={savingKey === 'progress:matrix' || undefined}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
+                  onClick={() => saveChoice('progress:matrix', { progressAnimation: 'matrix' })}
+                >
+                  {savingKey === 'progress:matrix'
+                    ? `${t('Matrix')} · ${t('Updating…')}`
+                    : t('Matrix')}
+                </button>
+              </div>
+            </div>
             <div className="settings-item-row">
               <div className="settings-item-row__info">
                 <span className="settings-item-row__title">{t('Reduce motion')}</span>

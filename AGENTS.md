@@ -2379,10 +2379,12 @@ and nothing is dimmed or blurred.
 Its shape is **Codex's bottom pane**, not a dialog and not a card parked on the
 box: the question is the **top half of the composer**, one sheet with the input.
 The pane takes the composer's whole width (`max-width: 100%`, no `margin-inline`
-centring), sits flush on the input (`margin: 0`, the input gives up the edge they
-share — `border-top: 0` and square top corners), and carries no elevation of its
-own: the shadow belongs to `.composer-stack`, because a shadow on either half
-would draw the seam between them. There is **no close control** on the pane; the
+centring), sits flush on the input (`margin: 0` and square top corners) — one
+sheet whose only seam is a 1px `--border-subtle` hairline under the question's
+actions, so the prompt field below does not read as part of the question's
+form — and carries no elevation of its own: the shadow belongs to
+`.composer-stack`, because a shadow on either half would draw the seam between
+them. There is **no close control** on the pane; the
 footer's Cancel and Escape are the way out, the way a composer has one door and
 not two. Its anatomy keeps the question's own vocabulary: a body-size title row
 with the inline glyph (`modal__ask-mark`), numbered 36px option rows (the chip is
@@ -2393,10 +2395,10 @@ pressed control changes its words: Send and Cancel read *Sending…*, and Yes,
 No, Approve, Deny, Keep planning or Start implementation keeps its label and
 adds the same word. The other controls stay on their own words and do not take
 another press. **The picked row is a quiet grey wash**
-(`--bg-active` with a `--border-subtle` hairline, the chip back to `--bg-hover`
-and `--text-secondary`): the accent belongs to Send, not to a list the reader is
-reading — an 8% accent wash and an accent-filled chip made the pane read as a
-dialog banner. A question longer than 80 characters is body copy
+(`--bg-active` with a `--border-subtle` hairline, the chip lifted to
+`--surface-raised` and `--text-secondary` so the number does not dissolve into
+the wash): the accent belongs to Send, not to a list the reader is reading — an
+8% accent wash and an accent-filled chip made the pane read as a dialog banner. A question longer than 80 characters is body copy
 (`font-weight: 400`), not a bold headline. The pane scrolls as **one** piece — a
 thin bar on its own edge, the footer stuck to the bottom — and only once the
 question and its choices together pass the cap. Capping the title block at
@@ -2407,16 +2409,22 @@ thread's floor, its running ellipsis sat on the pane's top edge. Those overrides
 live in one block under "The question dock" in `global.css`; the numbered rows
 start from the shared `.modal__option` rules, so a modal question from another
 conversation still reads as a list of choices, and the docked pane only retints
-the picked row. The list stays one Tab stop, so its focus ring is drawn on the
-row the keyboard is on rather than around the whole list — a box around the list
-drew a second frame inside the pane and read as a layout bug.
+the picked row. The list stays one Tab stop, so its focus cue is drawn on the
+row the keyboard is on rather than around the whole list — and it is a 2px
+`--focus-ring` rail on that row's left edge, not a rectangle around it: the
+rectangle read as a focused form field (a black one in the light theme), and a
+box around the whole list drew a second frame inside the pane. When a typed
+answer has cleared the rows there is no row to wear the rail, and the list
+itself takes the same rail on its own edge.
 
 **The choices are a convenience, not the only door.** Below the list the card
 carries a row of the same shape whose label is a field
 (`.modal__answer-input`, placeholder `Or write your own answer…`): typing clears
 the picked row, and the typed text is what `respondUi` sends as the `select`
 value. It sits *outside* the `role="listbox"` — a text field is not an option —
-and Enter in it submits, like Enter on the list. The value reaches Pi verbatim,
+and Enter in it submits, like Enter on the list. Its pencil keeps the number
+chip's 20px slot but gives up the chip, so the four numbered rows read as the
+list and this row as the other door rather than as a fifth choice. The value reaches Pi verbatim,
 so the ask tool accepts **any** non-empty answer: one of the labels comes back as
 `The user selected: …`, anything else as `The user answered: …` with
 `details.custom = true` (`pi/task-modes.ts`). That is the part that cannot be
@@ -3025,8 +3033,9 @@ lessons live in `src/main/setup/payload.ts`:
   near-complete copy beside the install after each failed attempt (four of them
   held 779 MB on the machine this was found on).
 - An archive's length is known (`listSource`) and is compared exactly like any
-  other file, so a truncated copy is caught; a size of 0 means the payload side
-  could not be read and a present, non-empty file is then the whole contract.
+  other file, including a legitimate zero-byte file. An unknown archive size
+  is recorded as `null` and requires a non-empty copy. The executable and
+  `resources/app.asar` must both have a known, positive size before copying.
 - `tests/setup-payload.test.ts` pins all three. The bug cannot reproduce in
   plain Node (no asar patch), which is why it shipped: the tests state the
   contract, and the Electron behaviour that broke it was measured separately
@@ -5479,6 +5488,88 @@ The filtered list writes `{count} settings found` into a `.sr-only` live region:
 the count changes on every keystroke, and a screen-reader user has no other way
 to hear it. The no-results row is its own `role="status"` and is not duplicated
 into the live region.
+
+## Storage and data
+
+`Storage and data` (`storage` in `lib/settings-pages.ts`) is the app's own data
+browser: it measures what the app keeps on disk, removes only stores it can
+rebuild or re-fetch, and imports conversations from Claude Code and Codex.
+
+- **Measurement is one bounded async walk per area** (`src/main/storage-usage.ts`):
+  conversations and side chats under each `resolveSessionRoots()` root,
+  `<userData>/chats`, `memories`, the search/usage/catalog sidecars, downloaded
+  updates, the Pi CLI overlay, logs and the small settings files. It never
+  follows a symlink and caps its entry count; a cap is reported as `truncated`
+  (the page prints `≥`), never hidden. The renderer never reads a path: every
+  number comes through `storage:report`.
+- **Cleanup is a whitelist, never a renderer path** (`storage:cleanup` takes an
+  id): indexes, downloaded installers (and `download-*` staging older than an
+  hour — the folder's and its `installer.exe`'s newest mtime, because Windows
+  does not bump the folder while the file is streamed into it), every Pi CLI
+  version but the active one, and the logs. Sessions, `chats/`, memories,
+  settings/hooks/tasks/side-chat/remote/IM state and the active CLI copy are
+  user data; the page measures them and no cleanup touches them. Removing the
+  search sidecars re-points `configureSessionSearchIndex` and drops the kept
+  listing, so the next search or listing rebuilds them. A CLI cleanup refuses
+  while a Pi CLI upgrade is in flight (its npm install is not yet named by
+  `current.json`), and an existing but unreadable `current.json` keeps every
+  copy rather than deleting the version it names. A partially failed recursive
+  delete reports the bytes it really freed (before minus after), and the page
+  says when some files were left behind.
+- **A conversation import is a new Pi session, never an overwrite.** The source
+  roots are fixed (`CLAUDE_CONFIG_DIR` / `~/.claude/projects`, `CODEX_HOME` /
+  `~/.codex/sessions`). `scanImportSources` keeps the found files in the main
+  process and answers only opaque ids; `runImport` accepts those ids, so the
+  renderer cannot name a path. A title hint is cached by `size:mtime`.
+- **Claude Code**: the visible conversation is `user` and `assistant` records on
+  the `parentUuid` chain from the last non-parent leaf; assistant records carry
+  one content block each and are regrouped by `message.id`; tool blocks,
+  tool-result records, attachments, system records and `agent-*` subagent files
+  are skipped. The title is the last `custom-title` / `ai-title` / `summary`,
+  else the first real prompt, else `Claude Code · <date>`.
+- **Codex**: `item_completed` `UserMessage` (or legacy `user_message`) is the
+  prompt authority — many `response_item` user records are injected
+  `<environment_context>` / `<codex_internal_context>` text and are skipped;
+  assistant `output_text` is the reply; only non-empty reasoning summaries
+  become Pi thinking; tool calls, outputs and encrypted reasoning are skipped.
+- **The writer targets Pi v3 exactly** (`writePiSession`): header first
+  (`type: session`, `version: 3`, UUID `id`, ISO `timestamp`, existing `cwd`),
+  then one linear chain of `message` entries with unique 8-hex ids, ISO entry
+  timestamps and Unix-ms nested timestamps. Assistant content is an array of
+  text/thinking blocks with `api` / `provider` / `model`, a full zeroed `usage`
+  with its cost object and `stopReason: 'stop'`; a `session_info` names the
+  import; a trailing `custom` entry (`pi-desktop-import`) records provenance and
+  truncation. Files are UTF-8, no BOM, LF, final newline, written to a sibling
+  `.tmp` and renamed; an existing file is never replaced. A `cwd` that does not
+  exist on this machine falls back to `<userData>/chats`, because Pi cannot
+  start a conversation in a missing folder.
+- **A ledger makes the import idempotent**: `<userData>/data-imports.json` maps
+  `source:id` to the Pi file it wrote (atomic write, 20 000 entries); a scan
+  marks those rows imported, and a second run skips them. The ledger row is
+  written **before** the finished temporary file is renamed into place, so a
+  ledger failure removes the temporary instead of leaving an orphan
+  conversation; a crash in between leaves a row pointing at a missing file,
+  which the next scan treats as not imported and safely retries. After a run
+  the page calls `refreshSessions()`; a new file is only discovered by a
+  listing (there is no watcher).
+- **The running import lives in `lib/storage-import.ts`, not in the page**:
+  switching settings pages unmounts the component while the main process keeps
+  converting, so the module holds the running flag, the source, the progress
+  and the last result; a remount still disables its controls and reloads the
+  scan when `completedSeq` moves. Import controls are also disabled while the
+  scan is refreshing, because the main process rebuilds its in-memory scan in
+  place.
+- The import is deliberately text-first: tool calls, tool output and subagent
+  transcripts are not carried, and the page says so. Caps are 4 000 messages /
+  8 MB of text per session, 1 MB per text block and 1.5 MB per image; a cut
+  session is written anyway and marked `truncated` (the page reports both the
+  capped scan and the shortened transcripts). The first message is kept even
+  when it alone exceeds the text budget, and a Codex image prompt keeps its
+  text even when the image is too large to carry.
+- `tests/storage-usage.test.ts` holds the categories, the symlink refusal and
+  every cleanup target; `tests/data-import.test.ts` holds both converters, the
+  linear Pi chain, idempotence and the cwd fallback;
+  `tests/storage-settings.test.ts` holds the page/bridge/search wiring.
 
 ## Jumping to a search hit
 

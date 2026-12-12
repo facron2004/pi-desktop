@@ -189,10 +189,12 @@ export function formatDuration(ms: number | undefined): string {
   return `${minutes}m ${seconds}s`
 }
 
-/** A file size, short enough for a tree. */
+/** A file size, short enough for a tree. Storage totals need the larger steps. */
 export function formatBytes(bytes: number | undefined): string {
   if (bytes === undefined) return ''
   if (bytes < 1000) return `${bytes} B`
   if (bytes < 1000_000) return `${Math.round(bytes / 1000)} kB`
-  return `${(bytes / 1000_000).toFixed(1)} MB`
+  if (bytes < 1000_000_000) return `${(bytes / 1000_000).toFixed(1)} MB`
+  if (bytes < 1000_000_000_000) return `${(bytes / 1000_000_000).toFixed(2)} GB`
+  return `${(bytes / 1000_000_000_000).toFixed(2)} TB`
 }

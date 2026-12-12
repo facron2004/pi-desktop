@@ -153,7 +153,9 @@ const MAIN_DOORS = [
   'pi/supervisor.ts',
   'pi/runtime.ts',
   'pi/task-modes.ts',
-  'pi/cli.ts'
+  'pi/cli.ts',
+  'storage-usage.ts',
+  'data-import.ts'
 ]
 
 function mainDoorMessages(): Map<string, string> {

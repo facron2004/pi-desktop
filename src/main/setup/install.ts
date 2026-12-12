@@ -1,13 +1,14 @@
 import { app, shell } from 'electron'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs'
 import { copyFile, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { SetupLocale, SetupProgress } from '@shared/setup'
 import { properLockfile } from '../proper-lockfile'
 import { cleanAppEnv } from './args'
+import { APP_EXE, isInstalledFolder, MARKER, readMarker, type Marker } from './installed-folder'
 import { removeTree, statPayloadFile, verifyPayload, type SourceEntry } from './payload'
 
 /** Map an OS locale tag to the installer's supported languages (`zh*` -> zh-CN, else en). */
@@ -54,8 +55,6 @@ function spawnDetached(
 
 const execFileAsync = promisify(execFile)
 
-const APP_EXE = 'Pi Desktop.exe'
-const MARKER = 'install.json'
 const SHORTCUT = 'Pi Desktop.lnk'
 const REGISTRY_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PiDesktop'
 const LEGACY_KEYS = [
@@ -73,11 +72,7 @@ const RETRY_INTERVAL = 750
  */
 const ASAR_ARCHIVE = /\.asar$/i
 
-interface Marker {
-  version: string
-  installDir: string
-  installedAt: number
-}
+const INSTALL_UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 
 export interface InstallOptions {
   targetDir: string
@@ -107,23 +102,11 @@ export function installTargetFor(choice: string): string {
     : path.join(resolved, 'Pi Desktop')
 }
 
-export function readMarker(directory: string): Marker | null {
-  try {
-    const value = JSON.parse(readFileSync(path.join(directory, MARKER), 'utf8')) as Partial<Marker>
-    if (typeof value.version === 'string' && typeof value.installDir === 'string') {
-      return { version: value.version, installDir: value.installDir, installedAt: Number(value.installedAt) || 0 }
-    }
-  } catch {
-    /* not an installed copy */
-  }
-  return null
-}
-
 /** Where the previous copy lives, so an update does not ask again. */
 export async function existingInstallDir(): Promise<string | null> {
   const candidates = [defaultInstallDir()]
   for (const directory of candidates) {
-    if (readMarker(directory)) return directory
+    if (isInstalledFolder(directory)) return directory
   }
   try {
     const { stdout } = await execFileAsync('reg.exe', ['query', REGISTRY_KEY])
@@ -183,25 +166,14 @@ export function validateTarget(targetDir: string, locale: SetupLocale = 'zh-CN')
       'Do not install directly to a drive root.'
     )
   }
-  if (existsSync(target)) {
-    const entries = readdirSyncSafe(target)
-    if (entries.length > 0 && !existsSync(path.join(target, APP_EXE)) && !existsSync(path.join(target, MARKER))) {
-      return setupText(
-        locale,
-        '该文件夹不是空的，请选择一个新文件夹。',
-        'That folder is not empty. Please choose a new folder.'
-      )
-    }
-  }
-  return null
-}
-
-function readdirSyncSafe(directory: string): string[] {
   try {
-    return readdirSync(directory)
+    const stat = lstatSync(target, { throwIfNoEntry: false })
+    if (!stat) return null
+    if (stat.isDirectory() && (isInstalledFolder(target) || readdirSync(target).length === 0)) return null
   } catch {
-    return []
+    /* An unreadable folder cannot be treated as empty. */
   }
+  return setupText(locale, '请选择空文件夹或原有的 Pi Desktop 安装目录。', 'Choose an empty folder or an existing Pi Desktop installation.')
 }
 
 /**
@@ -218,7 +190,7 @@ export async function listSource(root: string): Promise<{ entries: SourceEntry[]
       if (ASAR_ARCHIVE.test(item.name)) {
         // One opaque file: the directory entry may be the archive's virtual
         // contents, so its name decides, and its length is read as a file.
-        entries.push({ relative, size: statPayloadFile(absolute) ?? 0 })
+        entries.push({ relative, size: statPayloadFile(absolute) })
         continue
       }
       if (item.isDirectory()) {
@@ -381,14 +353,14 @@ async function retryRename(from: string, to: string): Promise<void> {
  * process killed mid-copy (or a machine powered off) never reaches its cleanup.
  * The age guard keeps a second installer's running copy untouched.
  */
-async function clearStaleStaging(target: string): Promise<void> {
+export async function clearStaleStaging(target: string): Promise<void> {
   const parent = path.dirname(target)
   const prefix = `.${path.basename(target)}-install-`
   const cutoff = Date.now() - 10 * 60_000
   try {
     const items = await readdir(parent, { withFileTypes: true })
     for (const item of items) {
-      if (!item.isDirectory() || !item.name.startsWith(prefix)) continue
+      if (!item.isDirectory() || !item.name.startsWith(prefix) || !INSTALL_UUID.test(item.name.slice(prefix.length))) continue
       const directory = path.join(parent, item.name)
       try {
         if (statSync(directory).mtimeMs > cutoff) continue
@@ -409,10 +381,9 @@ async function restorePreviousInstall(target: string): Promise<void> {
   if (existsSync(target)) return
   const parent = path.dirname(target)
   const prefix = `${path.basename(target)}.old-`.toLowerCase()
-  const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
   let previous: { directory: string; installedAt: number } | undefined
   for (const item of await readdir(parent, { withFileTypes: true })) {
-    if (!item.isDirectory() || !item.name.toLowerCase().startsWith(prefix) || !uuid.test(item.name.slice(prefix.length))) continue
+    if (!item.isDirectory() || !item.name.toLowerCase().startsWith(prefix) || !INSTALL_UUID.test(item.name.slice(prefix.length))) continue
     const directory = path.join(parent, item.name)
     const marker = readMarker(directory)
     if (marker && !isSamePath(marker.installDir, target)) continue
@@ -500,6 +471,15 @@ async function installPayload(
   })
 
   const { entries, files } = await listSource(source)
+  for (const required of [APP_EXE, path.join('resources', 'app.asar')]) {
+    const file = entries.find(entry => entry.relative === required)
+    if (file?.size) continue
+    throw new Error(setupText(
+      locale,
+      `安装包缺少有效的 ${required}，请重新下载。`,
+      `The installer needs a non-empty ${required}. Please download it again.`
+    ))
+  }
   let lastPercent = -1
   let lastReport = 0
   // Copy beside the target, verify, then swap. Writing into the installed
@@ -508,8 +488,8 @@ async function installPayload(
   // started exactly that folder.
   await clearStaleStaging(target)
   const staging = path.join(path.dirname(target), `.${path.basename(target)}-install-${randomUUID()}`)
+  await mkdir(staging)
   try {
-    removeTree(staging)
     await copyPayload({
       source,
       target: staging,
@@ -536,6 +516,10 @@ async function installPayload(
         )
       )
     }
+    const marker: Marker = { version: app.getVersion(), installDir: target, installedAt: Date.now() }
+    await writeFile(path.join(staging, MARKER), `${JSON.stringify(marker, null, 2)}\n`, 'utf8')
+    const problem = validateTarget(target, locale)
+    if (problem) throw new Error(problem)
     await swapIntoPlace(staging, target, locale)
   } finally {
     removeTree(staging)
@@ -556,9 +540,6 @@ async function installPayload(
   })
   await writeRegistry(target)
 
-  const marker: Marker = { version: app.getVersion(), installDir: target, installedAt: Date.now() }
-  await writeFile(path.join(target, MARKER), `${JSON.stringify(marker, null, 2)}\n`, 'utf8')
-
   report({
     phase: 'finishing',
     percent: 100,
@@ -573,6 +554,9 @@ export async function uninstallApp(
   locale: SetupLocale = 'zh-CN'
 ): Promise<void> {
   const target = path.resolve(targetDir)
+  if (!isInstalledFolder(target)) {
+    throw new Error(setupText(locale, '无法确认该目录是 Pi Desktop 的安装目录。', 'Could not verify the Pi Desktop installation folder.'))
+  }
   await removeShortcuts(target)
   await deleteRegistry()
   if (removeUserData) await removeAppData()
