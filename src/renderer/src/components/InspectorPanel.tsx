@@ -642,12 +642,14 @@ export function InspectorPanel({
                   ) : (
                     <div className="drawer__empty">
                       {changes.length === 0
-                        ? <>
-                            {git?.isRepo && git.files.length > 0
+                        ? !git
+                          ? <span role="status">{t('Reading Git status')}</span>
+                          : <>
+                            {git.isRepo && git.files.length > 0
                               ? t('This conversation has not changed any files.')
                               : t('No files have been changed yet.')}
                             <br />
-                            {git?.isRepo && git.files.length > 0
+                            {git.isRepo && git.files.length > 0
                               ? t('The working tree has changes from outside this conversation.')
                               : t('Edits and new files show up here as Pi works.')}
                           </>

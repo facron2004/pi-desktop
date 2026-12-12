@@ -32,8 +32,10 @@
   padding: var(--sp-hair) var(--sp-2) var(--sp-hair) var(--sp-3);
 }
 
+/* Editing keeps the label and the field on one row, so the bar breathes
+   evenly instead of reserving room for a block below it. */
 .goal-bar__inner[data-editing='true'] .goal-bar__head {
-  padding: var(--sp-2) var(--sp-4) var(--sp-1);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
 }
 
 .goal-bar__label {
@@ -76,17 +78,49 @@
   color: var(--text);
 }
 
-/* The objective runs on after the bold state word in quieter ink, as a label:
-   the pencil in the actions row opens the editor. A long one ellipsises, never
-   pushing the controls out. */
+/* The objective runs on after the bold state word in quieter ink, and it is
+   its own editor: pressing it turns the line into a field, the way the
+   conversation title does. It answers in ink, not a bubble — the bar is a
+   line, and its controls already hover that way. A long objective ellipsises,
+   never pushing the controls out. */
 .goal-bar__objective {
   flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--text-muted);
+  font-family: inherit;
   font-size: var(--text-small);
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--r-sm);
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.goal-bar__objective-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goal-bar__objective:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.goal-bar__objective:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.goal-bar__objective:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* The run's clock, after the objective: a fixed-width reading, tabular so a
@@ -184,49 +218,31 @@
   color: var(--text-muted);
 }
 
-.goal-bar__editor {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--sp-2);
-  padding: 0 var(--sp-4) var(--sp-3);
-}
-
+/* The field takes the objective's own place on the line: one row, growing with
+   the text it holds, and no Save/Cancel pair beside it — Enter or leaving the
+   field saves, Escape puts it back, exactly as the title's inline field does. */
 .goal-bar__input {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 48px;
+  field-sizing: content;
+  min-height: 24px;
   max-height: 140px;
-  padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-md);
-  background: var(--surface-canvas);
+  padding: 1px var(--sp-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  background: var(--bg-hover);
+  box-shadow: 0 0 0 1px var(--accent-line);
   color: var(--text);
   font-size: var(--text-small);
   line-height: var(--leading-ui);
-  resize: vertical;
+  resize: none;
+  outline: none;
 }
 
 .goal-bar__input:focus-visible {
   border-color: var(--accent);
   outline: 2px solid var(--focus-ring);
   outline-offset: -1px;
-}
-
-.goal-bar__editor-actions {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-
-/* The shortcut line sits under the editor, so it never competes with the
-   objective for the one line the bar keeps above the composer. */
-.goal-bar__hint {
-  flex: 1 1 100%;
-  color: var(--text-faint);
-  font-size: var(--text-assist);
-  line-height: var(--leading-ui);
 }
 
 /* Touch has no hover that reveals a target; the buttons themselves grow. */
@@ -299,41 +315,8 @@
   text-overflow: ellipsis;
 }
 
-/* A running goal is a line that breathes.
- *
- * The bar already names its state and ticks the round's clock; what it lacked
- * was the signal every other live surface in the stream wears — motion that
- * means the work is still going. The edge itself breathes between the resting
- * hairline and the accent line, with a soft accent ring lifting on the beat,
- * on the live dot's own rhythm (1.6s). One motion, on the bar's own edge, and
- * no word of the objective moves: text that pulses reads as a blinking error.
- *
- * A paused or blocked bar holds still — those are states, not work — and an
- * open editor holds still too, so the field keeps its own surface without a
- * pulse under the reader's typing. Under `prefers-reduced-motion` the edge
- * keeps the accent without the pulse, the way the live dot and its halo rest.
+/* A live bar holds still. It used to breathe on its edge while the round ran,
+ * but motion for its own sake read as a busy app rather than a working one —
+ * the goal's mark and its state word already say the work is under way, and
+ * the clock beside them ticks. Nothing on this line animates.
  */
-@keyframes goal-bar-run-breathe {
-  0%,
-  100% {
-    border-color: var(--border);
-    box-shadow: 0 0 0 0 var(--accent-soft);
-  }
-
-  50% {
-    border-color: var(--accent-line);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-}
-
-.goal-bar[data-status='active'] .goal-bar__inner:not([data-editing='true']) {
-  animation: goal-bar-run-breathe 1.6s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .goal-bar[data-status='active'] .goal-bar__inner:not([data-editing='true']) {
-    animation: none;
-    border-color: var(--accent-line);
-    box-shadow: 0 0 0 1px var(--accent-soft);
-  }
-}

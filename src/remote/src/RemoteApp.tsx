@@ -1,8 +1,8 @@
 import { useEffect } from 'react'
 import { HomeView } from './views/HomeView'
 import { ProjectView } from './views/ProjectView'
-import { ConversationView } from './views/ConversationView'
 import { PairView } from './views/PairView'
+import { lazyView } from './lib/lazy-view'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { Toast } from './components/Toast'
 import { DeviceSheet } from './components/DeviceSheet'
@@ -11,6 +11,11 @@ import { SessionActionsSheet } from './components/SessionActionsSheet'
 import { captureInstallPrompt } from './lib/mobile'
 import { useActivityPolling } from './lib/use-activity'
 import { useAppStore } from './lib/store'
+
+// The transcript's reading engine is its own chunk; see `lib/lazy-view.tsx`.
+const ConversationView = lazyView<{ workspaceId: string; sessionId: string }>(() =>
+  import('./views/ConversationView').then((module) => ({ default: module.ConversationView }))
+)
 
 /**
  * The shell: one route on screen, one sheet at a time, and the state that must

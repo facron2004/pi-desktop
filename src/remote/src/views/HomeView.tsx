@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { RefObject, TouchEvent as ReactTouchEvent } from 'react'
-import { ChevronRight, Folder, Search, Settings2, Smartphone, X } from 'lucide-react'
+import { Folder, Search, Settings2, Smartphone, X } from 'lucide-react'
 import type { RemoteSession, RemoteWorkspace } from '@shared/types'
-import { AppBar } from '../components/AppBar'
 import { SessionRow } from '../components/SessionRow'
 import { isStandalone } from '../lib/mobile'
 import { isSessionUnread, recentSessions, runningRows, sessionTitle, useAppStore } from '../lib/store'
+import type { RemoteActivityRun } from '@shared/types'
 
 /* ------------------------------------------------------------------ *
  * Pull to refresh
@@ -137,8 +137,8 @@ export function usePullToRefresh(
  * ------------------------------------------------------------------ */
 
 /** A run in flight is either working or blocked on the reader. */
-function runningStateLabel(run: { waitingForDesktop: boolean }): string {
-  return run.waitingForDesktop ? '等待你的回答' : '运行中'
+function runningStateLabel(run: RemoteActivityRun): string {
+  return run.waitingForDesktop ? '等待你的回答' : '正在运行'
 }
 
 function matchesQuery(workspace: RemoteWorkspace, session: RemoteSession, needle: string): boolean {
@@ -153,13 +153,16 @@ function matchesQuery(workspace: RemoteWorkspace, session: RemoteSession, needle
  * Where a phone starts: what is running, what happened last, and which projects
  * exist.
  *
- * The two bands above the projects answer different questions and must not be
- * merged: a running row is a live process the reader may need to answer, while a
- * recent row is history. Search is local on purpose — the whole list is already
- * on the device, so typing must not spend a request or a radio wake-up.
+ * The running band and the recent list answer different questions and must not
+ * be merged: a running row is a live process the reader may need to answer,
+ * while a recent row is history. They also must not repeat the same
+ * conversation — a session already shown as running is not shown again below
+ * it. Search is local on purpose: the whole list is already on the device, so
+ * typing must not spend a request or a radio wake-up.
  */
 export function HomeView(): React.JSX.Element {
   const serverInfo = useAppStore((state) => state.serverInfo)
+  const connection = useAppStore((state) => state.connection)
   const workspaces = useAppStore((state) => state.workspaces)
   const workspacesLoading = useAppStore((state) => state.workspacesLoading)
   const workspacesError = useAppStore((state) => state.workspacesError)
@@ -189,7 +192,15 @@ export function HomeView(): React.JSX.Element {
   const needle = query.trim().toLowerCase()
   const searching = needle.length > 0
   const running = useMemo(() => runningRows(activity), [activity])
-  const recent = useMemo(() => recentSessions(workspaces, sessions), [workspaces, sessions])
+  // A conversation that is already in the running band is not repeated below it.
+  const runningKeys = useMemo(
+    () => new Set(running.map((run) => `${run.workspaceId}/${run.sessionId}`)),
+    [running]
+  )
+  const recent = useMemo(
+    () => recentSessions(workspaces, sessions, runningKeys),
+    [workspaces, sessions, runningKeys]
+  )
   const allSessions = useMemo(() => {
     const rows: { workspace: RemoteWorkspace; session: RemoteSession }[] = []
     for (const workspace of workspaces) {
@@ -202,6 +213,10 @@ export function HomeView(): React.JSX.Element {
     () => (searching ? allSessions.filter((row) => matchesQuery(row.workspace, row.session, needle)) : []),
     [allSessions, needle, searching]
   )
+  const projectMatches = useMemo(
+    () => (searching ? workspaces.filter((workspace) => workspace.name.toLowerCase().includes(needle)) : []),
+    [workspaces, needle, searching]
+  )
 
   const workspaceName = (workspaceId: string): string =>
     workspaces.find((workspace) => workspace.id === workspaceId)?.name ?? '项目'
@@ -209,24 +224,35 @@ export function HomeView(): React.JSX.Element {
     activity?.runs.find((run) => run.workspaceId === workspaceId && run.sessionId === sessionId)
   const showInstall = !installHintDismissed && !isStandalone() && route.view === 'home'
   const firstLoad = workspacesLoading && workspaces.length === 0
+  const online = connection === 'online'
 
   return (
     <>
-      <AppBar
-        title="Pi Desktop"
-        subtitle={serverInfo ? `${serverInfo.device?.name ?? '手机'} · v${serverInfo.version}` : undefined}
-        actions={
-          <button
-            type="button"
-            className="m-bar__icon"
-            data-device-button
-            aria-label="设备与连接"
-            onClick={() => openSheet('device')}
-          >
-            <Settings2 size={20} aria-hidden="true" />
-          </button>
-        }
-      />
+      <header className="m-home__head">
+        <div className="m-home__brand">
+          <span className="m-home__mark" aria-hidden="true">Pi</span>
+          <div className="m-home__brand-text">
+            <h1>Pi Desktop</h1>
+            <p>
+              <span className={`m-dot ${online ? 'm-dot--ok' : 'm-dot--danger'}`} aria-hidden="true" />
+              {serverInfo
+                ? `${serverInfo.device?.name ?? '手机'} · v${serverInfo.version}`
+                : online
+                  ? '已连接'
+                  : '离线'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="m-home__device"
+          data-device-button
+          aria-label="设备与连接"
+          onClick={() => openSheet('device')}
+        >
+          <Settings2 size={19} aria-hidden="true" />
+        </button>
+      </header>
 
       <div className="m-home__search">
         <div className="m-home__field">
@@ -266,57 +292,61 @@ export function HomeView(): React.JSX.Element {
           </div>
         ) : null}
 
-        {showInstall && !searching ? (
-          <div className="m-home__install" data-install-card>
-            <Smartphone size={18} aria-hidden="true" className="m-home__install-icon" />
-            <p className="m-home__install-text">把 Pi 装到主屏幕，打开即用</p>
-            <button
-              type="button"
-              className="m-home__install-action"
-              data-install-action
-              onClick={() => openSheet('install')}
-            >
-              安装
-            </button>
-            <button
-              type="button"
-              className="m-home__install-close"
-              aria-label="关闭安装提示"
-              onClick={dismissInstallHint}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-        ) : null}
-
         {searching ? (
-          <section className="m-section">
-            <h2 className="m-section__head">
-              搜索结果
-              <span className="m-section__count">{matches.length}</span>
-            </h2>
-            {matches.length > 0 ? (
-              <div className="m-list">
-                {matches.map(({ workspace, session }) => {
-                  const run = runFor(workspace.id, session.id)
-                  return (
-                    <SessionRow
-                      key={`${workspace.id}/${session.id}`}
-                      workspace={workspace}
-                      session={session}
-                      showWorkspace
-                      running={run?.isRunning}
-                      waitingForDesktop={run?.waitingForDesktop}
-                      unread={isSessionUnread(session, seenAt, workspace.id)}
-                      onOpen={() => openConversation(workspace.id, session.id)}
-                    />
-                  )
-                })}
-              </div>
-            ) : (
-              <p className="m-list__state">没有匹配的对话</p>
-            )}
-          </section>
+          <>
+            {projectMatches.length > 0 ? (
+              <section className="m-section">
+                <h2 className="m-section__head">项目</h2>
+                <div className="m-list">
+                  {projectMatches.map((workspace) => (
+                    <button
+                      key={workspace.id}
+                      type="button"
+                      className="m-row m-project-row"
+                      onClick={() => openProject(workspace.id)}
+                    >
+                      <span className="m-row__lead" aria-hidden="true">
+                        {workspace.icon || <Folder size={16} />}
+                      </span>
+                      <span className="m-row__body">
+                        <span className="m-row__title">{workspace.name}</span>
+                        <span className="m-row__meta">
+                          <span>{sessions[workspace.id]?.length ?? 0} 个对话</span>
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+            <section className="m-section">
+              <h2 className="m-section__head">
+                对话
+                <span className="m-section__count">{matches.length}</span>
+              </h2>
+              {matches.length > 0 ? (
+                <div className="m-list">
+                  {matches.map(({ workspace, session }) => {
+                    const run = runFor(workspace.id, session.id)
+                    return (
+                      <SessionRow
+                        key={`${workspace.id}/${session.id}`}
+                        workspace={workspace}
+                        session={session}
+                        showWorkspace
+                        running={run?.isRunning}
+                        waitingForDesktop={run?.waitingForDesktop}
+                        unread={isSessionUnread(session, seenAt, workspace.id)}
+                        onOpen={() => openConversation(workspace.id, session.id)}
+                      />
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="m-list__state">没有匹配的对话</p>
+              )}
+            </section>
+          </>
         ) : workspacesError ? (
           <div className="m-list__state" role="alert">
             <p className="m-list__state-title">无法加载项目</p>
@@ -338,38 +368,63 @@ export function HomeView(): React.JSX.Element {
           </div>
         ) : (
           <>
+            {showInstall ? (
+              <div className="m-home__install" data-install-card>
+                <Smartphone size={17} aria-hidden="true" className="m-home__install-icon" />
+                <p className="m-home__install-text">把 Pi 装到主屏幕，打开即用</p>
+                <button
+                  type="button"
+                  className="m-home__install-action"
+                  data-install-action
+                  onClick={() => openSheet('install')}
+                >
+                  安装
+                </button>
+                <button
+                  type="button"
+                  className="m-home__install-close"
+                  aria-label="关闭安装提示"
+                  onClick={dismissInstallHint}
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+
             {running.length > 0 ? (
               <section className="m-section">
                 <h2 className="m-section__head">
                   正在运行
                   <span className="m-section__count">{running.length}</span>
                 </h2>
-                <div className="m-list">
+                <div className="m-run-list">
                   {running.map((run) => (
                     <button
                       key={`${run.workspaceId}/${run.sessionId}`}
                       type="button"
-                      className="m-row m-run-row"
+                      className="m-run-row"
                       data-activity-run={`${run.workspaceId}/${run.sessionId}`}
+                      data-waiting={run.waitingForDesktop ? 'true' : 'false'}
                       onClick={() => openConversation(run.workspaceId, run.sessionId)}
                     >
-                      <span className="m-row__lead">
+                      <span className="m-run-row__top">
                         <span
-                          className={run.waitingForDesktop ? 'm-dot m-rowmark' : 'm-dot m-dot--live'}
+                          className={run.waitingForDesktop ? 'm-dot m-dot--wait' : 'm-dot m-dot--live'}
                           aria-hidden="true"
                         />
-                      </span>
-                      <span className="m-row__body">
-                        <span className="m-row__title">{run.name || run.preview || '对话'}</span>
-                        <span className="m-row__meta">
-                          <span>{workspaceName(run.workspaceId)}</span>
-                        </span>
-                      </span>
-                      <span className="m-row__marks">
-                        <span className={run.waitingForDesktop ? 'm-row__state m-row__state--wait' : 'm-row__state m-row__state--live'}>
+                        <span
+                          className={
+                            run.waitingForDesktop
+                              ? 'm-run-row__state m-run-row__state--wait'
+                              : 'm-run-row__state m-run-row__state--live'
+                          }
+                        >
                           {runningStateLabel(run)}
                         </span>
+                        <span className="m-run-row__time">{workspaceName(run.workspaceId)}</span>
                       </span>
+                      <span className="m-run-row__title">{run.name || run.preview || '对话'}</span>
+                      {run.preview ? <span className="m-run-row__line">{run.preview}</span> : null}
                     </button>
                   ))}
                 </div>
@@ -435,7 +490,7 @@ export function HomeView(): React.JSX.Element {
                           ) : null}
                         </span>
                       </span>
-                      <ChevronRight size={16} className="m-row__chevron" aria-hidden="true" />
+                      <span className="m-row__chevron" aria-hidden="true">›</span>
                     </button>
                   )
                 })}

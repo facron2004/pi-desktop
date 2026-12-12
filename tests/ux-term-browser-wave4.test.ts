@@ -101,6 +101,7 @@ test('TerminalPanel syncs presets/tone/fontScale, registers URL link provider, a
   assert.match(tsx, /openResolvedUrl\(uri\)/)
   assert.match(tsx, /disabled=\{exited !== null \|\| error !== null\}/)
   assert.match(tsx, /className="terminal__overlay terminal__overlay--exited"/)
+  assert.match(tsx, /starting && !error && exited === null[\s\S]{0,180}?t\('Starting the terminal…'\)/)
   assert.match(css, /\.terminal__overlay--exited\s*\{[\s\S]*?inset:\s*auto 0 0 0;[\s\S]*?flex-direction:\s*row;/)
 })
 
@@ -300,6 +301,14 @@ test('IPC routes HTML exports to shell.openPath, permits workspace images while 
     assert.ok(Array.isArray(lastOpenDialogOptions?.filters) && lastOpenDialogOptions.filters.length === 1)
     assert.equal(picked.length, 1)
     assert.equal(picked[0]?.kind, 'image')
+
+    // 4b. the Pi CLI picker asks for one file, names the launcher shapes it
+    // accepts, and hands back the chosen absolute path for the settings row.
+    assert.equal(await anyIpc._invoke('dialog:pickPiCli', {}, wsA), pngA)
+    assert.deepEqual(lastOpenDialogOptions?.properties, ['openFile'])
+    assert.equal(lastOpenDialogOptions?.filters?.[0]?.name, 'Pi CLI')
+    assert.ok(lastOpenDialogOptions?.filters?.[0]?.extensions?.includes('cmd'))
+    assert.ok(lastOpenDialogOptions?.filters?.[0]?.extensions?.includes('js'))
 
     // 5. workspaces:remove stops processes for every unique folder in workspace.folders
     await anyIpc._invoke('workspaces:remove', {}, 'ws-b')

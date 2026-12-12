@@ -40,9 +40,9 @@ test('a started conversation and an opening one are different questions', () => 
 
 test('a new chat carries no conversation info: the task rail waits for its first item', () => {
   // The rail answers the conversation on screen (environment, background work,
-  // progress, deliverables, project checks). A chat with nothing sent has no
-  // conversation to answer, so neither the rail, its title-bar door nor the
-  // palette action exists yet — a registered project is not a conversation.
+  // progress, deliverables). A chat with nothing sent has no conversation to
+  // answer, so neither the rail, its title-bar door nor the palette action
+  // exists yet — a registered project is not a conversation.
   // Widening the gate to `hasItems || hasRegisteredProject` put "this
   // conversation has no checklist yet" on the welcome screen.
   assert.doesNotMatch(

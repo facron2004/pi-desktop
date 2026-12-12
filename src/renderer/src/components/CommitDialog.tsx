@@ -16,11 +16,9 @@ import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useNow } from '../hooks/useNow'
 import { BranchMark } from './BranchMark'
-import { ProjectChecks } from './ProjectChecks'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { errorTextOr } from '../lib/ipc-error'
-import { samePath } from '../lib/path'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import '../styles/commit-history.css'
 
@@ -152,13 +150,6 @@ export function CommitDialog({
 }) {
   const [expectedRoot] = useState(() => useAppStore.getState().workspace?.path ?? '')
   const git = useAppStore((state) => state.workspace?.path === expectedRoot ? state.git : undefined)
-  const checksWorkspace = useAppStore((state) => {
-    const active = state.workspace
-    if (!active || active.path !== expectedRoot) return undefined
-    return state.settings.workspaces.find(project =>
-      project.id === active.id && samePath(project.path, expectedRoot) && Boolean(project.checks?.length)
-    )
-  })
   const commitChanges = useAppStore((state) => state.commitChanges)
   const pushGit = useAppStore((state) => state.pushGit)
   const refreshGit = useAppStore((state) => state.refreshGit)
@@ -480,7 +471,11 @@ export function CommitDialog({
             </p>
           ) : null}
 
-          {!pendingPush && !git?.isRepo ? (
+          {!pendingPush && !git ? (
+            <p className="commit__empty" role="status">{t('Reading Git status')}</p>
+          ) : null}
+
+          {!pendingPush && git && !git.isRepo ? (
             <p className="commit__empty">{t('This folder is not a git repository.')}</p>
           ) : null}
 
@@ -610,15 +605,6 @@ export function CommitDialog({
 
           {error ? <p className="commit__error" role="alert">{t(error)}</p> : null}
           {branchChanged ? <p className="commit__error" role="alert">{t('Switch back to the original branch to retry the push.')}</p> : null}
-
-          {!pendingPush && git?.isRepo && checksWorkspace ? (
-            <section className="commit__project-checks" aria-labelledby="commit-project-checks-title">
-              <h3 id="commit-project-checks-title">{t('Project checks')}</h3>
-              <p>{t('Checks run against the working tree, including unstaged changes.')}</p>
-              <ProjectChecks key={`${checksWorkspace.id}:${checksWorkspace.path}`} workspace={checksWorkspace}
-                allowConfigure={false} onAddedToComposer={requestClose} />
-            </section>
-          ) : null}
 
           {!pendingPush && git?.isRepo ? (
             <section

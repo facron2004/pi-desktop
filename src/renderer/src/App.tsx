@@ -177,8 +177,8 @@ export default function App() {
   const bootstrap = useAppStore((state) => state.bootstrap)
   const info = useAppStore((state) => state.info)
   // The task rail answers the conversation on screen (environment, background
-  // work, progress, deliverables, project checks), so it exists only once that
-  // conversation has an item. A new chat is the welcome page with no rail: a
+  // work, progress, deliverables), so it exists only once that conversation has
+  // an item. A new chat is the welcome page with no rail: a
   // registered project is not a conversation, and it must not paint "this
   // conversation has no checklist yet" where no conversation exists. The same
   // `hasItems` gates the rail, its title-bar door and the palette action.

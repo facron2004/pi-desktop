@@ -16,17 +16,17 @@ body {
 }
 
 body {
-  background: #14161a;
-  color: #e8e9ec;
+  background: #0f1012;
+  color: #ececee;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", system-ui, sans-serif;
+    "Noto Sans SC", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 @media (prefers-color-scheme: light) {
   body {
-    background: #f7f7f9;
-    color: #1b1d21;
+    background: #fbfbf9;
+    color: #191a1c;
   }
 }
 

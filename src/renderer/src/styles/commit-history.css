@@ -312,29 +312,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-faint);
 }
 
-.commit__project-checks {
-  display: grid;
-  gap: var(--sp-1);
-  padding: var(--sp-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-}
-
-.commit__project-checks h3,
-.commit__project-checks p {
-  margin: 0;
-  font-size: var(--text-xs);
-}
-
-.commit__project-checks p {
-  color: var(--text-secondary);
-}
-
-.commit__project-checks .project-checks__list {
-  max-block-size: min(240px, 32vh);
-  overflow: auto;
-}
-
 /* The change graph: history as a table, drawn with branch lanes.
  *
  * The dialog is a master-detail: the table scrolls inside its frame, the

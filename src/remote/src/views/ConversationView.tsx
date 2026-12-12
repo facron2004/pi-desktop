@@ -4,8 +4,10 @@ import type { ThreadItem } from '@renderer/lib/thread'
 import { AppBar } from '../components/AppBar'
 import { Composer } from '../components/Composer'
 import { DialogCard } from '../components/DialogCard'
-import { MessageItem, RoundBreakRow } from '../components/message/MessageItem'
+import { MessageItem, PendingUserRow, RoundBreakRow } from '../components/message/MessageItem'
+import { formatDuration } from '../lib/format'
 import { conversationKey, sessionTitle, useAppStore } from '../lib/store'
+import { useStableRows } from '../lib/stable-rows'
 import { toolIdKey, toolIdSet } from '../lib/tool-ids'
 import { REMOTE_PAGE_TURNS, visibleStart } from '../lib/transcript-window'
 import { useConversationStream } from '../lib/use-conversation'
@@ -20,36 +22,112 @@ const EMPTY_ITEMS: ThreadItem[] = []
 /**
  * The conversation, read like a page and answered from a box at the bottom.
  *
- * Scrolling follows the stream only while the reader is at the bottom: reading
- * back through a long answer must not be yanked away by the next token. The
- * jump control is the way back, and it disappears against the composer.
+ * The shell is split into three subscribers on purpose. The bar follows the
+ * session's name and the run's phase; the transcript follows the items; the
+ * dock follows the draft and the controls. Typing therefore re-renders the
+ * composer alone, and a streamed token re-renders the transcript alone — the
+ * two used to be one component, so every keystroke walked the whole transcript
+ * and every frame rebuilt the composer.
  */
 export function ConversationView({ workspaceId, sessionId }: ConversationViewProps) {
   const key = conversationKey(workspaceId, sessionId)
-  const conversation = useAppStore((state) => state.conversations[key])
-  const draft = useAppStore((state) => state.drafts[key] ?? '')
-  const sessions = useAppStore((state) => state.sessions[workspaceId])
-  const activity = useAppStore((state) => state.activity)
-  const workspaces = useAppStore((state) => state.workspaces)
+  const session = useAppStore((state) =>
+    state.sessions[workspaceId]?.find((entry) => entry.id === sessionId)
+  )
+  const workspace = useAppStore((state) => state.workspaces.find((entry) => entry.id === workspaceId))
+  const activityRun = useAppStore((state) =>
+    state.activity?.runs.find((run) => run.workspaceId === workspaceId && run.sessionId === sessionId)
+  )
+  const liveRunning = useAppStore((state) => state.conversations[key]?.running === true)
+  const stopping = useAppStore((state) => state.conversations[key]?.stopping === true)
+  const loading = useAppStore((state) => state.conversations[key]?.loading === true)
+  const stream = useAppStore((state) => state.conversations[key]?.stream ?? 'idle')
   const goBack = useAppStore((state) => state.goBack)
   const openSheet = useAppStore((state) => state.openSheet)
-  const setDraft = useAppStore((state) => state.setDraft)
-  const sendMessage = useAppStore((state) => state.sendMessage)
   const stopRun = useAppStore((state) => state.stopRun)
-  const answerDialog = useAppStore((state) => state.answerDialog)
+
+  useConversationStream(workspaceId, sessionId)
+
+  const title = session ? sessionTitle(session) : activityRun?.name || activityRun?.preview || '对话'
+  const running = liveRunning || activityRun?.isRunning === true
+  const statusText = running
+    ? '正在运行'
+    : stream === 'offline'
+      ? '离线'
+      : stream === 'retrying'
+        ? '重连中'
+        : loading
+          ? '加载中'
+          : '已完成'
+
+  return (
+    <>
+      <AppBar
+        title={title}
+        subtitle={workspace ? `${workspace.name} · ${statusText}` : statusText}
+        onBack={goBack}
+        compact
+        actions={
+          <>
+            {running ? (
+              <button
+                type="button"
+                className="m-bar__icon m-bar__icon--stop"
+                data-stop-header
+                aria-label={stopping ? '正在停止…' : '停止运行'}
+                aria-busy={stopping || undefined}
+                disabled={stopping}
+                onClick={() => void stopRun(workspaceId, sessionId)}
+              >
+                {stopping ? (
+                  <span className="m-spinner" />
+                ) : (
+                  <Square size={13} fill="currentColor" strokeWidth={0} />
+                )}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="m-bar__icon"
+              data-conversation-menu
+              aria-label="对话操作"
+              onClick={() => openSheet('session-actions')}
+            >
+              <MoreHorizontal size={20} />
+            </button>
+          </>
+        }
+      />
+
+      <Transcript key={key} workspaceId={workspaceId} sessionId={sessionId} />
+      <ConversationDock workspaceId={workspaceId} sessionId={sessionId} running={running} />
+    </>
+  )
+}
+
+/* ------------------------------------------------------------------ *
+ * The reading column
+ * ------------------------------------------------------------------ */
+
+/**
+ * The transcript owns its scroll position, its page window and nothing else.
+ *
+ * Only the items are a store subscription here, so the row list re-renders when
+ * the conversation changes and not when the reader types. `useStableRows`
+ * hands back the element each unchanged row already had, which turns a
+ * streamed frame into one row's work.
+ */
+function Transcript({ workspaceId, sessionId }: ConversationViewProps) {
+  const key = conversationKey(workspaceId, sessionId)
+  const items = useAppStore((state) => state.conversations[key]?.items ?? EMPTY_ITEMS)
+  const loading = useAppStore((state) => state.conversations[key]?.loading === true)
+  const truncated = useAppStore((state) => state.conversations[key]?.truncated === true)
+  const error = useAppStore((state) => state.conversations[key]?.error ?? '')
+  const pendingUser = useAppStore((state) => state.conversations[key]?.pendingUser ?? null)
 
   const [atBottom, setAtBottom] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
-
-  useConversationStream(workspaceId, sessionId)
-
-  const items = conversation?.items ?? EMPTY_ITEMS
-  const session = sessions?.find((entry) => entry.id === sessionId)
-  const run = activity?.runs.find((entry) => entry.workspaceId === workspaceId && entry.sessionId === sessionId)
-  const title = session ? sessionTitle(session) : run?.name || run?.preview || '对话'
-  const workspace = workspaces.find((entry) => entry.id === workspaceId)
-  const running = conversation?.running ?? run?.isRunning ?? false
 
   // The rows memoize on this set: it must keep its identity while a text block
   // grows, or every row re-renders on every frame of a streaming answer.
@@ -98,7 +176,7 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
     const element = scrollRef.current
     if (!element || !stick.current) return
     element.scrollTop = element.scrollHeight
-  }, [items, conversation?.loading])
+  }, [items, loading, pendingUser])
 
   useEffect(() => {
     // A new conversation starts at its bottom and fresh page window, whatever
@@ -117,36 +195,21 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
   }
 
-  const statusText = running
-    ? '正在运行'
-    : conversation?.stream === 'offline'
-      ? '离线'
-      : conversation?.stream === 'retrying'
-        ? '重连中'
-        : conversation?.loading
-          ? '加载中'
-          : '已完成'
+  // A row's element is reused while its item (and, for an assistant row, the
+  // tool-id set) is unchanged.
+  const rows = useStableRows(
+    visibleItems,
+    (item) => (item.kind === 'assistant' ? toolIds : null),
+    (item) =>
+      item.kind === 'roundBreak' ? (
+        <RoundBreakRow key={item.id} />
+      ) : (
+        <MessageItem key={item.id} item={item} toolIds={toolIds} />
+      )
+  )
 
   return (
     <>
-      <AppBar
-        title={title}
-        subtitle={workspace ? `${workspace.name} · ${statusText}` : statusText}
-        onBack={goBack}
-        compact
-        actions={
-          <button
-            type="button"
-            className="m-bar__icon"
-            data-conversation-menu
-            aria-label="对话操作"
-            onClick={() => openSheet('session-actions')}
-          >
-            <MoreHorizontal size={20} />
-          </button>
-        }
-      />
-
       <div
         className="m-conv__scroll"
         data-conv-scroll
@@ -159,17 +222,17 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
           setAtBottom((current) => (current === next ? current : next))
         }}
       >
-        {conversation?.truncated ? (
+        {truncated ? (
           <p className="m-conv__note">已省略较早的对话记录（服务端只保留最近的 100 条）</p>
         ) : null}
 
-        {conversation?.loading && items.length === 0 ? (
+        {loading && items.length === 0 ? (
           <div className="m-conv__skeleton" aria-label="正在加载对话">
             <span /><span /><span />
           </div>
         ) : null}
 
-        {!conversation?.loading && items.length === 0 && !conversation?.error ? (
+        {!loading && items.length === 0 && !error ? (
           <div className="m-conv__empty">
             <p>这个对话还没有内容。</p>
             <p className="m-conv__hint">在下面输入第一条消息。</p>
@@ -182,63 +245,118 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
           </button>
         ) : null}
 
-        {visibleItems.map((item) =>
-          item.kind === 'roundBreak' ? (
-            <RoundBreakRow key={item.id} />
-          ) : (
-            <MessageItem key={item.id} item={item} toolIds={toolIds} />
-          )
-        )}
+        {rows}
 
-        {running ? (
-          <div className="m-conv__running" data-running>
-            <span className="m-dot m-dot--live" aria-hidden="true" />
-            <span>
-              {conversation?.dialog
-                ? conversation.answeringDialog
-                  ? '正在发送回答…'
-                  : '等待你的回答'
-                : 'Pi 正在工作'}
-            </span>
+        {pendingUser ? <PendingUserRow text={pendingUser.text} /> : null}
+
+        <RunStatus workspaceId={workspaceId} sessionId={sessionId} />
+
+        {error ? (
+          <div className="m-conv__error" role="alert">
+            <strong>出错</strong>
+            {error}
           </div>
         ) : null}
-
-        {conversation?.error ? <div className="m-conv__error" role="alert">{conversation.error}</div> : null}
       </div>
 
       {!atBottom ? (
         <button type="button" className="m-conv__jump" onClick={jumpToBottom} aria-label="回到最新">
-          <ArrowDown size={16} />
+          <ArrowDown size={15} />
           回到最新
         </button>
       ) : null}
+    </>
+  )
+}
 
-      {conversation?.dialog ? (
+/* ------------------------------------------------------------------ *
+ * The live row
+ * ------------------------------------------------------------------ */
+
+/** A one-second tick that exists only while something is running. */
+function useElapsed(startedAt: number): string {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!startedAt) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1_000)
+    return () => clearInterval(timer)
+  }, [startedAt])
+  return startedAt ? formatDuration(Math.max(0, now - startedAt)) : ''
+}
+
+/**
+ * The live row at the end of the transcript.
+ *
+ * It is a reading, not a control: Stop is the composer's own button. The row
+ * subscribes by itself, so its one-second clock re-renders the row and not the
+ * transcript it sits under.
+ */
+function RunStatus({ workspaceId, sessionId }: ConversationViewProps) {
+  const key = conversationKey(workspaceId, sessionId)
+  const running = useAppStore((state) => state.conversations[key]?.running === true)
+  const startedAt = useAppStore((state) => state.conversations[key]?.runStartedAt ?? 0)
+  const dialog = useAppStore((state) => state.conversations[key]?.dialog ?? null)
+  const answering = useAppStore((state) => state.conversations[key]?.answeringDialog === true)
+  const elapsed = useElapsed(running ? startedAt : 0)
+
+  if (!running) return null
+  return (
+    <div className="m-conv__running" data-running>
+      <span className="m-dot m-dot--live" aria-hidden="true" />
+      <span>
+        {dialog ? (answering ? '正在发送回答…' : '等待你的回答') : 'Pi 正在工作'}
+      </span>
+      {elapsed ? <span className="m-conv__running-elapsed">{elapsed}</span> : null}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ *
+ * The dock
+ * ------------------------------------------------------------------ */
+
+/**
+ * The box and the question that rests on it.
+ *
+ * This is the only part of the conversation that follows the draft, so a
+ * keystroke costs the composer and not the reading column. The send button is
+ * also Stop while the run is live and the box is empty — one control, in the
+ * place the next tap would have gone.
+ */
+function ConversationDock({
+  workspaceId,
+  sessionId,
+  running
+}: ConversationViewProps & { running: boolean }) {
+  const key = conversationKey(workspaceId, sessionId)
+  const draft = useAppStore((state) => state.drafts[key] ?? '')
+  const sending = useAppStore((state) => state.conversations[key]?.sending === true)
+  const stopping = useAppStore((state) => state.conversations[key]?.stopping === true)
+  const dialog = useAppStore((state) => state.conversations[key]?.dialog ?? null)
+  const answering = useAppStore((state) => state.conversations[key]?.answeringDialog === true)
+  const setDraft = useAppStore((state) => state.setDraft)
+  const sendMessage = useAppStore((state) => state.sendMessage)
+  const stopRun = useAppStore((state) => state.stopRun)
+  const answerDialog = useAppStore((state) => state.answerDialog)
+
+  return (
+    <>
+      {dialog ? (
         <DialogCard
-          dialog={conversation.dialog}
-          busy={Boolean(conversation?.answeringDialog)}
+          dialog={dialog}
+          busy={answering}
           onAnswer={(response) => void answerDialog(workspaceId, sessionId, response)}
         />
       ) : null}
-
-      {running && !conversation?.dialog ? (
-        <button
-          type="button"
-          className="m-conv__stop"
-          data-stop
-          disabled={conversation?.stopping}
-          onClick={() => void stopRun(workspaceId, sessionId)}
-        >
-          <Square size={13} />
-          {conversation?.stopping ? '正在停止…' : '停止运行'}
-        </button>
-      ) : null}
-
       <Composer
         value={draft}
         onChange={(value) => setDraft(key, value)}
         onSend={() => void sendMessage(workspaceId, sessionId, draft)}
-        busy={conversation?.sending}
+        onStop={() => void stopRun(workspaceId, sessionId)}
+        running={running}
+        stopping={stopping}
+        busy={sending}
         placeholder="继续这个对话…"
       />
     </>

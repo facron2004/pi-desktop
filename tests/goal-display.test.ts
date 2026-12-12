@@ -57,9 +57,10 @@ test('the goal bar is a line, not a gray bubble, in every state', () => {
   // gone, and a gray square under the pointer was that card in miniature — the
   // reader asked for it twice.
   for (const [selector, label] of [
-    ['.goal-bar__action:hover', 'the run/edit/delete control'],
+    ['.goal-bar__action:hover', 'the run control'],
     ['.goal-bar__action--icon:hover', 'an icon control'],
-    [".goal-bar__action[data-tone='danger']:hover:not(:disabled)", 'the delete control']
+    [".goal-bar__action[data-tone='danger']:hover:not(:disabled)", 'the delete control'],
+    ['.goal-bar__objective:hover:not(:disabled)', 'the objective, which is its own editor']
   ]) {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const rule = css.match(new RegExp(`${escaped}\\s*\\{[^}]*\\}`))
@@ -69,13 +70,43 @@ test('the goal bar is a line, not a gray bubble, in every state', () => {
 
   // The status the stylesheet keys on is the badge's own value.
   assert.match(bar, /<div className="goal-bar" data-status=\{displayStatus\}/)
-  // Saving a goal runs a command. The button has to say so; a disabled Save
-  // reads as a control that ignored the click.
-  assert.match(bar, /aria-busy=\{pending === 'edit' \|\| undefined\}/)
-  assert.match(bar, /t\(pending === 'edit' \? 'Saving…' : 'Save'\)/)
+  // Saving a goal runs a command. The status word says so, and the field that
+  // started it holds still; a second press has nothing to press.
+  assert.match(bar, /pending === 'edit'[\s\S]{0,40}?'Saving…'/)
   assert.match(bar, /pending === 'pause'[\s\S]{0,80}?'Pausing…'/)
   assert.match(bar, /pending === 'resume'[\s\S]{0,80}?'Resuming…'/)
   assert.match(bar, /pending === 'clear'[\s\S]{0,40}?'Deleting…'/)
+})
+
+test('the objective edits in place, the way the conversation title does', () => {
+  const bar = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/GoalBar.tsx'), 'utf8')
+  const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/goal.css'), 'utf8')
+
+  // The text itself is the door: pressing it turns it into the field. There is
+  // no pencil and no Save/Cancel row — the title has neither, and one gesture
+  // for both editors is the point.
+  assert.match(bar, /className="goal-bar__objective"[\s\S]{0,400}?onClick=\{startEdit\}/)
+  assert.match(bar, /t\('Click to edit'\)/)
+  assert.doesNotMatch(bar, /SquarePen/, 'the pencil was retired with the block editor')
+  assert.doesNotMatch(bar, /data-tone="primary"/, 'the editor carries no Save button')
+  assert.doesNotMatch(bar, /'Enter to save · Shift\+Enter for a new line · Esc to cancel'/)
+
+  // The field takes the objective's place on the same line, and saves the way
+  // the title does: Enter confirms, leaving the field confirms, Escape puts the
+  // text back. Shift+Enter is the one difference a goal needs — a line break.
+  assert.match(bar, /onFocus=\{\(event\) => event\.currentTarget\.select\(\)\}/)
+  assert.match(bar, /onBlur=\{\(\) => void saveEdit\(\)\}/)
+  assert.match(bar, /event\.key === 'Escape'[\s\S]{0,120}?preventDefault\(\)[\s\S]{0,60}?cancelEdit\(\)/)
+  assert.match(bar, /event\.shiftKey/)
+  assert.doesNotMatch(bar, /goal-bar__editor/, 'the block editor below the line is gone')
+
+  // The field is one row that grows with its text, not a 48px box floating
+  // under the bar.
+  const input = css.match(/\.goal-bar__input\s*\{[^}]*\}/)
+  assert.ok(input, 'the goal field keeps its rule')
+  assert.match(input[0], /field-sizing:\s*content/)
+  assert.doesNotMatch(input[0], /min-height:\s*48px/)
+  assert.match(input[0], /resize:\s*none/)
 })
 
 test('a finished goal has no bar: the transcript carries its closing row instead', () => {
@@ -182,34 +213,18 @@ test('a restored goal measures its last round from the transcript', () => {
   )
 })
 
-test('a running goal bar breathes on its edge, and holds still when it should', () => {
+test('a running goal bar holds still: no breathing edge', () => {
   const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/goal.css'), 'utf8')
 
-  // One motion, on the bar's own edge: the hairline pulses toward the accent
-  // line and back, so the bar reads as work in progress without moving a word
-  // of the objective. Text that pulses would read as a blinking error.
-  const breathe = css.match(/@keyframes goal-bar-run-breathe\s*\{[\s\S]*?\n\}/)
-  assert.ok(breathe, 'the running bar must breathe')
-  assert.match(breathe[0], /border-color:\s*var\(--border\)/)
-  assert.match(breathe[0], /border-color:\s*var\(--accent-line\)/)
+  // The edge used to pulse while the round ran. It was motion for its own
+  // sake — the mark, the state word and the ticking clock already say the work
+  // is under way — so the bar keeps its hairline and nothing on this line
+  // animates: no keyframes, no animation declaration, no state-only motion.
+  assert.doesNotMatch(css, /goal-bar-run-breathe/)
+  assert.doesNotMatch(css, /@keyframes/)
+  assert.doesNotMatch(css, /animation:/)
 
-  // It belongs to the running bar alone, at the live dot's own rhythm (1.6s);
-  // an open editor is not a running bar, so the field keeps its surface without
-  // a pulse under the reader's typing.
-  const running = css.match(
-    /\.goal-bar\[data-status='active'\]\s+\.goal-bar__inner:not\(\[data-editing='true'\]\)\s*\{[^}]*\}/
-  )
-  assert.ok(running, 'the pulse belongs to the active bar and not to an open editor')
-  assert.match(running[0], /animation:\s*goal-bar-run-breathe\s+1\.6s\s+ease-in-out\s+infinite/)
-  // One motion, in one place: no second surface picks the same keyframes up.
-  assert.equal(css.match(/animation:\s*goal-bar-run-breathe/g)?.length ?? 0, 1)
-
-  // Reduced motion keeps the accent edge and drops the pulse, the way the live
-  // dot and its halo rest. The bar's own block is the last one in the sheet.
-  const calmAt = css.lastIndexOf('@media (prefers-reduced-motion: reduce)')
-  assert.ok(calmAt >= 0, 'the bar must answer prefers-reduced-motion')
-  const calm = css.slice(calmAt)
-  assert.match(calm, /\.goal-bar\[data-status='active'\]/)
-  assert.match(calm, /animation:\s*none/)
-  assert.match(calm, /border-color:\s*var\(--accent-line\)/)
+  // The live state is still named, by the mark and the status word rather than
+  // by movement.
+  assert.match(css, /\.goal-bar__mark\[data-status='active'\]/)
 })

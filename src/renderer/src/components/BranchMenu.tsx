@@ -32,6 +32,7 @@ export const BranchMenu = memo(function BranchMenu({
 }) {
   const gitChipRef = useRef<HTMLButtonElement>(null)
   const git = useAppStore((state) => state.git)
+  const gitReadAt = useAppStore((state) => state.gitReadAt)
   const workspace = useAppStore((state) => state.workspace)
   const expectedRoot = workspace?.path ?? ''
   const refreshGit = useAppStore((state) => state.refreshGit)
@@ -109,7 +110,17 @@ export const BranchMenu = memo(function BranchMenu({
     )
   }, [data?.worktrees, searchQuery])
 
-  if (!git?.isRepo) return null
+  // An unread status is not "there is no repository". The chip stays so the
+  // row does not jump, and it is not a button until a branch exists.
+  if (!git?.isRepo) {
+    if (git || gitReadAt !== 0) return null
+    return (
+      <span className="session-bar__item git-chip" data-pending="true" role="status">
+        <BranchMark size={13} className="git-chip__icon" />
+        <span className="git-chip__branch">{t('Reading Git status')}</span>
+      </span>
+    )
+  }
 
   // The badge reads the diff, not the file count: how many lines the working
   // tree added and removed. A tree of only untracked files has no line counts,

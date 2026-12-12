@@ -111,11 +111,34 @@
   border-radius: var(--r-xs);
 }
 
+/* The row's surface belongs to the whole line. The current branch's diff
+   badge is a sibling of the branch button (two controls, never nested), so a
+   highlight painted on the button alone left the badge outside the pill. The
+   container carries the fill and the row goes transparent while it does. */
 .branch-menu__branch {
   display: flex;
   align-items: center;
   gap: var(--sp-hair);
   min-width: 0;
+  border-radius: var(--r-xs);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+/* The badge is the row's right edge, not a sticker over it. */
+.branch-menu__branch:has(.branch-menu__changes-badge) {
+  padding-right: var(--sp-1);
+}
+
+.branch-menu__branch:hover:has(.branch-menu__row:not(:disabled)),
+.branch-menu__branch:has(.branch-menu__row[data-current='true']),
+.branch-menu__branch:has(.branch-menu__row[data-highlighted='true']) {
+  background: var(--bg-hover);
+}
+
+.branch-menu__branch .branch-menu__row:hover:not(:disabled),
+.branch-menu__branch .branch-menu__row[data-current='true'],
+.branch-menu__branch .branch-menu__row[data-highlighted='true'] {
+  background: transparent;
 }
 
 .branch-menu__branch .branch-menu__row {

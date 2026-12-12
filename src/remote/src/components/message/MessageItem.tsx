@@ -2,11 +2,10 @@
  * One row of the transcript.
  *
  * The phone shows the same projection the desktop does (`ThreadItem`), but a
- * narrow column changes what a row is allowed to say. A tool call is a row with
- * an icon, a verb, an object and a state — the arguments and the output stay
- * behind a caret, and a long output is paged by lines rather than mounted whole.
- * Nothing here invents state: `proposed` means "not run", and a finished tool
- * stays finished.
+ * narrow column changes what a row is allowed to say. A tool call is a compact
+ * row — icon, verb, object, state, duration — and its arguments and output stay
+ * behind a caret, paged by lines rather than mounted whole. Nothing here
+ * invents state: `proposed` means "not run", and a finished tool stays finished.
  */
 import { memo, useState } from 'react'
 import {
@@ -102,7 +101,7 @@ const ToolRow = memo(function ToolRow({ item }: { item: ToolItem }) {
         </span>
         <span className="m-tool__state">{remoteToolStatusLabel(item.status)}</span>
         {item.durationMs ? <span className="m-tool__time">{formatDuration(item.durationMs)}</span> : null}
-        <ChevronRight size={15} className={open ? 'm-tool__caret m-tool__caret--open' : 'm-tool__caret'} />
+        <ChevronRight size={15} className={open ? 'm-tool__caret m-tool__caret--open' : 'm-tool__caret'} aria-hidden="true" />
       </button>
       {open ? (
         <div className="m-tool__body">
@@ -117,7 +116,7 @@ const ToolCallChip = memo(function ToolCallChip({ name, argsText }: { name: stri
   return (
     <div className="m-tool m-tool--static" data-tool-row data-status="proposed">
       <span className="m-tool__head">
-        <span className="m-tool__icon m-tool__icon--proposed" aria-hidden="true"><ToolGlyph name={name} /></span>
+        <span className="m-tool__icon m-tool__icon--aborted" aria-hidden="true"><ToolGlyph name={name} /></span>
         <span className="m-tool__title"><strong>{toolLabel(name)}</strong></span>
         <span className="m-tool__state">未执行</span>
       </span>
@@ -133,7 +132,7 @@ function ThinkingRow({ text, streaming }: { text: string; streaming: boolean }) 
       <button type="button" className="m-thinking__head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
         <span className={streaming ? 'm-dot m-dot--live' : 'm-dot'} aria-hidden="true" />
         <span>{streaming ? '正在思考' : '思考过程'}</span>
-        <ChevronRight size={14} className={open ? 'm-tool__caret m-tool__caret--open' : 'm-tool__caret'} />
+        <ChevronRight size={13} className={open ? 'm-tool__caret m-tool__caret--open' : 'm-tool__caret'} aria-hidden="true" />
       </button>
       {open ? <p className="m-thinking__body">{text}</p> : null}
     </div>
@@ -151,7 +150,7 @@ const AssistantRow = memo(function AssistantRow({
     <article className="m-msg m-msg--assistant" data-assistant-message>
       <div className="m-msg__meta">
         <span className="m-msg__mark" aria-hidden="true">›</span>
-        <span>Pi</span>
+        <span className="m-msg__name">Pi</span>
         <time>{formatClock(item.timestamp)}</time>
         {item.model ? <span className="m-msg__model">{item.model}</span> : null}
       </div>
@@ -183,7 +182,7 @@ export const MessageItem = memo(function MessageItem({
   if (item.kind === 'user') {
     return (
       <article className="m-msg m-msg--user" data-user-message>
-        <div className="m-msg__meta"><span>你</span><time>{formatClock(item.timestamp)}</time></div>
+        <div className="m-msg__meta"><span className="m-msg__name">你</span><time>{formatClock(item.timestamp)}</time></div>
         <div className="m-msg__body">{item.text}</div>
         {item.images.length > 0 ? <div className="m-msg__image">{item.images.length} 张图片（手机上不显示）</div> : null}
       </article>
@@ -191,18 +190,7 @@ export const MessageItem = memo(function MessageItem({
   }
   if (item.kind === 'assistant') return <AssistantRow item={item} toolIds={toolIds} />
   if (item.kind === 'tool') return <ToolRow item={item} />
-  if (item.kind === 'bash') {
-    return (
-      <div className="m-tool" data-tool-row data-status={item.exitCode ? 'error' : 'ok'}>
-        <div className="m-tool__head">
-          <span className="m-tool__icon" aria-hidden="true"><Terminal size={15} /></span>
-          <span className="m-tool__title"><strong>命令</strong><span className="m-tool__object">{item.command}</span></span>
-          {item.exitCode !== undefined && item.exitCode !== 0 ? <span className="m-tool__state">退出 {item.exitCode}</span> : null}
-        </div>
-        {item.output ? <pre className="m-tool__output">{item.output.slice(0, 2_000)}</pre> : null}
-      </div>
-    )
-  }
+  if (item.kind === 'bash') return <BashRow item={item} />
   if (item.kind === 'notice') {
     const glyph =
       item.level === 'error' ? <CircleAlert size={14} /> : item.level === 'warn' ? <AlertTriangle size={14} /> : item.level === 'success' ? <Check size={14} /> : <Info size={14} />
@@ -215,6 +203,42 @@ export const MessageItem = memo(function MessageItem({
   }
   return null
 })
+
+/** A command row: the command, its outcome, and the output behind a caret. */
+function BashRow({ item }: { item: Extract<ThreadItem, { kind: 'bash' }> }) {
+  const [open, setOpen] = useState(false)
+  const failed = item.exitCode !== undefined && item.exitCode !== 0
+  return (
+    <div className="m-tool" data-tool-row data-status={failed ? 'error' : 'ok'}>
+      <button type="button" className="m-tool__head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+        <span className={`m-tool__icon ${failed ? 'm-tool__icon--error' : 'm-tool__icon--ok'}`} aria-hidden="true">
+          <Terminal size={15} />
+        </span>
+        <span className="m-tool__title">
+          <strong>命令</strong>
+          <span className="m-tool__object">{item.command}</span>
+        </span>
+        {failed ? <span className="m-tool__state">退出 {item.exitCode}</span> : null}
+        <ChevronRight size={15} className={open ? 'm-tool__caret m-tool__caret--open' : 'm-tool__caret'} aria-hidden="true" />
+      </button>
+      {open ? (
+        <div className="m-tool__body">
+          <PagedText text={item.output ?? ''} empty="没有输出。" />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** The reader's prompt, painted before the stream has echoed it back. */
+export function PendingUserRow({ text }: { text: string }) {
+  return (
+    <article className="m-msg m-msg--user m-msg--pending" data-user-message data-pending>
+      <div className="m-msg__meta"><span className="m-msg__name">你</span></div>
+      <div className="m-msg__body">{text}</div>
+    </article>
+  )
+}
 
 /** A thin divider: Pi continued in the same conversation without the reader. */
 export function RoundBreakRow() {

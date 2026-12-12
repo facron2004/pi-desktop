@@ -121,13 +121,12 @@
 
 .m-sheet__action--primary {
   border-color: transparent;
-  background: var(--m-accent);
-  color: var(--m-accent-ink);
+  background: var(--m-primary);
+  color: var(--m-primary-ink);
   font-weight: 600;
 }
 
 .m-sheet__action--primary:active:not(:disabled) {
-  background: var(--m-accent);
   opacity: 0.86;
 }
 
@@ -141,7 +140,7 @@
 .m-sheet__confirm-danger {
   border-color: var(--m-danger);
   background: var(--m-danger);
-  color: var(--m-bg);
+  color: var(--m-danger-ink);
   font-weight: 600;
 }
 

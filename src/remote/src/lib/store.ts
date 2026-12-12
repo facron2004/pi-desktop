@@ -36,6 +36,13 @@ export type StreamPhase = 'idle' | 'connecting' | 'live' | 'retrying' | 'offline
 export interface ConversationState {
   items: ThreadItem[]
   running: boolean
+  /** When the live run started, for the status row's clock; 0 when idle. */
+  runStartedAt: number
+  /**
+   * The prompt the reader just sent, shown at once instead of waiting for the
+   * stream to echo it back. Cleared by the echo, a snapshot, or a timeout.
+   */
+  pendingUser: { text: string; at: number } | null
   dialog: RemoteDialogRequest | null
   truncated: boolean
   loading: boolean
@@ -74,6 +81,8 @@ function emptyConversation(): ConversationState {
   return {
     items: [],
     running: false,
+    runStartedAt: 0,
+    pendingUser: null,
     dialog: null,
     truncated: false,
     loading: false,
@@ -406,13 +415,20 @@ export const useAppStore = create<AppStore>((set, get) => {
           workspacesLoading: false,
           connection: 'online'
         })
-        seedSeen(
-          value.activity.runs.map((run) => ({
+        // Every conversation the home screen can draw is seeded, not only the
+        // running ones: first sight of a library is not a column of unread
+        // dots. (A server restart moves every `updatedAt`, which is exactly
+        // when this matters.)
+        seedSeen([
+          ...Object.entries(value.sessions).flatMap(([workspaceId, rows]) =>
+            rows.map((row) => ({ workspaceId, sessionId: row.id, updatedAt: row.updatedAt }))
+          ),
+          ...value.activity.runs.map((run) => ({
             workspaceId: run.workspaceId,
             sessionId: run.sessionId,
             updatedAt: run.updatedAt
           }))
-        )
+        ])
       } else if ((home.reason as { status?: number }).status === 404) {
         const list = await Promise.allSettled([api.workspaces(token)])
         if (get().token !== token) return
@@ -549,13 +565,16 @@ export const useAppStore = create<AppStore>((set, get) => {
           workspacesError: '',
           connection: 'online'
         })
-        seedSeen(
-          home.activity.runs.map((run) => ({
+        seedSeen([
+          ...Object.entries(home.sessions).flatMap(([workspaceId, rows]) =>
+            rows.map((row) => ({ workspaceId, sessionId: row.id, updatedAt: row.updatedAt }))
+          ),
+          ...home.activity.runs.map((run) => ({
             workspaceId: run.workspaceId,
             sessionId: run.sessionId,
             updatedAt: run.updatedAt
           }))
-        )
+        ])
         return
       } catch (cause) {
         if ((cause as { status?: number }).status !== 404) {
@@ -653,14 +672,28 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (!token || !trimmed) return
       const key = conversationKey(workspaceId, sessionId)
       get().ensureConversation(key)
-      get().patchConversation(key, { sending: true, error: '' })
+      // The bubble is painted before the request: on a LAN the round trip is
+      // short, but a reader who pressed send should see their words at once.
+      get().patchConversation(key, {
+        sending: true,
+        error: '',
+        pendingUser: { text: trimmed, at: Date.now() }
+      })
+      // A stream that never echoes (a stopped Pi, a lost connection) must not
+      // leave a ghost bubble in the transcript for the rest of the session.
+      const at = Date.now()
+      const timer = setTimeout(() => {
+        const current = get().conversations[key]?.pendingUser
+        if (current?.at === at) get().patchConversation(key, { pendingUser: null })
+      }, 20_000)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
       try {
         await api.message(token, workspaceId, sessionId, trimmed)
         const draft = get().drafts[key] ?? ''
         if (shouldClearSubmittedMessage(draft, text, trimmed)) get().setDraft(key, '')
       } catch (cause) {
         const message = report(cause, '无法发送消息。')
-        get().patchConversation(key, { error: message })
+        get().patchConversation(key, { error: message, pendingUser: null })
       } finally {
         get().patchConversation(key, { sending: false })
       }
@@ -788,11 +821,13 @@ export const useAppStore = create<AppStore>((set, get) => {
 /** The rows the home list shows above the projects. */
 export function recentSessions(
   workspaces: RemoteWorkspace[],
-  sessions: Record<string, RemoteSession[]>
+  sessions: Record<string, RemoteSession[]>,
+  exclude?: ReadonlySet<string>
 ): { workspace: RemoteWorkspace; session: RemoteSession }[] {
   const rows: { workspace: RemoteWorkspace; session: RemoteSession }[] = []
   for (const workspace of workspaces) {
     for (const session of sessions[workspace.id] ?? []) {
+      if (exclude?.has(`${workspace.id}/${session.id}`)) continue
       rows.push({ workspace, session })
     }
   }
@@ -800,8 +835,16 @@ export function recentSessions(
   return rows.slice(0, MAX_RECENT_ROWS)
 }
 
-/** The busy conversations, newest activity first. */
+/**
+ * The busy conversations, the ones blocked on the reader first.
+ *
+ * A question that is stopping an agent matters more than a run that is merely
+ * working, so it takes the top of the band even when it is older.
+ */
 export function runningRows(activity: RemoteActivity | null): RemoteActivity['runs'] {
   if (!activity) return []
-  return [...activity.runs].sort((left, right) => right.updatedAt - left.updatedAt)
+  return [...activity.runs].sort((left, right) => {
+    if (left.waitingForDesktop !== right.waitingForDesktop) return left.waitingForDesktop ? -1 : 1
+    return right.updatedAt - left.updatedAt
+  })
 }

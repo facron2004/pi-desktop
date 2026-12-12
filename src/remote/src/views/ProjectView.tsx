@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import { ArrowUp, RefreshCw } from 'lucide-react'
+import { ArrowUp, MessageSquarePlus, RefreshCw } from 'lucide-react'
 import { AppBar } from '../components/AppBar'
 import { SessionRow } from '../components/SessionRow'
 import { isSessionUnread, useAppStore } from '../lib/store'
@@ -13,11 +13,12 @@ interface ProjectViewProps {
 /**
  * One project's conversations, with the box that starts a new one.
  *
- * The new-conversation composer sits above the list rather than in a dialog:
- * starting a conversation is the reason a phone opens this screen, and a sheet
- * would hide the list it belongs to. Its text is the store's draft under
- * `new/<workspaceId>`, so backing out of the project and returning does not
- * throw away a half-written first message.
+ * The new-conversation box is always open above the list: starting a
+ * conversation is the reason a phone opens this screen, and a two-step "New
+ * chat" button made the one action cost a tap before the keyboard could even
+ * appear. Its text is the store's draft under `new/<workspaceId>`, so backing
+ * out of the project and returning does not throw away a half-written first
+ * message.
  */
 export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Element {
   const workspace = useAppStore((state) => state.workspaces.find((entry) => entry.id === workspaceId))
@@ -37,7 +38,6 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
 
   const draftKey = `new/${workspaceId}`
   const draft = useAppStore((state) => state.drafts[draftKey] ?? '')
-  const [composerOpen, setComposerOpen] = useState(draft.length > 0)
   const [busy, setBusy] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -49,8 +49,11 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
   }, [workspaceId, loadSessions])
 
   useEffect(() => {
-    if (composerOpen) textareaRef.current?.focus()
-  }, [composerOpen])
+    const element = textareaRef.current
+    if (!element) return
+    element.style.height = 'auto'
+    element.style.height = `${Math.min(element.scrollHeight, 132)}px`
+  }, [draft])
 
   const text = draft.trim()
   const canSend = text.length > 0 && !busy
@@ -106,45 +109,39 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
         ) : null}
 
         <div className="m-newchat">
-          {composerOpen ? (
-            <div className="m-newchat__box">
-              <textarea
-                ref={textareaRef}
-                id="remote-newchat"
-                name="newchat"
-                className="m-newchat__input"
-                data-newchat
-                aria-label="新对话的第一条消息"
-                rows={2}
-                value={draft}
-                placeholder="这个项目里要做什么？"
-                onChange={(event) => setDraft(draftKey, event.target.value)}
-                onKeyDown={(event) => {
-                  // A Chinese keyboard's Enter picks a candidate, not a message.
-                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault()
-                    void submit()
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="m-newchat__send"
-                data-send
-                aria-label={busy ? '发送中…' : '发送'}
-                aria-busy={busy || undefined}
-                disabled={!canSend}
-                onClick={() => void submit()}
-              >
-                {busy ? <span className="m-spinner m-spinner--light" /> : <ArrowUp size={18} aria-hidden="true" />}
-              </button>
-            </div>
-          ) : (
-            <button type="button" className="m-newchat__open" onClick={() => setComposerOpen(true)}>
-              新建对话
+          <div className="m-newchat__box">
+            <textarea
+              ref={textareaRef}
+              id="remote-newchat"
+              name="newchat"
+              className="m-newchat__input"
+              data-newchat
+              aria-label="新对话的第一条消息"
+              rows={1}
+              value={draft}
+              placeholder="在这个项目里做什么？"
+              onChange={(event) => setDraft(draftKey, event.target.value)}
+              onKeyDown={(event) => {
+                // A Chinese keyboard's Enter picks a candidate, not a message.
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  void submit()
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="m-newchat__send"
+              data-send
+              aria-label={busy ? '发送中…' : '发送'}
+              aria-busy={busy || undefined}
+              disabled={!canSend}
+              onClick={() => void submit()}
+            >
+              {busy ? <span className="m-spinner m-spinner--dark" /> : <ArrowUp size={19} aria-hidden="true" />}
             </button>
-          )}
+          </div>
           {startError ? (
             <p className="m-conv__error" role="alert">
               {startError}
@@ -167,9 +164,14 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
             <span className="m-skeleton-row" aria-hidden="true" />
           </div>
         ) : rows.length === 0 ? (
-          <p className="m-list__state">这个项目还没有对话。</p>
+          <div className="m-list__state">
+            <MessageSquarePlus size={22} aria-hidden="true" />
+            <p className="m-list__state-title">这个项目还没有对话</p>
+            <p>在上面写下第一句，Pi 会在这个项目里开始。</p>
+          </div>
         ) : (
           <section className="m-section">
+            <h2 className="m-section__head">对话</h2>
             <div className="m-list">
               {rows.map((session) => {
                 const run = runFor(session.id)

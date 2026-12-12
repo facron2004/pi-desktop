@@ -7,7 +7,7 @@ import { SubagentAvatar } from './SubagentAvatar'
 import { draftKeyOf, PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { changedFilePaths } from '../lib/changes'
-import { relativePath, resolveAgainst, samePath } from '../lib/path'
+import { relativePath, resolveAgainst } from '../lib/path'
 import { isImageName } from '../lib/files'
 import { extractPlan } from '../lib/plan'
 import type { SubagentTreeTask } from '../lib/subagents'
@@ -23,7 +23,6 @@ import {
 } from '../lib/task-panel'
 import { formatElapsed } from '../lib/elapsed'
 import { StatusSignal } from './StatusSignal'
-import { ProjectChecks } from './ProjectChecks'
 import { toolIconOf } from '../lib/tool-icons'
 import { useNow } from '../hooks/useNow'
 import { useT } from '../lib/i18n'
@@ -344,10 +343,8 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenRun }: {
   const threadKey = useAppStore((state) => draftKeyOf(state))
   const language = useAppStore((state) => state.settings.language ?? 'en')
   const git = useAppStore((state) => state.git)
+  const gitReadAt = useAppStore((state) => state.gitReadAt)
   const workspacePath = useAppStore((state) => state.workspace?.path)
-  const registeredWorkspace = useAppStore((state) =>
-    state.settings.workspaces.find(workspace => workspace.id === state.workspace?.id)
-  )
   const refreshGit = useAppStore((state) => state.refreshGit)
   // The rail's diff badge shows ± line counts, which a background status read
   // skips: ask for them while a badge is on screen.
@@ -392,7 +389,7 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenRun }: {
     ? git.branch ?? `${t('Detached')} · ${git.head?.slice(0, 7) ?? ''}`
     : git?.isRepo === false
       ? t('No Git repository')
-      : refreshing
+      : refreshing || gitReadAt === 0
         ? t('Reading Git status')
         : t('Git status is unavailable')
 
@@ -476,12 +473,6 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenRun }: {
           language={language}
           onOpenRun={onOpenRun}
         />
-
-        {registeredWorkspace && workspacePath && samePath(registeredWorkspace.path, workspacePath) ? (
-          <TaskSection title={t('Project checks')}>
-            <ProjectChecks key={`${registeredWorkspace.id}:${registeredWorkspace.path}`} workspace={registeredWorkspace} />
-          </TaskSection>
-        ) : null}
 
         {subagents.length > 0 ? (
           <TaskSection

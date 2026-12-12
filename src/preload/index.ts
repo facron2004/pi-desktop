@@ -1,7 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { TurnUndoEdit, TurnUndoPreview } from '@shared/turn-undo'
 import type { HookConfig, HookRule } from '@shared/hooks'
-import type { ProjectCheckLog, ProjectChecksSnapshot } from '@shared/project-checks'
 import type { ProviderConnection, SaveProviderInput } from '@shared/providers'
 import type {
   CreateResourceInput,
@@ -161,6 +160,8 @@ const bridge: PiDesktopBridge = {
   dialog: {
     pickDirectory: (defaultPath?: string): Promise<string | null> =>
       ipcRenderer.invoke('dialog:pickDirectory', defaultPath),
+    pickPiCli: (defaultPath?: string): Promise<string | null> =>
+      ipcRenderer.invoke('dialog:pickPiCli', defaultPath),
     pickFiles: (defaultPath?: string, imageBudgetBytes?: number, options?: PickFilesOptions): Promise<PickedFile[]> =>
       ipcRenderer.invoke('dialog:pickFiles', defaultPath, imageBudgetBytes, options)
   },
@@ -240,20 +241,6 @@ const bridge: PiDesktopBridge = {
     usageStats: (): Promise<AggregatedUsageStats> => ipcRenderer.invoke('sessions:usageStats'),
     onChanged: (handler: (change: SessionNameChange) => void) =>
       subscribe<SessionNameChange>('sessions:changed', handler)
-  },
-  projectChecks: {
-    list: (id: string, root: string): Promise<ProjectChecksSnapshot> =>
-      ipcRenderer.invoke('projectChecks:list', id, root),
-    run: (id: string, root: string, checkId: string): Promise<void> =>
-      ipcRenderer.invoke('projectChecks:run', id, root, checkId),
-    runAll: (id: string, root: string): Promise<void> =>
-      ipcRenderer.invoke('projectChecks:runAll', id, root),
-    stop: (id: string, root: string, checkId: string, runId: string): Promise<void> =>
-      ipcRenderer.invoke('projectChecks:stop', id, root, checkId, runId),
-    stopAll: (id: string, root: string, runId: string): Promise<void> =>
-      ipcRenderer.invoke('projectChecks:stopAll', id, root, runId),
-    log: (id: string, root: string, checkId: string, runId?: string): Promise<ProjectCheckLog | null> =>
-      ipcRenderer.invoke('projectChecks:log', id, root, checkId, runId)
   },
   terminal: {
     create: (options: TerminalCreateOptions) => ipcRenderer.invoke('terminal:create', options),

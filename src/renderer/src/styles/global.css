@@ -5301,6 +5301,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text);
 }
 
+.git-chip[data-pending='true'] {
+  cursor: default;
+  pointer-events: none;
+}
+
 .project-chip[data-active='true'],
 .git-chip[data-active='true'] {
   background: var(--bg-hover);

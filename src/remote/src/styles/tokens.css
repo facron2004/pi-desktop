@@ -1,10 +1,11 @@
 /*
  * Tokens, and the page defaults they rest on.
  *
- * Dark is the default because the phone companion is read at night and beside
- * a dark desktop window; light follows the system preference rather than a
- * setting, because a phone already has that switch and a second one in the app
- * would be a setting that disagrees with the rest of the device.
+ * The phone companion is a dark instrument read at night beside a dark desktop
+ * window; light follows the system preference rather than a setting, because a
+ * phone already has that switch. One warm accent is kept for the app mark and
+ * for live intent, while primary actions wear ink: on a phone the accent is a
+ * signal, not a surface to fill the screen with.
  *
  * Every rule in this folder uses these names. A literal colour anywhere else is
  * a bug: the light theme here is the only place a hue is decided.
@@ -13,22 +14,39 @@
 :root {
   color-scheme: dark light;
 
-  --m-bg: #14161a;
-  --m-bg-elev: #1c1f25;
-  --m-bg-sunken: #0f1114;
-  --m-line: #2a2e36;
-  --m-line-strong: #3a3f49;
+  --m-bg: #0f1012;
+  --m-bg-elev: #17181c;
+  --m-bg-sunken: #0a0b0d;
+  --m-surface: #1b1c21;
+  --m-surface-2: #24252b;
+  --m-line: rgba(255, 255, 255, 0.075);
+  --m-line-strong: rgba(255, 255, 255, 0.16);
 
-  --m-text: #e8e9ec;
-  --m-text-dim: #9a9ea8;
-  --m-text-faint: #6d727c;
+  --m-text: #ececee;
+  --m-text-dim: #a2a3a8;
+  --m-text-faint: #71727a;
 
   --m-accent: #ff735d;
-  --m-accent-ink: #1a0f0c;
-  --m-accent-soft: #3a2320;
-  --m-ok: #5fd08a;
-  --m-warn: #e6b455;
+  --m-accent-ink: #1b0f0c;
+  --m-accent-soft: rgba(255, 115, 93, 0.14);
+  --m-primary: #f2f1ee;
+  --m-primary-ink: #141416;
+
+  --m-bubble: #2b2c31;
+  --m-bubble-ink: #ededee;
+  --m-code: #0b0c0e;
+
+  --m-ok: #5bd08a;
+  --m-warn: #eab65c;
   --m-danger: #ff6b6b;
+  /* Ink that sits on the danger fill. Black on #ff6b6b is 7.3:1; white is
+     2.7:1, so the stop button's glyph is dark in both themes. */
+  --m-danger-ink: #1c0d0d;
+  --m-danger-soft: rgba(255, 107, 107, 0.12);
+
+  --m-shadow-sheet: 0 -18px 50px rgba(0, 0, 0, 0.5);
+  --m-shadow-float: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --m-scrim: rgba(0, 0, 0, 0.58);
 
   --m-r-1: 10px;
   --m-r-2: 14px;
@@ -40,34 +58,53 @@
   --m-sp-3: 12px;
   --m-sp-4: 16px;
   --m-sp-5: 24px;
+  --m-sp-6: 32px;
 
-  --m-fs-caption: 12px;
+  --m-fs-micro: 11px;
+  --m-fs-caption: 12.5px;
+  --m-fs-small: 13.5px;
   --m-fs-body: 15px;
+  --m-fs-chat: 16px;
   --m-fs-title: 17px;
+  --m-fs-hero: 24px;
 
   /* One tap target, quoted everywhere instead of a bare 44. */
   --m-tap: 44px;
 
   --m-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", system-ui, sans-serif;
-  --m-font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    "Noto Sans SC", system-ui, sans-serif;
+  --m-font-mono: ui-monospace, "SFMono-Regular", "SF Mono", "Cascadia Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
 }
 
 @media (prefers-color-scheme: light) {
   :root {
-    --m-bg: #f7f7f9;
+    --m-bg: #fbfbf9;
     --m-bg-elev: #ffffff;
-    --m-bg-sunken: #efeff2;
-    --m-line: #e2e3e8;
-    --m-line-strong: #cdcfd6;
+    --m-bg-sunken: #f1f1ee;
+    --m-surface: #ffffff;
+    --m-surface-2: #f4f4f1;
+    --m-line: #e8e7e3;
+    --m-line-strong: #d3d2cd;
 
-    --m-text: #1b1d21;
-    --m-text-dim: #5e626b;
-    --m-text-faint: #8b8f98;
+    --m-text: #191a1c;
+    --m-text-dim: #5f6065;
+    --m-text-faint: #8c8d91;
 
-    --m-accent: #e2553c;
+    --m-accent: #e2522f;
     --m-accent-ink: #ffffff;
-    --m-accent-soft: #fdece8;
+    --m-accent-soft: #fbe9e3;
+    --m-primary: #1b1c1e;
+    --m-primary-ink: #fbfbf9;
+
+    --m-bubble: #efeeea;
+    --m-bubble-ink: #191a1c;
+    --m-code: #f6f6f3;
+
+    --m-danger-soft: rgba(190, 40, 40, 0.08);
+    --m-shadow-sheet: 0 -18px 50px rgba(24, 24, 24, 0.18);
+    --m-shadow-float: 0 12px 32px rgba(24, 24, 24, 0.14);
+    --m-scrim: rgba(24, 24, 22, 0.36);
   }
 }
 
@@ -88,7 +125,7 @@ body {
   color: var(--m-text);
   font-family: var(--m-font);
   font-size: var(--m-fs-body);
-  line-height: 1.5;
+  line-height: 1.55;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -126,7 +163,7 @@ a {
   color: var(--m-text);
 }
 
-/* A live dot, not a spinner: the phone says "still going" by breathing. */
+/* Status dots. A live dot breathes; a settled one holds still. */
 .m-dot {
   display: inline-block;
   flex: 0 0 auto;
@@ -140,6 +177,10 @@ a {
   background: var(--m-accent);
   animation: m-dot-breathe 1.6s ease-in-out infinite;
 }
+
+.m-dot--wait { background: var(--m-warn); }
+.m-dot--ok { background: var(--m-ok); }
+.m-dot--danger { background: var(--m-danger); }
 
 @keyframes m-dot-breathe {
   0%, 100% { opacity: 0.45; transform: scale(0.86); }
@@ -157,9 +198,9 @@ a {
   animation: m-spin 720ms linear infinite;
 }
 
-.m-spinner--light {
-  border-color: color-mix(in srgb, var(--m-accent-ink) 30%, transparent);
-  border-top-color: var(--m-accent-ink);
+.m-spinner--dark {
+  border-color: color-mix(in srgb, var(--m-primary-ink) 28%, transparent);
+  border-top-color: var(--m-primary-ink);
 }
 
 @keyframes m-spin {

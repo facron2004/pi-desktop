@@ -30,6 +30,7 @@ import {
   splitConversationKey
 } from '../src/remote/src/lib/store'
 import { installKind } from '../src/remote/src/lib/mobile'
+import { stableRowNodes } from '../src/remote/src/lib/stable-rows'
 
 const read = (rel: string): string => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
 const root = path.resolve(process.cwd(), 'src/remote')
@@ -137,12 +138,43 @@ test('home lists merge across projects, newest first, and stop at the page', () 
   assert.deepEqual(rows.map((row) => row.session.updatedAt), [10_000, 9_000, 8_000, 7_000, 6_000, 5_000, 4_000, 3_000])
   assert.equal(rows[0].workspace.id, 'w2')
 
+  // A conversation that is already in the running band is not drawn twice.
+  const without = recentSessions(workspaces, sessions, new Set(['w2/s10', 'w2/s9']))
+  assert.deepEqual(without.map((row) => row.session.id), ['s8', 's7', 's6', 's5', 's4', 's3', 's2', 's1'])
+
   assert.deepEqual(runningRows(null), [])
   const runs = [
     { workspaceId: 'w1', sessionId: 'a', preview: 'a', isRunning: true, waitingForDesktop: false, updatedAt: 1 },
     { workspaceId: 'w1', sessionId: 'b', preview: 'b', isRunning: false, waitingForDesktop: true, updatedAt: 5 }
   ]
+  // A blocked conversation outranks a merely busy one even when it is older.
   assert.deepEqual(runningRows({ checkedAt: 0, runs, workspaces: [] }).map((run) => run.sessionId), ['b', 'a'])
+})
+
+test('a transcript row keeps its element until its own item changes', () => {
+  type Row = { id: string; text: string }
+  const cache = new Map<string, { item: unknown; deps: unknown; node: unknown }>()
+  const make = (item: Row): Row => ({ id: item.id, text: item.text })
+  const a: Row = { id: 'a', text: 'one' }
+  const b: Row = { id: 'b', text: 'two' }
+  const first = stableRowNodes(cache, [a, b], () => null, make)
+  const second = stableRowNodes(cache, [a, b], () => null, make)
+  assert.equal(second[0], first[0], 'an unchanged row is the same element')
+  assert.equal(second[1], first[1])
+
+  const grown: Row = { id: 'b', text: 'two, still streaming' }
+  const third = stableRowNodes(cache, [a, grown], () => null, make)
+  assert.equal(third[0], first[0], 'the untouched row above it keeps its element')
+  assert.notEqual(third[1], first[1], 'the row that changed is rebuilt')
+  assert.equal((third[1] as Row).text, 'two, still streaming')
+
+  // A dependency that moved rebuilds the row even when its item is the same.
+  const withTools = stableRowNodes(cache, [a, grown], () => 'tools:v2', make)
+  assert.notEqual(withTools[0], third[0], 'a changed tool set rebuilds an assistant row')
+
+  // History above the page window is no longer mounted, so its entry is dropped.
+  stableRowNodes(cache, [grown], () => null, make)
+  assert.deepEqual([...cache.keys()], ['b'])
 })
 
 test('an answer the reader has not opened is unread, and opening it is a seen mark', () => {
@@ -254,7 +286,7 @@ test('the page declares what an installable app needs', () => {
   assert.match(html, /rel="stylesheet" href="\/boot\.css"/)
   assert.doesNotMatch(html, /<style>/)
   const boot = read('src/remote/public/boot.css')
-  assert.match(boot, /background:\s*#14161a/i)
+  assert.match(boot, /background:\s*#0f1012/i)
   assert.match(boot, /prefers-color-scheme:\s*light/)
 })
 
@@ -286,11 +318,15 @@ test('the phone surface keeps a 16px input, 44px targets and a bounded shell', (
   assert.match(conversation, /env\(safe-area-inset-bottom\)/, 'the home indicator never covers the composer')
 })
 
-test('no stylesheet reintroduces a spinner where a breathing dot belongs', () => {
+test('a live row keeps one still cue and one breathing dot', () => {
   const conversation = read('src/remote/src/styles/conversation.css')
   const tokens = read('src/remote/src/styles/tokens.css')
   assert.match(tokens, /\.m-dot--live[\s\S]{0,240}animation:/, 'the live dot breathes')
-  assert.match(conversation, /\.m-tool__icon--running::before[\s\S]{0,200}animation:/, 'a running tool wears the halo')
+  // The breathing halo behind every running tool's glyph was retired: a running
+  // row wears the accent ink on its icon and says its state in its label.
+  assert.doesNotMatch(conversation, /\.m-tool__icon--running::before/)
+  assert.match(conversation, /\.m-tool__icon--running\s*\{[^}]*color:\s*var\(--m-accent\)/)
+  assert.match(conversation, /\.m-tool\[data-status='running'\] \.m-tool__state\s*\{[^}]*var\(--m-accent\)/)
   assert.match(tokens, /prefers-reduced-motion/, 'motion is optional')
 })
 
@@ -321,10 +357,76 @@ test('remote conversation guards duplicate dialog submits, resets paging per thr
   assert.match(store, /patchConversation\(key, \{ answeringDialog: true \}\)/)
   assert.match(store, /startConversationErrors:\s*Record<string, string>/)
 
-  assert.match(conversationView, /busy=\{Boolean\(conversation\?\.answeringDialog\)\}/)
+  assert.match(conversationView, /busy=\{answering\}/)
   assert.match(conversationView, /olderState\.key === key \? olderState\.pages : 0/)
   assert.match(conversationView, /if \(windowKeyRef\.current !== key\)/)
   assert.match(conversationView, /setOlderState\(\{ key, pages: 0 \}\)/)
 
   assert.match(projectView, /startError[\s\S]{0,160}?className="m-conv__error" role="alert"/)
+})
+
+test('the phone paints a sent message before the wire answers, then lets the echo replace it', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  const stream = read('src/remote/src/lib/use-conversation.ts')
+  // The bubble is a draft-side projection of the send, not a second transcript:
+  // it is cleared by Pi's own echo or by the 20-second safety clock.
+  assert.match(store, /pendingUser:\s*\{ text: trimmed, at: Date\.now\(\) \}/)
+  assert.match(store, /if \(current\?\.at === at\) get\(\)\.patchConversation\(key, \{ pendingUser: null \}\)\s*\}, 20_000\)/)
+  assert.match(store, /if \(shouldClearSubmittedMessage\(draft, text, trimmed\)\) get\(\)\.setDraft\(key, ''\)/)
+  assert.match(stream, /event\.type === 'message_start'[\s\S]{0,600}?pendingUser: null/)
+  assert.match(stream, /patch\(\{ running: false, runStartedAt: 0, pendingUser: null, dialog: null \}\)/)
+  // The first sight of a library is not a column of unread dots: every row the
+  // home answer carries is seeded, not only the running ones.
+  assert.match(store, /seedSeen\(\[\s*\n\s*\.\.\.Object\.entries\(value\.sessions\)/)
+  assert.match(store, /seedSeen\(\[\s*\n\s*\.\.\.Object\.entries\(home\.sessions\)/)
+})
+
+test('the shell is split so typing and streaming do not re-render each other', () => {
+  const conversationView = read('src/remote/src/views/ConversationView.tsx')
+  const remoteApp = read('src/remote/src/RemoteApp.tsx')
+  // One subscriber per concern: items in the transcript, the draft in the dock.
+  assert.match(conversationView, /function Transcript\(/)
+  assert.match(conversationView, /function ConversationDock\(/)
+  assert.match(conversationView, /state\.conversations\[key\]\?\.items/)
+  assert.match(conversationView, /state\.drafts\[key\]/)
+  assert.match(conversationView, /useStableRows\(/)
+  assert.match(conversationView, /const rows = useStableRows\(/)
+  // The reading column is a route chunk of its own: a home screen does not
+  // download the conversation engine.
+  assert.match(remoteApp, /const ConversationView = lazyView<\{ workspaceId: string; sessionId: string \}>/)
+  assert.match(remoteApp, /import\('\.\/views\/ConversationView'\)/)
+  // Stop is one round control at the bottom, and also reachable from the bar
+  // while the box holds a draft.
+  assert.match(conversationView, /data-stop-header/)
+})
+
+test('the composer is one round control that becomes Stop while the box is empty', () => {
+  const composer = read('src/remote/src/components/Composer.tsx')
+  assert.match(composer, /const stopMode = running === true && value\.trim\(\)\.length === 0/)
+  assert.match(composer, /type=\{stopMode \? 'button' : 'submit'\}/)
+  assert.match(composer, /data-stop=\{stopMode \? 'true' : undefined\}/)
+  assert.match(composer, /正在停止…/)
+  assert.match(composer, /event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229/)
+  assert.match(composer, /Math\.min\(element\.scrollHeight, MAX_HEIGHT_PX\)/)
+  assert.match(composer, /m-spinner--dark/)
+})
+
+test('the activity clock follows the answer and stops while the page is hidden', () => {
+  const polling = read('src/remote/src/lib/use-activity.ts')
+  assert.match(polling, /POLL_ACTIVE_MS = 4_000/)
+  assert.match(polling, /POLL_IDLE_MS = 12_000/)
+  assert.match(polling, /if \(inFlight\) return/)
+  assert.match(polling, /document\.addEventListener\('visibilitychange', onVisibility\)/)
+  assert.match(polling, /busy \? POLL_ACTIVE_MS : POLL_IDLE_MS/)
+})
+
+test('a question docks on the box and accepts the reader\'s own words', () => {
+  const dialog = read('src/remote/src/components/DialogCard.tsx')
+  // The card is the composer's top half, not a modal over it.
+  assert.match(dialog, /className="m-dialog-card"/)
+  assert.match(dialog, /placeholder="或写下你的回答…"/)
+  assert.match(dialog, /onAnswer\(\{ value: answer \}\)/)
+  assert.match(dialog, /setPicked\(null\)[\s\S]{0,80}?setTyped\(''\)/)
+  assert.match(dialog, /askChoiceOf\(option\)/)
+  assert.match(dialog, /onAnswer\(\{ cancelled: true \}\)/)
 })

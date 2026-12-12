@@ -258,12 +258,17 @@ type ConnectionPhase = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'offl
 interface ConversationState {
   items: ThreadItem[]
   running: boolean
+  runStartedAt: number            // 本轮开始时刻，0 表示空闲；运行行的秒表用它
+  pendingUser: { text, at } | null // 已发送但尚未被 Pi 回显的消息，先画后发
   dialog: RemoteDialogRequest | null
   truncated: boolean
   loading: boolean
   stream: 'connecting' | 'live' | 'retrying' | 'offline'
   unread: boolean
   error: string
+  sending: boolean                // 发送请求在途
+  stopping: boolean               // 停止请求在途
+  answeringDialog: boolean        // 回答请求在途（防重复提交）
   updatedAt: number
 }
 
@@ -290,7 +295,14 @@ interface AppState {
 - 所有网络 action 自己处理 401 → `unpair()`（清 token、回配对页）。
 - 草稿写 `storage.drafts`（防抖 300ms），离开/重进对话恢复。
 - 未读：对话在后台时收到 `agent_settled` 或 `remote_dialog_request` → 该 key `unread = true`；
-  打开对话清除。
+  打开对话清除。**第一次看到一份会话库不算未读**：`loadAccount` / `refreshHome` /
+  `refreshActivity` / `loadSessions` 会用 `seedSeen` 记录每一行的 `updatedAt`（不只是运行中的行），
+  否则服务端重启或首次配对后整个列表都是未读点。
+- 发送先行：`sendMessage` 在 POST 之前写 `pendingUser`，并在 20 秒后兜底清除；
+  Pi 的 `message_start` 回显同一段文字、快照最后一条用户消息与之相同、或 `agent_settled`
+  都会清掉它。**它是一条待回显的气泡，不是第二份 transcript**。
+- 首页的「最近」用 `recentSessions(workspaces, sessions, runningKeys)` 排除已在运行带中的会话，
+  同一对话不会在页面上出现两次；运行带由 `runningRows` 排序，等待回答的先于仅仅在跑的。
 
 ### 7.2 连接（`lib/use-conversation.ts`）
 
@@ -304,49 +316,82 @@ interface AppState {
 
 ### 7.3 阅读（`ConversationView` + `components/message/*`）
 
-- 用户消息：文本 + 图片占位（服务端已用 `[Image omitted on mobile]` 替换，照实显示）。
+**一个页面，三个订阅者。** `ConversationView` 只画 bar；`Transcript` 只订阅
+`conversations[key].items`；`ConversationDock` 只订阅草稿与发送/停止/对话框。
+输入一个字符只重渲染 composer，流式一帧只重渲染 transcript——以前两者是同一个组件，
+每次按键都遍历整段对话，每帧都重建输入区。
+
+- **路由分包**：`RemoteApp` 用 `lib/lazy-view.tsx`（不是 `React.lazy`）加载对话页，
+  首页不需要先下载对话引擎。首包 508.6 KB → 281.4 KB（gzip 157 → 88 KB），
+  另出 `ConversationView-*.js` 228.2 KB（gzip 69.8 KB），只在打开对话时加载。
+- **行元素复用**：`lib/stable-rows.ts` 的 `stableRowNodes` / `useStableRows` 在 item 对象与
+  工具 id 集都未变时返回上一帧的 React element，一帧流式只重算变化的那一行；
+  不再挂载的行会从缓存中删除。不要把它下沉到组件内部——投影层才是唯一的位置。
+- 用户消息：中性气泡（不是强调色卡片），1 行元信息「你」；图片按服务端占位文本照实显示。
 - 助手消息：按 `AssistantBlock` 顺序渲染；`text` 走 Markdown；`thinking` 折叠成一行
   「思考过程」；`toolCall` 由同 `toolCallId` 的 `ToolItem` 渲染成行，不重复出块。
-- 工具行：图标 + 名称 + 状态 + 时长，点击展开参数/输出；输出超过 40 行分页
-  （每页 40 行），不是一次性渲染整段日志。
+- 工具行：紧凑一行（图标 + 动词 + 对象 + 状态 + 时长），点击展开参数/输出；bash 行也可展开；
+  输出超过 40 行分页（每页 40 行），不是一次性渲染整段日志。
 - 未知工具名也有行（扩展/MCP 是正常情况）。
 - Markdown：代码块带语言标签 + 复制；表格横向滚动；外链 `target=_blank rel=noopener`。
-- 滚动：贴底时自动跟随；上滑后显示「回到最新」，不得强制拉回。
-- 空对话/加载中/被截断各有明确文案。
+- 运行行：呼吸点 + 「Pi 正在工作」+ 本轮的秒表；它只是读数，不是控件（停止在输入区）。
+- 滚动：贴底时自动跟随；上滑后显示「回到最新」，不得强制拉回；新对话重置分页窗口。
+- 空对话/加载中/被截断各有明确文案；错误是左边一条 2px 红线的行，不是红底卡片。
 
 ### 7.4 首页与多会话（`HomeView`）
 
-三段：
-
-1. **正在运行**（来自 `/api/activity`，有内容才出现）：行 = 项目名 · 会话名 · 运行中/等待回答 + 实时点。
-2. **最近**：所有项目合并且按 `updatedAt` 倒序的前 8 条（同一份 sessions 数据）。
-3. **项目**：项目行 → 项目详情。
-
-- 顶部 AppBar：标题「Pi Desktop」+ 连接状态点 + 设备/设置按钮。
+- 头部是品牌行（`Pi` 珊瑚色方块 + 名称），右侧是连接点与设备按钮；不是通用 AppBar。
+- 搜索框在头部下方，本地过滤项目与会话，不发请求。
+- **正在运行**（`/api/activity`，有内容才出现）：一张分组卡片，每行是项目图标、会话名、
+  「等待回答」/「运行中」与实时点；等待回答的行带警示色左边线与浅色底，排在前面。
+- **最近**：所有项目合并、按 `updatedAt` 倒序的前 8 条，排除已在运行带中的会话；
+  每行显示项目图标、标题、项目名 · 相对时间 · 模型。
+- **项目**：项目图标 + 名称 + 最近对话数 + 相对时间，进入项目详情。
+- 安装提示是一枚紧凑的 chip，不是占满宽度的卡片。
 - 断线/重连时显示顶部条（`连接已断开，正在重连…` / `离线 · 显示的是上次内容`）。
 - 下拉刷新：`overscroll` + 手势阈值 64px，调用 `refreshActivity()` + 重新拉列表。
-- 搜索：首页输入框过滤项目与会话（本地过滤，不发请求）。
+- 加载中画骨架行，不画「暂无内容」；空库才说空。
+- **活动轮询跟着答案走**（`lib/use-activity.ts`）：有运行中的行时每 4 秒一次，空闲时每 12 秒；
+  页面隐藏即停表，`visibilitychange` 变可见立刻问一次；同一时刻只有一个请求在途。
 
-### 7.5 会话操作
+### 7.5 会话操作与输入区
 
 - 对话页 AppBar 菜单（`Sheet`）：重命名（`/api/session/name`）、停止运行（`/api/stop`）、复制最后回答、重新加载。
-- 项目页：新建对话（第一条消息走 `POST /api/message` 无 `sessionId`，返回 `sessionId` 后跳转）。
+- 运行中时 AppBar 多一个停止按钮（草稿非空时也能停）；输入区空着时，同一个圆形按钮就是停止。
+- **输入区只有一个圆形控件**：有草稿 → 发送（`ArrowUp`），运行中且空 → 停止（`Square`）；
+  请求在途时按钮内是 spinner，标签读「发送中… / 正在停止…」。不再有悬浮在 transcript 上的第二个停止按钮。
+- 文本框自适应高度，最多 150px，超过后在框内滚动；`font-size: 16px`；IME 组合期间的 Enter
+  不发送；Enter 发送、Shift+Enter 换行。
+- 项目页：常驻的新对话输入区（`data-newchat`，同样的发送按钮），第一条消息走
+  `POST /api/message` 无 `sessionId`，返回 `sessionId` 后跳转；失败在框下 `role="alert"` 行内显示。
 - 长按/更多不实现；操作只从 AppBar 菜单与行内按钮进入，避免与滚动冲突。
 
 ### 7.6 对话框（`DialogCard`）
 
 沿用 `session-state.ts` 的 `confirmDialogActions`，select/confirm/input/editor 四类；
-`answerDialog` 409 时清卡片并重读快照；卡片固定在 composer 上方，不遮挡输入。
+`answerDialog` 409 时清卡片并重读快照。卡片**停在输入区上方**（不遮输入、不压暗页面）：
+
+- select 的选项是编号行（圆形数字 chip），`(Recommended)` 显示成「推荐」标签，
+  **发给 Pi 的仍是它原本给出的完整字符串**；
+- 选项下方有一行自定义回答（`或写下你的回答…`）：`select` 也接受读者自己的话，
+  发送 `{ value: text }`；输入会清掉已选行，已选与已输入永远只有一个高亮；
+- 正在发送时只有被按下的那一行改词（`· 发送中…`），其余按钮禁用但保持原文；
+- 取消同样回一条答复，绝不把 Pi 永久挂起。
 
 ## 8. 视觉与 class 约定
 
 - 所有选择器以 `.m-` 前缀（mobile）：`.m-shell`、`.m-bar`、`.m-list`、`.m-row`、
   `.m-conv`、`.m-composer`、`.m-sheet`、`.m-banner`、`.m-dialog-card`。
+- 设计语言是**安静的仪器**：近黑画布（暗色 `#0f1012`，亮色 `#fbfbf9`）、白色/浅灰分组卡片、
+  1px 细线分隔；珊瑚色 `--m-accent` **只留给活着的东西与品牌标记**，不拿来做按钮底色。
+- 主按钮是墨色（`--m-primary` / `--m-primary-ink`），危险操作用 `--m-danger` 文字与
+  `--m-danger-ink` 底色；用户气泡是中性灰，不是强调色。
 - 设计 token（`styles/tokens.css`）：暗色为默认，`@media (prefers-color-scheme: light)` 覆盖；
-  圆角 `--m-r-1/2/3`、间距 `--m-sp-1..5`、字号 `--m-fs-caption/body/title`。
+  圆角 `--m-r-1/2/3`、间距 `--m-sp-1..5`、字号 `--m-fs-caption/body/chat/title`。
 - 触控目标 ≥ 44px；输入框 `font-size: 16px`（iOS 防缩放）；`env(safe-area-inset-*)` 全部处理；
   `height: 100dvh` 有界外壳 + 内部独立滚动（沿用现有约束，见 `tests/ux-runtime-wave2.test.ts`）。
 - 只有 `prefers-reduced-motion` 之外才做过渡；运行中的指示是**呼吸点**，不是 spinner。
+  运行中的工具行只保留图标的强调色墨水——每行一个呼吸光晕已退役。
 
 ### 8.1 结构钩子（审计与测试依赖，不得改名）
 
@@ -359,7 +404,10 @@ interface AppState {
 | `[data-install-card]`、`[data-install-action]` | 安装引导卡片与按钮 |
 | `[data-device-button]`、`[data-sheet="device"|"install"|"session-actions"]` | 设备 Sheet |
 | `[data-activity-run]`、`[data-recent-row]`、`[data-project-row]`、`[data-session-row]` | 首页/项目页的行 |
-| `[data-composer]`、`[data-send]`、`[data-stop]` | 输入区 |
+| `[data-composer-form]`、`[data-composer]`、`[data-send]`、`[data-stop]` | 输入区（`data-stop` 在运行且草稿为空时出现） |
+| `[data-stop-header]`、`[data-conversation-menu]` | 对话页 AppBar 的停止与菜单 |
+| `[data-newchat]` | 项目页常驻的新对话输入区 |
+| `[data-pending]` | 已发送、等待 Pi 回显的用户气泡 |
 | `[data-md]`、`[data-code-block]`、`[data-tool-row]`、`[data-thinking-row]`、`[data-user-message]`、`[data-assistant-message]` | 对话内容 |
 | `[data-dialog-card]`、`[data-dialog-option]` | 阻塞对话框 |
 | `[data-dialog]`（原生 dialog 元素上） | Sheet 根节点 |
@@ -376,7 +424,10 @@ interface AppState {
    发送与停止打到 mock、断线条出现、返回键路由、无横向溢出、控制台无错误；截图落 `output/audit/shots/`。
 4. `tests/remote-app.test.ts`：路由解析、草稿持久化、退避策略、activity 归并、
    manifest/sw/icons 一致性（manifest 引用的文件必须存在、图标尺寸正确）、
-   `index.html` 的 PWA meta、CSS 触控目标/16px 输入（结构断言）。
+   `index.html` 的 PWA meta、CSS 触控目标/16px 输入（结构断言）；
+   以及本轮的契约：行元素复用与缓存裁剪、运行带排序与最近列表去重、
+   发送先行气泡与回显清除、三订阅者拆分与路由分包、单按钮发送/停止、
+   自适应活动轮询、自定义对话框回答。
 5. 主进程侧：`tests/remote-access.test.ts` 增补 `serveUi` 白名单/MIME/Cache-Control、
    `/api/status`、`/api/activity`、`/api/session/name`（含 401/400/404 分支）。
 

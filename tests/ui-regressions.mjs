@@ -803,11 +803,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       !document.querySelector('.composer__mode'),
       'The composer still wears the goal mode chip while the goal bar already says it'
     )
-    // Exactly three controls, and nothing opens a panel: the objective, the run
-    // control and the bin are the whole bar.
+    // The actions row is the run control and the bin; the objective itself is
+    // the editor, the way the conversation title is, and nothing opens a panel.
     await until(() => store.getState().isStreaming &&
       [...document.querySelectorAll('.goal-bar__actions button')].map((button) => button.getAttribute('title')).join('|') ===
-        'Edit|Pause|Delete', 'A running goal does not offer exactly edit, pause and delete')
+        'Pause|Delete', 'A running goal does not offer exactly pause and delete in its actions row')
+    check(Boolean(document.querySelector('button.goal-bar__objective')),
+      'The running goal has no pressable objective to edit')
     check(!document.querySelector('.goal-bar__details-trigger, .goal-details'), 'The goal bar still opens a details panel')
     // A live goal is a line, not a gray bubble. The pill is the surface for the
     // states that ask for attention (paused, blocked); while the round is going
@@ -815,13 +817,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     // and controls instead of a card floating over the conversation.
     const liveInner = document.querySelector('.goal-bar[data-status="active"] .goal-bar__inner')
     const liveSurface = liveInner ? getComputedStyle(liveInner) : null
-    // The gray pill is what must be gone. The live bar may carry its own accent
-    // breathing ring (the same "still going" signal the live dot wears), so the
-    // shadow is not part of this check — the fill is.
+    // The gray pill is what must be gone, and the edge holds still: the bar is
+    // a line, and its live state is words — the mark, the status word and the
+    // ticking clock — never a breathing surface.
     check(
       liveSurface?.backgroundColor === 'rgba(0, 0, 0, 0)',
       `A live goal still paints its gray bubble (${liveSurface?.backgroundColor})`
     )
+    check(liveSurface?.animationName === 'none',
+      `The live goal bar still animates (${liveSurface?.animationName})`)
     // ...but the edge stays: a bar with neither fill nor outline read as a
     // missing element rather than as a line above the composer. The used width
     // can be fractional under display scaling, so it is "any width, any ink".
@@ -837,11 +841,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       return reading && /\d/.test(reading.textContent) ? reading : null
     }, 'A running goal has no run duration on its bar')
     check(goalElapsed.getAttribute('title') === 'Run duration', 'The goal bar duration is unnamed')
-    goalButton('Edit').click()
+    // The objective is the editor, and the field saves the way the title's
+    // does: leaving it confirms. The revised goal keeps its line break, which
+    // is the one thing the title's field cannot carry.
+    document.querySelector('button.goal-bar__objective').click()
     const goalEditor = await until(() => document.querySelector('.goal-bar__input'), 'Goal editor did not open while running')
     check(document.activeElement === goalEditor, 'Opening the goal editor did not move focus into it')
+    check(goalEditor.value === goalFixture.original, 'The goal editor did not start from the objective')
     setInputValue(goalEditor, goalFixture.revised)
-    document.querySelector('.goal-bar__action[data-tone="primary"]').click()
+    goalEditor.blur()
     await until(() => document.querySelector('.goal-bar__objective')?.textContent === goalFixture.revised, 'Pi did not confirm the exact multiline edit')
     await until(() => goalReplyIncludes(goalFixture.automatic), 'The edited objective did not reach the automatic round', 15000)
     goalButton('Pause').click()
@@ -1450,34 +1458,40 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const resume = await until(() => document.querySelector('.goal-bar__actions button[title="Resume"]'), 'An idle active goal did not offer Resume')
   check(!resume.disabled, 'An idle active goal could not resume')
   await until(() => document.querySelector('.goal-bar__objective'), 'Goal did not render')
-  // The objective is a label; the pencil in the actions row is the editor.
-  const editPencil = await until(() => {
-    const button = document.querySelector('.goal-bar__actions button[title="Edit"]')
+  // The objective is the editor, exactly as it is in the title bar: pressing
+  // the text turns it into the field.
+  const firstObjective = await until(() => {
+    const button = document.querySelector('button.goal-bar__objective')
     return button && !button.disabled ? button : null
-  }, 'An idle active goal had no edit pencil')
-  editPencil.click()
+  }, 'An idle active goal had no pressable objective')
+  check(firstObjective.getAttribute('title') === 'Goal A (Click to edit)', 'The objective does not say it is the editor')
+  firstObjective.click()
   await until(() => document.querySelector('.goal-bar__input'), 'Goal editor did not open')
   store.setState({ activeSessionFile: 'ui-goal-B', uiStatuses: goal('Goal B') })
   await pause(50)
   check(!document.querySelector('.goal-bar__input'), 'Goal editor retained a different conversation draft')
-  const secondPencil = await until(() => {
-    const button = document.querySelector('.goal-bar__actions button[title="Edit"]')
+  const secondObjective = await until(() => {
+    const button = document.querySelector('button.goal-bar__objective')
     return button && !button.disabled ? button : null
-  }, 'Goal B had no edit pencil')
-  secondPencil.click()
+  }, 'Goal B had no pressable objective')
+  secondObjective.click()
   const input = await until(() => document.querySelector('.goal-bar__input'), 'Second goal editor did not open')
   check(input.value === 'Goal B', 'Second goal editor used the first conversation text')
   const updatedGoal = 'Goal B revised\n  Keep indentation'
   setInputValue(input, updatedGoal)
-  const saveGoal = document.querySelector('.goal-bar__action[data-tone="primary"]')
-  saveGoal.click()
-  await until(() => saveGoal.disabled, 'Goal save accepted a second submission while pending')
+  const pressEnter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  // Enter saves, as it does in the title. The field holds still while the
+  // command is out, so a second Enter cannot send the edit twice.
+  pressEnter()
+  await until(() => input.readOnly, 'Goal save accepted a second submission while pending')
   await until(() => calls.length === 1, 'Goal was not saved')
   check(calls[0].owner === 'ui-goal-B' && calls[0].command === '/desktop-goal edit ' + updatedGoal, 'Goal saved to the wrong conversation')
-  await until(() => !saveGoal.disabled, 'Goal save did not become retryable')
+  await until(() => !input.readOnly, 'Goal save did not become retryable')
   check(input.isConnected && input.value === updatedGoal, 'An unconfirmed save discarded the goal draft')
+  // The retry is a second press of Enter in the same field; the bar's status
+  // word is the one that said Saving….
   acceptGoalEdit = true
-  saveGoal.click()
+  pressEnter()
   await until(() => !document.querySelector('.goal-bar__input'), 'The confirmed save did not close the goal editor')
   store.setState({ runTaskCommand })
   passed.push('idle goals offer Resume and goal drafts stay in their conversation until Pi confirms the save')

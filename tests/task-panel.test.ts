@@ -525,16 +525,7 @@ test('the background list scroll-follow tracks latestVisibleId and threadKey', (
   assert.doesNotMatch(thread, /pi:reveal-tool-call|onRevealToolCall/)
 })
 
-test('project checks stay a section of the conversation rail', () => {
+test('the task rail does not carry removed project checks', () => {
   const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
-  // The section is project-scoped data behind a conversation-scoped rail. It
-  // stays where the reader works, and it may not become the reason the rail is
-  // mounted on a chat that has no conversation yet (that is App's `hasItems`
-  // gate, pinned by tests/new-chat-opening.test.ts).
-  assert.match(panel, /import \{ ProjectChecks \} from '\.\/ProjectChecks'/, 'the rail no longer carries project checks')
-  assert.match(
-    panel,
-    /registeredWorkspace && workspacePath && samePath\(registeredWorkspace\.path, workspacePath\) \? \(\s*<TaskSection title=\{t\('Project checks'\)\}>/,
-    'the project checks section lost its project guard'
-  )
+  assert.doesNotMatch(panel, /ProjectChecks|Project checks/, 'the rail still carries removed project checks')
 })

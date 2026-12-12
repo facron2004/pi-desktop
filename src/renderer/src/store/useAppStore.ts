@@ -2177,7 +2177,6 @@ async function createWorktreeForSessionStart(get: GetState, source: string): Pro
   const epoch = workspaceEpoch
   state.setPendingWorktree(false)
   let target: string
-  let warning: string | undefined
   try {
     const listed = await window.pi.git.branches(source)
     if (epoch !== workspaceEpoch) return
@@ -2189,7 +2188,6 @@ async function createWorktreeForSessionStart(get: GetState, source: string): Pro
     const result = await window.pi.git.addWorktree('', name, true, source)
     if (!result.ok || !result.path) throw new Error(result.error ?? 'Could not add the worktree')
     target = result.path
-    warning = result.warning
   } catch (error) {
     if (epoch === workspaceEpoch) {
       get().setPendingWorktree(true)
@@ -2198,8 +2196,7 @@ async function createWorktreeForSessionStart(get: GetState, source: string): Pro
     return
   }
 
-  if (warning) get().showToast(warning, 'warning')
-  else get().showToast(
+  get().showToast(
     translate('Worktree created at {path}', get().settings.language ?? 'en').replace('{path}', () => target)
   )
   if (epoch !== workspaceEpoch) return
@@ -3401,6 +3398,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       error: undefined,
       composerText: undefined,
       git: undefined,
+      gitReadAt: 0,
       pendingJump: undefined,
       pendingProject: undefined,
       ...projectThread(thread),
@@ -3656,7 +3654,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       error: undefined,
       composerText: undefined,
       pendingJump: undefined,
-      ...(changesProject ? { workspace: targetWorkspace, git: undefined, pendingProject: undefined } : {}),
+      ...(changesProject ? { workspace: targetWorkspace, git: undefined, gitReadAt: 0, pendingProject: undefined } : {}),
       ...projectThread(thread)
     })
     const patch = projectSettingsPatch(get(), session, targetWorkspace)

@@ -121,6 +121,9 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
   // Enter followed by a click elsewhere blurs the field while the first patch
   // is still in flight; a pending value stops the second, identical write.
   const pendingPiPath = useRef<string | undefined | null>(null)
+  // The native picker is modal, so the row has no control to press meanwhile;
+  // the button still says it is choosing so a slow dialog is not silent.
+  const [pickingPiPath, setPickingPiPath] = useState(false)
 
   const currentChatFolder = settings.externalChatFolder || info?.sessionRoot || ''
 
@@ -158,6 +161,23 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
     void savePiPath(next).finally(() => {
       pendingPiPath.current = null
     })
+  }
+
+  const pickPiCli = async () => {
+    if (pickingPiPath) return
+    setPickingPiPath(true)
+    try {
+      // A typed draft is where the picker should open; the button suppresses
+      // the field's blur, so the text is still there if the dialog is cancelled.
+      const selected = await window.pi.dialog.pickPiCli(piPathDraft.trim() || settings.piPath || undefined)
+      if (!selected) return
+      setPiPathDraft(selected)
+      await savePiPath(selected)
+    } catch (error) {
+      showToast(t(errorText(error)), 'error')
+    } finally {
+      setPickingPiPath(false)
+    }
   }
   const [nativeIcons, setNativeIcons] = useState<Record<string, string>>({})
   useEffect(() => {
@@ -365,6 +385,18 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
                 }
               }}
             />
+            <button
+              type="button"
+              className="btn btn--sm"
+              aria-busy={pickingPiPath || undefined}
+              disabled={pickingPiPath}
+              // Opening the native dialog blurs the field; keep the draft from
+              // committing itself while the reader is choosing a file.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void pickPiCli()}
+            >
+              {t(pickingPiPath ? 'Choosing…' : 'Browse…')}
+            </button>
             <button
               type="button"
               className="btn btn--sm"

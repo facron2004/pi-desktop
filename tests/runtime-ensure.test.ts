@@ -12,11 +12,10 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { registerIpc } from '../src/main/ipc'
 import type { IpcContext } from '../src/main/ipc'
 import { SessionSupervisor } from '../src/main/pi/supervisor'
-import { ProjectCheckService } from '../src/main/project-checks'
 import { properLockfile } from '../src/main/proper-lockfile'
 import { SettingsStore } from '../src/main/settings'
 import { TerminalManager } from '../src/main/terminal'
-import type { AppSettings, GitFileDiff, GitPatch, GitRemoveWorktreeResult, GitStatus, GitWorktreeResult, PiCliUpgradeProgress, RuntimeEnsureOptions } from '../src/shared/types'
+import type { AppSettings, GitFileDiff, GitPatch, GitRemoveWorktreeResult, GitStatus, PiCliUpgradeProgress, RuntimeEnsureOptions } from '../src/shared/types'
 
 test('saving Automatic reasoning clears the Pi startup override before returning', async (t) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'pi-automatic-reasoning-'))
@@ -312,79 +311,6 @@ test('Git writes reject a stale project and registration does not select a folde
     rmSync(path.join(app.getPath('userData'), fileName), { force: true })
     rmSync(directory, { recursive: true, force: true })
   }
-})
-
-test('a new worktree copies check commands and runs them with its own folder and history', async t => {
-  const directory = mkdtempSync(path.join(realpathSync(tmpdir()), 'pi-worktree-checks-'))
-  t.after(() => rmSync(directory, { recursive: true, force: true }))
-  t.mock.method(app, 'getPath', () => directory)
-  const root = path.join(directory, 'source')
-  const target = path.join(directory, 'target')
-  const existing = path.join(directory, 'existing')
-  const settings = new SettingsStore('desktop.json')
-  const projectChecks = new ProjectCheckService({ readRevision: async () => 'unchanged' })
-  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
-  t.mock.method(ipcMain, 'handle', (channel, handler) => handlers.set(channel, handler))
-  mkdirSync(root)
-  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' })
-  git('init', '-q')
-  writeFileSync(path.join(root, 'label.txt'), 'source checkout')
-  git('add', 'label.txt')
-  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'initial')
-
-  const check = { id: 'read-label', name: 'Read label', command: `node -p "require('fs').readFileSync('label.txt','utf8')"` }
-  const existingCheck = { ...check, name: 'Project already configured' }
-  settings.addWorkspace({ id: 'source', path: root, name: 'Source', lastOpenedAt: 0, checks: [check] })
-  settings.addWorkspace({ id: 'existing', path: existing, name: 'Existing', lastOpenedAt: 0, checks: [existingCheck] }, false)
-  registerIpc({
-    settings, projectChecks,
-    supervisor: { withCwdLock: async (_root: string, action: () => Promise<unknown>) => action() },
-    getWindow: () => null, terminals: {}, memory: {}
-  } as unknown as IpcContext)
-
-  const create = handlers.get('git:addWorktree')!
-  const run = handlers.get('projectChecks:run')!
-  const log = handlers.get('projectChecks:log')!
-  await run({}, 'source', root, check.id)
-  const result = await create({}, target, 'checks-wt', true, root) as GitWorktreeResult
-  assert.equal(result.ok, true, result.error)
-  assert.equal(result.warning, undefined)
-  const saved = new SettingsStore('desktop.json').get()
-  const worktree = saved.workspaces.find(item => item.path === target)
-  assert.ok(worktree)
-  assert.notEqual(worktree.id, 'source')
-  assert.equal(saved.activeWorkspaceId, 'source')
-  assert.deepEqual(worktree.checks, [check])
-  assert.deepEqual(await handlers.get('projectChecks:list')!({}, worktree.id, target), {
-    results: {}, batch: undefined
-  })
-  await assert.rejects(async () => run({}, 'source', target, check.id), /project folder changed/)
-  writeFileSync(path.join(target, 'label.txt'), 'new worktree')
-  await run({}, worktree.id, target, check.id)
-  assert.match(JSON.stringify(await log({}, worktree.id, target, check.id)), /new worktree/)
-  assert.match(JSON.stringify(await log({}, 'source', root, check.id)), /source checkout/)
-
-  const reused = await create({}, existing, 'existing-wt', true, root) as GitWorktreeResult
-  assert.equal(reused.ok, true, reused.error)
-  assert.deepEqual(settings.get().workspaces.find(item => item.path === existing)?.checks, [existingCheck])
-
-  const subfolder = path.join(root, 'subfolder')
-  mkdirSync(subfolder)
-  settings.addWorkspace({ id: 'subfolder', path: subfolder, name: 'Subfolder', lastOpenedAt: 0, checks: [check] })
-  const subfolderTarget = path.join(directory, 'subfolder-target')
-  const fromSubfolder = await create({}, subfolderTarget, 'subfolder-wt', true, subfolder) as GitWorktreeResult
-  assert.equal(fromSubfolder.ok, true, fromSubfolder.error)
-  assert.match(fromSubfolder.warning ?? '', /project subfolder were not copied/)
-  assert.equal(settings.get().workspaces.some(item => item.path === subfolderTarget), false)
-  settings.patch({ activeWorkspaceId: 'source' })
-
-  t.mock.method(settings, 'addWorkspace', () => { throw new Error('Fixture settings write failed') })
-  const other = path.join(directory, 'settings-failed')
-  const partial = await create({}, other, 'settings-failed-wt', true, root) as GitWorktreeResult
-  assert.equal(partial.ok, true)
-  assert.ok(existsSync(path.join(other, '.git')))
-  assert.match(partial.warning ?? '', /project checks could not be copied/)
-  await projectChecks.dispose()
 })
 
 for (const scenario of ['nested', 'sibling', 'settings-error', 'replacement'] as const) {

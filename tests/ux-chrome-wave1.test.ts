@@ -178,6 +178,8 @@ test('item 7: search empty state, ArrowDown navigation, FileTree retry/IME, and 
   // FileTree surfaces failed directory reads with retry, auto-opens index when typing, and guards IME.
   assert.match(fileTree, /const \[failedDirs, setFailedDirs\] = useState<Set<string>>/)
   assert.match(fileTree, /if \(hasQuery && openIndex === null && indexChosen\) setOpenIndex\(mode\)/)
+  assert.match(fileTree, /if \(indexChosen \|\| !root \|\| !git\) return/, 'the first index waits until git has answered')
+  assert.match(fileTree, /!git[\s\S]{0,80}?t\('Reading Git status'\)/)
   assert.match(fileTree, /t\('File read failed'\)/)
   assert.match(fileTree, /className="tree__loading" role="status"[\s\S]{0,160}?t\('Loading…'\)/)
   assert.match(fileTree, /onRetry\(dir\)/)
@@ -201,6 +203,8 @@ test('item 8: BranchMenu and ProjectSelector keyboard, retry, non-nested badge, 
   const projectSelector = read('src/renderer/src/components/ProjectSelector.tsx')
 
   assert.match(branchMenu, /aria-label=\{t\('Search branches'\)\}/)
+  assert.match(branchMenu, /gitReadAt !== 0\) return null[\s\S]{0,220}?t\('Reading Git status'\)/)
+  assert.match(read('src/renderer/src/styles/global.css'), /\.git-chip\[data-pending='true'\] \{[\s\S]{0,80}?pointer-events: none;/)
   assert.match(branchMenu, /aria-label=\{t\('Clear'\)\}/)
   assert.doesNotMatch(branchMenu, /aria-label="Clear"/)
   assert.match(branchMenu, /aria-label=\{t\('Branch name'\)\}/)

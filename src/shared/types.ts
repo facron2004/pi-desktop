@@ -4,7 +4,6 @@
  */
 import type { ProviderConnection, ProviderModel, ProviderProbeResult, ProviderProfile, SaveProviderInput } from './providers'
 import type { TurnUndoEdit, TurnUndoPreview } from './turn-undo'
-import type { ProjectCheck, ProjectCheckLog, ProjectChecksSnapshot } from './project-checks'
 import type { HookConfig, HookRule } from './hooks'
 import type {
   SessionRuntimeRole,
@@ -439,7 +438,6 @@ export interface Workspace {
    */
   createdAt?: number
   folders?: string[]
-  checks?: ProjectCheck[]
   /**
    * The reader's own trust choice for this project. Absent means the workspace
    * has not been asked about, and the `trustProject` setting is the default.
@@ -838,8 +836,6 @@ export interface GitWorktreeResult extends GitCommitResult {
   /** Absolute path of the new worktree. */
   path?: string
   branch?: string
-  /** The checkout exists even if saving its project checks failed. */
-  warning?: string
 }
 
 export interface GitRemoveWorktreeResult extends GitCommitResult {
@@ -1672,6 +1668,8 @@ export interface PiDesktopBridge {
   }
   dialog: {
     pickDirectory(defaultPath?: string): Promise<string | null>
+    /** Pick the Pi CLI executable or script for the `piPath` setting. */
+    pickPiCli(defaultPath?: string): Promise<string | null>
     /** One dialog for every file. Pictures come back inline; other files as paths. */
     pickFiles(defaultPath?: string, imageBudgetBytes?: number, options?: PickFilesOptions): Promise<PickedFile[]>
   }
@@ -1773,14 +1771,6 @@ export interface PiDesktopBridge {
     usageStats(): Promise<AggregatedUsageStats>
     /** A conversation was renamed in the main process (auto-title, hot or cold). */
     onChanged(handler: (change: SessionNameChange) => void): () => void
-  }
-  projectChecks: {
-    list(workspaceId: string, expectedRoot: string): Promise<ProjectChecksSnapshot>
-    run(workspaceId: string, expectedRoot: string, checkId: string): Promise<void>
-    runAll(workspaceId: string, expectedRoot: string): Promise<void>
-    stop(workspaceId: string, expectedRoot: string, checkId: string, runId: string): Promise<void>
-    stopAll(workspaceId: string, expectedRoot: string, runId: string): Promise<void>
-    log(workspaceId: string, expectedRoot: string, checkId: string, runId?: string): Promise<ProjectCheckLog | null>
   }
   terminal: {
     /** Start a real PTY shell for the open workspace. */

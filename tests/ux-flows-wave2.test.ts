@@ -11,10 +11,12 @@ test('Finding 1: CommitDialog and TaskPanel allow pushing clean repos, guard mid
   const commitDialog = read('src/renderer/src/components/CommitDialog.tsx')
 
   assert.doesNotMatch(taskPanel, /disabled=\{Boolean\(git\.clean\)\}/, 'TaskPanel must not lock out Commit or Push on clean trees')
+  assert.match(taskPanel, /refreshing \|\| gitReadAt === 0/, 'the first unread status must not say Git is unavailable')
   assert.match(taskPanel, /onOpenCommit=\{\(hash\) => setCommitHash\(hash\)\}/, 'TaskPanel must wire onOpenCommit to CommitDetailDialog')
   assert.match(taskPanel, /<CommitDetailDialog hash=\{commitHash\}/, 'TaskPanel must render CommitDetailDialog')
 
   assert.match(commitDialog, /function draftStorageKey\(root: string\)/, 'CommitDialog must scope draft key by repository root')
+  assert.match(commitDialog, /!git \? \([\s\S]{0,120}?t\('Reading Git status'\)/, 'an unread tree must not be called a non-repository')
   assert.match(commitDialog, /useDialogFocus\(dialogRef, requestClose\)/, 'CommitDialog must guard Escape via requestClose')
   assert.match(commitDialog, /onMouseDown=\{requestClose\}/, 'CommitDialog must guard backdrop close while busy')
   assert.match(commitDialog, /disabled=\{busy\} onClick=\{requestClose\}/, 'CommitDialog Cancel must be disabled while busy')
@@ -253,6 +255,7 @@ test('Finding 7: ReviewView handles filter Escape/ArrowDown, keys DiffView by fi
   const changes = read('src/renderer/src/components/InspectorPanel.tsx')
   assert.match(changes, /if \(savingDiff\) return/)
   assert.match(changes, /savingDiff \? t\('Updating…'\)/)
+  assert.match(changes, /!git[\s\S]{0,80}?t\('Reading Git status'\)/, 'an unread tree must not say that nothing changed')
   assert.match(viewer, /if \(content\?\.language === 'markdown' && !sourceMode\) resetFind\(\)/, 'FileViewer must reset find state when switching Markdown to preview')
   assert.match(viewer, /if \(sourceMode\) resetFind\(\)\s*setSourceMode\(\(value\) => !value\)/, 'FileViewer toggle must immediately reset find when leaving source mode')
 })
@@ -311,6 +314,7 @@ test('Finding 10: CommitDetailDialog, CommitHistoryDialog, SessionTreeDialog, an
   // own state now (it grows a page per press), so only the root is pinned here.
   assert.match(history, /window\.pi\.git\.changeGraph\([A-Za-z_$][\w$]*, expectedRoot\)/, 'CommitHistoryDialog must pass expectedRoot to git.changeGraph')
   assert.match(history, /The recent commits could not be read\.[\s\S]{0,180}?t\('Try again'\)/, 'CommitHistoryDialog must render inline Try again on error')
+  assert.match(history, /!git \? \([\s\S]{0,160}?t\('Reading Git status'\)/)
   assert.match(history, /showToast\(t\('The clipboard is not available'\), 'error'\)/, 'CommitHistoryDialog must toast clipboard errors')
   assert.match(history, /copied === key \? <Check size=\{12\} \/> : <Copy size=\{12\} \/>/, 'CommitHistoryDialog must swap Copy icon to Check on copy')
   assert.match(history, /data-commit-row=\{commit\.fullHash\}/, 'CommitHistoryDialog rows must carry data-commit-row')

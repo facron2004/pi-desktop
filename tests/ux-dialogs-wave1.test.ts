@@ -66,6 +66,8 @@ test('ImChannelSettings uses styled fields, separate checkbox label, cancelable 
   assert.match(tsx, /formSaving \? t\('Saving…'\) : t\('Save'\)/)
   assert.match(tsx, /showToast\(t\('Copied to clipboard'\)\)/)
   assert.match(tsx, /className="remote-access-error" role="alert"/)
+  assert.match(tsx, /!channels\.length && !loaded[\s\S]{0,120}?t\('Loading…'\)/, 'an unread channel list must not say there are none')
+  assert.match(tsx, /loaded && !error[\s\S]{0,160}?t\('No IM channels yet/)
 })
 
 test('Popover respects defaultPrevented on arrows and DateTimeField/ColorField focus their dialog popovers', () => {

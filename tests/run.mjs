@@ -62,7 +62,6 @@ const suites = [
   'context-composition.test.ts',
   'git-status.test.ts',
   'turn-undo.test.ts',
-  'project-checks.test.ts',
   'git-history-cache.test.ts',
   'git-diff-cache.test.ts',
   'file-search.test.ts',

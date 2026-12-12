@@ -818,15 +818,30 @@ async function sendMessage(request, response) {
   requireSameOrigin(request)
   const body = await readJson(request, 1024 * 1024)
   const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
-  const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+  let sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
   const text = typeof body.message === 'string' ? body.message.trim() : ''
   if (!text) throw new HttpError(400, 'Enter a message to send.')
   requireWorkspace(workspaceId)
 
-  if (!sessionId) {
-    // A brand-new conversation: the real server answers with the id Pi minted.
-    sendJson(response, 200, { ok: true, sessionId: 'preview-new-session' })
-    return
+  const created = !sessionId
+  if (created) {
+    // A brand-new conversation: the real server answers with the id Pi minted,
+    // and the next snapshot can read it. The preview registers one too, or the
+    // page would navigate to a session that answers 404.
+    sessionId = `preview-new-${Date.now().toString(36)}`
+    const list = SESSIONS[workspaceId] ?? (SESSIONS[workspaceId] = [])
+    list.unshift({
+      id: sessionId,
+      name: text.slice(0, 24),
+      preview: text.slice(0, 80),
+      updatedAt: Date.now(),
+      messageCount: 1,
+      model: 'preview/mock',
+      scenario: 'plain'
+    })
+    // A new conversation has no history, not even the fixture prompt: the
+    // message below is the first thing in it.
+    state.messages.set(conversationKey(workspaceId, sessionId), [])
   }
   requireSession(workspaceId, sessionId)
 
@@ -869,11 +884,16 @@ async function sendMessage(request, response) {
     })
     schedule(stream, 40 + deltas.length * 40 + 80, () => {
       writeStream(stream, { type: 'message_end', message: reply })
-      writeStream(stream, { type: 'agent_settled', aborted: false })
-      state.running.set(key, false)
     })
   }
-  sendJson(response, 200, { ok: true })
+  // The run settles whether or not a stream was open: a new conversation
+  // navigates to its page after this response, and a row left running forever
+  // is the preview's own bug, not Pi's.
+  setTimeout(() => {
+    state.running.set(key, false)
+    broadcast(workspaceId, sessionId, { type: 'agent_settled', aborted: false })
+  }, 40 + deltas.length * 40 + 120)
+  sendJson(response, 200, { ok: true, ...(created ? { sessionId } : {}) })
 }
 
 async function stopSession(request, response) {
@@ -960,6 +980,16 @@ async function handleRequest(request, response) {
 
   if (request.method === 'GET' && url.pathname === '/api/activity') {
     sendJson(response, 200, activityPayload())
+    return
+  }
+
+  if (request.method === 'GET' && url.pathname === '/api/home') {
+    // The real server answers the home screen in one body; the preview used to
+    // 404 here, which meant every audit exercised the three-read fallback
+    // instead of the road the phone actually takes.
+    const sessions = {}
+    for (const workspace of WORKSPACES) sessions[workspace.id] = remoteSessions(workspace.id)
+    sendJson(response, 200, { workspaces: WORKSPACES, sessions, activity: activityPayload() })
     return
   }
 

@@ -290,7 +290,9 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     if (key) setSelected(key)
   }
 
-  const body = !git?.isRepo ? (
+  const body = !git ? (
+    <p className="commit__history-state change-graph__state" role="status">{t('Reading Git status')}</p>
+  ) : !git.isRepo ? (
     <p className="commit__history-state change-graph__state">{t('This folder is not a git repository.')}</p>
   ) : error ? (
     <div className="change-graph__state" role="alert">

@@ -44,8 +44,7 @@ export function SessionRow({
 }: SessionRowProps) {
   const title = sessionTitle(session)
   const relative = formatRelative(session.updatedAt)
-  const mark = waitingForDesktop ? '待回答' : running ? '运行中' : ''
-  const showUnread = !mark && unread === true
+  const showUnread = !waitingForDesktop && !running && unread === true
 
   return (
     <button
@@ -70,24 +69,19 @@ export function SessionRow({
             </span>
           ) : null}
           <span>{relative}</span>
-          <span className="m-row__sep" aria-hidden="true">
-            ·
-          </span>
-          <span>{session.messageCount} 条消息</span>
           {session.model ? (
-            <span className="m-row__sep" aria-hidden="true">
-              ·
-            </span>
+            <>
+              <span className="m-row__sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="m-session-row__model">{session.model}</span>
+            </>
           ) : null}
-          {session.model ? <span className="m-session-row__model">{session.model}</span> : null}
         </span>
       </span>
       <span className="m-row__marks">
         {waitingForDesktop ? (
-          <>
-            <span className="m-row__state m-row__state--wait">待回答</span>
-            <span className="m-dot m-rowmark" aria-hidden="true" />
-          </>
+          <span className="m-row__state m-row__state--wait">待回答</span>
         ) : running ? (
           <>
             <span className="m-row__state m-row__state--live">运行中</span>

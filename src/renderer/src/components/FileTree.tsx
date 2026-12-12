@@ -223,12 +223,14 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
 
   // Open the index that has something to say the first time git answers. A
   // clean repository shows All files; a dirty one shows the changed list.
+  // An unread status is not a clean tree — opening All files and then jumping
+  // is the page changing its mind.
   useEffect(() => {
-    if (indexChosen || !root) return
+    if (indexChosen || !root || !git) return
     const first: TreeMode = changedCount > 0 ? 'changed' : 'all'
     setMode(first)
     setOpenIndex(first)
-  }, [changedCount, indexChosen, root])
+  }, [changedCount, git, indexChosen, root])
 
   // The tree now wears each file's change, so the reading has to be current
   // when the page opens — not only after a run settles.
@@ -572,8 +574,12 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
                 onOpen={onOpen}
               />
             ) : (
-              <div className="tree__empty tree__empty--center">
-                {query.trim() ? t('No changed file matches') : t('No changed files')}
+              <div className="tree__empty tree__empty--center" role={!git ? 'status' : undefined}>
+                {!git
+                  ? t('Reading Git status')
+                  : query.trim()
+                    ? t('No changed file matches')
+                    : t('No changed files')}
               </div>
             )}
           </div>

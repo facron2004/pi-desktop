@@ -121,6 +121,9 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
 
   const [exited, setExited] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // True until this session's shell exists. A restart clears the screen before
+  // the new process answers, so the wait has to be said out loud.
+  const [starting, setStarting] = useState(true)
   const [restartKey, setRestartKey] = useState(0)
   const [menu, setMenu] = useState<{ x: number; y: number; selection: string } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -242,6 +245,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     if (!container) return
     setExited(null)
     setError(null)
+    setStarting(true)
     pendingOutputRef.current.clear()
     unavailableRef.current = false
 
@@ -438,6 +442,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       .create({ cols: term.cols, rows: term.rows, cwd, shell })
       .then((info) => {
         awaitingCreate = false
+        if (!disposed) setStarting(false)
         if (disposed) {
           void window.pi.terminal.kill(info.id)
           return
@@ -470,6 +475,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       })
       .catch((failure: unknown) => {
         awaitingCreate = false
+        if (!disposed) setStarting(false)
         if (disposed) return
         unavailableRef.current = true
         const pending = pendingRequestRef.current
@@ -649,6 +655,12 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
           >
             {t('Clear')}
           </button>
+        </div>
+      ) : null}
+      {starting && !error && exited === null ? (
+        <div className="terminal__overlay" role="status">
+          <span className="spinner" aria-hidden="true" />
+          <span className="terminal__notice-title">{t('Starting the terminal…')}</span>
         </div>
       ) : null}
       {error ? (

@@ -82,6 +82,7 @@ export function ImChannelSettings() {
   const storeSessions = useAppStore((state) => state.sessions)
   const showToast = useAppStore((state) => state.showToast)
   const [channels, setChannels] = useState<ImChannelStatus[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [editing, setEditing] = useState<EditState | null>(null)
   const [formSessions, setFormSessions] = useState<SessionMeta[]>([])
   const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, SessionMeta[]>>({})
@@ -101,12 +102,17 @@ export function ImChannelSettings() {
       setError('')
     } catch (cause) {
       setError(errorTextOr(cause, t('Could not read IM channel status')))
+    } finally {
+      setLoaded(true)
     }
   }, [t])
 
   useEffect(() => {
     void refresh()
-    return window.pi.imChannels.onChanged((next) => setChannels(next))
+    return window.pi.imChannels.onChanged((next) => {
+      setChannels(next)
+      setLoaded(true)
+    })
   }, [refresh])
 
   const selectedWorkspace = useMemo(
@@ -390,7 +396,12 @@ export function ImChannelSettings() {
               </div>
             </div>
           ))}
-        {!channels.length ? <p className="remote-access-empty">{t('No IM channels yet. Add Feishu or WeChat to start.')}</p> : null}
+        {!channels.length && !loaded ? (
+          <p className="remote-access-empty" role="status">{t('Loading…')}</p>
+        ) : null}
+        {!channels.length && loaded && !error ? (
+          <p className="remote-access-empty">{t('No IM channels yet. Add Feishu or WeChat to start.')}</p>
+        ) : null}
       </SettingsGroup>
 
       {!editing ? (

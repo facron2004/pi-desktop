@@ -195,6 +195,11 @@ test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and acce
   assert.match(general, /saveToggle\('links', \{ urlOpenTarget: 'internal' \}\)/)
   assert.match(general, /saveToggle\('language', \{ language: value as 'zh-CN' \| 'en' \}\)/)
   assert.match(general, /savingKey === 'links'/)
+  // The Pi CLI path is a file, so the row offers the native picker beside the
+  // field and saves exactly what the dialog returned.
+  assert.match(general, /window\.pi\.dialog\.pickPiCli\(/)
+  assert.match(general, /t\(pickingPiPath \? 'Choosing…' : 'Browse…'\)/)
+  assert.match(general, /setPiPathDraft\(selected\)\s*\n\s*await savePiPath\(selected\)/)
 
   const usage = read('src/renderer/src/components/settings/UsageSettings.tsx')
   assert.match(usage, /const \[savingAutoCompaction, setSavingAutoCompaction\] = useState\(false\)/)

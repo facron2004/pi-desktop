@@ -37,6 +37,22 @@ interface PendingEvent {
   context: { sessionKey: string }
 }
 
+/** The text of a user message carried by an event, or ''. */
+function userMessageText(event: PiEvent): string {
+  const message = (event as { message?: { role?: string; content?: unknown } }).message
+  if (!message || message.role !== 'user') return ''
+  const content = message.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((block): block is { type: 'text'; text: string } => {
+      const value = block as { type?: unknown; text?: unknown }
+      return value.type === 'text' && typeof value.text === 'string'
+    })
+    .map((block) => block.text)
+    .join('\n')
+}
+
 function parseFrame(frame: string): PiEvent | null {
   const data = frame
     .split(/\r?\n/)
@@ -141,7 +157,16 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
     /** Runtime state that rides on an event, applied before its projection. */
     const applyRuntimeState = (event: PiEvent) => {
       if (!isActive()) return
-      if (event.type === 'agent_start') patch({ running: true })
+      if (event.type === 'agent_start') {
+        const current = useAppStore.getState().conversations[key]
+        patch({ running: true, runStartedAt: current?.runStartedAt || Date.now() })
+      }
+      if (event.type === 'message_start') {
+        // The prompt the reader sent has reached Pi; the optimistic bubble can
+        // step aside for the real row.
+        const pending = useAppStore.getState().conversations[key]?.pendingUser
+        if (pending && userMessageText(event).trim() === pending.text) patch({ pendingUser: null })
+      }
       if (event.type === 'remote_dialog_request') {
         patch({ dialog: event as unknown as RemoteDialogRequest })
       }
@@ -150,7 +175,18 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
         if (current && current.id === (event as { id?: string }).id) patch({ dialog: null })
       }
       if (event.type === 'agent_settled') {
-        patch({ running: false, dialog: null })
+        patch({ running: false, runStartedAt: 0, pendingUser: null, dialog: null })
+        // A settle the reader actually watched is not unread. The home row used
+        // to keep its dot for an answer that arrived on the open screen.
+        const route = useAppStore.getState().route
+        if (
+          document.visibilityState === 'visible' &&
+          route.view === 'conversation' &&
+          route.workspaceId === workspace &&
+          route.sessionId === session
+        ) {
+          useAppStore.getState().markConversationRead(workspace, session)
+        }
         scheduleRefresh()
       }
     }
@@ -188,9 +224,24 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
       useAppStore.getState().setConversationItems(key, (items) =>
         restoreRemoteSessionItems(snapshot.messages, events, session, items)
       )
+      // The newest prompt in the snapshot is the one the optimistic bubble is
+      // waiting for; anything older with the same words is history.
+      const pendingUser = useAppStore.getState().conversations[key]?.pendingUser
+      const lastUser = [...snapshot.messages].reverse().find((message) => message.role === 'user')
+      const echoed = Boolean(
+        pendingUser &&
+        lastUser &&
+        typeof lastUser.content !== 'string' &&
+        lastUser.content.some(
+          (block) => block.type === 'text' && block.text.trim() === pendingUser.text
+        )
+      )
+      const current = useAppStore.getState().conversations[key]
       patch({
         truncated: snapshot.truncated,
         running: snapshot.isRunning,
+        runStartedAt: snapshot.isRunning ? current?.runStartedAt || Date.now() : 0,
+        pendingUser: echoed ? null : pendingUser ?? null,
         dialog: snapshot.pendingDialog,
         loading: false,
         error: ''

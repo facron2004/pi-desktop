@@ -3645,7 +3645,12 @@ supported setting — `resolvePiLaunch` honours it and the main process refuses 
 relative one — but the settings-page redesign dropped the control and left only
 the key in the map. General → Application carries it again: a mono path field
 that commits on blur or Enter (a half-typed path is not a patch), Escape
-restores the saved value, and Reset clears it back to the bundled copy. The
+restores the saved value, and Reset clears it back to the bundled copy. A
+**Browse…** button beside it opens the native file picker
+(`dialog:pickPiCli`), because a path is a file, not a sentence to remember; the
+picker starts at the typed draft, offers the CLI's Windows shims (`.exe`,
+`.cmd`, `.bat`) and scripts (`.js`, `.mjs`, `.cjs`) with All files still
+available, and the chosen absolute path is saved through the same field. The
 About page's version re-reads after a successful save.
 
 **The Appearance page completes its own export loop and repeats the system's
@@ -4644,32 +4649,6 @@ dialog commits only those and says so; ticking "Include unstaged changes" (the
 default when nothing is staged) stages the work tree with `git add -A` first.
 Do not silently commit unstaged work — the user chose what to stage.
 
-**A project can carry its own checks, and they run under the same folder gate
-as a Git write.** `Workspace.checks` holds up to 12 named commands (name ≤ 80
-characters, command ≤ 2,000, no newline or NUL); `ProjectCheckService` runs one
-through the system shell in the project's primary folder while holding the
-exclusive working-directory lock, so a check cannot overlap an agent's writes
-and prompts queued for that folder wait. One run per project, four projects at
-once, a run-all holds one lock and continues after a failure, and the run dies
-with its process tree after 30 minutes or on Stop. Each run stamps the
-workspace revision before it starts and again at exit: in Git that is HEAD, the
-branch and every dirty file's status plus mode/inode/size/mtime/ctime (an
-already-modified file that changes again counts), elsewhere a bounded walk of
-every file. A result whose revision moved is `stale` (`changedDuringRun`,
-`changedAfterRun`, or `unverified` when the read failed), and `list` re-checks
-finished results against the current revision, so "Needs rerun" is the honest
-reading rather than a passed check over changed code. The latest result and the
-tail of its log (96 KB) are kept per command across restarts
-(`project-checks.json` under `userData`, 64 results, atomic writes), and a
-run whose command changed is not reused. `ProjectChecks` draws the list with
-Run all / Stop all, per-check run/stop and a log dialog whose "add to composer"
-puts the log behind the conversation's next prompt; the panel appears on the
-welcome screen's disclosure, in the task rail and in the commit dialog, and a
-new worktree copies the source project's checks (a subfolder project warns that
-the checkout opens at the repository root instead). `tests/project-checks.test.ts`
-pins the run, stale, stop and history rules; the IPC handlers resolve the
-workspace by id and expected root like every other write.
-
 **The recent-commits list is one keyboard column.** Every history row carries
 three controls (use this message, open the commit, copy the hash), so reviewing
 the last few messages used to mean three Tab stops per row. `data-commit-row`
@@ -4909,6 +4888,45 @@ it.
   `/api/session/name` are the only additions: the version a reader sees, what is
   moving, and the same rename the sidebar performs. No provider, settings,
   terminal, filesystem or Git operation crosses the phone boundary.
+- **The conversation is three subscribers, and the route is a chunk.** The
+  bar follows the session and the run's phase, the transcript follows `items`,
+  and the dock follows the draft and the controls. Typing therefore re-renders
+  the composer alone, and a streamed token re-renders the transcript alone; they
+  used to be one component, so every keystroke walked the whole transcript and
+  every frame rebuilt the composer. `lib/stable-rows.ts` (`stableRowNodes` /
+  `useStableRows`) hands an unchanged row the element it already had, so a
+  streaming frame costs one row. `RemoteApp` loads `ConversationView` through
+  `lib/lazy-view.tsx`, not `React.lazy`, and the split is the measured shape:
+  initial JS 508.6 → 281.4 KB (gzip 157 → 88 KB), with the 228.6 KB conversation
+  engine fetched only when a conversation opens. `tests/remote-app.test.ts`
+  holds the split, the row reuse and the route chunk.
+- **A sent message is painted before the wire answers.** `sendMessage` writes a
+  `pendingUser` bubble before the POST; Pi's `message_start` echo, a snapshot
+  whose last user message matches, or a `crashed` settle clears it, and a
+  20-second clock is the backstop for a stream that never echoes. It is a
+  projection of the send, never a second transcript. `agent_start` mints
+  `runStartedAt`, which is the live row's clock; `agent_settled` clears it.
+- **One round control is both Send and Stop.** A draft makes it Send; a live
+  run with an empty box makes it Stop; the label reads *Sending…* / *Stopping…*
+  while the request is in flight. While the box holds a draft the app bar still
+  offers Stop, so stopping never requires clearing what was typed. The box grows
+  to 150px and scrolls inside itself after that, and an IME-composing Enter does
+  not send.
+- **The home list is grouped, not three flat lists.** Running conversations come
+  first with a question ahead of a run; the recent list excludes every row
+  already in that band, so one conversation never appears twice. First sight of
+  a library seeds `seenAt` for **every** row, not only running ones, so pairing
+  or a server restart does not paint a column of unread dots. The activity clock
+  follows the answer: 4s while a run exists, 12s idle, stopped while hidden and
+  immediate on return (`lib/use-activity.ts`).
+- **A question docks on the composer and accepts the reader's own words.** A
+  `select` draws numbered option rows and a recommended tag, answers with the
+  exact string Pi offered, and also offers *Or write your own answer…*; typing
+  clears the picked row and the typed text is sent as the `select` value. The
+  card is not a modal over the transcript (see
+  [A blocking question rests on the box](#a-blocking-question-rests-on-the-box)
+  for the desktop counterpart). `tests/remote-app.test.ts` holds the card, the
+  custom answer and the single picked state.
 - **The phone's own measurements run against a mock.** `npm run remote:preview`
   serves the built bundle with a fixture API (including a scripted live run and
   a blocking dialog), `node output/audit/check-remote-app.mjs` drives it in a
@@ -4925,7 +4943,9 @@ same channel. Settings page: `ImChannelSettings` (page id `im-channels`). Confir
 removal reads *Removing…* until `im-channels.json` finishes writing. The
 enable switch stays on the side that is still in effect and reads
 *Updating…* for that same write; the form's Save reads *Saving…* only
-while the form itself is being written.
+while the form itself is being written. Until the first status read
+finishes, the list says *Loading…*; an empty list is only the answer after
+that read, and a failed read shows the error instead of "no channels".
 
 - **Config lives in `im-channels.json`** under the user data folder, written
   atomically at mode 0600 behind the same proper-lockfile the remote access
@@ -5069,14 +5089,19 @@ on `pi-desktop-goal` (JSON `{text,status,summary,elapsedMs,runStartedAt}`). `Goa
 projects that status and sends `/desktop-goal pause|resume|clear|edit` back
 through the store.
 
-**The bar carries three controls and opens nothing.** Edit, pause/resume and
-delete are the whole actions row; there is no details popover and no fourth
-icon. While one of those commands is still on its way, the status word is
-*Pausing…*, *Resuming…* or *Deleting…* — only the pressed icon is busy, and a
-save still reads *Saving…* on its own button. The two extra readings sit on the bar's own line as text, never as a
-control: the goal's clock after the objective, and a blocker's reason after it
-(clipped, full text in its tooltip, because "blocked" with no reason is a dead
-end). **The clock belongs to the goal, not to one process.** `agent_start` opens
+**The bar carries two controls beside an editable objective, and opens
+nothing.** Pause/resume and delete are the whole actions row; there is no
+details popover and no fourth icon. The objective is the editor the way the
+conversation title is: pressing the text turns it into a field in place of the
+line, Enter or leaving the field saves, Shift+Enter keeps a line break (the one
+thing the title's field cannot carry) and Escape puts the text back — no
+Save/Cancel row under the bar, and the field never reopens over a command
+already on its way. While one of those commands is in flight the status word
+beside the mark is *Pausing…*, *Resuming…*, *Deleting…* or *Saving…*, and the
+field is read-only so a second press cannot send the edit twice. The two extra
+readings sit on the bar's own line as text, never as a control: the goal's clock
+after the objective, and a blocker's reason after it (clipped, full text in its
+tooltip, because "blocked" with no reason is a dead end). **The clock belongs to the goal, not to one process.** `agent_start` opens
 a segment in the goal entry (`runStartedAt`), `agent_settled` folds it into
 `elapsedMs`, and pause/complete close it at the moment the reader acted, so an
 open segment never ends up counted twice. Resuming continues the same total,

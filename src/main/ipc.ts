@@ -191,8 +191,6 @@ import { launchEditor } from './editor-launch'
 import { registerProviderIpc } from './providers/ipc'
 import { TerminalManager } from './terminal'
 import type { ScheduledTaskService } from './scheduled-tasks'
-import type { ProjectCheckService } from './project-checks'
-import type { ProjectCheck } from '@shared/project-checks'
 import type { SideChatBindingService } from './side-chats'
 import type { MainConversationMirror } from './pi/main-mirror'
 import type { SideChatBridgeServer } from './pi/side-chat-bridge'
@@ -207,7 +205,6 @@ export interface IpcContext {
   remote: RemoteAccessService
   remoteReady: Promise<void>
   scheduledTasks: ScheduledTaskService
-  projectChecks?: ProjectCheckService
   imChannels?: ImChannelService
   sideChatBindings?: SideChatBindingService
   mainMirror?: MainConversationMirror
@@ -1536,6 +1533,34 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
+  // The Pi CLI is a file, not a folder: a Windows shim (`.cmd`, `.bat`), a
+  // native executable, or the CLI script of a checkout. The filter names those
+  // shapes but All files stays available, because a checkout entry has no
+  // extension and a reader may point at any launcher. The main process only
+  // hands back the chosen path; `settings:patch` still refuses a non-absolute
+  // value, and `resolvePiLaunch` decides whether it can start.
+  ipcMain.handle('dialog:pickPiCli', async (_event, defaultPath?: string): Promise<string | null> => {
+    const options: Electron.OpenDialogOptions = {
+      title: 'Select the Pi CLI',
+      defaultPath: defaultPath || undefined,
+      properties: ['openFile'],
+      filters: [
+        { name: 'Pi CLI', extensions: ['exe', 'cmd', 'bat', 'js', 'mjs', 'cjs'] },
+        { name: 'All files', extensions: ['*'] }
+      ]
+    }
+    try {
+      const window = getWindow()
+      const result = window && !window.isDestroyed()
+        ? await dialog.showOpenDialog(window, options)
+        : await dialog.showOpenDialog(options)
+      if (result.canceled || !result.filePaths.length) return null
+      return result.filePaths[0]
+    } catch {
+      return null
+    }
+  })
+
   // One dialog for every file the composer can take. Windows cannot select
   // files and folders together, so folders stay on the @ picker. Pictures are
   // read here because the user just chose them, including files outside the
@@ -1962,53 +1987,6 @@ export function registerIpc(context: IpcContext): void {
   const waitForSettingsLock = async (): Promise<void> => {
     await settings.waitForLock?.()
   }
-
-  const checkWorkspace = (id: unknown, expectedRoot: unknown): Workspace => {
-    const workspace = settings.get().workspaces.find(item => item.id === id)
-    if (!workspace || typeof expectedRoot !== 'string' || !path.isAbsolute(expectedRoot) ||
-        workspacePathKey(workspace.path) !== workspacePathKey(expectedRoot)) {
-      throw new Error('The project folder changed before the check could start.')
-    }
-    return workspace
-  }
-
-  ipcMain.handle('projectChecks:list', (_event, id: unknown, root: unknown) =>
-    context.projectChecks?.snapshot(checkWorkspace(id, root)) ?? { results: {} }
-  )
-  ipcMain.handle('projectChecks:log', (_event, id: unknown, root: unknown, checkId: unknown, runId?: unknown) => {
-    const workspace = checkWorkspace(id, root)
-    const check = workspace.checks?.find(item => item.id === checkId)
-    if (!check || (runId !== undefined && typeof runId !== 'string')) return null
-    return context.projectChecks?.log(workspace, check, runId) ?? null
-  })
-  ipcMain.handle('projectChecks:stop', (_event, id: unknown, root: unknown, checkId: unknown, runId: unknown) => {
-    const workspace = checkWorkspace(id, root)
-    const check = workspace.checks?.find(item => item.id === checkId)
-    if (check) context.projectChecks?.stop(workspace, check, runId)
-  })
-  ipcMain.handle('projectChecks:stopAll', (_event, id: unknown, root: unknown, runId: unknown) => {
-    context.projectChecks?.stopAll(checkWorkspace(id, root), runId)
-  })
-  const runProjectChecks = async (id: unknown, root: unknown, request: { checkId: unknown } | { all: true }) => {
-    const workspace = checkWorkspace(id, root)
-    const service = context.projectChecks
-    if (!service) throw new Error('This project check is unavailable.')
-    const withLock = (action: () => Promise<void>) => supervisor.withCwdLock(workspace.path, action)
-    const verify = (check: ProjectCheck) => {
-      const current = checkWorkspace(id, root).checks?.find(item => item.id === check.id)
-      if (current?.command !== check.command) throw new Error('This check changed before it could start.')
-    }
-    if ('all' in request) return service.runAll(workspace, withLock, verify)
-    const check = workspace.checks?.find(item => item.id === request.checkId)
-    if (!check) throw new Error('This project check is unavailable.')
-    return service.run(workspace, check, withLock, verify)
-  }
-  ipcMain.handle('projectChecks:run', (_event, id: unknown, root: unknown, checkId: unknown) =>
-    runProjectChecks(id, root, { checkId })
-  )
-  ipcMain.handle('projectChecks:runAll', (_event, id: unknown, root: unknown) =>
-    runProjectChecks(id, root, { all: true })
-  )
 
   ipcMain.handle('settings:get', (): AppSettings => settings.get())
 
@@ -2578,29 +2556,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(
     'git:addWorktree',
     (_event, worktreePath: string, branch: string, create: boolean, expectedRoot: unknown) =>
-      gitWrite(context, async root => {
-        const source = settings.get().workspaces.find(item => typeof expectedRoot === 'string' &&
-          workspacePathKey(item.path) === workspacePathKey(expectedRoot))
-        const result = await addWorktree(root, worktreePath, branch, create !== false)
-        if (!result.ok || !result.path || !source?.checks?.length) return result
-
-        const target = result.path
-        try {
-          const [sourceFolder, gitFolder] = await Promise.all([realpath(source.path), realpath(root)])
-          if (workspacePathKey(sourceFolder) !== workspacePathKey(gitFolder)) {
-            return { ...result, warning: 'The worktree opens at the repository root. Checks for the project subfolder were not copied.' }
-          }
-          await waitForSettingsLock()
-          await serializeWorkspaceMutation(target, () => {
-            const checks = settings.get().workspaces.find(item => item.id === source.id &&
-              workspacePathKey(item.path) === workspacePathKey(source.path))?.checks
-            if (checks?.length) settings.addWorkspace({ ...createWorkspace(target), checks }, false)
-          })
-        } catch {
-          return { ...result, warning: 'The worktree was created, but its project checks could not be copied.' }
-        }
-        return result
-      }, expectedRoot)
+      gitWrite(context, root => addWorktree(root, worktreePath, branch, create !== false), expectedRoot)
   )
 
   ipcMain.handle('git:removeWorktree', async (_event, worktreePath: unknown, expectedRoot: unknown): Promise<GitRemoveWorktreeResult> => {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Pause, Play, SquarePen, Trash2 } from 'lucide-react'
+import { Pause, Play, Trash2 } from 'lucide-react'
 import { GOAL_STATUS_KEY, type AppLanguage, type GoalState } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
 import {
@@ -63,10 +63,12 @@ function GoalRunElapsed({ goal }: { goal: GoalState }) {
  * this bar only projects it and sends the extension's own commands back
  * through `runTaskCommand`, so the extension stays the single owner.
  *
- * There are exactly three actions, and nothing opens a panel: a pencil for the
- * objective, the run control, and the bin. The line itself carries two more
- * readings — the run's clock, and a blocker's reason, because "blocked" without
- * its reason is a dead end — and both are text, not controls.
+ * The objective is the editor, the way the conversation title is: pressing it
+ * turns it into a field in place of the line, Enter or leaving the field saves,
+ * Shift+Enter keeps a line break and Escape puts it back. Beside it are the run
+ * control and the bin, and nothing opens a panel. The line itself carries two
+ * more readings — the run's clock, and a blocker's reason, because "blocked"
+ * without its reason is a dead end — and both are text, not controls.
  *
  * Deleting is allowed while the goal is running. The bar is gone at once; the
  * turn already in progress is left alone, and the settle boundary finds no
@@ -117,7 +119,10 @@ export function GoalBar() {
   // desktop itself wrote and leave a model-written blocker exactly as it is.
   const summaryText = summary ? t(summary) : undefined
 
+  // Opening the editor is the title's own gesture: the text becomes the field,
+  // and a command already on its way holds it closed.
   const startEdit = () => {
+    if (pending) return
     setDraft(goal.text)
     setEditing(true)
   }
@@ -139,9 +144,11 @@ export function GoalBar() {
   }
 
   const saveEdit = async () => {
+    if (pending) return
     const text = draft.trim()
-    if (!text || pending) return
-    if (text === goal.text) {
+    // An empty or unchanged field is not a new goal: the editor closes and the
+    // bar keeps the objective it had, as the title's own field does.
+    if (!text || text === goal.text) {
       cancelEdit()
       return
     }
@@ -173,16 +180,52 @@ export function GoalBar() {
                     ? 'Resuming…'
                     : pending === 'clear'
                       ? 'Deleting…'
-                      : badge.label
+                      : pending === 'edit'
+                        ? 'Saving…'
+                        : badge.label
               )}
             </span>
           </span>
 
-          {editing ? null : (
+          {editing ? (
+            <textarea
+              className="goal-bar__input"
+              value={draft}
+              rows={1}
+              autoFocus
+              readOnly={pending !== null}
+              aria-label={t('Edit')}
+              onFocus={(event) => event.currentTarget.select()}
+              onChange={(event) => setDraft(event.target.value)}
+              onBlur={() => void saveEdit()}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  if (!pending) cancelEdit()
+                  return
+                }
+                if (event.key !== 'Enter') return
+                // Enter confirming an IME candidate is composition, not a save.
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                // A plain Enter (or Ctrl/Cmd+Enter) saves; Shift+Enter keeps
+                // the line break for a goal that needs several lines.
+                if (event.shiftKey) return
+                event.preventDefault()
+                void saveEdit()
+              }}
+            />
+          ) : (
             <>
-              <span className="goal-bar__objective" title={goal.text}>
-                {goal.text}
-              </span>
+              <button
+                type="button"
+                className="goal-bar__objective"
+                title={`${goal.text} (${t('Click to edit')})`}
+                aria-label={`${goal.text} (${t('Click to edit')})`}
+                disabled={pending !== null}
+                onClick={startEdit}
+              >
+                <span className="goal-bar__objective-text">{goal.text}</span>
+              </button>
               <GoalRunElapsed goal={goal} />
               {summaryText ? (
                 <span className="goal-bar__summary" title={summaryText}>
@@ -190,16 +233,6 @@ export function GoalBar() {
                 </span>
               ) : null}
               <div className="goal-bar__actions">
-                <button
-                  type="button"
-                  className="goal-bar__action goal-bar__action--icon"
-                  title={t('Edit')}
-                  aria-label={t('Edit')}
-                  disabled={pending !== null}
-                  onClick={startEdit}
-                >
-                  <SquarePen size={14} aria-hidden="true" />
-                </button>
                 <button
                   type="button"
                   className="goal-bar__action goal-bar__action--icon"
@@ -231,53 +264,6 @@ export function GoalBar() {
             </>
           )}
         </div>
-
-        {editing ? (
-          <div className="goal-bar__editor">
-            <textarea
-              className="goal-bar__input"
-              value={draft}
-              rows={2}
-              autoFocus
-              readOnly={pending !== null}
-              aria-label={t('Edit')}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  if (!pending) cancelEdit()
-                  return
-                }
-                if (event.key !== 'Enter') return
-                // Enter confirming an IME candidate is composition, not a save.
-                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                // A plain Enter (or Ctrl/Cmd+Enter) saves; Shift+Enter keeps
-                // the line break for a goal that needs several lines.
-                if (event.shiftKey) return
-                event.preventDefault()
-                void saveEdit()
-              }}
-            />
-            <div className="goal-bar__editor-actions">
-              <button
-                type="button"
-                className="goal-bar__action"
-                data-tone="primary"
-                disabled={pending !== null || !draft.trim()}
-                aria-busy={pending === 'edit' || undefined}
-                onClick={() => void saveEdit()}
-              >
-                {t(pending === 'edit' ? 'Saving…' : 'Save')}
-              </button>
-              <button type="button" className="goal-bar__action" disabled={pending !== null} onClick={cancelEdit}>
-                {t('Cancel')}
-              </button>
-            </div>
-            <span className="goal-bar__hint">
-              {t('Enter to save · Shift+Enter for a new line · Esc to cancel')}
-            </span>
-          </div>
-        ) : null}
       </div>
     </div>
   )
