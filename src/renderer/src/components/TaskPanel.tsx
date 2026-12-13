@@ -1,6 +1,6 @@
 import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
-import { ChevronRight, FileDiff, GitBranch, GitCommitHorizontal } from 'lucide-react'
+import { ChevronRight, FileDiff, GitBranch, GitCommitHorizontal, GitPullRequest } from 'lucide-react'
 import type { AppLanguage, InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
@@ -23,6 +23,8 @@ import {
 } from '../lib/task-panel'
 import { formatElapsed } from '../lib/elapsed'
 import { StatusSignal } from './StatusSignal'
+import { pullRequestStateLabel, useVisiblePullRequest } from './PullRequestChip'
+import { pullRequestStateOf } from '../lib/pull-request'
 import { toolIconOf } from '../lib/tool-icons'
 import { useNow } from '../hooks/useNow'
 import { useT } from '../lib/i18n'
@@ -370,6 +372,18 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenRun }: {
     return listDeliverables(files)
   }, [toolItems, workspacePath])
   const diff = useMemo(() => summariseDiff(git), [git])
+  const pullRequest = useVisiblePullRequest()
+  const pullRequestState = pullRequest ? pullRequestStateOf(pullRequest) : undefined
+  // The branch is the subtitle of this section; its pull request is the one
+  // reading about that branch GitHub knows and git cannot. It is drawn only
+  // when there is something to say, so a branch without a PR keeps the three
+  // environment rows it always had.
+  const pullRequestLabel =
+    pullRequest && pullRequestState
+      ? `${t('Pull request')} #${pullRequest.number} · ${pullRequestStateLabel(pullRequestState, t)}${
+          pullRequest.title ? ` · ${pullRequest.title}` : ''
+        }`
+      : ''
 
   const [refreshing, setRefreshing] = useState(false)
   const [commitOpen, setCommitOpen] = useState(false)
@@ -467,6 +481,32 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenRun }: {
                 />
                 <span className="task-panel__row-label">{t('Change graph')}</span>
               </button>
+              {pullRequest && pullRequestState ? (
+                <button
+                  type="button"
+                  className="task-panel__row task-panel__pr"
+                  data-state={pullRequestState}
+                  title={pullRequestLabel}
+                  aria-label={pullRequestLabel}
+                  onClick={() => {
+                    void window.pi.shell.openExternal(pullRequest.url)
+                  }}
+                >
+                  <GitPullRequest
+                    size={16}
+                    strokeWidth={1.5}
+                    className="task-panel__row-icon"
+                    aria-hidden="true"
+                  />
+                  <span className="task-panel__row-label">{t('Pull request')}</span>
+                  <span className="task-panel__pr-meta">
+                    <span className="task-panel__pr-number">#{pullRequest.number}</span>
+                    <span className="task-panel__pr-state">
+                      {pullRequestStateLabel(pullRequestState, t)}
+                    </span>
+                  </span>
+                </button>
+              ) : null}
             </div>
           ) : null}
         </TaskSection>

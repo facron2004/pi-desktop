@@ -5219,12 +5219,18 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .composer__top-selectors {
   padding-left: var(--composer-radius);
+  /* Long project and branch names must not squeeze the pull request's state
+     word out of its chip; when the row cannot fit, it wraps. */
+  flex-wrap: wrap;
+  row-gap: var(--sp-1);
 }
 
 .welcome__top-selectors .project-chip,
 .welcome__top-selectors .git-chip,
+.welcome__top-selectors .pr-chip,
 .composer__top-selectors .project-chip,
-.composer__top-selectors .git-chip {
+.composer__top-selectors .git-chip,
+.composer__top-selectors .pr-chip {
   border: none !important;
   box-shadow: none !important;
   background: transparent !important;
@@ -5239,13 +5245,15 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .composer__top-selectors .project-chip,
-.composer__top-selectors .git-chip {
+.composer__top-selectors .git-chip,
+.composer__top-selectors .pr-chip {
   height: 24px;
   font-size: var(--text-small);
 }
 
 .composer__top-selectors .project-chip__icon,
-.composer__top-selectors .git-chip__icon {
+.composer__top-selectors .git-chip__icon,
+.composer__top-selectors .pr-chip__icon {
   width: 13px;
   height: 13px;
 }
@@ -5256,10 +5264,12 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .welcome__top-selectors .project-chip:hover,
 .welcome__top-selectors .git-chip:hover,
+.welcome__top-selectors .pr-chip:hover,
 .welcome__top-selectors .project-chip[data-active='true'],
 .welcome__top-selectors .git-chip[data-active='true'],
 .composer__top-selectors .project-chip:hover,
 .composer__top-selectors .git-chip:hover,
+.composer__top-selectors .pr-chip:hover,
 .composer__top-selectors .project-chip[data-active='true'],
 .composer__top-selectors .git-chip[data-active='true'] {
   border: none !important;
@@ -5269,7 +5279,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .project-chip,
-.git-chip {
+.git-chip,
+.pr-chip {
   display: inline-flex;
   align-items: center;
   gap: 3.5px;
@@ -5296,7 +5307,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .project-chip:hover,
-.git-chip:hover {
+.git-chip:hover,
+.pr-chip:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
@@ -5315,10 +5327,51 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 /* Folder and branch sit next to the project name. They take that ink,
    not the accent, so a custom accent colour cannot recolour them. */
 .project-chip__icon,
-.git-chip__icon {
+.git-chip__icon,
+.pr-chip__icon {
   flex: 0 0 auto;
   color: var(--text-strong);
   opacity: 1;
+}
+
+/* The pull request's state is its one colour: the glyph carries it, and the
+   word beside the number says the same thing for a reader who cannot see ink.
+   A draft is quiet on purpose — it is open, but not ready for review. */
+.pr-chip {
+  max-width: min(240px, 40vw);
+}
+
+.pr-chip__number {
+  flex: 0 0 auto;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-chip__state {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.composer__top-selectors .pr-chip {
+  flex: 0 0 auto;
+}
+
+.pr-chip[data-state='open'] .pr-chip__icon {
+  color: var(--status-success);
+}
+
+.pr-chip[data-state='merged'] .pr-chip__icon {
+  color: var(--violet);
+}
+
+.pr-chip[data-state='closed'] .pr-chip__icon {
+  color: var(--status-danger);
+}
+
+.pr-chip[data-state='draft'] .pr-chip__icon {
+  color: var(--text-tertiary);
 }
 
 .project-chip__name {
@@ -10306,6 +10359,12 @@ button:focus-visible,
 @media (max-width: 760px) {
   .sidebar__body {
     padding: var(--sp-4) var(--sp-3) var(--sp-7);
+  }
+
+  /* The narrower body keeps its padding on top instead; the scrollbar follows
+     it, or the thumb would start 4px above the first row. */
+  .sidebar__body::-webkit-scrollbar-track {
+    margin-top: calc(var(--sp-4) + 32px);
   }
 
   .composer-wrap {

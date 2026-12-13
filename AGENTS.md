@@ -4899,6 +4899,35 @@ branch menu" commit). A "Worktrees" section lists the other checkouts, and
 each non-current row can be removed after a confirmation.
 `tests/branch-menu-worktree.test.ts` guards the checkbox.
 
+**A branch's pull request follows the branch, read through `gh`.** In a
+conversation it is a row of the task rail's Environment info list
+(`.task-panel__pr`), where the branch is the section's subtitle; a new chat has
+no rail items yet, so its composer's branch row carries the same reading as a
+chip after `BranchMenu`. `PullRequestWatcher` is mounted by the composer
+outside the new-chat-only branch row, and asks `git:pullRequest` when it
+mounts, when the project or branch changes, when a run settles, when a
+background conversation of the same project settles after touching the tree,
+and whenever the window regains focus (focus must not be answered by a reading
+younger than the freshness window — a merge made elsewhere is exactly what it
+is there to notice). `gh pr view --json number,title,state,isDraft,url,…` runs
+in the verified workspace (`gitWorkspaceRoot`), because git itself keeps
+neither a merged nor a closed branch's pull request. The reading is `found` /
+`none` / `unavailable`; a missing CLI, a signed-out CLI, a non-GitHub remote
+and a branch without a pull request are quiet readings, never a toast, and no
+surface paints anything but `found`. The glyph carries the state's ink — green
+open, violet merged, red closed, quiet draft — and the word beside the number
+says the same; a click opens the pull request's page. The child's environment
+drops every spelling of `GH_REPO` (Windows keys are case-insensitive), a
+reading whose `headRefName` is not the branch that was asked for is not that
+branch's reading, and a missing project folder is not reported as a missing
+CLI. A reading is keyed by workspace + branch (the main-process probe takes the
+branch only to keep one branch's in-flight answer from being handed to another)
+and is never painted beside a different branch's name while the next probe is
+in flight. `tests/pull-request.test.ts` holds the parser, the injected probe,
+the failure readings, the environment scrub, the branch guard and the store's
+refresh; `tests/ui-regressions.mjs` paints open, merged, closed and draft
+readings in the real renderer and requires the quiet readings to paint no row.
+
 ## MCP
 
 `src/main/mcp.ts` reads `~/.pi/agent/mcp.json` and `<workspace>/.pi/mcp.json` and

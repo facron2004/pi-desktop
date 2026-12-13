@@ -3030,7 +3030,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // folded rail unmounts its panel after a moment — so its sections are read
   // after opening it through its own toggle.
   await ensureTaskRailOpen()
-  store.setState({ git: { ...noRepoGit, isRepo: true, root: workspacePath, branch: 'main', head: 'abcdef123456' } })
+  const prKey = `${workspacePath}\u0000main`
+  store.setState({
+    git: { ...noRepoGit, isRepo: true, root: workspacePath, branch: 'main', head: 'abcdef123456' },
+    // A fresh "no pull request" reading under this branch's key answers the
+    // watcher's effect without a real `gh` probe, so this check does not depend
+    // on the host's GitHub CLI, account or network. The readings below are
+    // painted by the check itself.
+    pullRequest: { status: 'none', readAt: Date.now() },
+    pullRequestReadAt: Date.now(),
+    pullRequestKey: prKey
+  })
   let gitRowsOk = false
   for (let attempt = 0; attempt < 120 && !gitRowsOk; attempt += 1) {
     await pause(30)
@@ -3045,7 +3055,78 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       'Changes|Commit or Push|Change graph',
     'The repository environment rows changed'
   )
-  store.setState({ git: gitBefore })
+  // The branch lives in the Environment list during a conversation (the
+  // composer's project/branch row exists only while the chat is empty), so the
+  // pull request is a row of that list. Paint the branch and the reading in one
+  // commit: a late `refreshGit` from the rail's mount must not replace the fake
+  // branch, and the fresh reading keeps the watcher's real `gh` probe away.
+  const prReading = (state, extra = {}) => ({
+    status: 'found',
+    readAt: Date.now(),
+    pullRequest: {
+      number: 42,
+      title: 'Show the pull request a branch belongs to',
+      state,
+      isDraft: false,
+      url: 'https://github.com/example/repo/pull/42',
+      headBranch: 'main',
+      ...extra
+    }
+  })
+  const prGit = { ...noRepoGit, isRepo: true, root: workspacePath, branch: 'main', head: 'abcdef123456' }
+  const prRow = () => railSection('Environment info')?.querySelector('.task-panel__pr')
+  const paintPullRequest = (reading, key = prKey) => store.setState({
+    git: prGit,
+    gitReadAt: Date.now(),
+    pullRequest: reading,
+    pullRequestReadAt: Date.now(),
+    pullRequestKey: key
+  })
+
+  paintPullRequest(prReading('open'))
+  await until(prRow, 'The pull-request row did not appear in the environment list')
+  const openRow = prRow()
+  check(openRow?.getAttribute('data-state') === 'open', 'The pull-request row does not wear its open state')
+  check(openRow?.querySelector('.task-panel__row-label')?.textContent === 'Pull request', 'The pull-request row has no label')
+  check(openRow?.querySelector('.task-panel__pr-number')?.textContent === '#42', 'The pull-request row does not name its number')
+  check(openRow?.querySelector('.task-panel__pr-state')?.textContent === 'open', 'The pull-request row does not say its state')
+  check(environmentRows().length === 4, 'The pull-request row did not join the environment rows')
+
+  paintPullRequest(prReading('merged'))
+  await until(
+    () => prRow()?.getAttribute('data-state') === 'merged',
+    'The pull-request row did not follow the reading to merged'
+  )
+  check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'merged', 'The merged pull request does not say so')
+
+  paintPullRequest(prReading('closed'))
+  await until(
+    () => prRow()?.getAttribute('data-state') === 'closed',
+    'The pull-request row did not follow the reading to closed'
+  )
+  check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'closed', 'The closed pull request does not say so')
+
+  // A draft is open on GitHub; it reads as a draft until it is closed.
+  paintPullRequest(prReading('open', { isDraft: true }))
+  await until(
+    () => prRow()?.getAttribute('data-state') === 'draft',
+    'The pull-request row did not read an open draft as a draft'
+  )
+  check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'draft', 'The draft pull request does not say so')
+
+  // Nothing honest to print: no pull request, an unavailable probe, and a
+  // reading that belongs to another branch all paint no row.
+  paintPullRequest({ status: 'none', readAt: Date.now() })
+  await until(() => !prRow(), 'A branch without a pull request grew a row')
+  paintPullRequest({ status: 'unavailable', reason: 'gh-missing', readAt: Date.now() })
+  await until(() => !prRow(), 'An unavailable reading grew a row')
+  paintPullRequest(prReading('open'), 'another-branch\u0000main')
+  await until(() => !prRow(), 'Another branch’s pull request was painted')
+
+  // Clearing the reading hides the row; the fake branch and its fresh `none`
+  // reading kept every real probe out of this block, so nothing paints it again.
+  store.setState({ git: gitBefore, pullRequest: undefined, pullRequestReadAt: 0, pullRequestKey: undefined })
+  await until(() => !prRow(), 'The pull-request row stayed after its reading was gone')
   const commandRows = [...railSection('Background tasks').querySelectorAll('.task-panel__task')]
   check(
     commandRows.length === 1 &&

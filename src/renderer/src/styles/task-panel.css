@@ -214,6 +214,43 @@
   color: var(--status-danger);
 }
 
+/* The branch's pull request is one row of the environment list: the state's
+   ink on the glyph, the number and the state word on the right. */
+.task-panel__pr-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  flex: 0 0 auto;
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.task-panel__pr-number {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-panel__pr-state {
+  color: var(--text-secondary);
+  text-transform: capitalize;
+}
+
+.task-panel__pr[data-state='open'] .task-panel__row-icon {
+  color: var(--status-success);
+}
+
+.task-panel__pr[data-state='merged'] .task-panel__row-icon {
+  color: var(--violet);
+}
+
+.task-panel__pr[data-state='closed'] .task-panel__row-icon {
+  color: var(--status-danger);
+}
+
+.task-panel__pr[data-state='draft'] .task-panel__row-icon {
+  color: var(--text-tertiary);
+}
+
 /* ---- background tasks and subagents ---------------------------------- */
 
 .task-panel__list {

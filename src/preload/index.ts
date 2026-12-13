@@ -43,6 +43,7 @@ import type {
   GitCommitResult,
   GitFileDiff,
   GitPatch,
+  GitPullRequestReading,
   GitRemoveWorktreeResult,
   GitStatus,
   GitWorktreeResult,
@@ -396,6 +397,8 @@ const bridge: PiDesktopBridge = {
     undoTurn: (edits: TurnUndoEdit[], expectedRoot: string, revision?: string): Promise<TurnUndoPreview> =>
       ipcRenderer.invoke('git:undoTurn', edits, expectedRoot, revision),
     branches: (expectedRoot?: string): Promise<GitBranches> => ipcRenderer.invoke('git:branches', expectedRoot),
+    pullRequest: (expectedRoot?: string, branch?: string): Promise<GitPullRequestReading> =>
+      ipcRenderer.invoke('git:pullRequest', expectedRoot, branch),
     switchBranch: (name: string, expectedRoot: string): Promise<GitCommitResult> =>
       ipcRenderer.invoke('git:switchBranch', name, expectedRoot),
     createBranch: (name: string, checkout: boolean, expectedRoot: string): Promise<GitCommitResult> =>

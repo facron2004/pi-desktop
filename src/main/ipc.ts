@@ -162,6 +162,7 @@ import {
   pushBranch,
   pullBranch
 } from './git'
+import { readPullRequest } from './pull-request'
 import { SettingsStore } from './settings'
 import {
   isPathWithin,
@@ -2689,6 +2690,16 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle('git:branches', (_event, expectedRoot?: unknown) =>
     readBranches(gitWorkspaceRoot(context, expectedRoot))
+  )
+
+  // The pull request belongs to the branch the open project has checked out, so
+  // the probe runs in the same verified folder every other git read uses. The
+  // GitHub CLI is not the agent: a machine without it gets a quiet reading.
+  ipcMain.handle('git:pullRequest', (_event, expectedRoot?: unknown, branch?: unknown) =>
+    readPullRequest(
+      gitWorkspaceRoot(context, expectedRoot),
+      typeof branch === 'string' ? branch.slice(0, 240) : ''
+    )
   )
 
   ipcMain.handle('git:switchBranch', (_event, name: string, expectedRoot: unknown) =>

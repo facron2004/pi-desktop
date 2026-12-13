@@ -26,6 +26,7 @@ import type {
   ExtensionUiResponse,
   ForkTarget,
   GitCommitResult,
+  GitPullRequestReading,
   GitStatus,
   InspectorRequest,
   ModelInfo,
@@ -78,6 +79,7 @@ import {
   type SideChatReferenceInput
 } from '../lib/side-chat-context'
 import { basename, samePath } from '../lib/path'
+import { pullRequestKeyOf } from '../lib/pull-request'
 import {
   activeConversationTitle,
   conversationRows,
@@ -1066,6 +1068,12 @@ export interface AppStore {
    * project's own read has just landed.
    */
   gitReadAt: number
+  /** The pull request GitHub has for the branch of the open project. */
+  pullRequest?: GitPullRequestReading
+  /** When `pullRequest` was last read, in `Date.now()` milliseconds. */
+  pullRequestReadAt: number
+  /** The workspace and branch a pull request reading describes. */
+  pullRequestKey?: string
   /** 1 while the app has asked the review panel to open its commit dialog. */
   commitRequest: number
   /** Monotonic counter bumped when a user prompt or inline command is submitted in this conversation. */
@@ -1343,6 +1351,15 @@ export interface AppStore {
    * `ensureGitLineCounts` fills them in for the surfaces that show them.
    */
   refreshGit: (options?: { counts?: boolean; maxAgeMs?: number }) => Promise<void>
+  /**
+   * Read the pull request GitHub has for the branch of the open project.
+   *
+   * `gh` is the only client that knows a merged or closed branch's pull
+   * request, and it can be missing or signed out, so every answer is a reading
+   * rather than an error. The chip beside the branch paints `found` and stays
+   * quiet for the rest.
+   */
+  refreshPullRequest: (options?: { maxAgeMs?: number }) => Promise<void>
   /** Fill the ± line counts of a status that was read without them. */
   ensureGitLineCounts: () => Promise<void>
   /**
@@ -1521,6 +1538,10 @@ let gitMutationSeq = 0
 let gitRefreshInFlight: { epoch: number; mutation: number; counts: boolean; promise: Promise<void> } | null = null
 let gitLineCountsRequest = 0
 let gitLineCountsInFlight: { epoch: number; mutation: number; promise: Promise<void> } | null = null
+/** A pull-request reading younger than this answers a mount without a probe. */
+export const PULL_REQUEST_FRESH_MS = 30_000
+let pullRequestRequest = 0
+let pullRequestInFlight: { epoch: number; key: string; promise: Promise<void> } | null = null
 /**
  * Conversations whose current run has touched the working tree.
  *
@@ -2508,6 +2529,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   sessions: [],
   status: { phase: 'stopped' },
   gitReadAt: 0,
+  pullRequestReadAt: 0,
   agentMode: 'default',
   isStreaming: false,
   models: [],
@@ -3399,6 +3421,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       composerText: undefined,
       git: undefined,
       gitReadAt: 0,
+      pullRequest: undefined,
+      pullRequestReadAt: 0,
+      pullRequestKey: undefined,
       pendingJump: undefined,
       pendingProject: undefined,
       ...projectThread(thread),
@@ -3654,7 +3679,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       error: undefined,
       composerText: undefined,
       pendingJump: undefined,
-      ...(changesProject ? { workspace: targetWorkspace, git: undefined, gitReadAt: 0, pendingProject: undefined } : {}),
+      ...(changesProject
+        ? {
+            workspace: targetWorkspace,
+            git: undefined,
+            gitReadAt: 0,
+            pullRequest: undefined,
+            pullRequestReadAt: 0,
+            pullRequestKey: undefined,
+            pendingProject: undefined
+          }
+        : {}),
       ...projectThread(thread)
     })
     const patch = projectSettingsPatch(get(), session, targetWorkspace)
@@ -7335,6 +7370,53 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     return promise
   },
 
+  async refreshPullRequest(options: { maxAgeMs?: number } = {}) {
+    const state = get()
+    const workspacePath = state.workspace?.path ?? ''
+    const branch = state.git?.branch ?? ''
+    const key = pullRequestKeyOf(workspacePath, branch)
+    if (!workspacePath || !state.git?.isRepo) {
+      if (state.pullRequest || state.pullRequestReadAt !== 0 || state.pullRequestKey !== undefined) {
+        set({ pullRequest: undefined, pullRequestReadAt: 0, pullRequestKey: undefined })
+      }
+      return
+    }
+    // A reading belongs to one branch. Dropping the previous branch's chip
+    // before the probe answers is what keeps a merged pull request of `main`
+    // from sitting beside `feature`'s chip for a frame.
+    if (state.pullRequestKey !== undefined && state.pullRequestKey !== key) {
+      set({ pullRequest: undefined, pullRequestReadAt: 0, pullRequestKey: undefined })
+    }
+    const maxAgeMs = options.maxAgeMs ?? 0
+    if (state.pullRequestKey === key && Date.now() - state.pullRequestReadAt < maxAgeMs) return
+    const epoch = projectEpoch
+    const existing = pullRequestInFlight
+    if (existing && existing.epoch === epoch && existing.key === key) {
+      // A forced read (a settled run) may be asking because the PR was created
+      // after that probe started. Answer it, then ask again on a fresh probe
+      // rather than handing back a reading from before the event.
+      if (maxAgeMs > 0) return existing.promise
+      return existing.promise.then(() => get().refreshPullRequest({ maxAgeMs: 0 }))
+    }
+    const request = ++pullRequestRequest
+    const promise = (async () => {
+      try {
+        const pullRequest = await window.pi.git.pullRequest(workspacePath, branch)
+        if (epoch !== projectEpoch || request !== pullRequestRequest) return
+        set({ pullRequest, pullRequestReadAt: Date.now(), pullRequestKey: key })
+      } catch {
+        if (epoch !== projectEpoch || request !== pullRequestRequest) return
+        // A probe that could not answer is a quiet reading, not an error: the
+        // branch simply shows no pull-request chip.
+        set({ pullRequest: undefined, pullRequestReadAt: Date.now(), pullRequestKey: key })
+      }
+    })().finally(() => {
+      if (pullRequestInFlight?.promise === promise) pullRequestInFlight = null
+    })
+    pullRequestInFlight = { epoch, key, promise }
+    return promise
+  },
+
   /**
    * Fill the ± line counts a background status read skipped.
    *
@@ -9560,6 +9642,10 @@ function handleEvent(
         const touchedKey = settledKey || contextSessionKey || threadKey(viewKeyOf(get()) ?? '')
         if (workingTreeTouched.delete(touchedKey) && gitBelongsToView(get, realGet, owner)) {
           void get().refreshGit({ counts: false })
+          // `gh pr create` and `gh pr merge` are bash tools: a settled turn
+          // that wrote to the tree may also have changed the branch's pull
+          // request. A minute-old reading is not asked again for every turn.
+          void get().refreshPullRequest({ maxAgeMs: 60_000 })
         }
         // The prompt of this turn is a new branch point. Refreshing here as
         // well as on `message_start` covers the case where Pi had not recorded

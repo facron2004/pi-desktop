@@ -74,6 +74,7 @@ import { ModelPicker } from './TopBar'
 import { ImageButton } from './Lightbox'
 import { ProjectSelector } from './ProjectSelector'
 import { BranchMenu } from './BranchMenu'
+import { PullRequestChip, PullRequestWatcher } from './PullRequestChip'
 import { PermissionPicker } from './PermissionPicker'
 import { AddMenu } from './AddMenu'
 import { Popover } from './Popover'
@@ -1890,6 +1891,10 @@ export const Composer = memo(function Composer() {
 
   return (
     <div className="composer-wrap">
+      {/* The branch row above the box is only drawn while a chat is empty, so
+          the reading it paints is refreshed from a watcher that lives for the
+          whole conversation. It draws nothing itself. */}
+      {isMainSurface ? <PullRequestWatcher /> : null}
       <div className="composer-stack">
         {slash && !mention ? (
           <CommandPalette
@@ -1934,6 +1939,7 @@ export const Composer = memo(function Composer() {
                 onOpenChanges={openChangesInspector}
               />
             ) : null}
+            <PullRequestChip />
           </div>
         ) : null}
 

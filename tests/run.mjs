@@ -159,6 +159,7 @@ const suites = [
   'image-echo.test.ts',
   'setup-install.test.ts',
   'git-branches.test.ts',
+  'pull-request.test.ts',
   'mcp.test.ts',
   'remote-access.test.ts',
   'remote-control.test.ts',

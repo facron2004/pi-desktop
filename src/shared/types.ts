@@ -737,6 +737,46 @@ export interface GitStatus {
   error?: string
 }
 
+/** How GitHub says a pull request ended. */
+export type PullRequestState = 'open' | 'merged' | 'closed'
+
+/** The pull request GitHub has for the branch of the open project. */
+export interface GitPullRequest {
+  number: number
+  title: string
+  state: PullRequestState
+  /** An open draft is still a pull request; it is just not ready for review. */
+  isDraft: boolean
+  /** The PR's page on GitHub. */
+  url: string
+  /** The branch the pull request came from, as GitHub names it. */
+  headBranch?: string
+  /** The branch the pull request targets. */
+  baseBranch?: string
+}
+
+/**
+ * What the GitHub CLI answered about the checked-out branch's pull request.
+ *
+ * A branch with no pull request, a machine without `gh`, and a folder whose
+ * remote is not GitHub are all ordinary answers, not failures: the client
+ * keeps them as readings so no surface has to treat "unknown" as "none".
+ */
+export interface GitPullRequestReading {
+  /** `found` only when GitHub knows a pull request for the checked-out branch. */
+  status: 'found' | 'none' | 'unavailable'
+  pullRequest?: GitPullRequest
+  /**
+   * Why there is no pull request reading: the CLI is missing, it is not signed
+   * in, the remote is not GitHub, or the probe failed.
+   */
+  reason?: 'gh-missing' | 'not-authenticated' | 'not-github' | 'error'
+  /** The CLI's own message for a failed probe. */
+  error?: string
+  /** When the reading was taken, in Unix milliseconds. */
+  readAt: number
+}
+
 /** One ref that points at a commit, as the change graph prints it. */
 export interface GitCommitRef {
   /** The display name: `main`, `origin/main`, `v0.12.1` or `HEAD`. */
@@ -2122,6 +2162,14 @@ export interface PiDesktopBridge {
     undoTurn(edits: TurnUndoEdit[], expectedRoot: string, revision?: string): Promise<TurnUndoPreview>
     /** Local branches and worktrees of the open repository. */
     branches(expectedRoot?: string): Promise<GitBranches>
+    /**
+     * The pull request GitHub has for the checked-out branch, read through the
+     * GitHub CLI. A missing CLI, a missing sign-in or a non-GitHub remote is a
+     * reading, never a thrown error. `branch` is the branch the renderer saw,
+     * used only to key a probe that is already in flight; the CLI resolves the
+     * real branch itself.
+     */
+    pullRequest(expectedRoot?: string, branch?: string): Promise<GitPullRequestReading>
     switchBranch(name: string, expectedRoot: string): Promise<GitCommitResult>
     createBranch(name: string, checkout: boolean, expectedRoot: string): Promise<GitCommitResult>
     /** Add a worktree, creating its branch when `createBranch` is set. */
