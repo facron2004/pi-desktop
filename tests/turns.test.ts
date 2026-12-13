@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { PiEvent } from '@shared/types'
-import { buildTurns, changedTurnsFrom, hasReplyText, isGoalTurn, noticeSlots, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
+import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, noticeSlots, orphanToolsForTurn, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
 import type { RoundBreakItem } from '../src/renderer/src/lib/thread'
 import { applyEvent, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
 
@@ -19,6 +19,19 @@ function assistant(id: string, streaming = false): AssistantItem {
     order: 2
   }
 }
+
+test('visible answer forks keep the next user prompt across goal rounds and steering', () => {
+  const next = user('next')
+  const turns = buildTurns([
+    user('hidden'), user('visible'), assistant('answer'),
+    { id: 'round', kind: 'roundBreak', timestamp: 10 },
+    { ...user('steer'), steering: true }, next, assistant('last'),
+    { id: 'tail', kind: 'roundBreak', timestamp: 11 }
+  ])
+  assert.deepEqual(forkPrompts(turns.slice(1)), [next, next, undefined, undefined])
+  assert.deepEqual(forkPrompts(turns.slice(-3)), forkPrompts(turns).slice(-3))
+  assert.deepEqual(forkPrompts([]), [])
+})
 
 function assistantWithUsage(id: string, totalTokens: number): AssistantItem {
   return {
@@ -90,6 +103,23 @@ test('a notice is slotted where it arrived, not after the turn\'s last answer', 
   )
   // A retry notice in a settled turn is still one slot, not a second answer.
   assert.equal(noticeSlots(turn).length, turn.assistants.length + 1)
+})
+
+test('sparse notice slots share only empty rows and keep consecutive notices in order', () => {
+  const messages = Array.from({ length: 1000 }, (_, index) => ({
+    ...assistant(String(index)), order: index * 10
+  }))
+  const [turn] = buildTurns([user('u'), ...messages])
+  const first = { ...notice('one'), order: 20 }
+  const second = { ...notice('two'), order: 22 }
+  const last = { ...notice('last'), order: 10001 }
+  const slots = noticeSlots(turn, [first, second, last])
+  assert.equal(slots.length, 1001)
+  assert.equal(new Set(slots).size, 3)
+  assert.deepEqual(slots[3], [first, second])
+  assert.deepEqual(slots[1000], [last])
+  assert.ok(Object.isFrozen(slots[0]))
+  assert.deepEqual(noticeSlots(turn, [])[3], [])
 })
 
 test('replyStartOf keeps all text in a reply without tool calls', () => {
@@ -226,6 +256,25 @@ test('usageForTurn sums every assistant request within each displayed turn', () 
   assert.equal(usageForTurn(buildTurns([user('u3')])[0]), undefined)
 })
 
+test('partial usage never becomes a complete token or cost total', () => {
+  const first = assistantWithUsage('first', 100)
+  const last = assistantWithUsage('last', 200)
+  delete last.usage!.cost
+  const [missingCost] = buildTurns([user('u'), first, last])
+  assert.equal(usageForTurn(missingCost)?.totalTokens, 300)
+  assert.equal(usageForTurn(missingCost)?.cost, undefined)
+  const [missingTokens] = buildTurns([user('u'), first, assistant('missing'), last])
+  assert.equal(usageForTurn(missingTokens), undefined)
+})
+
+test('reply starts at the first nonblank block across messages after the final call', () => {
+  const call = assistant('progress')
+  call.blocks.push({ type: 'toolCall', id: 't', name: 'read' }, { type: 'text', text: '  ' })
+  const first = assistant('first')
+  const [turn] = buildTurns([user('u'), call, tool('t'), first, assistant('second')])
+  assert.equal(replyStartOf(turn), first.blocks[0])
+})
+
 test('buildTurns gives leading items their own synthetic turn', () => {
   const turns = buildTurns([assistant('a1'), notice('n1')])
   assert.equal(turns.length, 1)
@@ -243,6 +292,38 @@ test('buildTurns preserves the item objects so memo comparisons stay cheap', () 
 
 test('buildTurns is empty for an empty thread', () => {
   assert.deepEqual(buildTurns([]), [])
+})
+
+test('resumed tools stay visible until the assistant references their exact call id', () => {
+  const prefix = [user('u'), tool('a'), tool('b')]
+  function render(id: string, text: string) {
+    const tail = assistant(text)
+    if (id) tail.blocks.unshift({ type: 'toolCall', name: 'read', id })
+    return orphanToolsForTurn(buildTurns([...prefix, tail])[0])
+  }
+  const initial = render('a', 'draft')
+  assert.deepEqual(initial, [prefix[2]])
+  assert.equal(render('a', 'continued'), initial)
+  assert.deepEqual(render('b', 'replacement'), [prefix[1]])
+  assert.deepEqual(render('', 'removed'), prefix.slice(1))
+  assert.deepEqual(render('a', 'restored'), initial)
+})
+
+test('assistant tail updates preserve tool indexes until a tool changes', () => {
+  const prefix = [user('u'), assistant('first'), notice('n')]
+  const call = tool('call')
+  const before = buildTurns([...prefix, call, assistant('draft', true)])
+  const after = buildTurns([...prefix, call, assistant('answer')])
+  assert.equal(after[0].tools, before[0].tools)
+  assert.equal(after[0].notices, before[0].notices)
+  assert.equal(roundMetadataForTurns(after), roundMetadataForTurns(before))
+  assert.equal(changedTurnsFrom(after, before), 0)
+  assert.equal(before[0].assistants[1].id, 'draft')
+  assert.deepEqual(after[0].assistants.map(a => a.id), ['first', 'answer'])
+  const changed = buildTurns([...prefix, { ...call, status: 'error' }, assistant('edited')])
+  assert.equal(changed[0].tools[0].status, 'error')
+  buildTurns([assistant('old')])
+  assert.equal(buildTurns([assistant('new')])[0].id, 'turn-new')
 })
 
 test('buildTurns reuses finished turns when a live delta replaces the last assistant', () => {

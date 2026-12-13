@@ -12,8 +12,7 @@
  * **hast tree cached per (plugin set, text)** so a re-render skips tokenizing,
  * remark plugins and `remark-rehype`, and only turns the tree into React
  * elements. The tree kept is the `post`-transform output of `react-markdown`
- * itself: raw HTML is turned into text and URLs are sanitised, and both are
- * idempotent 鈥?a second pass only sees text nodes and safe URLs.
+ * itself: raw HTML is turned into text and URLs are sanitised before caching.
  *
  * `tests/markdown-render.test.ts` compares the whole element tree with
  * `react-markdown`'s for a corpus of documents, and
@@ -118,19 +117,18 @@ function defaultUrlTransform(value: string): string {
  * `react-markdown`'s `post`: neutralise raw HTML, sanitise URLs, then turn the
  * hast tree into React elements.
  *
- * The tree is mutated in place, which is why it is safe to cache: after the
- * first pass there are no `raw` nodes left and every URL already went through
- * the policy, so running it again changes nothing.
+ * Only publish a tree once this pass has succeeded. Components receive the
+ * shared nodes through passNode and must treat them as read-only.
  */
-function post(tree: Root, components: Components | undefined): ReactElement {
+function sanitizeTree(tree: Root): void {
   visit(tree, (node, index, parent) => {
     if (node.type === 'raw' && parent && typeof index === 'number') {
       parent.children[index] = { type: 'text', value: node.value }
       return index
     }
     if (node.type === 'element') {
-      for (const key of Object.keys(urlAttributes)) {
-        if (!Object.hasOwn(node.properties, key)) continue
+      for (const key of Object.keys(node.properties)) {
+        if (!Object.hasOwn(urlAttributes, key)) continue
         const test = urlAttributes[key]
         if (test !== null && !test.includes(node.tagName)) continue
         const value = node.properties[key]
@@ -138,7 +136,9 @@ function post(tree: Root, components: Components | undefined): ReactElement {
       }
     }
   })
+}
 
+function post(tree: Root, components: Components | undefined): ReactElement {
   return toJsxRuntime(tree, {
     Fragment,
     components,
@@ -164,6 +164,7 @@ function treeFor(text: string, remarkPlugins: PluggableList): Root {
   const processor = processorFor(remarkPlugins)
   const file = new VFile({ value: text })
   const tree = processor.runSync(processor.parse(file), file) as unknown as Root
+  sanitizeTree(tree)
   parses += 1
   if (text.length <= MAX_CACHEABLE_CHARS) {
     trees.set(key, { tree, chars: text.length })

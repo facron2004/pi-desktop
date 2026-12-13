@@ -51,8 +51,7 @@ const REGISTRY: Record<string, ToolRendererKind> = {
 
 /** The renderer for a tool name, with a safe fallback for unknown ones. */
 export function toolRendererOf(toolName: string): ToolRendererKind {
-  const known = REGISTRY[toolName]
-  if (known) return known
+  if (Object.hasOwn(REGISTRY, toolName)) return REGISTRY[toolName]
   // MCP tools arrive namespaced (`mcp__server__tool`), so the prefix is what
   // categorises them rather than the full name.
   if (toolName.startsWith('mcp__')) return 'mcp'
@@ -108,6 +107,11 @@ const TONES: Record<string, ToolSummaryTone> = {
   generate_image: 'image'
 }
 
+/** Group headings only need the category, never the command or its arguments. */
+export function toolToneOf(toolName: string): ToolSummaryTone {
+  return Object.hasOwn(TONES, toolName) ? TONES[toolName] : 'generic'
+}
+
 /**
  * The summary of a tool call, built from its arguments.
  *
@@ -118,7 +122,7 @@ const TONES: Record<string, ToolSummaryTone> = {
  */
 export function summarizeTool(tool: ToolItem): ToolSummary {
   const args = tool.args ?? {}
-  const tone = TONES[tool.toolName] ?? 'generic'
+  const tone = toolToneOf(tool.toolName)
   const kind = toolRendererOf(tool.toolName)
 
   let label: string

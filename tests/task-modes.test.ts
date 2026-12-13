@@ -546,6 +546,29 @@ test('Plan Mode hides and blocks tools that shadow its read, question and review
   }
 })
 
+test('a shell result carries its exit code beside the details Pi persists', () => {
+  const f = fixture()
+  f.emit('session_start')
+  // `tool_execution_end` has the structured content, but Pi's persisted
+  // toolResult message does not; the hook records the one fact a reopened
+  // conversation needs, without dropping the details the tool already had.
+  assert.deepEqual(
+    f.emit('tool_result', {
+      toolName: 'bash',
+      structuredContent: { exit_code: 2 },
+      details: { cwd: 'C:/project' }
+    }),
+    { details: { cwd: 'C:/project', desktopShell: { exitCode: 2 } } }
+  )
+  assert.deepEqual(
+    f.emit('tool_result', { toolName: 'powershell', structuredContent: { exit_code: '0' } }),
+    { details: { desktopShell: { exitCode: 0 } } }
+  )
+  // A tool that is not a shell, and a shell that reported no code, are left alone.
+  assert.equal(f.emit('tool_result', { toolName: 'read' }), undefined)
+  assert.equal(f.emit('tool_result', { toolName: 'bash', structuredContent: {} }), undefined)
+})
+
 test('memory records an executed extension that overrides a local built-in tool', () => {
   const f = fixture()
   f.emit('session_start')

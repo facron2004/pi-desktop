@@ -102,6 +102,35 @@ function findTipHost(node: EventTarget | null): HTMLElement | null {
   return el
 }
 
+/**
+ * Could this mutation batch have taken the host off the screen?
+ *
+ * A host stops being visible in exactly two ways: its own subtree is removed
+ * from the document, or one of its ancestors gains a class, style or `hidden`
+ * attribute that hides it. Anything else — a streamed answer appending text
+ * nodes a thousand pixels away, a sibling re-rendering — cannot, and must not
+ * arm a check whose only content is a forced layout.
+ *
+ * An attribute on an ancestor is the cheap half: the target is known, and
+ * `contains` answers it without touching style. A removed node is the other
+ * half: the record keeps the parent it was removed from, so a host that is
+ * still connected cannot have been the node that went.
+ */
+function batchCanHideHost(host: HTMLElement, mutations: MutationRecord[]): boolean {
+  for (const mutation of mutations) {
+    if (mutation.type === 'attributes') {
+      const target = mutation.target
+      if (target instanceof Node && (target === host || target.contains(host))) return true
+      continue
+    }
+    if (mutation.type !== 'childList') continue
+    for (const node of mutation.removedNodes) {
+      if (node === host || (node instanceof Node && node.contains(host))) return true
+    }
+  }
+  return false
+}
+
 function overflows(el: HTMLElement): boolean {
   return el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1
 }
@@ -364,9 +393,19 @@ export function HoverTip() {
       // The class/style attributes are watched especially for that flip: the
       // pointer-move path no longer forces a layout to notice it, so the frame
       // path is what dismisses a host hidden by a class change.
+      //
+      // Only a batch that *could* have removed the host arms that frame check.
+      // A streamed answer mutates the transcript on every frame, and each
+      // `getClientRects()` is a synchronous style and layout pass over a
+      // layout-dirty document — so watching every mutation in the window made
+      // one forced layout per frame of every run, for a host nothing touched.
+      // A host can only disappear through its own ancestor chain: a node that
+      // is removed, or an ancestor that gains a hiding class, style or
+      // `hidden`. A text node appended inside the transcript is neither.
       if (document.body) {
-        const disconnectObserver = new MutationObserver(() => {
+        const disconnectObserver = new MutationObserver((mutations) => {
           if (!state.alive || state.disconnectFrame !== 0) return
+          if (!batchCanHideHost(host, mutations)) return
           state.disconnectFrame = window.requestAnimationFrame(() => {
             state.disconnectFrame = 0
             if (!state.alive || state.host !== host) return

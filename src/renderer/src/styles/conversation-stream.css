@@ -210,6 +210,18 @@
   color: var(--status-danger);
 }
 
+/* The turn's head leads the turn, above the prompt it answered: the elapsed
+   reading describes the whole run — the prompt, every interjection and the
+   answer — so it heads the turn rather than splitting it between two of the
+   reader's messages. The failure reason and the folded caption sit under it in
+   the same rhythm the assistant body used. */
+.turn__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
 /* One quiet inline disclosure above the answer, matching Codex's compact
    "Worked for 8s" toggle without a full-width rule cutting across the column. */
 .run-outcome {
@@ -494,6 +506,17 @@
   margin-bottom: 0;
 }
 
+/* A sentence that ends where a heavy block begins does not also bring its
+   own closing gap: the block's opening margin is the gap, and both together
+   would open a hole twice the size of the document's rhythm. Only a
+   paragraph yields — a list or a quote above a table keeps its own gap, or
+   the table would read as part of the list. */
+.assistant__text .md > p:has(+ table),
+.assistant__text .md > p:has(+ .code-block),
+.assistant__text .md > p:has(+ pre) {
+  margin-bottom: 0;
+}
+
 /* Keep the assistant's Markdown hierarchy distinct instead of promoting h2
    to the same size as h1. */
 .assistant__text .md h2 {
@@ -527,7 +550,15 @@
    and no outer box, header fill or vertical grid. The columns keep the
    alignment the Markdown author wrote (`align` from GFM), so a numeric column
    reads right-aligned while prose stays left-aligned. */
+/* A table and a fenced block are the heaviest things in an answer, and they
+   used to open with the same gap a paragraph closes with: a reader could not
+   tell a table from the next sentence. The block above them now gives up a
+   little of its own closing margin and the block takes a larger one, so the
+   pair still sums to the document's rhythm while the heavy block reads as a
+   beat of its own. The closing gap is unchanged — the gap after a table was
+   already right. */
 .assistant__text .md table {
+  margin-top: 1.5em;
   margin-bottom: 1em;
   border: 0;
   border-radius: 0;
@@ -601,6 +632,7 @@
    log or a divider. */
 .assistant__text .md .code-block,
 .assistant__text .md > pre {
+  margin-top: 1.5em;
   margin-bottom: 1.25em;
 }
 
@@ -735,6 +767,23 @@
   border-left: 1px solid var(--border-subtle);
 }
 
+/* A disclosure mounts its body when it opens, so the opening is a mount, not
+   a state change: the body arrives rather than grows. Without an entrance it
+   simply appeared and the column jumped. The entrance is opacity and a short
+   rise only — animating the height would fight the mount, and the reader's
+   scroll position must not move because a row opened. */
+@keyframes disclosure-open {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+.process__body,
+.thinking__body {
+  animation: disclosure-open var(--dur-base) var(--ease);
+}
+
 /* A code operation in the trace is a link, not a card. The verb says what
    happened; the target opens the file, or the command when there is no file.
    The toolbar (copy, rerun, open) stays off this row. */
@@ -788,6 +837,18 @@
   width: 14px;
   height: 14px;
   color: var(--text-tertiary);
+  /* The row itself never moves: the transcript is a column the reader
+     scrolls, and a row that shifts under the cursor moves the thing being
+     read. The glyph is the one part that answers with motion — it is a
+     mark, not text — and its answer is 1px, so the hover reads as a
+     response rather than as a jump. */
+  transition:
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.tool-link__toggle:hover .tool-link__icon {
+  transform: translateX(1px);
 }
 
 .tool-link__toggle:hover,
@@ -976,10 +1037,14 @@
   margin-top: 0;
 }
 
+/* The answer that follows a stretch of work opens at the document's own
+   block rhythm. It used to open at 6px — smaller than the gap between two
+   paragraphs — so the prose read as if it had grown out of the tool row
+   rather than been written after it. */
 .assistant__body > .process + .assistant__text:not([data-commentary='true']),
 .assistant__body > .process--live + .assistant__text:not([data-commentary='true']),
 .assistant__body > .assistant__text + .assistant__text {
-  margin-top: var(--sp-2);
+  margin-top: var(--sp-5);
 }
 
 /* Usage stays opt-in behind the caret, so this row is one small control wide. */
@@ -991,10 +1056,12 @@
   color: var(--text-tertiary);
 }
 
-/* The reply's copy control joins the response row only under the pointer. The
-   answer is already the reader's focus; a permanent button on every turn would
-   be a wall of repeated icons. A keyboard focus still reveals it. */
-.assistant__copy {
+/* The reply's copy and fork controls join the response row only under the
+   pointer. The answer is already the reader's focus; a permanent button on
+   every turn would be a wall of repeated icons. A keyboard focus still
+   reveals them. */
+.assistant__copy,
+.assistant__fork {
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
@@ -1012,17 +1079,23 @@
 }
 
 .turn:hover .assistant__copy,
+.turn:hover .assistant__fork,
 .turn:focus-within .assistant__copy,
-.assistant__copy:focus-visible {
+.turn:focus-within .assistant__fork,
+.assistant__copy:focus-visible,
+.assistant__fork:focus-visible {
   opacity: 1;
 }
 
 .assistant__copy:hover,
-.assistant__copy:focus-visible {
+.assistant__copy:focus-visible,
+.assistant__fork:hover,
+.assistant__fork:focus-visible {
   color: var(--text-primary);
 }
 
-.assistant__copy:focus-visible {
+.assistant__copy:focus-visible,
+.assistant__fork:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -1110,7 +1183,8 @@
   white-space: nowrap;
 }
 
-.assistant__body > .notice > span {
+.assistant__body > .notice > span,
+.turn__head > .notice > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -1819,7 +1893,33 @@ html[data-reduce-motion='true'] .ellipsis-anim__dots > span {
   .run-status[data-phase='tool_running'] .run-status__activity-label {
     animation: none;
   }
+
+  /* A disclosure still opens; it just arrives at once. Turning the entrance
+     off must never leave the body invisible, so the end state is the resting
+     one and not a paused first frame. */
+  .process__body,
+  .thinking__body {
+    animation: none;
+  }
+
+  .tool-link__icon,
+  .process__icon {
+    transition: none;
+  }
 }
+
+/* Appearance → Reduce motion is the reader's own switch over the platform's:
+   the media query above stays the system's say, this is theirs. */
+html[data-reduce-motion='true'] .process__body,
+html[data-reduce-motion='true'] .thinking__body {
+  animation: none;
+}
+
+html[data-reduce-motion='true'] .tool-link__icon,
+html[data-reduce-motion='true'] .process__icon {
+  transition: none;
+}
+
 .modal.modal--turn-undo {
   width: min(720px, calc(100vw - 32px));
 }

@@ -386,10 +386,13 @@
   color: var(--text-tertiary);
 }
 
-/* The matrix running mark is the sidebar's own spinner variant. A 14px column
-   strip sits in the same reserved slot as Loader2, so a running row never
-   shifts its title. The spinner is kept behind the rain and wins when motion
-   is reduced: a still matrix glyph would say nothing about ongoing work. */
+/* The matrix running mark is the sidebar's own spinner variant: a 5×5 grid of
+   2px pixels with one pixel between them, lighting in a diagonal wave — the
+   same reading the startup screen's brand tiles give. The grid is 14px (five
+   2px pixels and four 1px gaps), so it fills the slot Loader2 uses and a
+   running row never shifts its title. The spinner waits hidden while the grid
+   runs and returns with reduced motion: a still grid would say nothing about
+   ongoing work. */
 .running-mark {
   display: grid;
   place-items: center;
@@ -399,70 +402,70 @@
 
 .running-mark--matrix > .spin {
   grid-area: 1 / 1;
+  opacity: 0;
 }
 
-.running-mark__rain {
+.running-mark__pixels {
   grid-area: 1 / 1;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(5, 2px);
+  grid-auto-rows: 2px;
   gap: 1px;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  color: var(--matrix-ink);
-  font-family: var(--font-mono);
-  line-height: 1;
-  user-select: none;
 }
 
-.running-mark__col {
-  flex: 1 1 0;
-  height: 100%;
-  overflow: hidden;
+.running-mark__pixel {
+  width: 2px;
+  height: 2px;
+  background: var(--matrix-ink);
+  animation: running-pixel-matrix 2s ease-in-out infinite;
 }
 
-.running-mark__stream {
-  display: flex;
-  flex-direction: column;
-  animation: matrix-rain-fall 1.35s steps(12, end) infinite;
-}
+/* One pulse is the startup screen's: dim and small, then bright and full, then
+   a short settle. Each pixel starts later along its row + column, so the lit
+   diagonal travels across the grid. */
+@keyframes running-pixel-matrix {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: scale(0.72);
+    background-color: var(--matrix-ink);
+  }
 
-.running-mark__glyph {
-  display: block;
-  flex: 0 0 var(--sidebar-mark-slot);
-  height: var(--sidebar-mark-slot);
-  line-height: var(--sidebar-mark-slot);
-  text-align: center;
-  opacity: 0.55;
-}
+  35%,
+  55% {
+    opacity: 1;
+    transform: scale(1);
+    background-color: var(--matrix-glow);
+  }
 
-.running-mark__glyph:last-child {
-  color: var(--matrix-glow);
-  opacity: 1;
-  text-shadow: 0 0 6px color-mix(in srgb, var(--matrix-glow) 55%, transparent);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .running-mark__rain,
-  html[data-reduce-motion='true'] .running-mark__rain {
-    display: none;
+  80% {
+    opacity: 0.35;
+    transform: scale(0.86);
+    background-color: var(--matrix-ink);
   }
 }
 
-html[data-reduce-motion='true'] .running-mark__rain {
+@media (prefers-reduced-motion: reduce) {
+  .running-mark__pixels,
+  html[data-reduce-motion='true'] .running-mark__pixels {
+    display: none;
+  }
+
+  .running-mark--matrix > .spin,
+  html[data-reduce-motion='true'] .running-mark--matrix > .spin {
+    opacity: 1;
+  }
+}
+
+html[data-reduce-motion='true'] .running-mark__pixels {
   display: none;
+}
+
+html[data-reduce-motion='true'] .running-mark--matrix > .spin {
+  opacity: 1;
 }
 
 html[data-reduce-motion='true'] .running-mark > .spin {
   animation-duration: 0.8s !important;
   animation-iteration-count: infinite !important;
-}
-
-@keyframes matrix-rain-fall {
-  from {
-    transform: translateY(-12em);
-  }
-
-  to {
-    transform: translateY(0);
-  }
 }

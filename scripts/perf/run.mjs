@@ -55,6 +55,21 @@ const CHECKS = [
     }
   },
   {
+    name: 'task-registry',
+    script: 'task-registry.mjs',
+    budget: 'unchanged conversations reuse their records, one changed thread rebuilds one, Recent is 3 and the index is bounded at 500',
+    baseline: 'warm projection of 300 conversations under 5 ms',
+    check: (data) => {
+      if (!data.sameReferences) return 'a second projection rebuilt records for unchanged conversations'
+      if (!data.onlyOneRebuilt) return 'changing one conversation rebuilt another'
+      if (data.recentPerThread !== 3) return `${data.recentPerThread} Recent rows`
+      if (data.indexLength !== 500 || data.indexBound !== 7) {
+        return `index bounds ${data.indexLength}/${data.indexBound}`
+      }
+      return data.warmMs <= 20 ? null : `${data.warmMs} ms warm projection`
+    }
+  },
+  {
     name: 'extension-writes',
     script: 'extension-writes.mjs',
     budget: '60 ms to write the six per-process extension files',

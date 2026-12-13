@@ -13,6 +13,7 @@ nobody can run is not an instrument.
 | `run.mjs` | the gate: runs the checks below and fails when one goes past its budget | the exit code |
 | `entry-graph.mjs` | the renderers' **static** import graph — what the first screen waits for | the heavy libraries must be reached dynamically |
 | `store-update.mjs` | one store update, by transcript length | ns per item, at the longest transcript |
+| `task-registry.mjs` | the command registry over 300 loaded conversations, then one thread changed | unchanged conversations reuse their record arrays (0 rebuilds), one changed thread rebuilds one, Recent is 3, and the page index is bounded at 500 |
 | `extension-writes.mjs` | writing the six per-process extension files before Pi starts | ms for 168 KB |
 | `storage-walk.mjs` | the storage page's measurement over a profile-shaped fixture (a 300-file package in the CLI tree) | the file stats in flight at the peak (the bounded pool; a serial walk peaks at 1), and that every area counts exactly the bytes and files it was given |
 | `computer-use.mjs` | the same window-list action in three fresh processes and through one warm helper, followed by five screenshots | helper starts, median window-list speedup, screenshot latency and JPEG output |

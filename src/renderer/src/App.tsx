@@ -63,6 +63,7 @@ import { OPEN_SIDE_CHAT_EVENT, type SideChatOpenRequest } from './lib/side-chat-
 import { useT } from './lib/i18n'
 import { dismissStartupScreen } from './lib/startup-screen'
 import { toggleTaskRail } from './lib/task-rail'
+import type { TaskTarget } from './lib/task-registry'
 import { installNativeTooltipDisarm } from './lib/native-tooltip'
 import { conversationOpening } from './lib/worktree-name'
 import { lazyDoor } from './lib/lazy-door'
@@ -113,8 +114,8 @@ const SwarmPanel = lazyDoor(
   () => import('./components/SwarmPanel').then((m) => ({ default: m.SwarmPanel })),
   <FeatureLoading />
 )
-const TaskRunPanel = lazyDoor(
-  () => import('./components/TaskRunPanel').then((m) => ({ default: m.TaskRunPanel })),
+const CommandsPanel = lazyDoor(
+  () => import('./components/CommandsPanel').then((m) => ({ default: m.CommandsPanel })),
   <FeatureLoading />
 )
 const ShortcutsDialog = lazyDoor(
@@ -324,8 +325,8 @@ export default function App() {
   // The panel opens on its home page; its pages are a choice made per visit,
   // not a mode that follows the conversation around.
   const [panelView, setPanelView] = useState<ToolPanelView>('start')
-  /** The background task the Task page is showing; the rail's rows set it. */
-  const [runTaskId, setRunTaskId] = useState<string | null>(null)
+  /** The command the Commands page is reading; `null` is its index. */
+  const [runTaskTarget, setRunTaskTarget] = useState<TaskTarget | null>(null)
   /**
    * The panel's tools are tabs. Side chat, the terminal and the browser are
    * live pages: once opened they stay mounted while another tab is in front,
@@ -820,6 +821,10 @@ export default function App() {
     if (view === 'files') setInspectorFile(filesFileRef.current)
     else setInspectorFile(null)
     if (view !== 'files') setFilesTextSearchOpen(false)
+    // A command target belongs to the page that was opened on it. Leaving the
+    // page and coming back shows the index, not a row from a conversation the
+    // reader has since moved away from.
+    if (view !== 'commands') setRunTaskTarget(null)
     setPanelView(view)
   }, [])
   /**
@@ -841,19 +846,30 @@ export default function App() {
   const openImages = useCallback(() => openInspector('images'), [openInspector])
   const openReview = useCallback(() => openInspector('review'), [openInspector])
   /**
-   * A background task's input and output, in the tool panel.
+   * One command's input and output, in the tool panel.
    *
-   * The rail's rows are a glance; the page is the reading. The id is set before
-   * the panel opens, because the page reads the task from the conversation on
-   * its first paint.
+   * The rail's rows are a glance; the page is the reading. A row from another
+   * conversation switches to that conversation first, because the page reads
+   * the command from the thread the target names. The target is set before the
+   * panel opens, so the page finds it on its first paint.
    */
-  const openRun = useCallback(
-    (toolId: string) => {
-      setRunTaskId(toolId)
-      openInspector('task')
+  const openTask = useCallback(
+    async (target: TaskTarget) => {
+      const state = useAppStore.getState()
+      const activeKey = state.activeSessionFile ?? state.draftId
+      if (target.sessionKey !== activeKey) {
+        const meta = state.sessions.find((entry) => entry.file === target.sessionKey)
+        if (meta) await state.selectSession(meta, 'task-commands')
+      }
+      setRunTaskTarget(target)
+      openInspector('commands')
     },
     [openInspector]
   )
+  const openCommands = useCallback(() => {
+    setRunTaskTarget(null)
+    openInspector('commands')
+  }, [openInspector])
   const openSideChat = useCallback(
     (request?: Omit<SideChatOpenRequest, 'seq'> & { seq?: number }) => {
       setDeskPage(null)
@@ -1368,6 +1384,11 @@ export default function App() {
         openReview()
         return
       }
+      if (matches('open-commands')) {
+        event.preventDefault()
+        openCommands()
+        return
+      }
       // The desk pages live beside the conversation, not in the panel; they
       // toggle, because a chord that could only open would leave no way back.
       if (matches('open-scheduled')) {
@@ -1602,6 +1623,7 @@ export default function App() {
     openImages,
     openSwarm,
     openReview,
+    openCommands,
     toggleScheduledTasks,
     toggleMarketplace,
     openSettings,
@@ -1797,6 +1819,7 @@ export default function App() {
         onExportMarkdown={handleExportMarkdown}
         onOpenChanges={openChanges}
         onOpenReview={openReview}
+        onOpenCommands={openCommands}
         onOpenFiles={openFiles}
         onOpenBrowser={openBrowser}
         onOpenImages={openImages}
@@ -2075,7 +2098,11 @@ export default function App() {
               <div className="task-rail__body">
                 {taskPanelMounted ? (
                   <ErrorBoundary scope="Task status" inline>
-                    <TaskPanel onOpenTask={openSubagentTask} onOpenRun={openRun} />
+                    <TaskPanel
+                      onOpenTask={openSubagentTask}
+                      onOpenCommand={openTask}
+                      onOpenCommands={openCommands}
+                    />
                   </ErrorBoundary>
                 ) : null}
               </div>
@@ -2124,8 +2151,8 @@ export default function App() {
             actions={panelView === 'files' ? filesPanelAction : null}
           >
             <Suspense fallback={<FeatureLoading />}>
-              {panelView === 'side-chat' || panelView === 'terminal' || panelView === 'browser' ? null : panelView === 'task' ? (
-                <TaskRunPanel taskId={runTaskId} />
+              {panelView === 'side-chat' || panelView === 'terminal' || panelView === 'browser' ? null : panelView === 'commands' ? (
+                <CommandsPanel target={runTaskTarget} onSelect={setRunTaskTarget} />
               ) : panelView === 'images' ? (
                 <ImageViewer request={imageRequest} />
               ) : panelView === 'swarm' ? (

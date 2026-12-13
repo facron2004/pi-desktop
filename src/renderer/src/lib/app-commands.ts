@@ -12,6 +12,8 @@ export const APP_COMMAND_ZH_NAMES: Record<string, string> = {
   'export-md': '导出Markdown',
   duplicate: '复制对话',
   branch: '创建分支',
+  fork: '分叉',
+  clone: '克隆',
   tree: '会话树',
   mcp: '服务配置',
   compact: '压缩上下文',
@@ -101,6 +103,16 @@ export const APP_COMMANDS: PiCommand[] = [
   {
     name: 'branch',
     description: 'Branch from the last prompt',
+    source: 'app'
+  },
+  {
+    name: 'fork',
+    description: 'Fork from an earlier prompt — choose the branch point in the session tree',
+    source: 'app'
+  },
+  {
+    name: 'clone',
+    description: 'Copy this conversation into a new one',
     source: 'app'
   },
   {

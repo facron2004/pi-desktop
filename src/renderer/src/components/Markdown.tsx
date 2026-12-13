@@ -445,17 +445,17 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
     // Keep transient streaming partials out of the Shiki LRU; finalized chunks
     // and settled blocks render with `isStreaming === false` and highlight once.
     if (isStreaming || readHighlightedCodeSync(code, langKey, isDark) !== null) return
-    let cancelled = false
+    const controller = new AbortController()
 
-    highlightCode(code, langKey, isDark)
+    highlightCode(code, langKey, isDark, { signal: controller.signal })
       .then((value) => {
-        if (!cancelled) setRendered({ code, language: langKey, isDark, html: value })
+        if (!controller.signal.aborted) setRendered({ code, language: langKey, isDark, html: value })
       })
       .catch(() => {
-        if (!cancelled) setRendered(null)
+        if (!controller.signal.aborted) setRendered(null)
       })
     return () => {
-      cancelled = true
+      controller.abort()
     }
   }, [code, langKey, isDark, isStreaming])
   const html =

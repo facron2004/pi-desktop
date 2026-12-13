@@ -36,11 +36,12 @@ export interface RunSummaryProps {
 }
 
 /**
- * The elapsed-time line at the top of an assistant reply, live until the run settles.
+ * The elapsed-time line at the top of a turn, live until the run settles.
  *
- * It sits at the top of the assistant block so the reader sees the elapsed
- * time before the answer. The chevron folds tool/thinking process without
- * hiding the answer itself.
+ * It heads the turn — above even the prompt it answered — because the reading
+ * describes the whole run, not one bubble: the prompt, any interjection and
+ * the answer all belong to the same clock. The chevron folds tool/thinking
+ * process without hiding the answer itself.
  */
 export const RunSummary = memo(function RunSummary({
   run,

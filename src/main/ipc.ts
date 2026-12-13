@@ -110,6 +110,7 @@ import { getModelThinkingLevels } from './pi/model-catalog'
 import { readTraceHint } from './pi/trace'
 import type { SessionSupervisor } from './pi/supervisor'
 import { describeRunCompletion, showDesktopNotification } from './desktop-notification'
+import { shouldNotifyShellEnd, shellEndNotice } from './background-notice'
 import { readMcpConfig, removeMcpServer, setMcpServerEnabled } from './mcp'
 import { hooksFilePath, readHooksFile, writeHooksFile } from './hooks'
 import {
@@ -3904,6 +3905,21 @@ export function bridgeRuntime(context: IpcContext): void {
 
   // Pi may retry after agent_end. Keep a preview per owner and publish it at settle.
   const runCompletions = new Map<string, ReturnType<typeof describeRunCompletion>>()
+  /**
+   * A long command earns its own notice.
+   *
+   * The run's settle already has a toast; a shell command that ran for ten
+   * seconds is the other thing a reader who left the window wants to hear about,
+   * and it ends while the run is still going. The command's own name travels
+   * from `tool_execution_start`, because `tool_execution_end` carries no args.
+   */
+  const activeRuns = new Set<string>()
+  const runningShellCommands = new Map<
+    string,
+    { sessionKey: string; command: string; toolCallId: string }
+  >()
+  const shellCommandKey = (sessionKey: string, toolCallId: string) =>
+    `${sessionKey}\u0000${toolCallId}`
 
   /**
    * The conversation a desktop notification is about.
@@ -3942,8 +3958,86 @@ export function bridgeRuntime(context: IpcContext): void {
     if (isSideSessionKey(sessionKey) || supervisor.sessionInfo?.(sessionKey)?.role === 'side') {
       return
     }
-    if (event.type === 'agent_start') runCompletions.delete(sessionKey)
+    if (event.type === 'agent_start') {
+      runCompletions.delete(sessionKey)
+      activeRuns.add(sessionKey)
+    }
     if (event.type === 'agent_end') runCompletions.set(sessionKey, describeRunCompletion(event.messages))
+    if (
+      event.type === 'tool_execution_start' &&
+      (event.toolName === 'bash' || event.toolName === 'powershell')
+    ) {
+      const start = event as { toolCallId?: unknown; args?: { command?: unknown } }
+      const toolCallId = typeof start.toolCallId === 'string' ? start.toolCallId : ''
+      const command = start.args?.command
+      if (toolCallId && typeof command === 'string' && command.trim()) {
+        runningShellCommands.set(shellCommandKey(sessionKey, toolCallId), {
+          sessionKey,
+          command,
+          toolCallId
+        })
+      }
+    }
+    if (event.type === 'tool_execution_end') {
+      const end = event as {
+        toolCallId?: unknown
+        toolName?: unknown
+        isError?: unknown
+        durationMs?: unknown
+      }
+      const toolCallId = typeof end.toolCallId === 'string' ? end.toolCallId : ''
+      const toolName = typeof end.toolName === 'string' ? end.toolName : ''
+      const shellKey = shellCommandKey(sessionKey, toolCallId)
+      const started = runningShellCommands.get(shellKey)
+      runningShellCommands.delete(shellKey)
+      const shellDuration = end.durationMs
+      const shellPreferences = settings.getCached()
+      const shellWindow = activeWindow()
+      const windowFocused = Boolean(
+        shellWindow && !shellWindow.isDestroyed() && shellWindow.isFocused()
+      )
+      if (
+        started &&
+        shouldNotifyShellEnd({
+          toolName,
+          durationMs: typeof shellDuration === 'number' ? shellDuration : undefined,
+          runActive: activeRuns.has(sessionKey),
+          notificationsEnabled: shellPreferences.desktopNotifications !== false,
+          windowFocused
+        })
+      ) {
+        const chinese = shellPreferences.language === 'zh-CN'
+        const { heading, body } = shellEndNotice(started.command, end.isError === true, chinese)
+        void describeNotificationSession(sessionKey).then((name) => {
+          const currentWindow = activeWindow()
+          if (
+            settings.getCached().desktopNotifications === false ||
+            (currentWindow && !currentWindow.isDestroyed() && currentWindow.isFocused())
+          ) {
+            return
+          }
+          if (!context.revealWindow && (!currentWindow || currentWindow.isDestroyed())) return
+          showDesktopNotification(currentWindow, {
+            title: name || heading,
+            body,
+            revealWindow: context.revealWindow,
+            onActivate: () => {
+              if (context.deliverToWindow) {
+                context.deliverToWindow('notification:open', { sessionKey }, { reveal: true })
+              } else {
+                sendToWindow(activeWindow(), 'notification:open', { sessionKey })
+              }
+            }
+          })
+        })
+      }
+    }
+    if (event.type === 'agent_settled') {
+      activeRuns.delete(sessionKey)
+      for (const [key, value] of runningShellCommands) {
+        if (value.sessionKey === sessionKey) runningShellCommands.delete(key)
+      }
+    }
 
     const settled = event.type === 'agent_settled'
     const completion = settled ? runCompletions.get(sessionKey) : undefined
@@ -4015,6 +4109,17 @@ export function bridgeRuntime(context: IpcContext): void {
     if (completion && payload.to !== payload.from) {
       runCompletions.delete(payload.from)
       runCompletions.set(payload.to, completion)
+    }
+    // A draft becomes a file mid-run; the command in flight belongs to the new
+    // key, or its end would find no session and earn no notice.
+    if (activeRuns.delete(payload.from)) activeRuns.add(payload.to)
+    for (const [key, value] of runningShellCommands) {
+      if (value.sessionKey !== payload.from) continue
+      runningShellCommands.delete(key)
+      runningShellCommands.set(shellCommandKey(payload.to, value.toolCallId), {
+        ...value,
+        sessionKey: payload.to
+      })
     }
     flushOwner(payload.from)
     if (payload.to !== payload.from) flushOwner(payload.to)

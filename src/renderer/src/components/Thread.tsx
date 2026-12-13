@@ -1,18 +1,18 @@
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, List, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, GitFork, List, Search, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
-import type { AssistantItem, ToolItem, UserItem } from '../lib/thread'
+import type { AssistantItem, UserItem } from '../lib/thread'
 import type { Turn } from '../lib/turns'
-import { buildTurns, changedTurnsFrom, hasReplyText, isGoalTurn, replyMarkdownOf, roundMetadataForTurns, usageForTurn, userMetadataForTurns } from '../lib/turns'
+import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, orphanToolsForTurn, replyMarkdownOf, roundMetadataForTurns, usageForTurn, userMetadataForTurns } from '../lib/turns'
 import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { InspectorRequest, ModelInfo } from '@shared/types'
 import { collectChanges } from '../lib/changes'
 import { isEditingField } from '../lib/editing-field'
 import { formatClock, formatCost, formatExactTokens, formatTokens } from '../lib/format'
 import { formatNumber } from '../lib/intl'
-import { findMatches, splitSnippet, type SearchableChunk, type SearchHit } from '../lib/search'
-import { describeTool } from '../lib/tools'
+import { findMatches, hasMatch, splitSnippet, type SearchableChunk, type SearchHit } from '../lib/search'
+import { toolSearchChunk } from '../lib/tool-search'
 import { modelName } from '../lib/models'
 import { scrollBehavior } from '../lib/motion'
 import { applyScroll, readScrollMemory, rememberScrollMemory, rememberScrollPosition, scrollKeyOf, scrollTopForTurnTop } from '../lib/scroll-memory'
@@ -23,7 +23,7 @@ import { matchesAnyShortcut } from '../lib/shortcuts'
 import { SearchContext, useSearchQuery } from '../lib/search-context'
 import { JUMP_MAIN_TURN_EVENT, readJumpMainTurnId } from '../lib/side-chat-context'
 import { UserMessage } from './MessageItem'
-import { ToolCard, BashCard } from './ToolCard'
+import { BashCard } from './ToolCard'
 import { ProcessTrail } from './ProcessTrail'
 import { FileChangeSummary } from './FileChangeSummary'
 import { RunStatusRow } from './RunStatusRow'
@@ -77,53 +77,40 @@ interface SearchSource extends Omit<SearchSnapshot, 'hits'> {
 }
 
 /** The text of a turn that the search bar looks through. */
-function searchableChunks(turns: Turn[], root?: string): SearchableChunk[] {
-  const chunks: SearchableChunk[] = []
-  for (const turn of turns) {
-    const cached = searchableChunksByTurn.get(turn)
-    if (cached && cached.root === root) {
-      for (const chunk of cached.chunks) chunks.push(chunk)
+function searchableChunks(turn: Turn, root?: string): SearchableChunk[] {
+  const cached = searchableChunksByTurn.get(turn)
+  if (cached && cached.root === root) return cached.chunks
+  const turnChunks: SearchableChunk[] = []
+  const messages = [...turn.assistants, ...turn.steers]
+  if (turn.user) messages.push(turn.user)
+  messages.sort((left, right) => left.order - right.order)
+  for (const message of messages) {
+    if (message.kind === 'user') {
+      if (message.text.trim()) {
+        turnChunks.push({ turnId: turn.id, messageId: message.id, source: 'You', text: message.text })
+      }
       continue
     }
-    const turnChunks: SearchableChunk[] = []
-    const messages = [...turn.assistants, ...turn.steers]
-    if (turn.user) messages.push(turn.user)
-    messages.sort((left, right) => left.order - right.order)
-    for (const message of messages) {
-      if (message.kind === 'user') {
-        if (message.text.trim()) {
-          turnChunks.push({ turnId: turn.id, messageId: message.id, source: 'You', text: message.text })
-        }
-        continue
-      }
-      for (const [index, block] of message.blocks.entries()) {
-        if (block.type === 'text' && block.text.trim()) {
-          turnChunks.push({
-            turnId: turn.id,
-            messageId: message.id,
-            blockKey: `${message.id}-${index}`,
-            source: 'Pi',
-            text: block.text
-          })
-        }
+    for (const [index, block] of message.blocks.entries()) {
+      if (block.type === 'text' && block.text.trim()) {
+        turnChunks.push({
+          turnId: turn.id,
+          messageId: message.id,
+          blockKey: `${message.id}-${index}`,
+          source: 'Pi',
+          text: block.text
+        })
       }
     }
-    for (const tool of turn.tools) {
-      // The arguments of a tool carry whole files, so only the one-line
-      // summary of the call goes into the index. Otherwise every word of
-      // every edited file turns into a search hit.
-      const label = describeTool(tool.toolName).summary(tool.args ?? {}, root)
-      turnChunks.push({
-        turnId: turn.id,
-        messageId: tool.id,
-        source: 'Tool',
-        text: `${tool.toolName} ${label}`
-      })
-    }
-    searchableChunksByTurn.set(turn, { root, chunks: turnChunks })
-    for (const chunk of turnChunks) chunks.push(chunk)
   }
-  return chunks
+  for (const tool of turn.tools) {
+    // The arguments of a tool carry whole files, so only the one-line
+    // summary of the call goes into the index. Otherwise every word of
+    // every edited file turns into a search hit.
+    turnChunks.push(toolSearchChunk(tool, turn.id, root))
+  }
+  searchableChunksByTurn.set(turn, { root, chunks: turnChunks })
+  return turnChunks
 }
 
 function searchQueryKey(query: string): string {
@@ -165,7 +152,7 @@ function buildSearchSnapshot(
 
   for (let index = firstChangedTurn; index < turns.length && hits.length < MAX_SEARCH_HITS; index += 1) {
     const turnHits = findMatches(
-      searchableChunks([turns[index]], root),
+      searchableChunks(turns[index], root),
       query,
       MAX_SEARCH_HITS - hits.length
     )
@@ -249,6 +236,8 @@ export const Thread = memo(function Thread() {
   const activeSessionFile = useAppStore((state) => state.activeSessionFile)
   const historyLoading = slice.hydrating
   const submitMessageEdit = useAppStore((state) => state.submitMessageEdit)
+  const forkFromMessage = useAppStore((state) => state.forkFromMessage)
+  const forkAfterAnswer = useAppStore((state) => state.forkAfterAnswer)
   const t = useT()
   const stopSession = useAppStore((state) => state.stopSession)
   const restartSession = useAppStore((state) => state.restartSession)
@@ -540,7 +529,15 @@ export const Thread = memo(function Thread() {
   }
   const historyCollapsed = firstVisibleTurn > 0
   const hiddenMessageCount = historyCollapsed ? messagesBeforeTurn(firstVisibleTurn) : 0
-  const visibleTurns = historyCollapsed ? turns.slice(firstVisibleTurn) : turns
+  const visibleTurns = useMemo(
+    () => firstVisibleTurn > 0 ? turns.slice(firstVisibleTurn) : turns,
+    [turns, firstVisibleTurn]
+  )
+  const canFork = isMainSurface && Boolean(activeSessionFile)
+  const nextPromptAfterTurn = useMemo(
+    () => canFork ? forkPrompts(visibleTurns) : undefined,
+    [canFork, visibleTurns]
+  )
   // Any rendered last turn — including a synthetic leading turn with no user
   // message — mounts the live RunSummary at its top. Keying off visibleTurns
   // keeps RunStatusRow from repeating a second elapsed timer at the bottom.
@@ -699,28 +696,15 @@ export const Thread = memo(function Thread() {
    * executing — not from the last tool in the list, which may have finished
    * a while ago. This is the fallback when no live turn summary is available.
    */
+  const activeTools = runOpen ? turns.at(-1)?.tools : undefined
   const activity = useMemo(() => {
-    const last = turns[turns.length - 1]
-    if (!last) return undefined
+    if (!activeTools) return undefined
     // A running tool is the one that is executing; a proposed one has not
     // started, so it is not what the agent is doing this second.
-    let tool: ToolItem | undefined
-    for (let index = last.tools.length - 1; index >= 0; index -= 1) {
-      if (last.tools[index].status === 'running') {
-        tool = last.tools[index]
-        break
-      }
-    }
-    if (!tool) {
-      for (let index = last.tools.length - 1; index >= 0; index -= 1) {
-        if (last.tools[index].status === 'proposed') {
-          tool = last.tools[index]
-          break
-        }
-      }
-    }
+    const tool = activeTools.findLast(item => item.status === 'running') ??
+      activeTools.findLast(item => item.status === 'proposed')
     return tool ? activityOf(tool) : undefined
-  }, [turns])
+  }, [activeTools])
 
   useLayoutEffect(() => {
     const node = scrollRef.current
@@ -1449,6 +1433,9 @@ export const Thread = memo(function Thread() {
                   userCopied={copied === userId}
                   replyCopied={Boolean(replyId && copied === replyId)}
                   onEdit={isMainSurface && activeSessionFile ? beginMessageEdit : undefined}
+                  onFork={isMainSurface && activeSessionFile ? forkFromMessage : undefined}
+                  onForkAnswer={isMainSurface && activeSessionFile ? forkAfterAnswer : undefined}
+                  nextUser={nextPromptAfterTurn?.[index]}
                   onCancelEdit={cancelMessageEdit}
                   onSubmitEdit={submitEditedMessage}
                   editing={Boolean(turn.user && editingUserId === turn.user.id)}
@@ -1571,6 +1558,12 @@ interface ThreadTurnViewProps {
   /** The reply's own copy control has just answered for this turn. */
   replyCopied: boolean
   onEdit?: (item: UserItem) => void
+  /** Fork before this turn's prompt, with the prompt back in the box. */
+  onFork?: (item: UserItem) => void
+  /** Fork after this turn's answer, before the prompt that followed it. */
+  onForkAnswer?: (nextPrompt?: UserItem) => void
+  /** The next turn's prompt (the fork anchor), when there is one. */
+  nextUser?: UserItem
   /** Leave the in-place editor without touching the conversation. */
   onCancelEdit?: () => void
   /** Send the edited prompt again, on the session it belongs to. */
@@ -1658,6 +1651,9 @@ function equalThreadTurnViewProps(
     previous.userCopied === next.userCopied &&
     previous.replyCopied === next.replyCopied &&
     previous.onEdit === next.onEdit &&
+    previous.onFork === next.onFork &&
+    previous.onForkAnswer === next.onForkAnswer &&
+    previous.nextUser === next.nextUser &&
     previous.onCancelEdit === next.onCancelEdit &&
     previous.onSubmitEdit === next.onSubmitEdit &&
     previous.editing === next.editing &&
@@ -1674,6 +1670,9 @@ const ThreadTurnView = memo(function ThreadTurnView({
   userCopied,
   replyCopied,
   onEdit,
+  onFork,
+  onForkAnswer,
+  nextUser,
   onCancelEdit,
   onSubmitEdit,
   editing,
@@ -1688,22 +1687,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
     () => new Map(turn.tools.map((tool) => [tool.toolCallId, tool])),
     [turn.tools]
   )
-  // A tool the model called is already on screen through its assistant
-  // block; a tool whose call was never seen (a resumed run) is drawn on its
-  // own, at the position it was created in.
-  const orphanTools = useMemo(() => {
-    const referenced = new Set<string>()
-    for (const assistant of turn.assistants) {
-      for (const block of assistant.blocks) {
-        if (block.type === 'toolCall') referenced.add(block.id)
-      }
-    }
-    return turn.tools.filter((tool) => !referenced.has(tool.toolCallId))
-  }, [turn.assistants, turn.tools])
+  const orphanTools = orphanToolsForTurn(turn)
   const lastAssistant = turn.assistants.at(-1)
-  const turnUsage = usageForTurn(turn)
-  const incompleteTokenUsage = turn.assistants.some((assistant) => !assistant.usage)
-  const incompleteCost = turn.assistants.some((assistant) => !assistant.usage?.cost)
   const liveOutcome = isLastTurn && isLiveRunSummary(run)
   const recordedOutcome = lastAssistant?.stopReason === 'stop'
     ? 'completed'
@@ -1732,6 +1717,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
             }
           : undefined
   const replySettled = lastAssistant && !lastAssistant.streaming && (!isLastTurn || run.settled)
+  const showResponseActions = replySettled && lastAssistant.stopReason !== 'error'
+  const turnUsage = useMemo(() => showResponseActions ? usageForTurn(turn) : undefined, [showResponseActions, turn])
   const liveTail = isLastTurn && !run.settled
   // Recomputed, not latched: a turn that was live while the reader briefly
   // switched to Goal Mode must not settle as an "Elapsed" goal round.
@@ -1744,7 +1731,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
     () => readProcessOpen(threadKey, processId)
   )
   const query = useSearchQuery().trim().toLowerCase()
-  const searchMatch = Boolean(query) && findMatches(searchableChunks([turn], workspacePath), query, 1).length > 0
+  const searchMatch = Boolean(query) && hasMatch(searchableChunks(turn, workspacePath), query)
   const failed = outcome?.outcome === 'failed'
   // A settled turn is a summary plus its answer: with auto-fold on, the tool
   // rows, commentary and thinking are one fold behind the run summary, so the
@@ -1767,7 +1754,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
     () => (liveTail ? [] : collectChanges(turn.tools)),
     [liveTail, turn.tools]
   )
-  const hasResponseMeta = Boolean(lastAssistant && (lastAssistant.model || turnUsage || incompleteTokenUsage))
   const assistantErrorText = lastAssistant?.stopReason === 'error' &&
     !(isLastTurn && (run.outcome === 'aborted' || (!run.settled && isRateLimitError(lastAssistant.error))))
     ? lastAssistant.error?.trim()
@@ -1827,12 +1813,34 @@ const ThreadTurnView = memo(function ThreadTurnView({
       data-session-turn={turn.user ? '' : undefined}
       data-live={liveTail ? 'true' : undefined}
     >
+      {/* The turn's head leads the turn, above even its first prompt: the
+          elapsed reading describes the whole run — the prompt, every
+          interjection and the answer — so it must not sit between the reader's
+          messages. The failure reason and the folded caption keep their place
+          directly under it; the caption's JSX is written to stay one expression
+          (ux-visual-wave2) and the summary's chevron owns the fold. */}
+      {outcome ? (
+        <div className="turn__head">
+          <RunSummary
+            run={outcome}
+            showWaitStatus={showWaitStatus && !turnHasOutput}
+            foldable={hasProcess}
+            open={processOpen}
+            onToggle={toggleProcess}
+            goalRound={effectiveGoalRound}
+          />
+          {failed ? failureDetails : null}
+          {turn.tools.length > 0 && !processVisible ? <TurnActivity tools={turn.tools} /> : null}
+        </div>
+      ) : null}
+
       {turn.user ? (
         <UserMessage
           item={turn.user}
           onCopy={onCopy}
           copied={userCopied ? turn.user.id : null}
           onEdit={onEdit}
+          onFork={onFork}
           onCancelEdit={onCancelEdit}
           onSubmitEdit={onSubmitEdit}
           editing={editing}
@@ -1847,23 +1855,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
       Boolean(statusRow) ? (
         <div className="assistant">
           <div className="assistant__body">
-            {outcome ? (
-              <RunSummary
-                run={outcome}
-                showWaitStatus={showWaitStatus && !turnHasOutput}
-                foldable={hasProcess}
-                open={processOpen}
-                onToggle={toggleProcess}
-                goalRound={effectiveGoalRound}
-              />
-            ) : null}
-            {failed ? failureDetails : null}
-            {/* A folded turn keeps the one-line account of what it did, the
-                way Codex closes a roll with "Edited files · Ran commands".
-                The run summary above is the door into the full record; a
-                failure reason stays directly under that summary, so this
-                caption follows it rather than pushing it down. */}
-            {turn.tools.length > 0 && !processVisible ? <TurnActivity tools={turn.tools} /> : null}
             <AssistantMessage
               turn={turn}
               toolMap={toolMap}
@@ -1881,6 +1872,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                   item={item}
                   onCopy={onCopy}
                   copied={userCopied ? item.id : null}
+                  onFork={onFork}
                 />
               )}
             />
@@ -1890,15 +1882,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
             ))}
 
             {orphanTools.length > 0 && processVisible ? (
-              <ProcessTrail
-                key="process-orphans"
-                tools={orphanTools}
-                live={liveTail}
-              >
-                {orphanTools.map((tool) => (
-                  <ToolCard key={tool.id} item={tool} presentation="link" />
-                ))}
-              </ProcessTrail>
+              <ProcessTrail key="process-orphans" tools={orphanTools} live={liveTail} />
             ) : null}
 
             {turnChanges.length > 0 && !liveTail ? (
@@ -1919,16 +1903,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
 
             {statusRow}
 
-            {replySettled &&
-            lastAssistant &&
-            lastAssistant.stopReason !== 'error' &&
-            (hasResponseMeta || turn.assistants.some((assistant) =>
-              assistant.blocks.some((block) => block.type === 'text' && /\S/.test(block.text))
-            )) ? (
+            {showResponseActions ? (
               <div className="assistant__response-actions">
-                {hasResponseMeta ? (
                 <div className="assistant__footer">
-                  {lastAssistant.model ? <span>{modelName(models, lastAssistant.model)}</span> : null}
+                  {lastAssistant.model ? modelName(models, lastAssistant.model) : null}
                   {turnUsage ? (
                     <Popover
                       placement="top"
@@ -2010,7 +1988,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                                     <span>{t('Cost')}</span>
                                     <span>{formatCost(cost)}</span>
                                   </div>
-                                ) : incompleteCost ? (
+                                ) : !usage.cost ? (
                                   <div
                                     className="usage-panel__row"
                                     title={t('Not all model requests reported cost.')}
@@ -2025,30 +2003,41 @@ const ThreadTurnView = memo(function ThreadTurnView({
                         )
                       }}
                     </Popover>
-                  ) : incompleteTokenUsage ? (
+                  ) : (
                     <span
                       className="assistant__usage"
                       title={t('Not all model requests reported token usage.')}
                     >
                       — {t('tokens')}
                     </span>
-                  ) : null}
-                  <span>{formatClock(lastAssistant.timestamp, undefined, clockLanguage)}</span>
+                  )}
+                  {formatClock(lastAssistant.timestamp, undefined, clockLanguage)}
                 </div>
-                ) : null}
                 {hasReplyText(turn) ? (
-                  <button
-                    type="button"
-                    className="assistant__copy"
-                    onClick={() => onCopy(lastAssistant.id, replyMarkdownOf(turn))}
-                    aria-label={t(replyCopied ? 'Copied' : 'Copy this answer')}
-                  >
-                    {replyCopied ? (
-                      <Check size={13} aria-hidden="true" />
-                    ) : (
-                      <Copy size={13} aria-hidden="true" />
-                    )}
-                  </button>
+                  <>
+                    {onForkAnswer && (nextUser || isLastTurn) ? (
+                      <button
+                        type="button"
+                        className="assistant__fork"
+                        onClick={() => onForkAnswer(nextUser)}
+                        aria-label={t('Fork from this answer')}
+                      >
+                        <GitFork size={13} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="assistant__copy"
+                      onClick={() => onCopy(lastAssistant.id, replyMarkdownOf(turn))}
+                      aria-label={t(replyCopied ? 'Copied' : 'Copy this answer')}
+                    >
+                      {replyCopied ? (
+                        <Check size={13} aria-hidden="true" />
+                      ) : (
+                        <Copy size={13} aria-hidden="true" />
+                      )}
+                    </button>
+                  </>
                 ) : null}
               </div>
             ) : null}

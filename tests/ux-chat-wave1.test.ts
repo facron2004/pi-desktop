@@ -270,7 +270,7 @@ test('Thread in-conversation search fixes first-Enter jump, hit clamping, focus 
   )
   assert.doesNotMatch(thread, /hits\.slice\(0, 6\)/, 'search results dropdown must not silently cap at 6 hits')
   assert.match(thread, /<span className="thread-search__source">\{t\(hit\.source\)\}<\/span>/, 'search source label must be translated')
-  assert.match(thread, /searchableChunks\(\[turn\], workspacePath\)/, 'ThreadTurnView search match must pass workspacePath')
+  assert.match(thread, /hasMatch\(searchableChunks\(turn, workspacePath\), query\)/, 'ThreadTurnView search match must pass workspacePath')
 
   assert.match(markdown, /Array\.isArray\(children\)/, 'Markdown Highlight must handle mixed string/element child arrays')
   assert.match(markdown, /td\(\{[\s\S]{0,120}?<Marked>/, 'Markdown table cells must highlight search matches')
@@ -354,6 +354,56 @@ test('ARIA menu semantics and tooltips are present on ImageModelPicker, message 
   assert.match(errorNotice, /className="thread-error-banner__text" title=\{t\(message\)\}/)
 })
 
+test('a fork is offered from a prompt, an answer, a sidebar row and Pi’s command names', () => {
+  const messageItem = read('src/renderer/src/components/MessageItem.tsx')
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  const sidebar = read('src/renderer/src/components/Sidebar.tsx')
+  const store = read('src/renderer/src/store/useAppStore.ts')
+  const appCommands = read('src/renderer/src/lib/app-commands.ts')
+
+  // The prompt's own row: copy, fork, edit. Fork carries no native title.
+  const promptFork = messageItem.match(
+    /<button\b(?:=>|[^>])*?className="ghost-btn ghost-btn--fork"(?:=>|[^>])*?>/
+  )?.[0] ?? ''
+  assert.match(promptFork, /aria-label=\{t\('Fork from this prompt'\)\}/)
+  assert.doesNotMatch(promptFork, /\btitle=/)
+  assert.match(messageItem, /<GitFork size=\{12\} \/>/)
+
+  // The answer's row offers the fork beside the copy, only on the Main surface.
+  assert.match(thread, /onFork=\{isMainSurface && activeSessionFile \? forkFromMessage : undefined\}/)
+  assert.match(thread, /onForkAnswer=\{isMainSurface && activeSessionFile \? forkAfterAnswer : undefined\}/)
+  assert.match(thread, /className="assistant__fork"/)
+  assert.match(thread, /aria-label=\{t\('Fork from this answer'\)\}/)
+  assert.match(thread, /<GitFork size=\{13\} aria-hidden="true" \/>/)
+
+  // The sidebar's row menu names both actions and waits for that row's run.
+  assert.match(sidebar, /onForkSession\(session\)/)
+  assert.match(sidebar, /onDuplicateSession\(session\)/)
+  assert.match(sidebar, /t\('Fork from the latest state'\)/)
+  assert.match(sidebar, /t\('Duplicate this conversation'\)/)
+  assert.equal(
+    sidebar.match(/disabled=\{running \|\| stopping\}/g)?.length,
+    2,
+    'both row actions wait for that conversation’s run'
+  )
+  // The sidebar's fork is the conversation's latest state, not its last prompt.
+  assert.match(store, /async forkSessionFrom\(session\)[\s\S]{0,500}?cloneConversation\(set, get, 'branch'\)/)
+  // A right-click opens that same menu by pressing its own trigger; a row with
+  // no menu and the rename field keep the platform's context menu.
+  assert.match(sidebar, /onContextMenu=\{openActionsFromPointer\}/)
+  assert.match(sidebar, /ref=\{moreButtonRef\}/)
+  assert.match(sidebar, /more\.getAttribute\('aria-expanded'\) !== 'true'\) more\.click\(\)/)
+
+  // An answer's fork is anchored at the next prompt and leaves the box empty;
+  // the last answer clones instead. Pi's /fork and /clone are app commands.
+  assert.match(store, /forkAfterAnswer[\s\S]{0,1200}?keepPrompt: false/)
+  assert.match(store, /cloneConversation\(set, get, 'branch'\)/)
+  assert.match(store, /case 'fork':\n\s+window\.dispatchEvent\(new CustomEvent\('pi:open-session-tree'\)\)/)
+  assert.match(store, /case 'clone':\n\s+await get\(\)\.duplicateSession\(\)/)
+  assert.match(appCommands, /name: 'fork',/)
+  assert.match(appCommands, /name: 'clone',/)
+})
+
 test('a generated picture says Saving… while its save dialog is open', () => {
   const message = read('src/renderer/src/components/MessageItem.tsx')
   assert.match(message, /saving \? t\('Saving…'\) : saved \? t\('Saved'\) : t\('Save'\)/)
@@ -435,4 +485,32 @@ test('Main/Side crash or stop surfaces Try again recovery and freezes RunStatusR
   assert.match(composer, /aria-busy=\{restartingPi \|\| undefined\}/)
   assert.match(composer, /t\(restartingPi \? 'Restarting…' : 'Try again'\)/)
   assert.match(statusRow, /const running = \(Boolean\(compacting\) \|\| run\.phase !== 'idle'\) && transport === 'connected'/)
+})
+
+test('a thought is drawn where its stretch happened, merged until the next prose', () => {
+  const assistant = read('src/renderer/src/components/conversation/AssistantMessage.tsx')
+  // The held stretch leaves through the process flush, so it always lands in
+  // front of the tool group it led to rather than above every other row.
+  const flush = assistant.match(/const flushProcess = \(\) => \{([\s\S]*?)\n {2}\}/)
+  assert.ok(flush, 'the process flush is gone')
+  const body = flush[1]
+  assert.ok(body.includes('flushThinking()'), 'the process flush no longer emits the held thought')
+  assert.ok(
+    body.indexOf('flushThinking()') < body.indexOf('flushTools()'),
+    'a thought now leaves after its tool group instead of in front of it'
+  )
+  // A thought does not divide the stretch: the tool group keeps one fold and
+  // every thought before the next prose joins one row, or a silent run of
+  // rounds reads as an alternation of tool and thought rows.
+  const branch = assistant.match(/if \(block\.type === 'thinking'\) \{([\s\S]*?)\n {6}\}/)
+  assert.ok(branch, 'the thinking block branch is gone')
+  assert.doesNotMatch(branch[1], /flushProcess\(\)/, 'a thought still splits the tool group it belongs to')
+  assert.match(branch[1], /thinking\.parts\.push\(block\.text\)/, 'append thoughts without copying the stretch')
+  // One row per stretch, keyed by where it started: a turn-wide key would make
+  // every stretch open and close together.
+  assert.match(assistant, /key: `\$\{assistant\.id\}-\$\{index\}`/)
+  assert.doesNotMatch(assistant, /thinkingParts\.push/, 'thinking is still collected into one block')
+  assert.doesNotMatch(assistant, /<ThinkingBlock[^>]*turnId=/, 'the old turn-wide thinking row came back')
+  const item = read('src/renderer/src/components/MessageItem.tsx')
+  assert.match(item, /const disclosureKey = `thinking-\$\{rowId\}`/)
 })

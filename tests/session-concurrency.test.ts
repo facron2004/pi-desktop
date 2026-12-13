@@ -978,6 +978,135 @@ test('an unpersisted fork restores shell output from before the first prompt', a
   assert.equal(state.drafts[target]?.text, 'First prompt')
 })
 
+test('a fork from a message returns its prompt and pictures to the new branch', async () => {
+  const owner = 'fork-message-source.jsonl'
+  const target = 'fork-message-target.jsonl'
+  await useAppStore.getState().selectSession(session(owner))
+  const image = { data: 'aGVsbG8=', mimeType: 'image/png' }
+  const item: UserItem = {
+    id: 'fork-message-user',
+    kind: 'user',
+    text: 'Fix this',
+    images: [image],
+    timestamp: 5,
+    order: 1
+  }
+  const thread = useAppStore.getState().threads[owner]
+  useAppStore.setState({
+    items: [item],
+    threads: { ...useAppStore.getState().threads, [owner]: { ...thread, items: [item] } }
+  })
+  // A live prompt has no persisted entry id; the saved branch supplies it.
+  bridge.sessions.hydrate = async (file) => ({
+    messages: file === owner
+      ? [{ role: 'user', content: 'Fix this', timestamp: 5, entryId: 'fork-entry' }]
+      : [],
+    historyTruncated: false
+  })
+  let forkedFrom: unknown
+  bridge.runtime.request = async (command, payload, timeout, trace, key) => {
+    if (command === 'fork') {
+      forkedFrom = payload?.entryId
+      rekey({ from: owner, to: target })
+      return { sessionFile: target, text: 'Fix this', cancelled: false }
+    }
+    return originalRequest(command, payload, timeout, trace, key)
+  }
+
+  assert.equal(await useAppStore.getState().forkFromMessage(item), true)
+  assert.equal(forkedFrom, 'fork-entry')
+  const state = useAppStore.getState()
+  assert.equal(state.activeSessionFile, target)
+  assert.equal(state.drafts[target]?.text, 'Fix this')
+  assert.equal(state.drafts[target]?.images.length, 1)
+  assert.equal(state.drafts[target]?.images[0]?.data, image.data)
+})
+
+test('a fork after an answer anchors before the next prompt and leaves the box empty', async () => {
+  const owner = 'fork-answer-source.jsonl'
+  const target = 'fork-answer-target.jsonl'
+  await useAppStore.getState().selectSession(session(owner))
+  const nextPrompt: UserItem = {
+    id: 'next-prompt',
+    kind: 'user',
+    text: 'Try another angle',
+    images: [],
+    entryId: 'next-entry',
+    timestamp: 3,
+    order: 3
+  }
+  let forkedFrom: unknown
+  bridge.runtime.request = async (command, payload, timeout, trace, key) => {
+    if (command === 'fork') {
+      forkedFrom = payload?.entryId
+      rekey({ from: owner, to: target })
+      return { sessionFile: target, text: 'Try another angle', cancelled: false }
+    }
+    return originalRequest(command, payload, timeout, trace, key)
+  }
+
+  assert.equal(await useAppStore.getState().forkAfterAnswer(nextPrompt), true)
+  assert.equal(forkedFrom, 'next-entry', 'the fork lands before the prompt that followed the answer')
+  const state = useAppStore.getState()
+  assert.equal(state.activeSessionFile, target)
+  assert.equal(state.drafts[target]?.text ?? '', '', 'the box starts empty')
+  assert.equal(state.composerInsert, undefined)
+})
+
+test('a fork after the last answer clones the conversation as a branch', async () => {
+  const owner = 'fork-last-source.jsonl'
+  const target = 'fork-last-target.jsonl'
+  await useAppStore.getState().selectSession(session(owner))
+  useAppStore.setState({ sessions: [session(owner)] })
+  let renamed: unknown
+  bridge.runtime.request = async (command, payload, timeout, trace, key) => {
+    if (command === 'clone') {
+      rekey({ from: owner, to: target })
+      return { sessionFile: target, cancelled: false }
+    }
+    if (command === 'set_session_name') {
+      renamed = payload?.name
+      return {}
+    }
+    return originalRequest(command, payload, timeout, trace, key)
+  }
+
+  assert.equal(await useAppStore.getState().forkAfterAnswer(undefined), true)
+  assert.match(String(renamed), /· branch$/)
+  const state = useAppStore.getState()
+  assert.equal(state.activeSessionFile, target)
+  assert.equal(state.drafts[target]?.text ?? '', '')
+})
+
+test('the sidebar forks a conversation at its latest state, even when it is not on screen', async () => {
+  const other = 'sidebar-other.jsonl'
+  const row = 'sidebar-row.jsonl'
+  const target = 'sidebar-row-fork.jsonl'
+  await useAppStore.getState().selectSession(session(other))
+  useAppStore.setState({ sessions: [session(other), session(row)] })
+  let cloned = false
+  let renamed: unknown
+  bridge.runtime.request = async (command, payload, timeout, trace, key) => {
+    if (command === 'clone') {
+      cloned = true
+      rekey({ from: row, to: target })
+      return { sessionFile: target, cancelled: false }
+    }
+    if (command === 'set_session_name') {
+      renamed = payload?.name
+      return {}
+    }
+    return originalRequest(command, payload, timeout, trace, key)
+  }
+
+  assert.equal(await useAppStore.getState().forkSessionFrom(session(row)), true)
+  assert.equal(cloned, true, 'the sidebar fork clones the whole conversation at its leaf')
+  assert.match(String(renamed), /· branch$/)
+  const state = useAppStore.getState()
+  assert.equal(state.activeSessionFile, target)
+  assert.equal(state.drafts[target]?.text ?? '', '', 'nothing is sent back to the box')
+})
+
 test('session export reports a saved file and a viewer failure separately from cancellation', async (t) => {
   const owner = 'export-viewer-failure.jsonl'
   await useAppStore.getState().selectSession(session(owner))

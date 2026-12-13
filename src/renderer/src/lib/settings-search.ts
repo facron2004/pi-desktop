@@ -90,7 +90,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'appearance', label: 'Desktop notifications', keywords: ['notification', 'notify', '通知', '提醒'] },
   { page: 'appearance', label: 'Import theme', keywords: ['import', 'theme', 'json', 'file', '导入', '主题', '文件'] },
   { page: 'appearance', label: 'Terminal font size', keywords: ['terminal', 'font', 'size', '终端', '字体', '字号'] },
-  { page: 'appearance', label: 'In-progress animation', keywords: ['animation', 'progress', 'loading', 'working', 'matrix', 'dots', 'spinner', '动画', '进行中', '矩阵', '三点'] },
+  { page: 'appearance', label: 'In-progress animation', keywords: ['animation', 'progress', 'loading', 'working', 'matrix', 'pixel', 'dots', 'spinner', '动画', '进行中', '矩阵', '像素', '三点'] },
   { page: 'appearance', label: 'Reduce motion', keywords: ['motion', 'animation', 'reduce', 'accessibility', '动态', '动画', '减少'] },
   { page: 'appearance', label: 'Reset to default settings', keywords: ['reset', 'reset appearance', 'default', 'appearance', 'restore', '重置', '恢复默认', '外观'] },
   // Usage

@@ -30,6 +30,7 @@ export type ShortcutId =
   | 'open-scheduled'
   | 'open-marketplace'
   | 'open-review'
+  | 'open-commands'
   | 'focus-composer'
   | 'search-conversation'
   | 'search-chats'
@@ -80,7 +81,7 @@ export const SHORTCUTS: ShortcutEntry[] = [
   {
     id: 'toggle-task-rail',
     keys: ['Ctrl', 'Alt', 'T'],
-    label: 'Open or close the task status rail',
+    label: 'Open or close task status',
     group: 'Workspace'
   },
   {
@@ -129,6 +130,12 @@ export const SHORTCUTS: ShortcutEntry[] = [
     id: 'open-review',
     keys: ['Ctrl', 'Alt', 'R'],
     label: 'Open the review page',
+    group: 'Workspace'
+  },
+  {
+    id: 'open-commands',
+    keys: ['Ctrl', 'Alt', 'K'],
+    label: 'Open the commands page',
     group: 'Workspace'
   },
   { id: 'toggle-side-chat', keys: ['Ctrl', 'Shift', 'L'], label: 'Open or close side chat', group: 'Workspace' },

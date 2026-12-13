@@ -86,7 +86,7 @@ const evalScript = `(async () => {
     }
     return undefined
   }
-  const store = window.__piDesktopStore
+  const store = await until(() => window.__piDesktopStore)
   if (!store) return { error: 'no store' }
   const meta = await until(() => store.getState().sessions.find(
     (row) => typeof row.file === 'string' && row.file.toLowerCase().endsWith('long-session.jsonl')
@@ -212,16 +212,101 @@ const evalScript = `(async () => {
       ? table.rows[1].cells[0].textContent : null
   }
   const tableCells = []
+  let stream
   try {
     for (const value of ['item0', 'other']) {
       setTable(value)
       await until(() => firstCell() === value, 5000)
       tableCells.push(firstCell())
     }
+    if (${process.env.PI_DESKTOP_AUDIT_STREAM === '1'}) {
+      // Drive the real store once per animation frame. Report scheduling
+      // intervals separately from synchronous store work and final DOM catch-up.
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+      const intervals = []
+      const writes = []
+      let previous = await frame()
+      let lastWrite = 0
+      let text = 'Streaming probe '
+      for (let i = 0; i < 70; i++) {
+        const items = originalItems.slice()
+        text += i + ' '
+        items[last] = { ...items[last], streaming: true, blocks: [{ type: 'text', text }] }
+        const start = performance.now()
+        lastWrite = start
+        store.setState({ items })
+        const elapsed = performance.now() - start
+        const now = await frame()
+        if (i >= 10) {
+          intervals.push(now - previous)
+          writes.push(elapsed)
+        }
+        previous = now
+      }
+      // The generic 60 ms poll hides short delays. Sample just the final
+      // answer on each frame, starting at the last write, not the next frame.
+      const expected = text.trim()
+      const turns = document.querySelectorAll('.thread .turn')
+      const complete = () => turns[turns.length - 1]?.textContent?.includes(expected)
+      let visible = Boolean(complete())
+      while (!visible && performance.now() - lastWrite < 5000) {
+        await frame()
+        visible = Boolean(complete())
+      }
+      const catchUpMs = performance.now() - lastWrite
+      const stats = values => {
+        values.sort((a, b) => a - b)
+        return { median: values[29], p95: values[56], max: values[59] }
+      }
+      stream = { visible, catchUpMs, frameMs: stats(intervals), storeMs: stats(writes) }
+    }
   } finally {
     store.setState({ items: originalItems })
   }
+  // After timing, exercise the folded rows on a remounted turn. Its tool
+  // must survive both levels of disclosure without duplicating the row.
+  const firstTurn = remountThread.querySelector('.turn')
+  firstTurn.querySelector('.run-outcome[aria-expanded="false"]')?.click()
+  const head = await until(() => firstTurn.querySelector('.process__head'), 3000)
+  const toolRows = []
+  if (head) {
+    for (const open of [true, false, true]) {
+      if (head.getAttribute('aria-expanded') !== String(open)) head.click()
+      await until(() => head.getAttribute('aria-expanded') === String(open), 2000)
+      toolRows.push(Array.from(firstTurn.querySelectorAll('.process__body .tool'), row => row.textContent))
+    }
+  }
+  let search
+  if (${process.env.PI_DESKTOP_AUDIT_SEARCH === '1'}) {
+    window.dispatchEvent(new Event('pi:search-conversation'))
+    const input = await until(() => document.querySelector('.thread-search input'), 3000)
+    if (!input) return { error: 'conversation search did not open' }
+    const target = 'module-${TURNS - 1}.ts'
+    const turns = remountThread.querySelectorAll('.turn')
+    const lastTurn = turns[turns.length - 1]
+    const count = () => document.querySelector('.thread-search__count')?.textContent || ''
+    const row = () => lastTurn.querySelector('.process__body .tool')?.textContent || ''
+    const setQuery = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    const measure = async (query, ready) => {
+      const start = performance.now()
+      setQuery.call(input, query)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      while (!ready() && performance.now() - start < 10000) {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      }
+      return { ms: Math.round(performance.now() - start), ready: ready(), count: count(), row: row() }
+    }
+    const hit = () => row().includes(target) && count().includes('1')
+    search = [
+      await measure(target.toUpperCase(), hit),
+      await measure('no-such-module-xyz', () => !row() && Boolean(count()) && !count().includes('1')),
+      await measure(target, hit)
+    ]
+  }
   return {
+    search,
+    toolRows,
+    stream,
     tableCells,
     copied,
     labels,
@@ -272,6 +357,15 @@ try {
   }
   console.log(readings ? JSON.stringify(readings, null, 2) : 'no eval result:\n' + output.slice(-2000))
   assert.ok(readings, 'the measurement did not run')
+  assert.ok(!readings.error, readings.error)
+  if (process.env.PI_DESKTOP_AUDIT_SEARCH === '1') {
+    assert.ok(readings.search.every(sample => sample.ready), 'search did not update the result count and tool disclosure')
+  }
+  assert.deepEqual(readings.toolRows.map(rows => rows.length), [1, 0, 1], 'tool disclosure lost or duplicated a row')
+  assert.deepEqual(readings.toolRows[0], readings.toolRows[2], 'reopening changed the tool row')
+  if (process.env.PI_DESKTOP_AUDIT_STREAM === '1') {
+    assert.equal(readings.stream?.visible, true, 'the complete streamed text must reach the DOM')
+  }
   assert.deepEqual(readings.tableCells, ['item0', 'other'], 'streamed table retained stale cells')
   assert.ok(readings.labels.every(Boolean), 'the remounted answer needs a copy label')
   assert.notEqual(readings.labels[0], readings.labels[1], 'the language switch must reach historical rows')

@@ -35,6 +35,34 @@ interface CachedChunkMatches {
 
 const matchesByChunk = new WeakMap<SearchableChunk, CachedChunkMatches>()
 
+function matchIndexes(chunk: SearchableChunk, needle: string, limit: number): number[] {
+  const cached = matchesByChunk.get(chunk)
+  if (cached?.text === chunk.text && cached.needle === needle &&
+      (cached.complete || cached.scannedLimit >= limit)) return cached.indexes
+
+  const text = chunk.text.toLowerCase()
+  const indexes: number[] = []
+  let from = 0
+  // Stop at the requested count. A fold never needs to scan the rest of
+  // a long answer just to establish that it contains a second match.
+  while (indexes.length < limit) {
+    const index = text.indexOf(needle, from)
+    if (index < 0) break
+    indexes.push(index)
+    from = index + needle.length
+  }
+  matchesByChunk.set(chunk, {
+    text: chunk.text, needle, indexes, scannedLimit: limit, complete: indexes.length < limit
+  })
+  return indexes
+}
+
+/** A disclosure only needs a yes/no answer, without hit keys or snippets. */
+export function hasMatch(chunks: readonly SearchableChunk[], query: string): boolean {
+  const needle = query.trim().toLowerCase()
+  return Boolean(needle) && chunks.some(chunk => matchIndexes(chunk, needle, 1).length > 0)
+}
+
 /** Find every occurrence of the query, in chunk order. */
 export function findMatches(
   chunks: SearchableChunk[],
@@ -46,32 +74,7 @@ export function findMatches(
   const hits: SearchHit[] = []
   for (const [chunkIndex, chunk] of chunks.entries()) {
     const remaining = Math.max(1, limit - hits.length)
-    const cached = matchesByChunk.get(chunk)
-    let indexes: number[]
-    if (
-      cached?.text === chunk.text &&
-      cached.needle === needle &&
-      (cached.scannedLimit >= remaining || cached.complete)
-    ) {
-      indexes = cached.indexes
-    } else {
-      const haystack = chunk.text.toLowerCase()
-      indexes = []
-      let from = 0
-      let index = haystack.indexOf(needle, from)
-      while (index !== -1 && indexes.length < remaining) {
-        indexes.push(index)
-        from = index + needle.length
-        index = haystack.indexOf(needle, from)
-      }
-      matchesByChunk.set(chunk, {
-        text: chunk.text,
-        needle,
-        indexes,
-        scannedLimit: remaining,
-        complete: index === -1
-      })
-    }
+    const indexes = matchIndexes(chunk, needle, remaining)
     for (const [occurrence, index] of indexes.entries()) {
       hits.push({
         key: `${chunk.turnId}:${chunkIndex}:${index}`,

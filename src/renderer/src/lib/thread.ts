@@ -130,6 +130,15 @@ export interface ToolItem {
   /** Exit code of a shell command, when the tool reported one. */
   exitCode?: number
   /**
+   * The run crashed while this tool was still running.
+   *
+   * A user stop and a crash both mark the tool `aborted`; only the crash is an
+   * interruption the reader did not ask for, and the registry keeps the two
+   * words apart. Live-only: a crash leaves no result record on disk, so a
+   * reopened call is `proposed` ("Not run") instead.
+   */
+  interrupted?: boolean
+  /**
    * The hydrated copy of this result is a preview.
    *
    * A reopened conversation carries only the first bytes of a long tool
@@ -168,6 +177,18 @@ export interface BashItem {
   outputLines?: number
   exitCode?: number
   excludeFromContext?: boolean
+  /** When the live command started; a replayed one has no timing of its own. */
+  startedAt?: number
+  finishedAt?: number
+  durationMs?: number
+  /** The reader stopped this command (or it was cancelled before it began). */
+  cancelled?: boolean
+  /** The recorded output is longer than the session kept. */
+  truncated?: boolean
+  /** Where Pi saved the rest of a truncated output, when it could. */
+  fullOutputPath?: string
+  /** Why Pi could not save the rest, when it could not. */
+  fullOutputError?: string
   timestamp: number
   order: number
   threadId?: string
@@ -824,6 +845,17 @@ export function itemsFromMessages(
         // replayed card shows the same timing a live one did.
         const raw = message as unknown as { durationMs?: unknown }
         const duration = typeof raw.durationMs === 'number' ? raw.durationMs : undefined
+        // The result message carries the moment the call ended and how long it
+        // ran, so a reopened row can place the start of a command whose live
+        // `tool_execution_start` is long gone.
+        const startedAt = duration !== undefined
+          ? Math.max(0, resultTimestamp - duration)
+          : undefined
+        // The exit code is not in the result text, and Pi's persisted message
+        // has no `structuredContent`; the task-modes extension records it beside
+        // the result instead. An older session has no record, and the row then
+        // says how the command ended without inventing an exit code.
+        const exitCode = desktopExitCode(message.details)
         const existingIndex = toolNodes.get(toolCallId)
         if (existingIndex !== undefined) {
           const existing = items[existingIndex]
@@ -837,6 +869,8 @@ export function itemsFromMessages(
               details: message.details,
               isError: message.isError,
               durationMs: duration ?? existing.durationMs,
+              startedAt: startedAt ?? existing.startedAt,
+              exitCode: exitCode ?? existing.exitCode,
               finishedAt: resultTimestamp
             }
             break
@@ -854,6 +888,8 @@ export function itemsFromMessages(
           details: message.details,
           isError: message.isError,
           durationMs: duration,
+          startedAt,
+          exitCode,
           finishedAt: resultTimestamp,
           timestamp: resultTimestamp,
           order: itemOrder()
@@ -869,6 +905,10 @@ export function itemsFromMessages(
           command?: string
           output?: string
           exitCode?: number
+          cancelled?: boolean
+          truncated?: boolean
+          fullOutputPath?: string
+          fullOutputError?: string
           timestamp?: number
         }
         items.push({
@@ -877,6 +917,12 @@ export function itemsFromMessages(
           command: bash.command ?? '',
           output: bash.output ?? '',
           exitCode: bash.exitCode,
+          // The persisted message records how the command ended but not when it
+          // started or how long it ran: an inline command's timing is live-only.
+          ...(bash.cancelled ? { cancelled: true } : {}),
+          ...(bash.truncated ? { truncated: true } : {}),
+          ...(bash.fullOutputPath ? { fullOutputPath: bash.fullOutputPath } : {}),
+          ...(bash.fullOutputError ? { fullOutputError: bash.fullOutputError } : {}),
           timestamp: bash.timestamp ?? Date.now(),
           order: itemOrder()
         })
@@ -945,7 +991,15 @@ function mergeReplayedItem(saved: ThreadItem, live: ThreadItem): ThreadItem {
       ...tool,
       toolName: live.toolName === 'tool' ? saved.toolName : live.toolName,
       args: Object.keys(live.args).length ? live.args : saved.args,
-      durationMs: live.durationMs ?? saved.durationMs
+      durationMs: live.durationMs ?? saved.durationMs,
+      // The live run saw the start and the exit code; the hydrated copy is the
+      // only one that knows them after the process is gone. Either side may be
+      // the one holding the reading, so neither may overwrite the other with
+      // `undefined`.
+      startedAt: live.startedAt ?? saved.startedAt,
+      exitCode: live.exitCode ?? saved.exitCode,
+      finishedAt: live.finishedAt ?? saved.finishedAt,
+      interrupted: live.interrupted ?? saved.interrupted
     }
   }
   if (saved.kind === 'assistant' && live.kind === 'assistant' && live.streaming) {
@@ -1661,12 +1715,23 @@ export function applyEvents(
  * not finish, so it is `aborted` rather than a success, and an assistant
  * message that was still streaming keeps whatever text it had.
  */
-export function markAborted(items: ThreadItem[]): ThreadItem[] {
+export function markAborted(
+  items: ThreadItem[],
+  options?: { interrupted?: boolean }
+): ThreadItem[] {
   let firstChangedIndex = items.length
   const next = items.map((item, index) => {
     if (item.kind === 'tool' && item.status === 'running') {
       firstChangedIndex = Math.min(firstChangedIndex, index)
-      return { ...item, status: 'aborted' as const, finishedAt: Date.now(), progress: undefined }
+      // The partial output is what the command had written when it stopped: the
+      // reader watching a build keeps the lines it reached instead of losing
+      // them to a blank "stopped" row.
+      return {
+        ...item,
+        status: 'aborted' as const,
+        finishedAt: Date.now(),
+        ...(options?.interrupted ? { interrupted: true } : {})
+      }
     }
     // A proposed call never started. "Not run" is the truth; turning it into
     // "stopped" would imply an execution that did not happen.
@@ -1712,6 +1777,18 @@ function extractToolResult(value: unknown): string | undefined {
  * failed command can be told apart from a successful one that printed
  * something alarming.
  */
+function desktopExitCode(details: unknown): number | undefined {
+  if (!details || typeof details !== 'object') return undefined
+  const shell = (details as { desktopShell?: { exitCode?: unknown } }).desktopShell
+  if (!shell || typeof shell !== 'object') return undefined
+  const code = shell.exitCode
+  if (typeof code === 'number' && Number.isFinite(code)) return code
+  if (typeof code === 'string' && code.trim() !== '' && Number.isFinite(Number(code))) {
+    return Number(code)
+  }
+  return undefined
+}
+
 function exitCodeOf(value: unknown): number | undefined {
   if (!value || typeof value !== 'object') return undefined
   const structured = (value as { structuredContent?: { exit_code?: unknown } }).structuredContent

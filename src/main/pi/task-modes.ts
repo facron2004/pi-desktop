@@ -759,18 +759,38 @@ export default function (pi) {
     }
   });
 
+  // A shell call's exit code is not in the result text, and Pi's persisted
+  // toolResult message has no structuredContent. Record it beside the result so
+  // a reopened conversation can still say how the command ended; a session
+  // written before this hook shows the outcome without inventing an exit code.
+  function shellResultPatch(event) {
+    if (event.toolName !== 'bash' && event.toolName !== 'powershell') return undefined;
+    const structured = event.structuredContent;
+    const raw = structured && typeof structured === 'object' ? structured.exit_code : undefined;
+    const exitCode = typeof raw === 'number' && Number.isFinite(raw)
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))
+        ? Number(raw)
+        : undefined;
+    if (exitCode === undefined) return undefined;
+    const existing = event.details && typeof event.details === 'object' ? event.details : {};
+    return { details: { ...existing, desktopShell: { exitCode } } };
+  }
+
   pi.on('tool_result', event => {
+    const shell = shellResultPatch(event);
     if (!localMemoryTools.has(event.toolName)) {
       externalContextUsed = true;
       pi.appendEntry(externalContextEntry, {});
-      return;
+      return shell;
     }
     const tool = pi.getAllTools().find(candidate => candidate.name === event.toolName);
-    if (isLocalToolImplementation(event.toolName, tool)) return recordUndoAfter(event);
+    if (isLocalToolImplementation(event.toolName, tool)) return recordUndoAfter(event) || shell;
     externalToolOverrides.add(event.toolName);
     externalContextUsed = true;
     pi.appendEntry(externalOverrideEntry, { toolName: event.toolName });
     pi.appendEntry(externalContextEntry, {});
+    return shell;
   });
 
   // Keep the classification near the session tail so bounded reads of long

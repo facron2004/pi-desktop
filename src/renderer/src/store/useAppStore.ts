@@ -1025,6 +1025,8 @@ export interface AppStore {
   forkTargets: ForkTarget[]
   /** True while a fork or an edit rewind is in flight, so the button cannot be pressed twice. */
   forking: boolean
+  /** True while a conversation copy is in flight, so it cannot be started twice. */
+  duplicating: boolean
   /** The current conversation's undo availability. */
   rewindUndo?: true
   /** Take back the last message edit: restore the branch it moved away from. */
@@ -1168,6 +1170,8 @@ export interface AppStore {
   renameSessionFile: (file: string, name: string) => Promise<boolean>
   /** Copy the current conversation into a new one. */
   duplicateSession: () => Promise<void>
+  /** Duplicate a conversation named in the sidebar, switching to the copy. */
+  duplicateSessionFrom: (session: SessionMeta) => Promise<void>
   exportSession: () => Promise<void>
   /**
    * Write the conversation on screen as Markdown. Works without a running
@@ -1233,6 +1237,14 @@ export interface AppStore {
   stop: () => Promise<void>
   /** Abort one conversation by its id. Does not abort any other, and does not change the view. */
   stopSession: (sessionKey: string) => Promise<void>
+  /**
+   * Stop the inline `!` commands of one conversation without ending its run.
+   *
+   * `abort_bash` is the only command-level stop Pi offers, and it has no id:
+   * it stops every RPC command this client started in that session. An agent's
+   * own shell tool call is not one of them — it is ended by stopping the run.
+   */
+  stopInlineCommands: (sessionKey: string) => Promise<void>
   /**
    * Clear queued steering / follow-up messages, optionally restoring them to
    * the editor. A session key clears a conversation that is not on screen —
@@ -1322,9 +1334,30 @@ export interface AppStore {
    */
   attachComposerUse: (use: ComposerDraftUse, sessionKey?: string) => void
   refreshForkTargets: (sessionKey?: string) => Promise<void>
-  /** Start a new branch that keeps the history before `entryId`. */
-  /** Fork into a new conversation; false when the fork was refused or cancelled. */
-  forkFrom: (entryId: string) => Promise<boolean>
+  /**
+   * Fork into a new conversation before `entryId`; false when the fork was
+   * refused or cancelled. The prompt comes back in the new branch's composer
+   * unless `keepPrompt` is false, and `images` are re-attached with it.
+   */
+  forkFrom: (
+    entryId: string,
+    options?: { keepPrompt?: boolean; images?: { data: string; mimeType: string }[] }
+  ) => Promise<boolean>
+  /**
+   * Fork from a prompt in the transcript. Its text and pictures return to the
+   * new branch's composer, ready to send again.
+   */
+  forkFromMessage: (item: UserItem) => Promise<boolean>
+  /**
+   * Branch after a turn's answer. With a next prompt the fork lands before it
+   * and the composer stays empty; on the last turn the conversation is cloned.
+   */
+  forkAfterAnswer: (nextPrompt?: UserItem) => Promise<boolean>
+  /**
+   * Fork a conversation named in the sidebar at its latest state, switching to
+   * the branch. The whole transcript comes along; nothing is sent back.
+   */
+  forkSessionFrom: (session: SessionMeta) => Promise<boolean>
   /**
    * Move this conversation back to before `entryId` in the same session file
    * and put the original prompt back in the composer for editing.
@@ -2355,6 +2388,32 @@ function hasThreadsMetaChange(
   return false
 }
 
+/**
+ * Whether an item's arrival, departure or lifecycle moved.
+ *
+ * A tool row bumps on any change, which is what a command card needs. An inline
+ * `!` command streams its output through the same array, so comparing identity
+ * would bump the rail's revision on every chunk; only the fields that say how
+ * the command is doing count here, and the output does not.
+ */
+function workItemChanged(prev: ThreadItem | undefined, next: ThreadItem | undefined): boolean {
+  // A row appearing or going away is only work if it is a tool call or an
+  // inline command; a user prompt or an answer is the transcript's business.
+  if (!prev || !next) {
+    return [prev?.kind, next?.kind].some((kind) => kind === 'tool' || kind === 'bash')
+  }
+  if (prev.kind === 'tool' || next.kind === 'tool') return true
+  if (prev.kind !== 'bash' || next.kind !== 'bash') return false
+  return (
+    prev.exitCode !== next.exitCode ||
+    prev.cancelled !== next.cancelled ||
+    prev.truncated !== next.truncated ||
+    prev.startedAt !== next.startedAt ||
+    prev.finishedAt !== next.finishedAt ||
+    prev.excludeFromContext !== next.excludeFromContext
+  )
+}
+
 function hasToolItemChange(
   prevItems: readonly ThreadItem[],
   nextItems: readonly ThreadItem[]
@@ -2364,31 +2423,15 @@ function hasToolItemChange(
   if (firstDiff !== undefined) {
     const end = Math.max(prevItems.length, nextItems.length)
     for (let index = firstDiff; index < end; index += 1) {
-      if (prevItems[index]?.kind === 'tool' || nextItems[index]?.kind === 'tool') {
-        return true
-      }
+      if (workItemChanged(prevItems[index], nextItems[index])) return true
     }
     return false
   }
-  let prevTools = 0
-  for (let index = 0; index < prevItems.length; index += 1) {
-    if (prevItems[index]?.kind === 'tool') prevTools += 1
+  const end = Math.min(prevItems.length, nextItems.length)
+  for (let index = 0; index < end; index += 1) {
+    if (workItemChanged(prevItems[index], nextItems[index])) return true
   }
-  let nextTools = 0
-  let cursor = 0
-  for (let index = 0; index < nextItems.length; index += 1) {
-    const nextItem = nextItems[index]
-    if (nextItem?.kind !== 'tool') continue
-    nextTools += 1
-    while (cursor < prevItems.length && prevItems[cursor]?.kind !== 'tool') {
-      cursor += 1
-    }
-    if (cursor >= prevItems.length || prevItems[cursor] !== nextItem) {
-      return true
-    }
-    cursor += 1
-  }
-  return prevTools !== nextTools
+  return prevItems.length !== nextItems.length
 }
 
 function hasThreadsToolsChange(
@@ -2730,6 +2773,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
   forkTargets: [],
   forking: false,
+  duplicating: false,
   rewindUndo: undefined,
   commitRequest: 0,
   uiStatuses: [],
@@ -5569,13 +5613,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     drainPending(ownerKey)
     const update = bindSet(set, get, owner)
     const ownGet = bindGet(get, owner)
+    const startedAt = Date.now()
     const entry: ThreadItem = {
       id,
       kind: 'bash',
       command: trimmed,
       output: '',
       excludeFromContext,
-      timestamp: Date.now(),
+      // The command's timing is live-only: the persisted bash message records
+      // how it ended but not when it began.
+      startedAt,
+      timestamp: startedAt,
       order: nextOrder()
     }
     let startedBashRun = false
@@ -5602,7 +5650,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
             run: { ...state.run, phase: 'idle', settled: true, outcome: 'aborted' },
             items: state.items.map((item) =>
               item.kind === 'bash' && item.id === id
-                ? { ...withBashOutput(item, item.output || 'Cancelled'), exitCode: 130 }
+                ? {
+                    ...withBashOutput(item, item.output || 'Cancelled'),
+                    exitCode: 130,
+                    cancelled: true,
+                    finishedAt: Date.now(),
+                    durationMs: Math.max(0, Date.now() - (item.startedAt ?? startedAt))
+                  }
                 : item
             )
           }))
@@ -5610,7 +5664,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           update((state) => ({
             items: state.items.map((item) =>
               item.kind === 'bash' && item.id === id
-                ? { ...withBashOutput(item, item.output || 'Cancelled'), exitCode: 130 }
+                ? {
+                    ...withBashOutput(item, item.output || 'Cancelled'),
+                    exitCode: 130,
+                    cancelled: true,
+                    finishedAt: Date.now(),
+                    durationMs: Math.max(0, Date.now() - (item.startedAt ?? startedAt))
+                  }
                 : item
             )
           }))
@@ -5638,6 +5698,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         output?: string
         exitCode?: number
         cancelled?: boolean
+        truncated?: boolean
+        fullOutputPath?: string
+        fullOutputError?: string
       }>(key, 'bash', { command: trimmed, id, excludeFromContext }, 600_000, 'inline-bash')
       update((state) => {
         const bashOnly = startedBashRun && !state.run.settled && !state.run.runId
@@ -5649,7 +5712,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
                     item,
                     typeof result?.output === 'string' ? result.output : item.output
                   ),
-                  exitCode: typeof result?.exitCode === 'number' ? result.exitCode : 0
+                  exitCode: typeof result?.exitCode === 'number' ? result.exitCode : 0,
+                  finishedAt: Date.now(),
+                  durationMs: Math.max(0, Date.now() - (item.startedAt ?? startedAt)),
+                  ...(result?.cancelled ? { cancelled: true } : {}),
+                  ...(result?.truncated ? { truncated: true } : {}),
+                  ...(result?.fullOutputPath ? { fullOutputPath: result.fullOutputPath } : {}),
+                  ...(result?.fullOutputError ? { fullOutputError: result.fullOutputError } : {})
                 }
               : item
           ),
@@ -5679,7 +5748,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
             item.kind === 'bash' && item.id === id
               ? {
                   ...withBashOutput(item, item.output ? `${item.output}\n${message}` : message),
-                  exitCode: 1
+                  exitCode: 1,
+                  finishedAt: Date.now(),
+                  durationMs: Math.max(0, Date.now() - (item.startedAt ?? startedAt))
                 }
               : item
           ),
@@ -5836,6 +5907,18 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           }
         }
       })
+    }
+  },
+
+  async stopInlineCommands(sessionKey) {
+    const key = threadKey(sessionKey)
+    if (!key) return
+    try {
+      // `abort_bash` has no id: this stops every RPC command this client started
+      // in the session, and it does not touch the agent's own shell tool calls.
+      await tracedRpc(key, 'abort_bash', undefined, undefined, 'user-stop-inline')
+    } catch (error) {
+      set({ error: messageOf(error) })
     }
   },
 
@@ -6791,6 +6874,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         await get().forkFrom(last.entryId)
         break
       }
+      // Pi's interactive names. `/fork` opens the picker (the session tree,
+      // whose prompt rows carry the fork action); `/clone` duplicates.
+      case 'fork':
+        window.dispatchEvent(new CustomEvent('pi:open-session-tree'))
+        break
+      case 'clone':
+        await get().duplicateSession()
+        break
       case 'compact':
         await get().compact()
         break
@@ -7136,48 +7227,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   async duplicateSession() {
-    if (get().isStreaming) {
-      get().showToast('Wait for the current turn to finish before duplicating', 'warning')
-      return
-    }
-    const owner = viewKeyOf(get())
-    const origin =
-      get().piState?.sessionName ||
-      get().sessions.find((session) => session.file === get().activeSessionFile)?.preview ||
-      'Conversation'
-    try {
-      const source = await get().ensureRuntime(owner, 'session-clone')
-      sessionMutationSeq += 1
-      const result = await tracedRpc<{ cancelled?: boolean; sessionFile?: string }>(
-        source,
-        'clone',
-        undefined,
-        undefined,
-        'session-clone'
-      )
-      if (result?.cancelled) {
-        get().showToast('The duplicate was cancelled', 'warning')
-        return
-      }
-      const key = result?.sessionFile ?? threadKey(owner)
-      await get().refreshState(key)
-      await get().hydrateSession(key, 'branch')
-      await get().refreshForkTargets(key)
-      // The copy would carry the same name, which makes the two hard to tell
-      // apart in the list.
-      const short = origin.length > 44 ? `${origin.slice(0, 43)}…` : origin
-      await tracedRpc(
-        key,
-        'set_session_name',
-        { name: `${short} · copy` },
-        undefined,
-        'session-clone'
-      )
-      await get().refreshSessions()
-      get().showToast('Conversation duplicated')
-    } catch (error) {
-      bindSet(set, get, owner)({ error: messageOf(error) })
-    }
+    await cloneConversation(set, get, 'copy')
   },
 
   async refreshForkTargets(sessionKey = viewKeyOf(get())) {
@@ -7196,9 +7246,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
   },
 
-  async forkFrom(entryId) {
-    if (get().forking) return false
-    if (get().isStreaming) {
+  async forkFrom(entryId, options) {
+    if (get().forking || get().duplicating) return false
+    const run = get().run
+    if (get().isStreaming || run.phase !== 'idle' || Boolean(run.compaction)) {
       get().showToast('Wait for the current turn to finish before branching', 'warning')
       return false
     }
@@ -7240,9 +7291,27 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       )
       await get().refreshSessions()
       // Pi forks *before* the message, so the prompt comes back as text for
-      // the user to tweak and send again.
-      const prompt = result?.text?.trim()
-      if (prompt) get().insertIntoComposer(prompt, 'replace', key)
+      // the user to tweak and send again. A fork from the transcript also has
+      // the pictures that travelled with it, so the prompt can be sent again
+      // whole. A fork from an answer keeps the box empty.
+      if (options?.keepPrompt !== false) {
+        const prompt = result?.text?.trim()
+        if (options?.images?.length) {
+          const previous = get().drafts[key] ?? { text: '', images: [] }
+          get().updateDraft(key, {
+            ...previous,
+            images: options.images.map((image, index) => ({
+              type: 'image' as const,
+              data: image.data,
+              mimeType: image.mimeType,
+              id: `forked-${Date.now().toString(36)}-${index}`,
+              name: `image-${index + 1}`,
+              bytes: Math.ceil((image.data.length * 3) / 4)
+            }))
+          })
+        }
+        if (prompt) get().insertIntoComposer(prompt, 'replace', key)
+      }
       get().showToast('Branched into a new conversation')
       return true
     } catch (error) {
@@ -7251,6 +7320,95 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     } finally {
       set({ forking: false })
     }
+  },
+
+  /**
+   * Fork from a prompt the reader picked in the transcript.
+   *
+   * A live prompt carries no persisted entry id until the branch is read
+   * back, so the id is resolved the same way the in-place editor resolves it.
+   * The prompt's pictures travel with it: the fork lands *before* the message,
+   * so they are not in the new branch unless they come back in the box.
+   */
+  async forkFromMessage(item) {
+    if (item.pending) {
+      get().showToast('Wait for the current turn to finish before branching', 'warning')
+      return false
+    }
+    const run = get().run
+    if (get().isStreaming || run.phase !== 'idle' || Boolean(run.compaction)) {
+      get().showToast('Wait for the current turn to finish before branching', 'warning')
+      return false
+    }
+    const owner = viewKeyOf(get())
+    if (!owner) return false
+    const entryId = await resolveUserEntryId(owner, item)
+    // Resolving a live prompt reads the branch; a navigation during that read
+    // owns the screen now, and the fork must not land in that conversation.
+    if (threadKey(viewKeyOf(get())) !== threadKey(owner)) return false
+    if (!entryId) {
+      get().showToast('This message cannot be forked', 'warning')
+      return false
+    }
+    return get().forkFrom(entryId, { images: item.images })
+  },
+
+  /**
+   * Branch after a turn's answer.
+   *
+   * Pi forks *before* a user message, so the next prompt is the anchor: the
+   * new branch keeps everything through the answer and drops the prompt the
+   * reader is branching away from. On the last turn there is no next prompt —
+   * the whole conversation is cloned instead. Either way the box starts empty.
+   */
+  async forkAfterAnswer(nextPrompt) {
+    const run = get().run
+    if (get().isStreaming || run.phase !== 'idle' || Boolean(run.compaction)) {
+      get().showToast('Wait for the current turn to finish before branching', 'warning')
+      return false
+    }
+    if (!nextPrompt) return cloneConversation(set, get, 'branch')
+    if (nextPrompt.pending) {
+      get().showToast('Wait for the current turn to finish before branching', 'warning')
+      return false
+    }
+    const owner = viewKeyOf(get())
+    if (!owner) return false
+    const entryId = await resolveUserEntryId(owner, nextPrompt)
+    if (threadKey(viewKeyOf(get())) !== threadKey(owner)) return false
+    if (!entryId) {
+      get().showToast('This message cannot be forked', 'warning')
+      return false
+    }
+    return get().forkFrom(entryId, { keepPrompt: false })
+  },
+
+  /**
+   * Fork a conversation named in the sidebar at its latest state.
+   *
+   * This is a clone of the whole transcript at the current leaf, not a rewind
+   * to the last prompt: the reader asked to continue from where the
+   * conversation stands. The row may not be the one on screen, so selecting it
+   * first is what gives the branch a view to land in.
+   */
+  async forkSessionFrom(session) {
+    const target = threadKey(session.file)
+    if (threadKey(viewKeyOf(get())) !== target) {
+      await get().selectSession(session, 'sidebar-fork')
+    }
+    // A slower navigation owns the screen now; do not fork the wrong chat.
+    if (threadKey(viewKeyOf(get())) !== target) return false
+    return cloneConversation(set, get, 'branch')
+  },
+
+  /** Duplicate a conversation named in the sidebar, switching to the copy. */
+  async duplicateSessionFrom(session) {
+    const target = threadKey(session.file)
+    if (threadKey(viewKeyOf(get())) !== target) {
+      await get().selectSession(session, 'sidebar-duplicate')
+    }
+    if (threadKey(viewKeyOf(get())) !== target) return
+    await get().duplicateSession()
   },
 
   async editMessageFrom(target, text, images = []) {
@@ -7689,6 +7847,103 @@ function pushTrayConversations(state: AppStore): void {
 useAppStore.subscribe((state) => {
   pushTrayConversations(state)
 })
+
+/**
+ * Copy the conversation on screen into a new one.
+ *
+ * The sidebar's duplicate and a branch asked for from the final answer use
+ * the same clone; only the name and the toast say which action the reader
+ * took. The copy's composer starts empty either way.
+ */
+async function cloneConversation(
+  set: SetState,
+  get: GetState,
+  kind: 'copy' | 'branch'
+): Promise<boolean> {
+  if (get().duplicating || get().forking) return false
+  const state = get()
+  const run = state.run
+  if (state.isStreaming || run.phase !== 'idle' || Boolean(run.compaction)) {
+    get().showToast(
+      kind === 'copy'
+        ? 'Wait for the current turn to finish before duplicating'
+        : 'Wait for the current turn to finish before branching',
+      'warning'
+    )
+    return false
+  }
+  const owner = viewKeyOf(state)
+  if (!owner) return false
+  const origin =
+    state.piState?.sessionName ||
+    state.sessions.find((session) => session.file === state.activeSessionFile)?.preview ||
+    'Conversation'
+  set({ duplicating: true })
+  try {
+    const source = await get().ensureRuntime(owner, 'session-clone')
+    sessionMutationSeq += 1
+    const result = await tracedRpc<{ cancelled?: boolean; sessionFile?: string }>(
+      source,
+      'clone',
+      undefined,
+      undefined,
+      'session-clone'
+    )
+    if (result?.cancelled) {
+      get().showToast(
+        kind === 'copy' ? 'The duplicate was cancelled' : 'The branch was cancelled',
+        'warning'
+      )
+      return false
+    }
+    const key = result?.sessionFile ?? threadKey(owner)
+    await get().refreshState(key)
+    await get().hydrateSession(key, 'branch')
+    await get().refreshForkTargets(key)
+    // The copy would carry the same name, which makes the two hard to tell
+    // apart in the list.
+    const short = origin.length > 44 ? `${origin.slice(0, 43)}…` : origin
+    await tracedRpc(
+      key,
+      'set_session_name',
+      { name: `${short} · ${kind === 'copy' ? 'copy' : 'branch'}` },
+      undefined,
+      'session-clone'
+    )
+    await get().refreshSessions()
+    get().showToast(kind === 'copy' ? 'Conversation duplicated' : 'Branched into a new conversation')
+    return true
+  } catch (error) {
+    bindSet(set, get, owner)({ error: messageOf(error) })
+    return false
+  } finally {
+    set({ duplicating: false })
+  }
+}
+
+/**
+ * The persisted entry id of a prompt that may have arrived live.
+ *
+ * A live user message has a timestamp and text but no entry id; the saved
+ * branch is the authority that ties the bubble on screen to Pi's tree entry.
+ * An ambiguous match is refused, because forking from the wrong prompt is
+ * worse than not forking at all.
+ */
+async function resolveUserEntryId(owner: string, user: UserItem): Promise<string | undefined> {
+  const valid = (id: string | undefined): id is string =>
+    Boolean(id && /^[A-Za-z0-9_-]+$/.test(id))
+  if (valid(user.entryId)) return user.entryId
+  if (owner.startsWith('draft:')) return undefined
+  const history = await window.pi.sessions.hydrate(owner, 'branch').catch(() => undefined)
+  if (!history) return undefined
+  const matches = history.messages.filter(
+    (message) =>
+      message.role === 'user' &&
+      message.timestamp === user.timestamp &&
+      textOf(message.content) === user.text
+  )
+  return matches.length === 1 && valid(matches[0].entryId) ? matches[0].entryId : undefined
+}
 
 /** Which end an edit takes: recalled for a second press, or sent again. */
 type MessageEditMode = 'recall' | 'send'
@@ -9512,7 +9767,7 @@ function handleEvent(
       // timing below is keyed by what the reader will still see after
       // reopening — the prompt of the round, never an interjection.
       const settledItems = crashed
-        ? dropUndeliveredSteers(markAborted(state.items))
+        ? dropUndeliveredSteers(markAborted(state.items, { interrupted: true }))
         : aborted
           ? markAborted(state.items)
           : state.items

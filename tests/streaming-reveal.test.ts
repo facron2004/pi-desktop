@@ -35,6 +35,25 @@ test('a lagging tab cannot dump the whole answer in one frame', () => {
   assert.ok(next < 200, `elapsed time is clamped per frame, got ${next}`)
 })
 
+test('paced text does not build a long queue on high-refresh displays', () => {
+  for (const hz of [60, 90, 120, 144, 165, 240]) {
+    const interval = 1000 / hz
+    let shown = 0
+    let target = 16
+    for (let i = 0; i < 70; i++) {
+      target += String(i).length + 1
+      shown = advanceReveal(shown, target, interval, true)
+      assert.ok(shown <= target)
+    }
+    let elapsed = 0
+    while (shown < target && elapsed + interval <= 150) {
+      shown = advanceReveal(shown, target, interval, true)
+      elapsed += interval
+    }
+    assert.equal(shown, target, `stream still catching up after 150 ms at ${hz} Hz`)
+  }
+})
+
 test('a slow provider is not slowed further by the reveal cursor', () => {
   // One or two characters per frame closes immediately: the cursor never
   // becomes a queue that delays text the provider already paced out.

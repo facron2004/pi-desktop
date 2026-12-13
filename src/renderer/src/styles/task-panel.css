@@ -94,6 +94,26 @@
   flex: 0 0 auto;
 }
 
+/* The section's own quiet door ("View all"), beside the fold caret. It is a
+   text control, not a second heading: no surface until hovered. */
+.task-panel__section-action {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  cursor: pointer;
+}
+
+.task-panel__section-action:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
 .task-panel__section-caret {
   flex-shrink: 0;
   width: 14px;
@@ -307,6 +327,98 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The command and, for a row from another conversation, the name of that
+   conversation under it. */
+.task-panel__task-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.task-panel__task-session {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The state is a word in the row, not only the lamp's colour. It stays on the
+   row after the command ends, so "Completed" and "Failed" are readable without
+   hovering. */
+.task-panel__task-word {
+  flex: 0 0 auto;
+  max-width: 92px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-panel__task-exit {
+  color: var(--status-danger);
+}
+
+.task-panel__task[data-state='running'] .task-panel__task-word {
+  color: var(--text-primary);
+}
+
+.task-panel__task:is([data-state='interrupted'], [data-state='unrecorded']) .task-panel__task-word {
+  color: var(--text-tertiary);
+}
+
+/* A row that just ended keeps a quiet wash for half a minute, so the reader who
+   was watching the live row sees which one changed. The row itself does not
+   leave: only the tint does. */
+.task-panel__task[data-just-finished] .task-panel__task-action {
+  background: var(--bg-hover);
+}
+
+/* A group head inside the commands section: Recent folds, Running elsewhere is
+   a label. Both wear the same size, so the section reads as three groups. */
+.task-panel__group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-panel__group-head:hover {
+  color: var(--text-secondary);
+}
+
+.task-panel__group-head--static {
+  cursor: default;
+}
+
+.task-panel__group-caret {
+  flex-shrink: 0;
+  transition: transform var(--dur-base) var(--ease);
+}
+
+.task-panel__group-caret[data-open] {
+  transform: rotate(90deg);
+}
+
+.task-panel__recent,
+.task-panel__elsewhere {
+  margin-top: var(--sp-2);
 }
 
 /* A shell command is code: its label wears the mono face the transcript's own

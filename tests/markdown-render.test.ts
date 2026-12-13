@@ -87,6 +87,7 @@ test('the cached pipeline draws exactly what react-markdown drew', () => {
     resetMarkdownRenderCache()
     const painted = draw(text)
     assert.equal(painted, drawReference(text), name)
+    assert.equal(draw(text), painted, `${name} changed on remount`)
     if (text) assert.ok(painted.length > 10, `${name} painted nothing`)
   }
   // A few shapes have to be there for the comparison to mean anything.

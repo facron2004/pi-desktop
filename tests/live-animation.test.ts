@@ -30,16 +30,16 @@ function atRuleBlocks(css: string, header: string): string[] {
   return blocks
 }
 
-test('the sidebar running mark can be the spinner or matrix rain', () => {
+test('the sidebar running mark can be the spinner or a pixel matrix', () => {
   const component = read('src/renderer/src/components/RunningMark.tsx')
   const sidebar = read('src/renderer/src/components/Sidebar.tsx')
 
-  assert.match(component, /MATRIX_COLUMNS/, 'the matrix variant needs glyph columns')
-  assert.match(component, /animationDelay/, 'the columns must not step together')
+  assert.match(component, /MATRIX_PIXELS/, 'the matrix variant needs a pixel grid')
+  assert.match(component, /animationDelay/, 'the pixels must not light together')
   assert.match(
     component,
     /<span className="running-mark running-mark--matrix" aria-hidden="true">/,
-    'the rain is decoration: the row says "Running"'
+    'the grid is decoration: the row says "Running"'
   )
   assert.match(component, /<Loader2 size=\{12\}/, 'the default keeps the old spinner')
   assert.match(sidebar, /state\.settings\.progressAnimation/, 'the row follows the appearance choice')
@@ -50,20 +50,12 @@ test('the sidebar running mark can be the spinner or matrix rain', () => {
   )
 })
 
-test('the rain steps through a clipped column and stops under reduced motion', () => {
+test('the matrix is a pixel grid lighting in one diagonal wave and stops under reduced motion', () => {
   const css = read('src/renderer/src/styles/sidebar-workspace.css')
   const component = read('src/renderer/src/components/RunningMark.tsx')
 
-  // The travel is derived from the glyph count, not written twice: a column of
-  // thirteen glyphs shows twelve steps, and the stream starts one window above.
-  const columns = [.../const MATRIX_COLUMNS = \[([\s\S]*?)\]/.exec(component)![1].matchAll(/'([^']*)'/g)]
-    .map((match) => [...match[1]])
-  assert.equal(columns.length, 3, 'the rain is three columns')
-  assert.ok(
-    columns.every((glyphs) => glyphs.length === 13),
-    'each column carries one glyph for the window and twelve steps'
-  )
-  const steps = columns[0].length - 1
+  assert.match(component, /MATRIX_SIZE = 5/, 'the matrix is five pixels square')
+  assert.match(component, /row \+ column/, 'each pixel starts later along its row and column')
 
   assert.match(
     css,
@@ -72,35 +64,47 @@ test('the rain steps through a clipped column and stops under reduced motion', (
   )
   assert.match(
     css,
-    /\.running-mark__rain \{[^}]*overflow: hidden;[^}]*user-select: none;/,
-    'one glyph is visible at a time and a selection stays plain'
+    /\.running-mark--matrix > \.spin \{[^}]*opacity: 0/,
+    'the spinner does not paint a ring through the lit pixels'
   )
   assert.match(
     css,
-    new RegExp(`\\.running-mark__stream \\{[^}]*animation: matrix-rain-fall 1\\.35s steps\\(${steps}, end\\) infinite`),
-    'the stream steps once per glyph instead of sliding'
+    /\.running-mark__pixels \{[^}]*display: grid;[^}]*grid-template-columns: repeat\(5, 2px\);[^}]*gap: 1px/,
+    'five 2px pixels and four 1px gaps fill the 14px slot'
   )
   assert.match(
     css,
-    new RegExp(`@keyframes matrix-rain-fall \\{\\s*from \\{\\s*transform: translateY\\(-${steps}em\\);`),
-    'the travel matches the steps, so no glyph is skipped or repeated'
+    /\.running-mark__pixel \{[^}]*width: 2px;[^}]*height: 2px;[^}]*animation: running-pixel-matrix 2s ease-in-out infinite/,
+    'every pixel pulses on the same clock'
   )
+
+  const keyframes = blockAt(css, css.indexOf('@keyframes running-pixel-matrix'))
+  assert.match(keyframes, /opacity: 0\.2;/, 'a resting pixel is dim')
+  assert.match(keyframes, /transform: scale\(0\.72\);/, 'a resting pixel is small')
+  assert.match(keyframes, /opacity: 1;/, 'the peak pixel is lit')
+  assert.match(keyframes, /transform: scale\(1\);/, 'the peak pixel is full size')
+  assert.match(keyframes, /background-color: var\(--matrix-glow\);/, 'the peak pixel takes the glow ink')
 
   const reduced = atRuleBlocks(css, '@media (prefers-reduced-motion: reduce)').join('\n')
   assert.match(
     reduced,
-    /\.running-mark__rain,/,
-    'the system preference hides the rain on a sidebar mark'
+    /\.running-mark__pixels,/,
+    'the system preference hides the grid on a sidebar mark'
   )
   assert.match(
     css,
-    /html\[data-reduce-motion='true'\] \.running-mark__rain \{[^}]*display: none/,
-    'the app setting hides the rain too'
+    /html\[data-reduce-motion='true'\] \.running-mark__pixels \{[^}]*display: none/,
+    'the app setting hides the grid too'
+  )
+  assert.match(
+    css,
+    /html\[data-reduce-motion='true'\] \.running-mark--matrix > \.spin \{[^}]*opacity: 1/,
+    'the spinner comes back when the grid is hidden'
   )
   assert.match(
     css,
     /html\[data-reduce-motion='true'\] \.running-mark > \.spin \{[^}]*animation-duration: 0\.8s !important/,
-    'the spinner behind it keeps turning under reduced motion'
+    'the spinner keeps turning under reduced motion'
   )
   const ellipsis = read('src/renderer/src/styles/conversation-stream.css')
   assert.doesNotMatch(ellipsis, /ellipsis-anim--matrix/, 'the live label is not the setting')
@@ -140,7 +144,7 @@ test('the appearance page offers both animations beside Reduce motion', () => {
 test('the new labels are translated and searchable', () => {
   assert.equal(translate('In-progress animation', 'zh-CN'), '进行中动效')
   assert.equal(translate('Dots', 'zh-CN'), '三点')
-  assert.equal(translate('Matrix', 'zh-CN'), '矩阵雨')
+  assert.equal(translate('Matrix', 'zh-CN'), '像素矩阵')
   assert.equal(
     translate('The running mark beside a conversation in the sidebar.', 'zh-CN'),
     '侧边栏中会话旁的运行标记。'

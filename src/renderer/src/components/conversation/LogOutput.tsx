@@ -14,6 +14,13 @@ export interface LogOutputProps {
    * stops at the page boundary instead of walking every earlier line.
    */
   lineCount?: number
+  /**
+   * Follow a live command's output: show the newest page and keep following as
+   * it grows. "Show first lines" is how the reader leaves the tail, and "Jump to
+   * latest" is how they come back. A finished log ignores this unless the reader
+   * already asked for the tail.
+   */
+  follow?: boolean
 }
 
 /**
@@ -54,10 +61,14 @@ export function sliceLogTail(
  * selectable and copyable — splitting it into one element per line would break
  * copying across lines.
  */
-export function LogOutput({ text, pageSize = 200, className, lineCount }: LogOutputProps) {
+export function LogOutput({ text, pageSize = 200, className, lineCount, follow = false }: LogOutputProps) {
   const t = useT()
   const [pages, setPages] = useState(1)
   const [tail, setTail] = useState(false)
+  // The reader left the live tail by asking for the first lines. The flag is
+  // separate from `tail` so the log can keep following until that press, and
+  // can resume following from its own "Jump to latest" control.
+  const [leftTail, setLeftTail] = useState(false)
   const previousText = useRef(text)
   const previousLength = useRef(text.length)
   const effectivePageSize = Math.max(1, Math.floor(pageSize))
@@ -70,10 +81,12 @@ export function LogOutput({ text, pageSize = 200, className, lineCount }: LogOut
       if (text.length < previousLength.current) {
         setPages(1)
         setTail(false)
+        setLeftTail(false)
       }
     } else if (!text.startsWith(previousText.current)) {
       setPages(1)
       setTail(false)
+      setLeftTail(false)
     }
     previousText.current = text
     previousLength.current = text.length
@@ -83,7 +96,7 @@ export function LogOutput({ text, pageSize = 200, className, lineCount }: LogOut
     () => splitLog(text, effectivePageSize * pages, lineCount),
     [text, effectivePageSize, pages, lineCount]
   )
-  const showTail = tail && page.totalLines > effectivePageSize
+  const showTail = (tail || (follow && !leftTail)) && page.totalLines > effectivePageSize
   const tailView = useMemo(
     () => (showTail ? sliceLogTail(text, effectivePageSize, page.totalLines) : null),
     [showTail, text, effectivePageSize, page.totalLines]
@@ -107,6 +120,7 @@ export function LogOutput({ text, pageSize = 200, className, lineCount }: LogOut
             onClick={() => {
               setTail(false)
               setPages(1)
+              setLeftTail(true)
             }}
           >
             {t('Show first lines')}
@@ -123,13 +137,23 @@ export function LogOutput({ text, pageSize = 200, className, lineCount }: LogOut
               ? `${t('Show')} ${formatNumber(nextPage)} ${t('of')} ${formatNumber(page.hiddenLines)} ${t('more lines')}`
               : `${t('Show')} ${formatNumber(nextPage)} ${t('more lines')}`}
           </button>
-          <button
-            type="button"
-            className="tool__more log-output__tail"
-            onClick={() => setTail(true)}
-          >
-            {t('Show end')}
-          </button>
+          {follow && leftTail ? (
+            <button
+              type="button"
+              className="tool__more log-output__tail"
+              onClick={() => setLeftTail(false)}
+            >
+              {t('Jump to latest')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="tool__more log-output__tail"
+              onClick={() => setTail(true)}
+            >
+              {t('Show end')}
+            </button>
+          )}
         </div>
       ) : null}
     </div>

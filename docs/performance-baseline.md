@@ -304,6 +304,27 @@ changing.
 Instrument: `scripts/perf/store-update.mjs` (ascending and descending
 order, 200 samples each, median).
 
+### The command registry
+
+The rail and the Commands page project every loaded conversation's shell calls
+through `taskRecordsOfThread`. Its cache is keyed by the identity of a
+conversation's item array, so a streamed token in one conversation cannot rebuild
+the other 299. Measured over 300 conversations × 100 items (34 shell calls
+each):
+
+| reading | measured |
+| --- | --- |
+| cold, every conversation | 15.0 ms |
+| warm, every conversation | 0.26 ms |
+| unchanged record arrays reused | all 300 |
+| conversations rebuilt when one thread's items change | 1 |
+| Recent rows per conversation | 3 |
+| page index, from 600 records | 500 (bounded) |
+
+Instrument: `scripts/perf/task-registry.mjs`. The gate holds the identity
+counts, the Recent length and the 500-row bound, with a loose 20 ms ceiling on
+the warm pass so a busy runner does not fail the build.
+
 ### The live answer in the main process
 
 The main conversation mirror keeps the streaming answer so the Side Chat can
@@ -2132,6 +2153,7 @@ times the measured headroom where only a number can be measured:
 | --- | --- | --- |
 | `entry-graph` | no heavy library back in the first screen's wait, in **either** renderer | none may be static (all are dynamic) |
 | `store-update` | the per-update transcript walk stays linear | 120 ns/item at the longest transcript (8 ns) |
+| `task-registry` | unchanged conversations reuse their records; one changed thread rebuilds one; Recent is 3; the index is bounded | 500-row index, 0 rebuilds for unchanged threads, 20 ms warm |
 | `extension-writes` | the six per-process extension files stay cheap to write before Pi starts | 60 ms for 168 KB (15 ms) |
 | `storage-walk` | the storage page's walk keeps its file stats in flight instead of one at a time, and counts exactly the tree it walked | at least 8 stats in flight at the peak (the pool is 64; a serial walk peaks at 1), and every area's bytes and files exactly the fixture's |
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 500 ms on an interactive desktop |

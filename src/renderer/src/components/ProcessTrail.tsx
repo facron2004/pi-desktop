@@ -1,7 +1,8 @@
-import { memo, type ReactNode } from 'react'
+import { memo } from 'react'
+import { ToolCard } from './ToolCard'
 import { Ban, ChevronRight, CircleAlert } from 'lucide-react'
 import type { ToolItem } from '../lib/thread'
-import { describeTool } from '../lib/tools'
+import { matchesToolGroup } from '../lib/tool-search'
 import { toneIconOf } from '../lib/tool-icons'
 import { useSearchQuery } from '../lib/search-context'
 import { readProcessOpen, writeProcessOpen } from '../lib/view-state'
@@ -13,12 +14,10 @@ import { useThreadEnv } from './conversation/ThreadEnvContext'
 /** A consecutive group of tool calls with one disclosure in the reading column. */
 export const ProcessTrail = memo(function ProcessTrail({
   tools,
-  live,
-  children
+  live
 }: {
   tools: ToolItem[]
   live: boolean
-  children: ReactNode
 }) {
   const t = useT()
   const { workspacePath, threadKey, autoFoldProcess: autoFold, toolCallSummary: gatherCalls } = useThreadEnv()
@@ -31,21 +30,19 @@ export const ProcessTrail = memo(function ProcessTrail({
   )
 
   const busy = live && activity.busy
+  // Collapsed groups only need the headline. Build the rows on disclosure.
+  const rows = () => tools.map(tool => <ToolCard key={tool.id} item={tool} presentation="link" />)
   // A completed group can fold as soon as its calls finish, even if the
   // agent is still writing the rest of the turn.
   if (tools.length === 0 || (busy && !gatherCalls)) {
     return (
       <div className={live ? 'process process--live' : 'process'} data-status={activity.status}>
-        {children}
+        {rows()}
       </div>
     )
   }
 
-  const searchMatch = query
-    ? tools.map((item) => `${item.toolName} ${describeTool(item.toolName).summary(item.args ?? {}, workspacePath)}`).join('\n')
-        .toLowerCase()
-        .includes(query)
-    : false
+  const searchMatch = matchesToolGroup(tools, query, workspacePath, true)
   const open = searchMatch || (manualOpen ?? (!busy && !autoFold))
   const toggleOpen = () => {
     const next = !open
@@ -91,7 +88,7 @@ export const ProcessTrail = memo(function ProcessTrail({
         ) : null}
         <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
       </button>
-      {open ? <div className="process__body">{children}</div> : null}
+      {open ? <div className="process__body">{rows()}</div> : null}
     </div>
   )
 })

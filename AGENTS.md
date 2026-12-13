@@ -87,7 +87,9 @@ over its RPC protocol. It does **not** reimplement the agent — it is a protoco
 | `src/renderer/` | React UI |
 | `src/renderer/src/components/Launcher.tsx` | the palette over the app (`Ctrl+Shift+P`) |
 | `src/renderer/src/components/Sidebar.tsx` | the workspace panel: projects and conversations |
-| `src/renderer/src/components/TaskPanel.tsx` | the task rail: environment, background tasks, progress, deliverables |
+| `src/renderer/src/components/TaskPanel.tsx` | the task rail: environment, commands, subagents, progress, deliverables |
+| `src/renderer/src/lib/task-registry.ts` | one record per shell command: state, lifetime, cross-conversation rows |
+| `src/renderer/src/components/CommandsPanel.tsx` | the Commands page: every command's input, output and honest controls |
 | `src/renderer/src/lib/session-indicator.ts` | the one mark a conversation row carries |
 | `src/renderer/src/lib/project-icons.ts` | the emoji and tint a project can wear |
 | `src/shared/types.ts` | Protocol and domain types shared by every layer |
@@ -181,9 +183,17 @@ What that buys, and what it costs:
   must not turn it back into a spinner or a proposal. Replay creates a
   `proposed` node for a tool call that never produced a `toolResult`, so
   "not run" survives reopening.
-- Readable thinking delivered by Pi is grouped into one `ThinkingBlock` per
-  turn. The "Thinking content" row starts collapsed and mounts its body on
-  demand. Provider-redacted thinking and signatures stay out of the transcript.
+- Readable thinking is drawn at the stretch of work it belongs to, not
+  collected at the top of the turn: a stretch is the run of assistant work
+  between two reader-facing blocks (prose, an image, a notice, the turn's
+  end), and every thought inside it joins one `ThinkingBlock` placed in front
+  of that stretch's one tool group. A silent run of tool rounds therefore
+  reads as one thought row and one folded group, never as an alternation of
+  "read · thought · read · thought" down the column, while a turn that speaks
+  between its rounds gets its thoughts at the places they were written. The
+  row starts collapsed, mounts its body on demand and folds with the process,
+  like the tool rows around it. Provider-redacted thinking and signatures stay
+  out of the transcript.
 - `tool_execution_update.partialResult` is the tool's **newest** partial
   result, not an increment. It replaces the previous one; appending it
   repeats the whole output on every update.
@@ -491,8 +501,10 @@ document, `ToolResultPanel`/`CommandOutput`/`LogOutput` own expandable output,
 paged by lines (200 per page) — never render a whole build log at once.
 
 `RunSummary` is the completed turn's top row (label, duration, chevron), not a
-divider at the end. Its chevron folds the tool/thinking process; the answer
-stays visible. `AssistantMessage` receives `processOpen` so hiding the process
+divider at the end. It leads the turn from `.turn__head`, above even the first
+prompt: the reading describes the whole run — the prompt, every interjection
+and the answer — so it must not sit between the reader's messages. Its chevron
+folds the tool/thinking process; the answer stays visible. `AssistantMessage` receives `processOpen` so hiding the process
 never hides the reply. Retry and compaction notices fold with the tools, and a
 notice is drawn where it arrived: `noticeSlots` in `lib/turns.ts` puts it in
 front of the answer that followed it, because the turn's own arrays lost that
@@ -510,7 +522,9 @@ agent did. It is a caption, not a second disclosure: the summary's chevron is
 the only toggle, the caption adds no Tab stop, and it is drawn only while the
 process is folded (`processVisible` false) — an open or live turn shows the real
 rows instead. A failure reason keeps its place directly under the summary, so
-the caption follows the reason rather than pushing it down. Only the reader's
+the caption follows the reason rather than pushing it down. Both stay in the
+turn's head with the summary, because the head is where the turn's outcome is
+read; `tests/ux-visual-wave2.test.ts` pins the head above the prompt. Only the reader's
 own toggle outranks the default, and a live turn is always open. `tests/ux-visual-wave2.test.ts` holds the caption's stylesheet
 and its non-disclosure shape; `tests/ui-regressions.mjs` measures the painted
 result (the caption is present and folded, gone when the process opens, and back
@@ -1169,6 +1183,23 @@ entry ID. A live message without an ID resolves by timestamp and exact text
 against the saved branch. Pi checks the ID is on the current branch before it
 rewinds.
 
+**A fork is offered where the reader is reading.** The prompt's own row carries
+copy, fork and edit: fork starts a new conversation before that prompt and puts
+its text back in the new box, with the pictures it carried (a live prompt's
+entry ID is resolved from the saved branch by timestamp and text, the same rule
+the in-place editor uses). A settled answer's response row carries a fork beside
+its copy: it branches *after* that answer by forking before the next turn's
+prompt, with the box left empty; on the last turn, where there is no next
+prompt, it clones the conversation instead. The sidebar row's more-actions menu
+offers two conversation-level doors — fork the conversation at its latest state
+(a clone of the whole transcript; nothing is sent back) and duplicate — and both
+wait for that conversation's run because either replaces its session. A
+right-click anywhere on the row opens that same menu by pressing its own
+trigger; the rename field and a row with no menu keep the platform's context
+menu. The side chat renders the same transcript but has no fork action:
+`forkFrom` belongs to the Main view. `/fork` opens the session tree's prompt
+picker and `/clone` duplicates, the names Pi's interactive mode uses.
+
 **Editing a user message is not a fork.** The pencil opens the prompt's in-place
 editor; Send makes the client send the bundled `desktop-rewind` extension
 command, which calls Pi's `ctx.navigateTree` on the message entry: the same
@@ -1796,6 +1827,18 @@ titles on exactly the same column — the column the project name uses — and t
 mark sits concentric with the project icon above it. Never put the mark in front
 of the title as a flex child: that is how one running conversation shifts every
 other row's title out of alignment.
+
+**The “matrix” is a pixel grid, not falling characters.** The sidebar mark's
+matrix variant is a 5×5 grid of 2px pixels with 1px gaps — 14px square, filling
+the same reserved slot as the dot and spinner — and each pixel runs the startup
+screen's pulse (dim and small → bright and full) with a stagger along row +
+column, so one diagonal band of light travels across the grid. Do not draw the
+matrix with katakana or any other glyph: it reads as text, it is not the app's
+pixel language, and at this size the columns cannot be wide enough to keep
+characters apart. The `Loader2` fallback is hidden (`opacity: 0`) while the grid
+runs and returns with reduced motion, when the grid is hidden, because a still
+grid says nothing about ongoing work. `tests/live-animation.test.ts` holds the
+grid, the wave, the hidden fallback and the reduced-motion swap.
 
 ## The composer
 
@@ -4454,19 +4497,24 @@ appear in the conversation as the tool's result.
 ## The task rail
 
 The rail beside the conversation takes its task data from the session on screen.
-Its sections appear in this order: 环境信息 / 后台任务 / 子智能体 / 进度 / 交付物
-(Environment info, Background tasks, Subagents, Progress, Deliverables).
+Its sections appear in this order: 环境信息 / 命令 / 子智能体 / 进度 / 交付物
+(Environment info, Commands, Subagents, Progress, Deliverables).
 
 Every part of it is a projection, not state:
 
 - the environment section reads `git` from the store: the branch is the
   subtitle under the title, the line counts sit on the right of the Changes
   row, and the other two rows open the commit dialog and the change graph;
-- background tasks are the conversation's live shell work, not a log of every
-  command it ran: a command enters the rail after running for two seconds, and a
-  finished one keeps its row for thirty seconds so its outcome and duration are
-  seen (`listBackgroundCommands` in `lib/task-panel.ts`). The transcript is the
-  permanent record;
+- commands are the conversation's shell work, read by `taskRecordsOfThread` in
+  [`lib/task-registry.ts`](src/renderer/src/lib/task-registry.ts). A task is one
+  shell call: an agent `bash`/`powershell` call or an inline `!` command. Its key
+  is Pi's `toolCallId` for an agent call (stable across hydration) and the
+  command's moment for an inline one; its lifetime is the command's, not a
+  thirty-second row. The rail shows live work after a two-second grace
+  (`TASK_LIVE_GRACE_MS`), a `Recent` fold of the last three outcomes that ran at
+  least that long (they do not expire), and up to two live commands from other
+  loaded conversations. The full index, with every command and its output,
+  belongs to the Commands page;
 - subagents show the thread's recent dispatched children through their outcomes
   (`listSubagentTasks`). A row opens the child's live transcript in the
   conversation area under the title bar's `conversation › child` breadcrumb;
@@ -4490,68 +4538,91 @@ for 2px lanes. The active step is the one chip fully lit (full-strength ring,
 same way its text dims, because colour belongs to work still open.
 `tests/task-panel.test.ts` holds the rank attribute and the declarations.
 
-**A background task is work that outlives the moment, not a command log.** The
-section used to list every shell command the conversation had ever run, so a
-finished `git status` sat beside a running build and the rail read as a second
-transcript in 280px. A command becomes a task only after two seconds of running
-(`BACKGROUND_COMMAND_DELAY_MS`) — the same grace that keeps a quick command from
-flashing — and a command that came back sooner never appears. A task that ends
-keeps its row for thirty seconds (`BACKGROUND_COMMAND_LINGER_MS`) and then
-leaves. That is the half-minute Claude Code's task list gives a finished task,
-applied to shell work so the reader sees how the command ended; Codex's terminal
-list drops a terminal the moment it exits. The window is for the outcome, not
-for history — the transcript is the record either way. `visibleBackgroundCommands` filters the projection
-against a clock that ticks once a second while anything is live or lingering
-(`useNow(1000, ticking)` in `TaskPanel.tsx`) and stops when the list is empty,
-so an idle rail does not re-render.
+**A command is an object, not a row that expires.** The section used to be a
+visibility filter: a shell call appeared after two seconds and its row left
+thirty seconds after it ended, so the registry could not answer where a command
+ran, how it ended after a reopen, or what other loaded conversations were doing.
+`taskRecordsOfThread` now gives every shell call one record — source `agent` or
+`you`, state `running` / `completed` / `failed` / `stopped` / `interrupted` /
+`unrecorded`, its start, duration and exit code — and the rail, the Commands
+page and the command notice all read that one projection. A proposed call never
+entered the registry. A run that settles while its tool is still marked running
+reads `No result recorded`, not a failure: the end record is missing, and saying
+so is the honest answer. The two-second grace is only the live row's appearance
+gate; the thirty-second mark is a quiet "just finished" tint, and the row itself
+stays in `Recent`. Six rows still scroll inside 173px (a burst of endings), and
+`TASK_INDEX_LIMIT` bounds the page's index rather than a task's life.
 
-The header carries no count: a running row says it is live through its
-breathing lamp, and a list of finished rows is not a count of anything. A row
-leads with the shell's own glyph in the 20px tile
-(`toolIconOf(toolName, 'command')`) — the tile names the work and is neutral;
-the status is **one traffic-light lamp** beside the command (`StatusSignal` in
-`components/StatusSignal.tsx`, drawn by `styles/status-signal.css`): amber
-(`--status-warning`) while it runs, green (`--status-success`) when it
-completed, red (`--status-danger`) when it failed, grey (`--text-faint`) when it
-was stopped. The lamp's soft ring is a lens; a running lamp breathes (a slow
-opacity pulse, 1.6 s, stopped by reduced motion) and that is the rail's one
-live cue — a settled lamp holds still, and there is no live dot. The lamp's slot is reserved on every row, so the label and
-clock columns do not move when the command ends; the command is set in the mono
-face (`--text-small`), and the clock is `formatElapsed` (the run summary's
-formatter: the live elapsed while running, the whole seconds it ran once
-finished). The task page wears the same lamp, so the row and the page cannot
-disagree about the state.
+**A row says its state in words, and the lamp is its decoration.** The section
+header carries no running count — a list of finished rows is not a count of
+anything, and a breathing mark alone told a reader nothing readable. A row leads
+with the shell's own glyph in the 20px tile
+(`toolIconOf(toolName, 'command')`), then the command in the mono face, then the
+state word (`Running`, `Completed`, `Failed`, `Stopped`, `Interrupted`,
+`No result recorded`), the shared traffic lamp (`StatusSignal`, `aria-hidden`),
+and the clock. The lamp keeps its four inks (amber running, green completed, red
+failed, grey stopped/interrupted) and its slow breathing while live; the word is
+what a screen reader and a colour-blind reader get. A row from another
+conversation adds that conversation's name under the command. Arrow keys walk
+one group's rows (`lib/row-nav.ts`); the state words are announced once in a
+polite live region, and the ticking clock is not.
 
-**Clicking a row opens the task in the tool panel, not a card in the rail.**
-The rail is a glance; the page is the reading. `openRun` in `App.tsx` records
-the task id and opens the panel on its `task` page (`components/TaskRunPanel.tsx`);
-the page reads that tool item from the conversation on screen and updates as it
-runs. Its state row is the shell glyph, the shared lamp, the state word, the
-elapsed or final time and the exit code. The page carries no door back to the
-transcript — the rail's row is the page's door, and the transcript is already
-the full record — so the retired `Show in conversation` control and its
-`pi:reveal-tool-call` listener are gone. Below the state row are the
-two things the page exists for: **Input**, the exact command Pi ran in the mono
-face, and **Output**, the tool's newest output through the transcript's own
-`LogOutput` — line-paged, the partial result while it runs and the result once
-it ended. A task that has left the conversation (another one is on screen) gets
-a plain notice instead of a stale copy. The page is the panel's `Task` tab; it
-is deliberately not a start-page card, because a task page without a clicked
-task has nothing to show, and it has no chord. The panel's existing auto-fold
-takes the rail away while it is open and gives it back when the panel closes.
+**Clicking a row opens the Commands page, and the page is the record.** The rail
+is a glance; `App` stores a `{ sessionKey, taskKey }` target — switching to that
+conversation first when the row came from another one — and opens the panel's
+`commands` page (`components/CommandsPanel.tsx`). Its index has two scopes
+(`This conversation`, `Loaded conversations`), a status filter, 50 rows per page
+and a note when the hydrated transcript was a bounded tail. A detail has the
+state line, the source conversation, **Input** (the exact command) and
+**Output** through the transcript's own `LogOutput` — line-paged, following the
+tail while it runs, with `Show first lines` to leave it and `Jump to latest` to
+return. A reopened conversation's preview is completed through `loadToolOutput`
+when the detail opens; `Try again` covers a failed read. Copy command, copy
+output, run in terminal and reuse in the composer are the actions; there is no
+`Show in conversation`, because the transcript is still the full record. The
+page is a start card and has the `Ctrl+Alt+K` chord (`open-commands`), unlike the
+old `Task` page, which had nothing to show without a clicked row. Opening it
+auto-folds the rail, as every panel page does.
 
-There is deliberately no per-row stop: Pi's `abort_bash` only aborts a command
-the client started over RPC, and a bash *tool* call is stopped by the composer's
-Stop, which ends the run (see [Bash](#bash)). The list keeps its six-row scroll
-window (173px) for a burst of endings, but its 60-row cap is a backstop now, not
-a history: rows leave on their own.
+**The stop is honest about what it can stop.** There is no per-row stop on an
+agent shell call: Pi's `abort_bash` only aborts a command the client started
+over RPC, and a shell *tool* call is ended only by stopping the run (see
+[Bash](#bash)). The Commands page therefore offers **Stop the run** for an agent
+command, with the cost in its tooltip (the whole run ends, the command is not
+resumed, queued messages are cleared), and **Stop your commands** for an inline
+`!` command, which sends `abort_bash` and says it stops every inline command in
+that conversation while the run keeps going. A `!!` command is marked `Session
+only`: it is never written into a reopened transcript.
 
-`tests/task-panel.test.ts` holds the grace, the qualification, the linger, the
-visibility window, the shared signal and the task-page wiring;
-`tests/ui-regressions.mjs` measures the painted result (the running count, the
-amber-to-green lamp, the live clock, the finished duration, the row's tile →
-command → signal → clock columns, and the task page opened in the tool panel
-with its Input and Output sections).
+**An exit code survives a reopen, and its start is derived.** `tool_execution_end`
+carries `structuredContent.exit_code`, but Pi's persisted `toolResult` message
+does not; the task-modes extension's `tool_result` hook therefore records
+`details.desktopShell = { exitCode }` beside the result, and hydration reads it
+back from `message.details`. Hydration also derives `startedAt` from the result's
+timestamp and recorded `durationMs`. A session written before this hook shows
+`Completed`/`Failed` without an exit code rather than inventing `0`; an inline
+command has no persisted timing, so its duration is live-only. A crash is
+`Interrupted` only while live: no result record was written, so a reopened call
+is `Not run`.
+
+**A long command ends with its own notice.** `src/main/background-notice.ts`
+owns the rule: a `bash`/`powershell` call that ran at least ten seconds, during a
+live run, in an unfocused window with desktop notifications on, gets a system
+notice. It says `Command finished`/`Command failed` and names the command — never
+"Run finished", because the run is still going. The command's name is captured
+at `tool_execution_start` (the end event carries no args) and rekeyed with the
+session. Clicking the toast opens the conversation, as every app notice does;
+the phone and the tray stay run-level.
+
+`tests/task-registry.test.ts` holds the states, the stable key, the grace and
+Recent, the inline keys and the cross-conversation scope;
+`tests/task-panel.test.ts` holds the rail's three groups and its words;
+`tests/commands-page.test.ts` holds the page, its chord and its honest controls;
+`tests/background-notice.test.ts` holds the threshold and the wording.
+`tests/ui-regressions.mjs` measures the painted result (the visible state word,
+the amber-to-green lamp, the live clock, Recent keeping its row, the row's tile →
+command → word → signal → clock columns, and the Commands page's Input and
+Output).
 
 **The deliverables are a list of files, not a directory tree.** No folder rows,
 no indent, no path on the row: one 20px tile plus one name, so every name starts
@@ -4585,9 +4656,11 @@ reader gets. `tests/task-rail.test.ts` pins the rule, and
 `output/audit/check-task-rail-press.mjs` drives the whole sequence in the real
 app.
 
-The rail keeps no state of its own. A section title is plain text with the caret
-on the right, and the body folds
-on a grid row (180ms) instead of snapping shut. The comparison with the
+The rail keeps no task state of its own: the `Recent` fold is a view preference
+per conversation in `lib/view-state.ts`, like the transcript's own folds, and
+the list follows its newest live row only while the reader has not scrolled back
+up. A section title is plain text with the caret on the right, and the body
+folds on a grid row (180ms) instead of snapping shut. The comparison with the
 reference app is in [The task rail, aligned with MCode](docs/mcode-task-rail-alignment.md).
 
 ## Files in the composer

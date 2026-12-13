@@ -21,8 +21,8 @@ The panel is MCode's `workspace_panel`: its locale group names the sections
 (`section_environmental` → 环境信息, `section_progress` → 进度,
 `working_folders` → 交付物), and the chunk
 `out/_next/static/chunks/32652.c6448f3f94c13392.js` holds the components
-themselves. The running app shows the fourth section as 后台任务
-(background tasks), which is where the panel's task rows live.
+themselves. The running app names the fourth section 命令 (commands): it holds
+the conversation's shell work, and its full index is the Commands page.
 
 ## The numbers
 
@@ -30,7 +30,7 @@ MCode's own, read from that package:
 
 | Thing | MCode | Pi Desktop (before) | Pi Desktop (now) |
 |---|---|---|---|
-| Sections | 环境信息 / 后台任务 / 进度 / 交付物 | Changes / Background tasks / Progress / Deliverables | Environment info / Background tasks / Subagents / Progress / Deliverables |
+| Sections | 环境信息 / 命令 / 进度 / 交付物 | Changes / Commands / Progress / Deliverables | Environment info / Commands / Subagents / Progress / Deliverables |
 | Section title | `text-sm font-normal leading-5 text-text_default_secondary`, no icon | an icon plus the title, 11px semibold | plain title, 14px, `--text-secondary` |
 | Caret | 14px, `rotate` over 180ms, on the right | 12px, 120ms, on the right | 14px, 180ms (`--dur-base`), on the right |
 | Section body | `grid-template-rows` 1fr ↔ 0fr, 180ms | `hidden` — it snapped shut | the same grid fold, 180ms |
@@ -54,29 +54,29 @@ keep their doors: the commit dialog and the history dialog.
 
 ### The rail's sections
 
-环境信息 → 后台任务 → 子智能体 → 进度 → 交付物. Each section reads from
+环境信息 → 命令 → 子智能体 → 进度 → 交付物. Each section reads from
 what the app already knows:
 
 - the environment section reads `git` from the store;
-- background tasks are the shell work that outlived the two-second grace: each
-  running command with its elapsed clock, and each finished one for thirty
-  seconds with its outcome and duration (`listBackgroundCommands` and
-  `visibleBackgroundCommands` in `lib/task-panel.ts`). The row wears one
-  traffic-light lamp (amber running, green completed, red failed, grey stopped)
-  instead of a dot, and clicking it opens the task's input and output in the
-  tool panel's `Task` page, with the door to the transcript. A command that
-  came back sooner never enters the list, and the transcript is the permanent
-  record;
+- commands are the conversation's shell work, read by `taskRecordsOfThread` in
+  `lib/task-registry.ts`. A task is one shell call with a stable key
+  (`toolCallId` for an agent call), one of six states, and the command's own
+  lifetime; the rail shows live work after the two-second grace, a `Recent`
+  fold of the last three qualified outcomes (which do not expire), and up to two
+  live commands from other loaded conversations. The row wears a visible state
+  word and the shared traffic lamp, and clicking it opens the tool panel's
+  `Commands` page (`Ctrl+Alt+K`) with the command's input, output and honest
+  stop. The transcript remains the permanent record;
 - subagents show recent dispatched children by title and status. Each row opens
   the child's transcript in the Subagents page;
 - progress is the newest todo list the agent sent with `desktop_todo`
   (`lib/plan.ts`), falling back to the checklist of the newest assistant
   message that carries one;
-- deliverables are the files the run wrote (`lib/changes.ts`), folded into a
-  folder tree by `lib/task-panel.ts`.
+- deliverables are the files the run wrote (`lib/changes.ts`), listed flat by
+  `lib/task-panel.ts`.
 
-The rail keeps no state of its own beyond which folders of the deliverables
-tree are open, and that lives in `lib/view-state.ts`, keyed by the
+The rail keeps no task state of its own: the `Recent` fold and the list's
+scroll position are view preferences in `lib/view-state.ts`, keyed by the
 conversation.
 
 ### A finished step is a filled disc

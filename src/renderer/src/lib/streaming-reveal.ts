@@ -16,8 +16,10 @@
 /** Characters per second at the current distance from the full text. */
 export function revealSpeed(charsBehind: number): number {
   if (charsBehind > 1200) return 2400
-  if (charsBehind > 400) return 800
-  return 220
+  // At 120 Hz even three characters per frame outrun 220 chars/s. Start
+  // catching up as the queue grows, aiming to drain about 1/4 per 60 Hz
+  // frame (1/8 at 120 Hz), within the existing small and medium speeds.
+  return Math.min(800, Math.max(220, charsBehind * 15))
 }
 
 // This much queued text takes at least a second at the fastest live pace.

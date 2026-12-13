@@ -1,0 +1,382 @@
+/* ------------------------------------------------------------------ *
+ * Commands — the task rail's index and reading page.
+ *
+ * The rail is the glance (live work, the last few outcomes, work running in
+ * another conversation). This page is the record: every command the loaded
+ * conversations ran, its input, its output, and the honest controls it has.
+ * It is a page of the tool panel, so it fills the panel's body and scrolls
+ * inside itself.
+ * ------------------------------------------------------------------ */
+
+.commands {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---- head and toolbar ------------------------------------------------ */
+
+.commands__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.commands__back {
+  flex: 0 0 auto;
+}
+
+.commands__title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--text-large);
+  font-weight: 600;
+  line-height: var(--leading-large);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commands__title:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.commands__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex: 0 0 auto;
+  padding: var(--sp-3) var(--sp-4);
+}
+
+/* Two scopes are one segmented control, the way the review page picks a side. */
+.commands__scopes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
+}
+
+.commands__scope {
+  min-height: 24px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  cursor: pointer;
+}
+
+.commands__scope:hover {
+  color: var(--text-primary);
+}
+
+.commands__scope[data-active] {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.commands__filter {
+  flex: 0 0 auto;
+}
+
+.commands__select {
+  min-height: 28px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+}
+
+/* ---- index ----------------------------------------------------------- */
+
+.commands__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 var(--sp-2) var(--sp-2);
+  overflow-x: hidden;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.commands__item {
+  min-width: 0;
+}
+
+.commands__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 40px;
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.commands__row:hover {
+  background: var(--bg-hover);
+}
+
+.commands__row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.commands__tile {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-xs);
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+}
+
+.commands__row-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.commands__row-command {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commands__row-meta {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commands__row-state {
+  flex: 0 0 auto;
+  max-width: 120px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commands__row[data-state='running'] .commands__row-state {
+  color: var(--text-primary);
+}
+
+.commands__row:is([data-state='failed'], [data-state='interrupted']) .commands__row-state {
+  color: var(--status-danger);
+}
+
+.commands__more {
+  align-self: flex-start;
+  min-height: 28px;
+  margin: 0 var(--sp-4) var(--sp-2);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  cursor: pointer;
+}
+
+.commands__empty {
+  margin: 0;
+  padding: var(--sp-4);
+  color: var(--text-tertiary);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+
+.commands__note {
+  margin: 0;
+  padding: 0 var(--sp-4) var(--sp-3);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.commands__note--history {
+  padding-top: 0;
+}
+
+.commands__link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: inherit;
+  cursor: pointer;
+}
+
+/* ---- detail ---------------------------------------------------------- */
+
+.commands__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--sp-3) var(--sp-4) var(--sp-5);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.commands__state-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.commands__state-word {
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: var(--leading-body);
+}
+
+.commands__state-line:is([data-status='error'], [data-status='aborted']) .commands__state-word {
+  color: var(--status-danger);
+}
+
+.commands__state-time,
+.commands__state-exit {
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  font-variant-numeric: tabular-nums;
+}
+
+.commands__state-exit {
+  color: var(--status-danger);
+}
+
+.commands__tag {
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-xs);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.commands__source {
+  margin: var(--sp-1) 0 var(--sp-4);
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commands__section {
+  margin-top: var(--sp-4);
+}
+
+.commands__section-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
+.commands__section-title {
+  margin: 0 0 var(--sp-2);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: 600;
+  line-height: var(--leading-small);
+}
+
+.commands__live {
+  color: var(--accent-text);
+  font-size: var(--text-assist);
+}
+
+/* The exact command Pi ran is code, not prose. */
+.commands__command {
+  margin: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.commands__log {
+  max-height: min(46vh, 520px);
+  overflow: auto;
+}
+
+.commands__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-5);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.commands__action {
+  min-height: 28px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  cursor: pointer;
+}
+
+.commands__action:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.commands__action:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.commands__action--danger {
+  color: var(--status-danger);
+}
+
+.commands__action[data-busy] {
+  color: var(--text-tertiary);
+}

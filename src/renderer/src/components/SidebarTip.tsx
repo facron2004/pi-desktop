@@ -94,6 +94,30 @@ function clippingRectsOf(anchor: HTMLElement): TipRect[] {
   return rects
 }
 
+/**
+ * Whether a mutation batch can have moved or removed the row a card points at.
+ *
+ * The body observer sees every insertion the app makes, and a streamed
+ * transcript makes one per frame; probing the anchor each time forces a
+ * synchronous layout for a change that cannot have touched it. A batch that
+ * touches only subtrees the anchor is not inside — the conversation, the
+ * composer, another portal — cannot move the row or take it out of the DOM,
+ * so the probe is skipped and the card keeps following the row on the events
+ * that can actually move it (scroll, pointer, resize).
+ */
+function batchCanMoveAnchor(anchor: HTMLElement, mutations: MutationRecord[]): boolean {
+  for (const mutation of mutations) {
+    const target = mutation.target
+    // The anchor's own subtree changed (its title, its row), or something was
+    // added to or removed from a box that holds it: the row may have moved.
+    if (target === anchor || (target instanceof Node && target.contains(anchor))) return true
+    for (const node of mutation.removedNodes) {
+      if (node === anchor || (node instanceof Node && node.contains(anchor))) return true
+    }
+  }
+  return false
+}
+
 function isAnchorVisible(anchor: HTMLElement | null): boolean {
   if (!anchor || !anchor.isConnected) return false
   if (anchor.getClientRects().length === 0) return false
@@ -210,24 +234,40 @@ export function useHoverTip<T>(): {
       dismiss()
     }
 
+    // A mouse can report a thousand moves a second, and every visibility probe
+    // forces a synchronous layout (the row's rect plus every clipping
+    // ancestor). Probe once per paint instead: the card can trail a vanished
+    // row by a frame, never by longer, and a dropped `mouseleave` is still
+    // caught on the next frame.
+    let pointerCheckFrame = 0
+    let lastPointerTarget: EventTarget | null = null
+    const schedulePointerCheck = (target: EventTarget | null) => {
+      lastPointerTarget = target
+      if (pointerCheckFrame !== 0) return
+      pointerCheckFrame = window.requestAnimationFrame(() => {
+        pointerCheckFrame = 0
+        const anchor = currentAnchor()
+        const trigger = activeTrigger.current ?? anchor
+        const anchorVisible = Boolean(
+          anchor && (!trigger || trigger.isConnected) && isAnchorVisible(anchor)
+        )
+        const pointerNode = lastPointerTarget
+        const triggerContainsTarget = Boolean(
+          trigger && pointerNode instanceof Node && trigger.contains(pointerNode)
+        )
+        const action = decidePointerMoveDismiss(
+          sourceRef.current,
+          anchorVisible,
+          triggerContainsTarget
+        )
+        if (action === 'dismiss') dismiss()
+        else if (action === 'leave' && closeTimer.current === null) leave()
+      })
+    }
+
     const onPointerMove = (event: PointerEvent) => {
       pointerRef.current = { x: event.clientX, y: event.clientY }
-      const anchor = currentAnchor()
-      const trigger = activeTrigger.current ?? anchor
-      const anchorVisible = Boolean(
-        anchor && (!trigger || trigger.isConnected) && isAnchorVisible(anchor)
-      )
-      const target = event.target
-      const triggerContainsTarget = Boolean(
-        trigger && target instanceof Node && trigger.contains(target)
-      )
-      const action = decidePointerMoveDismiss(
-        sourceRef.current,
-        anchorVisible,
-        triggerContainsTarget
-      )
-      if (action === 'dismiss') dismiss()
-      else if (action === 'leave' && closeTimer.current === null) leave()
+      schedulePointerCheck(event.target)
     }
 
     const onScroll = (event: Event) => {
@@ -272,7 +312,13 @@ export function useHoverTip<T>(): {
     // Coalesce the mutation checks onto the next frame: one check per paint,
     // and the anchor still cannot outlive its element by more than a frame.
     let anchorCheckFrame = 0
-    const scheduleAnchorCheck = () => {
+    const scheduleAnchorCheck = (mutations?: MutationRecord[]) => {
+      // A streamed transcript appends to the body on every frame, and probing
+      // the row then forces a layout for a change that cannot have moved it.
+      // Only a batch that touches the row's own subtree is worth a probe;
+      // with no anchor there is nothing to protect yet.
+      const anchor = currentAnchor()
+      if (mutations && anchor && !batchCanMoveAnchor(anchor, mutations)) return
       if (anchorCheckFrame !== 0) return
       anchorCheckFrame = window.requestAnimationFrame(() => {
         anchorCheckFrame = 0
@@ -297,6 +343,10 @@ export function useHoverTip<T>(): {
       if (anchorCheckFrame !== 0) {
         window.cancelAnimationFrame(anchorCheckFrame)
         anchorCheckFrame = 0
+      }
+      if (pointerCheckFrame !== 0) {
+        window.cancelAnimationFrame(pointerCheckFrame)
+        pointerCheckFrame = 0
       }
       observer.disconnect()
       window.removeEventListener('pointerdown', onPointerDown, true)
@@ -421,7 +471,11 @@ export function SidebarTip({ anchor, title, rows, variant = 'default', onDismiss
         topInset,
         Math.min(rect.top + rect.height / 2 - height / 2, innerHeight - edge - height)
       )
-      setPosition({ left, top })
+      // The transcript can scroll without moving any row; a card that
+      // re-rendered on every frame of that would repaint for nothing.
+      setPosition((current) =>
+        current && current.left === left && current.top === top ? current : { left, top }
+      )
     }
 
     place()

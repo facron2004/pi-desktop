@@ -121,7 +121,7 @@ const goalFixture = {
 const thinkingFixture = {
   prompt: 'Check the thinking disclosure',
   first: 'Read the fixture before answering.\n  Keep the original line break.',
-  second: 'The read confirms the fixture.',
+  second: 'The read confirms the fixture.\n\nA later step keeps its own paragraph.',
   reply: 'The fixture has been checked.'
 }
 const backgroundFixture = {
@@ -966,7 +966,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
 
     await store.getState().newChat()
     await store.getState().send(thinkingFixture.prompt, [])
+    // A stretch with no prose keeps one thought row in front of its one tool
+    // group: the rounds between the two thoughts are silent, so the thoughts
+    // merge instead of alternating read and thought rows down the column.
+    const thinkingRows = () => [...document.querySelectorAll('.thinking')]
     const thinkingHead = () => document.querySelector('.thinking__head')
+    const thinkingSteps = (row) =>
+      [...row.querySelectorAll('.thinking__body .thinking__text')].map((node) => node.textContent)
     const liveThinking = await until(thinkingHead, 'Readable streamed thinking has no disclosure')
     check(liveThinking.textContent.trim() === 'Thinking content' && liveThinking.querySelectorAll('svg').length === 1,
       'The thinking header has extra text or icons')
@@ -979,38 +985,46 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     liveThinking.click()
     await until(() => document.querySelector('.thinking__body')?.textContent.includes(thinkingFixture.first),
       'The disclosure did not show the live thinking')
-    // Each reasoning step is its own paragraph; the fold must keep both, in
-    // order, with the gap between them carried by the paragraph spacing.
-    const thinkingSteps = () => [...document.querySelectorAll('.thinking__body .thinking__text')]
-      .map((node) => node.textContent)
-    const joinedThinking = [thinkingFixture.first, thinkingFixture.second].join('\n\n')
     await until(() => !store.getState().isStreaming, 'The thinking run did not settle')
-    // A settled turn folds its whole process, so the fragments leave the screen
+    // A settled turn folds its whole process, so the rows leave the screen
     // with it; the run summary brings them back.
     check(!document.querySelector('.thinking__head'), 'A settled turn kept its thinking row on screen')
     const thinkingSummary = await until(() => document.querySelector('.run-outcome'), 'The settled turn has no run summary')
     thinkingSummary.click()
-    const settledThinking = await until(thinkingHead, 'Reopening the run summary did not restore the thinking row')
-    check(!settledThinking.querySelector('.live-dot'), 'A settled thinking row grew a live dot')
-    if (!document.querySelector('.thinking__body')) settledThinking.click()
-    await until(() => thinkingSteps().join('\n\n') === joinedThinking,
-      'The thought fold did not survive the tool call with both fragments in order')
-    check(document.querySelectorAll('.thinking__head').length === 1, 'One turn rendered multiple thinking headers')
-    // The gap between two reasoning steps is the paragraph spacing, not the
-    // blank line a pre-wrapped "\n\n" used to reserve.
+    const reopenedThinkingRow = await until(thinkingHead, 'Reopening the run summary did not restore the thought row')
+    check(!reopenedThinkingRow.querySelector('.live-dot'), 'A settled thinking row grew a live dot')
+    check(thinkingRows().length === 1, 'One silent stretch rendered more than one thought row')
+    // The row was opened while the turn was live, and that place is remembered
+    // across the fold; open it if it is not.
+    if (reopenedThinkingRow.getAttribute('aria-expanded') === 'false') reopenedThinkingRow.click()
+    await until(() => {
+      const row = thinkingRows()[0]
+      return Boolean(row?.querySelector('.thinking__body')) &&
+        thinkingSteps(row).join('\n\n') === [thinkingFixture.first, thinkingFixture.second].join('\n\n')
+    }, 'The merged thought row did not keep every thought of the stretch in order')
+    // The merged row belongs to the work it produced. The group's own rows are
+    // folded behind it here, so the group is the anchor.
+    const thinkingTool = document.querySelector('.assistant__body .process')
+    check(Boolean(thinkingTool), 'The thinking fixture lost its tool group')
+    check(
+      (thinkingRows()[0].compareDocumentPosition(thinkingTool) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      'The thought row did not stay in front of the work it belongs to'
+    )
+    // Blank lines inside one thought are paragraph steps: the gap between them
+    // is the paragraph spacing, not the blank line a pre-wrapped "\n\n" used to
+    // reserve.
+    const stepNodes = [...thinkingRows()[0].querySelectorAll('.thinking__body .thinking__text')]
     const stepGap = (() => {
-      const steps = [...document.querySelectorAll('.thinking__body .thinking__text')]
-      if (steps.length < 2) return null
-      const first = steps[0].getBoundingClientRect()
-      const second = steps[1].getBoundingClientRect()
+      if (stepNodes.length < 3) return null
+      const first = stepNodes[1].getBoundingClientRect()
+      const second = stepNodes[2].getBoundingClientRect()
       return Math.round(second.top - first.bottom)
     })()
-    check(stepGap !== null && stepGap >= 0 && stepGap <= 14,
+    check(stepNodes.length === 3 && stepGap !== null && stepGap >= 0 && stepGap <= 14,
       `Thinking steps are spaced like blank lines, not paragraphs (gap ${stepGap}px)`)
-    const stepLineHeight = (() => {
-      const step = document.querySelector('.thinking__body .thinking__text')
-      return step ? Number.parseFloat(getComputedStyle(step).lineHeight) : 0
-    })()
+    const stepLineHeight = stepNodes[0]
+      ? Number.parseFloat(getComputedStyle(stepNodes[0]).lineHeight)
+      : 0
     check(stepGap !== null && stepLineHeight > 0 && stepGap < stepLineHeight,
       `Thinking steps are farther apart than their own line height (${stepGap}px vs ${stepLineHeight}px)`)
     const thinkingFile = await until(() => store.getState().activeSessionFile, 'Pi did not assign the thinking session a file')
@@ -1027,13 +1041,25 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     })
     const replaySummary = await until(() => document.querySelector('.run-outcome'), 'The replayed turn has no run summary')
     replaySummary.click()
-    const replayedThinking = await until(thinkingHead, 'Replayed thinking has no disclosure')
-    check(replayedThinking.getAttribute('aria-expanded') === 'false' && !document.querySelector('.thinking__body'),
-      'Replayed thinking did not start folded')
-    replayedThinking.click()
-    await until(() => thinkingSteps().join('\n\n') === joinedThinking,
-      'Replayed thinking lost a fragment')
-    passed.push('one folded thinking row keeps readable content through live tool calls and replay')
+    const replayRow = await until(thinkingHead, 'Replayed thinking has no disclosure')
+    check(
+      replayRow.getAttribute('aria-expanded') === 'false' && !document.querySelector('.thinking__body'),
+      'Replayed thinking did not start folded'
+    )
+    check(thinkingRows().length === 1, 'A replayed silent stretch rendered more than one thought row')
+    const replayTool = document.querySelector('.assistant__body .process')
+    check(
+      Boolean(replayTool) &&
+        (thinkingRows()[0].compareDocumentPosition(replayTool) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      'The replayed thought row did not stay in front of the work it belongs to'
+    )
+    replayRow.click()
+    await until(() => {
+      const row = thinkingRows()[0]
+      return Boolean(row?.querySelector('.thinking__body')) &&
+        thinkingSteps(row).join('\n\n') === [thinkingFixture.first, thinkingFixture.second].join('\n\n')
+    }, 'Replayed thinking lost a fragment')
+    passed.push('a silent stretch keeps one thought row in front of its tools, through live tool calls and replay')
 
   // The transcript is a scroll region a keyboard reader can enter: Tab reaches
   // it before its rows, and PageDown then scrolls the conversation.
@@ -1099,23 +1125,34 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const liveCommand = await until(() => store.getState().items.find((item) =>
       item.toolCallId === 'ui-background-command' && item.status === 'running'
     ), 'Pi did not start the shell command')
-    await until(() => railSection('Background tasks')?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command,
+    await until(() => railSection('Commands')?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command,
       'The quiet shell command did not appear by name while running')
     check(Date.now() - liveCommand.startedAt >= 2000, 'A shell command appeared during its grace period')
-    // The live row says it is still going through its elapsed clock and its
-    // breathing lamp; the section head carries no running count.
+    // The live row says it is still going through its elapsed clock, its lamp
+    // and a visible state word; the section head carries no running count.
     check(
-      !(railSection('Background tasks')?.querySelector('.task-panel__section-meta')?.textContent ?? '').includes('running'),
+      !(railSection('Commands')?.querySelector('.task-panel__section-meta')?.textContent ?? '').includes('running'),
       'The retired running count is back in the header'
     )
     // The row is the li that carries the status; the button inside it is the
     // disclosure, so the click and the aria attributes live on the button.
-    const liveRow = railSection('Background tasks')?.querySelector(
+    const liveRow = railSection('Commands')?.querySelector(
       '.task-panel__task[data-status="running"] .task-panel__task-action'
     )
     check(Boolean(liveRow), 'The live command is not a running task row')
     check(Boolean(liveRow.querySelector('.task-panel__task-time')), 'A running task has no elapsed clock')
+    check(
+      (liveRow.querySelector('.task-panel__task-word')?.textContent ?? '').startsWith('Running'),
+      'A running task has no visible state word'
+    )
     check(!liveRow.querySelector('.task-panel__dot'), 'The retired live dot is back')
+    // The live list scrolls inside a bounded window instead of growing with the run.
+    const commandList = railSection('Commands')?.querySelector('.task-panel__list--commands')
+    check(Boolean(commandList), 'The commands list is not the bounded one')
+    check(
+      Number.parseFloat(getComputedStyle(commandList).maxHeight) <= 180,
+      'The commands list has no bounded height'
+    )
     // The status is one traffic-light lamp: amber while it runs, green once it
     // completed, red on failure, grey when stopped. The token probe resolves
     // the theme's own colour, so this holds in either theme.
@@ -1136,37 +1173,44 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       signalColor(liveRow) === tokenColor('--status-warning'),
       `A running task is not the amber signal (${signalColor(liveRow)} vs ${tokenColor('--status-warning')})`
     )
-    // Clicking the row opens the task in the right tool panel: the exact command
-    // under Input and the tool's newest output under Output. The rail folds
-    // while the panel is open; closing the panel brings it back.
+    // Clicking the row opens the command in the right tool panel: the exact
+    // command under Input and the tool's newest output under Output. The rail
+    // folds while the panel is open; closing the panel brings it back.
     liveRow.click()
     const taskPage = await until(
-      () => visibleToolPanel()?.querySelector('.tool-panel__body[data-view="task"] .task-run'),
-      'Clicking a background task did not open its page in the tool panel'
+      () => visibleToolPanel()?.querySelector('.tool-panel__body[data-view="commands"] .commands'),
+      'Clicking a command did not open the Commands page in the tool panel'
     )
     check(
-      (taskPage.querySelector('.task-run__command')?.textContent ?? '').includes(backgroundFixture.command),
-      'The task page lost the full command (the input)'
+      (taskPage.querySelector('.commands__command')?.textContent ?? '').includes(backgroundFixture.command),
+      'The Commands page lost the full command (the input)'
     )
-    const sectionTitles = [...taskPage.querySelectorAll('.task-run__section-title')].map((node) => node.textContent)
-    check(sectionTitles.join('|') === 'Input|Output', `The task page sections are ${sectionTitles.join('|')}`)
-    check(!taskPage.querySelector('.task-run__action'), 'The retired Show in conversation control is back')
-    check(Boolean(taskPage.querySelector('.status-signal')), 'The task page has no status signal')
+    const sectionTitles = [...taskPage.querySelectorAll('.commands__section-title')].map((node) => node.textContent)
+    check(sectionTitles.join('|') === 'Input|Output', `The Commands page sections are ${sectionTitles.join('|')}`)
+    check(!(taskPage.textContent ?? '').includes('Show in conversation'), 'The retired Show in conversation control is back')
+    check(Boolean(taskPage.querySelector('.status-signal')), 'The Commands page has no status signal')
+    check(
+      Boolean(taskPage.querySelector('.commands__actions')?.textContent?.includes('Stop the run')),
+      'The Commands page has no honest run-level stop'
+    )
     const hidePanelButton = [...document.querySelectorAll('button')].find(
       (node) => node.getAttribute('aria-label') === 'Hide tools panel'
     )
     check(Boolean(hidePanelButton), 'The tool panel cannot be closed after opening a task')
     hidePanelButton.click()
-    await until(() => !visibleToolPanel(), 'The tool panel did not close after the task page')
+    await until(() => !visibleToolPanel(), 'The tool panel did not close after the Commands page')
     await ensureTaskRailOpen()
-    await until(() => railSection('Background tasks'), 'The task rail did not return after the panel closed')
-    // A finished task keeps its row for half a minute and wears how it ended;
-    // the transcript, not this section, is the permanent record.
+    await until(() => railSection('Commands'), 'The task rail did not return after the panel closed')
+    // A finished task moves to Recent and wears how it ended; the transcript,
+    // not this section, is the permanent record.
     const settledRow = await until(() => {
-      const row = railSection('Background tasks')?.querySelector('.task-panel__task[data-status="ok"]')
+      const row = railSection('Commands')?.querySelector('.task-panel__task[data-status="ok"]')
       return row?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command ? row : undefined
     }, 'Finishing the real shell command did not settle its row')
-    check(Boolean(settledRow.querySelector('.task-panel__task-state')), 'A finished command has no state mark')
+    check(
+      (settledRow.querySelector('.task-panel__task-word')?.textContent ?? '').startsWith('Completed'),
+      'A finished command has no visible state word'
+    )
     check(Boolean(settledRow.querySelector('.task-panel__task-time')), 'A finished command has no duration')
     check(
       signalColor(settledRow) === tokenColor('--status-success'),
@@ -1176,14 +1220,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       store.getState().items.some((item) => item.toolCallId === 'ui-background-command' && item.status === 'ok'),
       'The finished command left the conversation'
     )
-    passed.push('a background task wears a traffic-light signal, opens its input and output in the tool panel, and keeps its ending for a moment')
-    // The section scrolls inside a bounded window instead of growing with the run.
-    const commandList = railSection('Background tasks')?.querySelector('.task-panel__list--commands')
-    check(Boolean(commandList), 'The background list is not the bounded one')
-    check(
-      Number.parseFloat(getComputedStyle(commandList).maxHeight) <= 180,
-      'The background list has no bounded height'
-    )
+    passed.push('a command wears a state word and a lamp, opens its input and output in the Commands page, and keeps its ending in Recent')
 
     await store.getState().newChat()
     await store.getState().send('UI_TREE_PARENT delegate the two independent checks', [])
@@ -1754,6 +1791,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   showStream('draft:stream-a')
   await until(() => document.querySelector('.run-outcome[data-foldable="true"]'), 'The stream has no process fold')
   const streamBody = () => document.querySelector('.assistant__body')
+  // The turn's head (elapsed summary, failure reason, folded caption) leads the
+  // turn, above its prompt, so it lives outside `.assistant__body`.
+  const streamTurn = () => document.querySelector('.turn')
+  const foldedActivity = () => streamTurn().querySelector('.turn-activity')
   // A settled turn is folded: the reader sees the answer and the run summary,
   // not the tool rows that produced it.
   await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The final reply is missing from the folded turn')
@@ -1784,7 +1825,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     streamItems[0],
     { ...streamItems[3], stopReason: 'error', error: longProviderError, blocks: [] }
   ], { phase: 'idle', turns: 0, settled: true })
-  const longNotice = await until(() => streamBody().querySelector('.notice[data-level="error"]'),
+  const longNotice = await until(() => streamTurn().querySelector('.turn__head > .notice[data-level="error"]'),
     'The long provider error has no notice')
   check(!longNotice.querySelector('.notice__copy'), 'The error notice still carries a copy action')
   check(!longNotice.querySelector('.notice__ask-side'), 'The error notice still offers a Side Chat diagnosis')
@@ -1802,7 +1843,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(Number.parseFloat(noticePaint.borderLeftWidth) === 2, 'The inline error notice lost its 2px rule')
   check(Number.parseFloat(noticePaint.borderTopWidth) === 0, 'The inline error notice grew a full frame')
   check(noticePaint.borderTopLeftRadius === '0px', 'The inline error notice kept a card radius')
-  check(Math.abs(longNotice.getBoundingClientRect().width - streamBody().clientWidth) <= 1,
+  check(Math.abs(longNotice.getBoundingClientRect().width - streamTurn().clientWidth) <= 1,
     'The inline error notice does not span the reading column')
   check(getComputedStyle(noticeText).color !== noticePaint.borderLeftColor,
     'The failure reason still wears the danger ink')
@@ -2663,7 +2704,6 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // A folded turn keeps one verb-phrase caption, Codex's "Edited files · Ran
   // commands", so the answer still says what the agent did. It is a caption,
   // not a second disclosure: the run summary's own control owns the toggle.
-  const foldedActivity = () => streamBody().querySelector('.turn-activity')
   check(
     foldedActivity()?.textContent.includes('Edited file · Ran command'),
     'A folded turn lost its one-line activity caption'
@@ -2718,7 +2758,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   }
   check(failedInk === dangerInk,
     `The failed summary greys its state word beside a duration (${failedInk} vs ${dangerInk}; running=${failedRunning}; foldable=${failedRun.getAttribute('data-foldable')})`)
-  const failureNotice = () => streamBody().querySelector('.notice[data-level="error"]')
+  const failureNotice = () => streamTurn().querySelector('.turn__head > .notice[data-level="error"]')
   check(failedRun.nextElementSibling === failureNotice() && failureNotice()?.textContent.includes('Model rate limit reached'), 'The run summary lost its rate limit notice')
   check(failureNotice()?.title === stopReason, 'The original provider error is unavailable')
   check(!streamBody().querySelector('.tool-link'), 'A failed run opened all of its tool calls')
@@ -2944,10 +2984,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       order: 11
     }
   ]
+  // The fixture's running command sits in a live run: the registry reads a
+  // running tool in a settled run as "No result recorded", which is the right
+  // answer for a real conversation but not the shape this fixture injects.
   const setRailItems = (items, draftId = 'draft:task-rail') => store.setState((state) => ({
     activeSessionFile: undefined, draftId, items, uiStatuses: [],
     activeToolsRevision: state.activeToolsRevision + 1,
-    threads: { ...state.threads, [draftId]: { ...baseThread, items } }
+    run: { ...state.run, settled: false },
+    threads: {
+      ...state.threads,
+      [draftId]: { ...baseThread, items, run: { ...baseThread.run, settled: false } }
+    }
   }))
   setRailItems(railItems)
   // A docked tool panel narrows the main stage, and the app folds the task rail
@@ -2965,7 +3012,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     railToggle.click()
   }
   await until(() => railSection('Environment info'), 'The task rail did not open from its toggle')
-  for (const title of ['Environment info', 'Background tasks', 'Subagents', 'Progress', 'Deliverables']) {
+  for (const title of ['Environment info', 'Commands', 'Subagents', 'Progress', 'Deliverables']) {
     await until(() => railSection(title), `The task rail is missing the ${title} section`)
   }
   // A folder outside Git has nothing to review or commit: the environment
@@ -3140,7 +3187,11 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     refreshPullRequest: originalRefreshPullRequest
   })
   await until(() => !prRow(), 'The pull-request row stayed after its reading was gone')
-  const commandRows = [...railSection('Background tasks').querySelectorAll('.task-panel__task')]
+  // The live group, not the whole section: Recent and other conversations'
+  // running commands are deliberate rows beside it.
+  const commandRows = [
+    ...railSection('Commands').querySelectorAll('.task-panel__list--commands .task-panel__task')
+  ]
   check(
     commandRows.length === 1 &&
       commandRows[0].querySelector('.task-panel__task-label')?.textContent === 'npm run build',
@@ -3610,7 +3661,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   passed.push('a conversation mark hangs in the indent without moving the title')
 
   setRailItems([], 'draft:other-task-rail')
-  await until(() => !railSection('Background tasks') && !railSection('Subagents'),
+  await until(() => !railSection('Commands') && !railSection('Subagents'),
     'Switching conversations kept the previous conversation tasks')
   setRailItems(railItems)
   // The rail folds itself whenever the docked panel leaves the stage narrow,
@@ -3622,7 +3673,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   for (let attempt = 0; attempt < 120 && !railRestored; attempt += 1) {
     await pause(30)
     railSections = [...document.querySelectorAll('.task-panel__section-title')].map((node) => node.textContent)
-    railRestored = railSections.includes('Background tasks')
+    railRestored = railSections.includes('Commands')
   }
   check(
     railRestored,

@@ -1,6 +1,58 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { findMatches } from '../src/renderer/src/lib/search'
+import { findMatches, hasMatch } from '../src/renderer/src/lib/search'
+import { matchesToolGroup, toolSearchChunk } from '../src/renderer/src/lib/tool-search'
+import type { ToolItem } from '../src/renderer/src/lib/thread'
+
+test('fold checks and full search share matches without truncating later results', () => {
+  const chunk = { turnId: 'turn', source: 'Pi' as const, text: 'One two ONE one' }
+  assert.equal(hasMatch([chunk], '  '), false)
+  assert.equal(hasMatch([chunk], ' ONE '), true)
+  assert.deepEqual(findMatches([chunk], 'one').map(hit => hit.index), [0, 8, 12])
+  assert.equal(hasMatch([chunk], 'One'), true)
+  assert.equal(hasMatch([chunk], 'none'), false)
+  assert.deepEqual(findMatches([chunk], 'none'), [])
+  chunk.text = 'none'
+  assert.equal(hasMatch([chunk], 'none'), true)
+  chunk.text = ''
+  assert.equal(hasMatch([chunk], 'none'), false)
+})
+
+function readTool(path: string): ToolItem {
+  return { kind: 'tool', id: path, toolCallId: path, toolName: 'read', args: { path }, status: 'ok', order: 1, timestamp: 0 }
+}
+
+test('tool search shares the index with folds and stops at the first matching row', () => {
+  let reads = 0
+  const first = readTool('Alpha.ts')
+  const second = readTool('Beta.ts')
+  second.args = { get path() { reads++; return 'Beta.ts' } }
+  const tools = [first, second]
+  assert.equal(matchesToolGroup(tools, ''), false)
+  assert.ok(matchesToolGroup(tools, 'alpha'))
+  assert.equal(reads, 0)
+  const chunk = toolSearchChunk(second, 't')
+  assert.ok(matchesToolGroup(tools, 'beta'))
+  assert.equal(matchesToolGroup(tools, 'absent'), false)
+  assert.equal(toolSearchChunk(second, 't'), chunk)
+  assert.equal(reads, 1)
+  assert.equal(findMatches([chunk], 'beta')[0].messageId, second.id)
+  assert.equal(matchesToolGroup(tools, 'alpha.ts\nread beta'), false)
+  assert.ok(matchesToolGroup(tools, 'alpha.ts\nread beta', undefined, true))
+})
+
+test('tool search keeps workspace paths, replacement calls and hit destinations current', () => {
+  const tool = readTool('/work/src/Example.ts')
+  const old = toolSearchChunk(tool, 'old', '/work')
+  assert.equal(old.text, 'read src/Example.ts')
+  assert.equal(toolSearchChunk(tool, 'new', '/work').turnId, 'new')
+  assert.equal(old.turnId, 'old')
+  assert.equal(toolSearchChunk(tool, 'new').text, 'read /work/src/Example.ts')
+  const patch = { ...tool, args: { path: 'Other.ts', content: 'not indexed' } }
+  assert.equal(matchesToolGroup([patch], 'example'), false)
+  assert.equal(matchesToolGroup([patch], 'not indexed'), false)
+  assert.ok(matchesToolGroup([patch], 'other.ts'))
+})
 
 test('a match carries the block it belongs to and its occurrence inside it', () => {
   const hits = findMatches([

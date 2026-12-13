@@ -1,4 +1,4 @@
-import { memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Archive,
@@ -9,11 +9,13 @@ import {
   ChevronRight,
   CircleAlert,
   Clock,
+  CopyPlus,
   Download,
   Ellipsis,
   Folder,
   FolderEdit,
   FolderOpen,
+  GitFork,
   Loader2,
   Pencil,
   Pin,
@@ -354,6 +356,8 @@ export const Sidebar = memo(function Sidebar({
   const archiveSession = useAppStore((state) => state.archiveSession)
   const restoreSession = useAppStore((state) => state.restoreSession)
   const togglePin = useAppStore((state) => state.togglePin)
+  const forkSessionFrom = useAppStore((state) => state.forkSessionFrom)
+  const duplicateSessionFrom = useAppStore((state) => state.duplicateSessionFrom)
   const openSearchHit = useAppStore((state) => state.openSearchHit)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const switchProject = useAppStore((state) => state.switchProject)
@@ -1343,6 +1347,17 @@ export const Sidebar = memo(function Sidebar({
     else void stopSession(file)
   }, [stop, stopSession])
 
+  // A branch or a copy opens its own conversation, so the row's action has to
+  // make that conversation the one on screen before the fork runs. The store
+  // owns both steps and refuses when a slower navigation won.
+  const handleForkSession = useCallback((session: ConversationRow) => {
+    void forkSessionFrom(session)
+  }, [forkSessionFrom])
+
+  const handleDuplicateSession = useCallback((session: ConversationRow) => {
+    void duplicateSessionFrom(session)
+  }, [duplicateSessionFrom])
+
   const handleTogglePinSession = useCallback((file: string) => {
     void togglePin(file).then(() => {
       requestAnimationFrame(() => {
@@ -1387,6 +1402,8 @@ export const Sidebar = memo(function Sidebar({
         onToggleArchive={handleToggleArchiveSession}
         onStop={handleStopSession}
         onTogglePin={handleTogglePinSession}
+        onForkSession={handleForkSession}
+        onDuplicateSession={handleDuplicateSession}
       />
     ))
 
@@ -2874,6 +2891,10 @@ interface SessionRowProps {
   onToggleArchive: (file: string, archived: boolean) => void
   onStop: (file: string) => void
   onTogglePin: (file: string) => void
+  /** Fork from this conversation's last prompt into a new one. */
+  onForkSession: (session: ConversationRow) => void
+  /** Copy this conversation into a new one. */
+  onDuplicateSession: (session: ConversationRow) => void
 }
 
 const SessionRow = memo(function SessionRow({
@@ -2898,10 +2919,13 @@ const SessionRow = memo(function SessionRow({
   onDelete,
   onToggleArchive,
   onStop,
-  onTogglePin
+  onTogglePin,
+  onForkSession,
+  onDuplicateSession
 }: SessionRowProps) {
   const t = useT()
   const mainRef = useRef<HTMLButtonElement>(null)
+  const moreButtonRef = useRef<HTMLButtonElement>(null)
   const tip = useHoverTip<SidebarTipRow[]>()
   const focusMenuItem = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return
@@ -2928,6 +2952,22 @@ const SessionRow = memo(function SessionRow({
       icon: 'folder'
     }
   ], [project, session.createdAt, session.cwd, session.updatedAt, t])
+  /**
+   * A right-click opens the row's actions exactly as the ellipsis does.
+   *
+   * The menu is one Popover owned by the row, so the pointer's context gesture
+   * presses its trigger instead of rendering a second menu. A row with no menu
+   * — a live draft with no file and no run — keeps the platform's context menu,
+   * and so does the rename field, where paste/cut still belong to the platform.
+   */
+  const openActionsFromPointer = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (renaming) return
+    const more = moreButtonRef.current
+    if (!more) return
+    event.preventDefault()
+    if (more.getAttribute('aria-expanded') !== 'true') more.click()
+  }
+
   return (
     <div
       className="session-item"
@@ -2937,6 +2977,7 @@ const SessionRow = memo(function SessionRow({
       // A conversation Pi has not written to disk yet: it is the one being
       // worked on, and it has no file to rename, delete or pin.
       data-live={session.onDisk ? undefined : 'true'}
+      onContextMenu={openActionsFromPointer}
     >
       {tip.tip ? (
         <SidebarTip
@@ -3047,6 +3088,7 @@ const SessionRow = memo(function SessionRow({
               className="session-actions-menu"
               renderTrigger={({ open, toggle }) => (
                 <button
+                  ref={moreButtonRef}
                   type="button"
                   className="session-item__more"
                   aria-label={t('More actions')}
@@ -3077,6 +3119,39 @@ const SessionRow = memo(function SessionRow({
                     >
                       <Pin size={12} />
                       {pinned ? t('Unpin conversation') : t('Pin conversation to the top')}
+                    </button>
+                  ) : null}
+                  {/* Branching and copying both replace the conversation's
+                      session, so they wait for its run the same way the store
+                      does; the row says so by greying them out. */}
+                  {session.onDisk ? (
+                    <button
+                      type="button"
+                      className="popover__item"
+                      role="menuitem"
+                      disabled={running || stopping}
+                      onClick={() => {
+                        close()
+                        onForkSession(session)
+                      }}
+                    >
+                      <GitFork size={12} />
+                      {t('Fork from the latest state')}
+                    </button>
+                  ) : null}
+                  {session.onDisk ? (
+                    <button
+                      type="button"
+                      className="popover__item"
+                      role="menuitem"
+                      disabled={running || stopping}
+                      onClick={() => {
+                        close()
+                        onDuplicateSession(session)
+                      }}
+                    >
+                      <CopyPlus size={12} />
+                      {t('Duplicate this conversation')}
                     </button>
                   ) : null}
                   {running ? (
@@ -3167,7 +3242,9 @@ const SessionRowItem = memo(function SessionRowItem({
   onDelete,
   onToggleArchive,
   onStop,
-  onTogglePin
+  onTogglePin,
+  onForkSession,
+  onDuplicateSession
 }: Omit<SessionRowProps, 'running' | 'stopping' | 'indicator'>) {
   const indicatorKey = useAppStore(
     useCallback(
@@ -3220,6 +3297,8 @@ const SessionRowItem = memo(function SessionRowItem({
       onToggleArchive={onToggleArchive}
       onStop={onStop}
       onTogglePin={onTogglePin}
+      onForkSession={onForkSession}
+      onDuplicateSession={onDuplicateSession}
     />
   )
 })
@@ -3258,7 +3337,7 @@ const SearchResultIndicator = memo(function SearchResultIndicator({
   if (indicator === 'running') {
     return (
       <span className="search-dialog__status" role="status" aria-label={t('Running')}>
-        <RunningMark variant={progressAnimation === 'matrix' ? 'matrix' : 'dots'} columns={2} />
+        <RunningMark variant={progressAnimation === 'matrix' ? 'matrix' : 'dots'} />
       </span>
     )
   }

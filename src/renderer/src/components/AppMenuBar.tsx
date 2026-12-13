@@ -96,6 +96,7 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenChanges,
   onOpenFiles,
   onOpenReview,
+  onOpenCommands,
   onOpenBrowser,
   onOpenImages,
   onOpenSwarm,
@@ -127,6 +128,7 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenChanges: () => void
   onOpenFiles: () => void
   onOpenReview: () => void
+  onOpenCommands: () => void
   onOpenBrowser: () => void
   onOpenImages: () => void
   onOpenSwarm: () => void
@@ -298,7 +300,7 @@ export const AppMenuBar = memo(function AppMenuBar({
               disabled: settingsOpen
             },
             {
-              label: taskRailOpen ? t('Hide task panel') : t('Show task panel'),
+              label: taskRailOpen ? t('Hide task status') : t('Show task status'),
               onSelect: () => onToggleTaskPanel(),
               shortcut: chord('toggle-task-rail'),
               disabled: settingsOpen
@@ -311,6 +313,7 @@ export const AppMenuBar = memo(function AppMenuBar({
             },
             { label: t('Review changes'), onSelect: onOpenChanges, shortcut: chord('open-changes') },
             { label: t('Review'), onSelect: onOpenReview, shortcut: chord('open-review') },
+            { label: t('Commands'), onSelect: onOpenCommands, shortcut: chord('open-commands') },
             { label: t('Project files'), onSelect: onOpenFiles, shortcut: chord('open-files') },
             { label: t('Browser'), onSelect: onOpenBrowser, shortcut: chord('open-browser') },
             { label: t('Images'), onSelect: onOpenImages, shortcut: chord('open-images') },

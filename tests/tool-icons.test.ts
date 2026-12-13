@@ -27,8 +27,27 @@ import {
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { toolIconOf, toneIconOf } from '../src/renderer/src/lib/tool-icons'
+import { summarizeTool, toolRendererOf, toolToneOf } from '../src/renderer/src/lib/tool-renderers'
 
 const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+
+test('group headings classify by name without formatting tool arguments', () => {
+  for (const [toolName, expected] of Object.entries({
+    bash: 'command', powershell: 'command', read: 'read', ls: 'search', write: 'edit',
+    swarm_task: 'subagent', exit_plan_mode: 'plan', generate_image: 'image',
+    computer: 'computer', mcp__server__tool: 'generic', constructor: 'generic'
+  })) {
+    assert.equal(toolToneOf(toolName), expected)
+    const summary = summarizeTool({
+      kind: 'tool', id: 't', toolCallId: 't', toolName, args: {}, status: 'ok', order: 1, timestamp: 0
+    })
+    assert.equal(summary.tone, expected)
+  }
+  assert.equal(toolRendererOf('constructor'), 'generic')
+  const group = read('src/renderer/src/components/ToolGroup.tsx')
+  assert.match(group, /counts\[toolToneOf\(item\.toolName\)\]/)
+  assert.doesNotMatch(group, /summarizeTool\(/)
+})
 
 /**
  * A tool row is read by its glyph before its verb is, and the registry is the

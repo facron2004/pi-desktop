@@ -363,6 +363,66 @@ test('assistant Markdown follows the Codex reading rhythm, ruled tables and chip
   assert.match(quote, /color:\s*inherit;/)
 })
 
+test('a heavy block opens with its own beat, and a disclosure arrives instead of jumping', () => {
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+
+  // A table and a fenced block used to open with exactly the gap a paragraph
+  // closes with (14px each), so a reader could not tell a table from the next
+  // sentence. Each now opens wider than a paragraph closes, and the paragraph
+  // above it yields its own closing margin so the pair does not stack into a
+  // hole twice the size of the document's rhythm.
+  const table = extractBlock(streamCss, '.assistant__text .md table {')
+  assert.match(table, /margin-top:\s*1\.5em;/, 'a table opens with its own beat')
+  assert.match(table, /margin-bottom:\s*1em;/, 'the gap after a table is unchanged')
+
+  const fence = extractBlock(streamCss, '.assistant__text .md .code-block,')
+  assert.match(fence, /margin-top:\s*1\.5em;/, 'a fenced block opens with its own beat')
+  assert.match(fence, /margin-bottom:\s*1\.25em;/, 'the gap after a fenced block is unchanged')
+
+  const yields = extractBlock(streamCss, '.assistant__text .md > p:has(+ table),')
+  assert.match(yields, /margin-bottom:\s*0;/, 'a sentence above a heavy block yields its own gap')
+  // Only a paragraph yields. A list or a quote above a table keeps its own
+  // gap, or the table would read as part of the list it does not belong to.
+  assert.doesNotMatch(streamCss, /\.md (?:ul|ol|blockquote):has\(\+ table\)/)
+
+  // The answer that follows a stretch of work opened at 6px — smaller than the
+  // gap between two paragraphs — so the prose read as if it had grown out of
+  // the tool row rather than been written after it.
+  const afterWork = extractBlock(
+    streamCss,
+    ".assistant__body > .process + .assistant__text:not([data-commentary='true']),"
+  )
+  assert.match(afterWork, /margin-top:\s*var\(--sp-5\);/, 'the answer opens at the document rhythm')
+
+  // A disclosure mounts its body, so the opening is a mount and not a state
+  // change: the body arrives rather than grows. The entrance is opacity and a
+  // short rise only — animating the height would fight the mount, and a
+  // reader's scroll position must not move because a row opened.
+  assert.match(streamCss, /@keyframes disclosure-open \{/)
+  const entrance = extractBlock(streamCss, '.process__body,\n.thinking__body {')
+  assert.match(entrance, /animation:\s*disclosure-open var\(--dur-base\) var\(--ease\);/)
+  assert.doesNotMatch(entrance, /height|max-height/, 'the entrance must not animate height')
+
+  // Turning the entrance off must never leave the body invisible: the end
+  // state is the resting one, not a paused first frame.
+  assert.match(streamCss, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.process__body,\s*\.thinking__body \{\s*animation:\s*none;/, 'the platform preference turns the entrance off')
+  assert.match(streamCss, /html\[data-reduce-motion='true'\] \.process__body,/, "the reader's own switch turns it off too")
+
+  // A tool row answers the pointer with ink, and its glyph with 1px: the
+  // transcript is a column the reader scrolls, and a row that shifts under the
+  // cursor moves the thing being read.
+  const glyph = extractBlock(streamCss, '.tool-link__icon {')
+  assert.match(glyph, /transform var\(--dur-fast\) var\(--ease\)/)
+  const nudge = extractBlock(streamCss, '.tool-link__toggle:hover .tool-link__icon {')
+  assert.match(nudge, /transform:\s*translateX\(1px\);/)
+  assert.doesNotMatch(
+    streamCss,
+    /\.tool-link__toggle:hover\s*\{[^}]*transform/,
+    'a tool row must not move under the pointer'
+  )
+})
+
+
 test('a folded turn keeps one verb-phrase caption instead of its tool rows', () => {
   const streamCss = read('src/renderer/src/styles/conversation-stream.css')
   const row = extractBlock(streamCss, '.turn-activity {')
@@ -396,6 +456,28 @@ test('a folded turn keeps one verb-phrase caption instead of its tool rows', () 
   // the real rows, and a live turn must not hide its progress behind a caption.
   const thread = read('src/renderer/src/components/Thread.tsx')
   assert.match(thread, /turn\.tools\.length > 0 && !processVisible \? <TurnActivity tools=\{turn\.tools\} \/> : null/)
+})
+
+test('the elapsed head leads the turn, above the prompt it answered', () => {
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  // The elapsed reading describes the whole run — the prompt, every
+  // interjection and the answer — so it heads the turn instead of splitting
+  // the reader's messages. The failure reason and the folded caption follow it.
+  const head = thread.indexOf('<div className="turn__head">')
+  const prompt = thread.indexOf('{turn.user ? (')
+  assert.ok(head >= 0, 'the turn has no head')
+  assert.ok(prompt > head, 'the elapsed head sits below the turn prompt')
+  const headSource = thread.slice(head, prompt)
+  assert.match(headSource, /<RunSummary/, 'the head lost the elapsed summary')
+  assert.match(headSource, /failed \? failureDetails : null/, 'the head lost the failure reason')
+  assert.match(headSource, /<TurnActivity tools=\{turn\.tools\} \/>/, 'the head lost the folded caption')
+
+  // The head keeps the assistant body's rhythm for the rows under the summary.
+  const headRule = extractBlock(streamCss, '.turn__head {')
+  assert.match(headRule, /display:\s*flex;/)
+  assert.match(headRule, /flex-direction:\s*column;/)
+  assert.match(headRule, /gap:\s*var\(--sp-2\);/)
 })
 
 test('an inline file reference wears the shared language badge and reads as a Codex link', () => {

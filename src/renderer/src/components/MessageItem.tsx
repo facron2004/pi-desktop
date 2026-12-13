@@ -6,6 +6,7 @@ import {
   CircleAlert,
   CircleCheck,
   Download,
+  GitFork,
   Pencil,
   Info,
   TriangleAlert
@@ -28,6 +29,7 @@ export const UserMessage = memo(function UserMessage({
   onCopy,
   copied,
   onEdit,
+  onFork,
   onCancelEdit,
   onSubmitEdit,
   editing
@@ -36,6 +38,8 @@ export const UserMessage = memo(function UserMessage({
   onCopy: (id: string, text: string) => void
   copied: string | null
   onEdit?: (item: UserItem) => void
+  /** Start a new conversation before this prompt, with it back in the box. */
+  onFork?: (item: UserItem) => void
   /** Leave the in-place editor without touching the conversation. */
   onCancelEdit?: () => void
   /** Send the edited prompt again, on the session it belongs to. */
@@ -206,6 +210,16 @@ export const UserMessage = memo(function UserMessage({
                 >
                   {copied === item.id ? <Check size={12} /> : <Copy size={12} />}
                 </button>
+                {onFork ? (
+                  <button
+                    type="button"
+                    className="ghost-btn ghost-btn--fork"
+                    onClick={() => onFork(item)}
+                    aria-label={t('Fork from this prompt')}
+                  >
+                    <GitFork size={12} />
+                  </button>
+                ) : null}
                 {onEdit ? (
                   <button
                     type="button"
@@ -284,17 +298,18 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType }: {
 
 export const ThinkingBlock = memo(
   function ThinkingBlock({
-    turnId,
+    rowId,
     parts,
     streaming
   }: {
-    turnId: string
+    /** Identity of this stretch (the assistant message and block it started at). */
+    rowId: string
     parts: string[]
     streaming?: boolean
   }) {
     const t = useT()
     const { threadKey } = useThreadEnv()
-    const disclosureKey = `thinking-${turnId}`
+    const disclosureKey = `thinking-${rowId}`
     const bodyId = useId()
     const [open, setOpen] = useConversationValue(
       `${threadKey}\0${disclosureKey}`,
@@ -344,7 +359,7 @@ export const ThinkingBlock = memo(
     )
   },
   (previous, next) =>
-    previous.turnId === next.turnId &&
+    previous.rowId === next.rowId &&
     previous.streaming === next.streaming &&
     previous.parts.length === next.parts.length &&
     previous.parts.every((part, index) => part === next.parts[index])

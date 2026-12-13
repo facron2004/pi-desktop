@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from 'react'
+import { memo, useMemo, type ReactNode } from 'react'
 import type { NoticeItem, ToolItem, UserItem } from '../../lib/thread'
 import { noticeSlots, replyStartOf, type Turn } from '../../lib/turns'
 import { AssistantImage, NoticeMessage, ThinkingBlock } from '../MessageItem'
@@ -7,13 +7,7 @@ import { ToolCard } from '../ToolCard'
 import { StreamingText } from './StreamingText'
 import { stripEchoedPrompt } from '../../lib/image-echo'
 
-interface ProcessBuffer {
-  key: string
-  tools: ToolItem[]
-  children: ReactNode[]
-}
-
-type TurnSegment = { kind: 'node'; node: ReactNode } | { kind: 'process'; buffer: ProcessBuffer }
+type TurnSegment = { kind: 'node'; node: ReactNode } | { kind: 'process'; tools: ToolItem[] }
 
 /**
  * The agent's body of one turn.
@@ -53,8 +47,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   renderSteer?: (item: UserItem) => ReactNode
 }) {
   const segments: TurnSegment[] = []
-  const thinkingParts: string[] = []
-  let thinkingStreaming = false
   // A generated picture is the answer, and it reads best under the words that
   // explain it. The cards are collected here and appended after the turn's
   // text, so the image always sits at the bottom of the reply.
@@ -63,46 +55,49 @@ export const AssistantMessage = memo(function AssistantMessage({
   // sometimes does it anyway. The card's fold keeps the prompt, so the reply's
   // copy is dropped there instead of here — one copy, and it is the collapsible
   // one.
-  const imagePrompts = turn.tools
+  const imagePrompts = useMemo(() => turn.tools
     .filter((tool) => tool.toolName === 'generate_image')
     .map((tool) => (typeof tool.args?.prompt === 'string' ? tool.args.prompt.trim() : ''))
-    .filter(Boolean)
+    .filter(Boolean), [turn.tools])
   const replyStart = replyStartOf(turn)
   let beforeReply = Boolean(replyStart) || turn.tools.length > 0
   let group: ToolItem[] = []
-  let trace: ProcessBuffer | null = null
+  // One readable thinking stretch waiting to be drawn. A stretch is the run of
+  // assistant work between two reader-facing blocks — the prose text, an image,
+  // a notice, the turn's end — and every thought inside it joins this one row.
+  // A long run of tool rounds with nothing said between them therefore keeps
+  // one thought row in front of its one tool group, instead of alternating
+  // "read · thought · read · thought" down the column, while prose still gets
+  // its thought at the place it was written.
+  let thinking: { key: string; parts: string[]; streaming: boolean } | null = null
 
-  const ensureProcess = (key: string) => {
-    if (!trace) {
-      trace = { key, tools: [], children: [] }
-    }
+  const flushThinking = () => {
+    if (!thinking) return
+    const run = thinking
+    thinking = null
+    segments.push({
+      kind: 'node',
+      node: (
+        <ThinkingBlock
+          key={run.key}
+          rowId={run.key}
+          parts={run.parts}
+          streaming={run.streaming}
+        />
+      )
+    })
   }
 
   const flushTools = () => {
     if (!group.length) return
-    const items = group
+    segments.push({ kind: 'process', tools: group })
     group = []
-    ensureProcess(`process-${items[0].id}`)
-    if (!trace) return
-    trace.tools.push(...items)
-    // The fold already names the batch. Each call is a link, not another
-    // "Activity" row wrapped around a card.
-    // The rows are built whether or not they are painted: `toolCallSummary`
-    // is a presentation choice ProcessTrail makes from `live`, and one call is
-    // still one node keyed by the thread's own id at its first appearance.
-    for (const item of items) {
-      trace.children.push(<ToolCard key={item.id} item={item} presentation="link" />)
-    }
   }
 
   const flushProcess = () => {
+    // A held thought precedes the tool group it led to, so it leaves first.
+    flushThinking()
     flushTools()
-    if (!trace || trace.children.length === 0 || !processOpen) {
-      trace = null
-      return
-    }
-    segments.push({ kind: 'process', buffer: trace })
-    trace = null
   }
 
   // A retry succeeded between two answers, and that is where it reads: the
@@ -112,22 +107,20 @@ export const AssistantMessage = memo(function AssistantMessage({
   // Interjections landed between the rows of this turn: Pi hands a steering
   // message to the running agent at a tool boundary, so each one is drawn where
   // it arrived instead of after the answer.
-  const pendingSteers = [...turn.steers].sort((left, right) => left.order - right.order)
+  const pendingSteers = useMemo(() => turn.steers.length < 2
+    ? turn.steers
+    : [...turn.steers].sort((left, right) => left.order - right.order), [turn.steers])
+  let nextSteer = 0
   const emitSteersBefore = (order: number | undefined) => {
-    if (!renderSteer) {
-      pendingSteers.length = 0
-      return
-    }
-    while (pendingSteers.length > 0 && (order === undefined || pendingSteers[0].order < order)) {
-      const steer = pendingSteers.shift()
-      if (!steer) break
+    if (!renderSteer) return
+    while (nextSteer < pendingSteers.length && (order === undefined || pendingSteers[nextSteer].order < order)) {
+      const steer = pendingSteers[nextSteer++]
       flushProcess()
       segments.push({ kind: 'node', node: renderSteer(steer) })
     }
   }
-  const slots = noticeSlots(turn, notices)
-  const emitNotices = (slot: NoticeItem[]) => {
-    if (!processOpen) return
+  const slots = processOpen && notices.length ? noticeSlots(turn, notices) : undefined
+  const emitNotices = (slot: readonly NoticeItem[]) => {
     for (const item of slot) {
       if (!item.text.trim()) continue
       flushProcess()
@@ -137,11 +130,8 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   for (const [assistantIndex, assistant] of turn.assistants.entries()) {
     emitSteersBefore(assistant.order)
-    emitNotices(slots[assistantIndex])
-    const lastTextIndex = assistant.blocks.reduce(
-      (found, block, index) => (block.type === 'text' ? index : found),
-      -1
-    )
+    if (slots?.[assistantIndex].length) emitNotices(slots[assistantIndex])
+    const lastTextIndex = assistant.streaming ? assistant.blocks.findLastIndex(block => block.type === 'text') : -1
 
     assistant.blocks.forEach((block, index) => {
       if (block === replyStart) beforeReply = false
@@ -168,9 +158,20 @@ export const AssistantMessage = memo(function AssistantMessage({
         return
       }
       if (block.type === 'thinking') {
-        if (processOpen && !block.redacted && block.text.trim()) {
-          thinkingParts.push(block.text)
-          if (assistant.streaming && index === assistant.blocks.length - 1) thinkingStreaming = true
+        if (!processOpen || block.redacted || !block.text.trim()) return
+        const streaming = assistant.streaming && index === assistant.blocks.length - 1
+        if (thinking) {
+          // Another thought before the next reader-facing block joins the
+          // stretch's row: no text divides the rounds, so a second row would
+          // only add noise to a silent stretch of work.
+          thinking.parts.push(block.text)
+          thinking.streaming = streaming
+        } else {
+          thinking = {
+            key: `${assistant.id}-${index}`,
+            parts: [block.text],
+            streaming
+          }
         }
         return
       }
@@ -195,40 +196,34 @@ export const AssistantMessage = memo(function AssistantMessage({
       // it stays on the reading column as its own card so the image is visible
       // without opening anything. The card is appended after the text below.
       if (tool.toolName === 'generate_image') {
-        flushTools()
         flushProcess()
         imageCards.push(
           <ToolCard key={tool.id} item={tool} presentation="card" />
         )
         return
       }
-      group.push(tool)
+      if (processOpen) group.push(tool)
     })
   }
   flushProcess()
   emitSteersBefore(undefined)
-  emitNotices(slots[slots.length - 1])
+  if (slots) emitNotices(slots[slots.length - 1])
 
   return (
     <>
-      {thinkingParts.length > 0 ? (
-        <ThinkingBlock turnId={turn.id} parts={thinkingParts} streaming={thinkingStreaming} />
-      ) : null}
       {segments.map((segment, index) => {
         if (segment.kind === 'node') return segment.node
-        const { buffer } = segment
+        const { tools } = segment
         return (
           <ProcessTrail
-            key={buffer.key}
-            tools={buffer.tools}
+            key={`process-${tools[0].id}`}
+            tools={tools}
             live={
               liveTail &&
               (index === segments.length - 1 ||
-                buffer.tools.some((tool) => tool.status === 'running'))
+                tools.some((tool) => tool.status === 'running'))
             }
-          >
-            {buffer.children}
-          </ProcessTrail>
+          />
         )
       })}
       {imageCards}

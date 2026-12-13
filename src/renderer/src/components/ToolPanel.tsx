@@ -37,7 +37,7 @@ import { Popover } from './Popover'
  * The pages follow MCode's workspace panel: the header is a strip of
  * fixed-width page tabs, and `+` creates a new "start from here" tab.
  */
-export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'task' | 'start'
+export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'commands' | 'start'
 
 interface ToolTab {
   id: string
@@ -71,10 +71,10 @@ const TABS: {
   { view: 'swarm', label: 'Swarm', description: 'The worker team of this conversation', icon: Network },
   { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images },
   {
-    view: 'task',
-    label: 'Task',
-    description: 'The command and output of this background task',
-    icon: SquareTerminal
+    view: 'commands',
+    label: 'Commands',
+    description: 'Every command this conversation ran, with its input and output',
+    icon: List
   }
 ]
 
@@ -88,7 +88,8 @@ const PAGE_SHORTCUT: Partial<Record<Exclude<ToolPanelView, 'start'>, ShortcutId>
   changes: 'open-changes',
   review: 'open-review',
   images: 'open-images',
-  swarm: 'open-swarm'
+  swarm: 'open-swarm',
+  commands: 'open-commands'
 }
 const TOOL_PANEL_TABPANEL_ID = 'tool-panel-tabpanel'
 const MIN_PANEL_WIDTH = 360
@@ -994,10 +995,9 @@ function ToolStart({ onOpen }: { onOpen: (view: Exclude<ToolPanelView, 'start'>)
       <div className="tool-start__panel">
         <div className="tool-start__caption">{t('Start from here')}</div>
         <div className="tool-start__list">
-          {/* The Task page is not a place to start from: a task page is opened
-              by clicking a background task in the rail, and without one it has
-              nothing to show. */}
-          {TABS.filter((entry) => entry.view !== 'task').map((entry) => {
+          {/* Every page is a place to start from now: the Commands page opens
+              on its index, so it has something to show without a clicked row. */}
+          {TABS.map((entry) => {
             const Icon = entry.icon
             const shortcut = shortcutOf(entry)
             return (

@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Ban, ChevronRight, CircleAlert } from 'lucide-react'
 import type { ToolItem } from '../lib/thread'
-import { describeTool } from '../lib/tools'
-import { summarizeTool } from '../lib/tool-renderers'
+import { matchesToolGroup } from '../lib/tool-search'
+import { toolToneOf } from '../lib/tool-renderers'
 import { toneIconOf } from '../lib/tool-icons'
 import { useSearchQuery } from '../lib/search-context'
 import { useAppStore } from '../store/useAppStore'
@@ -40,7 +40,7 @@ export function activityHeadline(
     if (item.status === 'proposed') proposedCount += 1
     if (item.status === 'running') running = true
     if (item.status === 'aborted') aborted = true
-    counts[summarizeTool(item).tone] += 1
+    counts[toolToneOf(item.toolName)] += 1
   }
   // A mixed batch is not "Not run": only a batch in which every call never
   // started gets that label. Individual proposed rows still say so.
@@ -95,10 +95,7 @@ export function ToolGroup({ items }: { items: ToolItem[] }) {
   // A tool that was named but never ran is not a failure either: the group
   // says so rather than marking the whole batch red.
   const Icon = status === 'error' ? CircleAlert : status === 'aborted' ? Ban : toneIconOf(tone)
-  const searchMatch = Boolean(query) && items.some((item) =>
-    `${item.toolName} ${describeTool(item.toolName).summary(item.args ?? {}, workspace?.path)}`
-      .toLowerCase().includes(query)
-  )
+  const searchMatch = matchesToolGroup(items, query, workspace?.path)
 
   const groupId = `group-${items[0]?.id ?? 'empty'}`
   const [manualOpen, setManualOpenState] = useState<boolean | undefined>(() =>

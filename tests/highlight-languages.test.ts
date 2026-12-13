@@ -74,6 +74,70 @@ test('highlightCode tokenizes PowerShell and Batch snippets cleanly', async () =
   }
 })
 
+test('a pathological single line keeps the whole block readable without tokenization', async () => {
+  const long = 'x'.repeat(33_000)
+  for (const code of ['// ' + long + '<&>\r\nconst answer = 42', '/*\n' + long + '<&>']) {
+    const html = await highlightCode(code, 'ts', true)
+    assert.ok(html.includes(long + '&lt;&amp;&gt;'))
+    assert.equal(html.match(/class="line"/g)?.length, 2)
+    assert.doesNotMatch(html, /style="color:#/)
+  }
+  const boundary = await highlightCode(' '.repeat(2048) + '\r\nconst answer = 42', 'ts', true)
+  assert.match(boundary, /style="color:#/)
+})
+
+test('abandoned highlights stop without caching and a later mount can retry', async () => {
+  const code = 'const abandoned = 17'
+  const controller = new AbortController()
+  const task = highlightCode(code, 'ts', true, { signal: controller.signal })
+  controller.abort()
+  await assert.rejects(task, { name: 'AbortError' })
+  assert.equal(readHighlightedCodeSync(code, 'ts', true), null)
+  const retry = await highlightCode(code, 'ts', true)
+  assert.match(retry, /abandoned/)
+  assert.equal(readHighlightedCodeSync(code, 'ts', true), retry)
+})
+
+test('closing one view keeps the highlight alive for another reader', async () => {
+  const code = 'const sharedAnswer = 42'
+  const first = new AbortController()
+  const second = new AbortController()
+  const task = highlightCode(code, 'ts', true, { signal: first.signal })
+  const other = highlightCode(code, 'ts', true, { signal: second.signal })
+  assert.equal(task, other)
+  first.abort()
+  assert.match(await other, /sharedAnswer/)
+})
+
+test('short fences share a time budget and queued work can be cancelled before it starts', async t => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => (clock += 12))
+  await highlightCode('const firstFence = 1', 'ts', true)
+  const controller = new AbortController()
+  const code = 'const queuedFence = 2'
+  const queued = highlightCode(code, 'ts', true, { signal: controller.signal })
+  setTimeout(() => controller.abort(), 0)
+  await assert.rejects(queued, { name: 'AbortError' })
+  assert.equal(readHighlightedCodeSync(code, 'ts', true), null)
+  assert.match(await highlightCode(code, 'ts', true), /queuedFence/)
+})
+
+test('wide lines yield even in short blocks and carry multiline grammar state', async t => {
+  const code = ['/*' + 'a'.repeat(600), 'const a = 42', '*/', 'const a = 42'].join('\r\n')
+  // Simulate a slow batch without tying the test to the speed of this CPU.
+  let clock = 0
+  t.mock.method(performance, 'now', () => (clock += 20))
+  const controller = new AbortController()
+  const task = highlightCode(code, 'ts', true, { signal: controller.signal })
+  setTimeout(() => controller.abort(), 0)
+  await assert.rejects(task, { name: 'AbortError' })
+  const html = await highlightCode(code, 'ts', true)
+  const lines = html.split('\n')
+  assert.equal(lines.length, 4)
+  assert.match(lines[1], />const a = 42<\/span>/)
+  assert.match(lines[3], />const<\/span>/)
+})
+
 test('long code shares only pending work for the same grammar and theme', async () => {
   const code = '// repeated comment in a long code block\n'.repeat(850) + 'const answer = 42'
   const first = highlightCode(code, 'ts', true)

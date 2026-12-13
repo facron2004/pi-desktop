@@ -88,16 +88,16 @@ export const CodeSnippet = memo(function CodeSnippet({
 
   useEffect(() => {
     if (!shouldHighlight || readHighlightedCodeSync(code, langKey, isDark) !== null) return
-    let cancelled = false
-    highlightCode(code, langKey, isDark)
+    const controller = new AbortController()
+    highlightCode(code, langKey, isDark, { signal: controller.signal })
       .then((markup) => {
-        if (!cancelled) setRendered({ code, language: langKey, isDark, html: markup })
+        if (!controller.signal.aborted) setRendered({ code, language: langKey, isDark, html: markup })
       })
       .catch(() => {
-        if (!cancelled) setRendered(null)
+        if (!controller.signal.aborted) setRendered(null)
       })
     return () => {
-      cancelled = true
+      controller.abort()
     }
   }, [code, langKey, isDark, shouldHighlight])
 

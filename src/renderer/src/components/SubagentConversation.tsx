@@ -3,13 +3,13 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SubagentTreeTask } from '../lib/subagents'
 import { projectReusableItems } from '../lib/reuse-items'
 import type { ThreadItem, UserItem } from '../lib/thread'
-import { buildTurns, type Turn } from '../lib/turns'
+import { buildTurns, orphanToolsForTurn, type Turn } from '../lib/turns'
 import { formatDuration } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { UserMessage } from './MessageItem'
 import { ProcessTrail } from './ProcessTrail'
 import { SubagentAvatar } from './SubagentAvatar'
-import { BashCard, ToolCard } from './ToolCard'
+import { BashCard } from './ToolCard'
 import { AssistantMessage } from './conversation/AssistantMessage'
 import { LogOutput } from './conversation/LogOutput'
 import { StreamingText } from './conversation/StreamingText'
@@ -92,15 +92,7 @@ const SubagentTurn = memo(function SubagentTurn({
   )
   // A call the resumed transcript no longer links to an assistant block still
   // needs a row; it is drawn at its own position, like the parent thread does.
-  const orphanTools = useMemo(() => {
-    const referenced = new Set<string>()
-    for (const assistant of turn.assistants) {
-      for (const block of assistant.blocks) {
-        if (block.type === 'toolCall') referenced.add(block.id)
-      }
-    }
-    return turn.tools.filter((tool) => !referenced.has(tool.toolCallId))
-  }, [turn.assistants, turn.tools])
+  const orphanTools = orphanToolsForTurn(turn)
 
   return (
     <section className="turn" data-live={liveTail ? 'true' : undefined}>
@@ -127,15 +119,7 @@ const SubagentTurn = memo(function SubagentTurn({
             ))}
 
             {orphanTools.length > 0 ? (
-              <ProcessTrail
-                key="process-orphans"
-                tools={orphanTools}
-                live={liveTail}
-              >
-                {orphanTools.map((tool) => (
-                  <ToolCard key={tool.id} item={tool} presentation="link" />
-                ))}
-              </ProcessTrail>
+              <ProcessTrail key="process-orphans" tools={orphanTools} live={liveTail} />
             ) : null}
           </div>
         </div>

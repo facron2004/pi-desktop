@@ -28,6 +28,39 @@ export interface Turn {
   bash: Extract<ThreadItem, { kind: 'bash' }>[]
 }
 
+const orphanToolsByTurn = new WeakMap<Turn, ToolItem[]>()
+
+/** Resumed tools without a matching assistant block need a row of their own. */
+export function orphanToolsForTurn(turn: Turn): ToolItem[] {
+  if (!turn.tools.length) return turn.tools
+  const cached = orphanToolsByTurn.get(turn)
+  if (cached) return cached
+  const referenced = new Set<string>()
+  for (const assistant of turn.assistants) {
+    for (const block of assistant.blocks) {
+      if (block.type === 'toolCall') referenced.add(block.id)
+    }
+  }
+  const tools = turn.tools.filter(tool => !referenced.has(tool.toolCallId))
+  orphanToolsByTurn.set(turn, tools)
+  return tools
+}
+
+/**
+ * Pi forks before the next user prompt. The visible turns are a suffix,
+ * so no fork anchor can live in the hidden prefix. Goal rounds and steering
+ * messages do not create anchors of their own.
+ */
+export function forkPrompts(visibleTurns: readonly Turn[]): (UserItem | undefined)[] {
+  const next = new Array<UserItem | undefined>(visibleTurns.length)
+  let pending: UserItem | undefined
+  for (let i = visibleTurns.length - 1; i >= 0; i--) {
+    next[i] = pending
+    pending = visibleTurns[i].user ?? pending
+  }
+  return next
+}
+
 export interface TurnUserMetadata {
   userCount: number
   timestampCounts: ReadonlyMap<number, number>
@@ -52,10 +85,7 @@ export function isGoalTurn(turn: Turn): boolean {
 
 /** Sum a turn only when every assistant request reported token usage. */
 export function usageForTurn(turn: Turn): Usage | undefined {
-  if (turn.assistants.length === 0 || turn.assistants.some((assistant) => !assistant.usage)) {
-    return undefined
-  }
-  const messages = turn.assistants.map((assistant) => assistant.usage!)
+  if (!turn.assistants.length) return undefined
 
   const usage: Usage = {
     input: 0,
@@ -67,7 +97,9 @@ export function usageForTurn(turn: Turn): Usage | undefined {
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
   let costComplete = true
 
-  for (const message of messages) {
+  for (const assistant of turn.assistants) {
+    const message = assistant.usage
+    if (!message) return undefined
     usage.input += message.input
     usage.output += message.output
     usage.cacheRead += message.cacheRead
@@ -90,24 +122,21 @@ export function usageForTurn(turn: Turn): Usage | undefined {
 
 /** The spoken reply after the last tool call; earlier text is progress commentary. */
 export function replyStartOf(turn: Turn): AssistantBlock | undefined {
-  const referenced = new Set<string>()
-  for (const assistant of turn.assistants) {
-    for (const block of assistant.blocks) {
-      if (block.type === 'toolCall') referenced.add(block.id)
-    }
-  }
   // A resumed call may have no assistant block. Its first-appearance order
   // still keeps text before that call out of the final reply.
-  const lastOrphanOrder = turn.tools.reduce(
-    (order, tool) => (referenced.has(tool.toolCallId) ? order : Math.max(order, tool.order)),
+  const lastOrphanOrder = orphanToolsForTurn(turn).reduce(
+    (order, tool) => Math.max(order, tool.order),
     -Infinity
   )
   let start: AssistantBlock | undefined
-  for (const assistant of turn.assistants) {
+  // Walk only the reply suffix. Nothing before the last call can be its answer.
+  for (let i = turn.assistants.length - 1; i >= 0; i--) {
+    const assistant = turn.assistants[i]
     if (assistant.order <= lastOrphanOrder) continue
-    for (const block of assistant.blocks) {
-      if (block.type === 'toolCall') start = undefined
-      else if (!start && (block.type === 'image' || (block.type === 'text' && block.text.trim()))) {
+    for (let j = assistant.blocks.length - 1; j >= 0; j--) {
+      const block = assistant.blocks[j]
+      if (block.type === 'toolCall') return start
+      if (block.type === 'image' || (block.type === 'text' && block.text.trim())) {
         start = block
       }
     }
@@ -116,6 +145,8 @@ export function replyStartOf(turn: Turn): AssistantBlock | undefined {
   // must keep that partial text visible, including after a stop or failure.
   return start
 }
+
+const emptyNoticeSlot: readonly NoticeItem[] = Object.freeze([])
 
 /**
  * Where each notice belongs in the turn's flow.
@@ -128,15 +159,20 @@ export function replyStartOf(turn: Turn): AssistantBlock | undefined {
  * assistant message it arrived before; the last slot holds the ones that came
  * after the final answer.
  */
-export function noticeSlots(turn: Turn, notices: readonly NoticeItem[] = turn.notices): NoticeItem[][] {
-  const slots: NoticeItem[][] = turn.assistants.map(() => [])
-  slots.push([])
+export function noticeSlots(turn: Turn, notices: readonly NoticeItem[] = turn.notices): readonly (readonly NoticeItem[])[] {
+  const slots = new Array<readonly NoticeItem[]>(turn.assistants.length + 1).fill(emptyNoticeSlot)
   let assistant = 0
+  let current: NoticeItem[] | undefined
   for (const notice of notices) {
     while (assistant < turn.assistants.length && turn.assistants[assistant].order <= notice.order) {
       assistant += 1
+      current = undefined
     }
-    slots[assistant].push(notice)
+    if (!current) {
+      current = []
+      slots[assistant] = current
+    }
+    current.push(notice)
   }
   return slots
 }
@@ -394,6 +430,40 @@ export function buildTurns(items: ThreadItem[]): Turn[] {
 
   if (firstDiff === cache.items.length && firstDiff === items.length) {
     return cache.turns
+  }
+
+  // A delta replacing only the trailing assistant cannot change turn
+  // boundaries, tools, notices or timing indexes. Keep their identities so
+  // consumers such as the tool-call map can reuse their work across frames.
+  const last = cache.turns.length - 1
+  const tail = items[firstDiff]
+  if (
+    firstDiff === items.length - 1 && items.length === cache.items.length &&
+    tail?.kind === 'assistant' && cache.items[firstDiff]?.kind === 'assistant' &&
+    firstDiff > cache.starts[last]
+  ) {
+    const turn = cache.turns[last]
+    const assistants = turn.assistants.slice()
+    assistants[assistants.length - 1] = tail
+    const turns = cache.turns.slice()
+    turns[last] = { ...turn, assistants }
+    // Text and thinking deltas leave the set of referenced tools intact.
+    // A final message can replace or remove a call, even at the same length.
+    const orphans = orphanToolsByTurn.get(turn)
+    if (orphans) {
+      const previous = turn.assistants[assistants.length - 1].blocks
+      if (previous.length === tail.blocks.length && previous.every((block, index) => {
+        const next = tail.blocks[index]
+        return block.type === 'toolCall'
+          ? next.type === 'toolCall' && block.id === next.id
+          : next.type !== 'toolCall'
+      })) orphanToolsByTurn.set(turns[last], orphans)
+    }
+    userMetadataByTurns.set(turns, userMetadataForTurns(cache.turns))
+    roundMetadataByTurns.set(turns, roundMetadataForTurns(cache.turns))
+    rememberBuild({ items, turns, starts: cache.starts })
+    turnChanges.set(turns, { base: new WeakRef(cache.turns), firstChangedIndex: last })
+    return turns
   }
 
   let reuseTurns: number
