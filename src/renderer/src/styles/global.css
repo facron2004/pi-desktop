@@ -5227,7 +5227,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .welcome__top-selectors .project-chip,
 .welcome__top-selectors .git-chip,
-.welcome__top-selectors .pr-chip,
 .composer__top-selectors .project-chip,
 .composer__top-selectors .git-chip,
 .composer__top-selectors .pr-chip {
@@ -5264,7 +5263,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .welcome__top-selectors .project-chip:hover,
 .welcome__top-selectors .git-chip:hover,
-.welcome__top-selectors .pr-chip:hover,
 .welcome__top-selectors .project-chip[data-active='true'],
 .welcome__top-selectors .git-chip[data-active='true'],
 .composer__top-selectors .project-chip:hover,
@@ -5337,10 +5335,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 /* The pull request's state is its one colour: the glyph carries it, and the
    word beside the number says the same thing for a reader who cannot see ink.
    A draft is quiet on purpose — it is open, but not ready for review. */
-.pr-chip {
-  max-width: min(240px, 40vw);
-}
-
 .pr-chip__number {
   flex: 0 0 auto;
   color: var(--text-strong);
@@ -5348,14 +5342,20 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .pr-chip__state {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--text-muted);
   text-transform: capitalize;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .composer__top-selectors .pr-chip {
   flex: 0 0 auto;
+  /* The row can wrap, and within it the chip is the one reading bounded by its
+     own box rather than by the branch's name. */
+  max-width: min(240px, 40vw);
 }
 
 .pr-chip[data-state='open'] .pr-chip__icon {

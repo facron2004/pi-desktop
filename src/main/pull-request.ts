@@ -142,9 +142,10 @@ async function probe(
       }
     }
     // The checkout can move between the renderer's git read and this probe.
-    // A pull request for another head branch is not this branch's reading;
+    // A pull request for another head branch is not this branch's reading, and
+    // neither is one that cannot be shown to belong to this branch at all;
     // the next refresh, with the branch the checkout now has, asks again.
-    if (branch && pullRequest.headBranch && pullRequest.headBranch !== branch) {
+    if (branch && pullRequest.headBranch !== branch) {
       return { status: 'none', readAt: Date.now() }
     }
     return { status: 'found', pullRequest, readAt: Date.now() }

@@ -2165,9 +2165,10 @@ export interface PiDesktopBridge {
     /**
      * The pull request GitHub has for the checked-out branch, read through the
      * GitHub CLI. A missing CLI, a missing sign-in or a non-GitHub remote is a
-     * reading, never a thrown error. `branch` is the branch the renderer saw,
-     * used only to key a probe that is already in flight; the CLI resolves the
-     * real branch itself.
+     * reading, never a thrown error. `branch` is the branch the renderer saw:
+     * it keys a probe that is already in flight and rejects an answer whose
+     * head branch is not the one that was asked for. The CLI resolves the real
+     * branch itself.
      */
     pullRequest(expectedRoot?: string, branch?: string): Promise<GitPullRequestReading>
     switchBranch(name: string, expectedRoot: string): Promise<GitCommitResult>

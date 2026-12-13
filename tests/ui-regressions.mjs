@@ -3031,6 +3031,11 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // after opening it through its own toggle.
   await ensureTaskRailOpen()
   const prKey = `${workspacePath}\u0000main`
+  // The watcher's window-focus path forces a probe regardless of the reading's
+  // age; silence its action for this block so a host focus event cannot answer
+  // with the machine's own `gh` and replace the reading painted below.
+  const originalRefreshPullRequest = store.getState().refreshPullRequest
+  store.setState({ refreshPullRequest: async () => {} })
   store.setState({
     git: { ...noRepoGit, isRepo: true, root: workspacePath, branch: 'main', head: 'abcdef123456' },
     // A fresh "no pull request" reading under this branch's key answers the
@@ -3123,9 +3128,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   paintPullRequest(prReading('open'), 'another-branch\u0000main')
   await until(() => !prRow(), 'Another branch’s pull request was painted')
 
-  // Clearing the reading hides the row; the fake branch and its fresh `none`
-  // reading kept every real probe out of this block, so nothing paints it again.
-  store.setState({ git: gitBefore, pullRequest: undefined, pullRequestReadAt: 0, pullRequestKey: undefined })
+  // Clearing the reading hides the row, and the watcher's action is handed
+  // back with a fresh `none` reading under the restored branch's key: the
+  // restore itself re-runs the watcher's effect, and that call must be
+  // answered by a reading rather than by a real `gh` probe of the fixture.
+  store.setState({
+    git: gitBefore,
+    pullRequest: { status: 'none', readAt: Date.now() },
+    pullRequestReadAt: Date.now(),
+    pullRequestKey: `${workspacePath}\u0000${gitBefore?.branch ?? ''}`,
+    refreshPullRequest: originalRefreshPullRequest
+  })
   await until(() => !prRow(), 'The pull-request row stayed after its reading was gone')
   const commandRows = [...railSection('Background tasks').querySelectorAll('.task-panel__task')]
   check(

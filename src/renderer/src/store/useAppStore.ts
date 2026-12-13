@@ -1541,7 +1541,13 @@ let gitLineCountsInFlight: { epoch: number; mutation: number; promise: Promise<v
 /** A pull-request reading younger than this answers a mount without a probe. */
 export const PULL_REQUEST_FRESH_MS = 30_000
 let pullRequestRequest = 0
-let pullRequestInFlight: { epoch: number; key: string; promise: Promise<void> } | null = null
+let pullRequestInFlight: {
+  epoch: number
+  key: string
+  promise: Promise<void>
+  /** The one re-probe a forced caller asked for while this probe ran. */
+  followUp?: Promise<void>
+} | null = null
 /**
  * Conversations whose current run has touched the working tree.
  *
@@ -7392,23 +7398,45 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const epoch = projectEpoch
     const existing = pullRequestInFlight
     if (existing && existing.epoch === epoch && existing.key === key) {
-      // A forced read (a settled run) may be asking because the PR was created
-      // after that probe started. Answer it, then ask again on a fresh probe
-      // rather than handing back a reading from before the event.
+      // A forced read (a settled run, a focus) may be asking because the PR was
+      // created after that probe started. Answer it, then ask again on a fresh
+      // probe rather than handing back a reading from before the event. One
+      // follow-up is shared: two forced callers during the same probe are one
+      // question, not two `gh` processes.
       if (maxAgeMs > 0) return existing.promise
-      return existing.promise.then(() => get().refreshPullRequest({ maxAgeMs: 0 }))
+      if (!existing.followUp) {
+        existing.followUp = existing.promise.then(() => get().refreshPullRequest({ maxAgeMs: 0 }))
+      }
+      return existing.followUp
     }
     const request = ++pullRequestRequest
     const promise = (async () => {
       try {
         const pullRequest = await window.pi.git.pullRequest(workspacePath, branch)
         if (epoch !== projectEpoch || request !== pullRequestRequest) return
-        set({ pullRequest, pullRequestReadAt: Date.now(), pullRequestKey: key })
+        // A timeout, DNS failure or rate limit says nothing about the branch:
+        // a probe that could not answer keeps the pull request it already
+        // found, the way the update checker keeps its last good reading. The
+        // durable reasons (no CLI, signed out, not GitHub) do replace it.
+        const current = get()
+        const kept =
+          pullRequest.status === 'unavailable' &&
+          pullRequest.reason === 'error' &&
+          current.pullRequestKey === key &&
+          current.pullRequest?.status === 'found'
+            ? current.pullRequest
+            : undefined
+        set({ pullRequest: kept ?? pullRequest, pullRequestReadAt: Date.now(), pullRequestKey: key })
       } catch {
         if (epoch !== projectEpoch || request !== pullRequestRequest) return
-        // A probe that could not answer is a quiet reading, not an error: the
-        // branch simply shows no pull-request chip.
-        set({ pullRequest: undefined, pullRequestReadAt: Date.now(), pullRequestKey: key })
+        // An IPC rejection is the same transient failure an unavailable
+        // 'error' reading describes: keep a found pull request on screen.
+        const current = get()
+        const kept =
+          current.pullRequestKey === key && current.pullRequest?.status === 'found'
+            ? current.pullRequest
+            : undefined
+        set({ pullRequest: kept, pullRequestReadAt: Date.now(), pullRequestKey: key })
       }
     })().finally(() => {
       if (pullRequestInFlight?.promise === promise) pullRequestInFlight = null
@@ -9644,8 +9672,9 @@ function handleEvent(
           void get().refreshGit({ counts: false })
           // `gh pr create` and `gh pr merge` are bash tools: a settled turn
           // that wrote to the tree may also have changed the branch's pull
-          // request. A minute-old reading is not asked again for every turn.
-          void get().refreshPullRequest({ maxAgeMs: 60_000 })
+          // request. The read is forced because the turn is the news — a fresh
+          // window would answer with the reading taken before the PR changed.
+          void get().refreshPullRequest({ maxAgeMs: 0 })
         }
         // The prompt of this turn is a new branch point. Refreshing here as
         // well as on `message_start` covers the case where Pi had not recorded

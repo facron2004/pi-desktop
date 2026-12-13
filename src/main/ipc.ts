@@ -2698,7 +2698,10 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('git:pullRequest', (_event, expectedRoot?: unknown, branch?: unknown) =>
     readPullRequest(
       gitWorkspaceRoot(context, expectedRoot),
-      typeof branch === 'string' ? branch.slice(0, 240) : ''
+      // GitHub branch names are at most 255 bytes, so this cap only bounds what
+      // a renderer may send; it must not shorten a real branch name, because
+      // `readPullRequest` compares the value with gh's own `headRefName`.
+      typeof branch === 'string' ? branch.slice(0, 1024) : ''
     )
   )
 

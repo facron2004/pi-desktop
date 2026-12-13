@@ -54,10 +54,13 @@ export function useVisiblePullRequest(): PullRequestInfo | undefined {
  * the refresh lives in one watcher the composer keeps mounted, and the chip
  * and the rail row are projections of the store.
  *
- * A fresh mount and a settled run both deserve a probe that may bypass the
- * reading's age: the agent may have just opened (or merged) the pull request
- * while this conversation was working. Coming back to the window always
- * probes, because that is when a merge made elsewhere has happened.
+ * A fresh mount may bypass the reading's age: the agent may have just opened
+ * (or merged) the pull request while this conversation was working. Every
+ * later question — a project or branch change, a settled run — is asked within
+ * the freshness window, so a probe the store already started for the same
+ * branch is joined rather than followed by a second one. Coming back to the
+ * window always probes, because that is when a merge made elsewhere has
+ * happened.
  */
 export const PullRequestWatcher = memo(function PullRequestWatcher() {
   const streaming = useAppStore((state) => state.isStreaming)
@@ -65,13 +68,35 @@ export const PullRequestWatcher = memo(function PullRequestWatcher() {
   const branch = useAppStore((state) => state.git?.branch)
   const isRepo = useAppStore((state) => state.git?.isRepo)
   const refreshPullRequest = useAppStore((state) => state.refreshPullRequest)
-  const wasStreaming = useRef(true)
+  // What the last effect run saw. The effect used to return while a run was
+  // live, which skipped the mount and branch probes for the rest of the run.
+  const previous = useRef<{
+    workspacePath?: string
+    branch?: string
+    isRepo?: boolean
+    streaming: boolean
+  } | null>(null)
 
   useEffect(() => {
-    const settled = wasStreaming.current && !streaming
-    wasStreaming.current = streaming
-    if (streaming) return
-    void refreshPullRequest({ maxAgeMs: settled ? 0 : PULL_REQUEST_FRESH_MS })
+    const before = previous.current
+    previous.current = { workspacePath, branch, isRepo, streaming }
+    if (before === null) {
+      void refreshPullRequest({ maxAgeMs: 0 })
+      return
+    }
+    // The folder or branch changed, so the store's reading has a different key
+    // (or none), and the freshness window still probes.
+    if (before.workspacePath !== workspacePath || before.branch !== branch || before.isRepo !== isRepo) {
+      void refreshPullRequest({ maxAgeMs: PULL_REQUEST_FRESH_MS })
+      return
+    }
+    // A run that settles asks within the freshness window: the store's
+    // touched-tree hook owns the forced read for the turn that changed the
+    // tree, and this call joins it instead of queueing a second probe behind
+    // it. A run that starts has nothing new to ask.
+    if (before.streaming && !streaming) {
+      void refreshPullRequest({ maxAgeMs: PULL_REQUEST_FRESH_MS })
+    }
   }, [workspacePath, branch, isRepo, streaming, refreshPullRequest])
 
   useEffect(() => {

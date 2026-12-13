@@ -12,6 +12,11 @@ import {
   readPullRequest
 } from '../src/main/pull-request'
 import { pullRequestKeyOf, pullRequestStateOf } from '../src/renderer/src/lib/pull-request'
+import type {
+  GitPullRequestReading,
+  GitStatus,
+  Workspace
+} from '../src/shared/types'
 
 const root = (...parts: string[]): string => path.resolve(process.cwd(), ...parts)
 const read = (...parts: string[]): string => readFileSync(root(...parts), 'utf8')
@@ -168,6 +173,19 @@ test('a pull request for another head branch is not this branch’s reading', as
   assert.equal(reading.status, 'none')
 })
 
+test('an answer without a head branch cannot be shown to belong to this branch', async () => {
+  const reading = await readPullRequest(process.cwd(), 'feature/mine', async () => ({
+    stdout: JSON.stringify({
+      number: 10,
+      title: 'Unknown branch',
+      state: 'OPEN',
+      isDraft: false,
+      url: 'https://github.com/example/repo/pull/10'
+    })
+  }))
+  assert.equal(reading.status, 'none')
+})
+
 test('a reading belongs to one workspace branch, and a draft is its own state', () => {
   assert.equal(pullRequestKeyOf('C:/project', 'main'), 'C:/project\u0000main')
   assert.notEqual(pullRequestKeyOf('C:/project', 'main'), pullRequestKeyOf('C:/project', 'feature'))
@@ -191,7 +209,12 @@ test('the probe runs in the verified workspace and answers the bridge', () => {
 
 test('the chip sits beside the branch and opens the pull request it names', () => {
   const composer = read('src', 'renderer', 'src', 'components', 'Composer.tsx')
-  assert.match(composer, /<BranchMenu[\s\S]{0,240}?<PullRequestChip \/>/)
+  // The chip is a child of the selector row, not a sibling after its close.
+  const rowStart = composer.indexOf('<div className="composer__top-selectors">')
+  const rowEnd = composer.indexOf('</div>', rowStart)
+  assert.ok(rowStart >= 0 && rowEnd > rowStart, 'the composer has no top-selectors row')
+  const row = composer.slice(rowStart, rowEnd)
+  assert.match(row, /<BranchMenu[\s\S]*<PullRequestChip \/>/)
   const chip = read('src', 'renderer', 'src', 'components', 'PullRequestChip.tsx')
   // The state is a word and an ink, not a colour alone.
   assert.match(chip, /data-state=\{state\}/)
@@ -207,7 +230,11 @@ test('the chip sits beside the branch and opens the pull request it names', () =
   assert.match(chip, /if \(!pullRequest\) return null/)
   // The watcher is mounted by the composer outside the new-chat-only branch
   // row, or a conversation with items would never refresh its reading.
-  assert.match(composer, /<PullRequestWatcher \/>/)
+  const watcherAt = composer.indexOf('<PullRequestWatcher />')
+  const dialogueRowAt = composer.indexOf('{isMainSurface && !hasDialogue ? (')
+  assert.ok(watcherAt >= 0, 'the composer does not mount the pull-request watcher')
+  assert.ok(dialogueRowAt >= 0, 'the composer has no new-chat-only branch row')
+  assert.ok(watcherAt < dialogueRowAt, 'the watcher sits inside the new-chat-only row')
   // The active conversation's surface is the Environment list, where the
   // branch itself lives; the row is the same reading.
   const panel = read('src', 'renderer', 'src', 'components', 'TaskPanel.tsx')
@@ -224,18 +251,112 @@ test('the store probes on a settled run and when the branch changes, and drops a
   assert.match(store, /const pullRequest = await window\.pi\.git\.pullRequest\(workspacePath, branch\)/)
   assert.match(store, /state\.pullRequestKey !== key/)
   assert.match(store, /pullRequest: undefined,\s*pullRequestReadAt: 0,\s*pullRequestKey: undefined/)
-  // A forced read never trusts a probe that may predate the PR it is asking about.
-  assert.match(store, /existing\.promise\.then\(\(\) => get\(\)\.refreshPullRequest\(\{ maxAgeMs: 0 \}\)\)/)
+  // A forced read never trusts a probe that may predate the PR it is asking about,
+  // and forced callers share one follow-up rather than chaining one process each.
+  assert.match(store, /if \(!existing\.followUp\) \{/)
+  assert.match(store, /existing\.followUp = existing\.promise\.then\(\(\) => get\(\)\.refreshPullRequest\(\{ maxAgeMs: 0 \}\)\)/)
+  assert.match(store, /return existing\.followUp/)
+  // A transient failure keeps the reading the branch already had.
+  assert.match(store, /pullRequest\.status === 'unavailable' &&\s*pullRequest\.reason === 'error'/)
+  // A settled turn may have run `gh pr create` / `gh pr merge`, including in a
+  // background conversation of the same project, so that read is forced.
+  assert.match(store, /void get\(\)\.refreshPullRequest\(\{ maxAgeMs: 0 \}\)/)
+
   const chip = read('src', 'renderer', 'src', 'components', 'PullRequestChip.tsx')
-  assert.match(chip, /const settled = wasStreaming\.current && !streaming/)
-  assert.match(chip, /void refreshPullRequest\(\{ maxAgeMs: settled \? 0 : PULL_REQUEST_FRESH_MS \}\)/)
+  // A mount may bypass the reading's age; a project or branch change asks
+  // within the freshness window, and so does a settle, so it joins the probe
+  // the store's touched-tree hook already started instead of doubling it. The
+  // effect must not return while a run is live, or a mount or branch change in
+  // that run would never probe.
+  assert.match(chip, /before\.workspacePath !== workspacePath \|\| before\.branch !== branch \|\| before\.isRepo !== isRepo/)
+  assert.match(chip, /if \(before\.streaming && !streaming\) \{[\s\S]*PULL_REQUEST_FRESH_MS/)
+  assert.match(chip, /if \(before === null\) \{[\s\S]*maxAgeMs: 0/)
+  assert.doesNotMatch(chip, /if \(streaming\) return/)
   assert.match(chip, /window\.addEventListener\('focus', onFocus\)/)
   // A window that regains focus is the moment a merge made elsewhere matters;
   // it must not be answered by a reading younger than the freshness window.
   assert.match(chip, /void refreshPullRequest\(\{ maxAgeMs: 0 \}\)/)
-  // A settled turn may have run `gh pr create` / `gh pr merge`, including in a
-  // background conversation of the same project.
-  assert.match(store, /void get\(\)\.refreshPullRequest\(\{ maxAgeMs: 60_000 \}\)/)
+})
+
+test('the store joins forced probes and keeps a found reading through a transient failure', async () => {
+  const calls: { root: string; branch: string }[] = []
+  let answer: GitPullRequestReading = {
+    status: 'found',
+    readAt: Date.now(),
+    pullRequest: {
+      number: 5,
+      title: 'Kept through a failed probe',
+      state: 'open',
+      isDraft: false,
+      url: 'https://github.com/example/repo/pull/5',
+      headBranch: 'main'
+    }
+  }
+  let gate: Promise<void> | undefined
+  let openGate: (() => void) | undefined
+  Object.assign(globalThis, {
+    document: {
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
+      addEventListener() {},
+      removeEventListener() {}
+    },
+    window: {
+      pi: {
+        git: {
+          pullRequest: async (root: string, branch: string): Promise<GitPullRequestReading> => {
+            calls.push({ root, branch })
+            if (gate) await gate
+            return answer
+          }
+        }
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      location: { search: '' },
+      matchMedia: () => ({ matches: false })
+    }
+  })
+  const { useAppStore, PULL_REQUEST_FRESH_MS } = await import('../src/renderer/src/store/useAppStore')
+  const workspace = { path: 'C:/fixture/project', name: 'project' } as Workspace
+  const git = { isRepo: true, branch: 'main', root: 'C:/fixture/project', head: 'abcdef0' } as GitStatus
+  const key = pullRequestKeyOf(workspace.path, 'main')
+  useAppStore.setState({
+    workspace,
+    git,
+    pullRequest: { status: 'none', readAt: Date.now() },
+    pullRequestReadAt: Date.now(),
+    pullRequestKey: key
+  })
+
+  // A reading inside the freshness window answers a mount without a process.
+  await useAppStore.getState().refreshPullRequest({ maxAgeMs: PULL_REQUEST_FRESH_MS })
+  assert.equal(calls.length, 0)
+
+  // Two forced callers during one probe are one question and one follow-up.
+  gate = new Promise<void>((resolve) => {
+    openGate = resolve
+  })
+  const first = useAppStore.getState().refreshPullRequest({ maxAgeMs: 0 })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const second = useAppStore.getState().refreshPullRequest({ maxAgeMs: 0 })
+  const third = useAppStore.getState().refreshPullRequest({ maxAgeMs: 0 })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 1, 'a forced call started a second probe while one was in flight')
+  gate = undefined
+  openGate?.()
+  await Promise.all([first, second, third])
+  assert.equal(calls.length, 2, 'the forced callers did not share one follow-up probe')
+  assert.equal(useAppStore.getState().pullRequest?.status, 'found')
+
+  // A transient failure does not erase the pull request the branch already had.
+  answer = { status: 'unavailable', reason: 'error', error: 'The GitHub CLI timed out.', readAt: Date.now() }
+  await useAppStore.getState().refreshPullRequest({ maxAgeMs: 0 })
+  assert.equal(useAppStore.getState().pullRequest?.status, 'found')
+
+  // A durable reason (no CLI, signed out, not GitHub) still replaces it.
+  answer = { status: 'unavailable', reason: 'gh-missing', readAt: Date.now() }
+  await useAppStore.getState().refreshPullRequest({ maxAgeMs: 0 })
+  assert.equal(useAppStore.getState().pullRequest?.status, 'unavailable')
 })
 
 test('the state words are translated, and the chip has its own stylesheet hooks', () => {
@@ -256,10 +377,14 @@ test('the state words are translated, and the chip has its own stylesheet hooks'
   assert.match(css, /\.pr-chip\[data-state='closed'\] \.pr-chip__icon \{\s*color: var\(--status-danger\);/)
   assert.match(css, /\.pr-chip\[data-state='draft'\] \.pr-chip__icon \{\s*color: var\(--text-tertiary\);/)
   // A long project/branch name wraps the row instead of squeezing the state
-  // word out of the chip (measured at 880×572 and at 125% text).
+  // word out of the chip (measured at 880×572 and at 125% text). The chip's
+  // own cap lives on the row's rule, where the later `.session-bar__item`
+  // max-width cannot override it, and the state ellipsizes inside it.
   assert.match(css, /\.composer__top-selectors \{[^}]*flex-wrap: wrap;/)
-  assert.match(css, /\.composer__top-selectors \.pr-chip \{[^}]*flex: 0 0 auto;/)
-  assert.match(css, /\.pr-chip__state \{[^}]*flex: 0 0 auto;/)
+  assert.match(css, /\.composer__top-selectors \.pr-chip \{[^}]*max-width: min\(240px, 40vw\);/)
+  assert.match(css, /\.pr-chip__state \{[^}]*flex: 0 1 auto;[^}]*text-overflow: ellipsis;/)
+  // The welcome row never renders the chip; its selectors would be dead.
+  assert.doesNotMatch(css, /\.welcome__top-selectors \.pr-chip/)
   // The rail row wears the same state ink and words; the word is secondary ink
   // so it keeps 4.5:1 on the row's hover surface too.
   const panelCss = read('src', 'renderer', 'src', 'styles', 'task-panel.css')
