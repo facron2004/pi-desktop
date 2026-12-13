@@ -184,7 +184,6 @@ test('the hooks extension is launched with every Pi process', () => {
     undefined,
     undefined,
     undefined,
-    undefined,
     'swarm.mjs',
     { sideChatFile: 'side-chat.mjs' },
     'hooks.mjs'

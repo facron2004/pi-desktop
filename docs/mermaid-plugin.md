@@ -8,10 +8,10 @@
 | --- | --- | --- |
 | 渲染层 | `src/renderer/src/components/MermaidDiagram.tsx` | 把 Markdown 里的 ```mermaid 代码块渲染成 SVG；缩放、适应宽度、全屏、源码切换、复制与下载 SVG |
 | 模板层 | `src/renderer/src/lib/mermaid-templates.ts` | 13 个产品经理图表模板，解释每个模板适合什么场景，并把完整提示词插入输入框 |
-| 提示层 | `src/main/pi/mermaid.ts` | 每个 Pi 进程都会加载的轻量扩展：只在用户提到图表时追加 Mermaid 作图规范 |
+| 提示层 | `plugins/mermaid/extensions/mermaid.ts` | 随插件包安装的 Pi 扩展：只在用户提到图表时追加 Mermaid 作图规范 |
 | 插件包 | `plugins/mermaid/` | 可安装到 Pi 的完整插件：`mermaid` 工具（模板 / 校验）、`/mermaid` 命令、`mermaid-diagrams` 技能 |
 
-渲染层和提示层随 Pi Desktop 一起工作，不需要额外安装。插件包提供更完整的模板、语法校验和技能说明，适合把同一套能力带到 Pi CLI 或其他客户端。
+渲染层与模板层随 Pi Desktop 一起工作，不需要额外安装；作图规范与校验来自插件包：安装后每个 Pi 进程都会加载它，把同一套能力带到 Pi CLI 或其他客户端。
 
 ## 使用
 

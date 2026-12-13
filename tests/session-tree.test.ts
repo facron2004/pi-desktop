@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import {
   normalizeTree,
+  pathToEntry,
   pathToLeaf,
   treeStats,
   branchIds,
@@ -188,6 +189,11 @@ test('iterative traversals handle extremely deep trees without call-stack overfl
   assert.equal(rows.length, depth)
   assert.equal(rows[0].id, 'node-1')
   assert.equal(rows[rows.length - 1].id, leafId)
+  assert.deepEqual(pathToEntry(deepTree, leafId), rows.map((row) => row.id))
+  const matches = filterTree(deepTree, new Set(), 'text')
+  assert.equal(matches.rows.length, depth - 1)
+  assert.ok(matches.rows.slice(0, -1).every((row) => row.childrenOpen))
+  assert.equal(matches.rows.at(-1)?.childrenOpen, false)
 })
 
 test('normalizeTree parses raw deeply nested tree structures iteratively', () => {

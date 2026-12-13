@@ -51,9 +51,15 @@ function candidates(id: string): string[] {
     case 'gitbash':
       return [
         // Git for Windows ships its own logo as an .ico; the launcher exe
-        // reports only the generic console icon through the shell.
-        path.join(pf, 'Git', 'mingw64', 'share', 'git', 'git-for-windows.ico'),
-        path.join(pf86, 'Git', 'mingw64', 'share', 'git', 'git-for-windows.ico'),
+        // reports only the generic console icon through the shell. The
+        // environment folder is `mingw64` on the classic installer and
+        // `ucrt64`/`clang64` on MSYS2-based builds, so every layout is tried;
+        // a machine with only `ucrt64` otherwise fell back to the console icon.
+        ...[pf, pf86].flatMap((base) =>
+          ['mingw64', 'ucrt64', 'clang64', 'mingw32'].map((env) =>
+            path.join(base, 'Git', env, 'share', 'git', 'git-for-windows.ico')
+          )
+        ),
         path.join(pf, 'Git', 'git-bash.exe'),
         path.join(pf86, 'Git', 'git-bash.exe'),
         path.join(pf, 'Git', 'bin', 'bash.exe')

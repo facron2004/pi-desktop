@@ -24,7 +24,7 @@
  * then `2.`) is not yet an item.
  */
 
-import { countLines, lastLines, lineCountAfterAppend } from './log-output'
+import { lastLines, lineCountAfterAppend } from './log-output'
 
 export interface StreamingMarkdownSplit {
   /** Finished block groups, safe to parse once and memoise. */
@@ -587,7 +587,7 @@ function presentFence(stored: string, language?: string): OpenFenceTail {
 }
 
 function parseOpenFenceTailFresh(tail: string): OpenFenceCache | null {
-  if (!tail) return null
+  if (!/^ {0,3}[`~]/.test(tail)) return null
   const openerEnd = tail.indexOf('\n')
   // Without a newline the opener line itself is still growing: there is no
   // content to render yet and the info string is not final.
@@ -728,11 +728,8 @@ function fitTableRow(cells: string[], width: number): string[] {
  * line that opens another block ends the table rather than becoming a cell.
  */
 function parseOpenTableTailFresh(tail: string): OpenTableTail | null {
-  if (!tail || TABLE_INLINE_MARKUP.test(tail)) return null
-  const leading = tail.length - tail.trimStart().length
-  if (tail.slice(0, leading).trim() !== '') return null
-  const body = tail.slice(leading)
-  if (!body.startsWith('|')) return null
+  const body = tail.trimStart()
+  if (!body.startsWith('|') || TABLE_INLINE_MARKUP.test(body)) return null
   const endsWithNewline = body.endsWith('\n')
   const lines = body.split('\n')
   if (endsWithNewline) lines.pop()
@@ -878,31 +875,23 @@ function stripIndentedDelta(delta: string, atLineStart: boolean): string | null 
   return out
 }
 
-function parseOpenIndentedTailFresh(tail: string): { stored: string } | null {
-  if (!tail || tail.length < MIN_SPLIT_CHARS) return null
-  const lines = tail.split('\n')
-  const code: string[] = []
+// Validate without splitting the document or stripping lines outside the
+// visible page. A terminal newline counts once, just as in countLines.
+function indentedLineCount(tail: string): number {
+  let lines = 0
   let sawCode = false
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]
-    if (line === '') {
-      code.push('')
-      continue
-    }
-    if (line.startsWith('    ')) {
+  let start = 0
+  while (start < tail.length) {
+    if (tail[start] !== '\n') {
+      if (tail[start] !== '\t' && !tail.startsWith('    ', start)) return 0
       sawCode = true
-      code.push(line.slice(4))
-      continue
     }
-    if (line.startsWith('\t')) {
-      sawCode = true
-      code.push(line.slice(1))
-      continue
-    }
-    return null
+    lines += 1
+    const end = tail.indexOf('\n', start)
+    if (end < 0) break
+    start = end + 1
   }
-  if (!sawCode) return null
-  return { stored: code.join('\n') }
+  return sawCode ? lines : 0
 }
 
 /**
@@ -957,8 +946,8 @@ export function indentedTailPage(tail: string): { code: string; hiddenLines: num
     }
   }
   indentedPageCache = null
-  if (!parseOpenIndentedTailFresh(tail)) return null
-  const lines = countLines(tail)
+  const lines = indentedLineCount(tail)
+  if (!lines) return null
   const page = indentedPageFrom(tail, lines)
   if (!page) return null
   indentedPageCache = { tail, lines, code: page.code, hiddenLines: page.hiddenLines }

@@ -29,7 +29,6 @@ import { collectProjects, sortProjects } from './lib/projects'
 import { samePath } from './lib/path'
 import { folderPathFromDrop } from './lib/drop-path'
 import { Sidebar } from './components/Sidebar'
-import { Thread } from './components/Thread'
 import { Composer } from './components/Composer'
 import { AppToast } from './components/AppToast'
 import { UpdateResultDialog } from './components/UpdateResultDialog'
@@ -39,7 +38,6 @@ import { Welcome } from './components/Welcome'
 import { SETTINGS_PAGE_IDS, type SettingsPage } from './lib/settings-pages'
 import { AppMenuBar } from './components/AppMenuBar'
 import { TaskPanel } from './components/TaskPanel'
-import { SubagentStage } from './components/SubagentStage'
 import { ToolPanel, type ToolPanelView } from './components/ToolPanel'
 import type { LauncherShell } from './components/Launcher'
 import type { TerminalRunRequest } from './components/TerminalPanel'
@@ -70,6 +68,15 @@ import { conversationOpening } from './lib/worktree-name'
 import { lazyDoor } from './lib/lazy-door'
 import './styles/side-chat.css'
 
+// A new draft only needs Welcome. Load transcript code when a conversation opens.
+const Thread = lazyDoor(
+  () => import('./components/Thread').then((m) => ({ default: m.Thread })),
+  <FeatureLoading />
+)
+const SubagentStage = lazyDoor(
+  () => import('./components/SubagentStage').then((m) => ({ default: m.SubagentStage })),
+  <FeatureLoading />
+)
 const InspectorPanel = lazyDoor(
   () => import('./components/InspectorPanel').then((m) => ({ default: m.InspectorPanel })),
   <FeatureLoading />
@@ -1468,6 +1475,18 @@ export default function App() {
     const onRenameSession = () => startRename()
     window.addEventListener('pi:rename-session', onRenameSession)
     // The command palette and the thread can ask for one tool of the panel.
+    // Browser Use's in-app target: the main process asks for the Browser page
+    // and hands it the URL the harness is about to work on. This is the same
+    // door the reader's "open in app" links take, so the page's address bar,
+    // history and zoom all follow the agent's navigation.
+    const offOpenBrowserPanel =
+      window.pi?.browserUse?.onOpenPanel?.(({ url }) => {
+        setDeskPage(null)
+        browserSeqRef.current += 1
+        setBrowserUrl({ url, seq: browserSeqRef.current })
+        handlePanelViewChange('browser')
+        setChangesOpen(true)
+      }) ?? (() => {})
     const onOpenInspector = (event: Event) => {
       const request = (event as CustomEvent<InspectorRequest>).detail
       // A desk page owns the content row; opening a conversation tool has to
@@ -1563,6 +1582,7 @@ export default function App() {
       window.removeEventListener('pi:show-shortcuts', onShowShortcuts)
       window.removeEventListener('pi:rename-session', onRenameSession)
       window.removeEventListener('pi:open-inspector', onOpenInspector)
+      offOpenBrowserPanel()
       window.removeEventListener(OPEN_SIDE_CHAT_EVENT, onOpenSideChat)
       window.removeEventListener('pi:toggle-terminal', onToggleTerminal)
       window.removeEventListener('pi:terminal-run', onTerminalRun)

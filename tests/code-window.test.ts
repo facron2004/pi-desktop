@@ -1,9 +1,36 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { CODE_LINE_PAGE, codeLineLimit } from '../src/renderer/src/lib/code-window'
+import { CODE_LINE_PAGE, codeLineLimit, updateLineSelection, viewerLineCount } from '../src/renderer/src/lib/code-window'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { splitPathForDisplay } from '../src/renderer/src/lib/path'
+
+test('moving a selection changes only its edges unless the rendered lines were replaced', () => {
+  const changes: string[] = []
+  const page = () => Array.from({ length: 1000 }, (_, i) => ({
+    setAttribute: () => changes.push('+' + i),
+    removeAttribute: () => changes.push('-' + i)
+  } as unknown as HTMLElement))
+  const lines = page()
+  const before = { lines, start: 1, end: 999 }
+  const after = { lines, start: 0, end: 998 }
+  updateLineSelection(before, after)
+  updateLineSelection(after, after)
+  assert.deepEqual(changes.splice(0), ['-998', '+0'])
+  const one = { lines, start: 2, end: 3 }
+  const other = { lines, start: 5, end: 6 }
+  updateLineSelection(null, one)
+  updateLineSelection(one, other)
+  updateLineSelection(other, { ...other, lines: page() })
+  assert.deepEqual(changes, ['+2', '-2', '+5', '-5', '+5'])
+})
+
+test('viewer navigation counts trailing empty lines and treats CRLF as one break', () => {
+  assert.equal(viewerLineCount(''), 0)
+  assert.equal(viewerLineCount('one'), 1)
+  assert.equal(viewerLineCount('a\r\n\r\nb\n'), 4)
+  assert.equal(viewerLineCount('x\n'.repeat(200_000)), 200_001)
+})
 
 test('a short file is mounted whole', () => {
   assert.equal(codeLineLimit(12), 12)

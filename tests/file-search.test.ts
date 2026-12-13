@@ -45,6 +45,63 @@ async function query(root: string, needle: string, limit = 12) {
   return { value, walks: after.walks - before.walks, reused: after.reused - before.reused }
 }
 
+test('cold walks keep exact disk names and normalize only search paths', async () => {
+  const { root, cleanup } = fixture()
+  try {
+    const folder = path.join(root, 'Mixed Case', '中文.Σ')
+    mkdirSync(folder, { recursive: true })
+    const target = path.join(folder, 'App.TSX')
+    writeFileSync(target, 'test')
+    const seen = new Map<string, string>()
+    await walkProjectFiles(root + path.sep, file => {
+      seen.set(file.full, file.relative)
+      return true
+    })
+    assert.equal(seen.size, 5)
+    assert.equal(seen.get(target), path.relative(root, target).replace(/\\/g, '/').toLowerCase())
+    assert.equal(seen.get(path.join(root, 'README.md')), 'readme.md')
+    writeFileSync(path.join(folder, 'other.ts'), '')
+    const stopped = await walkProjectFiles(folder, async () => false, { keep: true })
+    assert.equal(stopped.entries, 1)
+    assert.equal(stopped.truncated, true)
+  } finally {
+    cleanup()
+  }
+})
+
+test('idle walks expire without another query and replacement walks get their full lifetime', async t => {
+  const { root, cleanup } = fixture()
+  invalidateFileSearchWalk()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await walkProjectFiles(root, () => true, { keep: true })
+    t.mock.timers.tick(10_000)
+    await walkProjectFiles(root, () => true, { keep: true })
+    t.mock.timers.tick(5_000)
+    assert.equal(getFileSearchStats().cachedEntries, 4)
+    t.mock.timers.tick(10_000)
+    assert.equal(getFileSearchStats().cachedEntries, 0)
+    assert.equal((await query(root, 'app')).walks, 1)
+  } finally {
+    invalidateFileSearchWalk()
+    cleanup()
+  }
+})
+
+test('a walk invalidated before completion cannot restore stale paths', async () => {
+  const { root, cleanup } = fixture()
+  invalidateFileSearchWalk()
+  try {
+    const pending = walkProjectFiles(root, () => true, { keep: true })
+    invalidateFileSearchWalk()
+    assert.equal((await pending).complete, true)
+    assert.equal(getFileSearchStats().cachedEntries, 0)
+  } finally {
+    invalidateFileSearchWalk()
+    cleanup()
+  }
+})
+
 test('one walk answers the next queries in memory, and a forgotten walk walks again', async () => {
   const { root, cleanup } = fixture()
   try {
@@ -88,6 +145,40 @@ test('one walk answers the next queries in memory, and a forgotten walk walks ag
     const again = await query(root, 'README')
     assert.equal(again.walks, 1, 'a query after forgetting the walk did not walk')
     assert.deepEqual(again.value.entries.map((entry) => path.basename(entry.path)), ['README.md'])
+  } finally {
+    invalidateFileSearchWalk()
+    cleanup()
+  }
+})
+
+test('the picker keeps the full walk but stops sizing a superseded page', async () => {
+  const { root, cleanup } = fixture()
+  try {
+    invalidateFileSearchWalk()
+    for (let i = 0; i < 40; i++) writeFileSync(path.join(root, 'extra-' + i + '.txt'), 'hello')
+    const cold = await query(root, '', 12)
+    assert.equal(cold.value.truncated, true)
+    assert.equal(getFileSearchStats().cachedEntries, 44)
+    const warm = await query(root, '', 12)
+    assert.deepEqual(warm.value, cold.value)
+    const exact = await query(root, 'extra-', 40)
+    assert.equal(exact.value.truncated, false)
+    assert.equal(exact.value.entries.length, 40)
+    assert.ok(exact.value.entries.every((entry) => entry.size === 5))
+
+    let cancelled = false
+    const pending = searchWorkspaceFiles(root, 'extra-', { limit: 40, superseded: () => cancelled })
+    cancelled = true
+    assert.deepEqual(await pending, { entries: [], truncated: false })
+
+    const seen: string[] = []
+    const stopped = await walkProjectFiles(root, async (file) => {
+      await Promise.resolve()
+      seen.push(file.name)
+      return seen.length < 2
+    }, { preferKept: true })
+    assert.equal(stopped.entries, 2)
+    assert.equal(stopped.complete, false)
   } finally {
     invalidateFileSearchWalk()
     cleanup()

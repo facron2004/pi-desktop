@@ -16,7 +16,7 @@ import { translate } from '../src/renderer/src/lib/i18n'
  */
 
 /** Text that is deliberately identical in both languages. */
-const SAME_IN_BOTH = new Set(['MCP', 'Pi CLI', 'tok/s', '简体中文'])
+const SAME_IN_BOTH = new Set(['MCP', 'CLI', 'Pi CLI', 'tok/s', '简体中文'])
 
 // The suite is bundled into a temp folder before it runs, so the repository is
 // found through the process cwd (tests/run.mjs runs it from the project root),
@@ -144,6 +144,7 @@ const MAIN_DOORS = [
   'mcp.ts',
   'terminal.ts',
   'marketplace.ts',
+  'npm-catalog.ts',
   'app-updates.ts',
   'image-generation.ts',
   'providers/network.ts',

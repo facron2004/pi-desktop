@@ -346,7 +346,7 @@
   background: var(--bg-hover);
 }
 
-.appearance-select-pill span {
+.appearance-select-pill__label {
   max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -359,9 +359,8 @@
   margin-left: 2px;
 }
 
-/* A preset's canvas with its accent sitting on it. The pill and every menu row
-   draw the same 14px tile, so the colour that will be painted is always the
-   label's neighbour — two presets can no longer look alike behind two names. */
+/* The accent menu's chip: one flat colour, so the whole tile is the colour
+   itself. */
 .appearance-swatch {
   position: relative;
   flex: 0 0 auto;
@@ -373,23 +372,26 @@
   overflow: hidden;
 }
 
-.appearance-swatch__dot {
-  position: absolute;
-  inset: 3px;
-  border-radius: 2px;
-}
-
-/* An accent is one flat colour, so it has no canvas to show — the whole tile
-   is the colour itself. */
 .appearance-swatch--solid {
   border-color: var(--border-strong);
 }
 
-/* "Custom" before anything has been picked: it has no colours of its own yet,
-   so it wears an empty slot rather than repeating "Default"'s swatch. */
-.appearance-swatch--empty {
-  background: transparent;
-  border-style: dashed;
+/* A theme's own mark, in the theme's accent. One slot width for every row, so
+   the labels all start on the same column. */
+.appearance-brand {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+/* `.popover__item svg` dims icons to quiet ink; a brand mark is the row's
+   colour, so it keeps its full strength. */
+.appearance-menu .appearance-brand svg {
+  flex-shrink: 0;
+  opacity: 1;
 }
 
 .appearance-menu__list {
@@ -663,12 +665,120 @@
   flex: 0 0 auto;
 }
 
-/* Footer Links */
-.appearance-footer {
+/* The Advanced block: its head is the disclosure and the reset door at once,
+   so the section needs no footer of its own. */
+.appearance-advanced {
+  margin-top: var(--sp-6);
+}
+
+.appearance-advanced__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 2px 4px;
+  gap: var(--sp-3);
+  padding: 0 var(--sp-1);
+}
+
+.appearance-advanced__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-body);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.appearance-advanced__toggle:hover {
+  color: var(--text-primary);
+}
+
+.appearance-advanced__toggle svg {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+/* The expanded rows sit on the page's own card, one hairline apart: the title
+   is the row's sentence, the line under it says what changes, and the control
+   keeps one line at the right. */
+.appearance-advanced__card {
+  margin-top: var(--sp-3);
+}
+
+.appearance-advanced__card .settings-item-row {
+  min-height: 58px;
+  padding: var(--sp-3) var(--sp-5);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.appearance-advanced__card .settings-item-row:last-child {
+  border-bottom: none;
+}
+
+.appearance-advanced__card .settings-item-row__title {
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-body);
+}
+
+.appearance-advanced__card .settings-item-row__desc {
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+/* A size is typed as pixels, so the field carries its unit beside the box —
+   the reading the reference uses, not a four-step scale. */
+.appearance-size-field {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.appearance-size-field input {
+  width: 64px;
+  height: 28px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised, #ffffff);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.appearance-size-field input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.appearance-size-field input:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* A settings field is not a stepper: the arrows are kept for the keyboard,
+   not painted over the number. */
+.appearance-size-field input::-webkit-inner-spin-button,
+.appearance-size-field input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.appearance-size-field__unit {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
 }
 
 .appearance-text-btn {
@@ -691,17 +801,6 @@
 
 .appearance-text-btn--reset:hover {
   color: var(--accent, #d97757);
-}
-
-/* Collapsible Advanced Section */
-.appearance-advanced {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 14px;
-  border-top: 1px dashed var(--border-soft);
-  margin-top: 10px;
-  animation: pop var(--dur-fast) var(--ease);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1102,6 +1201,74 @@
   font-size: var(--text-2xs);
   border-radius: var(--r-xs);
   font-weight: 500;
+}
+
+/* The Pi CLI path is chosen, not typed: one selector wearing a folder mark,
+   the path it holds, and the picker's own verb. A press anywhere on it opens
+   the native dialog, so there is no field to blur and no Browse button to aim
+   at. */
+.settings-path-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 60%;
+}
+
+.settings-path-select__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 300px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised, #ffffff);
+  color: var(--text-primary);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.settings-path-select__trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.settings-path-select__trigger:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.settings-path-select__trigger svg {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.settings-path-select__value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  text-align: left;
+}
+
+.settings-path-select__value[data-empty] {
+  font-family: inherit;
+  color: var(--text-faint);
+}
+
+.settings-path-select__action {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
 }
 
 /* Import theme: the pasted JSON is the point of the dialog, so it gets the

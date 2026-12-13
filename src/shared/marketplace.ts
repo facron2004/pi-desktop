@@ -1,15 +1,94 @@
 /**
  * Marketplace domain types.
  *
- * An entry is one package published to Pi's official catalog (`pi.dev/packages`).
- * The catalog lists packages published to npm; older snapshots could also come
+ * An entry is one package published to Pi's official catalog: the packages
+ * tagged `pi-package` on npm, which `pi.dev/packages` displays. The desk page
+ * reads an npm-derived index of that keyword; older snapshots could also come
  * from a GitHub topic search, so the source is explicit on the snapshot.
  */
 export type MarketplaceKind = 'plugin' | 'skill' | 'theme' | 'prompt'
 
 export type MarketplaceSort = 'downloads' | 'stars' | 'updated' | 'name'
 
-export type MarketplaceEntrySource = 'pi' | 'github'
+/** `local` is a package this build ships in `plugins/`, not a catalog entry. */
+export type MarketplaceEntrySource = 'pi' | 'github' | 'local'
+
+/**
+ * How an installed package is finished: a credential the CLI owns, or an MCP
+ * server the app registers with Pi.
+ *
+ * The manifest that ships with the app declares it; the renderer never invents
+ * a command. An API key is written to the child's stdin and never into the
+ * settings file or a command line.
+ */
+export interface MarketplaceApiKeySetup {
+  kind: 'api-key'
+  /** CLI executable, e.g. `hithink-finance`. */
+  command: string
+  /** Arguments that report whether a key is saved. */
+  statusArgs?: string[]
+  /** Arguments that read the key from stdin and save it. */
+  loginArgs?: string[]
+  /** What the field asks for, e.g. `iFinD API Key`. */
+  keyLabel?: string
+  /** Where the reader gets a key, shown as a sentence. */
+  hint?: string
+  /** An https page that issues keys. */
+  hintUrl?: string
+}
+
+export interface MarketplaceMcpSetup {
+  kind: 'mcp'
+  server: {
+    /** Server name in `mcp.json`; Pi prefixes its tools with `mcp__<name>__`. */
+    name: string
+    command: string
+    args: string[]
+    env?: Record<string, string>
+    description?: string
+  }
+  /** What the first use needs, e.g. a QR login. */
+  note?: string
+}
+
+export type MarketplaceSetup = MarketplaceApiKeySetup | MarketplaceMcpSetup
+
+/**
+ * The command-line tool a local package drives.
+ *
+ * A package that wraps a CLI (同花顺's `hithink-finance`, 抖音's
+ * `douyin-open-cli`, 小红书's `xhs`) declares it in its `pi` manifest. The
+ * shelf shows such a package under Plugins, and the details sheet names the
+ * command; the app never runs it — the reader installs and signs in with the
+ * package's own instructions.
+ */
+export interface MarketplaceLocalCli {
+  /** Executable on PATH, e.g. `douyin-open-cli`. */
+  command: string
+  /** How the reader installs it. */
+  install?: string
+  /** How the reader signs in. */
+  login?: string
+  /** How the reader checks the login. */
+  status?: string
+}
+
+export interface MarketplaceSetupStatus {
+  kind: MarketplaceSetup['kind']
+  configured: boolean
+  /** A short reading for the sheet, e.g. the profile or server name. */
+  detail?: string
+}
+
+export interface MarketplaceSetupResult {
+  ok: boolean
+  configured: boolean
+  output: string
+}
+
+export interface MarketplaceSetupInput {
+  apiKey?: string
+}
 
 export interface MarketplaceEntry {
   /** The npm package name, unique inside a snapshot. */
@@ -51,8 +130,73 @@ export interface MarketplaceEntry {
   downloads?: number
   /** npm scope/author shown on the card. */
   author?: string
+  /**
+   * The package's own mark, as a data URL.
+   *
+   * Only a local package carries one: its folder ships the image, and the main
+   * process hands it over bounded. Catalog cards use the GitHub owner's avatar.
+   */
+  icon?: string
   /** Pi's own resource type (`extension`, `skill`, `theme`, `prompt`, `package`). */
   packageType?: string
+  /**
+   * What a local package declares in its `pi` manifest.
+   *
+   * A catalog entry's "what's inside" comes from npm; a package this build
+   * ships has no registry document, so the scan reads the declarations — and a
+   * skills folder is expanded to the names it holds — from the folder itself.
+   */
+  declares?: {
+    extensions: string[]
+    skills: string[]
+  }
+  /** A local package's README, bounded; the details sheet draws a preview. */
+  readme?: string
+  /** How the package is finished after install; only a local package has one. */
+  setup?: MarketplaceSetup
+  /** The CLI a local package drives; only a local package has one. */
+  cli?: MarketplaceLocalCli
+  /**
+   * The published version the catalog links, when its card names one.
+   *
+   * It is read from the card's own report link and needs no second request;
+   * the details sheet may replace it with npm's `latest` version.
+   */
+  version?: string
+}
+
+/**
+ * What npm publishes about one package, beyond the catalog's card.
+ *
+ * The catalog lists a package's name, author and monthly downloads; the rest —
+ * the version actually published, the licence, what the `pi` manifest declares,
+ * the README — lives in npm's registry. This is the bounded reading the details
+ * sheet paints, fetched once per package and cached on disk.
+ */
+export interface MarketplacePackageDetails {
+  /** The npm package the details describe. */
+  package: string
+  version: string | null
+  description: string | null
+  license: string | null
+  /** Project homepage, when the manifest names one. */
+  homepage: string | null
+  /** Normalised https URL of the source repository. */
+  repository: string | null
+  /** The package's page on npmjs.com. */
+  npmUrl: string
+  keywords: string[]
+  author: string | null
+  maintainers: string[]
+  /** The Node engine range the package declares, e.g. `>=22.19.0`. */
+  engines: string | null
+  /** Downloads in the last seven days, from npm's own counter. */
+  weeklyDownloads: number | null
+  /** README of the latest version, bounded. Markdown; the sheet draws a preview. */
+  readme: string | null
+  /** Entries declared by the package's `pi` manifest. */
+  skills: string[]
+  extensions: string[]
 }
 
 export interface MarketplaceSnapshot {
@@ -64,6 +208,19 @@ export interface MarketplaceSnapshot {
   live?: boolean
   /** Everything the catalog matches, not only the page in `entries`. */
   total?: number
+}
+
+/**
+ * npm's own package-name alphabet, optionally behind one `@scope/`.
+ *
+ * One rule for every door a name can arrive through — an install request, a
+ * settings entry and a catalog index — so a name that cannot be installed is
+ * rejected before it becomes part of `pi install`'s argv.
+ */
+const NPM_PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+
+export function isValidNpmPackageName(name: string): boolean {
+  return Boolean(name) && name.length <= 214 && NPM_PACKAGE_NAME.test(name)
 }
 
 /**
@@ -230,7 +387,26 @@ export function filterMarketplaceEntries(
  * many entries carry them.
  */
 export function marketplaceCategories(entries: MarketplaceEntry[], kind: MarketplaceKind): string[] {
-  const preferred = ['全部', '效率', '上下文', '多代理', 'MCP', '模型', '界面', '安全', '开发', '研究', '其他']
+  const preferred = [
+    '全部',
+    // The local shelf's categories lead: these are the packages a reader can
+    // install from this build before the community catalog.
+    'finance',
+    'office',
+    'social',
+    'productivity',
+    'dev',
+    '效率',
+    '上下文',
+    '多代理',
+    'MCP',
+    '模型',
+    '界面',
+    '安全',
+    '开发',
+    '研究',
+    '其他'
+  ]
   const counts = new Map<string, number>()
   for (const entry of entries) {
     if (entry.kind !== kind || !entry.category) continue
@@ -252,16 +428,22 @@ export function formatStarCount(stars: number): string {
   return String(stars)
 }
 
-/** Monthly downloads as the catalog states them: 3.3M/mo, 173.7k/mo. */
-export function formatDownloads(downloads: number): string {
+/**
+ * Download counts as the catalog states them: 3.3M/mo, 173.7k/mo.
+ *
+ * The details sheet also reads npm's weekly counter, and the unit is part of
+ * the reading — `174k/wk` and `174k/mo` are different facts about a package.
+ */
+export function formatDownloads(downloads: number, period: 'month' | 'week' = 'month'): string {
+  const unit = period === 'week' ? '/wk' : '/mo'
   if (!Number.isFinite(downloads) || downloads <= 0) return '—'
   if (downloads >= 1_000_000) {
     const value = downloads / 1_000_000
-    return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)}M/mo`
+    return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)}M${unit}`
   }
   if (downloads >= 1_000) {
     const value = downloads / 1_000
-    return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)}k/mo`
+    return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)}k${unit}`
   }
-  return `${downloads}/mo`
+  return `${downloads}${unit}`
 }

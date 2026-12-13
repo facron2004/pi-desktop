@@ -158,13 +158,80 @@ const evalScript = `(async () => {
     domNodes: remountThread ? remountThread.querySelectorAll('*').length : 0
   }
 
+  const heapMb = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1024 / 1024) : null
+  // An empty patch notifies subscribers without changing a selected field.
+  // Report this separately from the cost of rendering a streamed delta.
+  await wait(250)
+  const notifyMs = Array.from({ length: 9 }, () => {
+    const start = performance.now()
+    for (let i = 0; i < 100; i++) store.setState({})
+    return (performance.now() - start) / 100
+  }).sort((a, b) => a - b)[4]
+  const originalLanguage = store.getState().settings.language
+  const setLanguage = (language) =>
+    store.setState((state) => ({ settings: { ...state.settings, language } }))
+  const copyLabel = () => document.querySelector('.assistant__copy')?.getAttribute('aria-label')
+  const labels = []
+  try {
+    for (const language of ['en', 'zh-CN', 'en']) {
+      const previous = copyLabel()
+      const changed = (store.getState().settings.language ?? 'en') !== language
+      setLanguage(language)
+      if (changed) await until(() => copyLabel() && copyLabel() !== previous, 3000)
+      labels.push(copyLabel())
+    }
+  } finally {
+    setLanguage(originalLanguage)
+  }
+
+  // Exercise the deferred Markdown assembly after timing, without touching the OS clipboard.
+  let copied = ''
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text) => { copied = text } }
+  })
+  try {
+    remountThread?.querySelector('.assistant__copy')?.click()
+  } finally {
+    delete navigator.clipboard
+  }
+
+  // Feed the renderer a replacement snapshot with the same row count and
+  // last row. An append-only cache must not retain the previous first cell.
+  const originalItems = store.getState().items
+  const last = originalItems.findLastIndex((item) => item.kind === 'assistant')
+  const setTable = (first) => {
+    const items = originalItems.slice()
+    const text = ['| A | B |', '| --- | ---: |', '| ' + first + ' | 1 |', '| end | 2 |', ''].join('\\n')
+    items[last] = { ...items[last], streaming: true, blocks: [{ type: 'text', text }] }
+    store.setState({ items })
+  }
+  const firstCell = () => {
+    const table = document.querySelector('.thread .assistant__text table')
+    return table?.rows.length === 3 && table.rows[2].cells[1]?.textContent === '2'
+      ? table.rows[1].cells[0].textContent : null
+  }
+  const tableCells = []
+  try {
+    for (const value of ['item0', 'other']) {
+      setTable(value)
+      await until(() => firstCell() === value, 5000)
+      tableCells.push(firstCell())
+    }
+  } finally {
+    store.setState({ items: originalItems })
+  }
   return {
+    tableCells,
+    copied,
+    labels,
+    notifyMs,
     initial,
     hydrate: { messages: hydration.messages.length, truncated: hydration.historyTruncated, ms: hydrateMs },
     expanded,
     remount,
     scrollMs,
-    heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1024 / 1024) : null
+    heapMb
   }
 })()`
 
@@ -205,6 +272,15 @@ try {
   }
   console.log(readings ? JSON.stringify(readings, null, 2) : 'no eval result:\n' + output.slice(-2000))
   assert.ok(readings, 'the measurement did not run')
+  assert.deepEqual(readings.tableCells, ['item0', 'other'], 'streamed table retained stale cells')
+  assert.ok(readings.labels.every(Boolean), 'the remounted answer needs a copy label')
+  assert.notEqual(readings.labels[0], readings.labels[1], 'the language switch must reach historical rows')
+  assert.equal(readings.labels[0], readings.labels[2], 'switching back must restore the original label')
+  assert.equal(
+    readings.copied,
+    'Answer 0: module 0 exports `name` and `run`, and the file is small enough to read whole.',
+    'copying a remounted answer must preserve Markdown and exclude process commentary'
+  )
   // The first view folds the history, so it may not render the whole
   // conversation: that fold is what keeps opening a long conversation cheap.
   assert.ok(

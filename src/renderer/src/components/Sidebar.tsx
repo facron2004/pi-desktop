@@ -27,13 +27,14 @@ import {
   Trash2,
   X
 } from 'lucide-react'
+import { RunningMark } from './RunningMark'
 import { useAppStore } from '../store/useAppStore'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useNow } from '../hooks/useNow'
 import { lazyDoor } from '../lib/lazy-door'
 import { archiveSessionKey } from '@shared/session-archive'
 import { isSideSessionKey, MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
-import type { ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
+import type { ProgressAnimation, ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
 import { formatBytes, formatDateTime, formatRelativeTime, formatSessionTimestamp } from '../lib/format'
 import { normalisePathKey, samePath } from '../lib/path'
 import { withChordHint } from '../lib/shortcuts'
@@ -303,6 +304,7 @@ export const Sidebar = memo(function Sidebar({
   const sidebarArchiveFilter = useAppStore((state) => state.settings.sidebarArchiveFilter ?? 'hidden')
   const pinnedSessionsSetting = useAppStore((state) => state.settings.pinnedSessions)
   const language = useAppStore((state) => state.settings.language ?? 'en')
+  const progressAnimation = useAppStore((state) => state.settings.progressAnimation)
   // Both readings live in the shared module, so a folded-away sidebar, a
   // restarted app and the settings page all describe the same release. The
   // initial value is read from the module, not assumed empty: the startup
@@ -851,11 +853,12 @@ export const Sidebar = memo(function Sidebar({
     const next: Project<ConversationRow>[] = []
     for (const key of orderOverride) {
       const project = byKey.get(key)
-      if (project) next.push(project)
+      if (project) {
+        next.push(project)
+        byKey.delete(key)
+      }
     }
-    for (const project of ordered) {
-      if (!next.some((item) => samePath(item.path, project.path))) next.push(project)
-    }
+    for (const project of byKey.values()) next.push(project)
     return next
   }, [ordered, orderOverride])
   // Pointer handlers live for the duration of a drag; they must read the list
@@ -879,8 +882,9 @@ export const Sidebar = memo(function Sidebar({
   // beneath its project, even when another project is active.
   const groups = useMemo(
     () => shown
-      .map((project) => ({
+      .map((project, projectIndex) => ({
         project,
+        projectIndex,
         sessions: project.sessions.filter((session) => !pinned.has(session.file))
       }))
       .filter((group) => !needle || group.sessions.length > 0),
@@ -989,8 +993,11 @@ export const Sidebar = memo(function Sidebar({
         })
       }
     }
+    const included = new Set(rebuilt.map((entry) => entry.id))
     for (const item of current) {
-      if (!rebuilt.some((entry) => entry.id === item.id)) rebuilt.push(item)
+      if (included.has(item.id)) continue
+      included.add(item.id)
+      rebuilt.push(item)
     }
     await updateSettings({
       workspaces: rebuilt,
@@ -1361,6 +1368,7 @@ export const Sidebar = memo(function Sidebar({
     items.map((session) => (
       <SessionRowItem
         key={session.file}
+        progressAnimation={progressAnimation}
         session={session}
         active={session.file === (activeSessionFile ?? draftId)}
         pinned={pinned.has(session.file)}
@@ -1896,12 +1904,11 @@ export const Sidebar = memo(function Sidebar({
                   aria-hidden="true"
                 />
               ) : null}
-              {groups.map(({ project, sessions: projectSessions }) => {
+              {groups.map(({ project, projectIndex, sessions: projectSessions }) => {
                 const projectId = project.id
                 const removing = removingPaths.has(project.path)
                 const pendingSwitch =
                   pendingProject?.path != null && samePath(pendingProject.path, project.path)
-                const projectIndex = shown.findIndex((item) => samePath(item.path, project.path))
                 const active = Boolean(workspace && samePath(workspace.path, project.path))
                 const expanded = Boolean(needle) || !collapsedProjects.has(project.path)
                 const expandedLimit = expandedLimits[project.path] ?? SESSION_PREVIEW_LIMIT
@@ -2129,9 +2136,13 @@ export const Sidebar = memo(function Sidebar({
                             }
                           >
                             {/* The project's summary wears the same failure
-                                drawing as the conversation and its banner. */}
+                                drawing as the conversation and its banner;
+                                a folded running folder uses the same running
+                                mark as its conversation rows. */}
                             {projectRowIndicator === 'error' ? (
                               <CircleAlert size={12} aria-hidden="true" />
+                            ) : projectRowIndicator === 'running' ? (
+                              <RunningMark variant={progressAnimation === 'matrix' ? 'matrix' : 'dots'} />
                             ) : null}
                           </span>
                         ) : null}
@@ -2836,6 +2847,7 @@ export const Sidebar = memo(function Sidebar({
 })
 
 interface SessionRowProps {
+  progressAnimation?: ProgressAnimation
   session: ConversationRow
   active: boolean
   running: boolean
@@ -2865,6 +2877,7 @@ interface SessionRowProps {
 }
 
 const SessionRow = memo(function SessionRow({
+  progressAnimation,
   session,
   active,
   running,
@@ -2983,7 +2996,7 @@ const SessionRow = memo(function SessionRow({
               role="status"
               aria-label={t(deleting ? 'Deleting…' : stopping ? 'Stopping…' : 'running')}
             >
-              <Loader2 size={12} strokeWidth={1.5} className="spin" />
+              <RunningMark variant={progressAnimation === 'matrix' ? 'matrix' : 'dots'} />
             </span>
           ) : mark === 'alert' ? (
             <span className="session-item__alert" role="status" aria-label={t('The last run failed')}>
@@ -3136,6 +3149,7 @@ const SessionRow = memo(function SessionRow({
 })
 
 const SessionRowItem = memo(function SessionRowItem({
+  progressAnimation,
   session,
   active,
   pinned,
@@ -3184,6 +3198,7 @@ const SessionRowItem = memo(function SessionRowItem({
 
   return (
     <SessionRow
+      progressAnimation={progressAnimation}
       session={session}
       active={active}
       running={isStreaming}
@@ -3215,6 +3230,7 @@ const SearchResultIndicator = memo(function SearchResultIndicator({
   sessionKey: string
 }) {
   const t = useT()
+  const progressAnimation = useAppStore((state) => state.settings.progressAnimation)
   const indicator = useAppStore(
     useCallback(
       (state) => {
@@ -3242,7 +3258,7 @@ const SearchResultIndicator = memo(function SearchResultIndicator({
   if (indicator === 'running') {
     return (
       <span className="search-dialog__status" role="status" aria-label={t('Running')}>
-        <Loader2 size={12} strokeWidth={1.6} className="spin" aria-hidden="true" />
+        <RunningMark variant={progressAnimation === 'matrix' ? 'matrix' : 'dots'} columns={2} />
       </span>
     )
   }

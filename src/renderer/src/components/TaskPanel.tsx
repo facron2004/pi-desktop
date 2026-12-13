@@ -287,6 +287,9 @@ const DeliverableRow = memo(function DeliverableRow({
   )
 })
 
+/** A step's rank cycles through this many hues (`--plan-step-*` in tokens). */
+const PLAN_RANK_HUES = 6
+
 /**
  * The plan renders from its own deferred view so streaming text does not
  * invalidate the Git, command, subagent or deliverable sections.
@@ -316,6 +319,7 @@ const TaskProgressSection = memo(function TaskProgressSection() {
             <li
               key={`${index}-${entry.text}`}
               className="task-panel__check"
+              data-rank={(index % PLAN_RANK_HUES) + 1}
               data-done={entry.done || undefined}
               data-active={(running && entry.active) || undefined}
             >

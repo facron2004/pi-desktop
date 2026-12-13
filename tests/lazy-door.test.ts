@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { isChunkLoadFailure } from '../src/renderer/src/lib/lazy-door'
 
 /**
  * Wave 12: a door's own loader is not a suspense round-trip.
@@ -26,6 +27,31 @@ test('the door starts its loader itself and re-renders when it lands', () => {
   assert.match(source, /createElement\(loaded/, 'the loaded component is never rendered')
   assert.match(source, /if \(failure\) throw failure/, 'a failed chunk has no path to the error boundary')
   assert.match(source, /started = true/, 'the loader can start twice')
+})
+
+test('a chunk removed by a rebuild offers a reload, not a dead Retry', () => {
+  assert.equal(
+    isChunkLoadFailure(
+      new Error('Failed to fetch dynamically imported module: file:///app/assets/InspectorPanel-old.js')
+    ),
+    true
+  )
+  assert.equal(isChunkLoadFailure(new Error('Loading chunk 42 failed.')), true)
+  assert.equal(isChunkLoadFailure(new Error('Importing a module script failed.')), true)
+  assert.equal(isChunkLoadFailure(new Error('Cannot read properties of undefined')), false)
+  assert.equal(isChunkLoadFailure('ERR_FILE_NOT_FOUND'), true)
+
+  const source = read('src/renderer/src/lib/lazy-door.tsx')
+  assert.match(source, /doorReload/)
+  assert.match(source, /window\.location\.reload\(\)/)
+  // A failed import must keep its listeners so the boundary's Retry can start
+  // the loader again; clearing them made the failure permanent.
+  assert.match(source, /let failure: RecoverableFailure \| null = null/)
+  assert.match(source, /for \(const listener of listeners\) listener\(\)\n\s{6}\}\)/)
+
+  const boundary = read('src/renderer/src/components/ErrorBoundary.tsx')
+  assert.match(boundary, /doorRetry/)
+  assert.match(boundary, /t\(reloadWindow \? 'Reload the window' : 'Retry'\)/)
 })
 
 test('every lazy surface goes through the door, not React.lazy', () => {

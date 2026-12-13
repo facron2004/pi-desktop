@@ -179,8 +179,11 @@ const rules = [
       // machine, against 17 ms when only the live tail is parsed. The split is
       // the parser, not the renderer — the phone keeps its own markdown.
       // The call, not the name: an unused import would be a different
-      // mistake, and the renderer has to actually split.
-      if (!text.includes('splitStreamingMarkdown(')) {
+      // mistake, and the renderer has to actually split. The phone may call
+      // the splitter directly or through the shared `useStreamingMarkdown`
+      // hook (which splits through the same parser); a hand-rolled whole-text
+      // render names neither.
+      if (!text.includes('splitStreamingMarkdown(') && !text.includes('useStreamingMarkdown(')) {
         report(
           file,
           0,

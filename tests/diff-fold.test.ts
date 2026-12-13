@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import { buildSplitDiff, splitDiffPage } from '../src/renderer/src/lib/diff-split'
 import {
   buildDiff,
   buildWorkingTreeDiff,
@@ -9,6 +10,26 @@ import {
   foldDiff,
   type DiffRow
 } from '../src/renderer/src/lib/diff-fold'
+
+test('split pages pair long changes before clipping and count hidden rows across blocks', () => {
+  const removed = Array.from({ length: 500 }, (_, i): DiffRow =>
+    ({ kind: 'del', oldLine: i + 1, newLine: null, text: 'old ' + i }))
+  const added = Array.from({ length: 402 }, (_, i): DiffRow =>
+    ({ kind: 'add', oldLine: null, newLine: i + 1, text: 'new ' + i }))
+  const gap: DiffRow = { kind: 'gap', key: 'g', hidden: removed, oldLine: null, newLine: null, text: '' }
+  const blocks = [[...removed, ...added], [gap, ...added]]
+  const first = splitDiffPage(blocks, 400)
+  assert.equal(first.visible.length, 1)
+  assert.equal(first.visible[0].length, 400)
+  assert.equal(first.visible[0][399].right?.text, 'new 399')
+  assert.equal(first.hiddenRows, 503)
+  const next = splitDiffPage(blocks, 502)
+  assert.equal(next.visible[0][402].right, null)
+  assert.deepEqual(next.visible[1][0].gap, { key: 'g', count: 500 })
+  assert.equal(next.visible[1][1].left, null)
+  assert.equal(next.hiddenRows, 401)
+  assert.deepEqual(splitDiffPage(blocks, 903), { visible: blocks.map(buildSplitDiff), hiddenRows: 0 })
+})
 
 test('working-tree diff ignores CRLF conversion when it matches Git counts', () => {
   const oldText = 'one\ntwo\nthree\n'
@@ -63,6 +84,20 @@ test('shared blank lines do not pull a rewrite back into Myers', () => {
   const block = buildDiff(oldText, newText, 5)
   assert.equal(block.degraded, undefined)
   assert.deepEqual(diffStats(block), { added: 4_000, removed: 4_000 })
+})
+
+test('a rewrite counts repeated lines only up to their frequency on the other side', () => {
+  const before = Array.from({ length: 2000 }, (_, i) => i < 200 ? 'shared ' + (i % 10) : 'before ' + i)
+  const after = Array.from({ length: 2100 }, (_, i) => i < 10 ? 'shared ' + i : 'after ' + i)
+  // Only ten lines can match. Counting each of the 200 repetitions would
+  // incorrectly select alignment rather than the wholesale replacement.
+  for (const [left, right] of [[before, after], [after, before]]) {
+    const block = buildDiff(left.join('\r\n'), right.join('\r\n'), 5)
+    assert.equal(block.degraded, undefined)
+    assert.deepEqual(diffStats(block), { added: right.length, removed: left.length })
+    assert.equal(block.rows[0].text, 'shared 0\r')
+    assert.equal(block.rows.at(-1)?.text, right.at(-1))
+  }
 })
 
 test('kept unique lines anchor a large diff inside a budget Myers cannot meet', () => {
@@ -150,6 +185,19 @@ test('a moved line in a large file is one line moved, not a rewrite', () => {
   const block = buildDiff(oldText, newText)
   assert.equal(block.degraded, undefined)
   assert.deepEqual(diffStats(block), { added: 1, removed: 1 })
+})
+
+test('folding shares short runs and preserves context on each edge of a gap', () => {
+  const lines = (count: number): DiffRow[] => Array.from({ length: count }, (_, i) =>
+    ({ kind: 'ctx', oldLine: i + 1, newLine: i + 1, text: String(i) }))
+  const edit: DiffRow = { kind: 'add', oldLine: null, newLine: 1, text: '+' }
+  const short = [...lines(5), edit, ...lines(8), edit, ...lines(5)]
+  assert.equal(foldDiff(short), short)
+  const rows = [...lines(6), edit, ...lines(9), edit, ...lines(6)]
+  const folded = foldDiff(rows, 3, 'file')
+  assert.deepEqual(folded.flatMap(row => row.kind === 'gap' ? row.hidden : [row]), rows)
+  assert.deepEqual(folded.flatMap(row => row.kind === 'gap' ? [[row.key, row.oldLine, row.hidden.length]] : []),
+    [['file:0', 1, 3], ['file:1', 4, 3], ['file:2', 4, 3]])
 })
 
 test('a fold standing for a huge unchanged run does not overflow the stack', () => {

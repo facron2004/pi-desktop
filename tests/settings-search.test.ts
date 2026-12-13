@@ -76,6 +76,10 @@ test('core General, Memory, Appearance, and IM rows are indexed and unmounted mo
   // Newly indexed high-traffic settings.
   assert.equal(searchSettings(pages, 'browser', en).some((r) => r.page === 'general' && r.match === 'Where links open'), true)
   assert.equal(searchSettings(pages, '浏览器', zh).some((r) => r.page === 'general' && r.match === zh('Where links open')), true)
+  assert.equal(searchSettings(pages, 'computer use', en).some((r) => r.page === 'plugins' && r.match === 'Computer Use'), true)
+  assert.equal(searchSettings(pages, 'computer use', en).some((r) => r.page === 'general'), false)
+  assert.equal(searchSettings(pages, 'browser use', en).some((r) => r.page === 'plugins' && r.match === 'Browser Use'), true)
+  assert.equal(searchSettings(pages, 'in-app', en).some((r) => r.page === 'plugins' && r.match === 'Browser Use'), true)
   assert.equal(searchSettings(pages, 'plugin', en).some((r) => r.page === 'general' && r.match === 'Plugins'), true)
   assert.equal(searchSettings(pages, '插件', zh).some((r) => r.page === 'general' && r.match === zh('Plugins')), true)
   assert.equal(searchSettings(pages, 'trust', en).some((r) => r.page === 'general' && r.match === 'Trust project-local extensions and settings'), true)

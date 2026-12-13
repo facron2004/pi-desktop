@@ -474,6 +474,23 @@ test('a source folder that no longer exists makes the import land in the project
   assert.equal(entries[0].cwd, path.resolve(paths.projectlessRoot))
 })
 
+test('a failed session carries its title, so the receipt can name it', async (t) => {
+  const { paths } = await fixture(t)
+  // Metadata with no visible conversation: the scan lists it, the converter
+  // has nothing to write, and the failure remembers which session it was.
+  await writeFile(
+    path.join(paths.claudeRoot as string, '--project--', 'empty-session.jsonl'),
+    jsonl([{ type: 'custom-title', customTitle: 'Empty session', sessionId: 'empty-session' }])
+  )
+  await scanImportSources(paths)
+  const result = await runImport({ source: 'claude-code', sessionIds: ['empty-session'] }, paths)
+  assert.equal(result.imported, 0)
+  assert.equal(result.failed.length, 1)
+  assert.equal(result.failed[0].reason, 'no-conversation')
+  assert.equal(result.failed[0].title, 'Empty session')
+  assert.equal((await sessionFiles(paths.sessionRoot)).length, 0)
+})
+
 test('a scanned id can be imported alone, and an unknown id fails without writing', async (t) => {
   const { paths } = await fixture(t)
   const scan = await scanImportSources(paths)

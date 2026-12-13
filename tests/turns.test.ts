@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { PiEvent } from '@shared/types'
-import { buildTurns, changedTurnsFrom, isGoalTurn, noticeSlots, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
+import { buildTurns, changedTurnsFrom, hasReplyText, isGoalTurn, noticeSlots, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
 import type { RoundBreakItem } from '../src/renderer/src/lib/thread'
 import { applyEvent, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
 
@@ -125,6 +125,7 @@ test('a turn that stopped before its reply copies what it wrote', () => {
   }
   const [turn] = buildTurns([user('u'), progress, tool('read')])
   assert.equal(replyMarkdownOf(turn), 'Looking at the file.')
+  assert.equal(hasReplyText(turn), true)
 })
 
 test('a copied reply keeps its Markdown and joins paragraphs', () => {
@@ -175,6 +176,14 @@ test('replyStartOf keeps an image-only final answer outside the process', () => 
   }
   const [turn] = buildTurns([user('u'), assistant('progress'), tool('orphan'), reply])
   assert.equal(replyStartOf(turn), reply.blocks[0])
+  assert.equal(hasReplyText(turn), false)
+  assert.equal(replyMarkdownOf(turn), '')
+  for (const text of ['  \n ', 'Caption']) {
+    const captioned = { ...reply, blocks: [...reply.blocks, { type: 'text' as const, text }] }
+    const [next] = buildTurns([user('u'), assistant('progress'), tool('orphan'), captioned])
+    assert.equal(hasReplyText(next), Boolean(text.trim()))
+    assert.equal(replyMarkdownOf(next), text.trim())
+  }
 })
 
 test('replyStartOf accounts for resumed tools without their original call block', () => {

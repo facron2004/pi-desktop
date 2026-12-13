@@ -59,14 +59,16 @@ export function projectDepths<Project extends { path: string }>(
 ): Map<string, number> {
   const keys = projects.map((project) => normalisePathKey(project.path))
   const depths = new Map<string, number>()
-  keys.forEach((key, index) => {
+  const counts = new Map<string, number>()
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1)
+  for (const key of counts.keys()) {
     let depth = 0
-    keys.forEach((other, otherIndex) => {
-      if (index === otherIndex || !other) return
-      if (key.startsWith(`${other}/`)) depth += 1
-    })
+    // Only prefixes ending at a separator can be parent projects.
+    for (let i = key.indexOf('/', 1); i !== -1; i = key.indexOf('/', i + 1)) {
+      depth += counts.get(key.slice(0, i)) ?? 0
+    }
     depths.set(key, depth)
-  })
+  }
   return depths
 }
 

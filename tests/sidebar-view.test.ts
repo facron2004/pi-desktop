@@ -49,6 +49,14 @@ test('updated sorting reorders projects and their conversations without mutating
   )
 })
 
+test('tree depth counts normalized parents but skips empty and partial prefixes', () => {
+  const paths = ['/dev/app/sub', '/dev/apple', '/', '/dev/App/', '/dev/app']
+  const depths = projectDepths(paths.map((path) => ({ path })))
+  assert.equal(depths.get('/dev/app/sub'), 2)
+  assert.equal(depths.get('/dev/apple'), 0)
+  assert.equal(depths.get('/dev/app'), 0)
+})
+
 test('workspace tree derives depth from containing project folders', () => {
   const projects = [
     { path: 'C:\\Dev\\root' },

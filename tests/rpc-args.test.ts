@@ -59,6 +59,34 @@ test('provider timing is loaded into the owning Pi process', () => {
   assert.deepEqual(args.slice(0, 4), ['--mode', 'rpc', '--extension', 'timing.mjs'])
 })
 
+test('the browser extension is loaded last, beside the other built-ins', () => {
+  const args = buildRpcArgs(
+    { cwd: 'C:/project' },
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    'hooks.mjs',
+    'browser.mjs'
+  )
+  assert.deepEqual(args.slice(0, 6), [
+    '--mode',
+    'rpc',
+    '--extension',
+    'hooks.mjs',
+    '--extension',
+    'browser.mjs'
+  ])
+})
+
 test('an omitted project trust decision defaults to no project approval', () => {
   const args = buildRpcArgs({ cwd: 'C:/unreviewed-project' })
   assert.equal(args.at(-1), '--no-approve')

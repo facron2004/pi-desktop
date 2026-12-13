@@ -54,6 +54,7 @@ const suites = [
   'storage-usage.test.ts',
   'data-import.test.ts',
   'storage-settings.test.ts',
+  'storage-display.test.ts',
   'plugins-settings.test.ts',
   'resource-details.test.ts',
   'hooks.test.ts',
@@ -80,6 +81,7 @@ const suites = [
   'permissions.test.ts',
   'task-modes.test.ts',
   'computer-use.test.ts',
+  'browser-use.test.ts',
   'subagent.test.ts',
   'swarm.test.ts',
   'swarm-view.test.ts',
@@ -91,6 +93,7 @@ const suites = [
   'ui-font.test.ts',
   'font-scale.test.ts',
   'theme-presets.test.ts',
+  'theme-brand-marks.test.ts',
   'accent-ink.test.ts',
   'update-notice.test.ts',
   'goal-display.test.ts',
@@ -192,7 +195,11 @@ const suites = [
   'sidebar-tip.test.ts',
   'wordmark.test.ts',
   'marketplace.test.ts',
+  'marketplace-details.test.ts',
+  'marketplace-packaging.test.ts',
   'pi-catalog.test.ts',
+  'npm-catalog.test.ts',
+  'npm-details.test.ts',
   'composer-files.test.ts',
   'memory.test.ts',
   'memory-fold.test.ts',
@@ -205,7 +212,7 @@ const suites = [
   'subagent-worktree.test.ts',
   'mermaid-plugin.test.ts',
   'mermaid-renderer.test.ts',
-  'mermaid-policy.test.ts',
+  'local-packages.test.ts',
   'pm-toolkit.test.ts',
   'pm-connectors.test.ts',
   'pm-feedback.test.ts',
@@ -316,6 +323,7 @@ writeFileSync(
   `export const app = { getPath: () => "C:/tmp", getAppPath: () => process.cwd(), isPackaged: false, getVersion: () => "0.7.3", setAppUserModelId: () => {}, whenReady: () => Promise.resolve(), on: () => {}, exit: () => {}, quit: () => {}, requestSingleInstanceLock: () => true };
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true, filePath: undefined }) };
 export const BrowserWindow = class { static getAllWindows() { return [] } isDestroyed() { return false } };
+export const webContents = { getAllWebContents: () => [] };
 export const Menu = { buildFromTemplate: () => ({}) };
 export const Tray = class {
   static instances = [];

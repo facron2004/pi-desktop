@@ -2,6 +2,21 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { highlightCode, readHighlightedCodeSync, resolveHighlightLanguage } from '../src/renderer/src/lib/highlight'
 
+test('plain and unknown fences escape markup, preserve blank lines and respect cache and theme', async () => {
+  const code = '<script>&"\'\r\n\nend\n'
+  for (const language of ['text', '', 'unknown-grammar']) {
+    const html = await highlightCode(code, language, true)
+    assert.equal(readHighlightedCodeSync(code, language, true), html)
+    assert.match(html, /github-dark-default/)
+    assert.ok(html.includes('&lt;script&gt;&amp;&quot;&#39;'))
+    assert.equal(html.includes('\r'), false)
+    assert.equal(html.match(/class="line"/g)?.length, 4)
+    const light = await highlightCode(code, language, false, { cache: false })
+    assert.match(light, /github-light-default/)
+    assert.equal(readHighlightedCodeSync(code, language, false), null)
+  }
+})
+
 test('resolveHighlightLanguage resolves PowerShell aliases, paths, and qualifiers safely', () => {
   const psInputs = [
     'ps1',
@@ -57,6 +72,23 @@ test('highlightCode tokenizes PowerShell and Batch snippets cleanly', async () =
     assert.match(html, /class="shiki/)
     assert.match(html, /style="color:#/)
   }
+})
+
+test('long code shares only pending work for the same grammar and theme', async () => {
+  const code = '// repeated comment in a long code block\n'.repeat(850) + 'const answer = 42'
+  const first = highlightCode(code, 'ts', true)
+  assert.equal(highlightCode(code, 'typescript', true), first)
+  const light = highlightCode(code, 'ts', false)
+  const uncached = highlightCode(code, 'ts', true, { cache: false })
+  assert.notEqual(light, first)
+  assert.notEqual(uncached, first)
+  const [html, other, direct] = await Promise.all([first, light, uncached])
+  assert.equal(html, direct)
+  assert.notEqual(html, other)
+  assert.equal(readHighlightedCodeSync(code, 'ts', true), null)
+  const later = highlightCode(code, 'ts', true)
+  assert.notEqual(later, first)
+  assert.equal(await later, html)
 })
 
 test('highlightCode chunks large multi-line comments cleanly and honors cache: false', async () => {

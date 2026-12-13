@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Douyin">
+  <defs>
+    <linearGradient id="dy-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f2937"/>
+      <stop offset="1" stop-color="#0b0f14"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="22" fill="url(#dy-bg)"/>
+  <path d="M39 32v30.5a9.5 9.5 0 1 1-8-9.37" fill="none" stroke="#22d3ee" stroke-width="6" stroke-linecap="round"/>
+  <path d="M39 32c2.6 7.4 8.6 12 17 12.6V53c-6.5-.4-12.4-2.8-17-6.6" fill="none" stroke="#f472b6" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M58 30v26.4a9.5 9.5 0 1 1-8-9.37" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round"/>
+</svg>

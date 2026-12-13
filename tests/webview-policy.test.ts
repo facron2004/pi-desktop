@@ -26,6 +26,9 @@ test('mouse side buttons and browser app commands map to history', () => {
 test('webviews only load web URLs', () => {
   assert.equal(isAllowedWebviewUrl('https://example.com/'), true)
   assert.equal(isAllowedWebviewUrl('http://localhost:3000/'), true)
+  // The in-app Browser panel starts its guest blank; other about: pages do not.
+  assert.equal(isAllowedWebviewUrl('about:blank'), true)
+  assert.equal(isAllowedWebviewUrl('about:srcdoc'), false)
   assert.equal(isAllowedWebviewUrl('file:///C:/Users/Public/secret.html'), false)
   assert.equal(isAllowedWebviewUrl('data:text/html,<script>alert(1)</script>'), false)
   assert.equal(isAllowedWebviewUrl('javascript:alert(1)'), false)

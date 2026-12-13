@@ -106,7 +106,8 @@ export function permissionExtension(
   swarmExtensionPath?: string,
   computerExtensionPath?: string,
   imageExtensionPath?: string,
-  sideChatExtensionPath?: string
+  sideChatExtensionPath?: string,
+  browserExtensionPath?: string
 ): string {
   const ownedTools: Record<string, string> = {}
   if (exemptDesktopTools) {
@@ -123,6 +124,11 @@ export function permissionExtension(
     // unusable; `generate_image` is the composer's own action. Both are verified
     // by extension source path so third-party extensions cannot squat the names.
     if (computerExtensionPath) ownedTools.computer = computerExtensionPath
+    // Browser Use is the same bargain one step further out: the Plugins switch
+    // is the approval, and a confirmation per navigate/click would make a page
+    // walk unusable. Matched by source path, so a foreign `browser` tool still
+    // asks.
+    if (browserExtensionPath) ownedTools.browser = browserExtensionPath
     if (imageExtensionPath) ownedTools.generate_image = imageExtensionPath
     // Side Chat main-context inspection tools call back over localhost with a
     // per-process capability token. Verified strictly by extension source path.

@@ -49,7 +49,6 @@ export const UserMessage = memo(function UserMessage({
   const sideRefs = (item as UserItem & { sideRefs?: SideChatReference[] }).sideRefs
   // The editor obeys the reader's send shortcut, the same setting the composer
   // does, so a reader who sends with Ctrl+Enter does not send by accident here.
-  const sendShortcut = useAppStore((state) => state.settings.sendShortcut ?? 'enter')
   /**
    * The in-place editor's own text.
    *
@@ -150,6 +149,7 @@ export const UserMessage = memo(function UserMessage({
                   // Shift+Enter is always a new line: this box is one prompt's
                   // editor, not the chat box at the bottom.
                   if (event.key !== 'Enter' || event.shiftKey) return
+                  const sendShortcut = useAppStore.getState().settings.sendShortcut ?? 'enter'
                   const withModifier = event.ctrlKey || event.metaKey
                   const sends =
                     sendShortcut === 'ctrlEnter' ? withModifier : !withModifier && !event.altKey

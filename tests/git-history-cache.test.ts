@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -55,22 +55,70 @@ async function readCost<T>(read: () => Promise<T>): Promise<{ value: T; spawns: 
   return { value, spawns: getGitStats().spawns - before }
 }
 
+test('history retains recently used roots and pages when older readings are evicted', async () => {
+  const { root, cleanup } = fixture()
+  try {
+    const roots = Array.from({ length: 17 }, (_, index) => {
+      const folder = path.join(root, String(index))
+      mkdirSync(folder)
+      return folder
+    })
+    for (const folder of roots.slice(0, 16)) await readLog(folder)
+    assert.equal((await readCost(() => readLog(roots[0]))).spawns, 0)
+    await readLog(roots[16])
+    assert.equal((await readCost(() => readLog(roots[0]))).spawns, 0)
+    assert.equal((await readCost(() => readLog(roots[1]))).spawns, 1)
+
+    for (let size = 1; size <= 16; size++) await readLog(root, size)
+    assert.equal((await readCost(() => readLog(root, 1))).spawns, 0)
+    await readLog(root, 17)
+    assert.equal((await readCost(() => readLog(root, 1))).spawns, 0)
+    assert.equal((await readCost(() => readLog(root, 2))).spawns, 1)
+  } finally {
+    cleanup()
+  }
+})
+
+test('a change graph notices an in-place tag move in the final partial batch', async () => {
+  const { root, git, cleanup } = fixture()
+  try {
+    const first = git('rev-parse', 'HEAD').trim()
+    git('commit', '--allow-empty', '-qm', 'second')
+    const second = git('rev-parse', 'HEAD').trim()
+    const tags = path.join(root, '.git', 'refs', 'tags')
+    for (let i = 100; i <= 134; i++) writeFileSync(path.join(tags, String(i)), first + '\n')
+    const initial = await readChangeGraph(root)
+    assert.equal(initial.find(row => row.fullHash === first)?.refs?.filter(ref => ref.kind === 'tag').length, 35)
+    assert.equal((await readCost(() => readChangeGraph(root))).spawns, 0)
+    const last = path.join(tags, '134')
+    writeFileSync(last, second + '\n')
+    utimesSync(last, 1000000000, 1000000000)
+    const moved = await readCost(() => readChangeGraph(root))
+    assert.ok(moved.spawns > 0)
+    assert.ok(moved.value.find(row => row.fullHash === second)?.refs?.some(ref => ref.name === '134'))
+  } finally {
+    cleanup()
+  }
+})
+
 test('a log is kept while the refs are unchanged, and reread when a commit moves them', async () => {
   const { root, cleanup } = fixture()
   try {
-    const first = await readCost(() => readLog(root, 20))
-    assert.equal(first.value.length, 1)
-    assert.equal(first.spawns, 1, 'the first read starts one git process')
+    const burst = await readCost(() => Promise.all(Array.from({ length: 8 }, () => readLog(root, 20))))
+    assert.equal(burst.spawns, 1, 'concurrent cold reads share one git log')
+    const first = burst.value[0]
+    assert.equal(first.length, 1)
+    for (const rows of burst.value) assert.deepEqual(rows, first)
 
     const second = await readCost(() => readLog(root, 20))
-    assert.deepEqual(second.value, first.value)
+    assert.deepEqual(second.value, first)
     assert.equal(second.spawns, 0, 'the second read started a process')
 
     // Staging is not history: the log is still what it was, and still free.
     writeFileSync(path.join(root, 'another.txt'), 'three\n')
     await stageFile(root, 'another.txt')
     const afterStage = await readCost(() => readLog(root, 20))
-    assert.deepEqual(afterStage.value, first.value)
+    assert.deepEqual(afterStage.value, first)
     assert.equal(afterStage.spawns, 0, 'staging invalidated the log')
 
     // A commit moves the branch, which is the signature.
@@ -81,9 +129,11 @@ test('a log is kept while the refs are unchanged, and reread when a commit moves
     assert.ok(afterCommit.spawns > 0, 'the commit did not invalidate the log')
 
     // A window size is its own reading: asking for more reads.
-    const two = await readCost(() => readLog(root, 40))
-    assert.deepEqual(two.value, afterCommit.value)
-    assert.equal(two.spawns, 1, 'a different window is a different reading')
+    const windows = await readCost(() => Promise.all([readLog(root, 1), readLog(root, 40), readLog(root, 1)]))
+    assert.deepEqual(windows.value[0], afterCommit.value.slice(0, 1))
+    assert.deepEqual(windows.value[1], afterCommit.value)
+    assert.deepEqual(windows.value[2], windows.value[0])
+    assert.equal(windows.spawns, 2, 'only matching windows share an in-flight read')
   } finally {
     cleanup()
   }

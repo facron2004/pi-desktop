@@ -1,34 +1,35 @@
 # 产品经理插件套件
 
-一组可以独立安装、也可以一起使用的 Pi 产品经理插件。核心原则：**能确定性计算的就用工具，需要判断的交给模型，外部数据交给 MCP。**
+一个包，五套工具。核心原则：**能确定性计算的就用工具，需要判断的交给模型，外部数据交给 MCP。**
 
-## 插件一览
+## 一个包里的五套工具
 
-| 包 | 解决的问题 | 核心工具 | 技能 |
+| 模块 | 解决的问题 | 核心工具 | 技能 |
 | --- | --- | --- | --- |
 | [pm-toolkit](pm-toolkit.md) | 日常产品文档、优先级、实验、文档检查 | `pm_doc`、`pm_prioritize`、`pm_experiment`、`pm_check` | `pm-product`、`pm-research`、`pm-metrics`、`pm-comms` |
-| [pm-competitor](../plugins/pm-competitor/README.md) | 竞品矩阵、功能差距、battlecard、价格对比 | `pm_competitor` | `pm-competitor` |
-| [pm-feedback](../plugins/pm-feedback/README.md) | 用户反馈 / 工单 / 评论的主题聚类和报告 | `pm_feedback` | `pm-feedback` |
-| [pm-pricing](../plugins/pm-pricing/README.md) | 定价研究、套餐矩阵、价值指标 | `pm_pricing` | `pm-pricing` |
-| [pm-connectors](../plugins/pm-connectors/README.md) | Jira、Linear、Notion、Slack、飞书、分析、客服、CRM 的 MCP 连接配方 | `pm_connector` | `pm-connectors` |
+| pm-competitor | 竞品矩阵、功能差距、battlecard、价格对比 | `pm_competitor` | `pm-competitor` |
+| pm-feedback | 用户反馈 / 工单 / 评论的主题聚类和报告 | `pm_feedback` | `pm-feedback` |
+| pm-pricing | 定价研究、套餐矩阵、价值指标 | `pm_pricing` | `pm-pricing` |
+| pm-connectors | Jira、Linear、Notion、Slack、飞书、分析、客服、CRM 的 MCP 连接配方 | `pm_connector` | `pm-connectors` |
+
+五个模块共用 [plugins/pm-suite](../plugins/pm-suite/README.md) 这一个 Pi 包：
+`package.json` 的 `pi.extensions` 列出五个扩展文件，`pi.skills` 指向合并后的
+八个技能目录，没有额外 npm 依赖。安装一次，五个工具和八个技能全部就绪。
 
 ## 安装
 
-在 Pi Desktop 仓库根目录分别安装需要的包：
+在 Pi Desktop 仓库根目录：
 
 ```bash
-pi install ./plugins/pm-toolkit
-pi install ./plugins/pm-competitor
-pi install ./plugins/pm-feedback
-pi install ./plugins/pm-pricing
-pi install ./plugins/pm-connectors
+pi install ./plugins/pm-suite
 ```
 
-也可以只安装与当前工作最相关的一个。所有包都遵循同一 schema：`package.json` 中的 `pi.extensions` 和 `pi.skills`，没有额外 npm 依赖。
+或打开应用里的「插件与技能」页，在插件列表最前的 **Product Manager Suite**
+卡片上点「安装」。
 
 ## 怎么选
 
-- **写 PRD、拆故事、排优先级、做实验**：从 `pm-toolkit` 开始，其他包按需叠加。
+- **写 PRD、拆故事、排优先级、做实验**：从 `pm-toolkit` 模块开始。
 - **要回答“竞品在做什么、我们差在哪”**：`pm-competitor`。
 - **有一批 app store 评论、客服工单、访谈记录**：`pm-feedback` 做确定性预聚类，模型再做语义归纳。
 - **要设计套餐、涨价、做 Van Westendorp**：`pm-pricing`。

@@ -30,32 +30,29 @@ function atRuleBlocks(css: string, header: string): string[] {
   return blocks
 }
 
-test('a live label can draw the dots or the matrix rain', () => {
-  const component = read('src/renderer/src/components/AnimatedEllipsis.tsx')
+test('the sidebar running mark can be the spinner or matrix rain', () => {
+  const component = read('src/renderer/src/components/RunningMark.tsx')
+  const sidebar = read('src/renderer/src/components/Sidebar.tsx')
 
-  assert.match(component, /ProgressAnimation/, 'the variant is typed')
-  assert.match(component, /ellipsis-anim--\$\{variant\}/, 'the variant names the block')
-  assert.match(component, /MATRIX_COLUMNS/, 'the rain needs its glyph columns')
-  assert.match(component, /ellipsis-anim__rain-glyph/)
+  assert.match(component, /MATRIX_COLUMNS/, 'the matrix variant needs glyph columns')
   assert.match(component, /animationDelay/, 'the columns must not step together')
   assert.match(
     component,
-    /\{variant === 'matrix' \? \(\s*<span className="ellipsis-anim__rain" aria-hidden="true">/,
-    'the rain itself is decoration, and only the matrix variant draws it'
+    /<span className="running-mark running-mark--matrix" aria-hidden="true">/,
+    'the rain is decoration: the row says "Running"'
   )
-  assert.match(component, /ellipsis-anim__text/, 'the ellipsis stays in the text')
-  assert.match(component, /ellipsis-anim__dots/, 'the dots stay as the reduced-motion fallback')
-  assert.match(
-    component,
-    /state\.settings\.progressAnimation/,
-    'the label must follow the appearance choice'
+  assert.match(component, /<Loader2 size=\{12\}/, 'the default keeps the old spinner')
+  assert.match(sidebar, /state\.settings\.progressAnimation/, 'the row follows the appearance choice')
+  assert.equal(
+    [...sidebar.matchAll(/<RunningMark variant=\{progressAnimation === 'matrix' \? 'matrix' : 'dots'\}/g)].length,
+    3,
+    'conversation, folded project and search rows share the one mark'
   )
-  assert.match(component, /variant=\{animation === 'matrix' \? 'matrix' : 'dots'\}/)
 })
 
 test('the rain steps through a clipped column and stops under reduced motion', () => {
-  const css = read('src/renderer/src/styles/conversation-stream.css')
-  const component = read('src/renderer/src/components/AnimatedEllipsis.tsx')
+  const css = read('src/renderer/src/styles/sidebar-workspace.css')
+  const component = read('src/renderer/src/components/RunningMark.tsx')
 
   // The travel is derived from the glyph count, not written twice: a column of
   // thirteen glyphs shows twelve steps, and the stream starts one window above.
@@ -68,25 +65,19 @@ test('the rain steps through a clipped column and stops under reduced motion', (
   )
   const steps = columns[0].length - 1
 
-  assert.match(css, /\.ellipsis-anim--matrix \.ellipsis-anim__dots \{[^}]*display: none/)
   assert.match(
     css,
-    /\.ellipsis-anim__dots,\s*\.ellipsis-anim__rain \{\s*user-select: none;/,
-    'the moving marks stay out of a copied selection; the clipped ellipsis does not'
+    /\.running-mark \{[^}]*display: grid;[^}]*width: var\(--sidebar-mark-slot\);[^}]*height: var\(--sidebar-mark-slot\)/,
+    'the two drawings share one slot, so a running title never moves'
   )
   assert.match(
     css,
-    /\.ellipsis-anim--matrix \{[^}]*display: inline-block;[^}]*vertical-align: -0\.2em/,
-    'the rain owns a one-line box at the text baseline'
+    /\.running-mark__rain \{[^}]*overflow: hidden;[^}]*user-select: none;/,
+    'one glyph is visible at a time and a selection stays plain'
   )
   assert.match(
     css,
-    /\.ellipsis-anim__rain-col \{[^}]*height: 1em;[^}]*overflow: hidden/,
-    'one glyph is visible at a time'
-  )
-  assert.match(
-    css,
-    new RegExp(`\\.ellipsis-anim__rain-stream \\{[^}]*animation: matrix-rain-fall 1\\.35s steps\\(${steps}, end\\) infinite`),
+    new RegExp(`\\.running-mark__stream \\{[^}]*animation: matrix-rain-fall 1\\.35s steps\\(${steps}, end\\) infinite`),
     'the stream steps once per glyph instead of sliding'
   )
   assert.match(
@@ -98,39 +89,21 @@ test('the rain steps through a clipped column and stops under reduced motion', (
   const reduced = atRuleBlocks(css, '@media (prefers-reduced-motion: reduce)').join('\n')
   assert.match(
     reduced,
-    /\.ellipsis-anim--matrix \{[^}]*display: inline-flex[^}]*width: auto[^}]*vertical-align: baseline/,
-    'the reduced-motion box goes back to the dots layout'
-  )
-  assert.match(
-    reduced,
-    /\.ellipsis-anim--matrix \.ellipsis-anim__rain \{[^}]*display: none/,
-    'the system preference hides the rain'
-  )
-  assert.match(
-    reduced,
-    /\.ellipsis-anim--matrix \.ellipsis-anim__dots \{[^}]*display: inline-flex/,
-    'and shows the static dots instead'
+    /\.running-mark__rain,/,
+    'the system preference hides the rain on a sidebar mark'
   )
   assert.match(
     css,
-    /html\[data-reduce-motion='true'\] \.ellipsis-anim--matrix \{[^}]*display: inline-flex[^}]*width: auto/,
-    'the app setting resets the matrix box too'
-  )
-  assert.match(
-    css,
-    /html\[data-reduce-motion='true'\] \.ellipsis-anim--matrix \.ellipsis-anim__rain \{[^}]*display: none/,
+    /html\[data-reduce-motion='true'\] \.running-mark__rain \{[^}]*display: none/,
     'the app setting hides the rain too'
   )
   assert.match(
     css,
-    /html\[data-reduce-motion='true'\] \.ellipsis-anim--matrix \.ellipsis-anim__dots \{[^}]*display: inline-flex/,
-    'the app setting falls back to the dots'
+    /html\[data-reduce-motion='true'\] \.running-mark > \.spin \{[^}]*animation-duration: 0\.8s !important/,
+    'the spinner behind it keeps turning under reduced motion'
   )
-  assert.match(
-    css,
-    /html\[data-reduce-motion='true'\] \.ellipsis-anim--matrix \.ellipsis-anim__dots > span \{[^}]*opacity: 0\.65/,
-    'the static fallback is not left at the animation’s dimmest frame'
-  )
+  const ellipsis = read('src/renderer/src/styles/conversation-stream.css')
+  assert.doesNotMatch(ellipsis, /ellipsis-anim--matrix/, 'the live label is not the setting')
 })
 
 test('the choice is a setting, defaulted and normalised by the main process', () => {
@@ -169,8 +142,8 @@ test('the new labels are translated and searchable', () => {
   assert.equal(translate('Dots', 'zh-CN'), '三点')
   assert.equal(translate('Matrix', 'zh-CN'), '矩阵雨')
   assert.equal(
-    translate('The animation beside a live label while Pi is working.', 'zh-CN'),
-    'Pi 工作时，活动标签旁播放的动画。'
+    translate('The running mark beside a conversation in the sidebar.', 'zh-CN'),
+    '侧边栏中会话旁的运行标记。'
   )
   const search = read('src/renderer/src/lib/settings-search.ts')
   assert.match(search, /label: 'In-progress animation'/)

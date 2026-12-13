@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -19,6 +19,7 @@ import { relativePath, splitPathForDisplay } from '../lib/path'
 import { readFileScroll, rememberFileScroll } from '../lib/panel-memory'
 import { useAppStore } from '../store/useAppStore'
 import { CodeSnippet } from './CodeSnippet'
+import { updateLineSelection, viewerLineCount, type PaintedSelection } from '../lib/code-window'
 import { FileIcon } from './FileIcon'
 import { Markdown } from './Markdown'
 import { useT } from '../lib/i18n'
@@ -49,13 +50,13 @@ function highlightRegistry(): FileHighlightRegistry | null {
   return (CSS as unknown as { highlights?: FileHighlightRegistry }).highlights ?? null
 }
 
-function paintHighlights(matches: FileMatch[], current: number): void {
+function paintHighlights(matches: FileMatch[], current: number, currentOnly = false): void {
   const registry = highlightRegistry()
   if (!registry) return
-  registry.delete(HIGHLIGHT_ALL)
+  if (!currentOnly) registry.delete(HIGHLIGHT_ALL)
   registry.delete(HIGHLIGHT_CURRENT)
   if (!matches.length) return
-  registry.set(HIGHLIGHT_ALL, new Highlight(...matches.map((match) => match.range)))
+  if (!currentOnly) registry.set(HIGHLIGHT_ALL, new Highlight(...matches.map((match) => match.range)))
   registry.set(HIGHLIGHT_CURRENT, new Highlight(matches[Math.min(current, matches.length - 1)].range))
 }
 
@@ -99,8 +100,7 @@ function locateRun(runs: TextRun[], offset: number): { node: Text; offset: numbe
  * The highlighted markup splits the text into a token per span, so searching
  * per node would miss a phrase that crosses two tokens. Ranges bridge that.
  */
-function collectMatches(host: HTMLElement | null, value: string): FileMatch[] {
-  if (!host || !value) return []
+function indexCode(host: HTMLElement) {
   const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
   const runs: TextRun[] = []
   let text = ''
@@ -110,8 +110,12 @@ function collectMatches(host: HTMLElement | null, value: string): FileMatch[] {
     text += run.data
   }
 
+  return { runs, haystack: text.toLowerCase() }
+}
+
+function collectMatches({ runs, haystack }: ReturnType<typeof indexCode>, value: string): FileMatch[] {
+  if (!value) return []
   const needle = value.toLowerCase()
-  const haystack = text.toLowerCase()
   const matches: FileMatch[] = []
   let from = haystack.indexOf(needle)
   while (from !== -1 && matches.length < MAX_MATCHES) {
@@ -161,6 +165,8 @@ interface FileViewerProps {
 export function FileViewer({ file, root, line }: FileViewerProps) {
   const t = useT()
   const [content, setContent] = useState<FileContent | null>(null)
+  const source = content?.content ?? ''
+  const lineCount = useMemo(() => viewerLineCount(source), [source])
   const [copied, setCopied] = useState<'file' | 'path' | null>(null)
   const [error, setError] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
@@ -186,6 +192,11 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const selectedRangeRef = useRef<{ start: number; end: number; anchor: number } | null>(null)
   selectedRangeRef.current = selectedRange
   const codeRef = useRef<HTMLElement | null>(null)
+  const linesRef = useRef<HTMLElement[] | null>(null)
+  const renderedLines = useCallback(() => {
+    if (!codeRef.current) return null
+    return linesRef.current ??= Array.from(codeRef.current.querySelectorAll<HTMLElement>('.line'))
+  }, [])
   const mdRef = useRef<HTMLDivElement | null>(null)
   // The scrolling hosts as state: the element is replaced when highlighting
   // arrives, and the scroll memory must follow the element that is on screen.
@@ -200,6 +211,12 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const findOpenRef = useRef(false)
   const queryRef = useRef('')
   const matchesRef = useRef<FileMatch[]>([])
+  const findIndexRef = useRef<ReturnType<typeof indexCode> | null>(null)
+  const findMatches = useCallback((value: string) => {
+    if (!value || !codeRef.current) return []
+    findIndexRef.current ??= indexCode(codeRef.current)
+    return collectMatches(findIndexRef.current, value)
+  }, [])
   const activeRef = useRef(0)
   const markTimerRef = useRef<number | undefined>(undefined)
   const markedRef = useRef<HTMLElement | null>(null)
@@ -237,6 +254,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   }, [file, line])
 
   const resetFind = useCallback(() => {
+    findIndexRef.current = null
     findOpenRef.current = false
     queryRef.current = ''
     matchesRef.current = []
@@ -300,13 +318,12 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const revealLine = useCallback(
     (wanted: number) => {
       if (!wanted || wanted < 1) return
-      const lines = codeRef.current?.querySelectorAll<HTMLElement>('.line')
-      const target = lines?.[wanted - 1]
+      const target = renderedLines()?.[wanted - 1]
       if (!target) return
       target.scrollIntoView({ block: 'center' })
       markLine(target)
     },
-    [markLine]
+    [markLine, renderedLines]
   )
 
   const scrollToMatch = useCallback((match: FileMatch | undefined) => {
@@ -315,7 +332,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
 
   /** Recompute after the code is rendered again, keeping the current hit. */
   const refreshFind = useCallback(() => {
-    const matches = collectMatches(codeRef.current, queryRef.current)
+    const matches = findMatches(queryRef.current)
     matchesRef.current = matches
     const next = matches.length ? Math.min(activeRef.current, matches.length - 1) : 0
     activeRef.current = next
@@ -323,7 +340,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     setActive(next)
     paintHighlights(matches, next)
     scrollToMatch(matches[next])
-  }, [scrollToMatch])
+  }, [findMatches, scrollToMatch])
 
   const step = useCallback(
     (delta: number) => {
@@ -332,13 +349,14 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       const next = (activeRef.current + delta + matches.length) % matches.length
       activeRef.current = next
       setActive(next)
-      paintHighlights(matches, next)
+      paintHighlights(matches, next, true)
       scrollToMatch(matches[next])
     },
     [scrollToMatch]
   )
 
   const closeFind = useCallback(() => {
+    findIndexRef.current = null
     findOpenRef.current = false
     queryRef.current = ''
     matchesRef.current = []
@@ -367,29 +385,20 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     })
   }, [])
 
-  const selectedNodesRef = useRef<HTMLElement[]>([])
+  const paintedSelectionRef = useRef<PaintedSelection | null>(null)
 
   const paintSelectedLines = useCallback(
     (range: { start: number; end: number } | null = selectedRangeRef.current) => {
-      for (const prev of selectedNodesRef.current) {
-        prev.removeAttribute('data-selected')
-      }
-      selectedNodesRef.current = []
-      if (!range) return
-      const lines = codeRef.current?.querySelectorAll<HTMLElement>('.line')
-      if (!lines) return
-      const start = Math.max(0, range.start - 1)
-      const end = Math.min(lines.length - 1, range.end - 1)
-      const nextNodes: HTMLElement[] = []
-      for (let i = start; i <= end; i += 1) {
-        const node = lines[i]
-        if (!node) continue
-        node.setAttribute('data-selected', 'true')
-        nextNodes.push(node)
-      }
-      selectedNodesRef.current = nextNodes
+      const lines = range && renderedLines()
+      const next = range && lines ? {
+        lines,
+        start: Math.max(0, range.start - 1),
+        end: Math.min(lines.length, range.end)
+      } : null
+      updateLineSelection(paintedSelectionRef.current, next)
+      paintedSelectionRef.current = next
     },
-    []
+    [renderedLines]
   )
 
   useEffect(() => {
@@ -424,9 +433,12 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // The code is highlighted asynchronously, so the lines the find bar points
   // at are replaced once more after the first render.
   const handleReady = useCallback(() => {
+    // Highlighting and pagination can replace text nodes inside the same host.
+    findIndexRef.current = null
+    linesRef.current = null
     const pendingJump = pendingJumpRef.current
     if (pendingJump) {
-      const lines = codeRef.current?.querySelectorAll<HTMLElement>('.line')
+      const lines = renderedLines()
       if (lines && pendingJump <= lines.length) {
         pendingJumpRef.current = null
         revealLine(pendingJump)
@@ -436,7 +448,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     }
     if (findOpenRef.current) refreshFind()
     paintSelectedLines(selectedRangeRef.current)
-  }, [revealLine, refreshFind, paintSelectedLines])
+  }, [revealLine, refreshFind, paintSelectedLines, renderedLines])
 
   // The find bar searches after a brief typing pause, and the first hit is scrolled to.
   useEffect(() => {
@@ -449,7 +461,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       return
     }
     const timer = window.setTimeout(() => {
-      const matches = collectMatches(codeRef.current, query)
+      const matches = findMatches(query)
       matchesRef.current = matches
       activeRef.current = 0
       setCount(matches.length)
@@ -458,7 +470,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       scrollToMatch(matches[0])
     }, 100)
     return () => window.clearTimeout(timer)
-  }, [findOpen, query, scrollToMatch])
+  }, [findOpen, query, findMatches, scrollToMatch])
 
   // Opening a different line of the same file changes no code, so the snippet
   // does not report itself ready again.
@@ -470,6 +482,9 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   }, [line, revealLine])
 
   const handleHost = useCallback((node: HTMLElement | null) => {
+    findIndexRef.current = null
+    linesRef.current = null
+    paintedSelectionRef.current = null
     codeRef.current = node
     setCodeHost(node)
     // The code is the reading surface: focusable, so Ctrl+F and the arrow keys
@@ -529,8 +544,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     const rect = lineNode.getBoundingClientRect()
     // Only clicks on the line-number gutter select lines so normal code selection is untouched.
     if (event.clientX - rect.left > 48) return
-    const lines = Array.from(codeRef.current.querySelectorAll<HTMLElement>('.line'))
-    const lineNumber = lines.indexOf(lineNode) + 1
+    const lineNumber = (renderedLines()?.indexOf(lineNode) ?? -1) + 1
     if (lineNumber < 1) return
     event.preventDefault()
     setSelectedRange((current) => {
@@ -546,7 +560,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       }
       return { start: lineNumber, end: lineNumber, anchor: lineNumber }
     })
-  }, [])
+  }, [renderedLines])
   const copy = async (what: 'file' | 'path') => {
     if (!content) return
     const text = what === 'file' ? content.content : relativePath(root ?? '', content.path)
@@ -561,11 +575,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
 
   const applyJump = useCallback(() => {
     const wanted = Number.parseInt(jump, 10)
-    const total = content?.content ? content.content.split('\n').length : 0
-    const targetLine = jumpRevealTarget(wanted, total)
+    const targetLine = jumpRevealTarget(wanted, lineCount)
     if (targetLine === null) return
     hasJumpedRef.current = true
-    const lines = codeRef.current?.querySelectorAll<HTMLElement>('.line')
+    const lines = renderedLines()
     if (lines && targetLine <= lines.length) {
       pendingJumpRef.current = null
       revealLine(targetLine)
@@ -573,7 +586,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     }
     pendingJumpRef.current = targetLine
     setJumpedLine(targetLine)
-  }, [jump, content, revealLine])
+  }, [jump, lineCount, revealLine, renderedLines])
 
   /**
    * `Ctrl+F` means this file while the viewer has the keyboard. Stopping the
@@ -625,7 +638,6 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // The source-only tools (find, line jump, wrap, line selection) need the
   // numbered code; a rendered document has none of them.
   const codeTools = !isMarkdown || sourceMode
-  const lineCount = content.content ? content.content.split('\n').length : 0
   // The mounted page only grows while one file is on screen. Find mounts the
   // whole file (its search walks rendered lines) and closing the bar must not
   // unmount the lines the reader is standing on: that threw away their place
@@ -845,6 +857,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
         <div className="viewer__code-wrap" onClick={handleCodeClick}>
           <CodeSnippet
             code={content.content}
+            sourceLineCount={lineCount}
             language={content.language}
             className="viewer__code"
             onHost={handleHost}

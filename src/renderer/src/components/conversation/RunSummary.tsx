@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from 'react'
 import { ChevronDown, CircleAlert, X } from 'lucide-react'
 import { LabelWithEllipsis } from '../AnimatedEllipsis'
 import type { RunState } from '../../store/useAppStore'
-import { useAppStore } from '../../store/useAppStore'
+import { useThreadEnv } from './ThreadEnvContext'
 import { useT } from '../../lib/i18n'
 import { monotonicNow } from '../../lib/session-timing'
 import { formatElapsed } from '../../lib/elapsed'
@@ -51,7 +51,7 @@ export const RunSummary = memo(function RunSummary({
   goalRound = false
 }: RunSummaryProps) {
   const t = useT()
-  const language = useAppStore((state) => state.settings.language ?? 'en')
+  const { language } = useThreadEnv()
   const startedAt = run.startedMonotonicAt ?? run.startedAt
   const isRunning = isLiveRunSummary(run)
   const readNow = run.startedMonotonicAt !== undefined ? monotonicNow : Date.now

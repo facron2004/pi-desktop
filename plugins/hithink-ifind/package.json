@@ -1,0 +1,50 @@
+{
+  "name": "pi-hithink-ifind",
+  "version": "1.0.0",
+  "displayName": "同花顺 iFinD",
+  "description": "同花顺 iFinD 金融数据套件：A 股行情、集合竞价、财报、估值、指数、基金、龙虎榜与特色数据，10 个技能一次安装。",
+  "keywords": [
+    "pi-package",
+    "finance",
+    "a-share",
+    "ifind",
+    "hithink",
+    "stock",
+    "同花顺",
+    "A股",
+    "行情",
+    "财报",
+    "估值",
+    "基金"
+  ],
+  "type": "module",
+  "license": "Proprietary",
+  "author": {
+    "name": "Facron"
+  },
+  "pi": {
+    "displayName": "同花顺 iFinD",
+    "icon": "./icon.svg",
+    "category": "finance",
+    "skills": [
+      "./skills"
+    ],
+    "setup": {
+      "kind": "api-key",
+      "command": "hithink-finance",
+      "statusArgs": [
+        "auth",
+        "status"
+      ],
+      "loginArgs": [
+        "auth",
+        "login",
+        "--api-key-stdin",
+        "--replace"
+      ],
+      "keyLabel": "iFinD API Key",
+      "hint": "在 iFinD 控制台获取 API Key；安装后在这里填入即可使用。",
+      "hintUrl": "https://fuyao.aicubes.cn/admin"
+    }
+  }
+}

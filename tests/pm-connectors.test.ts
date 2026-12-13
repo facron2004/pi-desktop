@@ -5,7 +5,7 @@ import {
   buildConnectorChecklist,
   connectorCatalog,
   connectorRecipe
-} from '../plugins/pm-connectors/src/connectors'
+} from '../plugins/pm-suite/src/connectors/connectors'
 
 test('connector recipes have unique ids and every category', () => {
   assert.ok(CONNECTOR_RECIPES.length >= 10)

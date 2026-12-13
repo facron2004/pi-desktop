@@ -9,7 +9,12 @@ import type {
 } from '@shared/marketplace'
 
 /**
- * Pi's official package catalog.
+ * Pi's official package catalog, as pi.dev renders it.
+ *
+ * This is the fallback source: the desk page reads the npm-derived index
+ * (`npm-catalog.ts`), and only a static first page of a type is served from
+ * here when that index cannot be read — pi.dev's dynamic routes (search,
+ * paging) answer a desktop fetch with a Cloudflare challenge.
  *
  * `pi.dev/packages` is a server-rendered page, not a JSON API: each card is an
  * `<article data-package-card="true">` with its fields on data attributes and
@@ -109,6 +114,45 @@ function isPluginType(packageType: string): boolean {
   return packageType === 'extension' || packageType === 'package' || packageType === ''
 }
 
+/**
+ * The repository a card links, as `owner/repo`.
+ *
+ * A card can hold more than one github.com link — the catalog's own report
+ * link points at `earendil-works/pi/issues/new` — so the first GitHub href is
+ * not the repository. Only an exact two-segment repository path counts, which
+ * keeps the report link (and any link deeper inside a repository) out of the
+ * entry that chooses the card's logo.
+ */
+function repositoryOf(block: string): string {
+  for (const match of block.matchAll(/href="(https:\/\/github\.com\/[^"]+)"/gi)) {
+    const url = decodeHtml(match[1])
+    const repo = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)(?:[?#].*)?\/?$/i.exec(url)
+    if (!repo) continue
+    return `${repo[1]}/${repo[2]}`
+  }
+  return ''
+}
+
+/**
+ * The package version a card names.
+ *
+ * Only two places count: an attribute the catalog itself writes, and the
+ * catalog's own report link. A bare `package-version=` anywhere in the card
+ * would let a publisher put a version into a description or a keyword and have
+ * the card print it as the published one.
+ */
+function versionOf(block: string): string {
+  const fromAttribute =
+    attribute(block, 'data-package-version') ||
+    attribute(block, 'data-package-latest-version')
+  const fromReport = firstMatch(
+    block,
+    /href="[^"]*github\.com\/earendil-works\/pi\/issues\/new[^"]*[?&](?:amp;)?package-version=([^&"'\s]+)[^"]*"/i
+  )
+  const value = decodeHtml(fromAttribute || fromReport).trim()
+  return /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/.test(value) ? value : ''
+}
+
 /** Map one `<article data-package-card>` block into the shared entry shape. */
 export function parsePiCatalogCard(block: string): MarketplaceEntry | null {
   const name = attribute(block, 'data-package-name')
@@ -125,11 +169,8 @@ export function parsePiCatalogCard(block: string): MarketplaceEntry | null {
   const author = metaParts[0] ?? ''
   const downloads = Number(attribute(block, 'data-package-downloads')) || 0
   const publishedAt = Number(attribute(block, 'data-package-date')) || 0
-  const repoMatch = /href="(https:\/\/github\.com\/[^"]+)"/i.exec(block)
-  const repoUrl = repoMatch ? decodeHtml(repoMatch[1]).replace(/\/+$/, '') : ''
-  const repo = repoUrl
-    ? repoUrl.replace(/^https:\/\/github\.com\//i, '').replace(/\/+$/, '')
-    : ''
+  const repo = repositoryOf(block)
+  const version = versionOf(block)
   const createdAt = publishedAt > 0 ? new Date(publishedAt).toISOString() : ''
 
   return {
@@ -153,7 +194,8 @@ export function parsePiCatalogCard(block: string): MarketplaceEntry | null {
     source: 'pi',
     downloads,
     author,
-    packageType
+    packageType,
+    ...(version ? { version } : {})
   }
 }
 

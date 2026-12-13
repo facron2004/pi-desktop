@@ -58,13 +58,13 @@ const LINEAR_REPLACE_MIN_CONTENT = 1_000
  * `visibleLine`).
  */
 function lineTokens(value: string): string[] {
-  if (!value) return []
-  const parts = value.split(/(\n|\r\n)/)
-  if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop()
   const tokens: string[] = []
-  for (let index = 0; index < parts.length; index += 1) {
-    if (index % 2 === 1) tokens[tokens.length - 1] += parts[index]
-    else tokens.push(parts[index])
+  let start = 0
+  while (start < value.length) {
+    const newline = value.indexOf('\n', start)
+    const end = newline < 0 ? value.length : newline + 1
+    tokens.push(value.slice(start, end))
+    start = end
   }
   return tokens
 }
@@ -84,9 +84,12 @@ function visibleLine(token: string): string {
   return token.endsWith('\n') ? token.slice(0, -1) : token
 }
 
-function lineFrequencies(tokens: readonly string[]): Map<string, number> {
+function lineFrequencies(tokens: readonly string[], from = 0, to = tokens.length): Map<string, number> {
   const freq = new Map<string, number>()
-  for (const token of tokens) freq.set(token, (freq.get(token) ?? 0) + 1)
+  for (let i = from; i < to; i++) {
+    const token = tokens[i]
+    freq.set(token, (freq.get(token) ?? 0) + 1)
+  }
   return freq
 }
 
@@ -124,39 +127,21 @@ function replacementRows(oldTokens: readonly string[], newTokens: readonly strin
 /**
  * A large rewrite, answered without Myers.
  *
- * Returns null when the two sides share enough content that the ordinary
- * alignment is the right one — including a large file with a few edits, which
- * Myers already finishes quickly. The check itself is a pair of frequency
- * maps: linear in the lines, and the reason a 4 000-line rewrite no longer
- * takes the 3 seconds measured above.
+ * A repeated line can match only as often as it appears on both sides.
+ * Count each distinct token once using the same maps as the anchor walk.
  */
-function linearReplacement(oldText: string, newText: string): DiffRow[] | null {
-  if (oldText === newText) return null
-  if (oldText.length < 4_000 || newText.length < 4_000) return null
-  const oldTokens = lineTokens(oldText)
-  const newTokens = lineTokens(newText)
-  const smaller = oldTokens.length <= newTokens.length ? oldTokens : newTokens
-  const largerFreq = lineFrequencies(oldTokens.length <= newTokens.length ? newTokens : oldTokens)
-  if (smaller.length < LINEAR_REPLACE_MIN_LINES) return null
-  const smallerFreq = lineFrequencies(smaller)
-  const consumed = new Map<string, number>()
+function isWholesaleReplacement(smallerFreq: Map<string, number>, largerFreq: Map<string, number>): boolean {
   let content = 0
   let overlap = 0
-  for (const token of smaller) {
-    const count = smallerFreq.get(token) ?? 0
+  for (const [token, count] of smallerFreq) {
     const other = largerFreq.get(token) ?? 0
     if (count > NOISE_LINE_CAP || other > NOISE_LINE_CAP) continue
-    content += 1
-    if (other === 0) continue
-    const used = consumed.get(token) ?? 0
-    if (used >= other) continue
-    consumed.set(token, used + 1)
-    overlap += 1
+    content += count
+    overlap += Math.min(count, other)
   }
   // Under a twentieth of the content is shared. At that ratio the edit graph
   // is the size of the file, which is the shape that blows the budget.
-  if (content < LINEAR_REPLACE_MIN_CONTENT || overlap * 20 >= content) return null
-  return replacementRows(oldTokens, newTokens)
+  return content >= LINEAR_REPLACE_MIN_CONTENT && overlap * 20 < content
 }
 
 /** A gap this small is cheaper to hand to Myers than to split again. */
@@ -214,18 +199,10 @@ function anchorsBetween(
   oldTo: number,
   newTokens: readonly string[],
   newFrom: number,
-  newTo: number
+  newTo: number,
+  oldCount = lineFrequencies(oldTokens, oldFrom, oldTo),
+  newCount = lineFrequencies(newTokens, newFrom, newTo)
 ): LineAnchor[] {
-  const oldCount = new Map<string, number>()
-  for (let index = oldFrom; index < oldTo; index += 1) {
-    const token = oldTokens[index]
-    oldCount.set(token, (oldCount.get(token) ?? 0) + 1)
-  }
-  const newCount = new Map<string, number>()
-  for (let index = newFrom; index < newTo; index += 1) {
-    const token = newTokens[index]
-    newCount.set(token, (newCount.get(token) ?? 0) + 1)
-  }
   const newAt = new Map<string, number>()
   for (let index = newFrom; index < newTo; index += 1) {
     const token = newTokens[index]
@@ -349,7 +326,7 @@ function alignRegion(
     const anchors = anchorsBetween(oldTokens, oldFrom, oldTo, newTokens, newFrom, newTo)
     // A region whose kept lines are a sliver of it is not worth cutting: Myers
     // answers it cheaply, and a cut there would turn a small move into a
-    // replacement (see `anchoredReplacement`).
+    // replacement (see `largeDiff`).
     if (anchors.length * 20 >= Math.min(oldSpan, newSpan)) {
       let cursorOld = oldFrom
       let cursorNew = newFrom
@@ -407,19 +384,27 @@ function alignRegion(
 }
 
 /**
- * A large file whose kept lines are unique on both sides.
+ * Detect wholesale rewrites and align the remaining files by unique lines.
  *
- * Returns null when there is no such line, so the caller falls through to
+ * Returns null when neither strategy applies, so the caller falls through to
  * Myers. Returns a degraded block when a leftover region still needs Myers
  * and the budget is gone — the rows built so far are discarded.
  */
-function anchoredReplacement(oldText: string, newText: string, budgetMs: number): DiffBlock | null {
+function largeDiff(oldText: string, newText: string, budgetMs: number): DiffBlock | null {
   if (oldText === newText) return null
   if (oldText.length < 4_000 || newText.length < 4_000) return null
   const oldTokens = lineTokens(oldText)
   const newTokens = lineTokens(newText)
   if (oldTokens.length < LINEAR_REPLACE_MIN_LINES && newTokens.length < LINEAR_REPLACE_MIN_LINES) return null
-  const anchors = anchorsBetween(oldTokens, 0, oldTokens.length, newTokens, 0, newTokens.length)
+  const oldCount = lineFrequencies(oldTokens)
+  const newCount = lineFrequencies(newTokens)
+  if (Math.min(oldTokens.length, newTokens.length) >= LINEAR_REPLACE_MIN_LINES) {
+    const replace = oldTokens.length <= newTokens.length
+      ? isWholesaleReplacement(oldCount, newCount)
+      : isWholesaleReplacement(newCount, oldCount)
+    if (replace) return { rows: replacementRows(oldTokens, newTokens) }
+  }
+  const anchors = anchorsBetween(oldTokens, 0, oldTokens.length, newTokens, 0, newTokens.length, oldCount, newCount)
   if (anchors.length === 0) return null
   // A unique line or two in a big file is not an anchor set — it is a moved
   // line. Splitting there forbids Myers from matching the blocks on either
@@ -528,10 +513,8 @@ export function buildDiff(
   // for what Myers cannot finish at all.
   const quick = diffLines(oldText, newText, { timeout: Math.min(budget, QUICK_MYERS_MS) })
   if (quick) return { rows: rowsFromParts(quick) }
-  const replaced = linearReplacement(oldText, newText)
-  if (replaced) return { rows: replaced }
-  const anchored = anchoredReplacement(oldText, newText, budget)
-  if (anchored) return anchored
+  const large = largeDiff(oldText, newText, budget)
+  if (large) return large
   const remaining = budget - (Date.now() - started)
   if (remaining <= 0) return { rows: [], degraded: true }
   const parts = diffLines(oldText, newText, { timeout: remaining })
@@ -600,17 +583,6 @@ function gapRow(hidden: DiffRow[], key: string): DiffRow {
 }
 
 /**
- * Append one array onto another without `push(...items)`.
- *
- * A file can carry a hundred thousand rows under the preview cap, and spreading
- * that many arguments throws `RangeError: Maximum call stack size exceeded`
- * (measured at ~125 000) instead of appending them.
- */
-function append<T>(target: T[], items: T[]): void {
-  for (const item of items) target.push(item)
-}
-
-/**
  * Collapse the long runs of unchanged lines around a change.
  *
  * A diff of a whole file is mostly noise: the reader cares about the lines
@@ -618,54 +590,33 @@ function append<T>(target: T[], items: T[]): void {
  * can be opened on demand.
  */
 export function foldDiff(rows: DiffRow[], context = CONTEXT_LINES, scope = '0'): DiffRow[] {
+  // Share the input until a real gap needs a different projection.
+  const keep = Math.max(0, Math.trunc(context) || 0)
   const out: DiffRow[] = []
-  let index = 0
+  let pending = 0
   let gap = 0
-
-  while (index < rows.length) {
+  for (let index = 0; index < rows.length;) {
     if (rows[index].kind !== 'ctx') {
-      out.push(rows[index])
       index += 1
       continue
     }
 
-    let end = index
-    while (end < rows.length && rows[end].kind === 'ctx') end += 1
+    const start = index
+    while (index < rows.length && rows[index].kind === 'ctx') index += 1
+    const hiddenStart = start === 0 ? start : start + keep
+    // An entirely unchanged file keeps the last few lines, like a leading run.
+    const hiddenEnd = index === rows.length && start !== 0 ? index : index - keep
+    if (hiddenEnd - hiddenStart < MIN_GAP_LINES) continue
 
-    const run = rows.slice(index, end)
-    const keep = Math.min(context, run.length)
-    const leading = out.length === 0
-    const trailing = end === rows.length
-
-    let head: DiffRow[] = []
-    let tail: DiffRow[] = []
-    let hidden: DiffRow[]
-
-    if (leading) {
-      hidden = run.slice(0, run.length - keep)
-      tail = run.slice(run.length - keep)
-    } else if (trailing) {
-      head = run.slice(0, keep)
-      hidden = run.slice(keep)
-    } else {
-      const tailKeep = Math.min(keep, run.length - keep)
-      head = run.slice(0, keep)
-      hidden = run.slice(keep, run.length - tailKeep)
-      tail = run.slice(run.length - tailKeep)
-    }
-
-    append(out, head)
-    if (hidden.length >= MIN_GAP_LINES) {
-      out.push(gapRow(hidden, `${scope}:${gap}`))
-      gap += 1
-    } else {
-      append(out, hidden)
-    }
-    append(out, tail)
-
-    index = end
+    // A visible span can exceed the engine's spread argument limit.
+    for (; pending < hiddenStart; pending += 1) out.push(rows[pending])
+    out.push(gapRow(rows.slice(hiddenStart, hiddenEnd), `${scope}:${gap}`))
+    pending = hiddenEnd
+    gap += 1
   }
 
+  if (!gap) return rows
+  for (; pending < rows.length; pending += 1) out.push(rows[pending])
   return out
 }
 

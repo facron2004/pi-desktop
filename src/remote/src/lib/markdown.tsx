@@ -11,11 +11,11 @@ import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 're
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
+import { useStreamingMarkdown } from '@renderer/lib/use-streaming-markdown'
+import { OpenTableBlock } from '@renderer/components/conversation/OpenTableBlock'
 import { renderMarkdown } from '@renderer/lib/markdown-render'
 import {
-  splitStreamingMarkdown,
   streamingTailFastPath,
-  type OpenTableTail,
   type StreamingTailFastPath
 } from '@renderer/lib/streaming-markdown'
 import { lastLines, lineCountAfterAppend, countLines } from '@renderer/lib/log-output'
@@ -119,22 +119,18 @@ const MarkdownBody = memo(function MarkdownBody({ text }: MarkdownProps) {
 })
 
 export const Markdown = memo(function Markdown({ text, streaming = false }: MarkdownProps) {
-  // A streamed answer grows, and parsing the whole text again on every frame
-  // is quadratic in its length: the phone paid 102 ms of parsing for a 5.6 KB
-  // answer where the desktop's split paid 19 ms. The split keeps the finished
-  // blocks parsed once and re-parses only the live tail — the same shape the
-  // desktop uses. The renderer draws no wrapper of its own, so the blocks stay
-  // direct children of `.m-md` and the answer looks exactly as it did.
-  const split = useMemo(() => splitStreamingMarkdown(text), [text])
+  const split = useStreamingMarkdown(text, streaming)
+  const finished = useMemo(
+    () => split.blocks.map((block, index) => <MarkdownBody key={index} text={block} />),
+    [split.blocks]
+  )
   const tail = useMemo(
     () => (streaming ? streamingTailFastPath(split.tail) : { kind: 'markdown' as const }),
     [streaming, split.tail]
   )
   return (
     <div className="m-md" data-md>
-      {split.blocks.map((block, index) => (
-        <MarkdownBody key={index} text={block} />
-      ))}
+      {finished}
       <PhoneTail path={tail} text={split.tail} />
     </div>
   )
@@ -155,7 +151,7 @@ function PhoneTail({ path, text }: { path: StreamingTailFastPath; text: string }
   if (!text) return null
   if (path.kind === 'fence') return <LiveCode code={path.code} language={path.language} />
   if (path.kind === 'indented') return <LiveCode code={path.code} hiddenLines={path.hiddenLines} />
-  if (path.kind === 'table') return <PhoneTable table={path.table} />
+  if (path.kind === 'table') return <OpenTableBlock table={path.table} />
   return <MarkdownBody text={text} />
 }
 
@@ -187,43 +183,6 @@ function LiveCode({ code, language, hiddenLines }: { code: string; language?: st
     </div>
   )
 }
-
-const PhoneTable = memo(function PhoneTable({ table }: { table: OpenTableTail }) {
-  const signature = `${table.rows.length}\u0000${table.rows[table.rows.length - 1]?.join('\u0001') ?? ''}`
-  const body = useMemo(
-    () => table.rows.map((row, index) => (
-      <tr key={index}>
-        {row.map((cell, cellIndex) => (
-          <td key={cellIndex} align={table.aligns[cellIndex]}>{cell}</td>
-        ))}
-      </tr>
-    )),
-    // Finished rows stay mounted while the last cell is still being typed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [signature]
-  )
-  return (
-    <table>
-      <thead>
-        <tr>
-          {table.header.map((cell, index) => (
-            <th key={index} align={table.aligns[index]}>{cell}</th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {body}
-        {table.live ? (
-          <tr>
-            {table.live.map((cell, index) => (
-              <td key={index} align={table.aligns[index]}>{cell}</td>
-            ))}
-          </tr>
-        ) : null}
-      </tbody>
-    </table>
-  )
-})
 
 export function inlineText(children: ReactNode): string {
   return typeof children === 'string' ? children : ''

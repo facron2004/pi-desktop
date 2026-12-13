@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { decodeHtml, parsePiCatalogHtml } from '../src/main/pi-catalog'
 import { formatDownloads } from '../src/shared/marketplace'
 
+const REPORT_LINK =
+  '<a href="https://github.com/earendil-works/pi/issues/new?template=package-report.yml&amp;package-name=pi-web-access&amp;package-version=0.48.0">Report</a>'
+
 const CARD = `
 <article class="surface-panel content-card" data-package-card="true"
   data-package-name="pi-web-access"
@@ -21,6 +24,7 @@ const CARD = `
       <a href="https://github.com/nicobailon/pi-web-access" target="_blank">repo</a>
     </div>
     <div class="packages-install"><code>$ pi install npm:pi-web-access</code></div>
+    ${REPORT_LINK}
   </div>
 </article>`
 
@@ -41,6 +45,29 @@ test('a catalog card becomes one installable package entry', () => {
   assert.equal(entry.description, 'Web search, URL fetching & more for Pi.')
   assert.equal(entry.updatedAt, new Date(1793840727574).toISOString())
   assert.equal(entry.url, 'https://pi.dev/packages/pi-web-access')
+  assert.equal(entry.version, '0.48.0')
+})
+
+test('the report link is not mistaken for the repository', () => {
+  const parsed = parsePiCatalogHtml(
+    CARD.replace('<div class="packages-links">', `${REPORT_LINK}<div class="packages-links">`)
+  )
+  assert.equal(parsed.entries[0].repo, 'nicobailon/pi-web-access')
+})
+
+test('a card without a report link carries no version', () => {
+  const parsed = parsePiCatalogHtml(CARD.replace(REPORT_LINK, ''))
+  assert.equal(parsed.entries[0].version, undefined)
+})
+
+test('publisher-controlled text cannot name the version', () => {
+  const parsed = parsePiCatalogHtml(
+    CARD.replace(REPORT_LINK, '').replace(
+      'Web search, URL fetching &amp; more for Pi.',
+      'Web search package-version=9.9.9'
+    )
+  )
+  assert.equal(parsed.entries[0].version, undefined)
 })
 
 test('a filtered catalog count reports the filtered total', () => {
@@ -70,4 +97,6 @@ test('downloads are formatted the way the catalog states them', () => {
   assert.equal(formatDownloads(173_700), '174k/mo')
   assert.equal(formatDownloads(900), '900/mo')
   assert.equal(formatDownloads(0), '—')
+  assert.equal(formatDownloads(160_546, 'week'), '161k/wk')
+  assert.equal(formatDownloads(1_200_000, 'week'), '1.2M/wk')
 })

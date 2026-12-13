@@ -114,11 +114,24 @@ test('every new page is searchable and translated', () => {
     }
   }
   for (const intro of [
-    'Enable, disable or remove installed plugins. New plugins are installed from the marketplace.',
+    'Enable, disable or remove installed plugins. Built-in capabilities are switched here too. New plugins are installed from the marketplace.',
     'Enable, disable or remove installed skills. New skills are installed from the marketplace.',
     'Enable, disable or remove the MCP servers configured for Pi.'
   ]) {
     assert.notEqual(translate(intro, 'zh-CN'), intro, `${intro} has no Chinese reading`)
   }
   assert.notEqual(translate('Create or install', 'zh-CN'), 'Create or install')
+})
+
+test('the built-in capabilities live on the Plugins page, not in General', () => {
+  const plugins = read('src/renderer/src/components/settings/PluginsSettings.tsx')
+  for (const label of ['Built-in capabilities', 'Computer Use', 'Browser Use']) {
+    assert.match(plugins, new RegExp(label.replace(/[()]/g, '\\$&')), `${label} is not on the Plugins page`)
+  }
+  assert.match(plugins, /settings\.computerUse/)
+  assert.match(plugins, /settings\.browserUse/)
+  assert.match(plugins, /value: 'app'/)
+  const general = read('src/renderer/src/components/settings/GeneralSettings.tsx')
+  assert.doesNotMatch(general, /computerUse/, 'Computer Use is still on General')
+  assert.doesNotMatch(general, /Browser Use/, 'Browser Use leaked onto General')
 })

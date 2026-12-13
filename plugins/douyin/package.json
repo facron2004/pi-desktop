@@ -1,0 +1,39 @@
+{
+  "name": "pi-douyin",
+  "version": "1.0.0",
+  "displayName": "抖音短视频",
+  "description": "抖音选题、3 秒钩子、口播/剧情/测评/教程脚本、分镜表、标题话题、发布节奏与数据复盘，一套可直接拍摄的短视频流程。",
+  "keywords": [
+    "pi-package",
+    "douyin",
+    "tiktok",
+    "short-video",
+    "script",
+    "content",
+    "marketing",
+    "抖音",
+    "短视频",
+    "脚本",
+    "分镜",
+    "完播率"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "pi": {
+    "displayName": "抖音短视频",
+    "icon": "./icon.svg",
+    "category": "social",
+    "skills": [
+      "./skills"
+    ],
+    "cli": {
+      "command": "douyin-open-cli",
+      "install": "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md",
+      "login": "douyin-open-cli auth login",
+      "status": "douyin-open-cli auth status"
+    }
+  }
+}

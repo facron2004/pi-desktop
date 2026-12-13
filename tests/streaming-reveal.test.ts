@@ -70,8 +70,12 @@ test('StreamingText keeps its RAF loop continuous across deltas and defers split
   )
   assert.match(source, /frameRef\.current !== 0/)
   assert.match(source, /targetRef\.current/)
-  assert.match(source, /cached\.revealing && revealing && visible\.startsWith\(cached\.text\)/)
-  assert.match(source, /:\s*revealing\s*\?\s*splitStreamingMarkdown\(visible\)\s*:\s*splitSettledMarkdown\(visible\)/)
+  assert.match(source, /useStreamingMarkdown\(visible, revealing\)/)
+  const phone = readFileSync(path.resolve(process.cwd(), 'src/remote/src/lib/markdown.tsx'), 'utf8')
+  assert.match(phone, /useStreamingMarkdown\(text, streaming\)/)
+  const hook = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/lib/use-streaming-markdown.ts'), 'utf8')
+  assert.match(hook, /cached\.revealing && revealing && visible\.startsWith\(cached\.text\)/)
+  assert.match(hook, /:\s*revealing\s*\?\s*splitStreamingMarkdown\(visible\)\s*:\s*splitSettledMarkdown\(visible\)/)
 })
 
 test('StreamingText reveal cache starts fresh blocks at 0, resumes remounted live blocks, clamps on shrink, and evicts past 128 entries', () => {

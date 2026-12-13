@@ -14,6 +14,7 @@ import { useIsDark } from '../lib/theme'
  */
 export const CodeSnippet = memo(function CodeSnippet({
   code,
+  sourceLineCount,
   language,
   className = '',
   wrap = false,
@@ -22,6 +23,8 @@ export const CodeSnippet = memo(function CodeSnippet({
   revealLine = 0
 }: {
   code: string
+  /** Reuse the file viewer's count, which includes a final empty line. */
+  sourceLineCount?: number
   /** The grammar to highlight with. Without one the code stays plain. */
   language?: string
   className?: string
@@ -43,7 +46,9 @@ export const CodeSnippet = memo(function CodeSnippet({
   const isDark = useIsDark()
   const t = useT()
   const [pages, setPages] = useState(1)
-  const lineCount = useMemo(() => countLines(code), [code])
+  const lineCount = useMemo(() => sourceLineCount === undefined
+    ? countLines(code)
+    : sourceLineCount - (code.endsWith('\n') ? 1 : 0), [code, sourceLineCount])
   const limit = codeLineLimit(lineCount, revealLine, pages)
   const windowed = limit < lineCount
   const langKey = language?.trim() || ''
@@ -68,8 +73,7 @@ export const CodeSnippet = memo(function CodeSnippet({
       : null)
   const plainLines = useMemo(() => {
     if (html && !windowed) return []
-    const lines = code.split('\n')
-    return lines.length > limit ? lines.slice(0, limit) : lines
+    return code.split('\n', limit)
   }, [code, html, windowed, limit])
 
   // A page the reader opened belongs to the text they opened it on. Text that

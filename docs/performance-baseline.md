@@ -72,6 +72,7 @@ under load, which is why the gate holds counts where a count exists.
 | Computer Use window enumeration | 1 283.71 ms | **0.61 ms** | 2 107x |
 | Computer Use cursor move to its current position | 1 050.27 ms | **0.15 ms** | 6 880x |
 | Computer Use screenshot (1280×800) | 1 298.25 ms | **46.44 ms** | 28x |
+| the storage page's measurement, a real profile (a 16 111-file Pi CLI tree) | 17.2–19.8 s | **4.8 s cold, 30–37 ms after the first reading** | 2–4x, then ~150x |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
 the sections below say what each one protects and why it was built.
@@ -753,6 +754,46 @@ the ten seconds expire. `tests/remote-access.test.ts` holds it: the second poll 
   cache and the pi.dev catalog cache each refuse a file over a size cap, the
   catalog is read once per run, and the IM channel's event-id file is read
   once, on the first inbound event, with 256 ids kept per channel.
+
+### The storage page's measurement
+
+The page walks what the app keeps on disk and waits for the whole report
+before it paints. On a real profile that walk was dominated by one folder: the
+Pi CLI copies are an npm tree of **16 111 files in 1 450 directories**, and
+every file costs an `lstat` — about a millisecond each on this machine
+(antivirus, a roaming folder), so walking them one at a time kept the page on
+*Measuring…* for **17.2–19.8 s** (`src/main/storage-usage.ts`).
+
+Two changes, neither of which changes a byte of the report:
+
+- File stats share a bounded pool (**64** in flight: enough waiters to keep
+  libuv's four threads fed). The pool is a ceiling on work, not on the count —
+  `addFile` rechecks the entry cap after its stat, so the totals stay exactly at
+  the cap.
+- The areas do not overlap, so they are measured together rather than one after
+  another; the short walks finish while the CLI tree is still running.
+
+Measured by bundling `storage-usage.ts` with esbuild and calling it against this
+machine's own `%APPDATA%/PI-Desktop` (warm runs; the first cold run took 36–46 s
+before the change): **17.2 → 5.1 s**, and the report is identical file for file
+and byte for byte (16 111 files, 126 253 818 bytes in the CLI area, truncated at
+its depth cap as before). What is left is the threadpool's four stats at a time,
+which is the floor without a native size-walk (`readdir` carries no sizes on
+Windows).
+
+**The remaining five seconds were paid on every open, so the CLI area is now
+measured once per change.** The walk is kept under a signature of the overlay
+itself — the root listing, each installed version's name and folder mtime, and
+`current.json`'s size and mtime — in memory and in
+`<userData>/storage-cli-cache.json`, and the renderer paints its last whole
+report from `localStorage` while a fresh reading runs behind it. Re-measured on
+the same profile with the same instrument: **cold 4 767 ms; 37 ms** for the next
+read from memory; **30 ms** after resetting the memory cache, i.e. the first
+open after a restart, which reads the persisted signature. A CLI upgrade,
+cleanup or direct write into a version folder moves the signature and pays the
+walk once more. The import scan beside it stays as it is: on the same profile it
+answers in 135–425 ms, because Claude Code's 1 369 files are mostly `agent-*`
+subagent transcripts the scan skips.
 
 ### A finished answer with text still queued for reveal
 
@@ -2092,6 +2133,7 @@ times the measured headroom where only a number can be measured:
 | `entry-graph` | no heavy library back in the first screen's wait, in **either** renderer | none may be static (all are dynamic) |
 | `store-update` | the per-update transcript walk stays linear | 120 ns/item at the longest transcript (8 ns) |
 | `extension-writes` | the six per-process extension files stay cheap to write before Pi starts | 60 ms for 168 KB (15 ms) |
+| `storage-walk` | the storage page's walk keeps its file stats in flight instead of one at a time, and counts exactly the tree it walked | at least 8 stats in flight at the peak (the pool is 64; a serial walk peaks at 1), and every area's bytes and files exactly the fixture's |
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 500 ms on an interactive desktop |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
 | `format-clock` | a format is one cached `Intl` formatter per locale and shape, not a construction per call | 12 us per clock with 9 formatters built on a cold run (4.05 us), 10x on a settings page (36–90x), and every reading still the `toLocale*` one |

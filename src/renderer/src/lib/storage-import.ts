@@ -50,6 +50,8 @@ function update(patch: Partial<StorageImportState>): void {
 }
 
 let unsubscribeProgress: (() => void) | null = null
+/** The last run a reader asked for, so a failed import can be tried again. */
+let lastRequest: { source: ImportSourceId; sessionId?: string } | null = null
 
 export async function startStorageImport(
   source: ImportSourceId,
@@ -57,9 +59,13 @@ export async function startStorageImport(
 ): Promise<void> {
   if (state.running) return
   if (typeof window.pi?.storage?.importSessions !== 'function') {
-    update({ error: 'The storage settings are not available in this build.' })
+    // There is nothing to retry in a build without the bridge; keeping an older
+    // request would make `Try again` replay something the reader did not press.
+    lastRequest = null
+    update({ error: 'The import settings are not available in this build.' })
     return
   }
+  lastRequest = { source, sessionId }
   update({ running: true, source, sessionId, progress: null, result: null, error: null })
   if (typeof window.pi.storage.onImportProgress === 'function' && !unsubscribeProgress) {
     unsubscribeProgress = window.pi.storage.onImportProgress((progress) => {
@@ -81,4 +87,15 @@ export async function startStorageImport(
     unsubscribeProgress?.()
     unsubscribeProgress = null
   }
+}
+
+/** Try the last request again, once the previous run has finished. */
+export function retryStorageImport(): Promise<void> {
+  if (!lastRequest || state.running) return Promise.resolve()
+  return startStorageImport(lastRequest.source, lastRequest.sessionId)
+}
+
+/** Put a failed import's message away without starting another run. */
+export function dismissStorageImportError(): void {
+  if (state.error) update({ error: null })
 }

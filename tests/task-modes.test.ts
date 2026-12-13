@@ -67,14 +67,15 @@ function fixture(
   entries: Entry[] = [],
   computerUse = false,
   defaultMode: TaskModeSeed = 'default',
-  toolSettings: { active?: string[]; defaultTools?: string[] } = {}
+  toolSettings: { active?: string[]; defaultTools?: string[] } = {},
+  browserUse = false
 ) {
   const handlers = new Map<string, Handler>()
   const commands = new Map<string, Command>()
   const tools = new Map<string, Tool>()
   const base = toolSettings.active ?? ['read', 'write', 'edit', 'powershell', 'mcp__custom']
   const builtin = [...new Set([...base, 'grep', 'find', 'ls', 'powershell'])]
-  const registered = [...builtin, 'subagent', 'computer']
+  const registered = [...builtin, 'subagent', 'computer', 'browser']
   const modeExtensionPath = 'pi-desktop-task-modes-test'
   let active = [...base]
   let idle = true
@@ -84,7 +85,7 @@ function fixture(
   const statuses = new Map<string, StatusValue>()
   const toolSources = new Map<string, string>([
     ...builtin.map((name) => [name, 'builtin'] as const),
-    ...['subagent', 'computer'].map((name) => [name, 'cli'] as const)
+    ...['subagent', 'computer', 'browser'].map((name) => [name, 'cli'] as const)
   ])
   const toolPaths = new Map<string, string>(
     builtin.map((name) => [name, `builtin:${name}`] as const)
@@ -166,7 +167,7 @@ function fixture(
       sentMessages.push({ message, options })
     }
   }
-  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath)
+  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse)
     .replace("import { Type } from 'typebox';", '')
     .replace('export default function', 'return function')
   const install = new Function('Type', source)(Type) as (extensionApi: typeof api) => void
@@ -1287,6 +1288,31 @@ test('Computer Use is a setting: on in the normal loadout, off in Plan Mode, and
   assert.equal(f.emit('before_agent_start'), undefined)
   await f.command('desktop-computer', 'on')
   assert.deepEqual(f.active(), [...f.base, ...DESKTOP_TOOLS, 'computer'])
+})
+
+test('Browser Use is a setting: its tool joins the loadout, Plan Mode refuses it, and the command toggles it live', async () => {
+  const f = fixture([], false, 'default', {}, true)
+  f.emit('session_start')
+  assert.equal(f.mode(), 'default')
+  assert.deepEqual(f.active(), [...f.base, ...DESKTOP_TOOLS, 'browser'])
+  const next = f.emit('before_agent_start') as { message: { customType: string; content: string } }
+  assert.equal(next.message.customType, 'desktop-computer-context')
+  assert.match(next.message.content, /Browser Use/)
+  assert.match(next.message.content, /snapshot/i)
+  // Computer Use is still off: the notice is the browser's, not the desktop's.
+  assert.doesNotMatch(next.message.content, /Operate the Windows desktop/)
+
+  await f.modeCommand('plan')
+  assert.equal(f.active().includes('browser'), false)
+  assert.equal((f.emit('tool_call', { toolName: 'browser' }) as { block: boolean }).block, true)
+
+  await f.modeCommand('default')
+  await f.command('desktop-browser', 'off')
+  assert.equal(f.mode(), 'default')
+  assert.equal(f.active().includes('browser'), false)
+  assert.equal(f.emit('before_agent_start'), undefined)
+  await f.command('desktop-browser', 'on')
+  assert.deepEqual(f.active(), [...f.base, ...DESKTOP_TOOLS, 'browser'])
 })
 
 test('the edit command persists the new leaf of the same conversation', async () => {

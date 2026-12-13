@@ -28,6 +28,7 @@ const ENTRIES = [
   {
     name: 'desktop',
     entry: path.join(root, 'src', 'renderer', 'src', 'main.tsx'),
+    deferredFiles: ['components/Thread.tsx', 'components/SubagentStage.tsx'],
     mustBeDynamic: [
       'mermaid',
       '@shikijs/langs',
@@ -52,7 +53,7 @@ const ENTRIES = [
 
 /** The package a file belongs to, or the app's own folder. */
 function ownerOf(file) {
-  const normalized = file.replace(/\\/g, '/')
+  const normalized = '/' + file.replace(/\\/g, '/')
   const packages = normalized.match(/node_modules\/((?:@[^/]+\/)?[^/]+)/)
   if (packages) return packages[1]
   if (normalized.includes('/src/renderer/')) return 'app (renderer)'
@@ -132,6 +133,10 @@ for (const entry of ENTRIES) {
     .sort((left, right) => right.kb - left.kb)
   const staticOwners = new Set(packages.map((item) => item.owner))
   const leaked = entry.mustBeDynamic.filter((owner) => staticOwners.has(owner))
+  for (const file of entry.deferredFiles ?? []) {
+    const target = path.resolve(path.dirname(entry.entry), file)
+    if ([...staticFiles].some((input) => path.resolve(root, input) === target)) leaked.push(file)
+  }
   if (leaked.length > 0) failed = true
   report.push({
     entry: entry.name,
@@ -144,6 +149,6 @@ for (const entry of ENTRIES) {
 console.log(JSON.stringify(report, null, 2))
 rmSync(out, { recursive: true, force: true })
 if (failed) {
-  console.error('[entry-graph] a library is in a first screen\'s wait')
+  console.error('[entry-graph] a deferred module is required by the first screen')
   process.exit(1)
 }

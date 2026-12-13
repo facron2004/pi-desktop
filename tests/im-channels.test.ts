@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -10,6 +11,7 @@ import {
   type ChannelAdapterContext
 } from '../src/main/channels/im-channel-service'
 import { createFeishuAdapter } from '../src/main/channels/feishu-core'
+import { createChannelAdapter } from '../src/main/channels/adapters'
 import { buildWechatAdapter, formatListenError, WECHAT_HTTP_LIMITS } from '../src/main/channels/wechat'
 import { parseMultipartTextFields } from '../src/main/channels/multipart'
 import type { ImChannelConfig } from '../src/shared/types'
@@ -21,6 +23,15 @@ const FEISHU: ImChannelConfig = {
   binding: { workspaceId: 'ws-1', sessionId: 'session-1' },
   feishu: { appId: 'cli_app', appSecret: 'very-secret', allowedChatIds: ['oc_chat'] }
 }
+
+test('loading channel adapters defers the Feishu SDK until a Feishu adapter is built', async () => {
+  const appRequire = createRequire(path.join(process.cwd(), 'package.json'))
+  const sdk = appRequire.resolve('@larksuiteoapi/node-sdk')
+  assert.equal(appRequire.cache[sdk], undefined)
+  const adapter = createChannelAdapter(FEISHU, { router: async () => {}, onState: () => {} })
+  assert.ok(appRequire.cache[sdk])
+  await adapter.stop()
+})
 
 interface FakeAdapter extends ChannelAdapter {
   sent: string[]

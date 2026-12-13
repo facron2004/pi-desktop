@@ -19,6 +19,19 @@ import {
 import type { IpcContext } from '../src/main/ipc'
 import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } from '../src/main/file-search'
 
+test('search skips binary UTF-8 before decoding but preserves viewer content and UTF-16', () => {
+  const bytes = Buffer.from('needle' + 'x'.repeat(64 * 1024) + '\0')
+  assert.equal(decodeBoundedTextBuffer(bytes), bytes.toString('utf8'))
+  assert.equal(decodeBoundedTextBuffer(bytes, 'search'), '')
+  assert.equal(decodeBoundedTextBuffer(Buffer.from('\ufeffneedle\0'), 'search'), '')
+  const script = Buffer.from('\ufeffneedle', 'utf16le')
+  assert.equal(decodeBoundedTextBuffer(script, 'search'), 'needle')
+  assert.equal(decodeBoundedTextBuffer(script.swap16(), 'search'), 'needle')
+  const binary = Buffer.from('\ufeffneedle\0', 'utf16le')
+  assert.equal(decodeBoundedTextBuffer(binary, 'search'), '')
+  assert.equal(decodeBoundedTextBuffer(binary.swap16(), 'search'), '')
+})
+
 test('readBoundedFile reads entire small file without truncation', async () => {
   const temp = realpathSync(os.tmpdir())
   const dir = mkdtempSync(path.join(temp, 'pi-desktop-fs-test-'))
@@ -577,9 +590,12 @@ test('openWorkspaceFile with preResolvedRoot keeps containment and rejects escap
     const opened = await openWorkspaceFile(workspace, 'inside.txt', realRoot)
     assert.ok(opened)
     try {
-      const result = await readBoundedHandle(opened.handle, 1024, undefined, await opened.handle.stat({ bigint: true }))
+      const result = await readBoundedHandle(opened.handle, 1024, undefined, opened.stats)
       assert.equal(result?.content, 'hello')
       assert.equal(result?.truncated, false)
+      writeFileSync(inside, 'hello again')
+      const changed = await readBoundedHandle(opened.handle, 1024, undefined, opened.stats)
+      assert.equal(changed?.truncated, true)
     } finally {
       await opened.handle.close()
     }

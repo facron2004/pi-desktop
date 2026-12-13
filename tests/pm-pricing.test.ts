@@ -14,7 +14,7 @@ import {
   type TierInput,
   type ValueMetricCandidate,
   type VanWestendorpResponse
-} from '../plugins/pm-pricing/src/pricing'
+} from '../plugins/pm-suite/src/pricing/pricing'
 
 /**
  * Ten consistent responses spread evenly across the four questions. The

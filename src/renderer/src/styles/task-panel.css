@@ -346,6 +346,16 @@
 
 /* ---- progress -------------------------------------------------------- */
 
+/* The rank is a sequence, so each number wears the next hue — wrapping after
+   six — and the chip reads as a position before the text is read. The ink is
+   `--plan-step-*`; the done/active rules below decide how loudly it speaks. */
+.task-panel__check[data-rank='1'] { --plan-step: var(--plan-step-1); }
+.task-panel__check[data-rank='2'] { --plan-step: var(--plan-step-2); }
+.task-panel__check[data-rank='3'] { --plan-step: var(--plan-step-3); }
+.task-panel__check[data-rank='4'] { --plan-step: var(--plan-step-4); }
+.task-panel__check[data-rank='5'] { --plan-step: var(--plan-step-5); }
+.task-panel__check[data-rank='6'] { --plan-step: var(--plan-step-6); }
+
 .task-panel__check {
   display: flex;
   align-items: center;
@@ -364,16 +374,18 @@
   width: 16px;
   height: 16px;
   box-sizing: border-box;
-  border: 1.25px solid var(--border-strong);
+  border: 1.25px solid color-mix(in srgb, var(--plan-step, var(--border-strong)) 50%, transparent);
   border-radius: 50%;
-  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--plan-step, var(--text-secondary)) 9%, transparent);
+  color: var(--plan-step, var(--text-secondary));
   font-size: var(--text-assist);
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
 /* A finished step is a filled disc carrying its own number; the step
-   itself stays readable but is struck through and dimmed. */
+   itself stays readable but is struck through and dimmed. It steps out of
+   the rank palette on purpose: colour belongs to work still open. */
 .task-panel__check[data-done] .task-panel__check-mark {
   background: var(--text-tertiary);
   border-color: var(--text-tertiary);
@@ -395,14 +407,13 @@
 }
 
 /* The step being worked on now keeps full contrast and a filled ring; it is
-   not a finished step, so it carries no check and no strike-through. */
+   not a finished step, so it carries no check and no strike-through. Its own
+   hue is at full strength — the one chip in the column that is fully lit. */
 .task-panel__check[data-active] .task-panel__check-mark {
-  border-color: var(--text-secondary);
-  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
-}
-
-.task-panel__check[data-active] .task-panel__check-text {
-  color: var(--text-primary);
+  border-color: var(--plan-step, var(--text-secondary));
+  background: color-mix(in srgb, var(--plan-step, var(--text-secondary)) 18%, transparent);
+  color: var(--plan-step, var(--text-secondary));
+  font-weight: 600;
 }
 
 /* ---- deliverables ---------------------------------------------------- */

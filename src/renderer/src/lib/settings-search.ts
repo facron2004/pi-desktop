@@ -29,7 +29,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'general', label: 'Compact locally saved chat history', keywords: ['history', 'disk', 'cleanup', '历史', '磁盘', '压缩'] },
   { page: 'general', label: 'Plugins', keywords: ['plugin', 'plugins', 'extension', 'marketplace', '插件', '扩展'] },
   { page: 'general', label: 'Keep running when closed', keywords: ['tray', 'close', 'quit', '托盘', '关闭', '后台'] },
-  { page: 'general', label: 'Computer Use', keywords: ['computer', 'screen', 'mouse', 'desktop', '电脑', '屏幕', '鼠标'] },
   { page: 'general', label: 'Trust project-local extensions and settings', keywords: ['trust', 'safety', 'security', 'project', 'extension', 'local', 'mcp', '信任', '安全', '项目安全', '本地扩展'] },
   { page: 'general', label: 'Plain text editor', keywords: ['plain text', 'markdown', 'editor', '纯文本', '编辑器'] },
   { page: 'general', label: 'Show context window usage', keywords: ['context', 'usage', 'ring', '上下文', '用量'] },
@@ -53,6 +52,11 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'agent', label: 'Default image quality', keywords: ['image', 'quality', '图片', '质量'] },
   { page: 'agent', label: 'Image output folder', keywords: ['image', 'folder', 'output', 'save', '图片', '文件夹', '输出', '保存'] },
   // Plugins
+  { page: 'plugins', label: 'Computer Use', keywords: ['computer', 'screen', 'mouse', 'desktop', '电脑', '屏幕', '鼠标', '操作电脑'] },
+  { page: 'plugins', label: 'Browser Use', keywords: ['browser', 'chrome', 'edge', 'cdp', 'devtools', 'automation', '浏览器', '网页', '自动化'] },
+  { page: 'plugins', label: 'Browser Use', keywords: ['in-app', 'panel', 'chrome', 'edge', 'browser choice', '应用内', '面板', '浏览器', '选择'] },
+  { page: 'plugins', label: 'Show the browser window', keywords: ['headless', 'window', 'visible', '无头', '窗口', '显示'] },
+  { page: 'plugins', label: 'Browser status', keywords: ['status', 'connected', 'running', '状态', '连接', '运行'] },
   { page: 'plugins', label: 'Installed plugins', keywords: ['plugin', 'plugins', 'extension', 'installed', 'enable', 'disable', 'remove', '插件', '扩展', '已安装', '启用', '停用', '移除'] },
   { page: 'plugins', label: 'Browse the marketplace', keywords: ['marketplace', 'install', 'browse', '应用市场', '插件市场', '安装', '浏览'] },
   // Skills
@@ -86,7 +90,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'appearance', label: 'Desktop notifications', keywords: ['notification', 'notify', '通知', '提醒'] },
   { page: 'appearance', label: 'Import theme', keywords: ['import', 'theme', 'json', 'file', '导入', '主题', '文件'] },
   { page: 'appearance', label: 'Terminal font size', keywords: ['terminal', 'font', 'size', '终端', '字体', '字号'] },
-  { page: 'appearance', label: 'In-progress animation', keywords: ['animation', 'progress', 'loading', 'working', 'matrix', 'dots', 'ellipsis', '动画', '进行中', '矩阵', '三点'] },
+  { page: 'appearance', label: 'In-progress animation', keywords: ['animation', 'progress', 'loading', 'working', 'matrix', 'dots', 'spinner', '动画', '进行中', '矩阵', '三点'] },
   { page: 'appearance', label: 'Reduce motion', keywords: ['motion', 'animation', 'reduce', 'accessibility', '动态', '动画', '减少'] },
   { page: 'appearance', label: 'Reset to default settings', keywords: ['reset', 'reset appearance', 'default', 'appearance', 'restore', '重置', '恢复默认', '外观'] },
   // Usage
@@ -119,7 +123,11 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // Storage and data
   { page: 'storage', label: 'Disk usage', keywords: ['disk', 'storage', 'space', 'size', 'data folder', '磁盘', '存储', '空间', '占用', '大小', '数据目录'] },
   { page: 'storage', label: 'Clean up', keywords: ['clean', 'cleanup', 'cache', 'indexes', 'logs', 'updates', '清理', '缓存', '索引', '日志', '更新'] },
-  { page: 'storage', label: 'Import from other apps', keywords: ['import', 'migrate', 'migration', 'claude code', 'codex', '导入', '迁移', '其他应用'] },
+  { page: 'storage', label: 'Rebuildable data', keywords: ['rebuild', 'rebuildable', 'cache', '可重建', '重建'] },
+  { page: 'storage', label: 'Open data folder', keywords: ['open', 'folder', 'data folder', 'explorer', '打开', '文件夹', '数据目录'] },
+  // Data migration
+  { page: 'migration', label: 'Data migration', keywords: ['migrate', 'migration', 'import', 'move', '迁移', '导入', '数据迁移'] },
+  { page: 'migration', label: 'Import conversations', keywords: ['conversation', 'session', 'claude code', 'codex', 'gemini', 'cursor', '对话', '会话', '导入', '其他应用'] },
   // Memory
   { page: 'memory', label: 'Use memories in new conversations', keywords: ['memory', 'memories', '记忆', '记忆库'] },
   { page: 'memory', label: 'Learn from finished conversations', keywords: ['learn', 'learning', '学习', '记忆'] },

@@ -13,6 +13,11 @@ import type {
   ImportSourceId,
   ImportSourceSummary
 } from '@shared/types'
+import {
+  IMPORT_CONTENT_BYTES_LIMIT,
+  IMPORT_MESSAGE_LIMIT,
+  IMPORT_TEXT_CHARS_LIMIT
+} from '@shared/import-limits'
 import { encodeWorkspaceDir, readJsonlLines } from './sessions'
 
 /**
@@ -119,9 +124,9 @@ interface ConvertedSession {
 const MAX_SOURCE_BYTES = 256 * 1024 * 1024
 /** A single JSONL line over this is a base64 payload we are not going to parse. */
 const MAX_SOURCE_LINE = 16 * 1024 * 1024
-const MAX_MESSAGES = 4_000
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
-const MAX_TEXT_CHARS = 1_000_000
+const MAX_MESSAGES = IMPORT_MESSAGE_LIMIT
+const MAX_OUTPUT_BYTES = IMPORT_CONTENT_BYTES_LIMIT
+const MAX_TEXT_CHARS = IMPORT_TEXT_CHARS_LIMIT
 const MAX_IMAGE_BYTES = 1_500_000
 const MAX_IMAGES = 8
 const MAX_SCANNED_SESSIONS = 5_000
@@ -411,9 +416,17 @@ async function readTextWindow(file: string, start: number, length: number): Prom
     return ''
   }
   try {
+    // A file read may answer fewer bytes than were asked for (a network drive, a
+    // filter driver); the window is a range, so keep reading until it is filled
+    // or the file ends. One `read` used to leave the tail of a title window gone.
     const buffer = Buffer.alloc(length)
-    const { bytesRead } = await handle.read(buffer, 0, length, start)
-    return buffer.subarray(0, bytesRead).toString('utf8')
+    let filled = 0
+    while (filled < length) {
+      const { bytesRead } = await handle.read(buffer, filled, length - filled, start + filled)
+      if (bytesRead === 0) break
+      filled += bytesRead
+    }
+    return buffer.subarray(0, filled).toString('utf8')
   } catch {
     return ''
   } finally {
@@ -1291,7 +1304,11 @@ async function writePiSession(
 
 export async function scanImportSources(paths: DataImportPaths): Promise<ImportScanResult> {
   const ledger = await readLedger(paths.userData)
-  lastScan.clear()
+  // Build the next scan beside the last one and swap it in only after the walk
+  // finished: a refresh that throws keeps the scan the page is showing, whose
+  // ids must stay importable. Clearing first made every kept id "unreadable"
+  // on the next import.
+  const nextScan = new Map<string, ScannedSession>()
   const sources: ImportSourceSummary[] = []
   const sessions: ImportSessionInfo[] = []
   let truncated = false
@@ -1320,7 +1337,7 @@ export async function scanImportSources(paths: DataImportPaths): Promise<ImportS
           ? await readTitleHint(file.file, source, file.modifiedAt, file.bytes)
           : fallbackTitle(source === 'claude-code' ? 'Claude Code' : 'Codex', file.modifiedAt)
       const entry: ScannedSession = { ...file, source, title, imported: isImported }
-      lastScan.set(key, entry)
+      nextScan.set(key, entry)
       scanned.push(entry)
       bytes += file.bytes
       latestAt = latestAt === null ? file.modifiedAt : Math.max(latestAt, file.modifiedAt)
@@ -1348,6 +1365,8 @@ export async function scanImportSources(paths: DataImportPaths): Promise<ImportS
     })
   }
 
+  lastScan.clear()
+  for (const [key, entry] of nextScan) lastScan.set(key, entry)
   return { sources, sessions, truncated }
 }
 
@@ -1412,7 +1431,7 @@ export async function runImport(
             ? await convertClaude(entry.file, paths)
             : await convertCodex(entry.file, paths)
         if (!converted || converted.messages.length === 0) {
-          failures.push({ id: entry.id, reason: REASON_FOR_EMPTY })
+          failures.push({ id: entry.id, title: entry.title, reason: REASON_FOR_EMPTY })
           report(entry.title)
           continue
         }
@@ -1432,6 +1451,7 @@ export async function runImport(
       } catch (error) {
         failures.push({
           id: entry.id,
+          title: entry.title,
           reason: 'unreadable',
           detail: error instanceof Error ? error.message : String(error)
         })

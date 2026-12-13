@@ -375,10 +375,39 @@ test('the phone paints a sent message before the wire answers, then lets the ech
   assert.match(store, /if \(shouldClearSubmittedMessage\(draft, text, trimmed\)\) get\(\)\.setDraft\(key, ''\)/)
   assert.match(stream, /event\.type === 'message_start'[\s\S]{0,600}?pendingUser: null/)
   assert.match(stream, /patch\(\{ running: false, runStartedAt: 0, pendingUser: null, dialog: null \}\)/)
+  // The snapshot's own echo is read through the one content reader, so a prompt
+  // stored as a plain string clears the bubble as a block list does.
+  assert.match(stream, /function contentText\(content: unknown\): string \{\s*\n\s*if \(typeof content === 'string'\) return content/)
+  assert.match(stream, /contentText\(lastUser\.content\)\.trim\(\) === pendingUser\.text/)
   // The first sight of a library is not a column of unread dots: every row the
   // home answer carries is seeded, not only the running ones.
   assert.match(store, /seedSeen\(\[\s*\n\s*\.\.\.Object\.entries\(value\.sessions\)/)
   assert.match(store, /seedSeen\(\[\s*\n\s*\.\.\.Object\.entries\(home\.sessions\)/)
+})
+
+test('a render crash shows a screen with a way out instead of a blank page', () => {
+  const main = read('src/remote/src/main.tsx')
+  const boundary = read('src/remote/src/components/ErrorBoundary.tsx')
+  const shellCss = read('src/remote/src/styles/shell.css')
+  // A phone has no address bar and no reload button: one uncaught render error
+  // used to unmount the tree and leave an empty page under the icon.
+  assert.match(main, /<RemoteErrorBoundary>\s*\n\s*<RemoteApp \/>/)
+  assert.match(boundary, /static getDerivedStateFromError/)
+  assert.match(boundary, /window\.location\.reload\(\)/)
+  assert.match(boundary, /重试/)
+  assert.match(shellCss, /\.m-crash \{/)
+})
+
+test('a conversation the desktop deleted ends the watch instead of reconnecting forever', () => {
+  const stream = read('src/remote/src/lib/use-conversation.ts')
+  // A 404 is "gone", not "unreachable": the stream would otherwise retry it
+  // forever, keeping the banner on "reconnecting" and the phone's radio awake.
+  assert.match(stream, /const GONE_MESSAGE = '这个对话已经不存在了。'/)
+  assert.match(
+    stream,
+    /status === 404\) \{\s*\n\s*patch\(\{ stream: 'idle', loading: false, error: GONE_MESSAGE \}\)\s*\n\s*useAppStore\.getState\(\)\.setConnection\('online'\)\s*\n\s*return/
+  )
+  assert.match(stream, /status === 404\) \{\s*\n\s*patch\(\{ loading: false, error: GONE_MESSAGE \}\)/)
 })
 
 test('the shell is split so typing and streaming do not re-render each other', () => {
@@ -398,6 +427,20 @@ test('the shell is split so typing and streaming do not re-render each other', (
   // Stop is one round control at the bottom, and also reachable from the bar
   // while the box holds a draft.
   assert.match(conversationView, /data-stop-header/)
+})
+
+test('a route chunk that never arrives offers the way back instead of a spinner', () => {
+  const lazyView = read('src/remote/src/lib/lazy-view.tsx')
+  const shellCss = read('src/remote/src/styles/shell.css')
+  // The rejection is a state with a retry, not an unhandled promise: a phone
+  // opens a conversation exactly when its network has just changed, and the
+  // old shape left the spinner up for as long as the tab lived.
+  assert.match(lazyView, /void load\(\)\.then\(\s*\n\s*\(module\) => \{/)
+  assert.match(lazyView, /\},\s*\n\s*\(\) => \{\s*\n\s*if \(alive\) setFailed\(true\)/)
+  assert.match(lazyView, /setFailed\(false\)/)
+  assert.match(lazyView, /setAttempt\(\(value\) => value \+ 1\)/)
+  assert.match(lazyView, /对话没能打开。/)
+  assert.match(shellCss, /\.m-view-loading--failed \{/)
 })
 
 test('the composer is one round control that becomes Stop while the box is empty', () => {

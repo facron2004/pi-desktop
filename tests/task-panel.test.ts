@@ -525,6 +525,42 @@ test('the background list scroll-follow tracks latestVisibleId and threadKey', (
   assert.doesNotMatch(thread, /pi:reveal-tool-call|onRevealToolCall/)
 })
 
+test("a step's rank wears its own hue, and a finished step leaves the palette", () => {
+  const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/task-panel.css'), 'utf8')
+  const tokens = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/tokens.css'), 'utf8')
+  // Every row carries a rank, wrapping after the six hues.
+  assert.match(panel, /const PLAN_RANK_HUES = 6/, 'the rank palette does not say how many hues it has')
+  assert.match(panel, /data-rank=\{\(index % PLAN_RANK_HUES\) \+ 1\}/, 'a progress row carries no rank')
+  // Each rank maps to its token, and the token has an ink in both themes.
+  for (let rank = 1; rank <= 6; rank += 1) {
+    assert.match(
+      css,
+      new RegExp(`\\.task-panel__check\\[data-rank='${rank}'\\] \\{ --plan-step: var\\(--plan-step-${rank}\\); \\}`),
+      `rank ${rank} is not mapped to its hue`
+    )
+    const inks = tokens.match(new RegExp(`--plan-step-${rank}: #[0-9a-f]{6};`, 'g')) ?? []
+    assert.equal(inks.length, 2, `--plan-step-${rank} is not tuned for both themes`)
+  }
+  // The number is the rank's ink; a done step settles to the one grey disc,
+  // and only the active chip is fully lit.
+  assert.match(
+    css,
+    /\.task-panel__check-mark \{[^}]*color: var\(--plan-step, var\(--text-secondary\)\);/,
+    'the number does not wear the rank ink'
+  )
+  assert.match(
+    css,
+    /\[data-done\] \.task-panel__check-mark \{[^}]*background: var\(--text-tertiary\);/,
+    'a done step keeps its colour'
+  )
+  assert.match(
+    css,
+    /\[data-active\] \.task-panel__check-mark \{[^}]*border-color: var\(--plan-step, var\(--text-secondary\)\);/,
+    'the active chip is not fully lit'
+  )
+})
+
 test('the task rail does not carry removed project checks', () => {
   const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
   assert.doesNotMatch(panel, /ProjectChecks|Project checks/, 'the rail still carries removed project checks')

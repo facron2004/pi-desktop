@@ -33,6 +33,10 @@ export function claimBrowserHistoryNav(now: number, lastAt: number, gap = 300): 
 }
 
 export function isAllowedWebviewUrl(raw: string): boolean {
+  // The Browser page mounts its guest at `about:blank` when a tool opens the
+  // panel before it has a URL. It is an opaque page with no origin of its own
+  // and cannot reach the app, so it is the one non-http document allowed.
+  if (raw === 'about:blank') return true
   try {
     const protocol = new URL(raw).protocol
     return protocol === 'http:' || protocol === 'https:'

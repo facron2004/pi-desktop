@@ -1,0 +1,42 @@
+{
+  "name": "@facron2004/pi-office-powerpoint",
+  "version": "1.0.0",
+  "displayName": "PowerPoint 演示",
+  "description": "PowerPoint .pptx 的读取、生成、修改与 16:9 排版：python-pptx 实战流程，含表格、图表、备注与交付校验。",
+  "keywords": [
+    "pi-package",
+    "office",
+    "powerpoint",
+    "pptx",
+    "slides",
+    "presentation",
+    "演示",
+    "办公"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/office-powerpoint"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
+  "pi": {
+    "displayName": "PowerPoint 演示",
+    "icon": "./icon.svg",
+    "category": "office",
+    "skills": [
+      "./skills"
+    ]
+  }
+}

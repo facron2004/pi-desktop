@@ -18,11 +18,12 @@ import { MemoryStore } from './memory/store'
 import { ScheduledTaskService } from './scheduled-tasks'
 import { cleanupStaticExtensionCache, isActiveRuntimeScratchEntry, PiRuntime } from './pi/runtime'
 import { readAgentPresets } from './pi/agents'
-import { fetchPiCatalog } from './pi-catalog'
+import { fetchNpmCatalog } from './npm-catalog'
 import { canonicalPath } from './pi/session-file'
 import { SessionSupervisor } from './pi/supervisor'
 import { MainConversationMirror } from './pi/main-mirror'
 import { SideChatBridgeServer } from './pi/side-chat-bridge'
+import { BrowserBridgeServer, BrowserUseService } from './browser-use'
 import { SideChatBindingService } from './side-chats'
 import { RemoteAccessService } from './remote-access'
 import { ImChannelService } from './channels/im-channel-service'
@@ -81,6 +82,20 @@ for (const stream of [process.stdout, process.stderr]) {
   })
 }
 
+// The managed Edge/Chrome must see the real Windows home, not the throwaway
+// one a harness points Pi at: Chrome resolves its own default profile from
+// `USERPROFILE`/`HOME`, and a swapped home makes it refuse remote debugging
+// ("requires a non-default data directory"). Snapshotted before the isolation
+// below replaces them.
+const realUserEnvironment = {
+  HOME: process.env.HOME,
+  USERPROFILE: process.env.USERPROFILE,
+  HOMEDRIVE: process.env.HOMEDRIVE,
+  HOMEPATH: process.env.HOMEPATH,
+  APPDATA: process.env.APPDATA,
+  LOCALAPPDATA: process.env.LOCALAPPDATA
+}
+
 // Keep a harness run from reading or writing the user's regular app data.
 // The name of the variable is the whole contract: it points the app at a
 // throwaway data folder, whatever else the run is doing. It comes before the
@@ -135,6 +150,8 @@ let imChannelService: ImChannelService | null = null
 let sideChatBindings: SideChatBindingService | null = null
 let mainMirror: MainConversationMirror | null = null
 let sideChatBridge: SideChatBridgeServer | null = null
+let browserUseService: BrowserUseService | null = null
+let browserBridge: BrowserBridgeServer | null = null
 let startupFinished = false
 /** A second launch that arrived before the first window existed. */
 let revealPending = false
@@ -763,6 +780,36 @@ async function start(): Promise<void> {
     return [current.externalChatFolder ?? '', ...(current.externalChatFolderHistory ?? [])]
   })
 
+  // Browser Use outlives a conversation: one managed browser per app, one
+  // loopback bridge every Pi process reaches through its environment. A bind
+  // failure is not a startup failure — the capability simply reports it when a
+  // tool call arrives.
+  browserUseService = new BrowserUseService({
+    getSettings: () => ({
+      engine: settingsStore.get().browserUseEngine,
+      visible: settingsStore.get().browserUseVisible === true
+    }),
+    getEnabled: () => settingsStore.get().browserUse === true,
+    userDataDir: app.getPath('userData'),
+    // The in-app target: ask the window to show its Browser page. `mainWindow`
+    // is assigned before any tool can call this; the callback reads it live.
+    openPanel: (url) =>
+      sendToWindow(mainWindow, 'browser:open-panel', { url: url || 'about:blank' }),
+    environment: () => {
+      const environment = { ...process.env }
+      for (const [key, value] of Object.entries(realUserEnvironment)) {
+        if (value === undefined) delete environment[key]
+        else environment[key] = value
+      }
+      return environment
+    }
+  })
+  browserBridge = new BrowserBridgeServer(browserUseService)
+  const browserBridgeEndpoint = await browserBridge.start().catch((error: unknown) => {
+    console.error('[pi-desktop] browser bridge failed to start:', error)
+    return undefined
+  })
+
   // Development helper: open a folder that was passed in on the command line.
   const forcedWorkspace = process.env.PI_DESKTOP_WORKSPACE
   const initialSettings = settingsStore.get()
@@ -809,6 +856,8 @@ async function start(): Promise<void> {
     },
     getPermissionMode: () => settingsStore.get().permissionMode ?? 'ask',
     getComputerUse: () => settingsStore.get().computerUse === true,
+    getBrowserUse: () => settingsStore.get().browserUse === true,
+    getBrowserBridge: () => browserBridgeEndpoint,
     getImageOutputDir: () => settingsStore.get().imageOutputDir ?? '',
     // Read when a process is built, and only applied to a session Pi has never
     // written — a conversation already under way keeps the mode it stored.
@@ -932,6 +981,7 @@ async function start(): Promise<void> {
     sideChatBindings,
     mainMirror,
     sideChatBridge,
+    browserUse: browserUseService,
     syncTray: () => applyTray(),
     syncMenu: () => applyApplicationMenu(),
     revealWindow: () => revealMainWindow(),
@@ -944,11 +994,12 @@ async function start(): Promise<void> {
   scheduleCapture({ window: mainWindow, supervisor })
   scheduleWindowClose({ window: mainWindow })
 
-  // Warm the catalog while the window settles: a cold pi.dev page costs
-  // seconds on the server, and the desk page asks for exactly this page when
-  // it opens. Harness runs stay offline so their captures are deterministic.
+  // Warm the catalog index while the window settles: the desk page asks for
+  // its first page, and the npm-derived index is read once for every query
+  // rather than one server-rendered page per click. Harness runs stay offline
+  // so their captures are deterministic.
   if (!process.env.PI_DESKTOP_SCREENSHOT) {
-    const warmup = setTimeout(() => void fetchPiCatalog().catch(() => {}), 5000)
+    const warmup = setTimeout(() => void fetchNpmCatalog().catch(() => {}), 5000)
     warmup.unref?.()
   }
 
@@ -990,6 +1041,8 @@ app.on('before-quit', () => {
   scheduledTaskService?.stopScheduling()
   sideChatBindings?.dispose()
   mainMirror?.dispose()
+  browserUseService?.dispose()
+  void browserBridge?.dispose().catch(() => {})
   void sideChatBridge?.dispose().catch(() => {})
   void imChannelService?.dispose().catch(() => {})
 })

@@ -34,13 +34,13 @@ import { subagentExtension } from './subagent'
 import { swarmExtension } from './swarm'
 import type { AgentPreset } from './agents'
 import { computerUseExtension } from './computer-use'
+import { browserUseExtension } from './browser-use'
 import { imageToolExtension } from './image-tool'
 import { normaliseImageOutputDir } from '../image-generation'
 import { contextBreakdownExtension } from './context-breakdown'
 import { generationTimingExtension } from './generation-timing'
 import { hooksExtension } from './hooks'
 import { HOOKS_FILE_NAME } from '@shared/hooks'
-import { mermaidPolicyExtension } from './mermaid'
 import { providerControlsExtension } from './provider-controls'
 import { workspaceToolsExtension } from './workspace-tools'
 import {
@@ -76,6 +76,14 @@ export interface RuntimeOptions {
   getPermissionMode?: () => PermissionMode
   /** Read at process start. A later Settings change reaches a live process by command. */
   getComputerUse?: () => boolean
+  /** Browser Use follows the same rule: start-time seed, then `/desktop-browser`. */
+  getBrowserUse?: () => boolean
+  /**
+   * The app-wide browser bridge. Handed to every Pi process through its
+   * environment; the static extension reads it when the tool is called, so a
+   * conversation started before the browser was ever used still reaches it.
+   */
+  getBrowserBridge?: () => { url: string; token: string } | undefined
   /**
    * Read at process start, and only used for a session Pi has never written:
    * a conversation that exists keeps the mode its own entries recorded.
@@ -254,12 +262,21 @@ export class PiRuntime extends EventEmitter {
                 swarmFile,
                 expectedStaticFiles.computer,
                 expectedStaticFiles.image,
-                isSide ? sideChatFile : undefined
+                isSide ? sideChatFile : undefined,
+                expectedStaticFiles.browser
               )
             ],
             [subagentPermissionFile, permissionExtension(permissionTitle, false)],
             [subagentToolsFile, workspaceToolsExtension()],
-            [modeFile, taskModesExtension(this.options.getComputerUse?.() === true, defaultMode, modeFile)],
+            [
+              modeFile,
+              taskModesExtension(
+                this.options.getComputerUse?.() === true,
+                defaultMode,
+                modeFile,
+                this.options.getBrowserUse?.() === true
+              )
+            ],
             [
               subagentFile,
               subagentExtension(
@@ -323,7 +340,6 @@ export class PiRuntime extends EventEmitter {
         staticFiles.computer,
         staticFiles.contextBreakdown,
         staticFiles.generationTiming,
-        staticFiles.mermaid,
         staticFiles.image,
         swarmFile,
         // A side conversation is a normal working conversation: the extension
@@ -331,7 +347,8 @@ export class PiRuntime extends EventEmitter {
         // else. Restricting the loadout here used to make it a second, weaker
         // agent — the pane now reads and writes like the conversation beside it.
         isSide ? { sideChatFile } : undefined,
-        staticFiles.hooks
+        staticFiles.hooks,
+        staticFiles.browser
       )
     ]
     const configuredSessionDir = this.options.getSessionDir?.(options.cwd, { role: options.role })?.trim()
@@ -369,12 +386,22 @@ export class PiRuntime extends EventEmitter {
     // The image tool reads this at call time. Subagent processes spawned from
     // this one inherit it, so a delegated `generate_image` lands in the same
     // folder as the conversation's own.
+    const browserBridge = this.options.getBrowserBridge?.()
     const childEnv = {
       ...launch.env,
       PI_DESKTOP_IMAGE_OUTPUT_DIR: normaliseImageOutputDir(this.options.getImageOutputDir?.()),
       // The generated hooks extension reads the settings page's file at event
       // time; the page and the extension share this path, not a second copy.
-      PI_DESKTOP_HOOKS_FILE: path.join(userData, HOOKS_FILE_NAME)
+      PI_DESKTOP_HOOKS_FILE: path.join(userData, HOOKS_FILE_NAME),
+      // Browser Use's static extension reads these when the tool is called. A
+      // process started before the browser exists still gets the endpoint; the
+      // bridge is app-wide, so there is no per-process registration.
+      ...(browserBridge
+        ? {
+            PI_DESKTOP_BROWSER_BRIDGE_URL: browserBridge.url,
+            PI_DESKTOP_BROWSER_BRIDGE_TOKEN: browserBridge.token
+          }
+        : {})
     }
     const client = new PiRpcClient({
       command: launch.command,
@@ -854,10 +881,10 @@ let legacyRuntimeFilesCleaned = false
 interface StaticExtensionSources {
   provider: string
   computer: string
+  browser: string
   image: string
   contextBreakdown: string
   generationTiming: string
-  mermaid: string
   hooks: string
 }
 
@@ -865,10 +892,10 @@ interface StaticExtensionFilePaths {
   dir: string
   provider: string
   computer: string
+  browser: string
   image: string
   contextBreakdown: string
   generationTiming: string
-  mermaid: string
   hooks: string
 }
 
@@ -885,10 +912,10 @@ function getStaticExtensionSources(): StaticExtensionSources {
     staticExtensionSources = {
       provider: providerControlsExtension(),
       computer: computerUseExtension(),
+      browser: browserUseExtension(),
       image: imageToolExtension(),
       contextBreakdown: contextBreakdownExtension(),
       generationTiming: generationTimingExtension(),
-      mermaid: mermaidPolicyExtension(),
       hooks: hooksExtension()
     }
   }
@@ -901,10 +928,10 @@ function staticExtensionPaths(userData: string): StaticExtensionFilePaths {
     dir,
     provider: path.join(dir, 'pi-desktop-providers.mjs'),
     computer: path.join(dir, 'pi-desktop-computer.mjs'),
+    browser: path.join(dir, 'pi-desktop-browser.mjs'),
     image: path.join(dir, 'pi-desktop-image.mjs'),
     contextBreakdown: path.join(dir, 'pi-desktop-context-breakdown.mjs'),
     generationTiming: path.join(dir, 'pi-desktop-generation-timing.mjs'),
-    mermaid: path.join(dir, 'pi-desktop-mermaid.mjs'),
     hooks: path.join(dir, 'pi-desktop-hooks.mjs')
   }
 }
@@ -913,10 +940,10 @@ function allStaticExtensionFilesExist(paths: StaticExtensionFilePaths): boolean 
   return (
     existsSync(paths.provider) &&
     existsSync(paths.computer) &&
+    existsSync(paths.browser) &&
     existsSync(paths.image) &&
     existsSync(paths.contextBreakdown) &&
     existsSync(paths.generationTiming) &&
-    existsSync(paths.mermaid) &&
     existsSync(paths.hooks)
   )
 }
@@ -951,10 +978,10 @@ export async function ensureStaticExtensionFiles(userData: string): Promise<Stat
     await Promise.all([
       writeFileAtomic(paths.provider, sources.provider),
       writeFileAtomic(paths.computer, sources.computer),
+      writeFileAtomic(paths.browser, sources.browser),
       writeFileAtomic(paths.image, sources.image),
       writeFileAtomic(paths.contextBreakdown, sources.contextBreakdown),
       writeFileAtomic(paths.generationTiming, sources.generationTiming),
-      writeFileAtomic(paths.mermaid, sources.mermaid),
       writeFileAtomic(paths.hooks, sources.hooks)
     ])
     staticExtensionSettled.set(dir, paths)

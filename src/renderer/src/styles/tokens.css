@@ -469,6 +469,17 @@
   --graph-lane-3: #fbbf24;
   --graph-lane-4: #f472b6;
   --graph-lane-5: #22d3ee;
+  /* A plan's steps are a sequence, so each rank wears the next hue of a
+     six-step palette: the number is the only mark on the row, and one grey
+     ring repeated down the column said nothing about where a step sits.
+     These are number ink (12px), not lane ink, so they clear 4.5:1 on the
+     rail's surface where the lane palette only had to clear 3:1. */
+  --plan-step-1: #4c9aff;
+  --plan-step-2: #a78bfa;
+  --plan-step-3: #22d3ee;
+  --plan-step-4: #f472b6;
+  --plan-step-5: #fbbf24;
+  --plan-step-6: #22c55e;
   --command-prompt: #38bdf8;
   --command-prompt-soft: rgba(56, 189, 248, 0.14);
   --image-mode: #4c9aff;
@@ -643,6 +654,15 @@
   --graph-lane-3: #d97706;
   --graph-lane-4: #db2777;
   --graph-lane-5: #0891b2;
+  /* The plan ranks deepen like every other hue in this theme: the dark set
+     washes out on white, and these still read at 12px with 4.5:1 behind
+     them. */
+  --plan-step-1: #0969da;
+  --plan-step-2: #7c3aed;
+  --plan-step-3: #0e7490;
+  --plan-step-4: #be185d;
+  --plan-step-5: #b45309;
+  --plan-step-6: #15803d;
   --command-prompt: #0284c7;
   --command-prompt-soft: rgba(2, 132, 199, 0.1);
   --image-mode: #1677ff;

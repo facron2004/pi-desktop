@@ -21,6 +21,7 @@ import type {
   AppInfo,
   AppUpdateProgress,
   AppSettings,
+  BrowserUseStatus,
   DownloadedAppUpdate,
   ExtensionUiResponse,
   FileContent,
@@ -67,6 +68,7 @@ import type {
   Workspace
 } from '@shared/types'
 import { generateImages, normaliseImageOutputDir } from './image-generation'
+import type { BrowserUseService } from './browser-use'
 import { isQuitting, setTrayConversations, setTrayTheme } from './tray'
 import {
   APP_RELEASE_PAGE_URL,
@@ -123,6 +125,10 @@ import {
   setPackageEnabled
 } from './marketplace'
 import { fetchPiCatalog, configurePiCatalogCache } from './pi-catalog'
+import { fetchNpmCatalog, configureNpmCatalogCache } from './npm-catalog'
+import { localMarketplaceEntries } from './local-packages'
+import { marketplaceSetupStatus, runMarketplaceSetup } from './marketplace-setup'
+import { configureNpmDetailsCache, fetchNpmPackageDetails } from './npm-details'
 import type { MemoryService } from './memory/service'
 import type { RemoteAccessService } from './remote-access'
 import type { ImChannelService } from './channels/im-channel-service'
@@ -214,6 +220,8 @@ export interface IpcContext {
   sideChatBindings?: SideChatBindingService
   mainMirror?: MainConversationMirror
   sideChatBridge?: SideChatBridgeServer
+  /** The managed Edge/Chrome the `browser` tool drives. Optional for tests. */
+  browserUse?: BrowserUseService
   /** Rebuild the tray after a setting that changes it. Optional for tests. */
   syncTray?: () => void
   /** Rebuild the native application menu after a language change. Optional for tests. */
@@ -343,7 +351,8 @@ export async function readBoundedHandle(
   handle: FileHandle,
   maxBytes: number,
   onBytesRead?: (totalRead: number) => void,
-  initialStats?: Awaited<ReturnType<FileHandle['stat']>> & { size: bigint; mtimeNs: bigint; ctimeNs: bigint }
+  initialStats?: Awaited<ReturnType<FileHandle['stat']>> & { size: bigint; mtimeNs: bigint; ctimeNs: bigint },
+  mode: 'display' | 'search' = 'display'
 ): Promise<{ content: string; truncated: boolean; size: number } | null> {
   try {
     const stats = initialStats ?? await handle.stat({ bigint: true })
@@ -361,7 +370,7 @@ export async function readBoundedHandle(
         totalRead += bytesRead
         onBytesRead?.(totalRead)
       }
-      content = decodeBoundedTextBuffer(buffer.subarray(0, totalRead))
+      content = decodeBoundedTextBuffer(buffer.subarray(0, totalRead), mode)
     }
     const after = await handle.stat({ bigint: true })
     const changedDuringRead =
@@ -721,7 +730,7 @@ export async function readFileForViewer(
   }
   if (!opened) return null
   try {
-    const result = await readBoundedHandle(opened.handle, MAX_FILE_BYTES)
+    const result = await readBoundedHandle(opened.handle, MAX_FILE_BYTES, undefined, opened.stats)
     if (!result) return null
     return {
       path: opened.target,
@@ -846,19 +855,21 @@ export function findTextMatchInLine(
   const folded = raw.toLowerCase()
   const at = folded.indexOf(needle)
   if (at === -1) return null
-  if (folded.length === raw.length) {
-    return { start: at, length: needle.length }
-  }
-  const foldedEnd = at + needle.length
+  return originalMatch(raw, folded.length, at, needle.length)
+}
+
+function originalMatch(raw: string, foldedLength: number, at: number, length: number) {
+  if (foldedLength === raw.length) return { start: at, length }
+  const foldedEnd = at + length
   let foldedPos = 0
   let start = -1
   let end = -1
   for (let i = 0; i < raw.length; ) {
     const codePoint = raw.codePointAt(i)!
     const step = codePoint > 0xffff ? 2 : 1
-    const piece = raw.slice(i, i + step).toLowerCase()
+    const width = codePoint < 128 ? 1 : raw.slice(i, i + step).toLowerCase().length
     const pieceStart = foldedPos
-    const pieceEnd = foldedPos + piece.length
+    const pieceEnd = foldedPos + width
     if (start === -1 && pieceEnd > at) start = i
     if (pieceStart < foldedEnd && pieceEnd >= foldedEnd) {
       end = i + step
@@ -885,7 +896,8 @@ async function searchFileText(
   needle: string,
   remainingHits: number,
   remainingBytes: number,
-  preResolvedRoot?: string
+  preResolvedRoot: string | undefined,
+  superseded: () => boolean
 ): Promise<{ hits: TextSearchHit[]; bytesRead: number; budgetExceeded: boolean; incomplete: boolean }> {
   const perFile = Math.min(remainingHits, MAX_TEXT_HITS_PER_FILE)
   if (perFile <= 0 || remainingBytes <= 0) {
@@ -897,7 +909,7 @@ async function searchFileText(
   let content: string
   let bytesRead = 0
   try {
-    const stats = await opened.handle.stat({ bigint: true })
+    const stats = opened.stats
     if (!stats.isFile() || stats.size === 0n) {
       return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: false }
     }
@@ -907,13 +919,15 @@ async function searchFileText(
     if (stats.size > BigInt(remainingBytes)) {
       return { hits: [], bytesRead: 0, budgetExceeded: true, incomplete: false }
     }
+    if (superseded()) return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
     const result = await readBoundedHandle(
       opened.handle,
       Math.min(MAX_FILE_BYTES, remainingBytes),
       (totalRead) => {
         bytesRead = totalRead
       },
-      stats
+      stats,
+      'search'
     )
     // A file past the read cap is skipped rather than half-read: a hit in the
     // part that was never read would be a result the user cannot find.
@@ -937,23 +951,42 @@ async function searchFileText(
   } finally {
     await opened.handle.close().catch(() => {})
   }
-  if (content.includes('\0')) return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
-  if (!content.toLowerCase().includes(needle)) {
+  if (superseded() || !content) {
+    return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
+  }
+  const folded = content.toLowerCase()
+  let nextMatch = folded.indexOf(needle)
+  if (nextMatch < 0) {
     return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
   }
 
+  // Case folding can expand a character but never adds a line break. Walk
+  // both sets of line boundaries only when their offsets can differ.
+  const stableOffsets = folded.length === content.length
   const hits: TextSearchHit[] = []
   let lineStart = 0
+  let foldedStart = 0
   let lineNumber = 1
   while (lineStart <= content.length) {
     if (hits.length >= perFile) break
-    const newline = content.indexOf('\n', lineStart)
+    let newline = content.indexOf('\n', lineStart)
+    let foldedNewline = stableOffsets ? newline : folded.indexOf('\n', foldedStart)
+    while (newline !== -1 && foldedNewline < nextMatch) {
+      lineStart = newline + 1
+      foldedStart = foldedNewline + 1
+      lineNumber += 1
+      newline = content.indexOf('\n', lineStart)
+      foldedNewline = stableOffsets ? newline : folded.indexOf('\n', foldedStart)
+    }
     const lineEnd = newline === -1 ? content.length : newline
     // Windows line endings keep the \r; leaving it in would end the preview
     // with a stray character.
     const line = content.slice(lineStart, lineEnd)
     const raw = line.endsWith('\r') ? line.slice(0, -1) : line
-    const match = findTextMatchInLine(raw, needle)
+    const foldedEnd = (foldedNewline === -1 ? folded.length : foldedNewline) - (line.length - raw.length)
+    const match = nextMatch + needle.length <= foldedEnd
+      ? originalMatch(raw, foldedEnd - foldedStart, nextMatch - foldedStart, needle.length)
+      : null
     if (match) {
       // The preview drops the indentation of the line, so the match offset moves
       // with it. The offsets that go back to the renderer point into the preview.
@@ -981,9 +1014,12 @@ async function searchFileText(
         }
       }
     }
-    if (newline === -1) break
+    if (newline === -1 || hits.length >= perFile) break
     lineStart = newline + 1
     lineNumber += 1
+    foldedStart = foldedNewline + 1
+    nextMatch = folded.indexOf(needle, foldedStart)
+    if (nextMatch < 0) break
   }
   return { hits, bytesRead, budgetExceeded: false, incomplete: false }
 }
@@ -1443,6 +1479,12 @@ export function registerIpc(context: IpcContext): void {
   // The catalog is server-rendered and slow when cold; its last pages survive
   // a restart so the desk page can paint before the network answers.
   configurePiCatalogCache(path.join(app.getPath('userData'), 'marketplace-catalog.json'))
+  // The shop's primary source is the npm-derived index; it is megabytes and
+  // rebuilt daily, so the reading survives a restart like the pages above.
+  configureNpmCatalogCache(path.join(app.getPath('userData'), 'npm-catalog.json'))
+  // npm's own answer about a package (licence, README, the `pi` manifest) is
+  // fetched when its details sheet opens and kept beside the catalog pages.
+  configureNpmDetailsCache(path.join(app.getPath('userData'), 'marketplace-details.json'))
   registerProviderIpc(context)
 
   // The tray menu lists conversations the renderer knows about (including
@@ -1993,6 +2035,24 @@ export function registerIpc(context: IpcContext): void {
     await settings.waitForLock?.()
   }
 
+  // Browser Use: the Plugins page's status, its Connect now button and its
+  // Stop. The tool itself never comes through here — it reaches the main
+  // process over the loopback bridge, not the renderer bridge.
+  ipcMain.handle('browser:status', async (): Promise<BrowserUseStatus> => {
+    if (!context.browserUse) return { state: 'stopped', engine: 'auto' }
+    return context.browserUse.status()
+  })
+  ipcMain.handle('browser:launch', async (): Promise<BrowserUseStatus> => {
+    if (!context.browserUse) return { state: 'stopped', engine: 'auto' }
+    await context.browserUse.ensure().catch(() => undefined)
+    return context.browserUse.status()
+  })
+  ipcMain.handle('browser:stop', async (): Promise<BrowserUseStatus> => {
+    if (!context.browserUse) return { state: 'stopped', engine: 'auto' }
+    await context.browserUse.stop()
+    return context.browserUse.status()
+  })
+
   ipcMain.handle('settings:get', (): AppSettings => settings.get())
 
   ipcMain.handle('settings:patch', async (_event, patch: Partial<AppSettings>, baseline?: SettingsPatchBaseline): Promise<AppSettings> => {
@@ -2014,6 +2074,19 @@ export function registerIpc(context: IpcContext): void {
           /* a process that is exiting can miss the command; the next start reads settings */
         })
       }
+    }
+    if ('browserUse' in patch) {
+      const message = `/desktop-browser ${patch.browserUse ? 'on' : 'off'}`
+      for (const key of supervisor.runningKeys()) {
+        void supervisor.request(key, 'prompt', { message }, 15_000, { sourceAction: 'browser-use' }).catch(() => {
+          /* a process that is exiting can miss the command; the next start reads settings */
+        })
+      }
+      if (!patch.browserUse) void context.browserUse?.stop()
+    } else if ('browserUseEngine' in patch || 'browserUseVisible' in patch) {
+      // The next action re-reads the choice; the running browser was started
+      // with the old one, so it is retired rather than kept under a false label.
+      void context.browserUse?.stop()
     }
     if ('trayPersistent' in patch || 'language' in patch || 'theme' in patch) context.syncTray?.()
     if ('language' in patch) context.syncMenu?.()
@@ -2812,18 +2885,24 @@ export function registerIpc(context: IpcContext): void {
       }
       const batch = pendingFiles
       pendingFiles = []
-      const remainingHits = ceiling - hits.length
-      const remainingBytes = MAX_TEXT_SEARCH_SCAN_BYTES - scannedBytes
-      const safeParallel =
-        remainingHits >= batch.length * MAX_TEXT_HITS_PER_FILE &&
-        remainingBytes >= batch.length * MAX_FILE_BYTES
-      if (safeParallel) {
-        const batchResults = await Promise.all(
-          batch.map((file) =>
-            searchFileText(root, file, needle, remainingHits, remainingBytes, realRoot)
+      for (let offset = 0; offset < batch.length;) {
+        if (superseded() || stopWalk) return
+        const remainingHits = ceiling - hits.length
+        const remainingBytes = MAX_TEXT_SEARCH_SCAN_BYTES - scannedBytes
+        // Reserve the worst case for each reader. Only the last reader can
+        // receive less than a full file's allowance, and then it runs alone.
+        const width = Math.max(1, Math.min(
+          Math.floor(remainingHits / MAX_TEXT_HITS_PER_FILE),
+          Math.floor(remainingBytes / MAX_FILE_BYTES),
+          batch.length - offset
+        ))
+        const results = await Promise.all(
+          batch.slice(offset, offset + width).map(file =>
+            searchFileText(root, file, needle, remainingHits, remainingBytes, realRoot, superseded)
           )
         )
-        for (const result of batchResults) {
+        offset += width
+        for (const result of results) {
           if (result.budgetExceeded) {
             truncated = true
             stopWalk = true
@@ -2838,32 +2917,19 @@ export function registerIpc(context: IpcContext): void {
             return
           }
         }
-        return
       }
-      for (const file of batch) {
-        if (superseded() || stopWalk) return
-        const result = await searchFileText(
-          root,
-          file,
-          needle,
-          ceiling - hits.length,
-          MAX_TEXT_SEARCH_SCAN_BYTES - scannedBytes,
-          realRoot
-        )
-        if (result.budgetExceeded) {
-          truncated = true
-          stopWalk = true
-          return
-        }
-        if (result.incomplete) truncated = true
-        scannedBytes += result.bytesRead
-        if (result.hits.length) hits.push(...result.hits)
-        if (hits.length >= ceiling) {
-          truncated = true
-          stopWalk = true
-          return
-        }
-      }
+    }
+
+    // Several directory iterators can call onFile concurrently. They must
+    // finish charging one batch before the next reserves the same budget.
+    let activeBatch: Promise<void> | undefined
+    const queueFile = (file: string): boolean | Promise<boolean> => {
+      if (stopWalk || superseded()) return false
+      if (activeBatch) return activeBatch.then(() => queueFile(file))
+      pendingFiles.push(file)
+      if (pendingFiles.length < TEXT_SEARCH_CONCURRENCY) return true
+      activeBatch = flushPending().finally(() => { activeBatch = undefined })
+      return activeBatch.then(() => !stopWalk && !superseded())
     }
 
     // The directories are read by the shared walk (`file-search.ts`), from the list
@@ -2872,14 +2938,7 @@ export function registerIpc(context: IpcContext): void {
     // opened through the verified gate by `searchFileText`.
     const walked = await walkProjectFiles(
       base,
-      async (file) => {
-        pendingFiles.push(file.full)
-        if (pendingFiles.length >= TEXT_SEARCH_CONCURRENCY) {
-          await flushPending()
-          if (stopWalk || superseded()) return false
-        }
-        return true
-      },
+      file => queueFile(file.full),
       {
         maxEntries: MAX_TEXT_SEARCH_SCAN_ENTRIES,
         superseded,
@@ -2888,6 +2947,7 @@ export function registerIpc(context: IpcContext): void {
       }
     )
     await flushPending()
+    if (superseded()) return { hits: [], truncated: false }
     if (walked.truncated) truncated = true
     hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
     return { hits: hits.slice(0, ceiling), truncated }
@@ -3324,11 +3384,46 @@ export function registerIpc(context: IpcContext): void {
   // The marketplace snapshot is bundled; refresh and install are the only
   // paths that touch the network or the Pi CLI.
   ipcMain.handle('marketplace:list', () => listMarketplace())
-  ipcMain.handle('marketplace:piCatalog', (_event, query: PiCatalogQuery | undefined) => {
+  ipcMain.handle('marketplace:piCatalog', async (_event, query: PiCatalogQuery | undefined) => {
     if (query !== undefined && (typeof query !== 'object' || query === null)) {
       throw new Error('Invalid package catalog query.')
     }
-    return fetchPiCatalog(query ?? {})
+    const value = query ?? {}
+    try {
+      return await fetchNpmCatalog(value)
+    } catch (error) {
+      // The npm index is the catalog now. pi.dev's server-rendered first page
+      // is the fallback for a cold start with the index unreachable; its
+      // dynamic routes (search, paging) are challenged, so only the landing
+      // page of a kind can be served from it.
+      const page = Math.max(1, Math.floor(value.page ?? 1))
+      if (!(value.query ?? '').trim() && page === 1) return fetchPiCatalog(value)
+      throw error
+    }
+  })
+  // The packages this build ships in `plugins/`: they are not on npm, so the
+  // catalog cannot list them. The page merges them into its plugin tab.
+  ipcMain.handle('marketplace:localPackages', () => localMarketplaceEntries())
+  // The finish step a shipped package declares. The id is resolved through the
+  // same scan that produced its card, so a renderer cannot name a command.
+  ipcMain.handle('marketplace:setupStatus', (_event, id: unknown) => {
+    if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid package id.')
+    return marketplaceSetupStatus(id)
+  })
+  ipcMain.handle('marketplace:runSetup', (_event, id: unknown, input: unknown) => {
+    if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid package id.')
+    const value = typeof input === 'object' && input !== null ? (input as { apiKey?: unknown }) : {}
+    return runMarketplaceSetup(
+      id,
+      { apiKey: typeof value.apiKey === 'string' ? value.apiKey : undefined },
+      { customPiPath: settings.get().piPath }
+    )
+  })
+  // The details sheet asks for one package at a time; the name is validated in
+  // the main process before it becomes part of a registry URL.
+  ipcMain.handle('marketplace:piPackageDetails', (_event, name: unknown) => {
+    if (typeof name !== 'string' || !name.trim()) return null
+    return fetchNpmPackageDetails(name)
   })
   ipcMain.handle('marketplace:refresh', () => refreshMarketplace())
   ipcMain.handle('marketplace:installed', () =>

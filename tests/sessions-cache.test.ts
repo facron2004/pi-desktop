@@ -1842,6 +1842,47 @@ test('searchSessions: a superseded query stops during candidate enumeration', as
   }
 })
 
+test('searchSessions limits speculative reads and trims a two-hit file at an odd ceiling', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-search-dense-'))
+  clearSessionCache()
+  t.after(() => {
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+  for (let i = 0; i < 24; i++) {
+    const file = path.join(root, 'chat-' + i + '.jsonl')
+    const marker = i >= 22 || i === 0 ? ' sparse' : ''
+    const records = [
+      { type: 'session', id: 'chat-' + i, cwd: root },
+      { type: 'message', id: 'a', message: { role: 'user', content: 'x'.repeat(25000) } },
+      { type: 'message', id: 'b', message: { role: 'user', content: 'dense first' + marker } },
+      { type: 'message', id: 'c', message: { role: 'user', content: 'dense second' + marker } }
+    ]
+    writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n')
+    utimesSync(file, 1700000000 + i, 1700000000 + i)
+  }
+  const options = { sessionRoots: [root] }
+  const limited = await searchSessions('dense', 30, { ...options, budgetBytes: 20000 })
+  assert.equal(getSessionSearchTextCacheStats().reads, 1)
+  assert.equal(limited.length, 2)
+  assert.ok(limited.every((hit) => hit.file === path.join(root, 'chat-23.jsonl')))
+  clearSessionCache()
+  const hits = await searchSessions('dense', 29, options)
+  assert.equal(getSessionSearchTextCacheStats().reads, 15)
+  assert.deepEqual(hits.map((hit) => hit.sessionId),
+    Array.from({ length: 29 }, (_, i) => 'chat-' + (23 - Math.floor(i / 2))))
+  clearSessionCache()
+  const first = await searchSessions('dense', 1, options)
+  assert.equal(first[0]?.sessionId, 'chat-23')
+  assert.equal(getSessionSearchTextCacheStats().reads, 1)
+  clearSessionCache()
+  // The first three reads can fill six slots, but the third file misses.
+  // The next wave must resume and find the final two hits in the oldest file.
+  const sparse = await searchSessions('sparse', 6, options)
+  assert.deepEqual(sparse.map((hit) => hit.sessionId),
+    ['chat-23', 'chat-23', 'chat-22', 'chat-22', 'chat-0', 'chat-0'])
+})
+
 test('searchSessions: a spent byte budget stops the scan before the oldest files', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'pi-search-budget-'))
   const folder = path.join(root, '--C--proj--')

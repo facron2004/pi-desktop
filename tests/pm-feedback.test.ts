@@ -9,9 +9,9 @@ import {
   parseFeedback,
   type FeedbackItem,
   type ThemeRule
-} from '../plugins/pm-feedback/src/feedback'
-import { formatClusterResult, formatParsedItems } from '../plugins/pm-feedback/src/format'
-import registerPmFeedback from '../plugins/pm-feedback/extensions/pm-feedback'
+} from '../plugins/pm-suite/src/feedback/feedback'
+import { formatClusterResult, formatParsedItems } from '../plugins/pm-suite/src/feedback/format'
+import registerPmFeedback from '../plugins/pm-suite/extensions/pm-feedback'
 
 test('tool format detection preserves commas in feedback and recognizes CSV headers', async () => {
   type Execute = (id: string, params: { action: string; input: string; format?: string }) => Promise<{

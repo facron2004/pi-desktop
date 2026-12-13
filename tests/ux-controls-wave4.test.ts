@@ -190,16 +190,22 @@ test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and acce
   assert.match(general, /value=\{settings\.language \?\? 'en'\}/)
   assert.doesNotMatch(general, /value=\{settings\.language \?\? 'zh-CN'\}/)
   assert.match(general, /if \(savingKey\) return/)
-  assert.match(general, /savingKey === 'computer'\s*\?\s*t\('Updating…'\)/)
+  // Computer Use moved to Settings → Extensions → Plugins with the other
+  // built-in capabilities; General no longer carries it.
+  const plugins = read('src/renderer/src/components/settings/PluginsSettings.tsx')
+  assert.match(plugins, /savingKey === 'computer'\s*\?\s*t\('Updating…'\)/)
+  assert.doesNotMatch(general, /savingKey === 'computer'/)
   assert.match(general, /saveToggle\('plugins', \{ pluginsEnabled: checked \}\)/)
   assert.match(general, /saveToggle\('links', \{ urlOpenTarget: 'internal' \}\)/)
   assert.match(general, /saveToggle\('language', \{ language: value as 'zh-CN' \| 'en' \}\)/)
   assert.match(general, /savingKey === 'links'/)
-  // The Pi CLI path is a file, so the row offers the native picker beside the
-  // field and saves exactly what the dialog returned.
-  assert.match(general, /window\.pi\.dialog\.pickPiCli\(/)
+  // The Pi CLI path is chosen, not typed: the whole selector opens the native
+  // picker and saves exactly what the dialog returned.
+  assert.match(general, /className="settings-path-select__trigger"/)
+  assert.match(general, /window\.pi\.dialog\.pickPiCli\(settings\.piPath \|\| undefined\)/)
   assert.match(general, /t\(pickingPiPath \? 'Choosing…' : 'Browse…'\)/)
-  assert.match(general, /setPiPathDraft\(selected\)\s*\n\s*await savePiPath\(selected\)/)
+  assert.match(general, /await savePiPath\(selected\)/)
+  assert.doesNotMatch(general, /settings-path-input/)
 
   const usage = read('src/renderer/src/components/settings/UsageSettings.tsx')
   assert.match(usage, /const \[savingAutoCompaction, setSavingAutoCompaction\] = useState\(false\)/)
@@ -224,7 +230,7 @@ test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and acce
   assert.match(appearance, /if \(pendingMode \|\| resetting \|\| savingKey\) return/)
   assert.match(appearance, /pendingMode === 'light' \? `\$\{t\('Light'\)\} · \$\{t\('Updating…'\)\}` : t\('Light'\)/)
   assert.match(appearance, /resetting \? 'Resetting…' : 'Reset to default settings'/)
-  assert.match(appearance, /saveChoice\(`scale:\$\{option\.value\}`/)
+  assert.match(appearance, /saveChoice\('font-scale', \{ fontScale: fontScaleFromPx\(px\) \}\)/)
   assert.match(appearance, /saveChoice\('diff:unified'/)
   assert.match(appearance, /saveChoice\('terminal'/)
   assert.match(appearance, /saveChoice\('notifications'/)

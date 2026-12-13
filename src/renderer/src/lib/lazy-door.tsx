@@ -1,7 +1,39 @@
 import { createElement, useEffect, useReducer, type ComponentType, type ElementType, type ReactNode } from 'react'
+import { errorText } from './ipc-error'
 
 /** The props of a component type, so the door keeps the dialog's own signature. */
 type DoorPropsOf<T> = T extends ComponentType<infer P> ? P : never
+
+/**
+ * A failed dynamic import whose chunk no longer exists.
+ *
+ * `npm run build` replaces every hashed chunk in `out/`. A window that was
+ * already running still names the previous entry's chunks, so the first page
+ * it opens afterwards asks the disk for a file the build just removed. Loading
+ * the same module again cannot help — that URL is gone — and the only way back
+ * is to load the window from the new entry.
+ */
+export function isChunkLoadFailure(cause: unknown): boolean {
+  const message = errorText(cause)
+  return /Failed to (?:fetch|load) dynamically imported module|Unable to preload CSS|Failed to load module script|Importing a module script failed|error loading dynamically imported module|Loading chunk .+ failed|ChunkLoadError|ERR_FILE_NOT_FOUND|ERR_ABORTED/i.test(
+    message
+  )
+}
+
+interface RecoverableFailure extends Error {
+  /** A chunk that is gone for good; Retry must reload the window instead. */
+  doorReload?: boolean
+  /** What the error boundary's Retry should do for this failure. */
+  doorRetry?: () => void
+}
+
+function recoverableFailure(cause: unknown, retry: () => void): RecoverableFailure {
+  const error = (cause instanceof Error ? cause : new Error(String(cause))) as RecoverableFailure
+  const missingChunk = isChunkLoadFailure(cause)
+  error.doorReload = missingChunk
+  error.doorRetry = missingChunk ? () => window.location.reload() : retry
+  return error
+}
 
 /**
  * A lazy door without React.lazy's suspense round-trip.
@@ -22,10 +54,17 @@ export function lazyDoor<L extends { default: ElementType }>(
   fallback: ReactNode = null
 ): ComponentType<DoorPropsOf<L['default']>> {
   let loaded: ElementType | null = null
-  let failure: unknown = null
+  let failure: RecoverableFailure | null = null
   let started = false
   const listeners = new Set<() => void>()
-  const start = (): void => {
+  let start: () => void = () => {}
+  const retryLoad = (): void => {
+    failure = null
+    started = false
+    for (const listener of listeners) listener()
+    start()
+  }
+  start = (): void => {
     if (started) return
     started = true
     void load()
@@ -35,9 +74,11 @@ export function lazyDoor<L extends { default: ElementType }>(
         listeners.clear()
       })
       .catch((error: unknown) => {
-        failure = error
+        failure = recoverableFailure(error, retryLoad)
+        // Keep the listeners: the error boundary's Retry has to be able to
+        // bring this component back to life. Clearing them here made the
+        // failure permanent, even when a later import would have succeeded.
         for (const listener of listeners) listener()
-        listeners.clear()
       })
   }
   return function LazyDoor(props: DoorPropsOf<L['default']>) {

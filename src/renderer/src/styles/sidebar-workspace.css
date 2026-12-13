@@ -385,3 +385,84 @@
   font-size: var(--text-xs);
   color: var(--text-tertiary);
 }
+
+/* The matrix running mark is the sidebar's own spinner variant. A 14px column
+   strip sits in the same reserved slot as Loader2, so a running row never
+   shifts its title. The spinner is kept behind the rain and wins when motion
+   is reduced: a still matrix glyph would say nothing about ongoing work. */
+.running-mark {
+  display: grid;
+  place-items: center;
+  width: var(--sidebar-mark-slot);
+  height: var(--sidebar-mark-slot);
+}
+
+.running-mark--matrix > .spin {
+  grid-area: 1 / 1;
+}
+
+.running-mark__rain {
+  grid-area: 1 / 1;
+  display: flex;
+  gap: 1px;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: var(--matrix-ink);
+  font-family: var(--font-mono);
+  line-height: 1;
+  user-select: none;
+}
+
+.running-mark__col {
+  flex: 1 1 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.running-mark__stream {
+  display: flex;
+  flex-direction: column;
+  animation: matrix-rain-fall 1.35s steps(12, end) infinite;
+}
+
+.running-mark__glyph {
+  display: block;
+  flex: 0 0 var(--sidebar-mark-slot);
+  height: var(--sidebar-mark-slot);
+  line-height: var(--sidebar-mark-slot);
+  text-align: center;
+  opacity: 0.55;
+}
+
+.running-mark__glyph:last-child {
+  color: var(--matrix-glow);
+  opacity: 1;
+  text-shadow: 0 0 6px color-mix(in srgb, var(--matrix-glow) 55%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .running-mark__rain,
+  html[data-reduce-motion='true'] .running-mark__rain {
+    display: none;
+  }
+}
+
+html[data-reduce-motion='true'] .running-mark__rain {
+  display: none;
+}
+
+html[data-reduce-motion='true'] .running-mark > .spin {
+  animation-duration: 0.8s !important;
+  animation-iteration-count: infinite !important;
+}
+
+@keyframes matrix-rain-fall {
+  from {
+    transform: translateY(-12em);
+  }
+
+  to {
+    transform: translateY(0);
+  }
+}

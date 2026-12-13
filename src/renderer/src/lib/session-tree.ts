@@ -382,10 +382,10 @@ export function pathToEntry(tree: SessionTree, id: string): string[] {
   const path: string[] = []
   let cursor: string | undefined = id
   while (cursor) {
-    path.unshift(cursor)
+    path.push(cursor)
     cursor = parents.get(cursor)
   }
-  return path
+  return path.reverse()
 }
 
 /**
@@ -467,7 +467,8 @@ export function filterTree(
   const openIds = new Set<string>()
   for (const id of matched) {
     let cursor = parents.get(id)
-    while (cursor) {
+    // A previously opened ancestor already has its entire path open.
+    while (cursor && !openIds.has(cursor)) {
       visible.add(cursor)
       openIds.add(cursor)
       cursor = parents.get(cursor)

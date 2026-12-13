@@ -109,17 +109,29 @@ interface WalkCache {
 }
 
 let walkCache: WalkCache | null = null
+let walkExpiry: NodeJS.Timeout | undefined
+let walkGeneration = 0
+
+function dropWalk(): void {
+  clearTimeout(walkExpiry)
+  walkExpiry = undefined
+  walkCache = null
+}
 
 /** Forget the kept walk: a rename, a delete or a project switch changes the list. */
 export function invalidateFileSearchWalk(): void {
-  walkCache = null
+  walkGeneration += 1
+  dropWalk()
 }
 
 /** The entries of a walk that is still young, or null. */
 function keptEntries(root: string): ProjectFile[] | null {
   const base = path.resolve(root)
   if (!walkCache || walkCache.root !== base) return null
-  if (Date.now() - walkCache.at >= FILE_WALK_TTL_MS) return null
+  if (Date.now() - walkCache.at >= FILE_WALK_TTL_MS) {
+    dropWalk()
+    return null
+  }
   return walkCache.entries
 }
 
@@ -140,10 +152,14 @@ export async function walkProjectFiles(
     if (kept) {
       reused += 1
       const truncated = kept.length > maxEntries
-      for (const entry of kept.slice(0, maxEntries)) {
+      const end = Math.min(kept.length, Math.max(0, Math.trunc(maxEntries)))
+      for (let index = 0; index < end; index += 1) {
         if (superseded()) return { truncated: false, complete: false, entries: reported }
         reported += 1
-        if ((await onFile(entry)) === false) return { truncated: true, complete: false, entries: reported }
+        const more = onFile(kept[index]!)
+        if ((typeof more === 'boolean' ? more : await more) === false) {
+          return { truncated: true, complete: false, entries: reported }
+        }
       }
       return { truncated, complete: !truncated, entries: reported }
     }
@@ -151,6 +167,7 @@ export async function walkProjectFiles(
   if (superseded()) return { truncated: false, complete: false, entries: 0 }
 
   walks += 1
+  const generation = walkGeneration
   const collected: ProjectFile[] = []
   const pendingDirs: Array<{ dir: string; depth: number }> = [{ dir: base, depth: 0 }]
   let stopped = false
@@ -162,7 +179,14 @@ export async function walkProjectFiles(
       if (finished) return
       finished = true
       const complete = !truncated && !stopped && collected.length === reported
-      if (options.keep && complete) walkCache = { root: base, at: Date.now(), entries: collected }
+      if (options.keep && complete && generation === walkGeneration) {
+        dropWalk()
+        walkCache = { root: base, at: Date.now(), entries: collected }
+        // Release the paths even if the picker never opens again. Expiring
+        // the old list must not invalidate a newer walk still in progress.
+        walkExpiry = setTimeout(dropWalk, FILE_WALK_TTL_MS)
+        walkExpiry.unref()
+      }
       resolve({ truncated: truncated || stopped, complete, entries: reported })
     }
     const scanDir = async (dir: string, depth: number): Promise<void> => {
@@ -188,6 +212,11 @@ export async function walkProjectFiles(
         return
       }
       try {
+        // Each name comes directly from this directory. Resolve the common
+        // prefixes once, preserving the actual case for filesystem access.
+        const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep
+        const relativeDir = path.relative(base, dir).replace(/\\/g, '/').toLowerCase()
+        const searchPrefix = relativeDir ? relativeDir + '/' : ''
         for await (const entry of directory) {
           if (stopped) break
           if (superseded()) {
@@ -199,10 +228,9 @@ export async function walkProjectFiles(
             stopped = true
             break
           }
-          const full = path.join(dir, entry.name)
           if (entry.isDirectory()) {
             if (SEARCH_SKIP_DIRS.has(entry.name)) continue
-            pendingDirs.push({ dir: full, depth: depth + 1 })
+            pendingDirs.push({ dir: prefix + entry.name, depth: depth + 1 })
             pump()
             continue
           }
@@ -210,11 +238,12 @@ export async function walkProjectFiles(
           reported += 1
           const file: ProjectFile = {
             name: entry.name,
-            full,
-            relative: path.relative(base, full).replace(/\\/g, '/').toLowerCase()
+            full: prefix + entry.name,
+            relative: searchPrefix + entry.name.replace(/\\/g, '/').toLowerCase()
           }
           if (options.keep) collected.push(file)
-          if ((await onFile(file)) === false) {
+          const more = onFile(file)
+          if ((typeof more === 'boolean' ? more : await more) === false) {
             stopped = true
             break
           }
@@ -264,28 +293,40 @@ export async function searchWorkspaceFiles(
   // trees stay responsive and are never partially cached.
   const allFiles = needle === ''
   const matched: ProjectFile[] = []
+  const kept = keptEntries(root)
+  if (kept) {
+    reused += 1
+    if (options.superseded?.()) return { entries: [], truncated: false }
+    // The list is already complete. Only look one match beyond the visible
+    // page, without copying the list or scheduling a promise for every path.
+    for (const file of kept) {
+      if (!allFiles && !file.relative.includes(needle)) continue
+      if (matched.length === ceiling) return toResult(matched, true, options.superseded)
+      matched.push(file)
+    }
+    return toResult(matched, false, options.superseded)
+  }
+  let overflow = false
   const walk = await walkProjectFiles(
     root,
     (file) => {
       if (!file.relative.includes(needle)) return true
-      matched.push(file)
+      if (matched.length < ceiling) matched.push(file)
+      else overflow = true
       // Stopping once we pass the ceiling lets exact-ceiling queries finish and cache.
-      return allFiles || matched.length <= ceiling
+      return allFiles || !overflow
     },
     {
       superseded: options.superseded,
-      keep: true,
-      preferKept: true
+      keep: true
     }
   )
   if (options.superseded?.() === true) return { entries: [], truncated: false }
-  const truncated = walk.truncated || matched.length > ceiling
-  return await toResult(matched, ceiling, truncated)
+  return toResult(matched, walk.truncated || overflow, options.superseded)
 }
 
 /** The matches, with the size the picker shows, in path order. */
-async function toResult(matched: ProjectFile[], ceiling: number, truncated: boolean): Promise<FileSearchResult> {
-  const chosen = matched.slice(0, ceiling)
+async function toResult(chosen: ProjectFile[], truncated: boolean, superseded?: () => boolean): Promise<FileSearchResult> {
   const results: FileEntry[] = []
   for (let start = 0; start < chosen.length; start += SEARCH_STAT_CONCURRENCY) {
     const page = chosen.slice(start, start + SEARCH_STAT_CONCURRENCY)
@@ -298,6 +339,7 @@ async function toResult(matched: ProjectFile[], ceiling: number, truncated: bool
         }
       })
     )
+    if (superseded?.()) return { entries: [], truncated: false }
     for (let index = 0; index < page.length; index += 1) {
       results.push({ name: page[index]!.name, path: page[index]!.full, kind: 'file', size: sizes[index] })
     }

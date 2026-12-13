@@ -1,0 +1,41 @@
+{
+  "name": "@facron2004/pi-office-word",
+  "version": "1.0.0",
+  "displayName": "Word 文档",
+  "description": "Word .docx 的读取、生成、修改与排版：python-docx 实战流程，含表格、图片、页眉页脚与交付校验。",
+  "keywords": [
+    "pi-package",
+    "office",
+    "word",
+    "docx",
+    "document",
+    "文档",
+    "办公"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/office-word"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
+  "pi": {
+    "displayName": "Word 文档",
+    "icon": "./icon.svg",
+    "category": "office",
+    "skills": [
+      "./skills"
+    ]
+  }
+}

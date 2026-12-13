@@ -41,8 +41,9 @@ export const ANSWER_SUMMARY_GUIDELINE =
 /**
  * Runs inside Pi so mode state, tool selection and goal continuation belong to the session.
  *
- * `computerUse` is the Settings switch at the moment this process starts.
- * A later toggle arrives as `/desktop-computer on|off` and does not change the mode.
+ * `computerUse` and `browserUse` are the Settings switches at the moment this
+ * process starts. A later toggle arrives as `/desktop-computer on|off` or
+ * `/desktop-browser on|off` and does not change the mode.
  *
  * `defaultMode` is the mode a session with nothing recorded starts in, which is how
  * "start new conversations in Plan Mode" reaches the agent. The extension source is
@@ -52,7 +53,8 @@ export const ANSWER_SUMMARY_GUIDELINE =
 export function taskModesExtension(
   computerUse = false,
   defaultMode: TaskModeSeed = 'default',
-  extensionPath = 'pi-desktop-task-modes'
+  extensionPath = 'pi-desktop-task-modes',
+  browserUse = false
 ): string {
   // Narrowed before it is interpolated, so the literal can only ever be a known mode.
   const seededMode = defaultMode === 'plan' ? 'plan' : 'default'
@@ -67,6 +69,7 @@ export default function (pi) {
   const questionTool = ${JSON.stringify(ASK_USER_TOOL_NAME)};
   const subagentTool = 'subagent';
   const computerTool = 'computer';
+  const browserTool = 'browser';
   const todoTool = 'desktop_todo';
   const swarmTools = ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_disband'];
   const progressGuideline = ${JSON.stringify(PROGRESS_COMMENTARY_GUIDELINE)};
@@ -110,7 +113,7 @@ export default function (pi) {
   }
   // Kept out of the restored loadout and added back only while the setting is on.
   // Plan Mode never receives it.
-  const managedTools = new Set([finishTool, exitPlanTool, subagentTool, computerTool, todoTool, questionTool, ...swarmTools]);
+  const managedTools = new Set([finishTool, exitPlanTool, subagentTool, computerTool, browserTool, todoTool, questionTool, ...swarmTools]);
   const modes = ${JSON.stringify(AGENT_MODES)};
   // Bound every automatic continuation, including a request to report the outcome.
   const maxGoalRounds = 40;
@@ -125,6 +128,7 @@ export default function (pi) {
   let questionCallId;
   let questionDismissed = false;
   let computerEnabled = ${computerUse ? 'true' : 'false'};
+  let browserEnabled = ${browserUse ? 'true' : 'false'};
   let goal;
   let goalTextForRequest;
   let originalTools;
@@ -228,6 +232,7 @@ export default function (pi) {
       else if (mode === 'swarm') tools.push(...swarmTools);
       tools.push(subagentTool, todoTool, questionTool);
       if (computerEnabled) tools.push(computerTool);
+      if (browserEnabled) tools.push(browserTool);
       pi.setActiveTools([...new Set(tools)].filter(name => registered.has(name) &&
         (name !== questionTool || isLocalToolImplementation(name, registered.get(name)))));
     }
@@ -479,6 +484,16 @@ export default function (pi) {
     }
   });
 
+  pi.registerCommand('desktop-browser', {
+    description: 'Turn Browser Use on or off without changing the task mode',
+    handler: async (value) => {
+      const text = (value || '').trim().toLowerCase();
+      if (text !== 'on' && text !== 'off') throw new Error('Usage: /desktop-browser on|off');
+      browserEnabled = text === 'on';
+      applyTools();
+    }
+  });
+
   pi.registerCommand('desktop-rewind', {
     description: 'Move this conversation back to before a message so it can be edited',
     handler: async (value, ctx) => {
@@ -708,9 +723,16 @@ export default function (pi) {
       customType: 'desktop-plugin-context', display: false,
       content: 'Plugin Mode is active. Build or modify a Pi extension for the user. Read the Pi extension documentation and a working example first (docs/extensions.md and examples/extensions in the Pi package). Keep the extension small and self-contained: register tools, commands, UI or hooks through the pi API instead of changing Pi itself. Put a global extension in ~/.pi/agent/extensions/<name>.ts, or a project-local one in .pi/extensions/<name>.ts. After writing it, load it with a throwaway pi run using -e ./path.ts to confirm it registers, then stop that process. Report the file path and how the user enables or reloads it.'
     } };
-    if (computerEnabled && !hasActiveGoal()) return { message: {
+    const capabilityNotices = [];
+    if (computerEnabled && !hasActiveGoal()) {
+      capabilityNotices.push('Computer Use is enabled in Settings. Operate the Windows desktop with the computer tool. Call screenshot before any click, move or scroll, and use only pixels from that image (origin top-left). Window bounds are not click coordinates. After each action, screenshot again before deciding the next step. Prefer a file, command or API when one can do the job; use the desktop for a native app UI. Do not delegate Computer Use to a subagent. The setting already approved these actions.');
+    }
+    if (browserEnabled && !hasActiveGoal()) {
+      capabilityNotices.push('Browser Use is enabled in Settings. For a web page, a localhost app or a UI check, use the browser tool instead of Computer Use: open the URL, then act on the refs a snapshot prints. Take a fresh snapshot after every navigation, reload or action that changes the page, because old refs are rejected. Read console when a page does not react; an uncaught error there usually explains it. Type with submit to press Enter for a form. The browser runs on its own profile, so sign-ins there are not the reader\\'s own. The setting already approved these actions.');
+    }
+    if (capabilityNotices.length > 0) return { message: {
       customType: 'desktop-computer-context', display: false,
-      content: 'Computer Use is enabled in Settings. Operate the Windows desktop with the computer tool. Call screenshot before any click, move or scroll, and use only pixels from that image (origin top-left). Window bounds are not click coordinates. After each action, screenshot again before deciding the next step. Prefer a file, command or API when one can do the job; use the desktop for a native app UI. Do not delegate Computer Use to a subagent. The setting already approved these actions.'
+      content: capabilityNotices.join('\\n\\n')
     } };
   });
 

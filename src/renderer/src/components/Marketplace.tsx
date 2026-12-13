@@ -3,10 +3,14 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  Copy,
   Download,
+  FolderOpen,
   GitBranch,
+  KeyRound,
   Loader2,
   Package,
+  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -19,6 +23,7 @@ import type { AppLanguage } from '@shared/types'
 import type {
   MarketplaceEntry,
   MarketplaceKind,
+  MarketplacePackageDetails,
   MarketplaceSnapshot
 } from '@shared/marketplace'
 import { formatDownloads, marketplaceCategories, marketplaceEntryKeys } from '@shared/marketplace'
@@ -26,10 +31,14 @@ import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
 import { describeMarketplaceError } from '../lib/marketplace-error'
+import { detailKeywords, insideNames, readmeExcerpt } from '../lib/marketplace-details'
+import { withTimeout } from '../lib/with-timeout'
 import { useNow } from '../hooks/useNow'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useAppStore, type ComposerDraftUse } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
+import { Markdown } from './Markdown'
+import { MarketplaceSetupDialog } from './MarketplaceSetupDialog'
 import { Popover } from './Popover'
 import { CreateResourceDialog, ResourceManager, type CreateMode } from './ResourceManager'
 import '../styles/marketplace.css'
@@ -106,7 +115,12 @@ const CATEGORY_LABELS: Record<string, string> = {
   package: 'Packages',
   skill: 'Skills',
   theme: 'Themes',
-  prompt: 'Prompt templates'
+  prompt: 'Prompt templates',
+  finance: 'Finance',
+  office: 'Office',
+  social: 'Social',
+  productivity: 'Productivity',
+  dev: 'Development'
 }
 
 const PAGE_SIZE = 50
@@ -159,6 +173,49 @@ function isInstalledEntry(entry: MarketplaceEntry, installedIds: Set<string>): b
   return marketplaceEntryKeys(entry).some((id) => installedIds.has(id))
 }
 
+/** A local package's searchable text, including what its manifest declares. */
+function localMatches(entry: MarketplaceEntry, needle: string): boolean {
+  if (!needle) return true
+  const haystack = [
+    entry.name,
+    entry.description,
+    entry.author ?? '',
+    entry.category,
+    entry.cli?.command ?? '',
+    ...entry.topics,
+    ...(entry.declares?.skills ?? []),
+    ...(entry.declares?.extensions ?? [])
+  ]
+    .join('\n')
+    .toLowerCase()
+  return haystack.includes(needle)
+}
+
+/**
+ * Details a sheet already read, so reopening a package paints at once. This is
+ * a short client-side cache only; the main process owns the long one.
+ */
+const DETAIL_CACHE_TTL_MS = 5 * 60 * 1000
+const detailCache = new Map<string, { at: number; value: MarketplacePackageDetails }>()
+
+function readCachedDetails(name: string): MarketplacePackageDetails | null {
+  const cached = detailCache.get(name)
+  if (!cached) return null
+  if (Date.now() - cached.at > DETAIL_CACHE_TTL_MS) {
+    detailCache.delete(name)
+    return null
+  }
+  return cached.value
+}
+
+function rememberDetails(value: MarketplacePackageDetails): void {
+  detailCache.set(value.package, { at: Date.now(), value })
+  if (detailCache.size > 40) {
+    const oldest = [...detailCache.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+    if (oldest) detailCache.delete(oldest[0])
+  }
+}
+
 /** Installed ids are a view convenience, so they survive leaving the page. */
 function readInstalledIds(): Record<string, boolean> {
   try {
@@ -186,20 +243,71 @@ function avatarColor(name: string): string {
 }
 
 /**
+ * The npm scope as a possible GitHub owner, for a package with no repository
+ * link. `@earendil-works/pi-web` names a GitHub organisation often enough to
+ * try its avatar; a miss falls back to the initial tile like any other.
+ */
+function scopeOwner(entry: MarketplaceEntry): string {
+  const name = entry.npmPackage ?? entry.name
+  const scoped = /^@([^/]+)\//.exec(name)
+  return scoped ? scoped[1] : ''
+}
+
+/** The package's own name, without its scope and the convention prefix. */
+function displayNameOf(entry: MarketplaceEntry): string {
+  const base = (entry.npmPackage ?? entry.name).split('/').pop() ?? entry.name
+  return base.replace(/^(?:pi|dsh)[-_]?/i, '').trim() || base
+}
+
+/**
  * The card's upstream mark.
  *
  * GitHub serves an owner's avatar at `github.com/<owner>.png`; the renderer
  * loads it directly and lets the browser cache it, the way DSH's market does.
- * The initial tile is the fallback for a repo with no owner, a blocked image
- * or an offline machine — never a broken image icon.
+ * The owner is the repository's — the one fact that actually names the project
+ * — and an npm scope is tried second, because a package with no repository link
+ * still often belongs to the organisation its name carries. The initial tile is
+ * the fallback for everything else: a blocked image, an offline machine, a
+ * package with no owner at all. It is never a broken image icon.
  */
 function MarketplaceAvatar({ entry }: { entry: MarketplaceEntry }) {
   const [failed, setFailed] = useState(false)
-  const owner = entry.repo.includes('/') ? entry.repo.slice(0, entry.repo.indexOf('/')) : ''
-  const displayName = entry.name.replace(/^(?:pi|dsh)[-_]?/i, '').trim()
+  const [loaded, setLoaded] = useState(false)
+  const [iconFailed, setIconFailed] = useState(false)
+  const repoOwner = entry.repo.includes('/') ? entry.repo.slice(0, entry.repo.indexOf('/')) : ''
+  const owner = repoOwner || scopeOwner(entry)
+  // The sheet keeps one avatar component while its entry changes; a failure
+  // recorded for the previous owner must not paint the next entry as a tile.
+  useEffect(() => {
+    setFailed(false)
+    setLoaded(false)
+    setIconFailed(false)
+  }, [owner, entry.id])
+  const displayName = displayNameOf(entry)
   const initial = displayName.charAt(0).toUpperCase()
     || entry.name.trim().charAt(0).toUpperCase()
     || 'P'
+  // A local package ships its own mark; a broken file still falls back to the
+  // initial tile rather than a broken-image glyph.
+  if (entry.icon && !iconFailed) {
+    return (
+      <span className="marketplace-card__sigil" data-kind={entry.kind} data-has-icon="true" aria-hidden="true">
+        <img
+          className="marketplace-card__avatar"
+          // The bytes are already here (a data URL), so it is painted on this
+          // frame: the fade exists for a network avatar, and a data URL can
+          // finish before React attaches `onLoad`, leaving the tile empty.
+          data-loaded="true"
+          src={entry.icon}
+          alt=""
+          width={40}
+          height={40}
+          decoding="async"
+          onError={() => setIconFailed(true)}
+        />
+      </span>
+    )
+  }
   if (!owner || failed) {
     return (
       <span
@@ -216,6 +324,7 @@ function MarketplaceAvatar({ entry }: { entry: MarketplaceEntry }) {
     <span className="marketplace-card__sigil" data-kind={entry.kind} data-has-icon="true" aria-hidden="true">
       <img
         className="marketplace-card__avatar"
+        data-loaded={loaded || undefined}
         src={`https://github.com/${encodeURIComponent(owner)}.png?size=96`}
         alt=""
         width={40}
@@ -223,6 +332,7 @@ function MarketplaceAvatar({ entry }: { entry: MarketplaceEntry }) {
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
       />
     </span>
@@ -255,6 +365,7 @@ const MarketplaceCard = memo(function MarketplaceCard({
   progress,
   onInstall,
   onOpen,
+  onOpenRepo,
   onUse
 }: {
   entry: MarketplaceEntry
@@ -271,11 +382,33 @@ const MarketplaceCard = memo(function MarketplaceCard({
   onInstall: (entry: MarketplaceEntry) => void
   /** The card body is the details' door. */
   onOpen: (entry: MarketplaceEntry) => void
+  /** The repository line opens the project on GitHub. */
+  onOpenRepo: (entry: MarketplaceEntry) => void
   /** An installed entry's action opens a conversation to use it in. */
   onUse: (entry: MarketplaceEntry) => void
 }) {
   const t = useT()
   const updated = relativeFromIso(entry.updatedAt, language, now)
+  const category =
+    entry.category && entry.category !== 'local'
+      ? (CATEGORY_LABELS[entry.category] ?? entry.category)
+      : ''
+  const skillCount = entry.declares?.skills.length ?? 0
+  const extensionCount = entry.declares?.extensions.length ?? 0
+  // One compact reading of what the package brings, so a suite is not just a
+  // name: the first question a reader has about a local package is what is in it.
+  const skillsLabel =
+    skillCount > 0
+      ? t(skillCount === 1 ? '{count} skill' : '{count} skills').replace('{count}', String(skillCount))
+      : ''
+  const extensionsLabel =
+    extensionCount > 0
+      ? t(extensionCount === 1 ? '{count} extension' : '{count} extensions').replace(
+          '{count}',
+          String(extensionCount)
+        )
+      : ''
+  const contents = [skillsLabel, extensionsLabel].filter(Boolean).join(' · ')
 
   return (
     <article
@@ -300,6 +433,9 @@ const MarketplaceCard = memo(function MarketplaceCard({
               {t('Official')}
             </span>
           ) : null}
+          {entry.source === 'local' && category ? (
+            <span className="settings-tag marketplace-card__category">{t(category)}</span>
+          ) : null}
         </div>
 
         <p className="marketplace-card__desc" title={entry.description}>
@@ -307,10 +443,35 @@ const MarketplaceCard = memo(function MarketplaceCard({
         </p>
 
         <div className="marketplace-card__meta">
-          <span className="marketplace-card__repo" title={entry.repo || entry.author}>
-            {entry.repo || entry.author || ''}
-          </span>
-          {entry.source === 'pi' ? (
+          {entry.repo ? (
+            <button
+              type="button"
+              className="marketplace-card__repo"
+              title={`${t('Open the repository on GitHub')}: ${entry.repo}`}
+              onClick={(event) => {
+                // The card body opens the details; the repository is its own door.
+                event.stopPropagation()
+                onOpenRepo(entry)
+              }}
+            >
+              {entry.repo}
+            </button>
+          ) : entry.author ? (
+            <span className="marketplace-card__repo" title={entry.author}>
+              {entry.author}
+            </span>
+          ) : null}
+          {entry.version ? (
+            <span className="marketplace-card__version" title={t('Version')}>
+              v{entry.version}
+            </span>
+          ) : null}
+          {contents ? (
+            <span className="marketplace-card__stat" title={contents}>
+              {contents}
+            </span>
+          ) : null}
+          {entry.source === 'local' ? null : entry.source === 'pi' ? (
             <span className="marketplace-card__stat" title={t('Downloads per month')}>
               <Download size={12} />
               {formatDownloads(entry.downloads ?? 0)}
@@ -392,7 +553,10 @@ function MarketplaceDetailDialog({
   onClose,
   onInstall,
   onUse,
-  onOpenGithub
+  onOpenGithub,
+  onOpenUrl,
+  onOpenFolder,
+  onConfigure
 }: {
   entry: MarketplaceEntry
   language: AppLanguage
@@ -407,26 +571,126 @@ function MarketplaceDetailDialog({
   onInstall: (entry: MarketplaceEntry) => void
   onUse: (entry: MarketplaceEntry) => void
   onOpenGithub: (entry: MarketplaceEntry) => void
+  onOpenUrl: (url: string) => void
+  /** A shipped package lives in a folder; the sheet can open it. */
+  onOpenFolder: (entry: MarketplaceEntry) => void
+  /** A shipped package's finish step (API key or MCP connection). */
+  onConfigure: (entry: MarketplaceEntry) => void
 }) {
   const t = useT()
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(dialogRef, onClose)
   const updated = relativeFromIso(entry.updatedAt, language, now)
   const kindLabel = MARKETPLACE_TABS.find((tab) => tab.kind === entry.kind)?.label ?? entry.kind
+  const npmPackage = entry.npmPackage
+  const [details, setDetails] = useState<MarketplacePackageDetails | null>(null)
+  const [detailsStatus, setDetailsStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
+  const detailRequest = useRef(0)
+
+  const loadDetails = useCallback(async () => {
+    if (!npmPackage) return
+    const cached = readCachedDetails(npmPackage)
+    if (cached) {
+      setDetails(cached)
+      setDetailsStatus('ready')
+      return
+    }
+    const fetchDetails = window.pi?.marketplace?.piPackageDetails
+    if (typeof fetchDetails !== 'function') return
+    const seq = ++detailRequest.current
+    setDetailsStatus('loading')
+    try {
+      // The main process bounds each request, but a dead host can still stack
+      // several of them; the sheet stops waiting before it reads as frozen.
+      const value = await withTimeout(
+        fetchDetails(npmPackage),
+        20_000,
+        'The package details took too long.'
+      )
+      if (seq !== detailRequest.current) return
+      if (value) {
+        rememberDetails(value)
+        setDetails(value)
+        setDetailsStatus('ready')
+      } else {
+        setDetailsStatus('error')
+      }
+    } catch {
+      if (seq !== detailRequest.current) return
+      setDetailsStatus('error')
+    }
+  }, [npmPackage])
+
+  useEffect(() => {
+    // Another package is another sheet: nothing the last one read stays here.
+    setDetails(null)
+    setDetailsStatus('idle')
+    setCopyState('idle')
+    void loadDetails()
+    return () => {
+      // A slow answer for the previous package must not land on this one.
+      detailRequest.current += 1
+    }
+  }, [entry.id, loadDetails])
+
+  const version = details?.version ?? entry.version ?? ''
+  const license = details?.license ?? entry.license
+  const author = details?.author ?? entry.author
+  const homepage = details?.homepage ?? ''
+  const description =
+    details?.description && details.description.length > entry.description.length
+      ? details.description
+      : entry.description
+  const keywords = detailKeywords(details?.keywords ?? [])
+  // A local package has no npm document: its declarations and README come from
+  // the manifest and the folder the scan read.
+  const declaredExtensions = details?.extensions ?? entry.declares?.extensions ?? []
+  const declaredSkills = details?.skills ?? entry.declares?.skills ?? []
+  const extensionNames = insideNames(declaredExtensions, 12)
+  const skillNames = insideNames(declaredSkills, 12)
+  const readme = details?.readme ?? entry.readme ?? null
+  const excerpt = readme ? readmeExcerpt(readme) : null
+
   const facts: { label: string; value: string }[] = [
-    ...(entry.author ? [{ label: t('Author'), value: entry.author }] : []),
-    ...(entry.repo ? [{ label: t('Repository'), value: entry.repo }] : []),
-    ...(entry.npmPackage ? [{ label: t('Package'), value: entry.npmPackage }] : []),
-    ...(entry.source === 'pi'
-      ? [{ label: t('Downloads per month'), value: formatDownloads(entry.downloads ?? 0) }]
-      : [
-          { label: t('Stars'), value: String(entry.stars) },
-          { label: t('Forks'), value: String(entry.forks) }
-        ]),
-    ...(entry.language ? [{ label: t('Programming language'), value: entry.language }] : []),
-    ...(entry.license ? [{ label: t('License'), value: entry.license }] : []),
-    ...(updated ? [{ label: t('Last updated'), value: updated }] : [])
+    ...(author ? [{ label: t('Author'), value: author }] : []),
+    ...(version ? [{ label: t('Version'), value: version }] : []),
+    ...(license ? [{ label: t('License'), value: license }] : []),
+    ...(entry.source === 'local'
+      ? [{ label: t('Package folder'), value: entry.install }]
+      : entry.source === 'pi'
+        ? [{ label: t('Downloads per month'), value: formatDownloads(entry.downloads ?? 0) }]
+        : [
+            { label: t('Stars'), value: String(entry.stars) },
+            { label: t('Forks'), value: String(entry.forks) }
+          ]),
+    ...(entry.cli ? [{ label: t('CLI'), value: entry.cli.command }] : []),
+    ...(details?.weeklyDownloads != null
+      ? [{ label: t('Weekly downloads'), value: formatDownloads(details.weeklyDownloads, 'week') }]
+      : []),
+    ...(updated ? [{ label: t('Last updated'), value: updated }] : []),
+    ...(details?.maintainers.length
+      ? [{ label: t('Maintainers'), value: details.maintainers.join(', ') }]
+      : []),
+    ...(entry.repo
+      ? [{ label: t('Repository'), value: entry.repo }]
+      : details?.repository
+        ? [{ label: t('Repository'), value: details.repository }]
+        : []),
+    ...(npmPackage ? [{ label: t('Package'), value: npmPackage }] : []),
+    ...(homepage ? [{ label: t('Homepage'), value: homepage }] : []),
+    ...(details?.engines ? [{ label: t('Node engine'), value: details.engines }] : []),
+    ...(entry.language ? [{ label: t('Programming language'), value: entry.language }] : [])
   ]
+
+  const copyInstall = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(`pi install ${entry.install}`)
+      setCopyState('copied')
+    } catch {
+      setCopyState('error')
+    }
+  }
 
   return (
     <div className="modal-layer" onMouseDown={onClose}>
@@ -471,18 +735,24 @@ function MarketplaceDetailDialog({
 
         <div className="marketplace-detail__body">
           <p className="marketplace-detail__desc">
-            {entry.description || t('No description provided.')}
+            {description || t('No description provided.')}
           </p>
 
-          {facts.length > 0 ? (
-            <dl className="marketplace-detail__facts">
-              {facts.map((fact) => (
-                <div className="marketplace-detail__fact" key={fact.label}>
-                  <dt>{fact.label}</dt>
-                  <dd title={fact.value}>{fact.value}</dd>
-                </div>
-              ))}
-            </dl>
+          {detailsStatus === 'loading' ? (
+            <p className="marketplace-detail__note" role="status">
+              <Loader2 size={12} className="spin" />
+              <span>{t('Loading package details…')}</span>
+            </p>
+          ) : null}
+
+          {detailsStatus === 'error' ? (
+            <p className="marketplace-detail__note marketplace-detail__note--error" role="alert">
+              <AlertTriangle size={12} />
+              <span>{t('Could not load package details.')}</span>
+              <button type="button" className="btn btn--sm" onClick={() => void loadDetails()}>
+                {t('Retry')}
+              </button>
+            </p>
           ) : null}
 
           {entry.tags.length > 0 ? (
@@ -495,12 +765,152 @@ function MarketplaceDetailDialog({
             </div>
           ) : null}
 
+          {extensionNames.length > 0 || skillNames.length > 0 ? (
+            <section className="marketplace-detail__inside">
+              <h3 className="marketplace-detail__section-title">{t("What's inside")}</h3>
+              {extensionNames.length > 0 ? (
+                <div className="marketplace-detail__inside-row">
+                  <span className="marketplace-detail__inside-label">{t('Extensions')}</span>
+                  <span
+                    className="marketplace-detail__inside-items"
+                    title={declaredExtensions.join('\n')}
+                  >
+                    {extensionNames.map((name) => (
+                      <span className="settings-tag" key={name}>
+                        {name}
+                      </span>
+                    ))}
+                  </span>
+                </div>
+              ) : null}
+              {skillNames.length > 0 ? (
+                <div className="marketplace-detail__inside-row">
+                  <span className="marketplace-detail__inside-label">{t('Skills')}</span>
+                  <span className="marketplace-detail__inside-items" title={declaredSkills.join('\n')}>
+                    {skillNames.map((name) => (
+                      <span className="settings-tag" key={name}>
+                        {name}
+                      </span>
+                    ))}
+                  </span>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
+          {keywords.length > 0 ? (
+            <section className="marketplace-detail__keywords">
+              <h3 className="marketplace-detail__section-title">{t('Keywords')}</h3>
+              <div className="marketplace-detail__tags">
+                {keywords.map((keyword) => (
+                  <span className="settings-tag" key={keyword}>
+                    {keyword}
+                  </span>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {excerpt && excerpt.text ? (
+            <section className="marketplace-detail__readme">
+              <h3 className="marketplace-detail__section-title">{t('About this package')}</h3>
+              <div
+                className="marketplace-detail__readme-body"
+                role="region"
+                aria-label={t('About this package')}
+                tabIndex={0}
+              >
+                <Markdown stripHtml>{excerpt.text}</Markdown>
+              </div>
+              {excerpt.truncated && npmPackage ? (
+                <button
+                  type="button"
+                  className="btn btn--sm marketplace-detail__readme-more"
+                  onClick={() => onOpenUrl(`https://www.npmjs.com/package/${npmPackage}`)}
+                >
+                  {t('Read the full README on npm')}
+                </button>
+              ) : null}
+            </section>
+          ) : null}
+
           <div className="marketplace-detail__command">
             <span className="marketplace-detail__command-label">{t('Install command')}</span>
-            <code>{'pi install '}
-              {entry.install}
-            </code>
+            <div className="marketplace-detail__command-row">
+              <code>
+                {'pi install '}
+                {entry.install}
+              </code>
+              <button
+                type="button"
+                className="icon-btn marketplace-detail__copy"
+                aria-label={t('Copy install command')}
+                title={t('Copy install command')}
+                onClick={() => void copyInstall()}
+              >
+                {copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}
+              </button>
+            </div>
+            {copyState === 'copied' ? (
+              <span className="marketplace-detail__copy-note" role="status">
+                {t('Copied')}
+              </span>
+            ) : null}
+            {copyState === 'error' ? (
+              <span className="marketplace-detail__copy-note marketplace-detail__copy-note--error" role="alert">
+                {t('Could not copy the install command')}
+              </span>
+            ) : null}
           </div>
+
+          {npmPackage || homepage || entry.source === 'local' ? (
+            <div className="marketplace-detail__links">
+              {entry.source === 'local' ? (
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => onOpenFolder(entry)}
+                >
+                  <FolderOpen size={13} />
+                  {t('Open the package folder')}
+                </button>
+              ) : null}
+              {entry.setup && installed ? (
+                <button type="button" className="btn btn--sm" onClick={() => onConfigure(entry)}>
+                  {entry.setup.kind === 'api-key' ? <KeyRound size={13} /> : <Plug size={13} />}
+                  {entry.setup.kind === 'api-key' ? t('Set up') : t('Connect')}
+                </button>
+              ) : null}
+              {npmPackage ? (
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => onOpenUrl(`https://www.npmjs.com/package/${npmPackage}`)}
+                >
+                  {t('Open on npm')}
+                </button>
+              ) : null}
+              {homepage ? (
+                <button type="button" className="btn btn--sm" onClick={() => onOpenUrl(homepage)}>
+                  {t('Open the homepage')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* The catalog facts (version, downloads, licence…) are reference
+              material, not the reason the sheet was opened; they sit under
+              the description, the README and the install command. */}
+          {facts.length > 0 ? (
+            <dl className="marketplace-detail__facts">
+              {facts.map((fact) => (
+                <div className="marketplace-detail__fact" key={fact.label}>
+                  <dt>{fact.label}</dt>
+                  <dd title={fact.value}>{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
 
           {installError ? (
             <p className="marketplace-card__error" title={installError} role="alert">
@@ -521,9 +931,11 @@ function MarketplaceDetailDialog({
         </div>
 
         <div className="modal__foot">
-          <button type="button" className="btn" onClick={() => onOpenGithub(entry)}>
-            {entry.repo ? t('Open the repository on GitHub') : t('Open the package page')}
-          </button>
+          {entry.repo || entry.url ? (
+            <button type="button" className="btn" onClick={() => onOpenGithub(entry)}>
+              {entry.repo ? t('Open the repository on GitHub') : t('Open the package page')}
+            </button>
+          ) : null}
           <button type="button" className="btn" onClick={onClose}>
             {t('Close')}
           </button>
@@ -582,6 +994,11 @@ export function Marketplace() {
   const [toastPaused, setToastPaused] = useState(false)
   // The card's details sheet; null while closed.
   const [detailEntry, setDetailEntry] = useState<MarketplaceEntry | null>(null)
+  // The finish step of a shipped package: an API key or an MCP server.
+  const [setupEntry, setSetupEntry] = useState<MarketplaceEntry | null>(null)
+  // Packages this build ships in `plugins/`. Nothing publishes them to npm, so
+  // the catalog cannot list them; they are read from the folder instead.
+  const [localEntries, setLocalEntries] = useState<MarketplaceEntry[]>([])
   // A slow page from the mount must not overwrite a newer search.
   const requestSeq = useRef(0)
   // The bottom sentinel scrolls into view; a page that failed once is not
@@ -629,6 +1046,9 @@ export function Marketplace() {
       const seq = ++requestSeq.current
       if (append) setLoadingMore(true)
       else {
+        // A search supersedes an append that is still in flight; the footer
+        // must not keep saying "Loading…" once its results are gone.
+        setLoadingMore(false)
         setStatus('loading')
         setError('')
       }
@@ -670,7 +1090,9 @@ export function Marketplace() {
         }
         return 'error'
       } finally {
-        if (append && seq === requestSeq.current) setLoadingMore(false)
+        // Even a discarded append owns the flag it raised; a newer request
+        // never starts its own append before this one settles.
+        if (append) setLoadingMore(false)
       }
       return 'ok'
     },
@@ -683,6 +1105,22 @@ export function Marketplace() {
     const timer = window.setTimeout(() => void loadPage(1, false), query.trim() ? 300 : 0)
     return () => window.clearTimeout(timer)
   }, [loadPage, query])
+
+  useEffect(() => {
+    const listFn = window.pi?.marketplace?.localPackages
+    if (typeof listFn !== 'function') return
+    let cancelled = false
+    void listFn()
+      .then((entries) => {
+        if (!cancelled && Array.isArray(entries)) setLocalEntries(entries)
+      })
+      .catch(() => {
+        // A missing plugins folder is an empty shelf, not a page error.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -748,8 +1186,11 @@ export function Marketplace() {
   const install = useCallback(
     async (entry: MarketplaceEntry) => {
       // Official catalog entries install through `pi install npm:<package>`;
-      // the old GitHub lookup only knows the bundled snapshot.
-      const installFn = window.pi?.marketplace?.installNpm
+      // a local package installs from its own folder, by the id the scan gave.
+      const local = entry.source === 'local'
+      const installFn = local
+        ? window.pi?.marketplace?.install
+        : window.pi?.marketplace?.installNpm
       if (typeof installFn !== 'function') {
         setInstallErrors((prev) => ({
           ...prev,
@@ -774,10 +1215,21 @@ export function Marketplace() {
         return next
       })
       try {
-        const result = await installFn(entry.npmPackage ?? entry.id, runId)
+        const result = local
+          ? await installFn(entry.id, runId)
+          : await installFn(entry.npmPackage ?? entry.id, runId)
         if (result.ok) {
           setInstalled((prev) => ({ ...prev, [entry.id]: true }))
-          showToast('success', t('Install complete'), t('Restart Pi Desktop to load it.'))
+          if (entry.setup) {
+            // A package's install is not its finish step: iFinD needs its key,
+            // and an MCP-backed package needs its server. Ask now, while the
+            // reader is still looking at the card.
+            setDetailEntry(null)
+            setSetupEntry(entry)
+            showToast('success', t('Installed'), t('Finish setup to use it.'))
+          } else {
+            showToast('success', t('Install complete'), t('Restart Pi Desktop to load it.'))
+          }
         } else {
           const output = summarizeInstallFailure(result.output) || t('Install failed')
           setInstallErrors((prev) => ({ ...prev, [entry.id]: output }))
@@ -803,7 +1255,11 @@ export function Marketplace() {
       setDetailEntry(null)
       const store = useAppStore.getState()
       void store.setDeskPage(null)
-      const name = entry.name.trim()
+      // A one-skill package's own name is the skill's command; a suite's name
+      // is not a command, so the chip stays the package's name instead of
+      // guessing which of its skills the reader meant.
+      const onlySkill = entry.declares?.skills.length === 1 ? entry.declares.skills[0] : ''
+      const name = (onlySkill || entry.name).trim()
       const wanted = entry.kind === 'skill' ? 'skill' : 'extension'
       const command = store.commands.find((candidate) => {
         if (candidate.source !== wanted) return false
@@ -851,6 +1307,44 @@ export function Marketplace() {
     [showToast, t]
   )
 
+  // The details sheet links npm and the project's homepage; a refusal to open
+  // the system browser is the same kind of failure as the repository button's.
+  const openUrl = useCallback(
+    (url: string) => {
+      void window.pi.shell
+        .openExternal(url)
+        .catch(() => showToast('error', t('Could not open the package page')))
+    },
+    [showToast, t]
+  )
+
+  // A local package's folder is the only place its README, skills and
+  // extensions live; opening it is the reader's way to inspect what they got.
+  const openSetup = useCallback((entry: MarketplaceEntry) => {
+    setDetailEntry(null)
+    setSetupEntry(entry)
+  }, [])
+
+  const finishSetup = useCallback(
+    () => showToast('success', t('Configured'), t('Restart Pi Desktop to load it.')),
+    [showToast, t]
+  )
+
+  const openPackageFolder = useCallback(
+    (entry: MarketplaceEntry) => {
+      void window.pi.shell
+        .openPath(entry.install)
+        .then((failure) => {
+          if (!failure) return
+          showToast('error', t('Could not open the package folder'), failure)
+        })
+        .catch((error: unknown) => {
+          showToast('error', t('Could not open the package folder'), errorText(error))
+        })
+    },
+    [showToast, t]
+  )
+
   const installedIds = useMemo(() => {
     const ids = new Set<string>()
     for (const id of Object.keys(installed)) ids.add(id.toLowerCase())
@@ -858,14 +1352,26 @@ export function Marketplace() {
     return ids
   }, [installed, serverInstalled])
 
+  // The local packages lead the shop: they are the ones this reader can use
+  // right now. The server-side query only searches the catalog, so the local
+  // ones are narrowed with the same words here.
+  const mergedEntries = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    const local = localEntries.filter((entry) => {
+      if (entry.kind !== kind) return false
+      return localMatches(entry, needle)
+    })
+    return [...local, ...snapshot.entries]
+  }, [localEntries, kind, query, snapshot.entries])
+
   const visible = useMemo(
-    () => (category ? snapshot.entries.filter((entry) => entry.category === category) : snapshot.entries),
-    [snapshot.entries, category]
+    () => (category ? mergedEntries.filter((entry) => entry.category === category) : mergedEntries),
+    [mergedEntries, category]
   )
 
   const categories = useMemo(
-    () => marketplaceCategories(snapshot.entries, kind),
-    [snapshot.entries, kind]
+    () => marketplaceCategories(mergedEntries, kind),
+    [mergedEntries, kind]
   )
 
   const hasNextPage =
@@ -914,6 +1420,30 @@ export function Marketplace() {
     setQuery('')
     setCategory(null)
   }
+
+  // One card for both grids, so the local shelf and the catalog cannot drift.
+  const renderCard = (entry: MarketplaceEntry) => (
+    <MarketplaceCard
+      key={entry.id}
+      entry={entry}
+      language={language}
+      now={now}
+      installed={isInstalledEntry(entry, installedIds)}
+      installing={installingId === entry.id}
+      installBusy={installingId !== null}
+      canInstall={canInstall}
+      installError={installErrors[entry.id]}
+      progress={
+        installingId === entry.id
+          ? { line: installProgress, elapsed: installElapsed }
+          : undefined
+      }
+      onInstall={requestInstall}
+      onOpen={setDetailEntry}
+      onOpenRepo={openGithub}
+      onUse={useEntry}
+    />
+  )
 
   const finishCreate = (path?: string) => {
     setCreateOpen(false)
@@ -1129,7 +1659,7 @@ export function Marketplace() {
             })}
           </div>
 
-      {error && !(status === 'error' && snapshot.entries.length === 0) ? (
+      {error && !(status === 'error' && mergedEntries.length === 0) ? (
         <div className="marketplace-banner" role="alert">
           <AlertTriangle size={14} />
           <span>{truncateOutput(t(error), 240)}</span>
@@ -1143,13 +1673,13 @@ export function Marketplace() {
         </div>
       ) : null}
 
-      {status === 'loading' && snapshot.entries.length === 0 ? (
+      {status === 'loading' && mergedEntries.length === 0 ? (
         <div className="marketplace-grid" aria-busy="true" aria-label={t('Loading the marketplace…')}>
           {Array.from({ length: 6 }, (_, index) => (
             <MarketplaceSkeleton key={index} />
           ))}
         </div>
-      ) : status === 'error' && snapshot.entries.length === 0 ? (
+      ) : status === 'error' && mergedEntries.length === 0 ? (
         <div className="marketplace-empty marketplace-empty--error" role="alert">
           <ShieldAlert size={20} />
           <strong>{t('Could not load the marketplace.')}</strong>
@@ -1174,29 +1704,7 @@ export function Marketplace() {
           ) : null}
         </div>
       ) : (
-        <div className="marketplace-grid">
-          {visible.map((entry) => (
-            <MarketplaceCard
-              key={entry.id}
-              entry={entry}
-              language={language}
-              now={now}
-              installed={isInstalledEntry(entry, installedIds)}
-              installing={installingId === entry.id}
-              installBusy={installingId !== null}
-              canInstall={canInstall}
-              installError={installErrors[entry.id]}
-              progress={
-                installingId === entry.id
-                  ? { line: installProgress, elapsed: installElapsed }
-                  : undefined
-              }
-              onInstall={requestInstall}
-              onOpen={setDetailEntry}
-              onUse={useEntry}
-            />
-          ))}
-        </div>
+        <div className="marketplace-grid">{visible.map(renderCard)}</div>
       )}
 
       {hasNextPage ? (
@@ -1238,6 +1746,17 @@ export function Marketplace() {
           onInstall={requestInstall}
           onUse={useEntry}
           onOpenGithub={openGithub}
+          onOpenUrl={openUrl}
+          onOpenFolder={openPackageFolder}
+          onConfigure={openSetup}
+        />
+      ) : null}
+
+      {setupEntry ? (
+        <MarketplaceSetupDialog
+          entry={setupEntry}
+          onClose={() => setSetupEntry(null)}
+          onConfigured={finishSetup}
         />
       ) : null}
 

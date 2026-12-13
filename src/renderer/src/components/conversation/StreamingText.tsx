@@ -1,15 +1,12 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  appendStreamingMarkdown,
   OPEN_FENCE_FAST_PATH_CHARS,
   indentedTailPage,
   parseOpenFenceTail,
-  parseOpenTableTail,
-  splitSettledMarkdown,
-  splitStreamingMarkdown,
-  type OpenTableTail,
-  type StreamingMarkdownSplit
+  parseOpenTableTail
 } from '../../lib/streaming-markdown'
+import { useStreamingMarkdown } from '../../lib/use-streaming-markdown'
+import { OpenTableBlock } from './OpenTableBlock'
 import { advanceReveal } from '../../lib/streaming-reveal'
 import { prefersReducedMotion } from '../../lib/motion'
 import { isMermaidLanguage } from '../../lib/mermaid'
@@ -240,19 +237,7 @@ export const StreamingText = memo(function StreamingText({
   // typewriter cursor is still moving, including the brief tail after
   // streaming flips false.
   const revealing = Boolean(streaming) || visible.length < text.length
-  const previous = useRef<{ text: string; revealing: boolean; split: StreamingMarkdownSplit } | null>(null)
-  const split = useMemo(() => {
-    const cached = previous.current
-    const next = cached && visible === cached.text && cached.revealing === revealing
-      ? cached.split
-      : cached && cached.revealing && revealing && visible.startsWith(cached.text)
-        ? appendStreamingMarkdown(cached.split, visible.slice(cached.text.length))
-        : revealing
-          ? splitStreamingMarkdown(visible)
-          : splitSettledMarkdown(visible)
-    previous.current = { text: visible, revealing, split: next }
-    return next
-  }, [visible, revealing])
+  const split = useStreamingMarkdown(visible, revealing)
   const finishedBlocks = useMemo(
     () => split.blocks.map((block, index) => (
       <Markdown key={`block-${index}`} bare>
@@ -302,43 +287,5 @@ export const StreamingText = memo(function StreamingText({
         ) : null}
       </div>
     </div>
-  )
-})
-
-const OpenTableBlock = memo(function OpenTableBlock({ table }: { table: OpenTableTail }) {
-  const rowSignature = `${table.rows.length}\u0000${table.rows[table.rows.length - 1]?.join('\u0001') ?? ''}`
-  const body = useMemo(
-    () => table.rows.map((row, index) => (
-      <tr key={index}>
-        {row.map((cell, cellIndex) => (
-          <td key={cellIndex} align={table.aligns[cellIndex]}>{cell}</td>
-        ))}
-      </tr>
-    )),
-    // The signature changes only when a row finishes, so a cell that is still
-    // being typed does not rebuild every finished row.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rowSignature]
-  )
-  return (
-    <table>
-      <thead>
-        <tr>
-          {table.header.map((cell, index) => (
-            <th key={index} align={table.aligns[index]}>{cell}</th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {body}
-        {table.live ? (
-          <tr>
-            {table.live.map((cell, index) => (
-              <td key={index} align={table.aligns[index]}>{cell}</td>
-            ))}
-          </tr>
-        ) : null}
-      </tbody>
-    </table>
   )
 })

@@ -9,6 +9,7 @@ import {
   commitWorkingTree,
   findGitWorktreeRoot,
   formatGitFailure,
+  getGitStats,
   isMissingInHeadError,
   isNotGitRepositoryError,
   readCommitDetail,
@@ -44,6 +45,51 @@ function fixture(): { root: string; git: (...args: string[]) => string; cleanup:
     }
   }
 }
+
+test('untracked line counts preserve byte boundaries, empty files and the file limit', async () => {
+  const { root, cleanup } = fixture()
+  try {
+    const samples = [
+      Buffer.alloc(0),
+      Buffer.from('中文\r\n\n🙂\u2028end'),
+      Buffer.from([0xff, 10, 0x80, 10]),
+      Buffer.alloc(512 * 1024, 10),
+      Buffer.alloc(512 * 1024 + 1, 10)
+    ]
+    for (let i = 0; i < 61; i++) {
+      writeFileSync(path.join(root, String(i).padStart(2, '0')), samples[i] ?? 'a\nb')
+    }
+    const { files } = await readStatus(root, { counts: false })
+    const added = new Map(files.map(file => [file.path, file.added]))
+    assert.deepEqual(['00', '01', '02', '03', '04'].map(name => added.get(name)), [1, 3, 2, 524288, 1])
+    assert.equal(added.get('59'), 2)
+    assert.equal(added.has('60'), true)
+    assert.equal(added.get('60'), undefined)
+  } finally {
+    cleanup()
+  }
+})
+
+test('working-tree patches query the object format once for all empty files', async () => {
+  const { root, git, cleanup } = fixture()
+  try {
+    git('commit', '--quiet', '--allow-empty', '-m', 'base')
+    writeFileSync(path.join(root, 'middle.txt'), 'hello\n')
+    const before = getGitStats().spawns
+    await readPatch(root)
+    const ordinary = getGitStats().spawns - before
+    assert.equal(ordinary, 2)
+    for (let i = 0; i < 20; i++) writeFileSync(path.join(root, `empty-${i}`), '')
+    const hash = git('hash-object', 'empty-0').trim().slice(0, 7)
+    const start = getGitStats().spawns
+    const patch = await readPatch(root)
+    assert.equal(getGitStats().spawns - start, ordinary + 1)
+    assert.equal(patch.text.split(`index 0000000..${hash}\n`).length - 1, 20)
+    assert.match(patch.text, /\+hello\n/)
+  } finally {
+    cleanup()
+  }
+})
 
 test('working-tree counts compare HEAD to disk for staged, unstaged, renamed and Unicode paths', async () => {
   const { root, git, cleanup } = fixture()
@@ -84,7 +130,10 @@ test('working-tree counts include unstaged edits in a repository without a first
     writeFileSync(path.join(root, 'new.txt'), 'one\ntwo\n')
     git('add', 'new.txt')
     writeFileSync(path.join(root, 'new.txt'), 'one\ntwo\nthree\n')
+    const before = getGitStats().spawns
     const status = await readStatus(root)
+    // Status, one HEAD attempt, object format and the empty-tree diff.
+    assert.equal(getGitStats().spawns - before, 4)
     assert.deepEqual([status.files[0]?.added, status.files[0]?.removed], [3, 0])
   } finally {
     cleanup()
@@ -473,11 +522,21 @@ test('a status read can skip the line counts, and a second read fills them', asy
     assert.equal(changed?.removed, undefined)
 
     // The counts are one more read, and they land on the same paths.
+    const before = getGitStats().spawns
+    const batch = await Promise.all(Array.from({ length: 8 }, () => readLineCounts(root)))
+    assert.equal(getGitStats().spawns - before, 1)
+    for (const result of batch) assert.deepEqual(result['tracked.txt'], { added: 2, removed: 1 })
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo changed\nthree\nfour\n')
     const counts = await readLineCounts(root)
-    assert.deepEqual(counts['tracked.txt'], { added: 2, removed: 1 })
+    assert.equal(getGitStats().spawns - before, 2)
+    assert.deepEqual(counts['tracked.txt'], { added: 3, removed: 1 })
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo changed\nthree\n')
 
     // A read that asks for them answers in one pass, as before.
-    const filled = await readStatus(root)
+    const mixedStart = getGitStats().spawns
+    const [filled, concurrent] = await Promise.all([readStatus(root), readLineCounts(root)])
+    assert.equal(getGitStats().spawns - mixedStart, 2, 'one status and one shared HEAD diff')
+    assert.deepEqual(concurrent['tracked.txt'], { added: 2, removed: 1 })
     const withCounts = filled.files.find((file) => file.path === 'tracked.txt')
     assert.equal(filled.countsPending, undefined)
     assert.equal(withCounts?.added, 2)

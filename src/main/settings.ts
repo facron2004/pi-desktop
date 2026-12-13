@@ -13,6 +13,7 @@ import type {
 } from '@shared/types'
 import { folderKey } from './folder-key'
 import {
+  BROWSER_USE_ENGINES,
   DEFAULT_IMAGE_OUTPUT_DIR,
   DEFAULT_IMAGE_QUALITY,
   DEFAULT_IMAGE_SIZE,
@@ -374,6 +375,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   // the composer began steering every prompt into the run already on screen.
   followUpMode: 'steer',
   computerUse: false,
+  browserUse: false,
+  // The harness opens the Browser panel in the app's right toolbar by
+  // default, so the page it is debugging is on screen beside the chat.
+  browserUseEngine: 'app',
+  browserUseVisible: false,
   // Folding is what a settled turn already does today (ProcessTrail keeps the
   // trail closed until the reader opens it), so that one ships on and the row
   // only ever gives the behaviour back. Everything else here is new behaviour:
@@ -972,6 +978,10 @@ export class SettingsStore {
       sidebarSortBy: normalizeChoice<SidebarSortBy>(saved.sidebarSortBy, SIDEBAR_SORT_MODES, 'manual'),
       sidebarArchiveFilter: normalizeChoice<SidebarArchiveFilter>(saved.sidebarArchiveFilter, SIDEBAR_ARCHIVE_FILTERS, 'hidden'),
       urlOpenTarget: normalizeChoice(saved.urlOpenTarget, URL_OPEN_TARGETS, 'external'),
+      // A hand-edited or older file can only choose an engine this build knows.
+      browserUseEngine: normalizeChoice(saved.browserUseEngine, BROWSER_USE_ENGINES, 'app'),
+      browserUse: saved.browserUse === true,
+      browserUseVisible: saved.browserUseVisible === true,
       shortcutBindings: normalizeShortcutBindings(saved.shortcutBindings)
     }
   }

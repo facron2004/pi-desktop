@@ -10,9 +10,10 @@ import {
   presetPalette
 } from '@shared/theme-presets'
 import {
-  FONT_SCALE_LABELS,
-  FONT_SCALE_PRESETS,
-  normalizeFontScale
+  FONT_SIZE_MAX_PX,
+  FONT_SIZE_MIN_PX,
+  fontScaleFromPx,
+  fontScaleToPx
 } from '@shared/font-scale'
 import { useT } from '../../lib/i18n'
 import { errorText } from '../../lib/ipc-error'
@@ -22,17 +23,9 @@ import { useAppStore } from '../../store/useAppStore'
 import { ColorField } from '../ColorPicker'
 import { Popover } from '../Popover'
 import { Switch } from '../Switch'
-import { SettingsGroup, SettingsSelect, type SettingsSelectOption } from './SettingsShared'
+import { SettingsSelect, type SettingsSelectOption } from './SettingsShared'
+import { ThemeBrandMark } from './ThemeBrandMark'
 import { ThemeImportDialog } from './ThemeImportDialog'
-
-/** One preset's canvas with its accent sitting on it, as the menu draws it. */
-function ThemeSwatch({ bg, accent }: { bg: string; accent: string }) {
-  return (
-    <span className="appearance-swatch" style={{ background: bg }} aria-hidden="true">
-      <span className="appearance-swatch__dot" style={{ background: accent }} />
-    </span>
-  )
-}
 
 /** One accent as a solid chip, for the accent menu. */
 function AccentSwatch({ color }: { color: string }) {
@@ -170,6 +163,19 @@ export function AppearanceSettings({
   // Text size, diff layout, the terminal size and the two switches share one
   // write. The pressed control says so; another one waits.
   const [savingKey, setSavingKey] = useState<string | null>(null)
+  // The size is typed as pixels, so the field keeps a draft until it is
+  // committed: typing "1" on the way to "15" must not paint a 1px app.
+  const [fontSizeDraft, setFontSizeDraft] = useState(() =>
+    String(fontScaleToPx(settings.fontScale))
+  )
+  const [fontSizeEditing, setFontSizeEditing] = useState(false)
+
+  // Follow the saved scale whenever the reader is not typing — a reset, a
+  // larger/smaller step from the launcher, or a write that failed and left the
+  // setting where it was.
+  useEffect(() => {
+    if (!fontSizeEditing) setFontSizeDraft(String(fontScaleToPx(settings.fontScale)))
+  }, [fontSizeEditing, savingKey, settings.fontScale])
 
   // Searching for a setting tucked inside Advanced must expand that section so
   // SettingsScreen's label lookup can scroll to and highlight the matched row.
@@ -250,9 +256,6 @@ export function AppearanceSettings({
     FONT_DISPLAY_NAMES[currentFontVal] ?? (currentFontVal === 'system' ? 'System default' : currentFontVal)
   )
 
-  // The pill shows what is painted, so "Default" previews the live tokens and
-  // "Custom" previews the hand-picked pair — every row of the menu is a
-  // colour the reader can tell apart at a glance.
   const themeIsCustom = settings.themePreset === CUSTOM_THEME_ID
   const themeLabel = currentPresetObj
     ? t(currentPresetObj.name)
@@ -268,37 +271,36 @@ export function AppearanceSettings({
       ? t('Custom')
       : t('Default')
 
-  // Every row of the theme menu is drawn from the colours it will paint, so
-  // two presets that look alike cannot hide behind their names any more.
-  // "Custom" has no colours of its own until the reader picks some, so until
-  // then it wears an empty slot instead of repeating "Default"'s swatch.
+  // Every row of the theme menu wears the mark of the product it is named
+  // after, tinted with that theme's accent: two palettes side by side can no
+  // longer read as two anonymous colour tiles. `default` and `custom` have no
+  // product of their own, so they wear the two readings they stand for.
   const themeChoices = useMemo(() => {
-    const rows: { value: string; label: string; bg: string; accent: string; empty?: boolean }[] = [
+    const rows: { value: string; label: string; accent: string }[] = [
       {
         value: DEFAULT_THEME_ID,
         label: t('Default'),
-        bg: defaultColors.bg,
         accent: defaultColors.accent
       }
     ]
     for (const preset of THEME_PRESETS) {
-      const palette = presetPalette(preset, isDark)
       rows.push({
         value: preset.id,
         label: t(preset.name),
-        bg: palette.bg,
         accent: preset.accent
       })
     }
     rows.push({
       value: CUSTOM_THEME_ID,
       label: t('Custom'),
-      bg: effectiveBg,
-      accent: effectiveAccent,
-      empty: !themeIsCustom
+      accent: effectiveAccent
     })
     return rows
-  }, [defaultColors, effectiveAccent, effectiveBg, isDark, themeIsCustom, t])
+  }, [defaultColors, effectiveAccent, t])
+
+  // The pill wears the same mark as the row it stands for.
+  const themeMenuAccent =
+    themeChoices.find((choice) => choice.value === themeMenuValue)?.accent ?? effectiveAccent
 
   const popularOnSystem = useMemo(() => {
     if (systemFonts.length === 0) return []
@@ -470,6 +472,19 @@ export function AppearanceSettings({
       .finally(() => setSavingKey((current) => (current === key ? null : current)))
   }
 
+  /** Clamp a typed pixel size, put it in the field, and write it if it moved. */
+  const commitFontSize = () => {
+    const raw = fontSizeDraft.trim()
+    const parsed = raw ? Math.round(Number(raw)) : Number.NaN
+    const px = Number.isFinite(parsed)
+      ? Math.min(FONT_SIZE_MAX_PX, Math.max(FONT_SIZE_MIN_PX, parsed))
+      : fontScaleToPx(settings.fontScale)
+    setFontSizeDraft(String(px))
+    setFontSizeEditing(false)
+    if (px === fontScaleToPx(settings.fontScale)) return
+    saveChoice('font-scale', { fontScale: fontScaleFromPx(px) })
+  }
+
   const copyThemeJson = async () => {
     const config = {
       theme: settings.theme,
@@ -638,8 +653,8 @@ export function AppearanceSettings({
                   disabled={pendingMode !== null || resetting || savingKey !== null}
                   onClick={() => { if (!pendingMode && !resetting && !savingKey) toggle() }}
                 >
-                  <ThemeSwatch bg={effectiveBg} accent={effectiveAccent} />
-                  <span>{themeLabel}</span>
+                  <ThemeBrandMark theme={themeMenuValue} color={themeMenuAccent} />
+                  <span className="appearance-select-pill__label">{themeLabel}</span>
                   <ChevronDown size={13} className="appearance-select-pill__chevron" />
                 </button>
               )}
@@ -652,14 +667,7 @@ export function AppearanceSettings({
                       label={choice.label}
                       selected={choice.value === themeMenuValue}
                       swatch={
-                        choice.empty ? (
-                          <span
-                            className="appearance-swatch appearance-swatch--empty"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <ThemeSwatch bg={choice.bg} accent={choice.accent} />
-                        )
+                        <ThemeBrandMark theme={choice.value} color={choice.accent} />
                       }
                       onPick={() => {
                         handlePresetChange(choice.value)
@@ -987,85 +995,101 @@ export function AppearanceSettings({
         </div>
       </div>
 
-      {/* 底部动作链接 */}
-      <div className="appearance-footer">
-        <button
-          type="button"
-          className="appearance-text-btn"
-          aria-expanded={showAdvanced}
-          onClick={() => setShowAdvanced((v) => !v)}
-        >
-          <span>{t('Advanced')}</span>
-          {showAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        </button>
-        <button
-          type="button"
-          className="appearance-text-btn appearance-text-btn--reset"
-          disabled={resetting || pendingMode !== null || savingKey !== null}
-          aria-busy={resetting || undefined}
-          onClick={handleResetDefaults}
-        >
-          {t(resetting ? 'Resetting…' : 'Reset to default settings')}
-        </button>
-      </div>
+      {/* 高级选项：标题行右端就是重置，展开后所有行落在同一张卡片里。 */}
+      <div className="appearance-advanced">
+        <div className="appearance-advanced__head">
+          <button
+            type="button"
+            className="appearance-advanced__toggle"
+            aria-expanded={showAdvanced}
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
+            <span>{t('Advanced')}</span>
+            {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+          <button
+            type="button"
+            className="appearance-text-btn appearance-text-btn--reset"
+            disabled={resetting || pendingMode !== null || savingKey !== null}
+            aria-busy={resetting || undefined}
+            onClick={handleResetDefaults}
+          >
+            {t(resetting ? 'Resetting…' : 'Reset to default settings')}
+          </button>
+        </div>
 
-      {/* 高级展开项 */}
-      {showAdvanced ? (
-        <div className="appearance-advanced">
-          <SettingsGroup title={t('Text size')}>
-            <div className="segmented settings-text-size" role="group" aria-label={t('Text size')}>
-              {[
-                { label: FONT_SCALE_LABELS[0], value: FONT_SCALE_PRESETS[0], data: 'small' },
-                { label: FONT_SCALE_LABELS[1], value: FONT_SCALE_PRESETS[1], data: 'standard' },
-                { label: FONT_SCALE_LABELS[2], value: FONT_SCALE_PRESETS[2], data: 'large' },
-                { label: FONT_SCALE_LABELS[3], value: FONT_SCALE_PRESETS[3], data: 'extra-large' }
-              ].map((option) => {
-                const active =
-                  Math.abs(
-                    normalizeFontScale(settings.fontScale) - option.value
-                  ) < 0.001
-                const writing = savingKey === `scale:${option.value}`
-                return (
-                  <button
-                    key={option.label}
-                    data-size={option.data}
-                    aria-pressed={active}
-                    data-active={active}
-                    aria-busy={writing || undefined}
-                    disabled={pendingMode !== null || resetting || savingKey !== null}
-                    onClick={() => saveChoice(`scale:${option.value}`, { fontScale: option.value })}
-                  >
-                    {writing ? `${t(option.label)} · ${t('Updating…')}` : t(option.label)}
-                  </button>
-                )
-              })}
-            </div>
-          </SettingsGroup>
-
-          <SettingsGroup title={t('Diff layout')}>
-            <div className="segmented" role="group" aria-label={t('Diff layout')}>
-              <button
-                aria-pressed={!settings.diffSplit}
-                data-active={!settings.diffSplit}
-                aria-busy={savingKey === 'diff:unified' || undefined}
-                disabled={pendingMode !== null || resetting || savingKey !== null}
-                onClick={() => saveChoice('diff:unified', { diffSplit: false })}
+        {showAdvanced ? (
+          <div className="appearance-card appearance-advanced__card">
+            <div className="settings-item-row settings-item-row--fixed-control">
+              <div className="settings-item-row__info">
+                <span className="settings-item-row__title">{t('Text size')}</span>
+                <span className="settings-item-row__desc">
+                  {savingKey === 'font-scale'
+                    ? t('Updating…')
+                    : t('The size of text across the app.')}
+                </span>
+              </div>
+              <span
+                className="appearance-size-field"
+                aria-busy={savingKey === 'font-scale' || undefined}
               >
-                {savingKey === 'diff:unified' ? `${t('Unified')} · ${t('Updating…')}` : t('Unified')}
-              </button>
-              <button
-                aria-pressed={settings.diffSplit === true}
-                data-active={settings.diffSplit === true}
-                aria-busy={savingKey === 'diff:split' || undefined}
-                disabled={pendingMode !== null || resetting || savingKey !== null}
-                onClick={() => saveChoice('diff:split', { diffSplit: true })}
-              >
-                {savingKey === 'diff:split' ? `${t('Side by side')} · ${t('Updating…')}` : t('Side by side')}
-              </button>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={FONT_SIZE_MIN_PX}
+                  max={FONT_SIZE_MAX_PX}
+                  step={1}
+                  value={fontSizeDraft}
+                  aria-label={t('Text size')}
+                  title={`${FONT_SIZE_MIN_PX}–${FONT_SIZE_MAX_PX} px`}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
+                  onFocus={() => setFontSizeEditing(true)}
+                  onChange={(event) => {
+                    setFontSizeEditing(true)
+                    setFontSizeDraft(event.target.value)
+                  }}
+                  onBlur={commitFontSize}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter') return
+                    event.preventDefault()
+                    event.currentTarget.blur()
+                  }}
+                />
+                <span className="appearance-size-field__unit" aria-hidden="true">
+                  px
+                </span>
+              </span>
             </div>
-          </SettingsGroup>
 
-          <SettingsGroup title={t('Terminal')}>
+            <div className="settings-item-row settings-item-row--fixed-control">
+              <div className="settings-item-row__info">
+                <span className="settings-item-row__title">{t('Diff layout')}</span>
+                <span className="settings-item-row__desc">
+                  {t('Show changes in one column, or old and new side by side.')}
+                </span>
+              </div>
+              <div className="segmented" role="group" aria-label={t('Diff layout')}>
+                <button
+                  aria-pressed={!settings.diffSplit}
+                  data-active={!settings.diffSplit}
+                  aria-busy={savingKey === 'diff:unified' || undefined}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
+                  onClick={() => saveChoice('diff:unified', { diffSplit: false })}
+                >
+                  {savingKey === 'diff:unified' ? `${t('Unified')} · ${t('Updating…')}` : t('Unified')}
+                </button>
+                <button
+                  aria-pressed={settings.diffSplit === true}
+                  data-active={settings.diffSplit === true}
+                  aria-busy={savingKey === 'diff:split' || undefined}
+                  disabled={pendingMode !== null || resetting || savingKey !== null}
+                  onClick={() => saveChoice('diff:split', { diffSplit: true })}
+                >
+                  {savingKey === 'diff:split' ? `${t('Side by side')} · ${t('Updating…')}` : t('Side by side')}
+                </button>
+              </div>
+            </div>
+
             <div className="settings-item-row settings-item-row--fixed-control">
               <div className="settings-item-row__info">
                 <span className="settings-item-row__title">{t('Terminal font size')}</span>
@@ -1087,10 +1111,8 @@ export function AppearanceSettings({
                 menuWidth={200}
               />
             </div>
-          </SettingsGroup>
 
-          <SettingsGroup title={t('Notifications')}>
-            <div className="settings-item-row">
+            <div className="settings-item-row settings-item-row--fixed-control">
               <div className="settings-item-row__info">
                 <span className="settings-item-row__title">{t('Desktop notifications')}</span>
                 <span className="settings-item-row__desc">
@@ -1113,16 +1135,14 @@ export function AppearanceSettings({
                 }
               />
             </div>
-          </SettingsGroup>
 
-          <SettingsGroup title={t('Motion')}>
             <div className="settings-item-row settings-item-row--fixed-control">
               <div className="settings-item-row__info">
                 <span className="settings-item-row__title">{t('In-progress animation')}</span>
                 <span className="settings-item-row__desc">
                   {savingKey?.startsWith('progress:')
                     ? t('Updating…')
-                    : t('The animation beside a live label while Pi is working.')}
+                    : t('The running mark beside a conversation in the sidebar.')}
                 </span>
               </div>
               <div className="segmented" role="group" aria-label={t('In-progress animation')}>
@@ -1150,7 +1170,8 @@ export function AppearanceSettings({
                 </button>
               </div>
             </div>
-            <div className="settings-item-row">
+
+            <div className="settings-item-row settings-item-row--fixed-control">
               <div className="settings-item-row__info">
                 <span className="settings-item-row__title">{t('Reduce motion')}</span>
                 <span className="settings-item-row__desc">
@@ -1171,9 +1192,9 @@ export function AppearanceSettings({
                 }
               />
             </div>
-          </SettingsGroup>
-        </div>
-      ) : null}
+          </div>
+        ) : null}
+      </div>
 
       {importOpen ? (
         <ThemeImportDialog

@@ -1,6 +1,13 @@
-import { constants } from 'node:fs'
+import { constants, type BigIntStats } from 'node:fs'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
+
+interface OpenedFile {
+  target: string
+  handle: FileHandle
+  /** Initial snapshot for a bounded read that rechecks the same handle afterwards. */
+  stats: BigIntStats
+}
 
 const READ_FILE_FLAGS = constants.O_NONBLOCK === undefined
   ? 'r'
@@ -63,7 +70,7 @@ const WINDOWS_DEVICE_NAME = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9
  */
 export async function openExternalFile(
   file: string
-): Promise<{ target: string; handle: FileHandle } | null> {
+): Promise<OpenedFile | null> {
   if (typeof file !== 'string' || !file || !path.isAbsolute(file)) return null
   const target = path.resolve(file)
   if (process.platform === 'win32') {
@@ -77,7 +84,7 @@ export async function openExternalFile(
     handle = await open(target, READ_FILE_FLAGS)
     const opened = await handle.stat({ bigint: true })
     if (!opened.isFile()) return null
-    const result = { target, handle }
+    const result = { target, handle, stats: opened }
     handle = undefined
     return result
   } catch {
@@ -92,7 +99,7 @@ export async function openWorkspaceFile(
   root: string,
   file: string,
   preResolvedRoot?: string
-): Promise<{ target: string; handle: FileHandle } | null> {
+): Promise<OpenedFile | null> {
   const location = await resolveWorkspaceLocation(root, file, preResolvedRoot)
   if (!location) return null
 
@@ -107,7 +114,7 @@ export async function openWorkspaceFile(
     const named = await stat(current.target, { bigint: true })
     if (opened.dev !== named.dev || opened.ino !== named.ino || named.nlink > 1n) return null
 
-    const result = { target: location.target, handle }
+    const result = { target: location.target, handle, stats: opened }
     handle = undefined
     return result
   } catch {

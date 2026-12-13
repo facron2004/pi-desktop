@@ -1,0 +1,39 @@
+{
+  "name": "pi-xiaohongshu",
+  "version": "1.0.0",
+  "displayName": "小红书运营",
+  "description": "小红书选题、爆款标题、笔记正文、封面文案、标签、内容日历与数据复盘，一套可直接执行的内容运营流程。",
+  "keywords": [
+    "pi-package",
+    "xiaohongshu",
+    "xhs",
+    "red",
+    "social-media",
+    "content",
+    "marketing",
+    "小红书",
+    "笔记",
+    "选题",
+    "涨粉",
+    "种草"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "pi": {
+    "displayName": "小红书运营",
+    "icon": "./icon.svg",
+    "category": "social",
+    "skills": [
+      "./skills"
+    ],
+    "cli": {
+      "command": "xhs",
+      "install": "npm install -g xhs-cli",
+      "login": "xhs login",
+      "status": "xhs account current"
+    }
+  }
+}

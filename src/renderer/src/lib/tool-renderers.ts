@@ -45,6 +45,7 @@ const REGISTRY: Record<string, ToolRendererKind> = {
   exit_plan_mode: 'plan',
   [ASK_USER_TOOL_NAME]: 'question',
   computer: 'computer',
+  browser: 'generic',
   generate_image: 'image'
 }
 
@@ -103,6 +104,7 @@ const TONES: Record<string, ToolSummaryTone> = {
   desktop_goal_finish: 'plan',
   exit_plan_mode: 'plan',
   computer: 'computer',
+  browser: 'generic',
   generate_image: 'image'
 }
 

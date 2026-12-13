@@ -450,6 +450,55 @@
   color: var(--m-text-faint);
 }
 
+/* The root boundary's crash screen. A phone has no address bar and no reload
+   button, so the message and its two doors are the whole page. */
+.m-crash {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  min-height: 100dvh;
+  padding: 24px;
+  background: var(--m-bg);
+  color: var(--m-text);
+  text-align: center;
+}
+
+.m-crash__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.m-crash__message {
+  margin: 0;
+  max-width: 32em;
+  color: var(--m-text-dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.m-crash__actions {
+  display: grid;
+  gap: 8px;
+  width: min(100%, 280px);
+  margin-top: 4px;
+}
+
+/* The route's chunk did not arrive: a sentence and the one way out. The grid
+   would centre the two on one line, so the failure stacks them. */
+.m-view-loading--failed {
+  grid-template-rows: auto auto;
+  gap: 12px;
+  padding: 24px;
+  color: var(--m-text);
+  text-align: center;
+}
+
+.m-view-loading--failed p {
+  margin: 0;
+}
+
 .m-view-loading__spin {
   animation: m-spin 800ms linear infinite;
 }

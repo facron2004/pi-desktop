@@ -7,11 +7,11 @@ import {
   calculateValueEffort,
   formatScore,
   prioritize
-} from '../plugins/pm-toolkit/src/frameworks'
-import { funnelMetrics, sampleSizePerArm, twoProportionTest } from '../plugins/pm-toolkit/src/stats'
-import { DOC_TEMPLATES, buildDoc } from '../plugins/pm-toolkit/src/templates'
-import { checkDocument } from '../plugins/pm-toolkit/src/checks'
-import { formatPriorityResult, formatSampleSize } from '../plugins/pm-toolkit/src/format'
+} from '../plugins/pm-suite/src/toolkit/frameworks'
+import { funnelMetrics, sampleSizePerArm, twoProportionTest } from '../plugins/pm-suite/src/toolkit/stats'
+import { DOC_TEMPLATES, buildDoc } from '../plugins/pm-suite/src/toolkit/templates'
+import { checkDocument } from '../plugins/pm-suite/src/toolkit/checks'
+import { formatPriorityResult, formatSampleSize } from '../plugins/pm-suite/src/toolkit/format'
 
 test('RICE ranks by reach × impact × confidence ÷ effort', () => {
   const result = calculateRice([

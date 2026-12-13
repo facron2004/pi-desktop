@@ -31,17 +31,16 @@ const MAX_RETRY_DELAY_MS = 10_000
 /** How long a live stream may stay silent before a resume forces a reconnect. */
 const STALE_STREAM_MS = 45_000
 const SNAPSHOT_REFRESH_MS = 250
+/** A conversation the desktop deleted while this phone was reading it. */
+const GONE_MESSAGE = '这个对话已经不存在了。'
 
 interface PendingEvent {
   event: PiEvent
   context: { sessionKey: string }
 }
 
-/** The text of a user message carried by an event, or ''. */
-function userMessageText(event: PiEvent): string {
-  const message = (event as { message?: { role?: string; content?: unknown } }).message
-  if (!message || message.role !== 'user') return ''
-  const content = message.content
+/** Pi writes user content either as a string or as text blocks; read both. */
+function contentText(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
   return content
@@ -51,6 +50,13 @@ function userMessageText(event: PiEvent): string {
     })
     .map((block) => block.text)
     .join('\n')
+}
+
+/** The text of a user message carried by an event, or ''. */
+function userMessageText(event: PiEvent): string {
+  const message = (event as { message?: { role?: string; content?: unknown } }).message
+  if (!message || message.role !== 'user') return ''
+  return contentText(message.content)
 }
 
 function parseFrame(frame: string): PiEvent | null {
@@ -225,16 +231,14 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
         restoreRemoteSessionItems(snapshot.messages, events, session, items)
       )
       // The newest prompt in the snapshot is the one the optimistic bubble is
-      // waiting for; anything older with the same words is history.
+      // waiting for; anything older with the same words is history. The file
+      // carries user content as a string or as text blocks, and a prompt written
+      // as a string is the ordinary case — testing only the array shape left the
+      // bubble beside its own real message until the safety clock fired.
       const pendingUser = useAppStore.getState().conversations[key]?.pendingUser
       const lastUser = [...snapshot.messages].reverse().find((message) => message.role === 'user')
       const echoed = Boolean(
-        pendingUser &&
-        lastUser &&
-        typeof lastUser.content !== 'string' &&
-        lastUser.content.some(
-          (block) => block.type === 'text' && block.text.trim() === pendingUser.text
-        )
+        pendingUser && lastUser && contentText(lastUser.content).trim() === pendingUser.text
       )
       const current = useAppStore.getState().conversations[key]
       patch({
@@ -259,6 +263,12 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
         if (controller.signal.aborted) return
         if (cause instanceof ApiError && cause.status === 401) {
           useAppStore.getState().unpair()
+          return
+        }
+        // A conversation the desktop deleted is gone, not unreachable: another
+        // read of it would fail the same way.
+        if (cause instanceof ApiError && cause.status === 404) {
+          patch({ loading: false, error: GONE_MESSAGE })
           return
         }
         patch({ loading: false, error: cause instanceof Error ? cause.message : '无法加载对话。' })
@@ -353,6 +363,10 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
                 useAppStore.getState().unpair()
                 return
               }
+              if (cause instanceof ApiError && cause.status === 404) {
+                patch({ loading: false, error: GONE_MESSAGE })
+                return
+              }
               patch({
                 loading: false,
                 error: cause instanceof Error ? cause.message : '无法恢复对话。'
@@ -374,6 +388,14 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
           if (!isActive()) return
           if (cause instanceof ApiError && cause.status === 401) {
             useAppStore.getState().unpair()
+            return
+          }
+          // A conversation the desktop deleted ends the watch: retrying a 404
+          // would flip the banner to "reconnecting" forever and spend the
+          // phone's battery keeping a dead stream alive.
+          if (cause instanceof ApiError && cause.status === 404) {
+            patch({ stream: 'idle', loading: false, error: GONE_MESSAGE })
+            useAppStore.getState().setConnection('online')
             return
           }
           if (buffered) {

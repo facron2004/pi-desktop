@@ -1,4 +1,6 @@
-import * as lark from '@larksuiteoapi/node-sdk'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { app } from 'electron'
 import type { ImChannelConfig } from '@shared/types'
 import type { ChannelAdapter, ChannelAdapterContext } from './im-channel-service'
 import { createFeishuAdapter } from './feishu-core'
@@ -12,6 +14,10 @@ import { createFeishuAdapter } from './feishu-core'
  * with the mention's name, and replies go to the chat they came from.
  */
 export function buildFeishuAdapter(channel: ImChannelConfig, context: ChannelAdapterContext): ChannelAdapter {
+  // Keep the SDK and its HTTP dependencies off the startup path for other channels.
+  const lark = createRequire(path.join(app.getAppPath(), 'package.json'))(
+    '@larksuiteoapi/node-sdk'
+  ) as typeof import('@larksuiteoapi/node-sdk')
   return createFeishuAdapter(channel, context, {
     createClient: ({ appId, appSecret }) => {
       const sdkClient = new lark.Client({ appId, appSecret, loggerLevel: lark.LoggerLevel.warn })

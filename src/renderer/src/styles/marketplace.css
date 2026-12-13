@@ -1096,6 +1096,117 @@
 
 /* ---- shop grid ----------------------------------------------------- */
 
+.marketplace-card__category {
+  color: var(--text-tertiary);
+}
+
+/* ---- finish step --------------------------------------------------- */
+
+.marketplace-setup__identity {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.marketplace-setup__mark {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  place-items: center;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.marketplace-setup__sub {
+  margin: 2px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+}
+
+.marketplace-setup__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.marketplace-setup__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+
+.marketplace-setup__field .input {
+  width: 100%;
+}
+
+.marketplace-setup__hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.marketplace-setup__hint-link {
+  flex: 0 0 auto;
+}
+
+.marketplace-setup__note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-assist);
+}
+
+.marketplace-setup__ok {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+  color: var(--status-success);
+  font-size: var(--text-assist);
+}
+
+.marketplace-setup__error {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  overflow-wrap: anywhere;
+}
+
+.marketplace-setup__server {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+}
+
+.marketplace-setup__server code {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  overflow-wrap: anywhere;
+}
+
 .marketplace-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-2) var(--sp-3);
@@ -1384,4 +1495,176 @@
   .marketplace-detail__facts {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ---- the mark and the card's second line --------------------------- */
+
+/* An avatar fades in when its bytes arrive. The tile it replaces is painted at
+   once, so a slow network shows a frame, not a hole. */
+.marketplace-card__avatar {
+  opacity: 0;
+  transition: opacity var(--dur-base) var(--ease);
+}
+
+.marketplace-card__avatar[data-loaded='true'] {
+  opacity: 1;
+}
+
+/* The repository is a door of its own inside a card whose body opens the
+   details: it has to sit above the body's stretched hit area. */
+.marketplace-card__repo {
+  position: relative;
+  z-index: 1;
+}
+
+.marketplace-card__version {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- details sheet: what npm publishes ----------------------------- */
+
+.marketplace-detail__note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.marketplace-detail__note .btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.marketplace-detail__note--error {
+  color: var(--status-danger);
+}
+
+.marketplace-detail__section-title {
+  margin: 0 0 var(--sp-2);
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.04em;
+  line-height: var(--leading-assist);
+  text-transform: uppercase;
+}
+
+.marketplace-detail__inside,
+.marketplace-detail__keywords,
+.marketplace-detail__readme {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.marketplace-detail__inside-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+
+.marketplace-detail__inside-label {
+  flex: 0 0 76px;
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  line-height: 18px;
+}
+
+.marketplace-detail__inside-items {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+/* A README is written for a page, not for this sheet: the preview is bounded,
+   scrolls on its own, and keeps the reply's reading rhythm at sheet size. */
+.marketplace-detail__readme-body {
+  max-height: 300px;
+  overflow-y: auto;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-body);
+}
+
+.marketplace-detail__readme-body:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.marketplace-detail__readme-body .md {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* A README's own headings are written for a page; inside the sheet they stay
+   body-size, so the dialog's title remains the only headline. */
+.marketplace-detail__readme-body .md h1,
+.marketplace-detail__readme-body .md h2,
+.marketplace-detail__readme-body .md h3,
+.marketplace-detail__readme-body .md h4 {
+  margin: var(--sp-3) 0 var(--sp-2);
+  color: var(--text-primary);
+  font-size: var(--text-assist);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-body);
+}
+
+.marketplace-detail__readme-body .md > :first-child {
+  margin-top: 0;
+}
+
+.marketplace-detail__readme-body .md > :last-child {
+  margin-bottom: 0;
+}
+
+.marketplace-detail__readme-body .md img {
+  display: none;
+}
+
+.marketplace-detail__readme-more {
+  align-self: flex-start;
+}
+
+.marketplace-detail__command-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.marketplace-detail__command-row code {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.marketplace-detail__copy {
+  flex: 0 0 auto;
+}
+
+.marketplace-detail__copy-note {
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-assist);
+}
+
+.marketplace-detail__copy-note--error {
+  color: var(--status-danger);
+}
+
+.marketplace-detail__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
 }

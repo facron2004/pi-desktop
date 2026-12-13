@@ -4,7 +4,7 @@ import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import type { AssistantItem, ToolItem, UserItem } from '../lib/thread'
 import type { Turn } from '../lib/turns'
-import { buildTurns, changedTurnsFrom, isGoalTurn, replyMarkdownOf, roundMetadataForTurns, usageForTurn, userMetadataForTurns } from '../lib/turns'
+import { buildTurns, changedTurnsFrom, hasReplyText, isGoalTurn, replyMarkdownOf, roundMetadataForTurns, usageForTurn, userMetadataForTurns } from '../lib/turns'
 import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { InspectorRequest, ModelInfo } from '@shared/types'
 import { collectChanges } from '../lib/changes'
@@ -1701,9 +1701,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
     return turn.tools.filter((tool) => !referenced.has(tool.toolCallId))
   }, [turn.assistants, turn.tools])
   const lastAssistant = turn.assistants.at(-1)
-  // The copy control carries the reply's Markdown, not its painted text: a
-  // code block pasted from a rendered answer would lose its fences.
-  const replyText = useMemo(() => (lastAssistant ? replyMarkdownOf(turn) : ''), [lastAssistant, turn])
   const turnUsage = usageForTurn(turn)
   const incompleteTokenUsage = turn.assistants.some((assistant) => !assistant.usage)
   const incompleteCost = turn.assistants.some((assistant) => !assistant.usage?.cost)
@@ -1770,16 +1767,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
     () => (liveTail ? [] : collectChanges(turn.tools)),
     [liveTail, turn.tools]
   )
-  const assistantPreview = useMemo(() => {
-    if (liveTail) return ''
-    const parts: string[] = []
-    for (const assistant of turn.assistants) {
-      for (const block of assistant.blocks) {
-        if (block.type === 'text' && block.text.trim()) parts.push(block.text.trim())
-      }
-    }
-    return parts.join('\n').replace(/\s+/g, ' ').trim().slice(0, 200)
-  }, [liveTail, turn.assistants])
   const hasResponseMeta = Boolean(lastAssistant && (lastAssistant.model || turnUsage || incompleteTokenUsage))
   const assistantErrorText = lastAssistant?.stopReason === 'error' &&
     !(isLastTurn && (run.outcome === 'aborted' || (!run.settled && isRateLimitError(lastAssistant.error))))
@@ -1935,7 +1922,9 @@ const ThreadTurnView = memo(function ThreadTurnView({
             {replySettled &&
             lastAssistant &&
             lastAssistant.stopReason !== 'error' &&
-            (hasResponseMeta || Boolean(assistantPreview)) ? (
+            (hasResponseMeta || turn.assistants.some((assistant) =>
+              assistant.blocks.some((block) => block.type === 'text' && /\S/.test(block.text))
+            )) ? (
               <div className="assistant__response-actions">
                 {hasResponseMeta ? (
                 <div className="assistant__footer">
@@ -2047,11 +2036,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
                   <span>{formatClock(lastAssistant.timestamp, undefined, clockLanguage)}</span>
                 </div>
                 ) : null}
-                {replyText ? (
+                {hasReplyText(turn) ? (
                   <button
                     type="button"
                     className="assistant__copy"
-                    onClick={() => onCopy(lastAssistant.id, replyText)}
+                    onClick={() => onCopy(lastAssistant.id, replyMarkdownOf(turn))}
                     aria-label={t(replyCopied ? 'Copied' : 'Copy this answer')}
                   >
                     {replyCopied ? (

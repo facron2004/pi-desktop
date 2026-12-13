@@ -4486,7 +4486,9 @@ export async function searchSessions(
   const budget = Math.max(0, options.budgetBytes ?? MAX_SEARCH_TOTAL_BYTES)
   const shouldStop = () => options.shouldStop?.() === true
   if (shouldStop()) return []
-  const candidatesByFile = new Map<string, { file: string; key: string; mtime: number; size: number; identity: string; target: string; root: string; realRoot: string }>()
+  type Candidate = { file: string; key: string; mtime: number; size: number; identity: string; target: string; root: string; realRoot: string }
+  type Folder = { folder: string; realFolder: string; names: string[] }
+  const candidatesByFile = new Map<string, Candidate>()
   for (const root of options.sessionRoots ?? resolveSessionRoots()) {
     if (shouldStop()) return []
     let realRoot: string
@@ -4512,16 +4514,27 @@ export async function searchSessions(
       continue
     }
 
-    const collectCandidates = async (folder: string, realFolder: string, names: string[]): Promise<boolean> => {
+    const collectCandidates = async (folders: Folder[]): Promise<boolean> => {
+      // Share one pool across small projects. Reserve result positions before
+      // awaiting I/O so ties and aliases follow enumeration order.
+      const results: (Candidate | undefined)[] = []
+      let nextFolder = 0
       let nextFile = 0
       const indexCandidates = async () => {
-        while (!shouldStop()) {
+        while (nextFolder < folders.length && !shouldStop()) {
+          const { folder, realFolder, names } = folders[nextFolder]
           const name = names[nextFile++]
-          if (name === undefined) return
+          if (name === undefined) {
+            nextFolder += 1
+            nextFile = 0
+            continue
+          }
           if (!name.endsWith('.jsonl')) continue
           const file = path.join(folder, name)
           if (isSideSessionKey(file)) continue
           if (options.includeFile && !options.includeFile(file)) continue
+          const position = results.length
+          results.push(undefined)
           let metadata: { mtime: number; size: number; identity: string } | undefined
           let target = path.join(realFolder, name)
           try {
@@ -4546,35 +4559,41 @@ export async function searchSessions(
           }
           if (!metadata) continue
           const canonical = searchTextKey(target)
-          candidatesByFile.set(canonical, { file, key: canonical, ...metadata, root, realRoot, target })
+          results[position] = { file, key: canonical, ...metadata, root, realRoot, target }
         }
       }
-      const workers = Math.min(MAX_CONCURRENT_SEARCH_CANDIDATE_READS, names.length)
+      const count = folders.reduce((sum, entry) => sum + entry.names.length, 0)
+      const workers = Math.min(MAX_CONCURRENT_SEARCH_CANDIDATE_READS, count)
       await Promise.all(Array.from({ length: workers }, () => indexCandidates()))
-      return !shouldStop()
+      if (shouldStop()) return false
+      for (const candidate of results) {
+        if (candidate) candidatesByFile.set(candidate.key, candidate)
+      }
+      return true
     }
 
-    if (directFiles.length > 0 && !(await collectCandidates(root, realRoot, directFiles))) {
+    if (directFiles.length > 0 && !(await collectCandidates([{ folder: root, realFolder: realRoot, names: directFiles }]))) {
       return []
     }
 
-    for (const dir of workspaceDirs) {
-      if (shouldStop()) return []
+    // Resolve independent folders together, then visit their files in the
+    // original order. This keeps the metadata worker limit global and preserves
+    // which path wins when two folders name the same conversation.
+    const readFolder = async (dir: string) => {
       const folder = path.join(root, dir)
-      let realFolder: string
       try {
-        realFolder = await realpath(folder)
-        if (!isBelowDirectory(realRoot, realFolder)) continue
+        const realFolder = await realpath(folder)
+        if (shouldStop() || !isBelowDirectory(realRoot, realFolder)) return
+        return { folder, realFolder, names: await readdir(folder) }
       } catch {
-        continue
+        return
       }
-      let names: string[]
-      try {
-        names = await readdir(folder)
-      } catch {
-        continue
-      }
-      if (!(await collectCandidates(folder, realFolder, names))) return []
+    }
+    const batchSize = MAX_CONCURRENT_SEARCH_CANDIDATE_READS
+    for (let start = 0; start < workspaceDirs.length; start += batchSize) {
+      if (shouldStop()) return []
+      const folders = await Promise.all(workspaceDirs.slice(start, start + batchSize).map(readFolder))
+      if (!(await collectCandidates(folders.filter((entry) => entry !== undefined)))) return []
     }
   }
   const candidates = [...candidatesByFile.values()]
@@ -4600,15 +4619,19 @@ export async function searchSessions(
     // names before returning so even an early hit must still have a source.
     const current: typeof matches = []
     const hits: SessionSearchHit[] = []
-    for (const match of matches) {
+    for (let start = 0; start < matches.length; start += MAX_CONCURRENT_SEARCH_CANDIDATE_READS) {
       if (shouldStop()) return []
-      if (!(await match.sourceIsCurrent())) continue
-      current.push(match)
-      hits.push(...match.hits)
+      const batch = matches.slice(start, start + MAX_CONCURRENT_SEARCH_CANDIDATE_READS)
+      const valid = await Promise.all(batch.map((match) => match.sourceIsCurrent()))
+      for (const [index, match] of batch.entries()) {
+        if (!valid[index]) continue
+        current.push(match)
+        hits.push(...match.hits)
+      }
     }
     matches = current
     hitCount = hits.length
-    return shouldStop() ? [] : hits
+    return shouldStop() ? [] : hits.slice(0, ceiling)
   }
   // The candidates are independent reads of different files, so they are scanned
   // by a small pool instead of one after another: a library of a hundred
@@ -4779,22 +4802,43 @@ export async function searchSessions(
     }
   }
 
+  let activeScans = 0
+  let drainScans = false
+  let predictHits = true
   const scanWorker = async (): Promise<void> => {
-    while (!shouldStop()) {
-      if (scannedHits >= ceiling || bytesRead >= budget) return
+    while (!drainScans && !shouldStop()) {
+      const remaining = budget - bytesRead
+      const maxHits = ceiling - scannedHits
+      if (nextCandidate >= candidates.length || maxHits <= 0 || remaining <= 0) return
+      // Start with up to two hits per file, then use the latest read.
+      // Drain the pool together so a miss can restore full concurrency.
+      if (predictHits && activeScans * 2 >= maxHits) {
+        drainScans = true
+        return
+      }
+      // A direct scan can consume up to one file window. Don't let several
+      // workers spend the same final window, or skip part of a newer file
+      // while another worker might still return unused bytes.
+      if (activeScans > 0 && (activeScans + 1) * MAX_SEARCH_FILE_BYTES > remaining) return
       const index = nextCandidate++
-      if (index >= candidates.length) return
-      const maxHits = Math.max(0, ceiling - scannedHits)
-      if (maxHits === 0) return
-      const result = await scanCandidate(candidates[index]!, maxHits, budget - bytesRead)
+      activeScans += 1
+      const result = await scanCandidate(candidates[index]!, maxHits, remaining)
+      activeScans -= 1
       if (shouldStop()) return
       scanResults[index] = result
       bytesRead += result.bytes
       scannedHits += result.hits.length
+      predictHits = result.hits.length === 2
     }
   }
   const scanWorkers = Math.min(MAX_CONCURRENT_SEARCH_SCAN_WORKERS, candidates.length)
-  await Promise.all(Array.from({ length: scanWorkers }, () => scanWorker()))
+  do {
+    drainScans = false
+    await Promise.all(Array.from({ length: scanWorkers }, () => scanWorker()))
+    // If all outstanding reads fell short, the next wave must be able to
+    // search sparse older history without a single-worker bottleneck.
+    predictHits = false
+  } while (drainScans && scannedHits < ceiling && nextCandidate < candidates.length && !shouldStop())
   if (shouldStop()) return []
   // Report in the walk's order, so the newest conversation is still first; the
   // ceiling trims whatever the pool scanned past it.

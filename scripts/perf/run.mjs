@@ -62,6 +62,18 @@ const CHECKS = [
     check: (data) => (data.medianMs <= 100 ? null : `${data.medianMs} ms`)
   },
   {
+    name: 'storage-walk',
+    script: 'storage-walk.mjs',
+    budget: 'the storage walk keeps at least 8 file stats in flight and counts exactly the bytes it was given',
+    baseline: 'one stat at a time (a peak of 1) before the pool',
+    check: (data) => {
+      // A count first: the pool is the mechanism, and it does not move with the
+      // runner's load. A reintroduced serial walk reads a peak of 1.
+      if (!(data.peakInFlight >= 8)) return `${data.peakInFlight} stats in flight at the peak`
+      return data.exact ? null : `the report does not match the fixture: ${data.mismatch}`
+    }
+  },
+  {
     name: 'computer-use',
     script: 'computer-use.mjs',
     budget: 'one helper handles the run, window enumeration stays under 10 ms and at least 200x faster than starting a process per call, and a screenshot stays under 500 ms with a JPEG image',

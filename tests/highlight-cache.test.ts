@@ -3,9 +3,30 @@ import assert from 'node:assert/strict'
 import {
   HIGHLIGHT_CACHE_LIMIT,
   HighlightCache,
+  ResolvedHighlightCache,
+  MAX_RESOLVED_HIGHLIGHT_UNITS,
   MAX_CACHED_HIGHLIGHT_CODE_UNITS,
   highlightCacheKey
 } from '../src/renderer/src/lib/highlight-cache'
+
+test('resolved highlights charge keys and HTML, release replaced entries and preserve recent hits', () => {
+  const cache = new ResolvedHighlightCache()
+  const half = 'x'.repeat(MAX_RESOLVED_HIGHLIGHT_UNITS / 2 - 1)
+  cache.set('a', 1, half)
+  cache.set('b', 1, half)
+  cache.set('a', 1, half)
+  assert.equal(cache.size, 2)
+  assert.equal(cache.get('b'), half)
+  cache.set('c', 1, '')
+  assert.equal(cache.get('a'), undefined)
+  assert.equal(cache.get('b'), half)
+  cache.set('c', 1, half)
+  assert.equal(cache.size, 2)
+  cache.set('oversized', 1, half + half)
+  assert.equal(cache.size, 2)
+  assert.equal(cache.get('oversized'), undefined)
+  assert.equal(cache.get('c'), half)
+})
 
 test('highlight cache skips oversized source and bounds retained entries', () => {
   assert.equal(highlightCacheKey('small', 'typescript', true), 'dark\u0000typescript\u0000small')

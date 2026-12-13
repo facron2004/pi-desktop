@@ -3,7 +3,12 @@ import { test } from 'node:test'
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { cleanupStorage, readStorageUsage, type StorageUsagePaths } from '../src/main/storage-usage'
+import {
+  cleanupStorage,
+  readStorageUsage,
+  resetStorageUsageCachesForTests,
+  type StorageUsagePaths
+} from '../src/main/storage-usage'
 
 async function writeSized(file: string, size: number): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true })
@@ -164,6 +169,22 @@ test('cleaning logs removes the diagnostic file', async (t) => {
   const result = await cleanupStorage('logs', paths)
   assert.equal(result.freedBytes, 11)
   assert.equal(areaOf(result.report, 'logs').bytes, 0)
+})
+
+test('the CLI tree is measured once per change and re-measured when it changes', async (t) => {
+  resetStorageUsageCachesForTests()
+  const { paths } = await fixture(t)
+  assert.equal(areaOf(await readStorageUsage(paths), 'cli').bytes, 35)
+  // Nothing changed: the kept reading answers with the same totals.
+  assert.equal(areaOf(await readStorageUsage(paths), 'cli').bytes, 35)
+  // Writing into a version folder moves that folder's own mtime, which is the
+  // signature the cache trusts; the next read walks and counts the new file.
+  const version = path.join(paths.piCliDir as string, 'installed', '2.0.0')
+  await writeSized(path.join(version, 'extra'), 5)
+  const moved = new Date()
+  await utimes(version, moved, moved)
+  assert.equal(areaOf(await readStorageUsage(paths), 'cli').bytes, 40)
+  resetStorageUsageCachesForTests()
 })
 
 test('an unknown cleanup id is refused', async (t) => {

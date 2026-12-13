@@ -202,6 +202,9 @@ const resolvedHighlightCache = new ResolvedHighlightCache()
 const languageLoadPromises = new WeakMap<Highlighter, Map<Grammar, Promise<void>>>()
 
 const MAX_HIGHLIGHT_CHARS = 250_000
+// Large blocks can share tokenization, but never keep their finished HTML.
+// Limit their pending keys separately so they cannot displace small snippets.
+const largeHighlights = new HighlightCache(MAX_HIGHLIGHT_CHARS, 8)
 const CHUNKED_HIGHLIGHT_LINE_THRESHOLD = 80
 const CHUNKED_HIGHLIGHT_LINES = 50
 const HIGHLIGHT_SLICE_BUDGET_MS = 10
@@ -253,8 +256,8 @@ function plainShikiHtml(code: string, isDark: boolean): string {
   const theme = themeName(isDark)
   const bg = isDark ? '#0d1117' : '#ffffff'
   const fg = isDark ? '#e6edf3' : '#1f2328'
-  const lines = code.split(/\r?\n/)
-  const body = lines.map((line) => `<span class="line">${escapeHtml(line)}</span>`).join('\n')
+  const escaped = escapeHtml(code).replace(/\r?\n/g, '</span>\n<span class="line">')
+  const body = `<span class="line">${escaped}</span>`
   return `<pre class="shiki ${theme}" style="background-color:${bg};color:${fg}" tabindex="0"><code>${body}</code></pre>`
 }
 
@@ -413,30 +416,38 @@ export function highlightCode(
     const html = resolvedHighlightCache.get(key)
     if (html !== undefined) return Promise.resolve(html)
   }
-  const cached = useCache && key !== undefined ? highlightCache.get(key) : undefined
-  if (cached) return cached
-
   if (code.length > MAX_HIGHLIGHT_CHARS) {
     return Promise.resolve(plainShikiHtml(code, isDark))
   }
 
+  // Unlabelled fences and unknown languages need only escaped line markup.
+  // Avoid loading Shiki and both themes until a grammar actually needs them.
+  const grammar = resolveHighlightLanguage(language)
+  if (!grammar) {
+    const html = plainShikiHtml(code, isDark)
+    if (useCache && key !== undefined) resolvedHighlightCache.set(key, code.length, html)
+    return Promise.resolve(html)
+  }
+
+  const flights = key === undefined ? largeHighlights : highlightCache
+  const flightKey = useCache ? key ?? `${themeName(isDark)}\u0000${grammar}\u0000${code}` : undefined
+  if (flightKey !== undefined) {
+    const cached = flights.get(flightKey)
+    if (cached) return cached
+  }
+
   const pending = (async () => {
     const highlighter = await getHighlighter()
-    const grammar = resolveHighlightLanguage(language)
-
-    if (grammar) {
-      await loadGrammarOnce(highlighter, grammar)
-    }
-
-    const lang = grammar && highlighter.getLoadedLanguages().includes(grammar) ? grammar : PLAIN
+    await loadGrammarOnce(highlighter, grammar)
+    const lang = highlighter.getLoadedLanguages().includes(grammar) ? grammar : PLAIN
     const html = await highlightInChunks(highlighter, code, lang, themeName(isDark))
     if (useCache && key !== undefined) resolvedHighlightCache.set(key, code.length, html)
     return html
   })()
 
-  if (useCache && key !== undefined) {
-    highlightCache.set(key, code.length, pending)
-    void pending.finally(() => highlightCache.deleteIfValue(key, pending)).catch(() => {})
+  if (flightKey !== undefined) {
+    flights.set(flightKey, code.length, pending)
+    void pending.finally(() => flights.deleteIfValue(flightKey, pending)).catch(() => {})
   }
   return pending
 }

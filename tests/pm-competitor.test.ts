@@ -11,13 +11,13 @@ import {
   detectPriceBasis,
   annualizePrice,
   formatMatrixNumber
-} from '../plugins/pm-competitor/src/matrix'
+} from '../plugins/pm-suite/src/competitor/matrix'
 import {
   COMPETITOR_POLICY,
   COMPETITOR_POLICY_MARKER,
   shouldApplyCompetitorPolicy
-} from '../plugins/pm-competitor/src/policy'
-import registerPmCompetitor from '../plugins/pm-competitor/extensions/pm-competitor'
+} from '../plugins/pm-suite/src/competitor/policy'
+import registerPmCompetitor from '../plugins/pm-suite/extensions/pm-competitor'
 
 const competitors = [
   { name: '竞品A', segment: '中小企业', positioning: '低价快上线' },

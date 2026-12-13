@@ -8,7 +8,7 @@
 
 在一个窗口里完成对话、代码修改、Git 审查与终端操作。
 
-[![Release](https://img.shields.io/github/v/release/facron2004/pi-desktop?style=flat-square&color=2563eb)](https://github.com/facron2004/pi-desktop/releases/latest) [![Platform](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078D4?style=flat-square)](https://github.com/facron2004/pi-desktop/releases/latest) [![Pi](https://img.shields.io/badge/Pi-1.9.1-7c3aed?style=flat-square)](https://github.com/earendil-works/pi) [![Electron](https://img.shields.io/badge/Electron-44.10-47848F?style=flat-square&logo=electron&logoColor=white)](package.json) [![React](https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react&logoColor=white)](package.json) [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](package.json) [![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/facron2004/pi-desktop?style=flat-square&color=2563eb)](https://github.com/facron2004/pi-desktop/releases/latest) [![Platform](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078D4?style=flat-square)](https://github.com/facron2004/pi-desktop/releases/latest) [![Pi](https://img.shields.io/badge/Pi-1.10.0-7c3aed?style=flat-square)](https://github.com/earendil-works/pi) [![Electron](https://img.shields.io/badge/Electron-44.10-47848F?style=flat-square&logo=electron&logoColor=white)](package.json) [![React](https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react&logoColor=white)](package.json) [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](package.json) [![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](LICENSE)
 
 [下载](https://github.com/facron2004/pi-desktop/releases/latest) · [快速上手](#快速上手) · [使用指南](docs/user-guide.md) · [扩展市场说明](docs/marketplace.md) · [Mermaid 图表插件](docs/mermaid-plugin.md) · [PM 插件套件](docs/pm-plugin-suite.md) · [开发文档](docs/development.md) · [更新日志](CHANGELOG.md)
 
@@ -27,15 +27,17 @@ Pi Desktop 是 [Pi coding agent](https://github.com/earendil-works/pi) 的独立
 | 能力 | 说明 |
 | --- | --- |
 | 会话与项目 | 按项目管理对话（支持自定义 Emoji 图标与配色），检索、重命名、置顶、导出 HTML、浏览会话树并分支；多会话可在后台并行运行，空转 RPC 进程自动 LRU 回收。 |
-| 对话信息流 | 微任务合批与单帧原子流式渲染，保留独立滚动记忆、子智能体标题栏状态入口，以及轮次速度、Token 缓存命中与上下文环形指示器。 |
+| 对话信息流 | 微任务合批与单帧原子流式渲染，长回答按已完成 Markdown 块缓存、只重解析仍在增长的尾部，桌面与手机共用同一套分块与表格渲染；保留独立滚动记忆、子智能体标题栏状态入口，以及轮次速度、Token 缓存命中与上下文环形指示器。 |
 | Git 工作流 | 查看分支、工作区状态、变更/全量双索引文件树与逐文件 Diff 对比，暂存、提交、回退改动，并管理分支与 worktree；可为一轮改动预览并整轮撤销。 |
 | 工作区工具 | 文件名与全文搜索、语法高亮、代码变更审查、图片查看与输入框生图、内置浏览器视图，以及支持 PowerShell、CMD、Git Bash 和 WSL 的集成终端。 |
+| 浏览器操作 | 在 设置 → 扩展 → 插件 → 内置能力 中开启后，代理可打开右侧浏览器面板并直接操作网页：读取页面结构与元素编号、点击、输入、按键、滚动、截图和查看控制台；也可改用本机 Chrome / Edge（自动优先 Chrome），使用独立的自动化配置、默认无头运行，不接触你自己的浏览器登录。 |
+| 存储与数据迁移 | 「存储与数据」按「你的数据 / 可重建」展示占用、占比条与测量时间，可逐项清理缓存与索引、已下载更新、旧版 Pi CLI 和日志；「数据迁移」可把 Claude Code / Codex 的对话全部或逐条导入为新的 Pi 会话，工具调用与子智能体记录不导入。两页都在 设置 → 数据 下。 |
 | 模型与任务 | 配置提供商和模型，选择权限与推理强度；支持普通、Goal、Plan 和 Subagent 模式，右侧任务轨道实时同步分支变更、计划进度与交付物。 |
-| 扩展与官方市场 | 接入 `pi.dev/packages` 官方 npm 包目录，支持按下载量/更新时间搜索筛选、实时查看安装输出、创建本地资源；设置 → 扩展把已安装的插件、技能与 MCP 服务器分成独立页面，并可为 Pi 事件配置钩子。 |
-| Mermaid 图表 | 对话里的 Mermaid 代码块直接渲染为可缩放、可全屏、可导出 SVG 的图表；输入框提供流程图、泳道图、时序图等 13 个产品经理模板，并内置作图规范与校验插件。 |
-| 产品经理插件套件 | 5 个可独立安装的 PM 插件：PRD / 用户故事 / 优先级 / 实验、竞品情报、用户反馈聚类、定价与包装、Jira / Linear / Notion / 飞书等 MCP 连接配方。 |
+| 扩展与插件市场 | 接入由 npm `pi-package` 关键字构建的包索引（社区维护，与 `pi.dev/packages` 同一批包），搜索、分类与翻页在本地完成；内置本地包货架（Product Manager Suite、同花顺 iFinD、Word / Excel / PowerPoint、小红书、抖音、Mermaid），安装后可用 API Key 或 MCP 一步完成配置，安装过程实时显示进度，也可创建本地资源；设置 → 扩展管理已安装的插件、技能、MCP 与钩子。 |
+| Mermaid 图表 | 对话里的 Mermaid 代码块直接渲染为可缩放、可全屏、可导出 SVG 的图表；输入框提供流程图、泳道图、时序图等 13 个产品经理模板；作图规范、校验与技能改由可安装的 Mermaid Diagrams 插件提供。 |
+| 产品经理插件套件 | 一个可安装的 Product Manager Suite 包，内含 5 套工具与 8 个技能：PRD / 用户故事 / 优先级 / 实验、竞品情报、用户反馈聚类、定价与包装、Jira / Linear / Notion / 飞书等 MCP 连接配方。 |
 | 自动化、IM 与远程 | 设置一次性或周期定时任务；接入飞书（官方长连接）与微信（wechatbot-webhook 桥）频道，双向驱动对话并在完成、需确认时推送；在可信局域网中配对手机远程查看、发送、停止、应答确认与新建对话；Windows 安装版支持应用内检测 GitHub Release 并完成 SHA-256 校验自动安装。 |
-| 记忆、快捷键与外观 | 按项目保存可管理的会话记忆；支持自定义与检索应用快捷键、自动标题、主题预设、强调色、字体及缩放设置。 |
+| 记忆、快捷键与外观 | 按项目保存可管理的会话记忆；支持自定义与检索应用快捷键、自动标题、主题预设（菜单以 ChatGPT / Claude / Pi / GitHub / Vitesse / Nord 各自标志区分）、强调色、可搜索字体、10–20 px 文字大小，以及侧栏运行标记（转圈或矩阵雨，减少动态效果时回退为转圈）。 |
 
 <details>
 <summary>更多界面：深色工作台与变更审查、扩展市场、外观设置</summary>
@@ -44,7 +46,7 @@ Pi Desktop 是 [Pi coding agent](https://github.com/earendil-works/pi) 的独立
 
 ![Pi Desktop 深色工作台与文件变动审查](docs/screenshots/workbench-dark.png)
 
-### 插件与技能市场（Pi 官方包目录）
+### 插件与技能市场（npm 索引 + 本地包货架）
 
 ![Pi Desktop 扩展市场](docs/screenshots/extensions-marketplace.png)
 
@@ -56,16 +58,16 @@ Pi Desktop 是 [Pi coding agent](https://github.com/earendil-works/pi) 的独立
 
 ## 下载与安装
 
-当前发布版本为 **v0.14.1**，内置 **Pi 1.9.1**。安装版与免安装版均无需额外安装 Node.js 或 Pi CLI。
+当前发布版本为 **v0.15.0**，内置 **Pi 1.10.0**。安装版与免安装版均无需额外安装 Node.js 或 Pi CLI。
 
 | 平台 | 下载 |
 | --- | --- |
-| Windows x64 安装版 | [下载 EXE](https://github.com/facron2004/pi-desktop/releases/download/v0.14.1/Pi.Desktop-0.14.1-x64.exe) |
-| Windows ARM64 安装版 | [下载 EXE](https://github.com/facron2004/pi-desktop/releases/download/v0.14.1/Pi.Desktop-0.14.1-arm64.exe) |
-| Windows x64 / ARM64 通用安装版 | [下载 EXE](https://github.com/facron2004/pi-desktop/releases/download/v0.14.1/Pi.Desktop-0.14.1.exe) |
-| Windows x64 免安装版 | [下载 ZIP](https://github.com/facron2004/pi-desktop/releases/download/v0.14.1/Pi.Desktop-0.14.1-portable-x64.zip) |
+| Windows x64 安装版 | [下载 EXE](https://github.com/facron2004/pi-desktop/releases/download/v0.15.0/Pi.Desktop-0.15.0-x64.exe) |
+| Windows ARM64 安装版 | [下载 EXE](https://github.com/facron2004/pi-desktop/releases/download/v0.15.0/Pi.Desktop-0.15.0-arm64.exe) |
+| Windows x64 / ARM64 通用安装版 | [下载 EXE](https://github.com/facron2004/pi-desktop/releases/download/v0.15.0/Pi.Desktop-0.15.0.exe) |
+| Windows x64 免安装版 | [下载 ZIP](https://github.com/facron2004/pi-desktop/releases/download/v0.15.0/Pi.Desktop-0.15.0-portable-x64.zip) |
 
-免安装版解压后运行 `Pi Desktop.exe`。文件校验值见 [SHA256SUMS.txt](https://github.com/facron2004/pi-desktop/releases/download/v0.14.1/SHA256SUMS.txt)，版本说明见 [v0.14.1 更新说明](docs/releases/v0.14.1.md)。
+免安装版解压后运行 `Pi Desktop.exe`。文件校验值见 [SHA256SUMS.txt](https://github.com/facron2004/pi-desktop/releases/download/v0.15.0/SHA256SUMS.txt)，版本说明见 [v0.15.0 更新说明](docs/releases/v0.15.0.md)。
 
 ## 快速上手
 

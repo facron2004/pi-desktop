@@ -173,6 +173,24 @@ const DESCRIPTORS: Record<string, ToolDescriptor> = {
       return x && y ? `${action} ${x},${y}` : action
     }
   },
+  browser: {
+    label: 'Browser',
+    plural: 'browser actions',
+    tone: 'generic',
+    summary: (args) => {
+      const action = str(args.action)
+      if (action === 'open') return brief(str(args.url))
+      if (action === 'type') return brief(str(args.text))
+      if (action === 'press') return brief(str(args.key))
+      if (action === 'evaluate') return brief(str(args.expression))
+      if (action === 'click' || action === 'scroll') {
+        const selector = str(args.selector)
+        const ref = str(args.ref)
+        return brief(selector || (ref ? `ref ${ref}` : action))
+      }
+      return action
+    }
+  },
   generate_image: {
     label: 'Generate image',
     plural: 'generated images',

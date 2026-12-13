@@ -252,7 +252,6 @@ test('a side conversation is a working conversation: no tool or command clamp', 
     'computer.mjs',
     'ctx.mjs',
     'timing.mjs',
-    'mermaid.mjs',
     'image.mjs',
     'swarm.mjs',
     { sideChatFile: 'side-chat.mjs' }

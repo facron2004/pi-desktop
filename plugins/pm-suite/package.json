@@ -1,0 +1,44 @@
+{
+  "name": "pi-pm-suite",
+  "version": "1.0.0",
+  "displayName": "Product Manager Suite",
+  "description": "Everything a product manager needs in Pi: PRDs and user stories, RICE/ICE prioritisation, roadmaps, competitive matrices and battlecards, pricing and packaging analysis, feedback clustering, and least-privilege connector recipes.",
+  "keywords": [
+    "pi-package",
+    "product-management",
+    "prd",
+    "user-story",
+    "prioritization",
+    "rice",
+    "roadmap",
+    "competitive-intelligence",
+    "pricing",
+    "feedback",
+    "mcp",
+    "connectors"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "pi": {
+    "displayName": "Product Manager Suite",
+    "icon": "./icon.svg",
+    "category": "productivity",
+    "extensions": [
+      "./extensions/pm-toolkit.ts",
+      "./extensions/pm-competitor.ts",
+      "./extensions/pm-connectors.ts",
+      "./extensions/pm-feedback.ts",
+      "./extensions/pm-pricing.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}

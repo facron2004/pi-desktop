@@ -249,7 +249,6 @@ class Devtools {
 
 const bootMarks = []
 const children = []
-let stopping = false
 let launchStartedAt = 0
 
 function watch(line) {
@@ -299,7 +298,7 @@ async function launch() {
     }
   })
   child.on('exit', (code) => {
-    if (!stopping) console.error(`[boot-window] the app exited with code ${code}`)
+    if (children.includes(child)) console.error(`[boot-window] the app exited with code ${code}`)
   })
   const devtools = await Devtools.connect(port)
   // Turn the counters on before the app paints anything, so the reading later
@@ -477,6 +476,7 @@ const medianOf = (key) => {
 }
 const readings = {
   runs: runs.map((run) => ({
+    rendererOriginAfterLaunchMs: run.rendererOriginAfterLaunchMs,
     rendererToComposerMs: run.rendererToComposerMs,
     composerAfterLaunchMs: run.composerAfterLaunchMs,
     warmAfterBoxMs: Math.round(run.warmAfterBoxMs),
@@ -505,7 +505,7 @@ try {
 assert.ok(readings, 'the measurement did not run')
 console.log(
   `[boot-window] warm launches: composer after ${readings.warmMedian.composerAfterLaunchMs} ms, ` +
-    `first paint ${readings.warmMedian.rendererToComposerMs} ms, Pi asked to start after ` +
+    `renderer to composer ${readings.warmMedian.rendererToComposerMs} ms, Pi asked to start after ` +
     `${readings.warmMedian.warmAfterBoxMs} ms past the box, boot ${readings.warmMedian.bootMs} ms ` +
     `(median of ${warm.length} warm launches; cold launch: ${readings.runs[0]?.composerAfterLaunchMs} ms)`
 )

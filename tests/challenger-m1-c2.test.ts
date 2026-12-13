@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { open } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { sanitizeUrl } from '../src/main/mcp'
@@ -9,7 +10,7 @@ import { readCommitDetail, readCommitFileDiff } from '../src/main/git'
 import { MAX_FILE_BYTES, registerIpc } from '../src/main/ipc'
 import { encodeWorkspaceDir } from '../src/main/sessions'
 import { editorLaunchSpec, spawnEditor, windowsEditorLaunchSpec } from '../src/main/editor-launch'
-import { MAX_IMAGE_DATA_BYTES } from '../src/shared/types'
+import { MAX_IMAGE_DATA_BYTES, type TextSearchHit } from '../src/shared/types'
 import { app, dialog, ipcMain, shell } from 'electron'
 
 // ---------------------------------------------------------------------------
@@ -454,6 +455,85 @@ test('a newer project search and a cleared text search cancel previous walks', a
     assert.equal((await anyIpc._invoke('fs:searchText', event, 'needle')).hits.length, 1)
   } finally {
     rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('parallel directory walks share the remaining text search allowance', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'search-shared-budget-'))
+  try {
+    for (let dir = 0; dir < 8; dir++) {
+      const folder = path.join(root, String(dir))
+      mkdirSync(folder)
+      for (let i = 0; i < 12; i++) writeFileSync(path.join(folder, i + '.txt'), 'hit\nhit\nhit\n')
+    }
+    const ipc = ipcMain as any
+    ipc._reset()
+    registerIpc({
+      supervisor: {} as any,
+      settings: {
+        get: () => ({ activeWorkspaceId: 'project', workspaces: [{ id: 'project', path: root }] })
+      } as any,
+      getWindow: () => null,
+      terminals: { create: () => {} } as any
+    })
+    const sample = await open(path.join(root, '0', '0.txt'), 'r')
+    const prototype = Object.getPrototypeOf(sample)
+    await sample.close()
+    for (const limit of [1, 23, 37]) {
+      const stat = t.mock.method(prototype, 'stat')
+      const result = await ipc._invoke('fs:searchText', { sender: {} }, 'hit', limit)
+      assert.equal(result.hits.length, limit)
+      assert.equal(result.truncated, true)
+      assert.equal(stat.mock.callCount(), 2 * Math.ceil(limit / 3))
+      stat.mock.restore()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('workspace text search preserves line and preview offsets across sparse and expanded case folds', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'search-sparse-lines-'))
+  try {
+    writeFileSync(path.join(root, 'plain.txt'), 'ordinary line\r\n'.repeat(12000) +
+      '  🐈 NeEdLe needle\r\n\r\n  next needle\r\nneedle\r\nneedle')
+    writeFileSync(path.join(root, 'unicode.txt'), 'İstanbul\r\n  İzmir NEEDLE\r\n' +
+      'unmatched\r\n'.repeat(12000) + 'İİ🐈 needle\r\n' + 'x'.repeat(100000) + 'İneedle')
+    const ipc = ipcMain as any
+    ipc._reset()
+    registerIpc({
+      supervisor: {} as any,
+      settings: {
+        get: () => ({ activeWorkspaceId: 'project', workspaces: [{ id: 'project', path: root }] })
+      } as any,
+      getWindow: () => null,
+      terminals: { create: () => {} } as any
+    })
+    const event = { sender: {} }
+    const sample = await open(path.join(root, 'plain.txt'), 'r')
+    const prototype = Object.getPrototypeOf(sample)
+    await sample.close()
+    const stat = t.mock.method(prototype, 'stat')
+    const result = await ipc._invoke('fs:searchText', event, 'Needle')
+    assert.equal(stat.mock.callCount(), 4, 'each file needs only the opening and post-read handle checks')
+    stat.mock.restore()
+    assert.deepEqual(
+      result.hits.map((hit: TextSearchHit) =>
+        [hit.line, hit.column, hit.preview.slice(hit.matchStart, hit.matchStart + hit.matchLength)]),
+      [[12001, 6, 'NeEdLe'], [12003, 8, 'needle'], [12004, 1, 'needle'], [2, 9, 'NEEDLE'],
+        [12003, 6, 'needle'], [12004, 100002, 'needle']]
+    )
+    assert.deepEqual((await ipc._invoke('fs:searchText', event, 'needle\r\nneedle')).hits, [])
+
+    // Repeat the same cached search, closing the window at the final check
+    // after the batch has collected hits. No partial results should escape.
+    let checks = 0
+    const probe = { sender: { isDestroyed: () => { checks += 1; return false } } }
+    assert.equal((await ipc._invoke('fs:searchText', probe, 'needle')).hits.length, 6)
+    const closing = { sender: { isDestroyed: () => --checks <= 0 } }
+    assert.deepEqual(await ipc._invoke('fs:searchText', closing, 'needle'), { hits: [], truncated: false })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })
 

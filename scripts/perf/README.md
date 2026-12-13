@@ -14,6 +14,7 @@ nobody can run is not an instrument.
 | `entry-graph.mjs` | the renderers' **static** import graph — what the first screen waits for | the heavy libraries must be reached dynamically |
 | `store-update.mjs` | one store update, by transcript length | ns per item, at the longest transcript |
 | `extension-writes.mjs` | writing the six per-process extension files before Pi starts | ms for 168 KB |
+| `storage-walk.mjs` | the storage page's measurement over a profile-shaped fixture (a 300-file package in the CLI tree) | the file stats in flight at the peak (the bounded pool; a serial walk peaks at 1), and that every area counts exactly the bytes and files it was given |
 | `computer-use.mjs` | the same window-list action in three fresh processes and through one warm helper, followed by five screenshots | helper starts, median window-list speedup, screenshot latency and JPEG output |
 | `draft-parse.mjs` | parsing the composer draft snapshot | ms for 2.9 MB |
 | `format-clock.mjs` | the clock beside every prompt, the transcript's other date formats, and a settings page's rows | us per call, the formatters a cold run builds (a revert to `toLocale*` builds none), the ratio against one formatter per value, and that every reading still matches the spec call |

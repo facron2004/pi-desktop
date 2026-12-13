@@ -1,15 +1,15 @@
 /**
  * What the app's own extensions cost Pi's start-up.
  *
- * Every conversation is a Pi process, and the app hands that process twelve
+ * Every conversation is a Pi process, and the app hands that process eleven
  * `--extension` files: six written per process (permissions, the
  * subagent's own permissions, the workspace tools, the task modes, the
- * subagent and the swarm) and six static ones (providers, computer, image,
- * context breakdown, generation timing and the mermaid policy). The reader's
+ * subagent and the swarm) and five static ones (providers, computer, image,
+ * context breakdown and generation timing). The reader's
  * first prompt waits for all of them, because Pi loads them before it
  * answers its first state read.
  *
- * This measures that: the same CLI, started with none, six and twelve of the
+ * This measures that: the same CLI, started with none, six and eleven of the
  * app's real extension files, timed until it answers `get_state`.
  *
  * The hooks extension (`pi-desktop-hooks.mjs`) was added after this
@@ -66,7 +66,6 @@ import { computerUseExtension } from './src/main/pi/computer-use'
 import { imageToolExtension } from './src/main/pi/image-tool'
 import { contextBreakdownExtension } from './src/main/pi/context-breakdown'
 import { generationTimingExtension } from './src/main/pi/generation-timing'
-import { mermaidPolicyExtension } from './src/main/pi/mermaid'
 import { providerControlsExtension } from './src/main/pi/provider-controls'
 
 const dir = process.argv[2]
@@ -82,8 +81,7 @@ const files = {
   'computer.mjs': computerUseExtension(),
   'image.mjs': imageToolExtension(),
   'context-breakdown.mjs': contextBreakdownExtension(),
-  'generation-timing.mjs': generationTimingExtension(),
-  'mermaid.mjs': mermaidPolicyExtension()
+  'generation-timing.mjs': generationTimingExtension()
 }
 for (const [name, source] of Object.entries(files)) {
   writeFileSync(path.join(dir, name), source, 'utf8')
@@ -104,7 +102,7 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(files).map
 
 const sizes = JSON.parse(execFileSync(process.execPath, [bundle, extDir], { encoding: 'utf8' }))
 const perProcess = ['permissions.mjs', 'subagent-permissions.mjs', 'workspace-tools.mjs', 'task-modes.mjs', 'subagent.mjs', 'swarm.mjs']
-const staticFiles = ['providers.mjs', 'computer.mjs', 'image.mjs', 'context-breakdown.mjs', 'generation-timing.mjs', 'mermaid.mjs']
+const staticFiles = ['providers.mjs', 'computer.mjs', 'image.mjs', 'context-breakdown.mjs', 'generation-timing.mjs']
 const extensionPaths = (names) => names.map((name) => path.join(extDir, name))
 
 /* ------------------------------------------------------------------- the run */
@@ -156,7 +154,7 @@ const median = (values) => [...values].sort((left, right) => left - right)[Math.
  * Twelve trivial extensions.
  *
  * This separates the two costs: if a tiny file costs the same as a real one,
- * the price is per file (Pi's loader), and folding the app's twelve into one
+ * the price is per file (Pi's loader), and folding the app's eleven into one
  * would pay it once. If the tiny ones are nearly free, the price is the
  * bytes, and folding them saves nothing.
  */
@@ -172,9 +170,9 @@ const tinyFiles = Array.from({ length: 12 }, (_, index) => `tiny-${index}.mjs`)
 /**
  * The set the main conversation's process actually loads.
  *
- * The app writes twelve files, but two of them — the subagent's own
+ * The app writes eleven files, but two of them — the subagent's own
  * permissions and the workspace tools — are only handed to the *child*
- * process the subagent spawns. The conversation's own Pi loads ten.
+ * process the subagent spawns. The conversation's own Pi loads nine.
  */
 const mainProcessFiles = [
   'permissions.mjs',
@@ -185,15 +183,14 @@ const mainProcessFiles = [
   'computer.mjs',
   'image.mjs',
   'context-breakdown.mjs',
-  'generation-timing.mjs',
-  'mermaid.mjs'
+  'generation-timing.mjs'
 ]
 
 const cases = [
   { name: 'none', files: [] },
   { name: 'twelve-tiny', files: tinyFiles },
-  { name: 'main-process-ten', files: mainProcessFiles },
-  { name: 'all-twelve', files: [...perProcess, ...staticFiles] }
+  { name: 'main-process-nine', files: mainProcessFiles },
+  { name: 'all-eleven', files: [...perProcess, ...staticFiles] }
 ]
 
 const readings = []
@@ -213,7 +210,7 @@ for (let round = 0; round < 4; round += 1) {
 
 const byName = new Map(readings.map((reading) => [reading.name, reading]))
 const bare = byName.get('none')
-const app = byName.get('main-process-ten')
+const app = byName.get('main-process-nine')
 const tiny = byName.get('twelve-tiny')
 
 /**
@@ -221,7 +218,7 @@ const tiny = byName.get('twelve-tiny')
  *
  * A machine that is busy for one minute and idle for the next moves the
  * medians apart: the bare start-up measured while the disk was busy can be
- * slower than the ten-extension one measured while it was quiet, and the
+ * slower than the nine-extension one measured while it was quiet, and the
  * difference between them says more about the machine than about the
  * extensions. Pairing the two readings of the same round cancels that.
  */

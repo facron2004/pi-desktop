@@ -25,11 +25,11 @@ export function buildRpcArgs(
   computerFile?: string,
   contextBreakdownFile?: string,
   generationTimingFile?: string,
-  mermaidFile?: string,
   imageFile?: string,
   swarmFile?: string,
   extra?: RpcExtraLaunchOptions,
-  hooksFile?: string
+  hooksFile?: string,
+  browserFile?: string
 ): string[] {
   const args = ['--mode', 'rpc']
   if (providerFile) args.push('--extension', providerFile)
@@ -41,9 +41,9 @@ export function buildRpcArgs(
   if (computerFile) args.push('--extension', computerFile)
   if (contextBreakdownFile) args.push('--extension', contextBreakdownFile)
   if (generationTimingFile) args.push('--extension', generationTimingFile)
-  if (mermaidFile) args.push('--extension', mermaidFile)
   if (imageFile) args.push('--extension', imageFile)
   if (hooksFile) args.push('--extension', hooksFile)
+  if (browserFile) args.push('--extension', browserFile)
   if (extra?.noMcp) {
     args.push('--no-mcp')
   }

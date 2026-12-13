@@ -7783,26 +7783,6 @@ animation: fade var(--dur-fast) var(--ease);
 
 
 
-/* The four buttons preview the UI base size MCode uses for each preset:
-   12 / 14 / 15 / 16. The sizes are literal on purpose and do not scale with
-   the setting they set — otherwise the preview would compound the scale and
-   read wrong. */
-.settings-text-size button[data-size='small'] {
-  font-size: 12px;
-}
-
-.settings-text-size button[data-size='standard'] {
-  font-size: 14px;
-}
-
-.settings-text-size button[data-size='large'] {
-  font-size: 15px;
-}
-
-.settings-text-size button[data-size='extra-large'] {
-  font-size: 16px;
-}
-
 .segmented--tight {
   padding: var(--sp-hair);
   gap: 1px;

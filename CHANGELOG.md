@@ -1,5 +1,68 @@
 # 更新日志
 
+## v0.15.0 · 2026-12-13
+
+本版把「扩展」与「数据」两块补成闭环：插件市场改读每日重建的 npm `pi-package` 索引（社区维护，pi.dev 展示同一批包），搜索与翻页恢复，并把 8 个随应用附带的本地包摆成可搜索的货架，安装后可直接完成 API Key 或 MCP 配置。代理获得 Browser Use，可在右侧浏览器面板里打开、点击、输入与截图；「存储与数据」拆成存储与迁移两页，测量改为并行并先画上次读数；外观的主题菜单换成各产品自己的标志。随包内置的 Pi 升到 **1.10.0**。会话格式与设置没有迁移，升级即可用。
+
+### 插件与技能市场：npm 索引与本地包货架
+
+- **目录改读 npm 的 `pi-package` 索引**：侧栏「插件与技能」页（`Ctrl+Shift+M`）不再抓取 pi.dev 的服务器渲染页与 `?page=` / `?name=` 动态路由（Cloudflare 会拦截，搜索与翻页此前失效），改为读取每日重建、约 3 MB 的 npm 派生索引（社区维护的 `pi-package.rectorspace.com`，与 pi.dev 展示同一批包；`src/main/npm-catalog.ts`）。插件/技能切换、搜索与分页都在本地完成（目录固定按下载量排序，每页 50 条）；索引缓存 6 小时，陈旧副本最多沿用 7 天并在后台刷新，刷新失败仍显示旧目录；只有索引完全不可读时才退回 pi.dev 的静态首页（仅第一页、无搜索词）。启动约 5 秒后预取索引。
+- **随应用附带的 8 个本地包**：货架排在社区目录之前，含 2 个插件包（Product Manager Suite、Mermaid Diagrams）与 6 个技能包（同花顺 iFinD、Word / Excel / PowerPoint、小红书运营、抖音短视频），分别出现在 Plugins 与 Skills 标签下，与社区目录共用搜索和分类 chips（finance / office / social / productivity / dev，按包的 `pi.category` 归入）；卡片显示分类、版本与「N skills · M extensions」，没有 Local 标签或分组。安装只回传 `local:<包名>`，主进程用同一套扫描按 id 重新解析出目录后交给 `pi install`，不接受渲染层路径。本地扫描上限为清单 64 KB、图标 128 KB、README 48 KB，越界图标与含换行的 setup 命令会被拒绝。
+- **安装不是终点**：带 `pi.setup` 的本地包安装成功后立即打开配置框，之后也可从详情页的 Set up / Connect 再次打开。iFinD 的 API Key 通过子进程 stdin 交给其 CLI 凭据库，不进入 `settings.json`、argv 或日志；小红书、抖音用 `pi mcp add` 把服务器写入 `~/.pi/agent/mcp.json`。弹窗先读取当前状态，成功后提示重启 Pi Desktop 生效。
+- **详情页读 npm 的完整资料**：打开社区 npm 卡片会请求 `marketplace:piPackageDetails`：npm `/latest`（版本、许可证、作者、维护者、Node 引擎、关键词）、上周下载量，以及锁定该版本、按 jsDelivr → unpkg → GitHub raw 顺序读取的 README（两个 CDN 锁定版本，最后回退到仓库 HEAD）。界面展示 What's inside（扩展/技能）、去掉 npm 通用词的关键词、去徽章与图片的 README 预览（2,400 字符；读取上限 24,000 字符，可跳转 npm 看全文），并支持复制安装命令、打开 npm、主页或本地包目录；失败时保留目录自带信息并提供 Retry。资料缓存 6 小时（缺周下载量时 30 分钟），渲染层另留 5 分钟副本。本地包不请求 npm，直接读包内 manifest、README 与 `pi.icon`。
+- **卡片与列表的几处修补**：meta 行直接显示目录给出的版本，仓库名本身是按钮；头像按 GitHub owner → npm scope → 首字母色块回退，本地包用 `pi.icon` 的 data URL 立即绘制，且不显示下载量或 star。一次被新搜索取代的「加载更多」请求也会清掉自己的加载标志，页脚不会在结果已被替换后仍显示 Loading。
+
+### Browser Use：代理在右侧面板里操作网页
+
+- **开关在 设置 → 扩展 → 插件 → 内置能力**：默认关闭；开启后 `browser` 工具加入代理工具集，运行中的会话收到 `/desktop-browser on|off`，关闭开关还会停掉已启动的浏览器。Computer Use 也从「通用」迁到同一分组，General 页不再显示这两项，设置搜索里的命中位置同步改到插件页。Plan Mode 与子智能体不提供 `browser` 工具，与 Computer Use 一致。
+- **默认驱动右侧 Browser 面板**：`browserUseEngine` 默认 `app`：代理 `open` 时打开工具面板的 Browser 页（`browser:open-panel`），等到其中的 `<webview>` 后经 `webContents.debugger` 直接驱动；面板的地址栏、前进/后退与缩放跟随代理导航，读者也能同时手动使用这个页面。应用内只有一页：`open` 负责导航，`tabs` 只报告它，`switch` / `close` 会被拒绝；停止时只断开调试器，不会关掉读者的面板。
+- **也可改用本机 Chrome / Edge**：引擎有 应用内 / 自动 / Chrome / Edge，自动先找 Chrome、再回退 Edge。外部浏览器使用 `<userData>/browser-use/<engine>-profile` 的独立自动化配置，绝不会附加到读者自己的浏览器会话；默认无头运行、不抢焦点，打开「显示浏览器窗口」才可见。插件页显示 `Connected to Chrome/Edge · Headless/Window visible`、端口与 Connect now / Stop browser，并每 2.5 秒刷新。
+- **16 个动作与一次性元素编号**：`open`、`snapshot`、`screenshot`、`click`、`type`（`clear` 先清空、`submit` 提交）、`press`、`scroll`、`evaluate`、`tabs`、`switch`、`close`、`back`、`forward`、`reload`、`wait`、`console`。`snapshot` 最多返回 400 个可见交互元素的编号 ref 与页面文字，ref 只在下次 snapshot、导航或刷新前有效，过期会明确报错；`console` 返回控制台消息与未捕获异常，截图以图片块直接返回而不是文件路径。导航只接受 http(s)（裸域名补 `https://`），应用内 webview 额外只放行 `about:blank`。
+- **一条队列与安全边界**：浏览器归 Electron 主进程所有、跨对话复用，所有动作进同一条队列一次只跑一个，主聊天与侧边聊天不会互相覆盖 ref；空闲 15 分钟自动停止，停止或退出应用时按进程树结束。Pi 里的静态扩展经 127.0.0.1 随机端口 + 32 字节 Bearer 令牌访问应用（`POST /v1/browser`，请求体上限 128 KB），地址与令牌走 `PI_DESKTOP_BROWSER_BRIDGE_URL` / `PI_DESKTOP_BROWSER_BRIDGE_TOKEN`。`browser` 工具按扩展源路径免去逐次审批——设置里的开关就是批准。对话里的调用行用地球图标，并按动作换成点击/键盘/相机，摘要显示 URL、输入文字、按键、选择器或 ref。
+
+### 存储与数据，以及数据迁移
+
+- **一页拆成两页**：`设置 → 数据` 下并列「存储与数据」与「数据迁移」。前者只统计与清理本机数据，后者专门从其他 AI 编码助手导入对话；两页都进入设置搜索索引（磁盘 / 清理 / 可重建；迁移 / 导入 / Claude Code / Codex / Gemini / Cursor 等词可直达）。
+- **存储页先给总量与占比**：页首卡是「Pi Desktop 存储总量 / 可重建的数据 / 你的数据」三项读数与百分比，下面一条按精确字节比例分段的占比条（0.4% 的区域标签显示 0% 但仍画出份额，两个标签合计始终 100%），底部注明「测量于 时间 · N 个文件」；触顶时标「部分统计达到上限」，空库显示「尚未保存任何数据。」。清理按钮并进「可重建的数据」行内（缓存与索引、已下载更新、旧版 Pi CLI、日志），确认框写明区域、大小 · 文件数、路径，写入期间读「正在清理…」；空区域显示安静的「无需清理」而不是禁用按钮；「你的数据」组只统计，组头保留「打开数据文件夹」。只删掉零字节文件时 toast 读「已移除 N 个文件」，有文件删不掉时行内提示重试。
+- **测量更快，也先画上次读数**：主进程用 64 个并发槽并行 `stat`、把互不重叠的区域同时测量，并把 16 111 文件的 Pi CLI 目录按签名（版本目录名与 mtime、`current.json`）缓存在内存和 `<userData>/storage-cli-cache.json`；渲染端把上次完整报告存入 localStorage，再次打开先显示旧数字、Refresh 在后台转圈，测量时间始终随读数标出。真实配置上由 17.2–19.8 秒降到冷启 4.8 秒、之后 30–37 毫秒（`docs/performance-baseline.md`）。
+- **迁移页是按来源的卡片**：Claude Code 与 Codex 各一张卡：状态词、来源文件夹（可打开）、会话数与大小、已导入数；主按钮按状态读「全部导入」「导入剩余 N 个」或显示「已全部导入」徽标。展开显示最新 20 个会话并逐个导入（只有该会话的按钮读「导入中…」），并说明全部导入包含扫描到的所有对话；进行中显示确定进度条「正在导入第 d/t 个：标题」，第一条之前读「正在开始导入…」。标题读取改为循环读满窗口，网络盘或过滤驱动上的会话标题不再被截断。
+- **失败可重试，回执点名**：导入失败时卡片上方出现错误条，带「重试」（重放上次请求）与「关闭」（只收消息，不重跑）；「上次导入」回执列出导入、跳过、被截短的数量，失败项用可展开列表给出会话标题与原因（最多 10 条，超出时说明），不再只显示会话 id。上次扫描缓存在模块作用域，重开直接画旧列表并在后台刷新；主进程先把新扫描建完再整体替换，一次失败的刷新不会让已列出的会话 id 变得不可导入。导入上限集中在 `src/shared/import-limits.ts`（每会话 4 000 条消息、8 MB 文本、单块 100 万字符），主进程转换器与页面文案读同一组常量；Gemini CLI、Cursor 等以「其他助手 / 暂不支持」如实说明。
+
+### 外观：品牌标志、像素字号与侧栏运行标记
+
+- **主题菜单改用各产品自己的品牌标志**：设置 → 外观的主题按钮与每个预设行不再显示画布色块，而是该产品自己的标志：ChatGPT 的结、Claude 的星芒、GitHub 的 Octocat、Vitesse 的帐篷、Nord 的 N，均以该主题的强调色着色；Pi Classic 使用 pi.dev 自带的珊瑚/蓝/黄三色像素标志，不被强调色染色。Default 用对比度圆盘、Custom 用调色板图标；标志统一放在 18px 槽内并标为装饰（`aria-hidden`），每一行仍由自己的名称命名。
+- **文字大小改为可直接输入像素值**：设置 → 外观 → 高级里的四档按钮换成数字输入框，可填 10–20 px（默认 14 px，等于 100%），失焦或按 Enter 提交，越界值自动夹到范围内，空值或非数字恢复已保存值；输入过程中使用草稿值，不会把应用临时缩成 1px。启动器的放大/缩小仍按 12/14/15/16 px 四档步进。
+- **「进行中动效」现在控制侧栏运行标记**：三点 / 矩阵雨不再作用于对话里 “Working…” 的三点省略号，而是决定侧栏中运行中的会话戴转圈还是矩阵雨；矩阵雨占用与加载圈相同的 14px 预留槽，折叠的项目行与搜索结果里的运行状态共用同一标记（搜索结果两列），默认仍是转圈。开启减少动态效果时隐藏雨滴、改显示仍在旋转的 0.8s 加载圈——静止的矩阵字符无法说明工作仍在进行；对话内的三点则保持静态。
+- **高级设置合并为一整张卡片**：页底不再有独立的 Advanced 链接与 Reset 页脚；标题行左侧是展开/收起，右侧是「重置为默认设置」，展开后的文字大小、差异布局、终端字号、桌面通知、进行中动效与减少动态效果落在同一张卡片内，每行由标题、说明句和右对齐控件组成。
+
+### 对话流、Diff 与读取
+
+- **纯文本 / 无语言代码块立即渲染并复用缓存**：`highlightCode` 在没有可解析语法（空语言、`text`、未知语法）时不再加载 Shiki 与明暗两套主题，直接输出转义文本（按行包 `<span class="line">`、保留空行）并写入已完成高亮缓存；可缓存范围内（源码 ≤32 KB）重挂载时同步上色。超过 32 KB 的高亮共享同语法、同主题的进行中 Promise（最多 8 条），已完成缓存另加 key+HTML 合计 8 MB 的上限。
+- **流式表格与缩进代码的尾部**：流式表格被同形新表替换（重连、重放）时不再残留旧首格——已完成行的 memo 改为依赖解析出的 `table.rows`，未变的行复用行对象；`indentedLineCount` 单遍扫描统计缩进代码行数，被分页隐藏的前缀仍逐行校验。桌面与手机共用 `useStreamingMarkdown` 与 `OpenTableBlock`，两端不再各自实现分块。
+- **并排 Diff 只为当前可见页构建行**：`splitDiffPage` 仍按位置配对删除/新增，但只为 `rowLimit` 以内的行创建单元格，隐藏行数跨多个 diff 块累计；`DiffView` 不再先整体 `buildSplitDiff` 再切片，「Show more」逐页增加可见行。Diff 折叠把「整体重写」判断并入 `largeDiff`，行频次只计算一次，无需折叠时直接返回输入数组而不是逐行复制。
+- **查找、行选择与命中更准确**：`FileViewer` 在一次查找会话里只建立一次文本索引，连续输入不再每次遍历整份高亮 DOM；`updateLineSelection` 只对选区新增/移除的边缘行写或删 `data-selected`。项目全文搜索修正了大小写折叠后命中长度变化导致的偏移错误，并在 search 模式跳过含 NUL 的二进制或 UTF-16 误读文件；复制按钮改由 `hasReplyText` 判断是否显示，点击时才拼接 Markdown，历史回答的语言改读 `ThreadEnv` 上下文而不再每行订阅 store。
+- **Git 与搜索的重复启动合并**：`readStatus` 与 `readLineCounts` 共享同一个 `git diff --numstat -z -M HEAD --`（8 个并发行数请求只启动 1 个 git，状态与行数同时刷新共 2 个进程）；含大量空文件的补丁只解析一次对象格式。同一仓库、同一窗口大小的 `readLog` / `readChangeGraph` 并发请求共享一次读取，历史缓存改为有界 LRU（全局最多 16 个仓库、每仓库 16 个窗口大小）。会话搜索把多个会话文件夹的枚举合并进最多 16 并发的池，结果严格截到请求条数上限；项目文件列表闲置 15 秒自动释放，失效后的旧遍历不能把旧路径回填，`@` 选择器不会短暂出现刚删除的文件。Git for Windows 的 ucrt64 / clang64 / mingw32 图标目录也被识别，MSYS2 版 Git Bash 不再回退成通用控制台图标。
+
+### 设置、侧栏与手机端
+
+- **Pi CLI 路径改为单按钮选择器**：整行是一个带文件夹图标的选择器，显示当前路径或「留空使用内置 Pi」，点任意位置打开原生文件选择器，不会再提交半截路径；只有设置过自定义路径时才出现 Reset，用来恢复内置副本。
+- **懒加载页面失败可重试**：`lazyDoor` 保留失败后的监听器，错误边界的 Retry 能重新加载模块；识别出动态 import 的 chunk 已被新构建替换时，按钮改为「重新加载窗口」并直接 reload，所有设置页、面板页与对话懒加载入口共用这条规则。
+- **侧栏、任务轨道与编辑**：项目层级按完整路径段计算（`/dev/apple` 不再被算成 `/dev/app` 的子目录）；侧栏菜单按钮按状态读 Hide sidebar / Show sidebar；任务轨道的计划步骤按序号循环使用六种 `--plan-step-*` 颜色（12px 文字 4.5:1 对比度），进行中的芯片最亮，完成后回到统一灰色。提示词原地编辑在按键时读取当前的发送快捷键，改设置不需要重挂载。
+- **手机端更有韧性**：桌面删除的对话在手机读到 404 时结束监听并显示「这个对话已经不存在了」，流回到 idle、连接回到 online，不再无限重连；新增 `RemoteErrorBoundary`，未捕获的渲染错误显示错误页与「重新加载」「重试」；对话路由 chunk 失败显示「对话没能打开。」与重试；快照里的用户消息统一用 `contentText` 读取，pending 气泡能在回显时立刻消失。
+
+### 移除与迁移
+
+- **五个 PM 插件包合并为一个**：`plugins/pm-toolkit`、`pm-competitor`、`pm-feedback`、`pm-pricing`、`pm-connectors` 不再各自出现在货架上，代码与技能合并进 `plugins/pm-suite`（5 个扩展、8 个技能，即 Product Manager Suite）。原来分别安装五个包的命令与五张卡片失效，改为一次安装。
+- **应用不再内置 Mermaid 作图规范**：启动 Pi 时不再加载 `pi/mermaid.ts` 的提示词策略，模型不再自动获得这套写作规范；对话里的 ```mermaid 代码块仍由渲染器画成图，输入框的 13 个产品经理模板仍在，完整作图能力（工具、校验与技能）改由可安装的 Mermaid Diagrams 插件提供。
+- **其他迁移**：Computer Use 从「设置 → 常规」移到「设置 → 扩展 → 插件 → 内置能力」；「进行中动效」的矩阵雨只用于侧栏，对话内活动标签固定三点；Pi CLI 路径只能选择、不能键入；「存储与数据」不再包含导入区块（移到「数据迁移」）；插件市场不再调用 pi.dev 的搜索与翻页，只在索引不可用时取它的静态第一页。
+
+### 启动与工程
+
+- **内置 Pi 1.10.0**：`@earendil-works/pi-coding-agent` 从 ^1.9.1 升到 ^1.10.0，应用版本同步为 0.15.0。
+- **首屏依赖门禁**：`scripts/perf/entry-graph.mjs` 新增 `deferredFiles`，`components/Thread.tsx` 或 `components/SubagentStage.tsx` 一旦进入首屏静态依赖即判失败；`App.tsx` 改用 `lazyDoor` 加载两者，新草稿不再静态加载对话渲染代码。飞书 SDK 改为真正创建适配器时才 `createRequire`，未配置 IM 频道的启动不再加载它。
+- **性能门禁与测试**：新增 `scripts/perf/storage-walk.mjs`（峰值至少 8 个并发 stat，各区域字节/文件数与夹具逐项一致）与 `scripts/perf/long-session.mjs` 的新断言（替换快照后流式表格首格更新、语言切换后复制标签、DOM 节点数；空 `setState({})` 的订阅成本作为读数输出）。新增 `tests/npm-catalog.test.ts`、`tests/npm-details.test.ts`、`tests/marketplace-details.test.ts`、`tests/local-packages.test.ts`、`tests/marketplace-packaging.test.ts`、`tests/browser-use.test.ts`、`tests/storage-display.test.ts`、`tests/theme-brand-marks.test.ts` 等，并更新 `tests/git-history-cache.test.ts`、`tests/webview-policy.test.ts`、`tests/plugins-settings.test.ts`、`tests/settings-search.test.ts`、`tests/live-animation.test.ts`、`tests/diff-fold.test.ts`、`tests/streaming-markdown.test.ts`、`tests/code-window.test.ts`、`tests/sessions-cache.test.ts`、`tests/file-search.test.ts`、`tests/fs-read.test.ts` 与五个 PM 测试的导入路径（改为 `plugins/pm-suite`）。
+- 本版验证：`npm run lint` 0 error / 29 warning（均为 `react-hooks/exhaustive-deps` 一类建议）；`npm run typecheck` 通过；单元测试 **2 732 项**（2 725 通过 / 0 失败 / 7 跳过）；`npm run build` 通过。`npm run test:ui` 在本机两次重跑停在不同的既有超时断言，详见发布说明。
+
 ## v0.14.1 · 2026-12-12
 
 ### 手机远程控制重做：更快、更安静、更像一个应用

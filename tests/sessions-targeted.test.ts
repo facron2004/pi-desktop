@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -258,6 +258,46 @@ test('listSessions(targetCwd): targeted isolation reads ONLY target workspace an
     rmSync(sessionRoot, { recursive: true, force: true })
     rmSync(workDir, { recursive: true, force: true })
   }
+})
+
+test('search ranks results across folder batches and stops a superseded walk', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-search-folders-'))
+  t.after(() => {
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+  for (let i = 0; i < 35; i++) {
+    const folder = path.join(root, 'project-' + i)
+    mkdirSync(folder)
+    const file = path.join(folder, 'chat.jsonl')
+    writeFileSync(file, [
+      JSON.stringify({ type: 'session', id: 'session-' + i, cwd: folder }),
+      JSON.stringify({ type: 'message', id: 'prompt', message: { role: 'user', content: 'batch marker ' + i } })
+    ].join('\n') + '\n')
+    utimesSync(file, 1700000000 + i, 1700000000 + i)
+  }
+  const options = { sessionRoots: [root] }
+  let visited = 0
+  const cancelled = await searchSessions('batch marker', 3, {
+    ...options,
+    includeFile: () => { visited += 1; return true },
+    shouldStop: () => visited >= 2
+  })
+  assert.deepEqual(cancelled, [])
+  assert.equal(visited, 2)
+  // Count files dispatched before the first asynchronous metadata read returns.
+  let initialBatch = 0
+  let yielded = false
+  const hits = await searchSessions('batch marker', 30, {
+    ...options,
+    includeFile: () => {
+      if (!yielded) initialBatch += 1
+      if (initialBatch === 1) queueMicrotask(() => { yielded = true })
+      return true
+    }
+  })
+  assert.ok(initialBatch > 1 && initialBatch <= 16)
+  assert.deepEqual(hits.map((hit) => hit.sessionId), Array.from({ length: 30 }, (_, i) => 'session-' + (34 - i)))
 })
 
 test('flat custom session directories are listed, filtered by cwd, searched, and counted in usage', async (t) => {

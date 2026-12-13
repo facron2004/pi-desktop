@@ -16,8 +16,13 @@ import type {
   CreateResourceInput,
   ManagedPackage,
   MarketplaceActionResult,
+  MarketplaceEntry,
   MarketplaceInstallProgress,
   MarketplaceInstallResult,
+  MarketplacePackageDetails,
+  MarketplaceSetupInput,
+  MarketplaceSetupResult,
+  MarketplaceSetupStatus,
   MarketplaceSnapshot,
   PiCatalogPage,
   PiCatalogQuery
@@ -28,6 +33,10 @@ export type {
   MarketplaceActionResult,
   MarketplaceInstallProgress,
   MarketplaceInstallResult,
+  MarketplacePackageDetails,
+  MarketplaceSetupInput,
+  MarketplaceSetupResult,
+  MarketplaceSetupStatus,
   MarketplaceSnapshot,
   PiCatalogPage,
   PiCatalogQuery
@@ -1000,7 +1009,7 @@ export const SIDEBAR_GROUP_MODES: readonly SidebarGroupBy[] = ['workspace', 'tre
 export const SIDEBAR_SORT_MODES: readonly SidebarSortBy[] = ['manual', 'updated']
 export const SIDEBAR_ARCHIVE_FILTERS: readonly SidebarArchiveFilter[] = ['hidden', 'all', 'archived']
 
-/** The animation drawn in a live label's ellipsis slot while Pi is working. */
+/** The mark a working conversation wears in the sidebar. */
 export type ProgressAnimation = 'dots' | 'matrix'
 export const PROGRESS_ANIMATIONS: readonly ProgressAnimation[] = ['dots', 'matrix']
 
@@ -1114,6 +1123,20 @@ export interface AppSettings {
    */
   computerUse?: boolean
   /**
+   * Let the agent drive a shipped Chrome or Edge window over the Chrome
+   * DevTools Protocol. Off until the user turns it on in Settings; the
+   * automation browser uses its own profile, never the reader's.
+   */
+  browserUse?: boolean
+  /**
+   * Where Browser Use runs: `app` (the right-side Browser panel, so the
+   * harness and the reader see the same page), `auto` (Chrome, then Edge) or a
+   * named browser.
+   */
+  browserUseEngine?: string
+  /** Show the automation browser's window instead of running it headless. */
+  browserUseVisible?: boolean
+  /**
    * Start a brand-new conversation in Plan Mode. Only a session Pi has never
    * written gets the default: a resumed one keeps the mode it stored itself.
    */
@@ -1168,8 +1191,9 @@ export interface AppSettings {
    */
   reduceMotion?: boolean
   /**
-   * What a live label draws while Pi is working: the three-dot ellipsis or a
-   * small matrix rain. Decorative either way; reduced motion stops both.
+   * What a working conversation wears in the sidebar: the original spinner
+   * or a small matrix rain. Decorative either way; reduced motion keeps the
+   * spinner and drops the rain.
    */
   progressAnimation?: ProgressAnimation
 }
@@ -1357,6 +1381,34 @@ export type BrowserShortcutAction =
   | 'toggle-terminal'
   | 'open-settings'
   | 'toggle-sidebar'
+
+/* ------------------------------------------------------------------ *
+ * Browser Use (a real Chrome/Edge driven over CDP)
+ * ------------------------------------------------------------------ */
+
+export const BROWSER_USE_ENGINES = ['app', 'auto', 'chrome', 'edge'] as const
+export type BrowserUseEngine = (typeof BROWSER_USE_ENGINES)[number]
+
+export type BrowserUseState = 'stopped' | 'starting' | 'running' | 'error'
+
+export interface BrowserUseTab {
+  id: string
+  title: string
+  url: string
+  active: boolean
+}
+
+export interface BrowserUseStatus {
+  state: BrowserUseState
+  /** The configured choice. */
+  engine: BrowserUseEngine
+  /** The target actually driving the session, once one is running. */
+  browser?: 'chrome' | 'edge' | 'in-app'
+  headless?: boolean
+  port?: number
+  tabs?: BrowserUseTab[]
+  error?: string
+}
 
 export interface RemoteAccessDevice {
   id: string
@@ -1670,6 +1722,8 @@ export type ImportSkipReason = 'already-imported' | 'no-conversation' | 'unreada
 
 export interface ImportFailure {
   id: string
+  /** The source session's own title, so a receipt names what it lost. */
+  title?: string
   reason: ImportSkipReason
   detail?: string
 }
@@ -1796,6 +1850,16 @@ export interface PiDesktopBridge {
     pickPiCli(defaultPath?: string): Promise<string | null>
     /** One dialog for every file. Pictures come back inline; other files as paths. */
     pickFiles(defaultPath?: string, imageBudgetBytes?: number, options?: PickFilesOptions): Promise<PickedFile[]>
+  }
+  browserUse: {
+    /** The managed automation browser's current state. */
+    status(): Promise<BrowserUseStatus>
+    /** Start the browser (or reuse the running one) and answer its state. */
+    launch(): Promise<BrowserUseStatus>
+    /** Stop the managed browser and answer the stopped state. */
+    stop(): Promise<BrowserUseStatus>
+    /** Main asks the shell to reveal its Browser page at this URL. */
+    onOpenPanel(handler: (payload: { url: string }) => void): () => void
   }
   settings: {
     get(): Promise<AppSettings>
@@ -1964,8 +2028,33 @@ export interface PiDesktopBridge {
   marketplace: {
     /** Curated GitHub snapshot, with a cached refresh layered on top when one exists. */
     list(): Promise<MarketplaceSnapshot>
-    /** Query Pi's official package catalog (`pi.dev/packages`). */
+    /** Query the package catalog (npm's `pi-package` gallery). */
     piCatalog(query?: PiCatalogQuery): Promise<PiCatalogPage>
+    /**
+     * Packages this build ships in `plugins/`, as marketplace cards.
+     *
+     * They are ordinary Pi packages that nothing publishes to npm, so the shop
+     * cannot list them; the page shows them beside the catalog and installs one
+     * by its id, never by a path it supplied.
+     */
+    localPackages(): Promise<MarketplaceEntry[]>
+    /**
+     * What npm publishes about one package, beyond its catalog card: version,
+     * licence, weekly downloads, keywords, maintainers, README and the entries
+     * its `pi` manifest declares. `null` when the package is unknown or the
+     * registry could not answer.
+     */
+    piPackageDetails(name: string): Promise<MarketplacePackageDetails | null>
+    /**
+     * Whether a package's own finish step is already done: an API key saved in
+     * the CLI's credential store, or an MCP server present in Pi's config.
+     */
+    setupStatus(id: string): Promise<MarketplaceSetupStatus>
+    /**
+     * Run that step. An API key travels to the CLI on stdin; an MCP server is
+     * registered with `pi mcp add`. The id must have come from the local scan.
+     */
+    runSetup(id: string, input: MarketplaceSetupInput): Promise<MarketplaceSetupResult>
     /** Query GitHub for current star counts and merge them into the snapshot. */
     refresh(): Promise<MarketplaceSnapshot>
     /**

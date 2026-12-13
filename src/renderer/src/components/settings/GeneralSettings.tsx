@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Check, ChevronDown, Folder } from 'lucide-react'
 import type { AuthStatus } from '@shared/types'
 import { useT } from '../../lib/i18n'
 import { errorText } from '../../lib/ipc-error'
@@ -115,21 +115,13 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
   const refreshInfo = useAppStore((state) => state.refreshInfo)
   const showToast = useAppStore((state) => state.showToast)
   const t = useT()
-  // The CLI path is a text field, so it commits on blur or Enter: patching a
-  // half-typed path would be refused by the main process on every keystroke.
-  const [piPathDraft, setPiPathDraft] = useState(settings.piPath ?? '')
-  // Enter followed by a click elsewhere blurs the field while the first patch
-  // is still in flight; a pending value stops the second, identical write.
-  const pendingPiPath = useRef<string | undefined | null>(null)
+  // The CLI path is chosen, never typed: the whole selector is one button that
+  // opens the native picker, so a half-typed path cannot reach the settings file.
   // The native picker is modal, so the row has no control to press meanwhile;
-  // the button still says it is choosing so a slow dialog is not silent.
+  // the trigger still says it is choosing so a slow dialog is not silent.
   const [pickingPiPath, setPickingPiPath] = useState(false)
 
   const currentChatFolder = settings.externalChatFolder || info?.sessionRoot || ''
-
-  useEffect(() => {
-    setPiPathDraft(settings.piPath ?? '')
-  }, [settings.piPath])
 
   // A switch stays on the old side until the settings file answers. Only the
   // row that was pressed says so; another toggle waits so two patches cannot
@@ -153,25 +145,14 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
     }
   }
 
-  const commitPiPath = () => {
-    const next = piPathDraft.trim() || undefined
-    const saved = settings.piPath?.trim() || undefined
-    if (next === saved || next === pendingPiPath.current) return
-    pendingPiPath.current = next
-    void savePiPath(next).finally(() => {
-      pendingPiPath.current = null
-    })
-  }
-
   const pickPiCli = async () => {
     if (pickingPiPath) return
     setPickingPiPath(true)
     try {
-      // A typed draft is where the picker should open; the button suppresses
-      // the field's blur, so the text is still there if the dialog is cancelled.
-      const selected = await window.pi.dialog.pickPiCli(piPathDraft.trim() || settings.piPath || undefined)
+      // The dialog opens where the current executable lives, so a replacement
+      // copy beside it is one click away.
+      const selected = await window.pi.dialog.pickPiCli(settings.piPath || undefined)
       if (!selected) return
-      setPiPathDraft(selected)
       await savePiPath(selected)
     } catch (error) {
       showToast(t(errorText(error)), 'error')
@@ -359,57 +340,32 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
               {t('Point this at a `pi` executable or at the CLI script of a checkout. When empty, Pi Desktop uses the copy bundled with the app.')}
             </span>
           </div>
-          <div className="settings-path-field">
-            <input
-              className="input settings-path-input"
-              value={piPathDraft}
-              placeholder={t('Leave empty to use the bundled Pi')}
-              aria-label={t('Pi CLI path')}
-              spellCheck={false}
-              onChange={(event) => setPiPathDraft(event.target.value)}
-              onBlur={commitPiPath}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  commitPiPath()
-                  return
-                }
-                if (event.key === 'Escape') {
-                  // Cancel: restore the saved path and keep the stop key away
-                  // from the conversation underneath.
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setPiPathDraft(settings.piPath ?? '')
-                  event.currentTarget.blur()
-                }
-              }}
-            />
+          <div className="settings-path-select">
             <button
               type="button"
-              className="btn btn--sm"
+              className="settings-path-select__trigger"
+              aria-label={`${t('Pi CLI path')} · ${t(pickingPiPath ? 'Choosing…' : 'Browse…')}`}
               aria-busy={pickingPiPath || undefined}
               disabled={pickingPiPath}
-              // Opening the native dialog blurs the field; keep the draft from
-              // committing itself while the reader is choosing a file.
-              onMouseDown={(event) => event.preventDefault()}
+              title={settings.piPath?.trim() || t('Leave empty to use the bundled Pi')}
               onClick={() => void pickPiCli()}
             >
-              {t(pickingPiPath ? 'Choosing…' : 'Browse…')}
+              <Folder size={15} aria-hidden="true" />
+              <span
+                className="settings-path-select__value"
+                data-empty={!settings.piPath?.trim() || undefined}
+              >
+                {settings.piPath?.trim() || t('Leave empty to use the bundled Pi')}
+              </span>
+              <span className="settings-path-select__action">
+                {t(pickingPiPath ? 'Choosing…' : 'Browse…')}
+              </span>
             </button>
-            <button
-              type="button"
-              className="btn btn--sm"
-              // Keep the field from committing a draft the button is about to
-              // clear.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                setPiPathDraft('')
-                if (settings.piPath) void savePiPath(undefined)
-              }}
-            >
-              {t('Reset')}
-            </button>
+            {settings.piPath ? (
+              <button type="button" className="btn btn--sm" onClick={() => void savePiPath(undefined)}>
+                {t('Reset')}
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -468,24 +424,6 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           />
         </div>
 
-        {/* Computer Use is a capability, not a task mode. The switch is the approval. */}
-        <div className="settings-item-row settings-item-row--fixed-control">
-          <div className="settings-item-row__info">
-            <span className="settings-item-row__title">{t('Computer Use')}</span>
-            <span className="settings-item-row__desc">
-              {savingKey === 'computer'
-                ? t('Updating…')
-                : t('Let the agent see and operate this Windows desktop. Screenshots, clicks and keystrokes are not asked for one by one. Plan Mode still cannot use it.')}
-            </span>
-          </div>
-          <Switch
-            checked={settings.computerUse === true}
-            onChange={(checked) => saveToggle('computer', { computerUse: checked })}
-            busy={savingKey === 'computer'}
-            disabled={savingKey !== null}
-            label={savingKey === 'computer' ? `${t('Computer Use')} · ${t('Updating…')}` : t('Computer Use')}
-          />
-        </div>
       </SettingsGroup>
 
       <ProjectSafetySettings />

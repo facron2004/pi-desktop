@@ -261,6 +261,23 @@ test('the graph honours its limit', async () => {
   }
 })
 
+test('graph ordering preserves ready ties and checks both date and ancestry', () => {
+  const row = (hash: string, date: number, ...parents: string[]): GitCommit => ({
+    hash, fullHash: hash, date, parents, author: 'a', subject: hash, refs: []
+  })
+  const merge = row('merge', 3, 'left', 'right')
+  const left = row('left', 2, 'outside')
+  const right = row('right', 2)
+  const input = [merge, right, left]
+  const result = orderParentsAfterChildren(input)
+  assert.deepEqual(result, input)
+  assert.notEqual(result, input)
+  const newer = row('newer', 4)
+  assert.deepEqual(orderParentsAfterChildren([...input, newer]), [newer, ...input])
+  const olderChild = row('child', 1, 'left')
+  assert.deepEqual(orderParentsAfterChildren([...input, olderChild]), [merge, right, olderChild, left])
+})
+
 test('ordering handles 2000 out-of-order commits in topological order', () => {
   const count = 2000
   const hash = (i: number) => i.toString(16).padStart(40, '0')

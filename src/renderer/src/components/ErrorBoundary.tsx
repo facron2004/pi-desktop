@@ -8,6 +8,12 @@ interface State {
   copied: boolean
 }
 
+/** An error a lazy door marked with its own way back (see `lib/lazy-door.tsx`). */
+interface RecoverableError extends Error {
+  doorReload?: boolean
+  doorRetry?: () => void
+}
+
 /**
  * The renderer's last line of defence.
  *
@@ -53,6 +59,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
   }
 
   retry = () => {
+    const error = this.state.error as RecoverableError | null
+    if (error?.doorRetry) {
+      error.doorRetry()
+      // A missing chunk cannot be imported again: `doorRetry` reloads the
+      // window, so resetting this boundary's state afterwards would only
+      // repaint the fallback for a frame that is about to disappear.
+      if (error.doorReload) return
+    }
     this.setState({ error: null, copied: false })
   }
 
@@ -101,6 +115,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
       const message = scope
         ? t('Failed to render {scope}').replace('{scope}', scope)
         : t('Failed to render this section')
+      const reloadWindow = Boolean((error as RecoverableError).doorReload)
       return (
         <div className="component-error-fallback" role="alert">
           <span
@@ -110,7 +125,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
             {message}
           </span>
           <button type="button" className="btn btn--sm" onClick={this.retry}>
-            {t('Retry')}
+            {t(reloadWindow ? 'Reload the window' : 'Retry')}
           </button>
         </div>
       )

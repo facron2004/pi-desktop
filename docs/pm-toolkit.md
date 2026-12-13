@@ -21,10 +21,11 @@
 
 ```bash
 # 在 Pi Desktop 仓库根目录
-pi install ./plugins/pm-toolkit
+pi install ./plugins/pm-suite
 ```
 
-或在应用内「插件与技能 → 安装」中选择本地路径。
+或在应用内「插件与技能 → 安装」中选择 **Product Manager Suite** 本地包（它把
+`pm-toolkit` 与其他四套工具装在一起）。
 
 ## 工具
 

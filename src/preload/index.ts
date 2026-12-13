@@ -6,8 +6,13 @@ import type {
   CreateResourceInput,
   ManagedPackage,
   MarketplaceActionResult,
+  MarketplaceEntry,
   MarketplaceInstallProgress,
   MarketplaceInstallResult,
+  MarketplacePackageDetails,
+  MarketplaceSetupInput,
+  MarketplaceSetupResult,
+  MarketplaceSetupStatus,
   MarketplaceSnapshot,
   PiCatalogPage,
   PiCatalogQuery
@@ -24,6 +29,7 @@ import type {
   AppSettings,
   AuthStatus,
   BrowserShortcutAction,
+  BrowserUseStatus,
   DownloadedAppUpdate,
   ExtensionUiResponse,
   FileContent,
@@ -154,6 +160,13 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.send('tray:conversations', conversations),
     onOpenConversation: (handler: (payload: { key: string }) => void) =>
       subscribe<{ key: string }>('tray:open-conversation', handler)
+  },
+  browserUse: {
+    status: (): Promise<BrowserUseStatus> => ipcRenderer.invoke('browser:status'),
+    launch: (): Promise<BrowserUseStatus> => ipcRenderer.invoke('browser:launch'),
+    stop: (): Promise<BrowserUseStatus> => ipcRenderer.invoke('browser:stop'),
+    onOpenPanel: (handler: (payload: { url: string }) => void) =>
+      subscribe<{ url: string }>('browser:open-panel', handler)
   },
   trayPopup: {
     getState: (): Promise<TrayPopupState> => ipcRenderer.invoke('tray-popup:get-state'),
@@ -332,6 +345,14 @@ const bridge: PiDesktopBridge = {
     list: (): Promise<MarketplaceSnapshot> => ipcRenderer.invoke('marketplace:list'),
     piCatalog: (query?: PiCatalogQuery): Promise<PiCatalogPage> =>
       ipcRenderer.invoke('marketplace:piCatalog', query),
+    localPackages: (): Promise<MarketplaceEntry[]> =>
+      ipcRenderer.invoke('marketplace:localPackages'),
+    piPackageDetails: (name: string): Promise<MarketplacePackageDetails | null> =>
+      ipcRenderer.invoke('marketplace:piPackageDetails', name),
+    setupStatus: (id: string): Promise<MarketplaceSetupStatus> =>
+      ipcRenderer.invoke('marketplace:setupStatus', id),
+    runSetup: (id: string, input: MarketplaceSetupInput): Promise<MarketplaceSetupResult> =>
+      ipcRenderer.invoke('marketplace:runSetup', id, input),
     refresh: (): Promise<MarketplaceSnapshot> => ipcRenderer.invoke('marketplace:refresh'),
     installed: (): Promise<string[]> => ipcRenderer.invoke('marketplace:installed'),
     install: (id: string, runId?: string): Promise<MarketplaceInstallResult> =>

@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import type { AppLanguage } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { basename } from './path'
@@ -257,7 +257,7 @@ const zhCN: Record<string, string> = {
     '终端文字大小。选择“跟随应用文字大小”时，会与应用外观的字号同步。',
   Motion: '动态效果',
   'In-progress animation': '进行中动效',
-  'The animation beside a live label while Pi is working.': 'Pi 工作时，活动标签旁播放的动画。',
+  'The running mark beside a conversation in the sidebar.': '侧边栏中会话旁的运行标记。',
   Dots: '三点',
   Matrix: '矩阵雨',
   'Reduce motion': '减少动态效果',
@@ -310,6 +310,7 @@ const zhCN: Record<string, string> = {
   Light: '浅色',
   System: '跟随系统',
   'Text size': '文字大小',
+  'The size of text across the app.': '调整应用内文字的大小。',
   Small: '小号',
   Standard: '标准',
   Default: '默认',
@@ -376,6 +377,8 @@ const zhCN: Record<string, string> = {
   Check: '检查',
   'Enter a provider first, e.g. anthropic': '请先填写供应商名称，例如 anthropic',
   'Diff layout': '差异布局',
+  'Show changes in one column, or old and new side by side.':
+    '单栏显示差异，或将旧内容与新内容并排显示。',
   Unified: '统一',
   'Side by side': '并排',
   'Project resources': '项目资源',
@@ -860,6 +863,34 @@ Unarchive: '取消归档',
   'Leave Plugin Mode': '退出插件模式',
   'Let the agent see and operate this Windows desktop. Screenshots, clicks and keystrokes are not asked for one by one. Plan Mode still cannot use it.':
     '允许代理查看并操作这台 Windows 桌面。截图、点击和按键不再逐次询问。计划模式仍然不能使用。',
+  'Built-in capabilities': '内置能力',
+  'Browser Use': '浏览器操作',
+  'Let the agent open a page in the right-hand Browser panel and work on it while you watch, like a coding tool’s preview sidebar. Chrome or Edge can be chosen instead, each with its own automation profile. Use it instead of Computer Use for web pages and localhost apps.':
+    '允许代理在右侧浏览器面板打开页面并直接调试，你可以同时看到它在做什么，就像编码工具的预览侧栏。也可以改用 Chrome 或 Edge，各自使用独立的自动化配置。网页和本地应用优先用它，而不是电脑操作。',
+  Automatic: '自动',
+  'Right panel': '右侧工具栏',
+  'In-app opens the Browser panel in the right toolbar; Automatic picks Chrome, then Edge.':
+    '应用内：在右侧工具栏打开浏览器面板；自动：优先 Chrome，否则 Edge。',
+  'Browser panel': '浏览器面板',
+  'The agent opens the right-hand Browser panel when it works on a page. Open it now to look at the same page.':
+    '代理在处理网页时会在右侧打开浏览器面板。现在打开即可看到同一个页面。',
+  'Open panel': '打开面板',
+  'Opening…': '正在打开…',
+  Disconnect: '断开连接',
+  'Show the browser window': '显示浏览器窗口',
+  'When off, the browser runs headless in the background and never takes focus.': '关闭时浏览器在后台以无头模式运行，不会抢占焦点。',
+  'Browser status': '浏览器状态',
+  'Connected to {browser}': '已连接 {browser}',
+  Headless: '无头模式',
+  'Window visible': '窗口可见',
+  'Not connected': '未连接',
+  'Not running': '未运行',
+  'Connect now': '立即连接',
+  'Connecting…': '正在连接…',
+  'Stop browser': '停止浏览器',
+  'Port {port}': '端口 {port}',
+  'Enable, disable or remove installed plugins. Built-in capabilities are switched here too. New plugins are installed from the marketplace.':
+    '启用、停用或移除已安装的插件。内置能力也在这里开关。新插件请从插件市场安装。',
   'Using the computer': '正在操作电脑',
   Computer: '电脑操作',
   'Desktop screenshot': '桌面截图',
@@ -2137,6 +2168,34 @@ Unarchive: '取消归档',
     'Pi 官方 npm 包目录：扩展、技能、主题、提示词都在这里，点一下就能安装。',
   'Most downloaded': '下载最多',
   'Downloads per month': '月下载量',
+  'Set up': '设置',
+  'API key': 'API Key',
+  'API Key': 'API 密钥',
+  'MCP connection': 'MCP 连接',
+  'An API key is already saved.': '已保存 API Key。',
+  'Get an API key': '获取 API Key',
+  'Paste the API key': '粘贴 API Key',
+  'The key is saved by the package’s own CLI, not in Pi Desktop.':
+    '密钥由该包自带的 CLI 保存，不会写入 Pi Desktop。',
+  'Connect': '连接',
+  'Connect this package to its MCP server.': '把这个包连接到它的 MCP 服务。',
+  'Added to Pi': '已加入 Pi',
+  'Reconnect': '重新连接',
+  'Save API key': '保存 API Key',
+  'Replace API key': '更换 API Key',
+  'Finish setup to use it.': '完成配置后即可使用。',
+  'Invalid package id.': '无效的包 id。',
+  'That did not work. Try again.': '没有成功，请重试。',
+  'Done. Restart Pi Desktop to load it.': '完成。重启 Pi Desktop 后生效。',
+  'Open the package folder': '打开包目录',
+  'Could not open the package folder': '无法打开包目录',
+  '{count} skill': '{count} 个技能',
+  '{count} extension': '{count} 个扩展',
+  Finance: '金融',
+  Office: '办公',
+  Social: '社媒',
+  Productivity: '效率',
+  Development: '开发',
   Author: '作者',
   'Prompt templates': '提示词',
   'Search Pi packages…': '搜索 Pi 包…',
@@ -2243,6 +2302,13 @@ Unarchive: '取消归档',
   'Could not open the GitHub page': '无法打开 GitHub 页面',
   'Loading the marketplace…': '正在加载应用市场…',
   'Could not load the marketplace.': '无法加载应用市场。',
+  'The package index could not be reached. Check the network and try again.':
+    '无法连接插件索引，请检查网络后重试。',
+  'The package index returned an unexpected document.': '插件索引返回了无法识别的文档。',
+  'The package index listed no packages.': '插件索引没有列出任何软件包。',
+  'The package index answered a conditional request without a copy.':
+    '插件索引的缓存校验返回了无法使用的响应。',
+  'The package index was larger than 24 MB.': '插件索引超过 24 MB。',
   'No plugins are available yet.': '暂无可用插件。',
   'No skills are available yet.': '暂无可用技能。',
   'No entries match your filters.': '没有符合条件的条目。',
@@ -2262,6 +2328,17 @@ Unarchive: '取消归档',
   'npm package name, e.g. pi-web-access': '输入 npm 包名，例如 pi-web-access',
   'Download and install': '下载并安装',
   'Open on npm': '在 npm 上打开',
+  Homepage: '主页',
+  Keywords: '关键词',
+  Maintainers: '维护者',
+  'Weekly downloads': '周下载量',
+  'Node engine': 'Node 版本',
+  "What's inside": '包含内容',
+  'About this package': '关于此包',
+  'Loading package details…': '正在加载包详情…',
+  'Could not load package details.': '无法加载包详情。',
+  'Read the full README on npm': '在 npm 上阅读完整 README',
+  'Open the homepage': '打开主页',
   'You have not installed any plugins or skills yet.': '还没有安装任何插件或技能',
   'Invalid npm package name.': 'npm 包名无效。',
   'Could not open the npm page': '无法打开 npm 页面',
@@ -2644,6 +2721,7 @@ Unarchive: '取消归档',
   'Usage: /desktop-image <json>': '用法：/desktop-image <json>',
   'Image request must be valid JSON': '图片请求必须是合法的 JSON',
   'Usage: /desktop-computer on|off': '用法：/desktop-computer on|off',
+  'Usage: /desktop-browser on|off': '用法：/desktop-browser on|off',
   'Usage: /desktop-rewind <entryId>': '用法：/desktop-rewind <entryId>',
   'Wait for the current turn to finish before editing': '请等待当前回合结束后再编辑',
   'Editing was cancelled': '已取消编辑',
@@ -2860,6 +2938,7 @@ Unarchive: '取消归档',
   'Clean up': '清理',
   'Cleaning…': '正在清理…',
   'Freed {size}.': '已释放 {size}。',
+  'Removed {count} files.': '已移除 {count} 个文件。',
   'Nothing was left to remove.': '没有可移除的内容。',
   'Could not clean up': '无法清理',
   'Could not open the folder.': '无法打开文件夹。',
@@ -2902,7 +2981,58 @@ Unarchive: '取消归档',
   'The session file is too large to import.': '会话文件过大，无法导入。',
   'No visible conversation.': '没有可导入的对话内容。',
   'Could not find a free session file name.': '找不到可用的会话文件名。',
-  'The session was not found in the scan.': '扫描中没有找到该会话。'
+  'The session was not found in the scan.': '扫描中没有找到该会话。',
+  // Data migration
+  'Data migration': '数据迁移',
+  'Import conversations': '导入对话',
+  "Copy conversations from other AI coding agents into Pi Desktop. Imports are copies; the other app's data is not changed.":
+    '把其他 AI 编码助手里的对话复制到 Pi Desktop。导入的是副本，另一个应用的数据不会被改动。',
+  'Found': '已找到',
+  'Not found': '未找到',
+  'The source folder was not found.': '未找到来源文件夹。',
+  'All imported': '已全部导入',
+  'Other agents': '其他助手',
+  'Not supported yet': '暂不支持',
+  'Agents such as Gemini CLI and Cursor will appear here once they are supported.':
+    'Gemini CLI、Cursor 等助手会在支持后出现在这里。',
+  'Each conversation keeps up to {messages} messages and {size} of text; oversized images are left behind and the conversation is marked as shortened.':
+    '每个对话最多保留 {messages} 条消息和 {size} 文本；过大的图片不会携带，该对话会被标记为已截短。',
+  'The import settings are not available in this build.': '此版本无法使用导入设置。',
+  'Could not scan the other apps': '无法扫描其他应用',
+  'Last import': '上次导入',
+  // Storage, after the import moved to its own page
+  'See what Pi Desktop keeps on this computer, and what is safe to clean up.':
+    '查看 Pi Desktop 在这台电脑上保存的内容，以及哪些可以安全清理。',
+  'Rebuildable data': '可重建的数据',
+  'Kept until you delete it. Nothing here removes it.': '这些数据会一直保留，本页不会删除它们。',
+  'Stores that rebuild themselves when needed. Cleaning one asks first.':
+    '需要时会自动重建的数据；清理前会先确认。',
+  'Measured {time} · {files}': '测量于 {time} · {files}',
+  'Some readings stopped at their limit.': '部分统计达到上限。',
+  'Total stored by Pi Desktop': 'Pi Desktop 存储总量',
+  'Import all brings every conversation this scan found, not only the ones listed.':
+    '「全部导入」会导入扫描到的全部对话，不只是列出的这些。',
+  'Importing again skips conversations that were already imported.':
+    '再次导入会跳过已经导入过的对话。',
+  'Import remaining ({count})': '导入剩余 {count} 个',
+  'Scanned {time}': '扫描于 {time}',
+  'No import sources are available in this build.': '此版本没有可用的导入来源。',
+  'Only the newest {listed} of {total} are listed here. Import all includes every conversation found.':
+    '这里只列出最新的 {listed}/{total} 个；「全部导入」包含扫描到的所有对话。',
+  'Failed conversations': '未能导入的对话',
+  'The session could not be read.': '无法读取该会话。',
+  'Only the first {count} failures are listed.': '只列出前 {count} 个失败项。',
+  'Importing {done} of {total}: {title}': '正在导入第 {done}/{total} 个：{title}',
+  'Starting the import…': '正在开始导入…',
+  'Already imported.': '已导入。',
+  'The session was empty.': '该会话没有内容。',
+  'No conversations from Claude Code or Codex were found. Use one of them on this computer, then refresh.':
+    '没有找到 Claude Code 或 Codex 的对话。先在这台电脑上使用其中任意一个，然后刷新。',
+  'Nothing has been stored yet.': '尚未保存任何数据。',
+  'and {count} more': '等 {count} 处',
+  '1 file': '1 个文件',
+  '{count} files': '{count} 个文件',
+  'Nothing to clean': '无需清理'
 }
 
 export function translate(text: string, language: AppLanguage): string {
@@ -3048,6 +3178,8 @@ export function translate(text: string, language: AppLanguage): string {
   if (tooManyChannels) return `最多只能绑定 ${tooManyChannels[1]} 个通道，请先移除一个再添加。`
   const largeMarketplace = /^GitHub returned a marketplace response larger than (.+) MB\.$/.exec(text)
   if (largeMarketplace) return `GitHub 返回的插件市场响应超过 ${largeMarketplace[1]} MB。`
+  const packageIndexHttp = /^The package index answered HTTP (\d+)\.$/.exec(text)
+  if (packageIndexHttp) return `插件索引返回 HTTP ${packageIndexHttp[1]}。`
   const unknownMarketplaceEntry = /^Unknown marketplace entry:\s*(.+)$/.exec(text)
   if (unknownMarketplaceEntry) return `未知的插件条目：${unknownMarketplaceEntry[1]}`
   const unsupportedInstallSource = /^Marketplace entry (.+) has an unsupported install source\.$/.exec(text)
@@ -3110,8 +3242,36 @@ export function translate(text: string, language: AppLanguage): string {
   return text
 }
 
+// Streaming updates reach the store on every frame. Check the language once
+// per update instead of once for every translated control in the transcript.
+const languageListeners = new Set<() => void>()
+let unsubscribeLanguage: (() => void) | undefined
+
+function subscribeLanguage(notify: () => void): () => void {
+  languageListeners.add(notify)
+  unsubscribeLanguage ??= useAppStore.subscribe((state, previous) => {
+    if ((state.settings.language ?? 'en') === (previous.settings.language ?? 'en')) return
+    for (const listener of languageListeners) listener()
+  })
+  return () => {
+    languageListeners.delete(notify)
+    if (languageListeners.size === 0) {
+      unsubscribeLanguage?.()
+      unsubscribeLanguage = undefined
+    }
+  }
+}
+
+function currentLanguage(): AppLanguage {
+  return useAppStore.getState().settings.language ?? 'en'
+}
+
+function initialLanguage(): AppLanguage {
+  return useAppStore.getInitialState().settings.language ?? 'en'
+}
+
 export function useT() {
-  const language = useAppStore((state) => state.settings.language ?? 'en')
+  const language = useSyncExternalStore(subscribeLanguage, currentLanguage, initialLanguage)
   return useCallback((text: string) => translate(text, language), [language])
 }
 

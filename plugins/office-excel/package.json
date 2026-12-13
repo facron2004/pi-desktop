@@ -1,0 +1,42 @@
+{
+  "name": "@facron2004/pi-office-excel",
+  "version": "1.0.0",
+  "displayName": "Excel 表格",
+  "description": "Excel .xlsx/.csv 的读取、生成、公式、格式、筛选与图表：openpyxl 实战流程，含大文件与数据清洗。",
+  "keywords": [
+    "pi-package",
+    "office",
+    "excel",
+    "xlsx",
+    "csv",
+    "spreadsheet",
+    "表格",
+    "办公"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/office-excel"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
+  "pi": {
+    "displayName": "Excel 表格",
+    "icon": "./icon.svg",
+    "category": "office",
+    "skills": [
+      "./skills"
+    ]
+  }
+}

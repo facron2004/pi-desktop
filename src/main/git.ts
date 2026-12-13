@@ -227,9 +227,12 @@ interface StatusFilesSnapshot {
 }
 const MAX_STATUS_SNAPSHOTS = 16
 const inFlightStatus = new Map<string, InFlightStatus>()
+const inFlightHeadDiff = new Map<string, Promise<GitOutput>>()
+const inFlightLineCounts = new Map<string, Promise<Map<string, { added: number; removed: number }>>>()
 const inFlightBranches = new Map<string, Promise<GitBranches>>()
 const inFlightFileDiff = new Map<string, Promise<GitFileDiff>>()
 const inFlightChangeGraph = new Map<string, Promise<GitCommit[]>>()
+const inFlightLog = new Map<string, Promise<GitCommit[]>>()
 const inFlightCommitDetail = new Map<string, Promise<GitCommitDetail | null>>()
 const inFlightCommitPatch = new Map<string, Promise<GitPatch | null>>()
 const inFlightCommitFileDiff = new Map<string, Promise<GitCommitFileDiff | null>>()
@@ -255,6 +258,8 @@ function invalidateGitReadCache(root: string): void {
   for (const readKey of new Set([
     key,
     ...inFlightStatus.keys(),
+    ...inFlightHeadDiff.keys(),
+    ...inFlightLineCounts.keys(),
     ...inFlightBranches.keys(),
     ...statusFilesCache.keys(),
     ...gitDirCache.keys()
@@ -262,12 +267,15 @@ function invalidateGitReadCache(root: string): void {
     if (!pathContains(key, readKey)) continue
     gitWriteGenerations.set(readKey, (gitWriteGenerations.get(readKey) ?? 0) + 1)
     inFlightStatus.delete(readKey)
+    inFlightHeadDiff.delete(readKey)
+    inFlightLineCounts.delete(readKey)
     inFlightBranches.delete(readKey)
     statusFilesCache.delete(readKey)
     gitDirCache.delete(readKey)
   }
   clearPrefixedFlights(inFlightFileDiff, key)
   clearPrefixedFlights(inFlightChangeGraph, key)
+  clearPrefixedFlights(inFlightLog, key)
 }
 
 async function withGitMutation<T>(root: string, action: () => Promise<T>): Promise<T> {
@@ -387,12 +395,27 @@ export interface ReadStatusOptions {
   counts?: boolean
 }
 
+// Full status and deferred counts can share HEAD even though only status
+// knows when to skip the empty-tree fallback for a failed diff.
+async function readHeadNumstat(root: string): Promise<GitOutput> {
+  const key = repoCacheKey(root)
+  const existing = inFlightHeadDiff.get(key)
+  if (existing) return existing
+  const task = git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--'])
+  inFlightHeadDiff.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (inFlightHeadDiff.get(key) === task) inFlightHeadDiff.delete(key)
+  }
+}
+
 /** The ± line counts of a working tree, or an empty map when git cannot say. */
 async function readWorkingTreeStats(
   root: string,
-  unborn: boolean
+  unborn: boolean,
+  diff: GitOutput
 ): Promise<Map<string, { added: number; removed: number }>> {
-  const diff = await git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--'])
   if (!unborn && diff.code === 0) {
     const stats = new Map<string, { added: number; removed: number }>()
     for (const file of parseNumstatZ(diff.stdout)) {
@@ -417,7 +440,19 @@ async function readWorkingTreeStats(
  */
 export async function readLineCounts(root: string): Promise<Record<string, { added: number; removed: number }>> {
   if (!root) return {}
-  const stats = await readWorkingTreeStats(root, false)
+  const key = repoCacheKey(root)
+  let task = inFlightLineCounts.get(key)
+  if (!task) {
+    task = readHeadNumstat(root)
+      .then(diff => readWorkingTreeStats(root, false, diff))
+    inFlightLineCounts.set(key, task)
+  }
+  let stats
+  try {
+    stats = await task
+  } finally {
+    if (inFlightLineCounts.get(key) === task) inFlightLineCounts.delete(key)
+  }
   const counts: Record<string, { added: number; removed: number }> = {}
   for (const [path, value] of stats) counts[path] = value
   return counts
@@ -453,17 +488,18 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
   }
 
   const task = (async (): Promise<GitStatus> => {
-    const gitDir = await gitDirectoryFor(root)
-    const sigBefore = gitDir ? await headIndexSignature(gitDir) : ''
-    const [porcelain, worktreeRoot, diffHead] = await Promise.all([
-      git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
-      // The status read does not start git for the root: `git status` above says
-      // whether the folder is a repository at all, and the root only fills the
-      // answer's `root` field.
+    // Keep the index signature ahead of status, but let a simultaneous
+    // line-count request join the diff while the signature is being read.
+    const [snapshot, worktreeRoot, diffHead] = await Promise.all([
+      gitDirectoryFor(root).then(async (gitDir) => {
+        const sigBefore = gitDir ? await headIndexSignature(gitDir) : ''
+        const porcelain = await git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'])
+        return { gitDir, sigBefore, porcelain }
+      }),
       findGitWorktreeRoot(root),
-      // The counts are a second process; a read that skips them starts one.
-      counts ? git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--']) : Promise.resolve(undefined)
+      counts ? readHeadNumstat(root) : undefined
     ])
+    const { gitDir, sigBefore, porcelain } = snapshot
     if (porcelain.code !== 0) {
       if (isNotGitRepositoryError(porcelain.stderr)) return { ...NO_REPOSITORY }
       return {
@@ -476,19 +512,9 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
     const files = parsed.files
     const hasTrackedChanges = files.some((file) => !file.untracked)
 
-    let stats: Map<string, { added: number; removed: number }>
-    if (!hasTrackedChanges) {
-      stats = new Map()
-    } else if (!counts) {
-      stats = new Map()
-    } else if (!parsed.unborn && diffHead && diffHead.code === 0) {
-      stats = new Map()
-      for (const file of parseNumstatZ(diffHead.stdout)) {
-        stats.set(file.path, { added: file.added, removed: file.removed })
-      }
-    } else {
-      stats = await readWorkingTreeStats(root, parsed.unborn)
-    }
+    const stats = hasTrackedChanges && diffHead
+      ? await readWorkingTreeStats(root, parsed.unborn, diffHead)
+      : new Map<string, { added: number; removed: number }>()
 
     for (const file of files) {
       const known = stats.get(file.path)
@@ -625,14 +651,8 @@ async function logSignature(gitDir: string): Promise<string> {
  * place does not, which is what the per-ref pass below is for.
  */
 async function refsStateSignature(gitDir: string): Promise<string> {
-  return [
-    await refState(gitDir, 'HEAD'),
-    await refState(gitDir, 'packed-refs'),
-    await refState(gitDir, 'refs'),
-    await refState(gitDir, 'refs/heads'),
-    await refState(gitDir, 'refs/tags'),
-    await refState(gitDir, 'refs/remotes')
-  ].join('|')
+  const paths = ['HEAD', 'packed-refs', 'refs', 'refs/heads', 'refs/tags', 'refs/remotes']
+  return (await Promise.all(paths.map(relative => refState(gitDir, relative)))).join('|')
 }
 
 /** The file state of each ref the change graph labels. */
@@ -642,6 +662,8 @@ async function refFilesSignature(
 ): Promise<string> {
   if (!refs) return ''
   const parts: string[] = []
+  // Preserve signature order without queuing thousands of filesystem jobs.
+  const batch: Promise<string>[] = []
   // A branch rewritten in place moves its own file, not any directory's mtime.
   for (const list of refs.values()) {
     for (const ref of list) {
@@ -653,9 +675,15 @@ async function refFilesSignature(
             : ref.kind === 'remote'
               ? `refs/remotes/${ref.name}`
               : ''
-      if (relative) parts.push(await refState(gitDir, relative))
+      if (!relative) continue
+      batch.push(refState(gitDir, relative))
+      if (batch.length === 16) {
+        parts.push(...await Promise.all(batch))
+        batch.length = 0
+      }
     }
   }
+  if (batch.length) parts.push(...await Promise.all(batch))
   return parts.join('|')
 }
 
@@ -676,42 +704,80 @@ interface HistoryCacheEntry {
 const logCache = new Map<string, HistoryCacheEntry>()
 const graphCache = new Map<string, HistoryCacheEntry>()
 
-/** Remember one reading, unless the refs moved while it was being read. */
-async function rememberHistory(
+// Bound both the number of retained ref sets and the overlapping history
+// pages. Each cache can still hold 16 full pages for one active repository.
+const MAX_HISTORY_ROOTS = 16
+const MAX_HISTORY_PAGES = 16
+const MAX_HISTORY_ROWS = MAX_HISTORY_PAGES * MAX_CHANGE_GRAPH_COMMITS
+
+function touchHistory(
   cache: Map<string, HistoryCacheEntry>,
-  cacheKey: string,
+  key: string,
+  entry: HistoryCacheEntry,
   count: number,
-  value: GitCommit[],
-  signatureBefore: string,
-  refs: Map<string, GitCommitRef[]> | undefined,
-  signatureOf: (refs: Map<string, GitCommitRef[]> | undefined) => Promise<string>
-): Promise<void> {
-  const signatureAfter = await signatureOf(refs)
-  if (signatureAfter !== signatureBefore) return
-  const cached = cache.get(cacheKey)
-  if (cached && cached.signature === signatureAfter) {
-    cached.values.set(count, value)
-    return
+  rows: GitCommit[]
+): void {
+  entry.values.delete(count)
+  entry.values.set(count, rows)
+  cache.delete(key)
+  cache.set(key, entry)
+}
+
+function rememberHistory(
+  cache: Map<string, HistoryCacheEntry>,
+  key: string,
+  count: number,
+  rows: GitCommit[],
+  signature: string,
+  refs?: Map<string, GitCommitRef[]>
+): void {
+  const previous = cache.get(key)
+  const values = previous?.signature === signature ? previous.values : new Map<number, GitCommit[]>()
+  touchHistory(cache, key, { signature, refs, values }, count, rows)
+  if (values.size > MAX_HISTORY_PAGES) values.delete(values.keys().next().value!)
+
+  let total = 0
+  for (const entry of cache.values()) {
+    for (const page of entry.values.values()) total += page.length
   }
-  cache.set(cacheKey, { signature: signatureAfter, ...(refs ? { refs } : {}), values: new Map([[count, value]]) })
+  for (const [root, entry] of cache) {
+    if (cache.size <= MAX_HISTORY_ROOTS && total <= MAX_HISTORY_ROWS) break
+    for (const page of entry.values.values()) total -= page.length
+    cache.delete(root)
+  }
 }
 
 /** The commits of the current branch, newest first. */
 export async function readLog(root: string, limit = 20): Promise<GitCommit[]> {
   if (!root) return []
   const count = Math.min(Math.max(limit, 1), 100)
+  const key = repoCacheKey(root)
+  const flightKey = `${key}\u0000${count}`
+  const existing = inFlightLog.get(flightKey)
+  if (existing) return existing
+  const task = readLogWindow(root, key, count)
+  inFlightLog.set(flightKey, task)
+  try {
+    return await task
+  } finally {
+    if (inFlightLog.get(flightKey) === task) inFlightLog.delete(flightKey)
+  }
+}
+
+async function readLogWindow(root: string, key: string, count: number): Promise<GitCommit[]> {
   const gitDir = await gitDirectoryFor(root)
+  const signatureBefore = gitDir ? await logSignature(gitDir) : ''
   if (gitDir) {
-    const cached = logCache.get(repoCacheKey(root))
-    if (cached && (await logSignature(gitDir)) === cached.signature) {
+    const cached = logCache.get(key)
+    if (cached && signatureBefore === cached.signature) {
       const hit = cached.values.get(count)
       if (hit) {
+        touchHistory(logCache, key, cached, count, hit)
         gitCachedReads += 1
         return hit
       }
     }
   }
-  const signatureBefore = gitDir ? await logSignature(gitDir) : ''
   const result = await git(root, [
     'log',
     `-n${count}`,
@@ -721,10 +787,8 @@ export async function readLog(root: string, limit = 20): Promise<GitCommit[]> {
   ])
   if (result.code !== 0 || !result.stdout.trim()) return []
   const value = parseLog(result.stdout, new Map())
-  if (gitDir) {
-    await rememberHistory(logCache, repoCacheKey(root), count, value, signatureBefore, undefined, () =>
-      logSignature(gitDir)
-    )
+  if (gitDir && (await logSignature(gitDir)) === signatureBefore) {
+    rememberHistory(logCache, key, count, value, signatureBefore)
   }
   return value
 }
@@ -846,20 +910,30 @@ export function orderParentsAfterChildren(commits: readonly GitCommit[]): GitCom
   const total = commits.length
   if (total <= 1) return [...commits]
 
-  const inWindow = new Set<string>()
-  const indicesByHash = new Map<string, number[]>()
+  // In descending date order (ties keep input order), the next row already
+  // wins the heap if no parent appears before a child. Check both conditions.
+  // Reuse this index on fallback. A normal log has one row per hash.
+  const indicesByHash = new Map<string, number | number[]>()
+  let orderedInput = true
   for (let index = 0; index < total; index += 1) {
-    const hash = commits[index].fullHash
-    inWindow.add(hash)
-    const list = indicesByHash.get(hash)
-    if (list) list.push(index)
-    else indicesByHash.set(hash, [index])
+    const commit = commits[index]
+    if (orderedInput && (
+      (index > 0 && !(commits[index - 1].date >= commit.date)) ||
+      commit.parents.some(parent => parent !== commit.fullHash && indicesByHash.has(parent))
+    )) {
+      orderedInput = false
+    }
+    const previous = indicesByHash.get(commit.fullHash)
+    if (previous === undefined) indicesByHash.set(commit.fullHash, index)
+    else if (typeof previous === 'number') indicesByHash.set(commit.fullHash, [previous, index])
+    else previous.push(index)
   }
+  if (orderedInput) return [...commits]
 
   const childrenLeft = new Map<string, number>()
   for (const commit of commits) {
     for (const parent of commit.parents) {
-      if (parent === commit.fullHash || !inWindow.has(parent)) continue
+      if (parent === commit.fullHash || !indicesByHash.has(parent)) continue
       childrenLeft.set(parent, (childrenLeft.get(parent) ?? 0) + 1)
     }
   }
@@ -917,14 +991,16 @@ export function orderParentsAfterChildren(commits: readonly GitCommit[]): GitCom
     const commit = commits[pick]
     ordered.push(commit)
     for (const parent of commit.parents) {
-      if (parent === commit.fullHash || !inWindow.has(parent)) continue
+      if (parent === commit.fullHash || !indicesByHash.has(parent)) continue
       const left = childrenLeft.get(parent) ?? 0
       if (left <= 0) continue
       const remaining = left - 1
       childrenLeft.set(parent, remaining)
       if (remaining === 0) {
         const parentIndices = indicesByHash.get(parent)
-        if (parentIndices) {
+        if (typeof parentIndices === 'number') {
+          if (!emitted[parentIndices]) pushHeap(parentIndices)
+        } else if (parentIndices) {
           for (const parentIndex of parentIndices) {
             if (!emitted[parentIndex]) pushHeap(parentIndex)
           }
@@ -966,12 +1042,13 @@ export async function readChangeGraph(root: string, limit = 50): Promise<GitComm
     const gitDir = await gitDirectoryFor(root)
     if (gitDir) {
       const cached = graphCache.get(cacheKey)
-      if (cached && (await graphSignature(gitDir, cached.refs)) === cached.signature) {
-        const hit = cached.values.get(count)
-        if (hit) {
-          gitCachedReads += 1
-          return hit
+      const hit = cached?.values.get(count)
+      if (cached && hit && (await graphSignature(gitDir, cached.refs)) === cached.signature) {
+        if (graphCache.get(cacheKey) === cached && cached.values.get(count) === hit) {
+          touchHistory(graphCache, cacheKey, cached, count, hit)
         }
+        gitCachedReads += 1
+        return hit
       }
     }
     const signatureBefore = gitDir ? await refsStateSignature(gitDir) : ''
@@ -996,22 +1073,7 @@ export async function readChangeGraph(root: string, limit = 50): Promise<GitComm
       // ref added or packed, the second per-ref pass one rewritten in place.
       if (stateAfter === signatureBefore && (await refFilesSignature(gitDir, refs)) === refsSignature) {
         const nextSignature = `${stateAfter}|${refsSignature}`
-        const cached = graphCache.get(cacheKey)
-        const values =
-          cached && cached.signature === nextSignature
-            ? cached.values
-            : new Map<number, GitCommit[]>()
-        values.set(count, value)
-        while (values.size > 16) {
-          const oldest = values.keys().next()
-          if (oldest.done) break
-          values.delete(oldest.value)
-        }
-        graphCache.set(cacheKey, {
-          signature: nextSignature,
-          refs,
-          values
-        })
+        rememberHistory(graphCache, cacheKey, count, value, nextSignature, refs)
       }
     }
     return value
@@ -1600,6 +1662,9 @@ export async function readPatch(root: string, filePath?: string): Promise<GitPat
     (file) => file.untracked && (!filePath || file.path === filePath)
   )
   let textBytes = Buffer.byteLength(text, 'utf8')
+  // Empty files share one blob id within this repository. Resolve it lazily
+  // so patches containing only ordinary files need no extra Git process.
+  let emptyBlobHash: string | undefined
   for (const file of untracked) {
     const remainingBytes = MAX_PATCH_BYTES - textBytes
     if (remainingBytes <= 0) {
@@ -1627,13 +1692,15 @@ export async function readPatch(root: string, filePath?: string): Promise<GitPat
       break
     }
     const capped = capText(buffer.toString('utf8'))
-    let emptyBlobHash: string | undefined
-    if (buffer.length === 0) {
+    if (buffer.length === 0 && !emptyBlobHash) {
       const format = await git(root, ['rev-parse', '--show-object-format'])
       const algorithm = format.code === 0 && format.stdout.trim() === 'sha256' ? 'sha256' : 'sha1'
       emptyBlobHash = createHash(algorithm).update('blob 0\0').digest('hex')
     }
-    const patch = untrackedPatch(file.path, capped.text, capped.truncated, working.mode, emptyBlobHash)
+    const patch = untrackedPatch(
+      file.path, capped.text, capped.truncated, working.mode,
+      buffer.length === 0 ? emptyBlobHash : undefined
+    )
     const patchBytes = Buffer.byteLength(patch, 'utf8')
     if (patchBytes > remainingBytes) {
       truncated = true
@@ -2586,6 +2653,16 @@ async function lineCounts(root: string, args: string[]): Promise<Map<string, { a
   return counts
 }
 
+function countUntrackedLines(buffer: Buffer): number {
+  // LF is a single byte in UTF-8. A one-byte string lets indexOf scan it
+  // without decoding multibyte text or allocating an array of every line.
+  const bytes = buffer.toString('latin1')
+  // Preserve the panel's one-line count for an empty file.
+  let count = bytes.endsWith('\n') ? 0 : 1
+  for (let at = bytes.indexOf('\n'); at >= 0; at = bytes.indexOf('\n', at + 1)) count += 1
+  return count
+}
+
 /**
  * Count the lines of the untracked files.
  *
@@ -2594,7 +2671,11 @@ async function lineCounts(root: string, args: string[]): Promise<Map<string, { a
  * cannot stall the status call.
  */
 async function countUntracked(root: string, files: GitFileStatus[]): Promise<void> {
-  const pending = files.filter((file) => file.untracked).slice(0, MAX_UNTRACKED_STATS)
+  const pending: GitFileStatus[] = []
+  for (const file of files) {
+    if (file.untracked) pending.push(file)
+    if (pending.length === MAX_UNTRACKED_STATS) break
+  }
   await Promise.all(
     pending.map(async (file) => {
       try {
@@ -2606,9 +2687,7 @@ async function countUntracked(root: string, files: GitFileStatus[]): Promise<voi
           return
         }
         if (!working.buffer) return
-        const content = working.buffer.toString('utf8')
-        const lines = content.split('\n')
-        file.added = Math.max(0, lines.length - (content.endsWith('\n') ? 1 : 0))
+        file.added = countUntrackedLines(working.buffer)
         file.removed = 0
       } catch {
         /* a binary or a file that vanished is simply shown without a count */

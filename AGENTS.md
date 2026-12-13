@@ -918,9 +918,11 @@ magnifier over text, `find` a magnifier over files, `write` a new page, `edit` a
 pen, `bash` and `powershell` their two prompt glyphs, MCP tools the plug,
 `subagent` the bot, `swarm_*` the team, `desktop_todo` the checklist,
 `desktop_goal_finish` the target, `exit_plan_mode` the clipboard,
-`desktop_ask_user` the speech bubble, `generate_image` the picture, and a
-`computer` call the action it performs (pointer for click/move/scroll, keyboard
-for type/key, camera for screenshot). An unknown name falls back to the tone's
+`desktop_ask_user` the speech bubble, `generate_image` the picture, a `browser`
+call a globe or the action it performs (pointer for click/scroll, keyboard for
+type/press, camera for screenshot), and a `computer` call the action it performs
+(pointer for click/move/scroll, keyboard for type/key, camera for screenshot).
+An unknown name falls back to the tone's
 glyph — a project extension is a normal outcome, not a question mark — and the
 caller passes the `summarizeTool` tone so the registry never re-derives it.
 `toneIconOf(tone)` is the batch form: `ProcessTrail`'s head and `ToolGroup` draw
@@ -3207,20 +3209,20 @@ script time during the start-up, which is the one number here that does not
 swing with the load (95–98 ms across launches). A budget in milliseconds alone
 would fail on a slow runner and pass on a fast one for the same code.
 
-The app's own share of Pi's start-up is measurable: the **eleven** extensions a
-conversation's process loads (the app writes thirteen, but two of them — the
+The app's own share of Pi's start-up is measurable: the **ten** extensions a
+conversation's process loads (the app writes twelve, but two of them — the
 subagent's permissions and the workspace tools — only go to the child process
 the subagent spawns). The ten files that existed when this was measured added
 **187 ms** to a bare Pi, measured 614 ms → 801 ms
 (`scripts/perf/extension-cost.mjs`); the hooks extension is one more thin file,
 about 10 ms by the per-file measure below. About 10 ms of each file is Pi's
-*per-file* loading overhead — thirteen trivial extensions cost 130 ms — so
-folding the eleven into one would save roughly 100 ms of the first prompt. It is
+*per-file* loading overhead — twelve trivial extensions cost 120 ms — so
+folding the ten into one would save roughly 100 ms of the first prompt. It is
 blocked, though: Pi attributes a tool to the extension that registered it (the
 permission extension points at the task-modes and swarm files by path), the
 subagent's child process loads a *narrower* permission set, and the sources
-share top-level imports that would collide in one module. So the eleven files
-stay eleven files.
+share top-level imports that would collide in one module. So the ten files
+stay ten files.
 
 The app's own share is the second and third rows, and the first row used to
 carry the ACL check on top of it (see below). Two things follow from this
@@ -3528,8 +3530,8 @@ window.** The page is one of the desk pages, but unlike the plugins and
 scheduled pages it does not sit beside the conversation: `data-desk='settings'`
 on the shell spans `.main` over every grid track, and the sidebar and the
 tools panel are not drawn. The screen is a two-column grid: a 224px pane — the
-`Back to app` control (the page's way out), the search, then the sixteen
-sections under six group headings (`NAV_GROUPS`) — beside the page, whose
+`Back to app` control (the page's way out), the search, then the sections under
+six group headings (`NAV_GROUPS`) — beside the page, whose
 title is the section's own name and whose rows sit on one lifted card per group.
 `SettingsGroup` draws that card (`.settings-group__card`), and a page's own
 head keeps only its lead sentence, because the title belongs to the screen. The
@@ -3614,20 +3616,110 @@ sits under them, and then the catalog's own category chips —
 `marketplaceCategories` appends a category its preferred order does not know yet,
 so a live catalog cannot hide packages behind no chip. The grid below is **two
 columns of card rows**, not a wall of tiles: each card is `40px | 1fr | auto` —
-mark, name and a one-line description, one meta line (`owner/repo`, downloads,
-updated), and the Install button. An installed card's action becomes **Use…** and
-opens a new conversation whose composer wears the entry's chip — see [A
-marketplace use is the box's chip](#the-composer) — while pressing the card body
-opens a details sheet
-(`modal--marketplace-detail`): description, author/repository/package, downloads
-or stars, language, licence, updated, tags and the `pi install` source. A card
-carries one action on purpose: the chip row already names the category.
+mark, name and a one-line description, one meta line (`owner/repo`, version,
+downloads, updated), and the Install button. An installed card's action becomes
+**Use…** and opens a new conversation whose composer wears the entry's chip —
+see [A marketplace use is the box's chip](#the-composer) — while pressing the
+card body opens a details sheet (`modal--marketplace-detail`): description,
+author/version/licence, downloads, keywords, what the package declares, a
+README preview and the `pi install` source. A card carries one action on
+purpose: the chip row already names the category.
 `marketplace.css` owns the measurements (an 880px page, a 560px search, a 78px
 row, one column under 920px); `output/audit/check-marketplace-shop.mjs` measures
 the painted result (two ~410px columns, the 560px centred field, chips filtering
 46 rows to 23).
-**插件与技能 / Plugins & skills** is a desk page that reads Pi's own package
-catalog (`pi.dev/packages`) — see [docs/marketplace.md](docs/marketplace.md) —
+
+**A card's mark is the project's, and its details sheet is npm's.** The avatar
+is the GitHub owner's (`github.com/<owner>.png`), read from an exact
+two-segment repository link: a card can also link the catalog's own report page,
+and taking the first GitHub href would give many packages the same mark. A
+package with no repository link tries its npm scope, and the deterministic
+initial tile is the last fallback — never a broken frame. The meta line carries
+the version the index row states (a pi.dev fallback card reads it from its
+report link, `package-version=…`), so a card is
+complete before npm answers, and the repository line is its own button that
+opens GitHub. The sheet asks `marketplace:piPackageDetails` when it opens:
+`src/main/npm-details.ts` reads `/latest` (licence, keywords, author,
+maintainers, engines, the `pi` manifest's skills/extensions), npm's weekly
+counter and the README file from the package's tarball — pinned to the
+published version, because the registry's full document can exceed 10 MB for a
+long-lived package. The file is served by jsDelivr, then unpkg, then the
+repository's raw copy, so one blocked CDN costs no section; each read is
+bounded, and the reading is cached for six hours in `marketplace-details.json`;
+the renderer keeps a five-minute copy.
+The sheet shows the declared entries under **What's inside**, the package's own
+keywords (npm's discovery words are dropped) and a README preview — badges and
+pictures stripped before Markdown, because the policy admits only the app's own
+images and GitHub avatars, headings reduced to body size, the full text one
+click away on npm. Never invent a reading: a failed counter prints no weekly
+number, and a failed registry answer keeps the catalog's facts with a Retry.
+
+**The packages in `plugins/` are a shelf of their own.** They are ordinary Pi
+packages (`package.json` with a `pi` manifest) that nothing publishes to npm, so
+the shop cannot find them: `src/main/local-packages.ts` reads the folder this
+build ships (`extraResources` in a packaged copy, the repository folder in a
+development run) and turns each one into a card — the version/licence/author
+from its manifest, its own directory as the install source, and the shop
+category its `pi.category` names (`finance`, `office`, `social`, `productivity`,
+`dev`; a package that names none gets no chip). `marketplace:localPackages`
+hands the renderer cards only; `marketplace:install` resolves the
+`local:<package name>` id back through the same scan and gives `pi install` that
+directory, never a path the renderer named. They sit first in the tab their
+shape names: an extension, a `pi.setup` finish step or a `pi.cli` command-line
+tool makes the package an integration and shows it under Plugins, while a
+package that only carries skills stays under Skills — there is **no Local tab
+and no Local tag** — and they are narrowed by the same search words (name,
+description, author, keywords and the skills inside the package) and the same
+category chips. A `pi.cli` declaration names the executable the package drives
+(and optional install/login/status lines) for the details sheet and the shelf
+rule; the app never runs it, and the package's README and skill carry the
+install and sign-in steps. Their card
+carries its category (when it has one) and a `N skills · M extensions` reading,
+and no download or star count. The details sheet reads what the package declares
+(`pi.extensions`, and a `pi.skills` folder expanded to the skill names it holds)
+and its bounded README from the package folder, and can open that folder; the
+facts print the folder instead of Stars/Forks. A manifest may also name a
+`displayName` (the card's title) and `pi.icon` (a file inside the package): the
+scan reads the image once, bounded and never from outside the folder, and hands
+it over as a data URL the card paints without the avatar fade — a data URL can
+finish before React attaches `onLoad`, which left the tile empty.
+
+**An install is not the finish.** A manifest may declare `pi.setup`; the scan
+hands it to `marketplace:setupStatus` / `marketplace:runSetup` in
+`src/main/marketplace-setup.ts`, and the page opens `MarketplaceSetupDialog`
+right after a successful install (and from the details sheet later). An
+`api-key` setup runs the package's own CLI (`hithink-finance auth login
+--api-key-stdin --replace`); the key travels on the child's stdin and goes to
+the CLI's credential store, never to argv, the environment, a log or
+`settings.json`. An `mcp` setup registers the declared server with `pi mcp add`,
+which writes `~/.pi/agent/mcp.json`; the dialog reads that file for its status
+and says the server is added, not connected, because Pi connects it on its next
+start. The setup command is validated in the main process and only comes from a
+package the scan produced; the renderer can never name one.
+
+The shelf now carries: the Mermaid suite (the app no longer ships its own
+Mermaid authoring policy, so the guidance arrives only when the reader installs
+`pi-mermaid-plugin`; the renderer still draws a `mermaid` fence as a diagram);
+`plugins/pm-suite` (five extensions and eight skills behind one `package.json`,
+so the shop shows a single `Product Manager Suite` card instead of five);
+`plugins/hithink-ifind` (the ten `hithink-finance-*` skills wrapped around the
+`hithink-finance` CLI, with the API-key setup above); `plugins/office-word`,
+`plugins/office-excel` and `plugins/office-powerpoint` (three separate packages,
+one skill each — `python-docx`, `openpyxl`, `python-pptx` — with read-first,
+new-file and verify-after-write rules; each carries a scoped name,
+`publishConfig` for `npm.pkg.github.com` and `repository.directory` so it can be
+published to GitHub Packages); and `plugins/xiaohongshu` / `plugins/douyin`
+(content operations plus an MCP connection: XHS registers
+`@the-thing/xiaohongshu-mcp`, which searches, reads and publishes after a QR
+login; Douyin registers `@yc-w-cn/douyin-mcp-server`, which parses share links,
+reads video info and downloads watermark-free video, and never posts).
+`tests/local-packages.test.ts` holds the reading, the
+category/declaration/README/setup fields, the id resolution, the icon
+containment and the missing-folder case.
+**插件与技能 / Plugins & skills** is a desk page that reads an npm-derived index
+of the `pi-package` keyword (`src/main/npm-catalog.ts`; search, type tabs,
+sorting and paging run locally) and falls back to pi.dev's static first page —
+see [docs/marketplace.md](docs/marketplace.md) —
 and Settings → Extensions carries the installed side of it as three pages of
 its own (Plugins, Skills, MCP; see below). The project-trust
 switch lives in General → Project safety. While that default is being written
@@ -3652,15 +3744,16 @@ settings file answers, and *Reset all* reads *Resetting…* for the same wait.
 **The General page names the executable Pi is spawned from.** `piPath` is a
 supported setting — `resolvePiLaunch` honours it and the main process refuses a
 relative one — but the settings-page redesign dropped the control and left only
-the key in the map. General → Application carries it again: a mono path field
-that commits on blur or Enter (a half-typed path is not a patch), Escape
-restores the saved value, and Reset clears it back to the bundled copy. A
-**Browse…** button beside it opens the native file picker
-(`dialog:pickPiCli`), because a path is a file, not a sentence to remember; the
-picker starts at the typed draft, offers the CLI's Windows shims (`.exe`,
-`.cmd`, `.bat`) and scripts (`.js`, `.mjs`, `.cjs`) with All files still
-available, and the chosen absolute path is saved through the same field. The
-About page's version re-reads after a successful save.
+the key in the map. General → Application carries it again as **one selector,
+not a text field**: a folder mark, the saved path (or *Leave empty to use the
+bundled Pi* when there is none) and the picker's own verb. A press anywhere on
+it opens the native file picker (`dialog:pickPiCli`), because a path is a file
+to choose, not a sentence to type — so there is no half-typed path to commit
+and no Escape to restore. The picker starts at the saved executable, offers the
+CLI's Windows shims (`.exe`, `.cmd`, `.bat`) and scripts (`.js`, `.mjs`, `.cjs`)
+with All files still available; Reset (shown while a custom path is set) clears
+it back to the bundled copy. The About page's version re-reads after a
+successful save.
 
 **The Appearance page completes its own export loop and repeats the system's
 motion switch.** `Import theme` is the other half of Export/Copy:
@@ -3704,15 +3797,21 @@ catalog answered HTTP 403.* with a Retry.
 `tests/ipc-error-wave31.test.ts` holds the helper, the banner wiring and the
 classifier's shared path.
 
-**A rate-limited catalog says what to do.** GitHub answers the catalog requests
-with 403 or 429 once the limit is reached; the banner already carried Retry, so
-the status alone was the useless half. `lib/marketplace-error.ts` turns those
-two statuses into *The package catalog is rate-limiting requests. Try again in
-a minute.* (translated) and leaves every other failure's own detail alone; both
-catalog failure paths — the page error and the "load more" toast — go through
-it. Measured with `output/audit/check-marketplace-search.mjs` against a real
-rate limit: 46 cards kept, banner reads the notice with Retry.
+**A rate-limited catalog says what to do.** A catalog source answers with 403 or
+429 once its limit is reached; the banner already carried Retry, so the status
+alone was the useless half. `lib/marketplace-error.ts` turns those two statuses
+into *The package catalog is rate-limiting requests. Try again in a minute.*
+(translated) and leaves every other failure's own detail alone; both catalog
+failure paths — the page error and the "load more" toast — go through it.
+Measured with `output/audit/check-marketplace-search.mjs` against a real rate
+limit: 46 cards kept, banner reads the notice with Retry.
 `tests/marketplace-rate-limit-wave33.test.ts` holds the mapping and the wiring.
+**The page's own source is the npm-derived index now.** pi.dev's dynamic gallery
+routes (`?page=`, `?name=`) answer a desktop fetch with a Cloudflare challenge —
+a browser solves it, a plain HTTP client cannot — which is why the page no longer
+searches or pages against it. The notice still covers a 403/429 from the index or
+from the static fallback; a challenge is not a rate limit, but the two arrive the
+same way and the retry is the same door.
 
 **An empty Manage list ends in an action.** The Manage page's plugin and skill
 sections used to read *No plugins are installed.* on an otherwise empty page;
@@ -3906,8 +4005,8 @@ the module was not the wait: importing the Launcher chunk and all of its icon
 dependencies beforehand took 6 ms, and the first open still cost 320 ms while
 the second cost 11 ms. The wait was React.lazy's own first-mount round-trip
 (loader starts at render, resolution retries through the scheduler).
-[`lib/lazy-door.tsx`](src/renderer/src/lib/lazy-door.tsx) replaces it for all
-seventeen lazy components: the loader starts in an effect, resolution re-renders
+[`lib/lazy-door.tsx`](src/renderer/src/lib/lazy-door.tsx) replaces it for every
+lazy component: the loader starts in an effect, resolution re-renders
 through the component's own state, and the door renders the fallback itself
 (`OverlayLoading` for dialogs, `FeatureLoading` for panel pages). A warm module
 now opens on the next commit — measured cold: launcher 20 ms, settings 11 ms,
@@ -4378,6 +4477,18 @@ Every part of it is a projection, not state:
   above the composer;
 - deliverables are the files the run wrote (`lib/changes.ts`), listed flat by
   `lib/task-panel.ts`.
+
+**A step's rank wears a hue, and a finished step steps out of the palette.**
+The number is the only mark a progress row carries, and one grey ring repeated
+down the column said nothing about where a step sits. Each rank therefore takes
+the next of six `--plan-step-*` inks (wrapping after six): the chip's number,
+its 50% ring and a 9% wash of the same hue. They are number ink, not line ink —
+each clears 4.5:1 at 12px on the rail — which is why they are their own tokens
+beside `--graph-lane-*` rather than that palette, whose light values were tuned
+for 2px lanes. The active step is the one chip fully lit (full-strength ring,
+18% wash, 600 weight); a done step goes back to the one grey filled disc, the
+same way its text dims, because colour belongs to work still open.
+`tests/task-panel.test.ts` holds the rank attribute and the declarations.
 
 **A background task is work that outlives the moment, not a command log.** The
 section used to list every shell command the conversation had ever run, so a
@@ -4878,6 +4989,17 @@ it.
   stream that went silent while hidden. A network failure never clears the
   transcript; the last one lives in `lib/storage.ts` under a bounded cache.
   The reconnect banner's retry reads *重试中…* while that reload is in flight.
+  **A 404 is not a network failure**: a conversation the desktop deleted ends
+  the watch (stream `idle`, the connection back to online) and says the
+  conversation is gone, instead of retrying a dead stream and leaving a
+  reconnecting banner — and the phone's radio — up forever.
+- **A render crash is a screen, not a blank page.** `main.tsx` wraps the shell
+  in `RemoteErrorBoundary` (`components/ErrorBoundary.tsx`): a phone has no
+  address bar and no reload button, so an uncaught render error used to leave
+  an empty page under the home-screen icon. The boundary shows what broke and
+  the two doors — reload the app, or retry the view in place (the store and the
+  pairing survive). The desktop's root boundary is the same rule.
+  `tests/remote-app.test.ts` holds the wiring.
 - **Everything the phone remembers is capped.** Drafts, seen marks and cached
   transcripts live in `localStorage` behind `lib/storage.ts`, which trims entries
   and refuses oversized transcripts. A phone with a full store must degrade to
@@ -4907,8 +5029,12 @@ it.
   streaming frame costs one row. `RemoteApp` loads `ConversationView` through
   `lib/lazy-view.tsx`, not `React.lazy`, and the split is the measured shape:
   initial JS 508.6 → 281.4 KB (gzip 157 → 88 KB), with the 228.6 KB conversation
-  engine fetched only when a conversation opens. `tests/remote-app.test.ts`
-  holds the split, the row reuse and the route chunk.
+  engine fetched only when a conversation opens. **A chunk that never arrives is
+  a state with a retry**, not a spinner nobody can leave: a phone opens a
+  conversation exactly when its network has just changed, and an unhandled
+  rejection used to keep the spinner up for as long as the tab lived.
+  `tests/remote-app.test.ts` holds the split, the row reuse, the route chunk and
+  the retry.
 - **A sent message is painted before the wire answers.** `sendMessage` writes a
   `pendingUser` bubble before the POST; Pi's `message_start` echo, a snapshot
   whose last user message matches, or a `crashed` settle clears it, and a
@@ -5290,7 +5416,11 @@ The delegation contract is part of the generated source, not a renderer concern:
   `get_session_stats`. `UsagePanel` shows the row only when a conversation
   actually delegated.
 
-Computer Use is a General setting (`computerUse`), not a task mode.
+Computer Use is a built-in capability (`computerUse`), not a task mode. Its
+switch lives on **Settings → Extensions → Plugins**, in the page's
+`Built-in capabilities` group beside Browser Use and the harness debugging
+port; General used to carry it, and a reader looking for "what can the agent
+use" should find every extension-shaped switch on the Extensions shelf.
 `src/main/pi/computer-use.ts` registers the `computer` tool (screenshot, list
 windows, click, move, type, key, scroll). The task-mode extension adds it to
 the normal, Goal and Subagent loadouts only while the setting is on, so the
@@ -5314,6 +5444,71 @@ one `StretchBlt` and encoded as JPEG q95 — the OS capture (~46 ms at
 2560×1600) is the floor; the old bicubic + PNG path was 380 ms for the encoder
 alone.
 
+**Browser Use opens the page where the reader can see it.** `browserUseEngine`
+defaults to `app`: the **Browser page in the right-hand tool panel**, so the
+harness debugging an app under development and the reader are looking at the
+same page — a coding tool's preview sidebar, not a hidden browser or an
+external CDP endpoint. `src/main/browser-use.ts` owns the target. For `app` it
+asks the renderer to reveal the Browser page (`openPanel` →
+`browser:open-panel` → the page's own `BrowserRequest`), waits for its
+`<webview>` guest, and drives that guest through Electron's
+`webContents.debugger` — no port, no second process, and the panel's address
+bar, history and zoom follow the agent's navigation. The in-app panel has one
+page: `open` navigates it, `tabs` reports it, and `switch`/`close` are refused
+there. The reader can still use the panel by hand; the agent's next action sees
+the same page. The panel mounts at `about:blank` when a tool opens it before it
+has a URL; `isAllowedWebviewUrl` admits exactly that one non-http document (an
+opaque blank page with no bridge), and every other `about:` address is refused.
+
+`auto`, `chrome` and `edge` are the other half: a shipped Chrome or Edge with
+an **isolated automation profile** under
+`<userData>/browser-use/<engine>-profile`, driven over the Chrome DevTools
+Protocol. The reader's own browser is never attached to or borrowed: a page the
+agent signs into is the automation profile's, not theirs. `auto` prefers Chrome
+and falls back to Edge; the engine and the "show the browser window" choice are
+read when a session starts (headless is the default, so a run never takes
+focus). The browser is owned by Electron main, not by a Pi process, because it
+outlives a conversation and its profile is shared state.
+
+The tool is a **static** Pi extension (`src/main/pi/browser-use.ts`). It reaches
+the managed browser through an app-wide, token-guarded loopback bridge
+(`BrowserBridgeServer`, one server per app, `POST /v1/browser`), and the URL and
+token travel in the child's environment (`PI_DESKTOP_BROWSER_BRIDGE_URL`,
+`PI_DESKTOP_BROWSER_BRIDGE_TOKEN`). That is why the extension source can stay
+static: the endpoint is read when a tool call happens, not when the module
+loads, so a conversation started before the first browser use still reaches it.
+The tool is in `managedTools` and joins the loadout only while `browserUse` is
+on; a live process hears `/desktop-browser on|off`, and switching the setting
+off stops the browser. It is exempt from the per-call approval by **extension
+source path**, like `computer` and `generate_image`: the Plugins switch is the
+approval, and a dialog per navigate/click would make the loop unusable.
+
+The action vocabulary is `open`, `snapshot`, `screenshot`, `click`, `type`
+(with `submit` and `clear`), `press`, `scroll`, `evaluate`, `tabs`, `switch`,
+`close`, `back`, `forward`, `reload`, `wait` and `console`. `snapshot` evaluates
+one bounded DOM script: it clears old `data-pi-ref` attributes, assigns fresh
+refs to visible interactive elements and returns the page text plus a compact
+element list. A ref is only valid until the next snapshot, navigation or
+reload; a stale ref is a clear error, not a click at old coordinates. `console`
+returns the page's console messages and uncaught exceptions captured since the
+process attached, which is how the model learns why a click did nothing.
+Screenshots return an inline image block, never a path. Navigation accepts
+http(s) only (a bare host gets `https://`), and the page script is bounded in
+length and result size.
+
+The external bridge is loopback-only and token-checked. Its DevTools port is
+bound to `127.0.0.1` with `--remote-debugging-port=0` and discovered from the
+profile's `DevToolsActivePort`; a stale endpoint is deleted, an endpoint left
+by a crashed app is reused, and the browser is killed as a process tree on stop
+or app quit. `stop` on the in-app target only detaches the guest debugger — the
+Browser panel is the reader's, and closing it is their choice. A guest that is
+already being inspected by DevTools is a clear error, not a crash. The shared
+action queue runs one browser action at a time, because a main chat and a side
+chat sharing one page would otherwise answer each other's refs.
+`tests/browser-use.test.ts` holds the pure helpers, the service's disabled
+state and the bridge's door; the real Chrome and Edge runs were measured with a
+local page (open → snapshot → click → type → console → screenshot).
+
 Subagents are not a panel page any more: the rail lists the conversation's
 children and a row opens the child in the conversation area (`SubagentStage`),
 with the title bar reading `conversation › child` and the conversation name
@@ -5336,7 +5531,7 @@ owner — every row writes a field in `AppSettings` that the rest of the app alr
 How a default reaches a process is the part to get right:
 
 - The generated extensions are written **per process**, so a default is baked at
-  generation (`runtime.ts` → `taskModesExtension(computerUse, defaultMode)` and
+  generation (`runtime.ts` → `taskModesExtension(computerUse, defaultMode, modeFile, browserUse)` and
   `subagentExtension(defaults)`). That is why a settings change affects the next
   process, and why the copy must say "new conversations" — never "now".
 - The one exception is `permissionMode`: `getPermissionMode` is consulted on every
@@ -5401,7 +5596,7 @@ The dialog's page ids and English labels live in `lib/settings-pages.ts`; the
 dialog adds only the icons. The search field above the page list reads
 `lib/settings-search.ts`, a hand-written index of the settings readers look for,
 with the words they might type in either language. Do not mount the lazy pages
-to read their labels: opening all sixteen would start provider, update and
+to read their labels: opening every page would start provider, update and
 memory requests the reader never asked for. A result names the page and, when a
 setting is what matched, that setting's label. An empty query is the ordinary
 navigation, and a miss says so. Every page keeps at least two rows, and
@@ -5413,8 +5608,11 @@ automatically and Retry automatically call the runtime before the setting
 lands, so a cold process can take seconds. The switch stays on the old side
 for that wait, and the row reads *Updating…* until it returns. The same wait
 applies to a General switch that only writes the settings file: compact
-history, plugins, keep-running, Computer Use, the plain-text editor and the
-context meter. The same row treatment covers the choices on that page that
+history, plugins, keep-running, the plain-text editor and the context meter.
+The Plugins page's built-in capability switches (Computer Use and Browser Use)
+use the same wait: only the pressed row reads *Updating…*, and Browser Use's
+engine/visible rows stop the running browser so the next action starts with the
+new choice. The same row treatment covers the choices on that page that
 write the file the same way: where files open, where links open, the agent
 environment, the terminal shell, the language and the send shortcut. Only the
 pressed row reads *Updating…*; the others stay disabled until that write
@@ -5491,9 +5689,51 @@ into the live region.
 
 ## Storage and data
 
-`Storage and data` (`storage` in `lib/settings-pages.ts`) is the app's own data
-browser: it measures what the app keeps on disk, removes only stores it can
-rebuild or re-fetch, and imports conversations from Claude Code and Codex.
+Two pages, because they are two jobs. **`Storage and data`** (`storage`) is the
+app's own data browser: it measures what the app keeps on disk and removes only
+stores it can rebuild. **`Data migration`** (`migration`, beside it under Data)
+copies conversations from other coding agents. They used to be one page, and a
+conversation file and a cache sidecar sat in the same list under an import
+section that had nothing to do with either.
+
+**Storage reads as one total and two halves, actions first.** The three
+readings above the bar are *Total stored by Pi Desktop*, *Can be rebuilt* and
+*Your data*, in that order, each paired with its swatch and its rounded
+percentage (largest-remainder, so the pair always reads 100% and never 101%);
+the bar's segments are the same split, sized from the **exact byte ratios** (a
+0.4% area labels as 0% but still paints its share), and the caption
+names the measurement time and the file count — or says *Nothing has been
+stored yet.* The areas are two `SettingsGroup`s in the order the page is used:
+*Rebuildable data* (indexes, updates, the Pi CLI overlay, logs) first, where
+each row carries its own *Clean up*, then *Your data* (conversations, side
+chats, projectless chats, memories, state) with a note that nothing there
+removes them and the page's one *Open data folder* door on the group. That
+retired the second list: the page used to print every area once to read its
+size and again below to offer its cleanup. A cleanup asks first, names the store
+and its folder, carries `size · files` as the detail, keeps the question up
+while it writes and reads *Cleaning…*; a partial delete says files were left
+behind, a cleanup that removed only zero-byte files says how many rather than
+claiming nothing happened, and an empty store shows a quiet *Nothing to clean*
+rather than a disabled button. The area registry, the summary arithmetic and the file-count
+wording live in [`lib/storage-areas.ts`](src/renderer/src/lib/storage-areas.ts)
+so a row and its cleanup cannot drift; `tests/storage-display.test.ts` pins the
+shares, the exact widths and the multi-path reading.
+
+**The page paints from its last reading, and the CLI tree is measured once per
+change.** The reader asked for this page twice and paid the whole walk twice:
+the overlay's sixteen thousand files are the cost, and nothing else on the page
+moves fast enough to matter. Two caches answer that, and both are honest:
+`storage-usage.ts` keeps the CLI area's totals under a signature of the overlay
+itself (the root listing, every installed version's name and folder mtime, and
+`current.json`'s size and mtime), so a page open, a Refresh or a cleanup's
+post-report reuses the walk until a version appears, disappears, is written into
+or is activated; and the renderer keeps the last whole report in localStorage
+(`pi-desktop.storage-report.v1`), painting it at once with the Refresh button
+spinning while the fresh reading runs behind it. The caption always carries the
+measurement time, so a cached reading cannot pass for a new one, and a full
+store only costs the shortcut. `resetStorageUsageCachesForTests()` is the test's
+door. Do not cache the other areas: they are a few hundred milliseconds and a
+stale memory count is not worth it.
 
 - **Measurement is one bounded async walk per area** (`src/main/storage-usage.ts`):
   conversations and side chats under each `resolveSessionRoots()` root,
@@ -5501,7 +5741,13 @@ rebuild or re-fetch, and imports conversations from Claude Code and Codex.
   updates, the Pi CLI overlay, logs and the small settings files. It never
   follows a symlink and caps its entry count; a cap is reported as `truncated`
   (the page prints `≥`), never hidden. The renderer never reads a path: every
-  number comes through `storage:report`.
+  number comes through `storage:report`. **The file stats share a bounded pool
+  and the independent areas are walked together**: one `lstat` costs about a
+  millisecond on a real profile, and the CLI overlay is sixteen thousand files,
+  so walking them one at a time kept the page on *Measuring…* for seventeen
+  seconds (five with the pool — the reading is in
+  `docs/performance-baseline.md`). The cap is re-checked after each stat, so
+  the totals stay exactly the ceilings.
 - **Cleanup is a whitelist, never a renderer path** (`storage:cleanup` takes an
   id): indexes, downloaded installers (and `download-*` staging older than an
   hour — the folder's and its `installer.exe`'s newest mtime, because Windows
@@ -5569,7 +5815,48 @@ rebuild or re-fetch, and imports conversations from Claude Code and Codex.
 - `tests/storage-usage.test.ts` holds the categories, the symlink refusal and
   every cleanup target; `tests/data-import.test.ts` holds both converters, the
   linear Pi chain, idempotence and the cwd fallback;
-  `tests/storage-settings.test.ts` holds the page/bridge/search wiring.
+  `tests/storage-settings.test.ts` holds both pages' bridge/search wiring, the
+  registry order and that the storage page no longer asks for the import scan.
+
+**Data migration is a page of sources.** `DataMigrationSettings` reads
+`storage:scanSources` and draws whatever the main process answers: today
+Claude Code and Codex, each a card with its folder (and a door to it), a
+found/not-found reading, its counts and size, the scan's own clock, and a
+disclosure of the newest twenty sessions with their own *Import*. The primary
+control says what the next whole-source run will do: *Import all*, *Import
+remaining (N)* after a partial run, *All imported* when the ledger has
+everything, or *Importing…* while it runs; its accessible name carries the
+source, so two cards are distinguishable. An in-flight run draws a determinate
+`role="progressbar"` naming the session it is on, and *Starting the import…*
+covers the gap before Pi reports the first item. A failed import is a banner
+above the cards with *Try again* (the module keeps the last request) and
+*Dismiss*; the receipt names the failed conversations behind a disclosure with
+a reason per failure, because "3 could not be imported" is a dead end. An
+*Other agents* row says plainly that Gemini CLI and Cursor are not supported
+yet instead of drawing an empty card: the page is source-driven, so a third
+agent is a main-process addition and appears here without new markup. The
+readings per source come from [`lib/import-source.ts`](src/renderer/src/lib/import-source.ts)
+(sessions, remaining, fully imported), so the button, the badge and the list
+footer cannot disagree.
+
+The running import still lives in `lib/storage-import.ts` (a settings page
+unmounts when the reader navigates), so this page sees a run that started
+before it mounted and reloads its scan when `completedSeq` moves. **A kept scan
+paints first and the refresh runs behind it** (module scope, this session only),
+the way the storage page paints its last report: the scan costs a few hundred
+milliseconds of title-hint reads, and a list the reader saw a minute ago must
+not come back as a spinner. The caps and
+the "copies, the source is not changed" promise are stated on the page, and the
+numbers come from `src/shared/import-limits.ts`, the one place the
+main-process converter reads them too, so the copy cannot drift from the
+enforcement. **The scan is built beside the last one and swapped in only after
+the walk succeeds** (`scanImportSources`): a refresh that throws keeps the scan
+the page is showing, whose ids must stay importable — clearing the map first
+made every kept id "unreadable" on the next import. A load clears the busy flag
+**it** set even when a newer load superseded it: an initial scan overtaken by a
+Refresh used to leave `loading` on for good, so a failed refresh drew
+*Scanning…* under its own error with nothing running. Refresh is disabled while
+the first scan runs, and the same rule holds on the storage page.
 
 ## Jumping to a search hit
 

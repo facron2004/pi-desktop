@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
 import { isSideSessionKey } from '@shared/side-chat'
+import type { AppLanguage } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 
 export type ThreadSurface = 'main' | 'side' | 'subagent'
@@ -11,7 +12,7 @@ export interface ThreadEnvValue {
   autoFoldProcess: boolean
   toolCallSummary: boolean
   diffSplit: boolean
-  language: string
+  language: AppLanguage
   insertIntoComposer: (text: string, mode?: 'append' | 'replace') => void
 }
 

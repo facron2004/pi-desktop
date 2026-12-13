@@ -27,6 +27,16 @@ function rules(css: string, selector: string): string[] {
   return [...css.matchAll(new RegExp(escaped + '\\s*\\{([^}]*)\\}', 'g'))].map((match) => match[1])
 }
 
+test('the migration source toggle is a 24px pointer target', () => {
+  const css = read('src/renderer/src/styles/storage-settings.css')
+  const toggle = rules(css, '.storage-source__toggle')
+  // The label is one 20px line; the hit area is padded to the WCAG 2.5.8 floor
+  // without painting a surface (the control stays a quiet link).
+  assert.ok(toggle.some((body) => /min-height:\s*24px/.test(body)))
+  assert.ok(toggle.some((body) => /display:\s*inline-flex/.test(body)))
+  assert.ok(toggle.some((body) => /background:\s*none/.test(body)))
+})
+
 test('a diff row is a 24px pointer target', () => {
   const tokens = read('src/renderer/src/styles/tokens.css')
   const leading = /--leading-diff:\s*([0-9.]+);/.exec(tokens)

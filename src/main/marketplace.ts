@@ -15,7 +15,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { app } from 'electron'
-import { marketplaceEntryKeys } from '@shared/marketplace'
+import { isValidNpmPackageName, marketplaceEntryKeys } from '@shared/marketplace'
 import type {
   CreateResourceInput,
   ManagedPackage,
@@ -26,6 +26,7 @@ import type {
   MarketplaceSnapshot
 } from '@shared/marketplace'
 import { MARKETPLACE_SNAPSHOT } from '@shared/marketplace-data'
+import { findLocalPackage } from './local-packages'
 import { runPiCli } from './pi/cli'
 import { properLockfile } from './proper-lockfile'
 import { openWorkspaceFile, resolveWorkspacePath } from './workspace-files'
@@ -120,10 +121,6 @@ function isRepoSegment(value: string): boolean {
   return REPO_SEGMENT.test(value) && value !== '.' && value !== '..'
 }
 
-/** npm's own package-name alphabet: lowercase, digits, dot, dash, underscore,
- *  optionally behind one `@scope/`. This rejects whitespace, backslashes, URLs
- *  and path traversal before a name can become part of `pi install`'s argv. */
-const NPM_PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const NPM_SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/
 
 function isSafeNpmSpecifier(specifier: string): boolean {
@@ -145,7 +142,7 @@ function isSafeNpmSpecifier(specifier: string): boolean {
       version = specifier.slice(at + 1)
     }
   }
-  if (!name || name.length > 214 || !NPM_PACKAGE_NAME.test(name)) return false
+  if (!isValidNpmPackageName(name)) return false
   if (version !== undefined && !NPM_SAFE_VERSION.test(version)) return false
   return true
 }
@@ -1660,7 +1657,7 @@ export async function installNpmPackage(
   options: MarketplaceInstallOptions = {}
 ): Promise<MarketplaceInstallResult> {
   const name = typeof packageName === 'string' ? packageName.trim() : ''
-  if (!name || name.length > 214 || !NPM_PACKAGE_NAME.test(name)) {
+  if (!isValidNpmPackageName(name)) {
     throw new Error('Invalid npm package name.')
   }
   const result = await runPiCli(['install', `npm:${name}`], {
@@ -1686,6 +1683,22 @@ export async function installMarketplaceEntry(
 ): Promise<MarketplaceInstallResult> {
   if (typeof id !== 'string' || !id.trim()) {
     throw new Error('Invalid marketplace entry id.')
+  }
+  // A local package is not in the catalog; the id is resolved against the
+  // folder this build scanned, so the renderer still never names a path.
+  if (id.trim().toLowerCase().startsWith('local:')) {
+    const local = await findLocalPackage(id)
+    if (!local) throw new Error(`Unknown local package: ${id}`)
+    const result = await runPiCli(['install', local.dir], {
+      cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
+      customPiPath: options.customPiPath,
+      timeoutMs: INSTALL_TIMEOUT_MS,
+      onOutput: options.onProgress
+    })
+    return {
+      ok: result.code === 0,
+      output: `${result.stdout}\n${result.stderr}`.trim()
+    }
   }
   const snapshot = await listMarketplace(userDataDir)
   const wanted = id.trim().toLowerCase()

@@ -6,6 +6,7 @@ import {
   type DiffBlock,
   type DiffRow
 } from '../lib/diff-fold'
+import { splitDiffPage } from '../lib/diff-split'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
@@ -13,60 +14,8 @@ import { formatNumber } from '../lib/intl'
 import { ConfirmDialog } from './ConfirmDialog'
 import '../styles/diff-actions.css'
 
-/** One line of a side-by-side diff. Either side may be empty. */
-export interface SplitRow {
-  left: { line: number | null; text: string; kind: 'del' | 'ctx' } | null
-  right: { line: number | null; text: string; kind: 'add' | 'ctx' } | null
-  /** Set when the row stands for a collapsed run of unchanged lines. */
-  gap?: { count: number; key: string }
-}
-
+export { buildSplitDiff, type SplitRow } from '../lib/diff-split'
 export type DiffMode = 'unified' | 'split'
-
-/**
- * Pair the removed and added lines of a unified diff into two columns.
- *
- * The two sides are matched by position inside a change hunk, so a line that
- * was replaced shows up on the left and its replacement on the right.
- */
-export function buildSplitDiff(rows: DiffRow[]): SplitRow[] {
-  const result: SplitRow[] = []
-  let index = 0
-
-  while (index < rows.length) {
-    const row = rows[index]
-    if (row.kind === 'gap') {
-      result.push({ left: null, right: null, gap: { count: row.hidden.length, key: row.key } })
-      index += 1
-      continue
-    }
-    if (row.kind === 'ctx') {
-      result.push({
-        left: { line: row.oldLine, text: row.text, kind: 'ctx' },
-        right: { line: row.newLine, text: row.text, kind: 'ctx' }
-      })
-      index += 1
-      continue
-    }
-
-    const removed: DiffRow[] = []
-    const added: DiffRow[] = []
-    while (index < rows.length && rows[index].kind === 'del') removed.push(rows[index++])
-    while (index < rows.length && rows[index].kind === 'add') added.push(rows[index++])
-
-    const height = Math.max(removed.length, added.length)
-    for (let line = 0; line < height; line += 1) {
-      result.push({
-        left: removed[line]
-          ? { line: removed[line].oldLine, text: removed[line].text, kind: 'del' }
-          : null,
-        right: added[line] ? { line: added[line].newLine, text: added[line].text, kind: 'add' } : null
-      })
-    }
-  }
-
-  return result
-}
 
 /**
  * Expand the gaps the reader has opened.
@@ -75,6 +24,7 @@ export function buildSplitDiff(rows: DiffRow[]): SplitRow[] {
  * again without reloading the diff.
  */
 function displayRows(rows: DiffRow[], opened: ReadonlySet<string>): DiffRow[] {
+  if (opened.size === 0) return rows
   const out: DiffRow[] = []
   for (const row of rows) {
     out.push(row)
@@ -307,9 +257,9 @@ export const DiffView = memo(function DiffView({
     () => folded.map((rows) => displayRows(rows, effective)),
     [folded, effective]
   )
-  const splitBlocks = useMemo(
-    () => (mode === 'split' ? displayedBlocks.map((rows) => buildSplitDiff(rows)) : []),
-    [mode, displayedBlocks]
+  const splitPage = useMemo(
+    () => mode === 'split' ? splitDiffPage(displayedBlocks, rowLimit) : null,
+    [mode, displayedBlocks, rowLimit]
   )
 
   const hasContent = useMemo(() => folded.some((rows) => rows.length > 0), [folded])
@@ -480,31 +430,14 @@ export const DiffView = memo(function DiffView({
     />
   ) : null
 
-  if (mode === 'split') {
-    let remaining = rowLimit
-    let hiddenRows = 0
-    const visibleSplit: { rows: SplitRow[]; blockIndex: number; sourceRows: DiffRow[] }[] = []
-    for (let i = 0; i < splitBlocks.length; i += 1) {
-      const rows = splitBlocks[i]
-      if (remaining <= 0) {
-        hiddenRows += rows.length
-        continue
-      }
-      if (rows.length > remaining) {
-        visibleSplit.push({ rows: rows.slice(0, remaining), blockIndex: i, sourceRows: folded[i] })
-        hiddenRows += rows.length - remaining
-        remaining = 0
-      } else {
-        visibleSplit.push({ rows, blockIndex: i, sourceRows: folded[i] })
-        remaining -= rows.length
-      }
-    }
-
+  if (splitPage) {
+    const { visible, hiddenRows } = splitPage
     return (
       <>
         {degradedNote}
         <div className="diff diff--split">
-          {visibleSplit.map(({ rows, blockIndex, sourceRows }) => {
+          {visible.map((rows, blockIndex) => {
+            const sourceRows = folded[blockIndex]
             const stops = { first: true }
             return (
               <div className={blockClassName(blockIndex)} key={blockKey(sourceRows, blockIndex)}>

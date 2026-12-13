@@ -249,6 +249,15 @@ test('a long indented code tail is literal code, not a document to re-parse', ()
   assert.ok(long.code.startsWith('const v280'))
 })
 
+test('indented pages count blank lines and validate even the hidden prefix', () => {
+  const page = '\tconst value = 1\n'.repeat(120)
+  const expected = { code: 'const value = 1\n'.repeat(120).trimEnd(), hiddenLines: 2 }
+  assert.deepEqual(indentedTailPage('\n    hidden\n' + page), expected)
+  assert.deepEqual(indentedTailPage('\n    hidden\n' + page.trimEnd()), expected)
+  assert.equal(indentedTailPage('   invalid\n' + page), null)
+  assert.equal(indentedTailPage('\n'.repeat(2000)), null)
+})
+
 test('an open table tail keeps finished rows out of the live row', () => {
   const lines = ['| name | value |', '| --- | ---: |']
   for (let index = 0; index < 20; index += 1) lines.push(`| row ${index} | ${index} |`)

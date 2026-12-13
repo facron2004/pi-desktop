@@ -7,6 +7,7 @@ import {
   FileSearch,
   FileText,
   FolderOpen,
+  Globe,
   ImagePlus,
   Keyboard,
   ListChecks,
@@ -65,7 +66,9 @@ const NAME_ICONS: Record<string, LucideIcon> = {
   exit_plan_mode: ClipboardList,
   [ASK_USER_TOOL_NAME]: MessageCircleQuestion,
   // Drawing pictures.
-  generate_image: ImagePlus
+  generate_image: ImagePlus,
+  // A page, opened somewhere else.
+  browser: Globe
 }
 
 /** A tone's glyph, for a batch of calls that shares it. */
@@ -84,6 +87,15 @@ const TONE_ICONS: Record<ToolSummaryTone, LucideIcon> = {
 function str(value: unknown): string {
   if (value === undefined || value === null) return ''
   return typeof value === 'string' ? value : ''
+}
+
+/** A browser call wears the action: a page, a click, a key or a screenshot. */
+function browserIcon(args: unknown): LucideIcon {
+  const action = args && typeof args === 'object' ? str((args as { action?: unknown }).action) : ''
+  if (action === 'screenshot') return Camera
+  if (action === 'click' || action === 'scroll') return MousePointerClick
+  if (action === 'type' || action === 'press') return Keyboard
+  return Globe
 }
 
 /** The glyph for a `computer` call follows the action it performs. */
@@ -108,6 +120,7 @@ function computerIcon(args: unknown): LucideIcon {
  */
 export function toolIconOf(toolName: string, tone: ToolSummaryTone, args?: unknown): LucideIcon {
   if (toolName === 'computer') return computerIcon(args)
+  if (toolName === 'browser') return browserIcon(args)
   const known = NAME_ICONS[toolName]
   if (known) return known
   if (toolName.startsWith('mcp__')) return Plug

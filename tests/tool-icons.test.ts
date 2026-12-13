@@ -9,6 +9,7 @@ import {
   FileSearch,
   FileText,
   FolderOpen,
+  Globe,
   ImagePlus,
   Keyboard,
   ListChecks,
@@ -66,6 +67,16 @@ test('an unknown tool falls back to the tone glyph, not a question mark', () => 
   assert.equal(toneIconOf('command'), SquareTerminal)
   assert.equal(toneIconOf('search'), TextSearch)
   assert.equal(toneIconOf('generic'), Wrench)
+})
+
+test('a browser call draws the page or the action it performs', () => {
+  assert.equal(toolIconOf('browser', 'generic', { action: 'open' }), Globe)
+  assert.equal(toolIconOf('browser', 'generic', { action: 'snapshot' }), Globe)
+  assert.equal(toolIconOf('browser', 'generic', { action: 'click' }), MousePointerClick)
+  assert.equal(toolIconOf('browser', 'generic', { action: 'type' }), Keyboard)
+  assert.equal(toolIconOf('browser', 'generic', { action: 'press' }), Keyboard)
+  assert.equal(toolIconOf('browser', 'generic', { action: 'screenshot' }), Camera)
+  assert.equal(toolIconOf('browser', 'generic', {}), Globe)
 })
 
 test('a computer call draws the action it performs', () => {

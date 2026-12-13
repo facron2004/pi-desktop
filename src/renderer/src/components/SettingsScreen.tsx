@@ -3,6 +3,7 @@ import type { PiCliUpgradeProgress } from '@shared/types'
 import {
   Archive,
   ArrowLeft,
+  ArrowRightLeft,
   Bot,
   Brain,
   Cpu,
@@ -109,6 +110,10 @@ const StorageSettings = lazyDoor(
   () => import('./settings/StorageSettings').then((m) => ({ default: m.StorageSettings })),
   <FeatureLoading />
 )
+const DataMigrationSettings = lazyDoor(
+  () => import('./settings/DataMigrationSettings').then((m) => ({ default: m.DataMigrationSettings })),
+  <FeatureLoading />
+)
 
 export type { SettingsPage } from '../lib/settings-pages'
 
@@ -127,13 +132,14 @@ const PAGES = [
   { id: 'remote', label: SETTINGS_PAGE_LABELS.remote, Icon: Smartphone },
   { id: 'im-channels', label: SETTINGS_PAGE_LABELS['im-channels'], Icon: MessageSquare },
   { id: 'storage', label: SETTINGS_PAGE_LABELS.storage, Icon: HardDrive },
+  { id: 'migration', label: SETTINGS_PAGE_LABELS.migration, Icon: ArrowRightLeft },
   { id: 'memory', label: SETTINGS_PAGE_LABELS.memory, Icon: Brain },
   { id: 'archived', label: SETTINGS_PAGE_LABELS.archived, Icon: Archive },
   { id: 'about', label: SETTINGS_PAGE_LABELS.about, Icon: Info }
 ] as const
 
 /**
- * The nav's groups: seventeen sections are read as six groups, the way a
+ * The nav's groups: the sections are read as six groups, the way a
  * preferences window is scanned — a heading, then the rows under it.
  */
 const NAV_GROUPS: { id: string; label: string; pages: SettingsPage[] }[] = [
@@ -141,7 +147,7 @@ const NAV_GROUPS: { id: string; label: string; pages: SettingsPage[] }[] = [
   { id: 'agent', label: 'Agent', pages: ['agent', 'models', 'usage'] },
   { id: 'extensions', label: 'Extensions', pages: ['plugins', 'skills', 'mcp', 'hooks'] },
   { id: 'connections', label: 'Connections', pages: ['remote', 'im-channels'] },
-  { id: 'data', label: 'Data', pages: ['storage', 'memory', 'archived'] },
+  { id: 'data', label: 'Data', pages: ['storage', 'migration', 'memory', 'archived'] },
   { id: 'other', label: 'Other', pages: ['about'] }
 ]
 
@@ -557,6 +563,7 @@ export function SettingsScreen({
               {page === 'remote' ? <RemoteAccessSettings /> : null}
               {page === 'im-channels' ? <ImChannelSettings /> : null}
               {page === 'storage' ? <StorageSettings /> : null}
+              {page === 'migration' ? <DataMigrationSettings /> : null}
               {page === 'memory' ? <MemorySettings /> : null}
               {page === 'archived' ? <ArchivedSessionsSettings /> : null}
               {page === 'about' ? (

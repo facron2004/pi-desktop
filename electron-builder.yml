@@ -28,6 +28,11 @@ extraResources:
     to: icon-geometric.ico
   - from: build/icon-geometric.png
     to: icon-geometric.png
+  # The Pi packages this build ships (the mermaid suite and the PM toolkits).
+  # They are real folders outside the asar, because `pi install` is handed the
+  # package directory and npm needs the files on disk.
+  - from: plugins
+    to: plugins
 
 asarUnpack:
   # Pi runs as a plain Node child process, so the modules it resolves at

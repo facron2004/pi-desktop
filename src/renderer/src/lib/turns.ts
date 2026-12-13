@@ -141,6 +141,21 @@ export function noticeSlots(turn: Turn, notices: readonly NoticeItem[] = turn.no
   return slots
 }
 
+/** Check the copy control without joining the entire answer during render. */
+export function hasReplyText(turn: Turn): boolean {
+  const start = replyStartOf(turn)
+  if (start?.type === 'text') return true
+  // An image can start the reply. Text before it may be process commentary.
+  let inReply = !start
+  for (const assistant of turn.assistants) {
+    for (const block of assistant.blocks) {
+      if (block === start) inReply = true
+      if (inReply && block.type === 'text' && /\S/.test(block.text)) return true
+    }
+  }
+  return false
+}
+
 /**
  * The Markdown of a turn's spoken reply, for its copy control.
  *
