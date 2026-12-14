@@ -1,0 +1,30 @@
+{
+  "name": "pi-gmail-plugin",
+  "version": "0.1.0",
+  "displayName": "Gmail",
+  "description": "Gmail in Pi: OAuth 2.0 sign-in, search, read, send and draft mail, and label management through Google's Gmail API.",
+  "keywords": [
+    "pi-package",
+    "gmail",
+    "email",
+    "google",
+    "oauth"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "pi": {
+    "displayName": "Gmail",
+    "icon": "./icon.svg",
+    "category": "productivity",
+    "extensions": [
+      "./extensions/gmail.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}

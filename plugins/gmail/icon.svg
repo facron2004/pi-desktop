@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Gmail">
+  <rect width="64" height="64" rx="14" fill="#ffffff"/>
+  <rect x="9.5" y="17.5" width="45" height="29" rx="4" fill="#fdf2f2" stroke="#d93025" stroke-width="3"/>
+  <path d="M11 20.5 32 37l21-16.5" fill="none" stroke="#d93025" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
