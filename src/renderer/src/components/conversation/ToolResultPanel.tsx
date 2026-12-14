@@ -253,7 +253,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
 
       {content ? (
         contentLines > LOG_PAGE_LINES ? (
-          <LogOutput text={content} />
+          <LogOutput text={content} lineCount={contentLines} />
         ) : (
           <CodeSnippet code={content} language={language} wrap />
         )
@@ -261,7 +261,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
 
       {shellCommand ? (
         shellCommandLines > LOG_PAGE_LINES ? (
-          <LogOutput text={shellCommand} />
+          <LogOutput text={shellCommand} lineCount={shellCommandLines} />
         ) : (
           <CodeSnippet
             code={shellCommand}
@@ -279,7 +279,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
             <Markdown>{visibleResult}</Markdown>
           </div>
         ) : (
-          <LogOutput text={visibleResult} />
+          <LogOutput text={visibleResult} lineCount={visibleResultLines} />
         )
       ) : null}
 

@@ -319,6 +319,114 @@ describe('managed package metadata', () => {
   })
 })
 
+describe('local resources without a package entry', () => {
+  it('lists the extensions and skills Pi discovers in the agent and project folders', async () => {
+    const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), 'managed-local-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDirectory = path.join(temporaryDirectory, 'agent')
+      const workspace = path.join(temporaryDirectory, 'workspace')
+      const extensionFile = path.join(agentDirectory, 'extensions', 'local-tool.ts')
+      mkdirSync(path.dirname(extensionFile), { recursive: true })
+      writeFileSync(extensionFile, 'export default function () {}\n')
+      const folderExtension = path.join(agentDirectory, 'extensions', 'folder-tool', 'index.ts')
+      mkdirSync(path.dirname(folderExtension), { recursive: true })
+      writeFileSync(folderExtension, 'export default function () {}\n')
+      const userSkill = path.join(agentDirectory, 'skills', 'local-skill', 'SKILL.md')
+      mkdirSync(path.dirname(userSkill), { recursive: true })
+      writeFileSync(
+        userSkill,
+        ['---', 'name: local-skill', 'description: A local skill.', '---'].join('\n')
+      )
+      const projectSkill = path.join(workspace, '.pi', 'skills', 'project-skill', 'SKILL.md')
+      mkdirSync(path.dirname(projectSkill), { recursive: true })
+      writeFileSync(
+        projectSkill,
+        ['---', 'name: project-skill', 'description: A project skill.', '---'].join('\n')
+      )
+      const projectExtension = path.join(workspace, '.pi', 'extensions', 'project-tool.js')
+      mkdirSync(path.dirname(projectExtension), { recursive: true })
+      writeFileSync(projectExtension, 'export default function () {}\n')
+      // The settings arrays name what the folders already hold: one resource,
+      // one row.
+      writeFileSync(
+        path.join(agentDirectory, 'settings.json'),
+        JSON.stringify({
+          extensions: ['./extensions/local-tool.ts'],
+          skills: ['./skills/local-skill']
+        })
+      )
+      process.env.PI_CODING_AGENT_DIR = agentDirectory
+
+      const rows = await listManagedPackages({ cwd: workspace })
+      const local = rows.filter((row) => row.local)
+
+      const extension = local.filter((row) => row.name === 'local-tool')
+      assert.equal(extension.length, 1)
+      assert.equal(extension[0].kind, 'plugin')
+      assert.equal(extension[0].scope, 'user')
+      assert.equal(extension[0].path, extensionFile)
+
+      const folderTool = local.find((row) => row.name === 'folder-tool')
+      assert.equal(folderTool?.kind, 'plugin')
+      assert.equal(folderTool?.path, folderExtension)
+
+      const skill = local.find((row) => row.name === 'local-skill')
+      assert.equal(skill?.kind, 'skill')
+      assert.equal(skill?.description, 'A local skill.')
+      assert.equal(skill?.path, path.dirname(userSkill))
+
+      const project = local.find((row) => row.name === 'project-skill')
+      assert.equal(project?.scope, 'project')
+      assert.equal(project?.kind, 'skill')
+
+      const projectPlugin = local.find((row) => row.name === 'project-tool')
+      assert.equal(projectPlugin?.scope, 'project')
+      assert.equal(projectPlugin?.kind, 'plugin')
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      rmSync(temporaryDirectory, { recursive: true, force: true })
+    }
+  })
+
+  it('does not repeat a skill a registered package already declares', async () => {
+    const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), 'managed-local-covered-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDirectory = path.join(temporaryDirectory, 'agent')
+      const repository = path.join(agentDirectory, 'skills', 'demo-skills')
+      mkdirSync(path.join(repository, 'one'), { recursive: true })
+      writeFileSync(
+        path.join(repository, 'one', 'SKILL.md'),
+        ['---', 'name: one', 'description: One skill.', '---'].join('\n')
+      )
+      writeFileSync(
+        path.join(agentDirectory, 'settings.json'),
+        JSON.stringify({ packages: ['skills:github.com/acme/demo-skills'] })
+      )
+      process.env.PI_CODING_AGENT_DIR = agentDirectory
+
+      const rows = await listManagedPackages({})
+      const packageRow = rows.find((row) => row.source === 'skills:github.com/acme/demo-skills')
+      assert.equal(packageRow?.skills?.[0]?.name, 'one')
+      // The clone is the package's own folder; its skills are its skills, not
+      // separate local rows. (The real home's `.agents/skills` is outside the
+      // fixture, so only paths under it are counted.)
+      const insideFixture = (target: string | undefined): boolean => {
+        if (!target) return false
+        const relative = path.relative(agentDirectory, target)
+        return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+      }
+      assert.equal(rows.filter((row) => row.local && insideFixture(row.path)).length, 0)
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      rmSync(temporaryDirectory, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('normaliseInstalledSource', () => {
   it('canonicalises the settings spelling of an installed package', () => {
     assert.equal(normaliseInstalledSource('npm:pi-web-access'), 'npm:pi-web-access')

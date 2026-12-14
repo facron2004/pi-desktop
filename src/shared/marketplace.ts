@@ -309,6 +309,13 @@ export interface ManagedPackage {
   author?: string
   /** Absolute package directory, so the detail sheet can name where it lives. */
   path?: string
+  /**
+   * True for a resource Pi loads from a local folder (`~/.pi/agent/extensions`,
+   * a `skills/` directory, a project `.pi/…`, or a `settings` array) rather
+   * than from a `packages` declaration. There is no settings entry to toggle
+   * or remove, so the row only offers the folder itself.
+   */
+  local?: boolean
   /** The skills the package declares. */
   skills?: ManagedPackageSkill[]
   /** The extension entries the package declares (`pi.extensions`). */

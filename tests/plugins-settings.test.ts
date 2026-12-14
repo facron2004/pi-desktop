@@ -75,6 +75,21 @@ test('each page embeds the marketplace manager with one pinned filter', () => {
   assert.match(manager, /<\/>,\s*document\.body\s*\)/, 'the create portal does not target the body')
 })
 
+test('a locally discovered resource offers its folder, not settings actions', () => {
+  const manager = read('src/renderer/src/components/ResourceManager.tsx')
+  // Pi loads whatever sits in its extensions/skills folders, and none of those
+  // have a `packages` entry for the switch or the delete to rewrite.
+  assert.match(manager, /\{item\.local \? \(/, 'a local row has no branch of its own')
+  const branches = manager.split('{item.local ? (')
+  assert.equal(branches.length, 2, 'the local branch is drawn once')
+  assert.match(branches[1], /className="icon-btn marketplace-manage__open"/)
+  assert.match(branches[1], /\) : \(\s*<>\s*<Switch/, 'a local row still draws the settings switch')
+  assert.ok(
+    translate('Open the folder', 'zh-CN') !== 'Open the folder',
+    'the folder action has no Chinese reading'
+  )
+})
+
 test('creating and leaving hand the reader a next step', () => {
   const manager = read('src/renderer/src/components/ResourceManager.tsx')
   assert.match(
@@ -116,7 +131,7 @@ test('every new page is searchable and translated', () => {
   for (const intro of [
     'Enable, disable or remove installed plugins. Built-in capabilities are switched here too. New plugins are installed from the marketplace.',
     'Enable, disable or remove installed skills. New skills are installed from the marketplace.',
-    'Enable, disable or remove the MCP servers configured for Pi.'
+    'Enable, disable or remove the MCP servers configured for Pi, and check whether they connect.'
   ]) {
     assert.notEqual(translate(intro, 'zh-CN'), intro, `${intro} has no Chinese reading`)
   }

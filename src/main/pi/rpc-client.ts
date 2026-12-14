@@ -31,6 +31,7 @@ export interface PiRpcClientOptions {
 }
 
 interface Pending {
+  inlineCommandId?: string
   resolve: (value: unknown) => void
   reject: (reason: Error) => void
   timer?: NodeJS.Timeout
@@ -406,7 +407,12 @@ export class PiRpcClient extends EventEmitter {
    * Commands that can legitimately take a long time (bash, compaction) pass
    * `timeoutMs: 0` to disable the deadline.
    */
-  request<T = unknown>(request: RpcRequest, timeoutMs = 30_000, meta?: RpcOutboundMeta): Promise<T> {
+  request<T = unknown>(
+    request: RpcRequest,
+    timeoutMs = 30_000,
+    meta?: RpcOutboundMeta,
+    inlineCommandId?: string
+  ): Promise<T> {
     if (!this.child || this.closed) {
       this.trace(request, meta, false)
       return Promise.reject(new PiRpcPreSendError('pi process is not running', 'closed'))
@@ -426,6 +432,7 @@ export class PiRpcClient extends EventEmitter {
     }
     return new Promise<T>((resolve, reject) => {
       const entry: Pending = { resolve: resolve as (v: unknown) => void, reject }
+      if (request.type === 'bash' && inlineCommandId) entry.inlineCommandId = inlineCommandId
       if (timeoutMs > 0) {
         entry.timer = setTimeout(() => {
           if (!this.pending.delete(id)) return
@@ -671,6 +678,12 @@ export class PiRpcClient extends EventEmitter {
     if (record.type === 'response') {
       this.settle(record)
       return
+    }
+    // Pi echoes the wire id on each output chunk. Only the inline command
+    // row uses the renderer's id. Responses still settle by the wire id.
+    if (record.type === 'bash_execution_update' && typeof record.id === 'string') {
+      const commandId = this.pending.get(record.id)?.inlineCommandId
+      if (commandId) record.id = commandId
     }
     this.emit('event', record)
   }

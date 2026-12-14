@@ -949,6 +949,55 @@ export interface McpConfig {
   errors: string[]
 }
 
+/** A server's connection state, in Pi's own vocabulary. */
+export type McpServerState =
+  | 'connected'
+  | 'connecting'
+  | 'needs-auth'
+  | 'failed'
+  | 'disconnected'
+  | 'closed'
+  | 'disabled'
+  | 'unknown'
+
+/** One server as `pi mcp list --json` answered about it. */
+export interface McpServerStatus {
+  name: string
+  state: McpServerState
+  enabled: boolean
+  /** Which config file Pi read this entry from (`global` or `project`). */
+  source: 'user' | 'project' | 'unknown'
+  /** The project file only overrides options of this global server. */
+  override?: boolean
+  /** How many tools the server offered when it connected. */
+  toolCount: number
+  /** The first tool names, bounded; the count covers all of them. */
+  tools?: string[]
+  /** The server offers resources. */
+  resources?: boolean
+  /** Why the server is not connected; sanitized and bounded by the main process. */
+  error?: string
+}
+
+/**
+ * What one `pi mcp list` run learned.
+ *
+ * Pi exits 1 when an enabled server is not connected, so a failed check is
+ * still a reading: the report describes each server, and only `error` means
+ * the command did not answer at all.
+ */
+export interface McpStatusReport {
+  /** When the check finished (ISO 8601). */
+  checkedAt: string
+  servers: McpServerStatus[]
+  /** Configuration problems Pi reported. */
+  errors: string[]
+  /** Pi's note about the run, such as a project config ignored for lack of trust. */
+  note?: string
+  /** The check itself did not answer; the other fields are empty. */
+  error?: string
+}
+
 /**
  * The two sides of one working-tree file, for the review tab.
  *
@@ -1576,7 +1625,7 @@ export interface RemoteDialogClosed {
  * IM channels
  * ------------------------------------------------------------------ */
 
-export type ImChannelKind = 'feishu' | 'wechat'
+export type ImChannelKind = 'feishu' | 'wechat' | 'wecom'
 
 /** The conversation one channel drives. The `/new` command re-binds it. */
 export interface ImChannelBinding {
@@ -1599,23 +1648,60 @@ export interface FeishuChannelConfig {
 }
 
 /**
- * WeChat local bridge speaking the wechatbot-webhook contract. The bridge
- * POSTs received messages to our listener; replies go back through the
- * bridge's `webhook/msg/v2` API. Pi Desktop never hooks WeChat itself.
+ * A logged-in WeChat session, persisted once the QR scan confirms. The
+ * account (ilink_bot_id + bot_token) is what the adapter keeps polling and
+ * replies through; losing it only means scanning the QR code again.
+ */
+export interface WechatBotSession {
+  /** ilink_bot_id — the bot the QR login bound to this Pi. */
+  accountId: string
+  /** Bearer token for the ilink bot API. */
+  botToken: string
+  /** API base URL returned with the login confirmation. */
+  baseUrl: string
+  /** ilink_user_id of the WeChat account that scanned the QR code. */
+  userId: string
+  /** ms epoch of the login, for diagnostics only. */
+  savedAt: number
+}
+
+/**
+ * WeChat 微信智能机器人 (the iLink bot channel, as built by Tencent's
+ * openclaw-weixin package): long-poll `getUpdates` pulls messages and
+ * `sendMessage` answers them. A QR code login binds the bot, so no bridge
+ * process and no public URL are needed — the same shape as the Feishu and
+ * WeCom channels.
  */
 export interface WechatChannelConfig {
-  /** Base URL of the running bridge, e.g. `http://127.0.0.1:3001`. */
-  bridgeUrl: string
-  /** The bridge's personal token (query parameter). */
-  bridgeToken: string
-  /** Local port our receive listener binds. */
-  listenPort: number
-  /** Token the bridge must present when POSTing to our listener. */
-  receiveToken: string
-  /** Explicit reply target (contact or group name). Empty tracks the last sender. */
-  sendTo: string
-  /** The reply target is a group chat. */
-  sendToIsRoom: boolean
+  /** Present once the QR login confirmed; cleared by 退出登录 in settings. */
+  session?: WechatBotSession
+  /** ilink user ids allowed to talk to the bot; empty receives every sender. */
+  allowedChatIds: string[]
+}
+
+/** Login progress of the WeChat bot channel, shown on the settings page. */
+export interface WechatLoginStatus {
+  /** offline = no session yet, scanning = QR being shown, verify = code needed, online = bound. */
+  login: 'offline' | 'scanning' | 'verify' | 'online'
+  /** QR payload URL to encode and show while `login` is `scanning`. */
+  qrDataUrl?: string
+  /** ilink_user_id of the bound WeChat account once logged in. */
+  userId?: string
+}
+
+/**
+ * WeCom 智能机器人 (AI Bot) in long-connection mode: a WebSocket to WeCom's
+ * open endpoint with the bot's id and secret, so no public URL is needed —
+ * the same shape as the Feishu channel. Created in 企业微信 工作台 →
+ * 机器人 → 手动创建 → API 模式 → 长连接.
+ */
+export interface WecomChannelConfig {
+  /** Bot ID of the AI Bot. */
+  botId: string
+  /** Secret of the AI Bot. */
+  botSecret: string
+  /** Chat allowlist (group chatid or single-chat userid); empty receives every chat the bot is in. */
+  allowedChatIds: string[]
 }
 
 export interface ImChannelConfig {
@@ -1625,6 +1711,7 @@ export interface ImChannelConfig {
   binding: ImChannelBinding
   feishu?: FeishuChannelConfig
   wechat?: WechatChannelConfig
+  wecom?: WecomChannelConfig
 }
 
 /** Settings-page view of a channel. Secrets are masked, never returned. */
@@ -1643,16 +1730,13 @@ export interface ImChannelStatus {
     appSecretSet: boolean
     allowedChatIds: string[]
   }
-  wechat?: {
-    bridgeUrl: string
-    listenPort: number
-    receiveTokenSet: boolean
-    /** The URL the bridge must POST received messages to. */
-    callbackUrl: string
-    sendTo: string
-    sendToIsRoom: boolean
-    /** Last `/healthz` answer; `null` before the first check. */
-    bridgeHealthy: boolean | null
+  wechat?: WechatLoginStatus & {
+    allowedChatIds: string[]
+  }
+  wecom?: {
+    botId: string
+    botSecretSet: boolean
+    allowedChatIds: string[]
   }
 }
 
@@ -1915,14 +1999,19 @@ export interface PiDesktopBridge {
     /** Channel list with secrets masked. */
     status(): Promise<ImChannelStatus[]>
     /**
-     * Create or update one channel. An empty `appSecret` / `bridgeToken` /
-     * `receiveToken` keeps the stored one, so the settings page never
-     * needs a secret back for an unchanged credential.
+     * Create or update one channel. An empty `appSecret` / `botSecret` keeps
+     * the stored one, so the settings page never needs a secret back for an
+     * unchanged credential. The WeChat session is never sent: it belongs to
+     * the adapter's QR login.
      */
     save(config: ImChannelConfig): Promise<ImChannelStatus[]>
     remove(id: string): Promise<ImChannelStatus[]>
     /** Round-trip a test message through the channel's own transport. */
     test(id: string): Promise<ImChannelTestResult>
+    /** Hand the phone's verification code to a waiting WeChat QR login. */
+    wechatLoginCode(id: string, code: string): Promise<ImChannelStatus[]>
+    /** Drop the stored WeChat session; the channel restarts into the QR flow. */
+    wechatLogout(id: string): Promise<ImChannelStatus[]>
     /** Fires after any channel config or connection-state change. */
     onChanged(handler: (channels: ImChannelStatus[]) => void): () => void
   }
@@ -2058,6 +2147,8 @@ export interface PiDesktopBridge {
     read(): Promise<McpConfig>
     setEnabled(name: string, enabled: boolean): Promise<MarketplaceActionResult>
     remove(name: string): Promise<MarketplaceActionResult>
+    /** Connect to every enabled server once and report what Pi saw. */
+    checkStatus(): Promise<McpStatusReport>
   }
   hooks: {
     /** The commands this installation runs on Pi events. */

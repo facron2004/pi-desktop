@@ -5702,6 +5702,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         fullOutputPath?: string
         fullOutputError?: string
       }>(key, 'bash', { command: trimmed, id, excludeFromContext }, 600_000, 'inline-bash')
+      // The last chunks may still be waiting for a paint. Apply them before
+      // the authoritative reply replaces the output, including on failure.
+      drainPending(owner)
       update((state) => {
         const bashOnly = startedBashRun && !state.run.settled && !state.run.runId
         return {
@@ -5740,6 +5743,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       if (gitBelongsToView(ownGet, get, threadKey(owner))) void get().refreshGit({ counts: false })
       return result?.cancelled !== true
     } catch (error) {
+      drainPending(owner)
       const message = messageOf(error)
       update((state) => {
         const bashOnly = startedBashRun && !state.run.settled && !state.run.runId
@@ -6372,12 +6376,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           (!sideThread?.piState ? state.thinkingLevels : []))
       : state.thinkingLevels
     if (levels.length === 0) {
-      get().showToast(
-        piState
-          ? 'This model has no reasoning levels'
-          : 'Reasoning effort can be changed once the conversation starts.',
-        'warning'
-      )
+      // An empty list is a missing reading, not a verdict about the model: Pi
+      // has not reported its levels for this conversation yet, and `piState`
+      // existing is no evidence that it did — the picker paints the model it
+      // was clicked with before Pi hears the pick. A model that cannot reason
+      // comes back as `off` (the catalogue's own answer for it), so a list with
+      // nothing in it must not be read as "this model has no levels".
+      get().showToast('Reasoning effort can be changed once the conversation starts.', 'warning')
       return
     }
     const language = state.settings.language ?? 'en'

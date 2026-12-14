@@ -1,4 +1,4 @@
-import type { BashItem, ThreadItem, ToolItem } from './thread'
+import { previousThreadSnapshot, type BashItem, type ThreadItem, type ToolItem } from './thread'
 import { commandSummary } from './tools'
 
 /**
@@ -67,6 +67,8 @@ export interface TaskRecord {
   exitCode?: number
   /** The newest partial output of a running command. */
   progress?: string
+  /** Only inline command deltas carry an incrementally maintained line count. */
+  outputLines?: number
   /** The recorded output of a finished command. */
   result?: string
   resultTruncated?: boolean
@@ -130,7 +132,11 @@ export function fnv1a(text: string): string {
 
 /** The key an inline command is known by inside its conversation. */
 export function inlineTaskKey(timestamp: number, command: string, occurrence: number): string {
-  return `you:${timestamp}:${fnv1a(command)}${occurrence > 0 ? `#${occurrence}` : ''}`
+  return occurrenceKey(`you:${timestamp}:${fnv1a(command)}`, occurrence)
+}
+
+function occurrenceKey(base: string, occurrence: number): string {
+  return occurrence > 0 ? `${base}#${occurrence}` : base
 }
 
 function commandOf(item: ToolItem | BashItem): string {
@@ -174,7 +180,7 @@ function readToolRecord(
   item: ToolItem,
   ctx: TaskThreadContext
 ): TaskRecord | undefined {
-  if (item.toolName !== 'bash' && item.toolName !== 'powershell') return undefined
+  if (!isCommand(item)) return undefined
   if (item.status === 'proposed') return undefined
   const command = commandOf(item)
   if (!command.trim()) return undefined
@@ -208,7 +214,7 @@ function readToolRecord(
 function readInlineRecord(
   item: BashItem,
   ctx: TaskThreadContext,
-  occurrence: number
+  taskKey: string
 ): TaskRecord | undefined {
   const command = item.command
   if (!command.trim()) return undefined
@@ -217,7 +223,7 @@ function readInlineRecord(
   const finished = state !== 'running'
   const startedAt = item.startedAt ?? item.timestamp
   return {
-    target: { sessionKey: ctx.sessionKey, taskKey: inlineTaskKey(item.timestamp, command, occurrence) },
+    target: { sessionKey: ctx.sessionKey, taskKey },
     source: 'you',
     toolName: 'bash',
     itemId: item.id,
@@ -229,6 +235,7 @@ function readInlineRecord(
     durationMs,
     exitCode: item.exitCode,
     progress: finished ? undefined : item.output,
+    outputLines: item.outputLines,
     result: item.output,
     sessionOnly: item.excludeFromContext === true,
     truncated: item.truncated,
@@ -240,6 +247,55 @@ function readInlineRecord(
 }
 
 const recordCache = new WeakMap<readonly ThreadItem[], Map<string, TaskRecord[]>>()
+
+function isCommand(item: ThreadItem | undefined): item is BashItem | (ToolItem & { toolName: TaskRecord['toolName'] }) {
+  return item?.kind === 'bash' ||
+    (item?.kind === 'tool' && (item.toolName === 'bash' || item.toolName === 'powershell'))
+}
+
+function updateCommands(items: readonly ThreadItem[], key: string, ctx: TaskThreadContext): TaskRecord[] | undefined {
+  const previous = previousThreadSnapshot(items)
+  if (!previous) return undefined
+  const { base, firstChangedIndex } = previous
+  const records = recordCache.get(base)?.get(key)
+  if (!records) return undefined
+  const end = Math.max(base.length, items.length)
+  // Walk the changed suffix backwards: the record order is the thread order.
+  // A change in membership needs a fresh projection, including occurrence
+  // numbers for identical inline commands. Output alone keeps those keys.
+  let row = records.length - 1
+  let updated: TaskRecord[] | undefined
+  for (let i = end - 1; i >= firstChangedIndex; i--) {
+    const before = base[i]
+    const after = items[i]
+    if (!isCommand(before)) {
+      if (before !== after && isCommand(after)) return undefined
+      continue
+    }
+    if ((before.kind === 'tool' && before.status === 'proposed') || !commandOf(before).trim()) {
+      if (before !== after) return undefined
+      continue
+    }
+    if (before === after) {
+      row--
+      continue
+    }
+    if (!after || before.kind !== after.kind || before.id !== after.id || records[row]?.itemId !== before.id) {
+      return undefined
+    }
+    let record: TaskRecord | undefined
+    if (before.kind === 'bash' && after.kind === 'bash') {
+      if (before.timestamp !== after.timestamp || before.command !== after.command) return undefined
+      record = readInlineRecord(after, ctx, records[row].target.taskKey)
+    } else if (after.kind === 'tool') {
+      record = readToolRecord(after, ctx)
+    }
+    if (!record) return undefined
+    updated ??= records.slice()
+    updated[row--] = record
+  }
+  return updated ?? records
+}
 
 function contextKey(ctx: TaskThreadContext): string {
   return `${ctx.sessionKey}\u0000${ctx.settled ? '1' : '0'}\u0000${ctx.runId ?? ''}\u0000${ctx.outcome ?? ''}`
@@ -264,6 +320,11 @@ export function taskRecordsOfThread(
   const key = contextKey(ctx)
   const cached = byContext.get(key)
   if (cached) return cached
+  const previous = updateCommands(items, key, ctx)
+  if (previous) {
+    byContext.set(key, previous)
+    return previous
+  }
 
   const records: TaskRecord[] = []
   // Two identical inline commands in one conversation are two tasks: the moment
@@ -279,7 +340,7 @@ export function taskRecordsOfThread(
     const base = inlineTaskKey(item.timestamp, item.command, 0)
     const occurrence = inlineOccurrences.get(base) ?? 0
     inlineOccurrences.set(base, occurrence + 1)
-    const record = readInlineRecord(item, ctx, occurrence)
+    const record = readInlineRecord(item, ctx, occurrenceKey(base, occurrence))
     if (record) records.push(record)
   }
   byContext.set(key, records)
@@ -293,10 +354,30 @@ export function liveTasks(records: readonly TaskRecord[]): TaskRecord[] {
 
 /** The newest finished commands that were once live on screen. */
 export function recentTasks(records: readonly TaskRecord[], limit = TASK_RECENT_LIMIT): TaskRecord[] {
-  return records
-    .filter((record) => record.state !== 'running' && record.qualified)
-    .sort((left, right) => (right.finishedAt ?? 0) - (left.finishedAt ?? 0))
-    .slice(0, limit)
+  if (!Number.isInteger(limit) || limit < 0 || limit > 16) {
+    return records
+      .filter((record) => record.state !== 'running' && record.qualified)
+      .sort((left, right) => (right.finishedAt ?? 0) - (left.finishedAt ?? 0))
+      .slice(0, limit)
+  }
+  if (!limit) return []
+  // The rail normally keeps three rows. Walk backwards so most earlier
+  // commands fall below the cutoff, even when a long command finished late.
+  const recent: TaskRecord[] = []
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i]
+    if (record.state === 'running' || !record.qualified) continue
+    const finished = record.finishedAt ?? 0
+    if (recent.length === limit && finished < (recent[limit - 1].finishedAt ?? 0)) continue
+    // Earlier input wins equal timestamps, matching a stable descending sort.
+    let at = Math.min(recent.length, limit - 1)
+    while (at && (recent[at - 1].finishedAt ?? 0) <= finished) {
+      recent[at] = recent[at - 1]
+      at--
+    }
+    recent[at] = record
+  }
+  return recent
 }
 
 /** The rows a rail drawn at `now` shows as live. */
@@ -318,6 +399,20 @@ export function findTaskRecord(
   return records.find((record) => record.target.taskKey === target.taskKey)
 }
 
+interface LoadedThread {
+  items: readonly ThreadItem[]
+  run?: Omit<TaskThreadContext, 'sessionKey'>
+}
+
+function recordsForLoadedThread(key: string, thread: LoadedThread): TaskRecord[] {
+  return taskRecordsOfThread(thread.items, {
+    sessionKey: key,
+    settled: thread.run?.settled,
+    runId: thread.run?.runId,
+    outcome: thread.run?.outcome
+  })
+}
+
 /**
  * The live commands of the other loaded conversations.
  *
@@ -327,7 +422,7 @@ export function findTaskRecord(
  * cross-restart index is another project.
  */
 export function tasksAcrossThreads(
-  threads: Record<string, { items: readonly ThreadItem[]; run?: { settled?: boolean; runId?: string; outcome?: 'completed' | 'aborted' | 'failed' } }>,
+  threads: Record<string, LoadedThread>,
   options: {
     currentKey: string
     nameOf?: (key: string) => string
@@ -337,22 +432,33 @@ export function tasksAcrossThreads(
   }
 ): TaskRecord[] {
   const limit = options.limit ?? TASK_ELSEWHERE_LIMIT
-  return taskRecordsAcrossThreads(threads, {
-    nameOf: options.nameOf,
-    exclude: (key) => key === options.currentKey || Boolean(options.exclude?.(key))
+  if (limit === 0) return []
+  const live: TaskRecord[] = []
+  for (const [key, thread] of Object.entries(threads)) {
+    // A settled run projects unfinished calls as unrecorded, never running.
+    if (!thread || thread.run?.settled || key === options.currentKey || isSideSessionKey(key) || options.exclude?.(key)) continue
+    for (const record of recordsForLoadedThread(key, thread)) {
+      if (record.state === 'running') live.push(record)
+    }
+  }
+  // Resolving a title can search the session library and walk a transcript.
+  // Only the visible rows need names, and two may share one conversation.
+  const names = new Map<string, string>()
+  live.sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0))
+  return live.slice(0, limit).map(record => {
+    const key = record.target.sessionKey
+    const sessionName = names.get(key) ?? options.nameOf?.(key) ?? ''
+    names.set(key, sessionName)
+    return { ...record, sessionName }
   })
-    .filter((record) => record.state === 'running')
-    .sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0))
-    .slice(0, limit)
 }
 
 /**
- * Every command of every loaded conversation, each carrying its conversation's
- * name. The page's "Loaded conversations" scope reads this; the rail filters it
- * to live work.
+ * Every command of every loaded conversation. Without a title resolver retain
+ * the original records so the page can name only the rows it displays.
  */
 export function taskRecordsAcrossThreads(
-  threads: Record<string, { items: readonly ThreadItem[]; run?: { settled?: boolean; runId?: string; outcome?: 'completed' | 'aborted' | 'failed' } }>,
+  threads: Record<string, LoadedThread>,
   options: {
     nameOf?: (key: string) => string
     exclude?: (key: string) => boolean
@@ -363,15 +469,11 @@ export function taskRecordsAcrossThreads(
     if (!thread) continue
     if (options.exclude?.(key)) continue
     if (isSideSessionKey(key)) continue
-    const run = thread.run
-    const name = options.nameOf?.(key) ?? ''
-    for (const record of taskRecordsOfThread(thread.items, {
-      sessionKey: key,
-      settled: run?.settled,
-      runId: run?.runId,
-      outcome: run?.outcome
-    })) {
-      rows.push({ ...record, sessionName: name })
+    const records = recordsForLoadedThread(key, thread)
+    if (!records.length) continue
+    const name = options.nameOf?.(key)
+    for (const record of records) {
+      rows.push(name === undefined ? record : { ...record, sessionName: name })
     }
   }
   return rows
@@ -384,8 +486,38 @@ export function isSideSessionKey(key: string): boolean {
 
 /** The page's index: every command, newest first, bounded. */
 export function taskIndex(records: readonly TaskRecord[], limit = TASK_INDEX_LIMIT): TaskRecord[] {
-  return records
-    .slice()
-    .sort((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0))
-    .slice(0, limit)
+  const newest = (left: TaskRecord, right: TaskRecord) => (right.startedAt ?? 0) - (left.startedAt ?? 0)
+  if (!Number.isInteger(limit) || limit < 0 || records.length <= limit * 2) {
+    return records.slice().sort(newest).slice(0, limit)
+  }
+  if (!limit) return []
+  // A single transcript often already runs oldest to newest. If the cutoff
+  // splits a tie, keep the first members of the tie, not the last ones.
+  let i = 1
+  while (i < records.length && (records[i - 1].startedAt ?? 0) <= (records[i].startedAt ?? 0)) i++
+  if (i === records.length) {
+    const start = records.length - limit
+    const time = records[start].startedAt ?? 0
+    let first = start
+    while (first > 0 && (records[first - 1].startedAt ?? 0) === time) first--
+    const page = records.slice(start)
+    for (let offset = 0; first < start && offset < limit && (page[offset].startedAt ?? 0) === time; offset++) {
+      page[offset] = records[first + offset]
+    }
+    return page.sort(newest)
+  }
+  // Keep at most two pages of candidates. Stable sorting each batch keeps
+  // earlier records ahead of later ties, including ties at the cutoff.
+  const candidates: TaskRecord[] = []
+  let cutoff: number | undefined
+  for (const record of records) {
+    if (cutoff !== undefined && (record.startedAt ?? 0) <= cutoff) continue
+    candidates.push(record)
+    if (candidates.length === limit * 2) {
+      candidates.sort(newest)
+      candidates.length = limit
+      cutoff = candidates[limit - 1].startedAt ?? 0
+    }
+  }
+  return candidates.sort(newest).slice(0, limit)
 }

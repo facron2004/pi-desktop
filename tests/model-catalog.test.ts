@@ -67,6 +67,35 @@ test('a custom provider uses its own thinkingLevelMap', async () => {
   )
 })
 
+test('a map that leaves one level reachable offers exactly that level', async () => {
+  // The reported model: reasoning is on, but every level except `high` is mapped
+  // to null, so the model offers one level and the picker has to draw a point
+  // rather than an empty card.
+  writeModels({
+    magpie: {
+      models: [
+        {
+          id: 'workbuddy/hy4flash-free',
+          reasoning: true,
+          thinkingLevelMap: {
+            off: null,
+            minimal: null,
+            low: null,
+            medium: null,
+            high: 'high',
+            xhigh: null,
+            max: null
+          }
+        }
+      ]
+    }
+  })
+  assert.deepEqual(
+    await getModelThinkingLevels('magpie', 'workbuddy/hy4flash-free', { builtinDirectory, modelsFile }),
+    ['high']
+  )
+})
+
 test('a built-in provider falls back to the bundled catalog', async () => {
   writeModels({})
   assert.deepEqual(

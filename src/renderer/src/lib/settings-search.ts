@@ -65,6 +65,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // MCP
   { page: 'mcp', label: 'MCP servers', keywords: ['mcp', 'server', 'servers', 'tools', 'MCP 服务器', '服务器', '工具'] },
   { page: 'mcp', label: 'Refresh', keywords: ['refresh', 'reload', 'refresh mcp', '刷新', '重新读取'] },
+  { page: 'mcp', label: 'Check status', keywords: ['status', 'connection', 'check', 'connected', '状态', '连接', '检查'] },
   // Hooks
   { page: 'hooks', label: 'Configured hooks', keywords: ['hook', 'hooks', 'event', 'command', 'shell', 'script', '钩子', '事件', '命令', '脚本'] },
   { page: 'hooks', label: 'Add hook', keywords: ['add', 'new', 'hook', 'event', 'command', '添加', '新建', '钩子', '事件', '命令'] },
@@ -111,14 +112,23 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'remote', label: 'Paired phones', keywords: ['phones', 'paired', 'devices', '设备', '手机'] },
   { page: 'remote', label: 'Remove paired phone', keywords: ['revoke', 'remove', '解除', '移除'] },
   // IM channels
+  { page: 'im-channels', label: 'Create IM Bot', keywords: ['create', 'add', 'bot', 'feishu', 'wechat', 'wecom', '创建', '添加', '机器人', '飞书', '微信', '企业微信'] },
   { page: 'im-channels', label: 'Add Feishu channel', keywords: ['feishu', 'lark', 'bot', '飞书', '机器人'] },
-  { page: 'im-channels', label: 'Add WeChat channel', keywords: ['wechat', 'webhook', '微信'] },
+  { page: 'im-channels', label: 'Add WeChat channel', keywords: ['wechat', 'bot', 'login', '微信', '机器人'] },
+  { page: 'im-channels', label: 'Add WeCom channel', keywords: ['wecom', '企业微信', '企微', '机器人'] },
+  // The scan is the WeChat row: a Chinese reader searching 扫码 means the login,
+  // so it ranks before the section title that shares the word.
+  { page: 'im-channels', label: 'WeChat login', keywords: ['wechat', 'qr', 'scan', 'login', 'bind', '微信', '扫码', '登录', '绑定'] },
+  { page: 'im-channels', label: 'Binding', keywords: ['bind', 'qr', 'scan', '绑定', '扫码'] },
+  { page: 'im-channels', label: 'Scan the QR code to bind the bot', keywords: ['wechat', 'qr', 'scan', '微信', '扫码', '绑定'] },
+  { page: 'im-channels', label: 'Working directory', keywords: ['project', 'folder', 'workspace', '项目', '工作目录', '目录'] },
+  { page: 'im-channels', label: 'Driving conversation', keywords: ['conversation', 'session', '对话', '会话', '绑定'] },
   { page: 'im-channels', label: 'Enable channel', keywords: ['enable', 'toggle', 'switch', 'channel', '启用', '开关', '通道'] },
-  { page: 'im-channels', label: 'Bridge URL', keywords: ['url', 'bridge', 'webhook', '地址', '桥接'] },
-  { page: 'im-channels', label: 'Bridge personal token', keywords: ['token', 'secret', 'personal token', '密钥', '令牌'] },
-  { page: 'im-channels', label: 'Listen port', keywords: ['port', 'listen', 'webhook', 'wechat', '端口', '监听', '微信'] },
-  { page: 'im-channels', label: 'Receive token', keywords: ['receive', 'token', 'secret', 'webhook', 'wechat', '接收', '令牌', '微信'] },
+  { page: 'im-channels', label: 'Enable bot', keywords: ['enable', 'toggle', 'switch', 'bot', '启用', '开关', '机器人'] },
+  { page: 'im-channels', label: 'Refresh QR code', keywords: ['refresh', 'qr', 'wechat', '二维码', '刷新', '微信'] },
+  { page: 'im-channels', label: 'Enter the verification code WeChat asked for on your phone.', keywords: ['wechat', 'verify', 'code', 'phone', '微信', '验证码', '手机'] },
   { page: 'im-channels', label: 'Allowed chat IDs (optional, one per line)', keywords: ['chat id', 'allowed', '群', '会话', '允许'] },
+  { page: 'im-channels', label: 'Delete bot', keywords: ['remove', 'delete', 'remove channel', '移除', '删除'] },
   { page: 'im-channels', label: 'Remove channel', keywords: ['remove', 'delete', '移除', '删除'] },
   // Storage and data
   { page: 'storage', label: 'Disk usage', keywords: ['disk', 'storage', 'space', 'size', 'data folder', '磁盘', '存储', '空间', '占用', '大小', '数据目录'] },

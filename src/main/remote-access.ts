@@ -981,6 +981,9 @@ export class RemoteAccessService {
   }
 
   private readonly onRuntimeEvent = (payload: { ownerId: string; event: PiEvent }): void => {
+    // With no stream, only dialog creation and cleanup survive until reconnect.
+    if (this.streams.size === 0 && payload.event.type !== 'extension_ui_request' &&
+        payload.event.type !== 'agent_settled') return
     if (isSideSessionKey(payload.ownerId) || this.options.supervisor.sessionInfo?.(payload.ownerId)?.role === 'side') {
       return
     }

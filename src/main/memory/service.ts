@@ -108,7 +108,10 @@ export class MemoryService extends EventEmitter {
   private handleRuntimeEvent = (payload: RuntimeEvent): void => {
     if (this.disposed) return
     const { ownerId, event } = payload
-    if (isSideSessionKey(ownerId) || this.supervisor?.sessionInfo?.(ownerId)?.role === 'side') return
+    if (event.type !== 'agent_start' && event.type !== 'agent_settled') return
+    if (isSideSessionKey(ownerId)) return
+    const info = this.supervisor?.sessionInfo?.(ownerId)
+    if (info?.role === 'side') return
     // A new turn means the settled transcript is no longer final. Cancel the
     // idle timer; the next settle schedules a fresh pass.
     if (event.type === 'agent_start') {
@@ -122,11 +125,9 @@ export class MemoryService extends EventEmitter {
       this.cancelScheduled(ownerId)
       return
     }
-    if (event.type !== 'agent_settled') return
     if (event.aborted === true) return
     if (this.getSettings().memoryGeneration === false) return
     if (!ownerId || ownerId.startsWith('draft:')) return
-    const info = this.supervisor?.sessionInfo(ownerId)
     if (this.getSettings().memorySkipExternalContext !== false && info?.externalContext) {
       // The chat is deliberately out of scope. Record the revision so a later
       // restart does not reconsider it.

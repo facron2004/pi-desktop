@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Bot,
   ChevronRight,
+  FolderOpen,
   Loader2,
   Package,
   Plus,
@@ -16,15 +17,29 @@ import {
   X
 } from 'lucide-react'
 import type { ManagedPackage, MarketplaceActionResult } from '@shared/marketplace'
-import type { McpConfig } from '@shared/types'
+import type { McpConfig, McpStatusReport } from '@shared/types'
 import {
   managedKindLabel,
   managedPackageMeta,
   managedPackageSummary,
   managedScopeLabel,
   mcpCapabilitySummary,
-  mcpServerSummary
+  mcpServerSummary,
+  mcpToolCountLabel
 } from '../lib/managed-resources'
+import {
+  forgetMcpServerStatus,
+  mcpSignalOf,
+  mcpStateLabel,
+  mcpStatusForServer,
+  readCachedMcpStatus,
+  readCachedMcpStatusError,
+  rememberMcpStatus,
+  rememberMcpStatusError,
+  subscribeMcpStatus,
+  takeMcpStatusAutoCheck
+} from '../lib/mcp-status'
+import { formatClock } from '../lib/format'
 import { ResourceDetails, type ResourceDetailTarget } from './ResourceDetails'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
@@ -32,6 +47,7 @@ import { errorText } from '../lib/ipc-error'
 import { subagentCalls } from '../lib/subagents'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
+import { StatusSignal } from './StatusSignal'
 import { Switch } from './Switch'
 // The manager is drawn on two surfaces now — the marketplace's Manage view and
 // the settings page — and a page that is not the marketplace must still carry
@@ -613,6 +629,73 @@ export function ResourceManager({
     void load()
   }, [load])
 
+  // The connection check. It is a one-shot `pi mcp list`, so it is asked for
+  // once per project per app run (the first time the MCP section is shown)
+  // and again only when the reader presses the button.
+  const statusProjectKey = settings.activeWorkspaceId ?? ''
+  const [statusReport, setStatusReport] = useState<McpStatusReport | null>(() =>
+    readCachedMcpStatus(settings.activeWorkspaceId ?? '')
+  )
+  const [statusBusy, setStatusBusy] = useState(false)
+  const [statusError, setStatusError] = useState(
+    () => readCachedMcpStatusError(settings.activeWorkspaceId ?? '') ?? ''
+  )
+  const statusSeqRef = useRef(0)
+
+  useEffect(() => {
+    // The project on screen owns the reading; a switch must not paint the
+    // previous project's servers as this one's status.
+    statusSeqRef.current += 1
+    setStatusReport(readCachedMcpStatus(statusProjectKey))
+    setStatusError(readCachedMcpStatusError(statusProjectKey) ?? '')
+    setStatusBusy(false)
+  }, [statusProjectKey])
+
+  useEffect(
+    () =>
+      subscribeMcpStatus(statusProjectKey, () => {
+        // The check can finish while this page is closed; a remount learns the
+        // reading here, and an unmounted page still keeps it in the cache.
+        setStatusReport(readCachedMcpStatus(statusProjectKey))
+        setStatusError(readCachedMcpStatusError(statusProjectKey) ?? '')
+      }),
+    [statusProjectKey]
+  )
+
+  const checkStatus = useCallback(async (): Promise<void> => {
+    const checkStatusFn = window.pi?.mcp?.checkStatus
+    if (typeof checkStatusFn !== 'function') {
+      rememberMcpStatusError(
+        statusProjectKey,
+        t('The MCP configuration is not available in this build.')
+      )
+      return
+    }
+    const projectKey = statusProjectKey
+    const seq = ++statusSeqRef.current
+    setStatusBusy(true)
+    try {
+      const report = await checkStatusFn()
+      // Cache before asking whether this component is still mounted: the
+      // reader may have left the page while the check ran, and the reading
+      // belongs to the project, not to the component that asked for it. A
+      // check that did not answer is an error beside the last good reading,
+      // never a replacement for it.
+      if (report.error) rememberMcpStatusError(projectKey, report.error)
+      else rememberMcpStatus(projectKey, report)
+    } catch (cause) {
+      rememberMcpStatusError(projectKey, messageOf(cause))
+    } finally {
+      if (mountedRef.current && seq === statusSeqRef.current) setStatusBusy(false)
+    }
+  }, [statusProjectKey, t])
+
+  useEffect(() => {
+    if (filter !== 'mcp' || !mcpConfig || mcpConfig.servers.length === 0) return
+    if (!takeMcpStatusAutoCheck(statusProjectKey)) return
+    void checkStatus()
+  }, [filter, mcpConfig, statusProjectKey, checkStatus])
+
   const clearRowError = (key: string) => {
     setRowErrors((prev) => {
       if (!(key in prev)) return prev
@@ -673,6 +756,9 @@ export function ResourceManager({
               }
             : prev
         )
+        // The reading described the server as it was configured a moment ago;
+        // until the next check it says nothing about the new arrangement.
+        forgetMcpServerStatus(statusProjectKey, server.name)
       } else {
         putRowError(key, failureText(result, t('Could not update the MCP server.')))
       }
@@ -728,6 +814,21 @@ export function ResourceManager({
     }
   }
 
+  // A locally discovered extension or skill is a file on disk, not a settings
+  // entry: there is nothing here to toggle or remove, so its row offers the
+  // folder it lives in instead.
+  const openLocalResource = (item: ManagedPackage) => {
+    const target = item.path ?? item.source
+    void window.pi.shell
+      .openPath(target)
+      .then((failure) => {
+        if (failure) showToast(`${t('Could not open the package folder')}: ${failure}`, 'error')
+      })
+      .catch((cause: unknown) => {
+        showToast(`${t('Could not open the package folder')}: ${messageOf(cause)}`, 'error')
+      })
+  }
+
   const confirmRemove = () => {
     const target = removeTarget
     setRemoveTarget(null)
@@ -743,8 +844,9 @@ export function ResourceManager({
   const finishCreate = (path?: string) => {
     setCreateOpen(false)
     if (path) {
-      // A scaffold is not a package entry, so the list will never show it —
-      // the toast's Open action is the only way back to the file it wrote.
+      // A scaffold is a local resource, not a package entry: the refreshed
+      // list finds it by scanning Pi's folders, and the toast's Open action
+      // goes straight to the file that was just written.
       showToast(`${t('Created')}: ${path}`, 'info', undefined, path, 'Open the created file')
     } else {
       showToast(`${t('Install complete')}. ${t('Restart Pi Desktop to load it.')}`)
@@ -753,6 +855,10 @@ export function ResourceManager({
   }
 
   const servers = mcpConfig?.servers ?? []
+  const language = settings.language ?? 'en'
+  const checkedClock = statusReport
+    ? formatClock(Date.parse(statusReport.checkedAt), undefined, language)
+    : ''
   const pluginPackages = useMemo(
     () => packages.filter((item) => item.kind !== 'skill'),
     [packages]
@@ -948,24 +1054,38 @@ export function ResourceManager({
                         <ChevronRight size={14} className="resource-row__chevron" aria-hidden="true" />
                       </button>
                       <div className="settings-card__actions">
-                        <Switch
-                          checked={item.enabled}
-                          onChange={(value) => void changePackage(item, value)}
-                          label={`${item.name}: ${updating ? t('Updating…') : item.enabled ? t('enabled') : t('disabled')}`}
-                          disabled={busyKey !== null}
-                          busy={updating}
-                        />
-                        <button
-                          type="button"
-                          className="icon-btn marketplace-manage__delete"
-                          title={t(removing ? 'Removing…' : 'Remove')}
-                          aria-label={t(removing ? 'Removing…' : 'Remove')}
-                          aria-busy={removing || undefined}
-                          disabled={busyKey !== null}
-                          onClick={() => setRemoveTarget({ kind: 'package', item })}
-                        >
-                          {removing ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
-                        </button>
+                        {item.local ? (
+                          <button
+                            type="button"
+                            className="icon-btn marketplace-manage__open"
+                            title={t('Open the folder')}
+                            aria-label={`${t('Open the folder')}: ${item.name}`}
+                            onClick={() => openLocalResource(item)}
+                          >
+                            <FolderOpen size={13} aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <>
+                            <Switch
+                              checked={item.enabled}
+                              onChange={(value) => void changePackage(item, value)}
+                              label={`${item.name}: ${updating ? t('Updating…') : item.enabled ? t('enabled') : t('disabled')}`}
+                              disabled={busyKey !== null}
+                              busy={updating}
+                            />
+                            <button
+                              type="button"
+                              className="icon-btn marketplace-manage__delete"
+                              title={t(removing ? 'Removing…' : 'Remove')}
+                              aria-label={t(removing ? 'Removing…' : 'Remove')}
+                              aria-busy={removing || undefined}
+                              disabled={busyKey !== null}
+                              onClick={() => setRemoveTarget({ kind: 'package', item })}
+                            >
+                              {removing ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   )
@@ -990,12 +1110,59 @@ export function ResourceManager({
               <span>{mcpConfig.errors.map((message) => shortOutput(t(message), 240)).join(' · ')}</span>
             </div>
           ) : null}
+          {filter === 'mcp' && statusError ? (
+            <div className="marketplace-banner" role="alert">
+              <AlertTriangle size={14} />
+              <span>{shortOutput(t(statusError), 260)}</span>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => void checkStatus()}
+                disabled={statusBusy}
+              >
+                {t(statusBusy ? 'Checking…' : 'Retry')}
+              </button>
+            </div>
+          ) : null}
+          {filter === 'mcp' && statusReport?.errors.length ? (
+            <div className="marketplace-banner" role="alert">
+              <AlertTriangle size={14} />
+              <span>
+                {statusReport.errors.map((message) => shortOutput(t(message), 240)).join(' · ')}
+              </span>
+            </div>
+          ) : null}
+          {filter === 'mcp' && statusReport?.note ? (
+            <div className="marketplace-banner" role="status">
+              <AlertTriangle size={14} />
+              <span>{shortOutput(t(statusReport.note), 260)}</span>
+            </div>
+          ) : null}
 
           {filter === 'mcp' ? (
           <section className="marketplace-manage__section">
             <div className="marketplace-manage__section-head">
               <h3>{t('MCP servers')}</h3>
               <span className="settings-badge">{servers.length}</span>
+              {checkedClock ? (
+                <span className="marketplace-manage__checked">
+                  {t('Checked {time}').replace('{time}', checkedClock)}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn--sm marketplace-manage__check"
+                onClick={() => void checkStatus()}
+                disabled={statusBusy || servers.length === 0}
+                aria-busy={statusBusy || undefined}
+              >
+                {statusBusy ? (
+                  <Loader2 size={13} className="spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={13} aria-hidden="true" />
+                )}
+                {t(statusBusy ? 'Checking…' : 'Check status')}
+              </button>
             </div>
             {servers.length === 0 ? (
               <div className="settings-empty">{t('No MCP servers are configured.')}</div>
@@ -1006,6 +1173,28 @@ export function ResourceManager({
                   const rowBusy = busy?.key === key
                   const updating = rowBusy && busy?.action === 'update'
                   const removing = rowBusy && busy?.action === 'remove'
+                  const checked = mcpStatusForServer(statusReport, server)
+                  // A disabled entry was not connected by the check, whatever
+                  // the last reading said before it was switched off. A server
+                  // the answered check did not name (Pi skipped its entry, or
+                  // the project config was ignored) says so instead of
+                  // borrowing another server's word.
+                  const state = checked
+                    ? server.enabled
+                      ? checked.state
+                      : 'disabled'
+                    : statusReport
+                      ? server.enabled
+                        ? 'unknown'
+                        : 'disabled'
+                      : undefined
+                  const liveMeta =
+                    state === 'connected' && checked
+                      ? [
+                          mcpToolCountLabel(checked.toolCount, t),
+                          ...(checked.resources ? [t('Offers resources')] : [])
+                        ].join(' · ')
+                      : null
                   return (
                     <div
                       className="settings-card marketplace-manage__row"
@@ -1015,14 +1204,22 @@ export function ResourceManager({
                       <button
                         type="button"
                         className="settings-card__main resource-row__open"
-                        onClick={() => setDetail({ kind: 'mcp', server })}
-                        aria-label={`${t('View details')}: ${server.name}`}
+                        onClick={() => setDetail({ kind: 'mcp', server, status: checked })}
+                        aria-label={`${t('View details')}: ${server.name}${
+                          state ? ` — ${mcpStateLabel(state, t)}` : ''
+                        }`}
                         title={t('View details')}
                       >
                         <span className="resource-row__text">
                           <span className="settings-card__title-row">
                             <Server size={13} />
                             <span className="settings-card__title">{server.name}</span>
+                            {state ? (
+                              <span className="mcp-status" data-status={mcpSignalOf(state)}>
+                                <StatusSignal />
+                                <span className="mcp-status__word">{mcpStateLabel(state, t)}</span>
+                              </span>
+                            ) : null}
                             <span className="settings-tag">
                               {server.transport === 'unknown' ? t('unknown') : server.transport}
                             </span>
@@ -1037,8 +1234,13 @@ export function ResourceManager({
                             {mcpServerSummary(server, t)}
                           </span>
                           <span className="resource-row__meta">
-                            {mcpCapabilitySummary(server, t)}
+                            {liveMeta ?? mcpCapabilitySummary(server, t)}
                           </span>
+                          {state && state !== 'connected' && state !== 'disabled' && checked?.error ? (
+                            <span className="marketplace-manage__row-error" title={checked.error}>
+                              {shortOutput(checked.error, 220)}
+                            </span>
+                          ) : null}
                           {rowErrors[key] ? (
                             <span className="marketplace-manage__row-error">{rowErrors[key]}</span>
                           ) : null}

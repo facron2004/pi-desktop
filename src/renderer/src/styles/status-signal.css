@@ -52,6 +52,27 @@
   color: var(--status-danger);
 }
 
+/* Amber that is not flowing: a server waiting for sign-in, or a connection
+   that dropped. It shares the running lamp's colour, not its breath. */
+[data-status='warn'] .status-signal {
+  color: var(--status-warning);
+}
+
 [data-status='aborted'] .status-signal {
   color: var(--text-faint);
+}
+
+/* A lamp and its word: the lamp is the colour, the word is the reading. */
+.mcp-status {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--sp-2);
+}
+
+.mcp-status__word {
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  white-space: nowrap;
 }

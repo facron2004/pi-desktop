@@ -297,10 +297,18 @@ const evalScript = `(async () => {
       return { ms: Math.round(performance.now() - start), ready: ready(), count: count(), row: row() }
     }
     const hit = () => row().includes(target) && count().includes('1')
+    // Two queries can keep the same turn open. Its Markdown still needs
+    // to remove the old mark and paint the new one.
+    const answer = 'Answer ${TURNS - 1}'
+    const phrase = 'module ${TURNS - 1} exports'
+    const marked = text => Array.from(lastTurn.querySelectorAll('.assistant__text mark'))
+      .some(mark => mark.textContent === text)
     search = [
       await measure(target.toUpperCase(), hit),
       await measure('no-such-module-xyz', () => !row() && Boolean(count()) && !count().includes('1')),
-      await measure(target, hit)
+      await measure(target, hit),
+      await measure(answer, () => marked(answer)),
+      await measure(phrase, () => marked(phrase) && !marked(answer))
     ]
   }
   return {

@@ -7,8 +7,12 @@ import type {
   McpCapabilityTool,
   McpConfig,
   McpServerCapabilities,
-  McpServerInfo
+  McpServerInfo,
+  McpServerState,
+  McpServerStatus,
+  McpStatusReport
 } from '@shared/types'
+import { runPiCli } from './pi/cli'
 import { properLockfile } from './proper-lockfile'
 import { openWorkspaceFile, resolveWorkspacePath } from './workspace-files'
 
@@ -666,6 +670,149 @@ export async function setMcpServerEnabled(
   return {
     ok: true,
     output: `${enabled ? 'Enabled' : 'Disabled'} MCP server "${serverName}" in ${updated.length} file(s).`
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Connection status
+ * ------------------------------------------------------------------ */
+
+/**
+ * `pi mcp list` connects every enabled server, and only prints its JSON once
+ * every connection has settled. Pi's per-request timeout is 60 s by default
+ * (the handshake, then `tools/list`), so the floor has to cover both plus the
+ * process itself; the caller raises it for servers configured with a longer
+ * timeout.
+ */
+const MCP_STATUS_TIMEOUT_MS = 180_000
+const MAX_STATUS_TEXT_CHARS = 600
+const MAX_STATUS_TOOLS = 60
+const MAX_STATUS_TOOL_NAME_CHARS = 120
+
+const MCP_SERVER_STATES: ReadonlySet<string> = new Set([
+  'connected',
+  'connecting',
+  'needs-auth',
+  'failed',
+  'disconnected',
+  'closed',
+  'disabled'
+])
+
+/**
+ * Pi's own error text, bounded and stripped of the credentials a stdio
+ * server's stderr tail might echo. The reader asked for the reason, not for
+ * every byte of it.
+ */
+function statusText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  if (!text) return undefined
+  const sanitized = sanitizeCommand(text) ?? text
+  return sanitized.length > MAX_STATUS_TEXT_CHARS
+    ? `${sanitized.slice(0, MAX_STATUS_TEXT_CHARS - 1)}…`
+    : sanitized
+}
+
+/**
+ * Read `pi mcp list --json`'s answer.
+ *
+ * The command exits 1 when an enabled server is not connected, so its exit
+ * code is not this parser's question: the JSON on stdout is the reading, and
+ * one failed server is a result rather than a broken check. `null` means the
+ * output was not the report at all (a missing CLI, a timeout, a diagnostic),
+ * and the caller reports that instead.
+ */
+export function parseMcpStatusReport(stdout: string): Omit<McpStatusReport, 'checkedAt'> | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout.trim().replace(/^\uFEFF/, ''))
+  } catch {
+    return null
+  }
+  const root = recordValue(parsed)
+  if (!root || !Array.isArray(root.servers)) return null
+
+  const servers: McpServerStatus[] = []
+  for (const value of root.servers) {
+    const entry = recordValue(value)
+    const name = entry ? stringValue(entry.name) : undefined
+    if (!entry || !name) continue
+    const rawState = stringValue(entry.state)
+    const state: McpServerState =
+      rawState && MCP_SERVER_STATES.has(rawState) ? (rawState as McpServerState) : 'unknown'
+    const tools: string[] = []
+    if (Array.isArray(entry.tools)) {
+      for (const tool of entry.tools) {
+        if (typeof tool !== 'string' || !tool) continue
+        if (tools.length >= MAX_STATUS_TOOLS) break
+        tools.push(
+          tool.length > MAX_STATUS_TOOL_NAME_CHARS
+            ? tool.slice(0, MAX_STATUS_TOOL_NAME_CHARS)
+            : tool
+        )
+      }
+    }
+    const error = statusText(entry.error)
+    const enabled = entry.enabled !== false
+    const rawScope = stringValue(entry.scope)
+    const source: McpServerStatus['source'] =
+      rawScope === 'project' ? 'project' : rawScope === 'global' ? 'user' : 'unknown'
+    servers.push({
+      name,
+      state: enabled ? state : 'disabled',
+      enabled,
+      source,
+      ...(entry.override !== undefined ? { override: true } : {}),
+      toolCount: Array.isArray(entry.tools) ? entry.tools.length : 0,
+      ...(tools.length ? { tools: tools } : {}),
+      ...(entry.resources === true ? { resources: true } : {}),
+      ...(error ? { error } : {})
+    })
+  }
+
+  const errors = Array.isArray(root.errors)
+    ? root.errors
+        .map((value) => statusText(value))
+        .filter((value): value is string => Boolean(value))
+    : []
+  const note = statusText(root.note)
+  return { servers, errors, ...(note ? { note } : {}) }
+}
+
+export interface McpStatusCheckOptions {
+  /** The folder `pi mcp list` runs in; its `.pi/mcp.json` is read only when Pi trusts it. */
+  cwd: string
+  customPiPath?: string
+  timeoutMs?: number
+  /** Test seam: the one-shot CLI runner. */
+  run?: typeof runPiCli
+}
+
+/**
+ * Ask Pi to connect every enabled server once and report what it saw.
+ *
+ * This is a one-shot `pi mcp list`, not a second MCP implementation: Pi owns
+ * the connections, the trust decision and the wording of a failure.
+ */
+export async function checkMcpStatus(options: McpStatusCheckOptions): Promise<McpStatusReport> {
+  const run = options.run ?? runPiCli
+  const result = await run(['mcp', 'list', '--json'], {
+    cwd: options.cwd,
+    customPiPath: options.customPiPath,
+    timeoutMs: options.timeoutMs ?? MCP_STATUS_TIMEOUT_MS
+  })
+  const checkedAt = new Date().toISOString()
+  const parsed = parseMcpStatusReport(result.stdout)
+  if (parsed) return { checkedAt, ...parsed }
+  const detail = statusText(result.stderr.trim() || result.stdout.trim())
+  return {
+    checkedAt,
+    servers: [],
+    errors: [],
+    error: detail
+      ? `The MCP status check did not answer. ${detail}`
+      : 'The MCP status check did not answer.'
   }
 }
 

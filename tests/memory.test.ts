@@ -1631,6 +1631,20 @@ test('MemoryService.generate honors live external-context state for a named conv
   assert.equal(extractCalls, 0)
 })
 
+test('memory ignores streaming chunks and reads session metadata once per settlement', (t) => {
+  const store = new MemoryStore(tempDir(t, 'memory-stream'))
+  const supervisor = Object.assign(new EventEmitter(), { sessionInfo: t.mock.fn(() => undefined) })
+  const service = new MemoryService(store, () => ({ memoryGeneration: true } as AppSettings))
+  service.attach(supervisor as never)
+  t.after(() => service.dispose())
+  const emit = (type: string) => supervisor.emit('event', { ownerId: 'draft:test', event: { type } })
+  for (let i = 0; i < 1000; i++) emit('message_update')
+  assert.equal(supervisor.sessionInfo.mock.callCount(), 0)
+  emit('agent_start')
+  emit('agent_settled')
+  assert.equal(supervisor.sessionInfo.mock.callCount(), 2)
+})
+
 test('MemoryService.generate({ sessionFile }) rejects a file outside Pi session storage', async (t) => {
   const dir = tempDir(t, 'service-session-outside-root')
   const sessionRoot = path.join(dir, 'sessions')

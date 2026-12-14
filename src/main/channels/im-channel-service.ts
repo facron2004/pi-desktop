@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
@@ -10,7 +10,10 @@ import {
   type ImChannelTestResult,
   type PiEvent,
   type RuntimeRekey,
-  type WechatChannelConfig
+  type WechatBotSession,
+  type WechatChannelConfig,
+  type WechatLoginStatus,
+  type WecomChannelConfig
 } from '@shared/types'
 import type { SessionSupervisor } from '../pi/supervisor'
 import type { SettingsStore } from '../settings'
@@ -31,9 +34,12 @@ const SEEN_FILE = 'im-inbound-seen.json'
 const NAME_LIMIT = 60
 /** How long `/new` waits for Pi to write the JSONL of the draft it started. */
 const REKEY_WAIT_MS = 15_000
+/** One sentence for the one thing a bot needs before it can answer at all. */
+const UNBOUND_WORKSPACE_REPLY = '还没有选择工作目录：请在桌面端「设置 → IM 频道」里给这个机器人选一个项目，之后发来的消息会自动开始新对话。'
 
 /**
- * One running IM transport (Feishu long connection, WeChat bridge listener).
+ * One running IM transport (Feishu long connection, WeCom WebSocket, the
+ * WeChat iLink long-poll).
  *
  * `send` replies through the channel's own active target: the Feishu chat_id
  * `send` takes the chat the reply belongs to; without one the adapter falls
@@ -49,6 +55,8 @@ export interface ChannelAdapter {
   test(): Promise<{ ok: boolean; error?: string }>
   /** Update credentials in place after a save; returns false when restart is required. */
   reconfigure?(config: ImChannelConfig): boolean
+  /** WeChat only: answer a waiting QR login's verification-code prompt. */
+  submitLoginCode?(code: string): void
   state(): { state: 'connecting' | 'connected' | 'error' | 'disabled'; error?: string }
 }
 
@@ -69,8 +77,10 @@ export interface ChannelAdapterContext {
   rememberInbound?: (messageId: string) => boolean
   /** Publish connection-state changes for the settings page. */
   onState: (state: ChannelRuntime['state'], error?: string) => void
-  /** WeChat only: publish the latest bridge health probe. */
-  onBridgeHealth?: (healthy: boolean | null) => void
+  /** WeChat only: publish QR-login progress (code to scan, verify prompt, bound account). */
+  onWechatLogin?: (info: WechatLoginStatus) => void
+  /** WeChat only: persist or clear the adapter's bot session in the channel file. */
+  persistWechatSession?: (session: WechatBotSession | undefined) => void
 }
 
 interface ChannelRuntime {
@@ -78,7 +88,7 @@ interface ChannelRuntime {
   state: 'connecting' | 'connected' | 'error' | 'disabled'
   error?: string
   lastMessageAt?: number
-  bridgeHealthy?: boolean | null
+  wechatLogin?: WechatLoginStatus
   startTask?: Promise<void>
 }
 
@@ -109,10 +119,22 @@ function stringArray(value: unknown, max: number, itemMax: number): string[] | u
   return items
 }
 
-function parsePort(value: unknown): number | undefined {
-  const port = typeof value === 'number' ? Math.round(value) : Number(value)
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) return undefined
-  return port
+/**
+ * A persisted WeChat QR session, read back from `im-channels.json`. The
+ * renderer never supplies one, so the only source of a session through here
+ * is rehydrating the file — an update keeps the stored binding instead, and
+ * a malformed entry drops the binding rather than keeping a session the
+ * adapter can never use.
+ */
+function parseStoredWechatSession(value: unknown): WechatBotSession | undefined {
+  if (!isPlainObject(value)) return undefined
+  const accountId = boundedString(value.accountId, 200)
+  const botToken = boundedString(value.botToken, 2000)
+  const baseUrl = boundedString(value.baseUrl, 500)
+  const userId = boundedString(value.userId, 200)
+  if (!accountId || !botToken || !baseUrl || !userId) return undefined
+  const savedAt = typeof value.savedAt === 'number' && Number.isFinite(value.savedAt) ? value.savedAt : 0
+  return { accountId, botToken, baseUrl, userId, savedAt }
 }
 
 /**
@@ -262,6 +284,43 @@ export class ImChannelService extends EventEmitter {
     return runtime.adapter.test()
   }
 
+  /** Hand the phone's verification code to a waiting WeChat QR login. */
+  wechatLoginCode(id: string, code: string): ImChannelStatus[] {
+    const runtime = this.runtimes.get(id)
+    const trimmed = code.trim().slice(0, 12)
+    if (runtime && trimmed) runtime.adapter.submitLoginCode?.(trimmed)
+    return this.status()
+  }
+
+  /**
+   * Drop the stored WeChat session, or mint a fresh QR code for a channel that
+   * has not been scanned yet. Both are one adapter rebuild: the settings page's
+   * 刷新二维码 button is this call on a channel whose QR is still on screen.
+   */
+  async wechatLogout(id: string): Promise<ImChannelStatus[]> {
+    await this.enqueueChannelOp(id, async () => {
+      const channel = this.channels.find((item) => item.id === id)
+      if (!channel?.wechat) return
+      if (channel.wechat.session) {
+        // A plain reconfigure would keep the adapter logged in: the session is
+        // part of its identity, so dropping it forces the rebuild into the QR
+        // flow (the adapter reports `reconfigure` false when it changes).
+        channel.wechat = { allowedChatIds: channel.wechat.allowedChatIds }
+        this.writeState({ channels: this.channels })
+        return
+      }
+      // No session to drop: the adapter would answer `reconfigure` true and keep
+      // the stale QR it is holding, so stop it here and let reconcile build one.
+      const runtime = this.runtimes.get(id)
+      if (!runtime) return
+      this.runtimes.delete(id)
+      await runtime.adapter.stop().catch(() => {})
+    })
+    await this.reconcileChannel(id)
+    this.emit('changed', this.status())
+    return this.status()
+  }
+
   /** An empty secret on update means "keep the stored one". */
   private mergeSecrets(channel: ImChannelConfig, existing: StoredChannel[]): StoredChannel[] {
     const previous = existing.find((item) => item.id === channel.id)
@@ -283,7 +342,7 @@ export class ImChannelService extends EventEmitter {
   ): { ok: true; channel: StoredChannel } | { ok: false; error: string } {
     if (!isPlainObject(config)) return { ok: false, error: 'A channel config object is required.' }
     const kind = config.kind
-    if (kind !== 'feishu' && kind !== 'wechat') return { ok: false, error: 'Only feishu and wechat channels are supported.' }
+    if (kind !== 'feishu' && kind !== 'wechat' && kind !== 'wecom') return { ok: false, error: 'Only feishu, wechat and wecom channels are supported.' }
     // A caller may supply a stable id (settings form round-trips one); only
     // mint a new id for a create with no usable id at all.
     const supplied = isPlainObject(config) && typeof config.id === 'string' && config.id.trim()
@@ -295,12 +354,16 @@ export class ImChannelService extends EventEmitter {
     const id = previous?.id ?? supplied ?? randomUUID()
 
     const bindingRaw = config.binding
-    if (!isPlainObject(bindingRaw)) return { ok: false, error: 'Pick the project and conversation this channel drives.' }
+    if (!isPlainObject(bindingRaw)) return { ok: false, error: 'Choose the project this channel drives.' }
     const workspaceId = boundedString(bindingRaw.workspaceId, 200)
     const sessionId = boundedString(bindingRaw.sessionId, 200)
-    if (!workspaceId) return { ok: false, error: 'Pick the project this channel drives.' }
-    if (!sessionId) return { ok: false, error: 'Pick the conversation this channel drives.' }
-    if (options.requireRegisteredWorkspace !== false) {
+    // A channel is created before it knows where it works: the settings page
+    // binds a bot first (a WeChat scan, or the Feishu app credentials) and only
+    // then picks its project. An empty binding is a bot waiting to be placed —
+    // its first inbound message either answers with what is missing or starts
+    // the conversation once a project is chosen.
+    if (sessionId && !workspaceId) return { ok: false, error: 'Choose the project this conversation belongs to.' }
+    if (workspaceId && options.requireRegisteredWorkspace !== false) {
       const workspace = this.registeredWorkspaces().find((item) => item.id === workspaceId)
       if (!workspace) return { ok: false, error: 'That project is no longer registered.' }
     }
@@ -324,37 +387,34 @@ export class ImChannelService extends EventEmitter {
       return { ok: true, channel: { ...base, feishu } }
     }
 
-    const raw = config.wechat
-    if (!isPlainObject(raw)) return { ok: false, error: 'WeChat bridge settings are required.' }
-    const bridgeUrl = boundedString(raw.bridgeUrl, 300)
-    if (!bridgeUrl || !/^https?:\/\//i.test(bridgeUrl)) return { ok: false, error: 'The bridge URL must start with http:// or https://.' }
-    const listenPort = parsePort(raw.listenPort)
-    if (!listenPort) return { ok: false, error: 'The listen port must be a number between 1 and 65535.' }
-    if (enabled && options.requireRegisteredWorkspace !== false) {
-      const portConflict = existing.find((item) =>
-        item.id !== id &&
-        item.kind === 'wechat' &&
-        item.enabled &&
-        item.wechat?.listenPort === listenPort
-      )
-      if (portConflict) {
-        return {
-          ok: false,
-          error: `Listen port ${listenPort} is already used by another enabled WeChat channel. Choose a different port.`
-        }
+    if (kind === 'wecom') {
+      const raw = config.wecom
+      if (!isPlainObject(raw)) return { ok: false, error: 'WeCom bot credentials are required.' }
+      const botId = boundedString(raw.botId, 120)
+      if (!botId) return { ok: false, error: 'Fill in the WeCom Bot ID.' }
+      const secret = boundedString(raw.botSecret, 400)
+      if (!secret && !(previous?.wecom?.botSecret)) return { ok: false, error: 'Fill in the WeCom bot secret.' }
+      const allowedChatIds = stringArray(raw.allowedChatIds, 32, 120) ?? []
+      const wecom: WecomChannelConfig = {
+        botId,
+        botSecret: secret ?? previous?.wecom?.botSecret ?? '',
+        allowedChatIds
       }
+      return { ok: true, channel: { ...base, wecom } }
     }
-    const bridgeToken = boundedString(raw.bridgeToken, 400)
-    if (!bridgeToken && !(previous?.wechat?.bridgeToken)) return { ok: false, error: "Fill in the bridge's personal token." }
-    const receiveToken = boundedString(raw.receiveToken, 400) ?? previous?.wechat?.receiveToken ?? randomBytes(24).toString('base64url')
-    const sendTo = boundedString(raw.sendTo, 120) ?? ''
+
+    const raw = config.wechat
+    if (!isPlainObject(raw)) return { ok: false, error: 'WeChat channel settings are required.' }
+    const allowedChatIds = stringArray(raw.allowedChatIds, 32, 120) ?? []
+    // The session belongs to the adapter's QR login; the renderer never
+    // sends one. An update keeps the stored binding, and rehydrating the
+    // file accepts the session it carries (the read-back channel is the
+    // only place a stored session can come from, so the login survives
+    // restarts).
+    const session = previous?.wechat?.session ?? parseStoredWechatSession(raw.session)
     const wechat: WechatChannelConfig = {
-      bridgeUrl,
-      bridgeToken: bridgeToken ?? previous?.wechat?.bridgeToken ?? '',
-      listenPort,
-      receiveToken,
-      sendTo,
-      sendToIsRoom: raw.sendToIsRoom === true
+      ...(session ? { session } : {}),
+      allowedChatIds
     }
     return { ok: true, channel: { ...base, wechat } }
   }
@@ -398,10 +458,21 @@ export class ImChannelService extends EventEmitter {
             entry.error = error
             if (!this.disposed) this.emit('changed', this.status())
           },
-          onBridgeHealth: (healthy) => {
+          onWechatLogin: (info) => {
             const entry = this.runtimes.get(id)
             if (!entry || entry !== next || this.disposed) return
-            entry.bridgeHealthy = healthy
+            entry.wechatLogin = info
+            if (!this.disposed) this.emit('changed', this.status())
+          },
+          persistWechatSession: (session) => {
+            const channel = this.channels.find((item) => item.id === id)
+            if (!channel?.wechat) return
+            if (session) channel.wechat = { ...channel.wechat, session }
+            else {
+              const { session: _drop, ...rest } = channel.wechat
+              channel.wechat = rest
+            }
+            this.writeState({ channels: this.channels })
             if (!this.disposed) this.emit('changed', this.status())
           }
         })
@@ -454,28 +525,20 @@ export class ImChannelService extends EventEmitter {
     }
     if (channel.wechat) {
       status.wechat = {
-        bridgeUrl: channel.wechat.bridgeUrl,
-        listenPort: channel.wechat.listenPort,
-        receiveTokenSet: channel.wechat.receiveToken.length > 0,
-        callbackUrl: this.wechatCallbackUrl(channel),
-        sendTo: channel.wechat.sendTo,
-        sendToIsRoom: channel.wechat.sendToIsRoom,
-        bridgeHealthy: runtime?.bridgeHealthy ?? null
+        login: runtime?.wechatLogin?.login ?? (channel.wechat.session ? 'online' : 'offline'),
+        ...(runtime?.wechatLogin?.qrDataUrl ? { qrDataUrl: runtime.wechatLogin.qrDataUrl } : {}),
+        userId: runtime?.wechatLogin?.userId ?? channel.wechat.session?.userId,
+        allowedChatIds: channel.wechat.allowedChatIds
+      }
+    }
+    if (channel.wecom) {
+      status.wecom = {
+        botId: channel.wecom.botId,
+        botSecretSet: channel.wecom.botSecret.length > 0,
+        allowedChatIds: channel.wecom.allowedChatIds
       }
     }
     return status
-  }
-
-  /**
-   * The URL the bridge POSTs received messages to, including the receive
-   * token. The settings page shows it so the reader can paste it into the
-   * bridge's `RECVD_MSG_API` environment variable.
-   */
-  private wechatCallbackUrl(channel: StoredChannel): string {
-    const wechat = channel.wechat
-    if (!wechat) return ''
-    const host = '127.0.0.1'
-    return `http://${host}:${wechat.listenPort}/api/im/wechat?token=${encodeURIComponent(wechat.receiveToken)}`
   }
 
   private loadState(): void {
@@ -713,6 +776,19 @@ export class ImChannelService extends EventEmitter {
       return
     }
 
+    // A bot that has a project but no conversation yet starts one with the
+    // message that arrived, the same way `/new` would. That is what makes the
+    // settings page's bind-by-scanning flow work: the reader scans the QR,
+    // picks a project, and the first WeChat message begins the conversation.
+    if (!channel.binding.workspaceId) {
+      await this.reply(channelId, UNBOUND_WORKSPACE_REPLY)
+      return
+    }
+    if (!channel.binding.sessionId) {
+      await this.startNewConversation(channelId, channel, message, { quiet: true })
+      return
+    }
+
     await this.dispatchPrompt(channelId, channel, message)
   }
 
@@ -723,6 +799,14 @@ export class ImChannelService extends EventEmitter {
 
   /** The JSONL of the bound conversation, or null (the channel replied why). */
   private async resolveBoundFile(channel: StoredChannel): Promise<string | null> {
+    if (!channel.binding.workspaceId) {
+      await this.reply(channel.id, UNBOUND_WORKSPACE_REPLY)
+      return null
+    }
+    if (!channel.binding.sessionId) {
+      await this.reply(channel.id, '这个机器人还没有绑定对话：发送任意消息，会在所选项目里自动开始一个新对话。')
+      return null
+    }
     const workspace = await this.boundWorkspace(channel)
     if (!workspace) {
       await this.reply(channel.id, '绑定的项目已不在应用中，请在设置里重新选择。')
@@ -743,9 +827,17 @@ export class ImChannelService extends EventEmitter {
   }
 
   private async replyStatus(channelId: string, channel: StoredChannel): Promise<void> {
+    if (!channel.binding.workspaceId) {
+      await this.reply(channelId, UNBOUND_WORKSPACE_REPLY)
+      return
+    }
     const workspace = await this.boundWorkspace(channel)
     if (!workspace) {
       await this.reply(channelId, '绑定的项目已不在应用中，请在设置里重新选择。')
+      return
+    }
+    if (!channel.binding.sessionId) {
+      await this.reply(channelId, `项目「${clipName(workspace.name)}」· 还没有绑定对话，发送任意消息就会开始一个新对话。`)
       return
     }
     const sessions = await listSessions(workspace.path)
@@ -789,8 +881,20 @@ export class ImChannelService extends EventEmitter {
     }
   }
 
-  /** `/new`: run the message in a draft conversation, then re-bind the channel. */
-  private async startNewConversation(channelId: string, channel: StoredChannel, message: string): Promise<void> {
+  /**
+   * `/new`: run the message in a draft conversation, then re-bind the channel.
+   *
+   * The same path serves a bot whose binding has no conversation yet; `quiet`
+   * is that case, because the reader did not ask for a switch — they sent the
+   * bot's first message, and an extra "已切换到新对话" would arrive between
+   * their question and the answer it starts.
+   */
+  private async startNewConversation(
+    channelId: string,
+    channel: StoredChannel,
+    message: string,
+    options: { quiet?: boolean } = {}
+  ): Promise<void> {
     const workspace = await this.boundWorkspace(channel)
     if (!workspace) {
       await this.reply(channelId, '绑定的项目已不在应用中，请在设置里重新选择。')
@@ -826,7 +930,7 @@ export class ImChannelService extends EventEmitter {
       // list does not name it yet the binding is unchanged, and saying the switch
       // happened would leave every later message driving the old conversation.
       if (rekeyed && await this.rebind(channel, rekeyed)) {
-        await this.reply(channelId, '已切换到新对话。')
+        if (!options.quiet) await this.reply(channelId, '已切换到新对话。')
       } else {
         // The conversation exists and is running; only the binding update is
         // missing. Say so rather than pretending the switch happened.
@@ -905,11 +1009,15 @@ export class ImChannelService extends EventEmitter {
   /** Final answers and needs-confirmation notices, per bound session file. */
   private readonly onRuntimeEvent = (payload: { ownerId: string; event: PiEvent }): void => {
     if (this.disposed) return
+    const event = payload.event
+    if (
+      event.type !== 'agent_start' && event.type !== 'agent_settled' &&
+      event.type !== 'agent_end' && event.type !== 'extension_ui_request'
+    ) return
     if (isSideSessionKey(payload.ownerId) || this.options.supervisor.sessionInfo?.(payload.ownerId)?.role === 'side') {
       return
     }
     const ownerKey = this.pathKey(payload.ownerId)
-    const event = payload.event
     if (event.type === 'agent_start') {
       this.runCompletions.delete(ownerKey)
       return

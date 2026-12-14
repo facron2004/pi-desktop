@@ -20,7 +20,7 @@ import { readSessionTiming, roundTimingDuration, userTimingDuration } from '../l
 import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleTurn, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
 import { matchesAnyShortcut } from '../lib/shortcuts'
-import { SearchContext, useSearchQuery } from '../lib/search-context'
+import { SearchContext } from '../lib/search-context'
 import { JUMP_MAIN_TURN_EVENT, readJumpMainTurnId } from '../lib/side-chat-context'
 import { UserMessage } from './MessageItem'
 import { BashCard } from './ToolCard'
@@ -115,6 +115,19 @@ function searchableChunks(turn: Turn, root?: string): SearchableChunk[] {
 
 function searchQueryKey(query: string): string {
   return query.trim().toLowerCase()
+}
+
+// The fold needs one bit even when highlighting changes on every keystroke.
+// Keep the last answer per immutable turn so a live tail does not rescan
+// the visible history. The result list is capped and cannot answer this.
+const foldMatches = new WeakMap<Turn, { query: string; workspacePath?: string; matched: boolean }>()
+
+function matchesTurn(turn: Turn, workspacePath: string | undefined, query: string): boolean {
+  const cached = foldMatches.get(turn)
+  if (cached?.query === query && cached.workspacePath === workspacePath) return cached.matched
+  const matched = hasMatch(searchableChunks(turn, workspacePath), query)
+  foldMatches.set(turn, { query, workspacePath, matched })
+  return matched
 }
 
 function matchesSearchContext(
@@ -533,6 +546,7 @@ export const Thread = memo(function Thread() {
     () => firstVisibleTurn > 0 ? turns.slice(firstVisibleTurn) : turns,
     [turns, firstVisibleTurn]
   )
+  const foldQuery = searchQueryKey(deferredSearchQuery)
   const canFork = isMainSurface && Boolean(activeSessionFile)
   const nextPromptAfterTurn = useMemo(
     () => canFork ? forkPrompts(visibleTurns) : undefined,
@@ -1426,6 +1440,7 @@ export const Thread = memo(function Thread() {
               <ErrorBoundary key={`${clientKey}:${turn.id}`} scope="turn">
                 <ThreadTurnView
                   turn={turn}
+                  searchMatch={Boolean(foldQuery) && matchesTurn(turn, workspacePath, foldQuery)}
                   threadKey={sessionKey}
                   models={models}
                   t={t}
@@ -1550,6 +1565,7 @@ export const Thread = memo(function Thread() {
 
 interface ThreadTurnViewProps {
   turn: Turn
+  searchMatch: boolean
   threadKey: string
   models: ModelInfo[]
   t: (text: string) => string
@@ -1636,7 +1652,7 @@ function equalThreadTurnViewProps(
   previous: ThreadTurnViewProps,
   next: ThreadTurnViewProps
 ): boolean {
-  if (previous.isLastTurn !== next.isLastTurn) return false
+  if (previous.isLastTurn !== next.isLastTurn || previous.searchMatch !== next.searchMatch) return false
   if (
     next.isLastTurn &&
     (previous.run !== next.run || previous.statusRow !== next.statusRow || previous.showWaitStatus !== next.showWaitStatus || previous.goalRound !== next.goalRound)
@@ -1663,6 +1679,7 @@ function equalThreadTurnViewProps(
 
 const ThreadTurnView = memo(function ThreadTurnView({
   turn,
+  searchMatch,
   threadKey,
   models,
   t,
@@ -1723,15 +1740,13 @@ const ThreadTurnView = memo(function ThreadTurnView({
   // Recomputed, not latched: a turn that was live while the reader briefly
   // switched to Goal Mode must not settle as an "Elapsed" goal round.
   const effectiveGoalRound = isGoalTurn(turn) || (liveTail && goalRound)
-  const { autoFoldProcess, workspacePath, language } = useThreadEnv()
+  const { autoFoldProcess, language } = useThreadEnv()
   const clockLanguage = language === 'zh-CN' ? 'zh-CN' : 'en'
   const processId = `turn-${turn.id}`
   const [manualProcessOpen, setManualProcessOpen] = useConversationValue(
     `${threadKey}\0${processId}`,
     () => readProcessOpen(threadKey, processId)
   )
-  const query = useSearchQuery().trim().toLowerCase()
-  const searchMatch = Boolean(query) && hasMatch(searchableChunks(turn, workspacePath), query)
   const failed = outcome?.outcome === 'failed'
   // A settled turn is a summary plus its answer: with auto-fold on, the tool
   // rows, commentary and thinking are one fold behind the run summary, so the

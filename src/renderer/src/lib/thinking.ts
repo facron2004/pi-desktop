@@ -58,3 +58,24 @@ export function resolveThinkingLevel(
   }
   return best
 }
+
+/**
+ * The level list the picker draws.
+ *
+ * A live process reports its levels through `get_state`, and that answer wins —
+ * but only once it has arrived. The list is empty in two different situations:
+ * a conversation Pi has not started, and one where the chip answered a pick by
+ * painting `piState` itself (`setModel`/`setThinkingLevel` write the choice
+ * before Pi hears it, so the row does not lag a click by a round trip). Neither
+ * is a verdict about the model, and an empty list would make the effort card
+ * read "This model has no reasoning levels" — the bug this helper closes. The
+ * static catalog (`model-catalog:thinking-levels`) is the reading of the same
+ * model until the process itself answers.
+ */
+export function preferredThinkingLevels(
+  live: readonly string[] | undefined,
+  configured: readonly string[] | undefined
+): string[] {
+  if (live && live.length > 0) return [...live]
+  return configured ? [...configured] : []
+}

@@ -377,7 +377,7 @@ test('clicking a command opens its input and output in the Commands page, not a 
   assert.match(page, /taskRecordsOfThread\(/, 'the page does not read the registry')
   assert.match(page, /findTaskRecord\(/, 'the page does not resolve its target')
   assert.match(page, /commands__command/, 'the page has no input')
-  assert.match(page, /<LogOutput text=\{output\} className="commands__log" follow=\{live\} \/>/, 'the page has no output')
+  assert.match(page, /<LogOutput\s+key=\{[^\n]+\}\s+text=\{output\}\s+className="commands__log"\s+follow=\{live\}\s+lineCount=\{live \? selected\.outputLines : undefined\}/, 'live output must use the incremental line count')
   assert.match(page, /<StatusSignal \/>/, 'the page has no status signal')
   assert.doesNotMatch(page, /Show in conversation/, 'the retired Show in conversation control is back')
   assert.match(page, /t\('Input'\)/, 'the page has no input label')

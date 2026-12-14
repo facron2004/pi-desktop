@@ -101,6 +101,7 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
             <LogOutput
               text={item.output}
               lineCount={item.outputLines}
+              appendOnly={item.outputLines !== undefined && item.exitCode === undefined && !item.cancelled}
               className={failed ? 'tool__error' : undefined}
             />
           ) : (

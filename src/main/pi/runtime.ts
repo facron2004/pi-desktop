@@ -655,10 +655,13 @@ export class PiRuntime extends EventEmitter {
       type: command
     }
     delete request.id
+    const inlineCommandId = command === 'bash' && typeof payload.id === 'string' &&
+      payload.id.startsWith('inline-bash-') ? payload.id : undefined
     const result = await this.client.request<T>(
       request,
       timeoutMs,
-      this.outbound(hint?.sourceAction ?? command, hint, command)
+      this.outbound(hint?.sourceAction ?? command, hint, command),
+      inlineCommandId
     ).catch((error: unknown) => {
       // The flag exists to auto-reject dialogs while an abort is in flight.
       // An abort that never reached Pi leaves the run alive, and keeping the

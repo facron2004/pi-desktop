@@ -163,81 +163,686 @@
   line-height: var(--leading-assist);
 }
 
-/* ---- IM channels -------------------------------------------------- */
+/* ---- IM bots ------------------------------------------------------ */
 
-.im-channel-row-actions {
+/* The page is two panes — bots on the left, the selected bot's binding on the
+   right — so it takes the wide step of the settings column rather than the
+   reading width every other page uses. */
+.settings-page--im {
+  width: min(100%, 960px);
+}
+
+.im-bots {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--sp-6);
+  margin-top: var(--sp-4);
+}
+
+.im-bots__list {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.im-bots__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A bot row is the list's link: it wears its selected surface, not a border. */
+.im-bot-row-button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.im-bot-row-button:hover {
+  background: var(--surface-sunken);
+}
+
+.im-bot-row-button[data-selected] {
+  background: var(--bg-hover);
+}
+
+.im-bot-row-button__dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.im-bot-row-button__dot[data-state='online'] {
+  background: var(--status-success);
+}
+
+.im-bot-row-button__dot[data-state='scanning'],
+.im-bot-row-button__dot[data-state='verify'] {
+  background: var(--status-warning);
+}
+
+.im-bot-row-button__dot[data-state='error'] {
+  background: var(--status-danger);
+}
+
+/* The platform mark: the one colourful thing in the column, so a scan of the
+   list says which chat app each bot speaks before its name is read. */
+.im-bot-row-button__glyph {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: #fff;
+}
+
+.im-bot-row-button__glyph[data-kind='wechat'] {
+  background: #07c160;
+}
+
+.im-bot-row-button__glyph[data-kind='feishu'] {
+  background: #3370ff;
+}
+
+.im-bot-row-button__glyph[data-kind='wecom'] {
+  background: #2aa4f5;
+}
+
+.im-bot-row-button__text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.im-bot-row-button__text strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: var(--leading-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.im-bot-row-button__text small {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.im-bots__empty {
+  margin: 0;
+  padding: var(--sp-3);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.im-bots__create {
+  position: relative;
+  padding-top: var(--sp-1);
+}
+
+.im-bots__create-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-body);
+  line-height: var(--leading-assist);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.im-bots__create-trigger:hover:not(:disabled) {
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+}
+
+.im-bots__create-trigger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.im-bots__menu {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + var(--sp-1));
+  left: 0;
+  display: flex;
+  min-width: 184px;
+  flex-direction: column;
+  padding: var(--sp-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow);
+}
+
+.im-bots__menu button {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.im-bots__menu button:hover {
+  background: var(--surface-sunken);
+}
+
+.im-bots__limit {
+  display: block;
+  padding: 0 var(--sp-3);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+/* ---- one bot ------------------------------------------------------- */
+
+.im-bot-card {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-card);
+}
+
+.im-bot-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-5);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.im-bot-card__identity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.im-bot-card__identity strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: var(--leading-assist);
+}
+
+.im-bot-card__status {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.im-bot-card__actions {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--sp-2);
 }
 
-.im-channel-test-result {
-  display: block;
-  margin-top: var(--sp-1);
+.im-bot-test {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-5);
+  border-bottom: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-size: var(--text-assist);
   line-height: var(--leading-assist);
 }
 
-.im-channel-test-result[data-tone='error'] {
+.im-bot-test[data-tone='error'] {
   color: var(--status-danger);
 }
 
-.im-channel-form {
+.im-bot-section {
   display: flex;
   flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.im-bot-section:last-child {
+  border-bottom: 0;
+}
+
+.im-bot-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--sp-4);
 }
 
-.im-channel-field {
+.im-bot-section__head > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.im-bot-section__actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.im-bot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+
+.im-bot-row + .im-bot-row {
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.im-bot-row__info {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.im-bot-row__title {
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: 500;
+  line-height: var(--leading-assist);
+}
+
+.im-bot-row__desc {
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.im-bot-row__control {
+  display: flex;
+  max-width: 68%;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.im-bot-row__control .settings-picker {
+  min-width: 240px;
+}
+
+.im-bot-section--danger {
+  background: color-mix(in srgb, var(--status-danger) 4%, transparent);
+}
+
+/* Delete is the page's one filled control: it is the only destructive action
+   here, and a quiet outline made it read like the switches beside it. */
+.im-bot-delete {
+  display: inline-flex;
+  height: var(--ctl-sm);
+  align-items: center;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--status-danger);
+  border-radius: var(--r-sm);
+  background: var(--status-danger);
+  color: var(--status-danger-ink);
+  font-size: var(--text-assist);
+  font-weight: 500;
+  line-height: var(--leading-assist);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.im-bot-delete:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--status-danger) 86%, var(--text-primary));
+}
+
+.im-bot-delete:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.im-bot-field {
   display: flex;
   width: 100%;
   flex-direction: column;
   gap: var(--sp-2);
 }
 
-.im-channel-field .input {
+.im-bot-field .input {
   width: 100%;
 }
 
-.im-channel-field textarea.input {
+.im-bot-field textarea.input {
   height: auto;
-  min-height: 68px;
+  min-height: 56px;
   padding: var(--sp-2) var(--sp-4);
   resize: vertical;
   line-height: var(--leading-body);
 }
 
-.im-channel-checkbox {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  color: var(--text-secondary);
-  font-size: var(--text-assist);
-  line-height: var(--leading-assist);
-  cursor: pointer;
-}
-
-.im-channel-checkbox input[type='checkbox'] {
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.im-channel-hint {
+.im-bot-hint {
   margin: 0;
   color: var(--text-tertiary);
   font-size: var(--text-assist);
   line-height: var(--leading-assist);
 }
 
-.im-channel-form__actions {
+.im-bot-credentials {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.im-bot-credentials .im-bot-section__actions {
+  grid-column: 1 / -1;
+}
+
+.im-bot-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--sp-2);
+  border-radius: 999px;
+  background: var(--status-success-soft);
+  color: var(--status-success);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.im-bot-chip[data-set='false'] {
+  background: var(--surface-sunken);
+  color: var(--text-tertiary);
+}
+
+/* ---- binding: the QR code, or the account it already bound --------- */
+
+.im-bot-bind {
   display: flex;
   align-items: center;
+  gap: var(--sp-5);
+  padding: var(--sp-5);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
+}
+
+.im-bot-bind__qr {
+  display: flex;
+  width: 168px;
+  height: 168px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--r-sm);
+  background: #fff;
+}
+
+/* A QR code is a dot grid: keep it square and crisp. */
+.im-bot-bind__qr img {
+  display: block;
+  width: 168px;
+  height: 168px;
+  image-rendering: pixelated;
+}
+
+.im-bot-bind__placeholder {
+  padding: var(--sp-4);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-align: center;
+}
+
+.im-bot-bind__copy {
+  display: flex;
+  min-width: 0;
+  align-items: center;
   gap: var(--sp-3);
-  padding-top: var(--sp-1);
+}
+
+.im-bot-bind__mark {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #07c160;
+  color: #fff;
+}
+
+.im-bot-bind__text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.im-bot-bind__text strong {
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: 500;
+  line-height: var(--leading-assist);
+}
+
+.im-bot-bind[data-login='online'] {
+  gap: var(--sp-3);
+}
+
+.im-bot-bind__check {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.im-bot-bind[data-login='online'] .im-bot-bind__copy {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.im-bot-bind[data-login='online'] .im-bot-bind__copy strong {
+  font-weight: 600;
+}
+
+.im-bot-bind__verify {
+  display: flex;
+  width: 100%;
+  gap: var(--sp-3);
+}
+
+.im-bot-bind__verify .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.im-bot-bind__title {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+
+/* ---- advanced: a fold, so the page's common case stays short --------- */
+
+.im-bot-details > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-5);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  list-style: none;
+  cursor: pointer;
+}
+
+.im-bot-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.im-bot-details > summary::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  flex: 0 0 auto;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.im-bot-details[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.im-bot-details[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.im-bot-card--empty {
+  display: flex;
+  align-items: center;
+  padding: var(--sp-7) var(--sp-5);
+  flex-direction: column;
+  gap: var(--sp-3);
+  border-style: dashed;
+  text-align: center;
+  box-shadow: none;
+}
+
+.im-bot-card--empty strong {
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.im-bot-card--empty p {
+  margin: 0;
+  max-width: 300px;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.im-bot-card__empty-glyph {
+  display: inline-flex;
+  width: 40px;
+  height: 40px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--surface-sunken);
+  color: var(--text-tertiary);
+}
+
+@media (max-width: 900px) {
+  .im-bots {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-4);
+  }
+
+  .im-bots__rows {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .im-bot-row-button {
+    width: auto;
+    min-width: 190px;
+    flex: 1 1 190px;
+  }
+}
+
+@media (max-width: 620px) {
+  .im-bot-card__head,
+  .im-bot-section,
+  .im-bot-details > summary {
+    padding-right: var(--sp-4);
+    padding-left: var(--sp-4);
+  }
+
+  .im-bot-bind {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .im-bot-credentials {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .im-bot-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .im-bot-row__control {
+    width: 100%;
+    max-width: none;
+    justify-content: flex-start;
+  }
+
+  .im-bot-row__control .settings-picker {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .im-bot-details > summary::before,
+  .im-bot-row-button,
+  .im-bot-delete,
+  .im-bots__create-trigger {
+    transition: none;
+  }
 }
 
 @media (max-width: 720px) {

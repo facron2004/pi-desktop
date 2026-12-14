@@ -298,22 +298,7 @@ test('Wave 3 dynamic patterns and shared static keys translate in zh-CN', () => 
     '无法读取 models.json。编辑提供商前请先检查其 JSON 格式。'
   )
   assert.equal(translate('contextWindow must be a positive integer', 'zh-CN'), '上下文长度必须是正整数')
-  assert.equal(
-    translate('Listen port 8740 is already used by another enabled WeChat channel. Choose a different port.', 'zh-CN'),
-    '监听端口 8740 已被另一个已启用的微信频道占用，请更换其他端口。'
-  )
-  assert.equal(
-    translate('Listen port 8740 is already in use by another app or channel. Choose a different port.', 'zh-CN'),
-    '监听端口 8740 已被其他应用或频道占用，请更换其他端口。'
-  )
-  assert.equal(
-    translate('Permission denied for listen port 80. Choose a port above 1024.', 'zh-CN'),
-    '监听端口 80 权限不足，请选择大于 1024 的端口。'
-  )
-  assert.equal(
-    translate('Listen port 8740 could not bind to the local network address. Check your network settings or choose another port.', 'zh-CN'),
-    '监听端口 8740 无法绑定到本地网络地址，请检查网络设置或更换端口。'
-  )
+  assert.equal(translate('WeChat channel settings are required.', 'zh-CN'), '请填写微信频道设置。')
   assert.equal(
     translate('Remote access could not bind its local port (port 8765) because it is already in use.', 'zh-CN'),
     '远程访问无法绑定本地端口（端口 8765），该端口已被占用。'

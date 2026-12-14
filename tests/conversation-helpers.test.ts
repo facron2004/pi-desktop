@@ -80,6 +80,21 @@ test('splitLog keeps a trailing newline without inventing an empty line', () => 
   })
 })
 
+test('line counts stay exact across long lines, dense newlines and mixed snapshots', () => {
+  const chunks = ['\n'.repeat(512), '日志\r\n'.repeat(200), 'a'.repeat(8192), '\n',
+    '1234567\n'.repeat(100), 'x\n'.repeat(1000), 'end']
+  let text = ''
+  let lines = 0
+  for (const delta of chunks) {
+    lines = lineCountAfterAppend(text.endsWith('\n'), lines, delta)
+    text += delta
+    const expected = text.split('\n').length - Number(text.endsWith('\n'))
+    assert.equal(countLines(text), expected)
+    assert.equal(lines, expected)
+    assert.deepEqual(splitLog(text, 200, lines), splitLog(text, 200))
+  }
+})
+
 test('splitLog counts a text that is only newlines as empty lines', () => {
   assert.equal(countLines('\n'), 1)
   assert.equal(countLines('\n\n'), 2)

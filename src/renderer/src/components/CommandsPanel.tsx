@@ -20,11 +20,10 @@ import {
 import { useNow } from '../hooks/useNow'
 import { StatusSignal } from './StatusSignal'
 import { LogOutput } from './conversation/LogOutput'
-import type { ThreadItem } from '../lib/thread'
 import '../styles/commands.css'
 
 /** A stable empty list, so a selector that has nothing to read does not churn. */
-const NO_ITEMS: ThreadItem[] = []
+const NO_RECORDS: TaskRecord[] = []
 
 const FILTERS: { value: 'all' | TaskState; label: string }[] = [
   { value: 'all', label: 'All statuses' },
@@ -67,13 +66,13 @@ const CommandRow = memo(function CommandRow({
   record,
   now,
   language,
-  showSession,
+  sessionName,
   onSelect
 }: {
   record: TaskRecord
   now: number
   language: AppLanguage
-  showSession: boolean
+  sessionName?: string
   onSelect: (target: TaskTarget) => void
 }) {
   const t = useT()
@@ -82,7 +81,7 @@ const CommandRow = memo(function CommandRow({
   const time = commandTime(record, now, language)
   const exit = exitText(record, t)
   const meta = [
-    showSession ? record.sessionName ?? '' : '',
+    sessionName,
     record.source === 'you' ? t('Your command') : '',
     time,
     exit
@@ -125,8 +124,8 @@ export const CommandsPanel = memo(function CommandsPanel({
   const language = useAppStore((state) => state.settings.language ?? 'en')
   const activeKey = useAppStore((state) => draftKeyOf(state))
   const sessions = useAppStore((state) => state.sessions)
-  const threadsToolsRevision = useAppStore((state) => state.threadsToolsRevision)
-  const activeToolsRevision = useAppStore((state) => state.activeToolsRevision)
+  const threadsToolsRevision = useAppStore((state) => target ? 0 : state.threadsToolsRevision)
+  const activeToolsRevision = useAppStore((state) => target ? 0 : state.activeToolsRevision)
   const activeHistoryTruncated = useAppStore((state) => state.historyTruncated)
   const showToast = useAppStore((state) => state.showToast)
   const loadToolOutput = useAppStore((state) => state.loadToolOutput)
@@ -145,9 +144,9 @@ export const CommandsPanel = memo(function CommandsPanel({
   const nameOf = useCallback(
     (key: string) => {
       const meta = sessions.find((entry) => entry.file === key)
-      const thread = useAppStore.getState().threads[key]
-      const prompt = thread?.items.find((item) => item.kind === 'user')?.text
-      const label = (meta?.name || meta?.preview || prompt || '').replace(/\s+/g, ' ').trim()
+      const label = (meta?.name || meta?.preview ||
+        useAppStore.getState().threads[key]?.items.find((item) => item.kind === 'user')?.text || '')
+        .replace(/\s+/g, ' ').trim()
       if (label) return label.length > 60 ? `${label.slice(0, 59)}…` : label
       const file = key.split(/[\\/]/).pop() ?? key
       return file.replace(/\.jsonl$/i, '')
@@ -158,6 +157,7 @@ export const CommandsPanel = memo(function CommandsPanel({
   // The index is recomputed only when work changed: tool and inline-command
   // lifecycles bump these revisions, streamed output deltas do not.
   const allRecords = useMemo(() => {
+    if (target) return NO_RECORDS
     const state = useAppStore.getState()
     if (scope === 'conversation') {
       return taskRecordsOfThread(state.items, {
@@ -167,19 +167,22 @@ export const CommandsPanel = memo(function CommandsPanel({
         outcome: state.run.outcome
       })
     }
-    return taskRecordsAcrossThreads(state.threads, { nameOf })
-  }, [scope, activeKey, threadsToolsRevision, activeToolsRevision, nameOf])
+    return taskRecordsAcrossThreads(state.threads)
+  }, [target, scope, activeKey, threadsToolsRevision, activeToolsRevision])
 
   const records = useMemo(
-    () =>
-      taskIndex(
-        allRecords.filter((record) => filter === 'all' || record.state === filter)
-      ),
+    () => taskIndex(filter === 'all' ? allRecords : allRecords.filter(record => record.state === filter)),
     [allRecords, filter]
   )
-  const visible = records.slice(0, limit)
-  const running = records.some((record) => record.state === 'running')
-  const now = useNow(1000, running)
+  const visible = useMemo(() => records.slice(0, limit), [records, limit])
+  const sessionNames = useMemo(() => {
+    if (scope !== 'loaded') return undefined
+    const names = new Map<string, string>()
+    for (const { target: { sessionKey } } of visible) {
+      if (!names.has(sessionKey)) names.set(sessionKey, nameOf(sessionKey))
+    }
+    return names
+  }, [scope, visible, nameOf])
 
   useEffect(() => {
     setLimit(50)
@@ -199,17 +202,17 @@ export const CommandsPanel = memo(function CommandsPanel({
 
   // The selected command reads its own thread, so a live output updates the
   // detail without subscribing the whole page to every thread's deltas.
-  const threadItems = useAppStore((state) => {
-    if (!target) return NO_ITEMS
+  const threadRecords = useAppStore((state) => {
+    if (!target) return NO_RECORDS
     const thread = state.threads[target.sessionKey]
-    if (thread) return thread.items
-    return target.sessionKey === draftKeyOf(state) ? state.items : NO_ITEMS
-  })
-  const threadRun = useAppStore((state) => {
-    if (!target) return undefined
-    const thread = state.threads[target.sessionKey]
-    if (thread) return thread.run
-    return target.sessionKey === draftKeyOf(state) ? state.run : undefined
+    if (!thread && target.sessionKey !== draftKeyOf(state)) return NO_RECORDS
+    const { items, run } = thread ?? state
+    return taskRecordsOfThread(items, {
+      sessionKey: target.sessionKey,
+      settled: run?.settled,
+      runId: run?.runId,
+      outcome: run?.outcome
+    })
   })
   const threadHistoryTruncated = useAppStore((state) => {
     if (!target) return false
@@ -217,16 +220,8 @@ export const CommandsPanel = memo(function CommandsPanel({
     if (thread) return Boolean(thread.historyTruncated)
     return target.sessionKey === draftKeyOf(state) ? Boolean(state.historyTruncated) : false
   })
-  const selected = useMemo(() => {
-    if (!target) return undefined
-    const rows = taskRecordsOfThread(threadItems, {
-      sessionKey: target.sessionKey,
-      settled: threadRun?.settled,
-      runId: threadRun?.runId,
-      outcome: threadRun?.outcome
-    })
-    return findTaskRecord(rows, target)
-  }, [target, threadItems, threadRun])
+  const selected = useMemo(() => findTaskRecord(threadRecords, target), [target, threadRecords])
+  const now = useNow(1000, selected?.state === 'running' || visible.some(record => record.state === 'running'))
 
   const output = selected
     ? selected.state === 'running'
@@ -353,7 +348,14 @@ export const CommandsPanel = memo(function CommandsPanel({
               {live ? <span className="commands__live">{t('Running')}</span> : null}
             </div>
             {output ? (
-              <LogOutput text={output} className="commands__log" follow={live} />
+              <LogOutput
+                key={JSON.stringify([selected.target.sessionKey, selected.target.taskKey])}
+                text={output}
+                className="commands__log"
+                follow={live}
+                lineCount={live ? selected.outputLines : undefined}
+                appendOnly={live && selected.source === 'you'}
+              />
             ) : (
               <p className="commands__empty">{t(live ? 'No output yet' : 'No output.')}</p>
             )}
@@ -523,9 +525,9 @@ export const CommandsPanel = memo(function CommandsPanel({
               <CommandRow
                 key={`${record.target.sessionKey}:${record.target.taskKey}`}
                 record={record}
-                now={now}
+                now={record.state === 'running' ? now : 0}
                 language={language}
-                showSession={scope === 'loaded'}
+                sessionName={sessionNames?.get(record.target.sessionKey)}
                 onSelect={onSelect}
               />
             ))}

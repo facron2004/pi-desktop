@@ -96,6 +96,27 @@ test('terminal output deltas append to the matching command node', () => {
   assert.equal(next[0], history[0])
 })
 
+test('command deltas retain the last line boundary across empty chunks and rewrites', () => {
+  let items: ThreadItem[] = []
+  const append = (delta: string, lines: number) => {
+    items = applyEvent(items, { type: 'bash_execution_update', id: 'log', delta } as PiEvent)
+    const item = items[0]
+    assert.ok(item.kind === 'bash')
+    assert.equal(item.outputLines, lines)
+    assert.equal(item.outputEndsWithNewline, item.output.endsWith('\n'))
+    return item
+  }
+  append('first\r', 1)
+  append('\n', 1)
+  append('', 1)
+  const partial = append('second', 2)
+  items = [withBashOutput(partial, 'new\n')]
+  append('next', 2)
+  const legacy = append('\n', 2)
+  items = [{ ...legacy, outputEndsWithNewline: undefined }]
+  append('last', 3)
+})
+
 test('a rewritten command output carries the line count the pager needs', () => {
   // The final result replaces the streamed text, an error is appended and a
   // cancelled command says so: each is a write of `output`, and the page's

@@ -58,6 +58,7 @@ import type {
   ImportResult,
   ImportScanResult,
   McpConfig,
+  McpStatusReport,
   MemoryGenerateOptions,
   MemoryState,
   PickFilesOptions,
@@ -206,6 +207,10 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('imChannels:save', config),
     remove: (id: string): Promise<ImChannelStatus[]> => ipcRenderer.invoke('imChannels:remove', id),
     test: (id: string): Promise<ImChannelTestResult> => ipcRenderer.invoke('imChannels:test', id),
+    wechatLoginCode: (id: string, code: string): Promise<ImChannelStatus[]> =>
+      ipcRenderer.invoke('imChannels:wechatLoginCode', id, code),
+    wechatLogout: (id: string): Promise<ImChannelStatus[]> =>
+      ipcRenderer.invoke('imChannels:wechatLogout', id),
     onChanged: (handler: (channels: ImChannelStatus[]) => void) =>
       subscribe<ImChannelStatus[]>('imChannels:changed', handler)
   },
@@ -336,7 +341,8 @@ const bridge: PiDesktopBridge = {
     setEnabled: (name: string, enabled: boolean): Promise<MarketplaceActionResult> =>
       ipcRenderer.invoke('mcp:setEnabled', name, enabled),
     remove: (name: string): Promise<MarketplaceActionResult> =>
-      ipcRenderer.invoke('mcp:remove', name)
+      ipcRenderer.invoke('mcp:remove', name),
+    checkStatus: (): Promise<McpStatusReport> => ipcRenderer.invoke('mcp:checkStatus')
   },
   hooks: {
     read: (): Promise<HookConfig> => ipcRenderer.invoke('hooks:read'),

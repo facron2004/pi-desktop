@@ -15,7 +15,7 @@ const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), '
 test('every managed row opens its detail sheet', () => {
   const manager = read('src/renderer/src/components/ResourceManager.tsx')
   assert.match(manager, /setDetail\(\{ kind: 'package', item \}\)/)
-  assert.match(manager, /setDetail\(\{ kind: 'mcp', server \}\)/)
+  assert.match(manager, /setDetail\(\{ kind: 'mcp', server, status: checked \}\)/)
   assert.match(manager, /className="settings-card__main resource-row__open"/)
   assert.match(manager, /<ResourceDetails target=\{detail\} onClose=\{\(\) => setDetail\(null\)\} \/>/)
   // The row describes the package; the raw configuration source is detail data.
@@ -43,6 +43,11 @@ test('the detail sheet is a focused, portalled dialog with both readings', () =>
   assert.match(details, /capabilities\?\.toolsList\?\.length/)
   assert.match(details, /server\.envKeys/)
   assert.match(details, /server\.headerKeys/)
+  // The last connection check's reading travels into the sheet.
+  assert.match(details, /target\.status/)
+  assert.match(details, /mcpStateLabel\(/)
+  assert.match(details, /mcpSignalOf\(/)
+  assert.match(details, /StatusSignal/)
 })
 
 test('the shared row vocabulary names where a package came from', () => {

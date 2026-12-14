@@ -28,7 +28,17 @@ export function buildFeishuAdapter(channel: ImChannelConfig, context: ChannelAda
             data: {
               receive_id: chatId,
               msg_type: 'text',
-              content: JSON.stringify({ text })
+              content: text
+            }
+          })
+        },
+        async sendCard(chatId: string, content: string): Promise<void> {
+          await sdkClient.im.message.create({
+            params: { receive_id_type: 'chat_id' },
+            data: {
+              receive_id: chatId,
+              msg_type: 'interactive',
+              content
             }
           })
         }

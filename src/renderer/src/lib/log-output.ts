@@ -19,6 +19,26 @@ export interface LogPage {
 /** The default page size: one screenful of a long log. */
 export const LOG_PAGE_LINES = 200
 
+function countNewlines(text: string): number {
+  let count = 0
+  let offset = 0
+  // Native search skips long stretches of log text. For very short lines
+  // the call per newline costs more than walking the characters directly.
+  if (text.length >= 512) {
+    while (true) {
+      const index = text.indexOf('\n', offset)
+      if (index < 0) return count
+      count++
+      offset = index + 1
+      if (count === 32 && offset < 256) break
+    }
+  }
+  for (; offset < text.length; offset++) {
+    if (text.charCodeAt(offset) === 10) count++
+  }
+  return count
+}
+
 /**
  * Count the lines in a text.
  *
@@ -27,11 +47,19 @@ export const LOG_PAGE_LINES = 200
  */
 export function countLines(text: string): number {
   if (text.length === 0) return 0
-  let lines = 1
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) === 10) lines += 1
+  return countNewlines(text) + (text.endsWith('\n') ? 0 : 1)
+}
+
+/** Start of the last page, or zero when the whole log fits. */
+export function logTailOffset(text: string, limit: number): number {
+  let offset = text.endsWith('\n') ? text.length - 1 : text.length
+  for (let line = 0; line < limit; line++) {
+    // lastIndexOf clamps negative positions to zero. Never reuse a leading LF.
+    if (offset <= 0) return 0
+    offset = text.lastIndexOf('\n', offset - 1)
+    if (offset < 0) return 0
   }
-  return text.endsWith('\n') ? lines - 1 : lines
+  return offset + 1
 }
 
 /**
@@ -44,15 +72,8 @@ export function countLines(text: string): number {
  */
 export function lastLines(text: string, limit: number): string {
   if (limit <= 0 || text.length === 0) return ''
-  let end = text.length
-  if (text.charCodeAt(end - 1) === 10) end -= 1
-  let seen = 0
-  for (let index = end - 1; index >= 0; index -= 1) {
-    if (text.charCodeAt(index) !== 10) continue
-    seen += 1
-    if (seen === limit) return text.slice(index + 1, end)
-  }
-  return text
+  const start = logTailOffset(text, limit)
+  return start ? text.slice(start, text.endsWith('\n') ? -1 : undefined) : text
 }
 
 /**
@@ -71,10 +92,7 @@ export function lineCountAfterAppend(
   delta: string
 ): number {
   if (delta.length === 0) return previousLines
-  let deltaNewlines = 0
-  for (let index = 0; index < delta.length; index += 1) {
-    if (delta.charCodeAt(index) === 10) deltaNewlines += 1
-  }
+  const deltaNewlines = countNewlines(delta)
   const previousNewlines = previousEndsWithNewline
     ? previousLines
     : Math.max(0, previousLines - 1)
@@ -110,48 +128,19 @@ export function splitLog(
     ? Math.max(1, Math.floor(visibleLines))
     : LOG_PAGE_LINES
 
-  if (
-    knownTotal !== undefined &&
-    knownTotal > limit &&
-    text.length > 0
-  ) {
-    let line = 1
-    for (let index = 0; index < text.length; index += 1) {
-      if (text.charCodeAt(index) !== 10) continue
-      line += 1
-      if (line > limit) {
-        // The page's last break is the text's last character: this page is the
-        // whole log, so a hint that says otherwise is stale.
-        if (index + 1 === text.length) break
-        return {
-          visibleText: text.slice(0, index + 1),
-          hiddenLines: knownTotal - limit,
-          totalLines: knownTotal
-        }
-      }
+  // Find only the requested page boundary. A short log proves its own
+  // count here, even if the caller's hint belongs to an older snapshot.
+  let offset = 0
+  for (let line = 1; line <= limit; line++) {
+    const end = text.indexOf('\n', offset)
+    if (end < 0 || end === text.length - 1) {
+      return { visibleText: text, hiddenLines: 0, totalLines: text.length ? line : 0 }
     }
+    offset = end + 1
   }
 
-  const totalLines = countLines(text)
-
-  if (totalLines === 0 || limit >= totalLines) {
-    return { visibleText: text, hiddenLines: 0, totalLines }
-  }
-
-  let line = 1
-  let boundary = -1
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) !== 10) continue
-    line += 1
-    if (line > limit) {
-      boundary = index
-      break
-    }
-  }
-
-  return {
-    visibleText: boundary === -1 ? text : text.slice(0, boundary + 1),
-    hiddenLines: totalLines - limit,
-    totalLines
-  }
+  const totalLines = knownTotal !== undefined && knownTotal > limit
+    ? knownTotal
+    : limit + countLines(text.slice(offset))
+  return { visibleText: text.slice(0, offset), hiddenLines: totalLines - limit, totalLines }
 }

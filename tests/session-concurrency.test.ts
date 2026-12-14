@@ -833,8 +833,17 @@ test('inline shell output stays in its own chat after switching views', async ()
   const running = useAppStore.getState().runInlineBash('echo A')
   await tick()
   await useAppStore.getState().selectSession(session('B.jsonl'))
+  const frames: (() => void)[] = []
+  Object.assign(globalThis, {
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
+    cancelAnimationFrame: () => {}
+  })
+  const id = useAppStore.getState().threads['A.jsonl'].items[0].id
+  emit({ ownerId: 'A.jsonl', event: { type: 'bash_execution_update', id, delta: 'pending' } })
+  assert.ok(frames.length)
   finish({ output: 'A output', exitCode: 0 })
   await running
+  for (const frame of frames.splice(0)) frame()
   await tick()
   assert.equal(useAppStore.getState().items.length, 0)
   const item = useAppStore.getState().threads['A.jsonl'].items[0]

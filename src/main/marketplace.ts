@@ -415,6 +415,13 @@ function addInstalledPackageKeys(keys: Set<string>, source: string): void {
     keys.add(npmName.toLowerCase())
     keys.add(`npm:${npmName}`.toLowerCase())
   }
+  // A package installed from a folder is stored by its path. A local shop
+  // card's install source is the same resolved path, so the settled path is
+  // the key that lets that card read as installed after a restart.
+  const local = source.trim().toLowerCase().startsWith('file:')
+    ? source.trim().slice('file:'.length).trim()
+    : source
+  if (path.isAbsolute(local)) keys.add(path.resolve(local).toLowerCase())
   const repo = normalized?.startsWith('git:github.com/')
     ? normalized.slice('git:github.com/'.length)
     : normalized?.startsWith('skills:github.com/')
@@ -1031,6 +1038,235 @@ function enrichManagedPackage(row: ManagedPackage, cwd: string | undefined): voi
   if (skills.length) row.skills = skills
 }
 
+/** One resource Pi's auto-discovery loads from a local folder. */
+interface LocalResourceEntry {
+  /** The file Pi loads, or the folder of a folder-shaped extension. */
+  path: string
+  name: string
+  description?: string
+}
+
+const MAX_LOCAL_RESOURCES = 120
+/** Pi discovers skills recursively; this bounds a pathological tree. */
+const LOCAL_SKILL_DEPTH = 4
+
+/**
+ * The extension entries Pi's auto-discovery would load from `root`.
+ *
+ * Pi reads a folder that has its own `pi.extensions` manifest or an
+ * `index.ts`/`index.js` as one extension, and otherwise loads the `.ts`/`.js`
+ * files and extension subfolders beside it. Matching that shape is what makes
+ * the management list agree with what Pi actually starts with.
+ */
+function localExtensionEntries(root: string): LocalResourceEntry[] {
+  if (!isDirectory(root)) return []
+  const folderEntry = (dir: string): LocalResourceEntry | null => {
+    const manifest = readPackageManifest(dir)
+    if (manifest?.extensions.length) {
+      return {
+        path: dir,
+        name: manifest.name ?? path.basename(dir),
+        ...(manifest.description ? { description: manifest.description } : {})
+      }
+    }
+    for (const index of ['index.ts', 'index.js']) {
+      const file = path.join(dir, index)
+      if (existsSync(file)) {
+        return {
+          path: file,
+          name: path.basename(dir),
+          ...(manifest?.description ? { description: manifest.description } : {})
+        }
+      }
+    }
+    return null
+  }
+  const asPackage = folderEntry(root)
+  if (asPackage) return [asPackage]
+  let children
+  try {
+    children = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const entries: LocalResourceEntry[] = []
+  for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entries.length >= MAX_LOCAL_RESOURCES) break
+    if (child.name.startsWith('.') || child.name === 'node_modules' || child.isSymbolicLink()) continue
+    const full = path.join(root, child.name)
+    if (child.isFile() && (child.name.endsWith('.ts') || child.name.endsWith('.js'))) {
+      entries.push({ path: full, name: path.basename(child.name, path.extname(child.name)) })
+    } else if (child.isDirectory()) {
+      const entry = folderEntry(full)
+      if (entry) entries.push(entry)
+    }
+  }
+  return entries
+}
+
+/**
+ * The skill folders Pi's auto-discovery would load under `root`.
+ *
+ * A folder holding `SKILL.md` is one skill and Pi does not scan inside it; the
+ * walk stops there and otherwise descends into visible subfolders.
+ */
+function localSkillEntries(root: string, depth = 0): LocalResourceEntry[] {
+  if (depth > LOCAL_SKILL_DEPTH || !isDirectory(root)) return []
+  let children
+  try {
+    children = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  if (children.some((child) => child.isFile() && child.name === 'SKILL.md')) {
+    const file = path.join(root, 'SKILL.md')
+    const skill = readSkillDocument(file, path.basename(root))
+    return skill
+      ? [
+          {
+            path: file,
+            name: skill.name,
+            ...(skill.description ? { description: skill.description } : {})
+          }
+        ]
+      : []
+  }
+  const entries: LocalResourceEntry[] = []
+  for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entries.length >= MAX_LOCAL_RESOURCES) break
+    if (!child.isDirectory() || child.isSymbolicLink()) continue
+    if (child.name.startsWith('.') || child.name === 'node_modules') continue
+    entries.push(...localSkillEntries(path.join(root, child.name), depth + 1))
+  }
+  return entries
+}
+
+/** One `extensions`/`skills` settings entry, resolved against its base folder. */
+function localSettingsPath(value: string, baseDir: string): string | null {
+  let text = value.trim()
+  if (!text) return null
+  if (text.startsWith('~')) {
+    text = path.join(os.homedir(), text.slice(1).replace(/^[/\\]+/, ''))
+  }
+  // A glob is a selection rule, not a resource this list can name.
+  if (!text || /[*?[\]]/.test(text)) return null
+  return path.isAbsolute(text) ? path.resolve(text) : path.resolve(baseDir, text)
+}
+
+/**
+ * The local resources a settings document adds through its `extensions` or
+ * `skills` arrays.
+ *
+ * `+path` includes an exact path and `-path`/`!pattern` exclude one; an
+ * exclusion names something the reader chose not to load, so it produces no
+ * row here.
+ */
+function localSettingsResources(
+  document: Record<string, unknown> | null,
+  resource: 'extensions' | 'skills',
+  baseDir: string
+): LocalResourceEntry[] {
+  const entries: LocalResourceEntry[] = []
+  for (const raw of stringList(document?.[resource])) {
+    const value = raw.trim()
+    if (!value || value.startsWith('!') || value.startsWith('-')) continue
+    const resolved = localSettingsPath(value.startsWith('+') ? value.slice(1) : value, baseDir)
+    if (!resolved) continue
+    if (isDirectory(resolved)) {
+      entries.push(...(resource === 'extensions' ? localExtensionEntries(resolved) : localSkillEntries(resolved)))
+      continue
+    }
+    if (!existsSync(resolved)) continue
+    if (resource === 'extensions') {
+      if (!/\.(ts|js|mjs|cjs)$/i.test(resolved)) continue
+      entries.push({ path: resolved, name: path.basename(resolved, path.extname(resolved)) })
+      continue
+    }
+    if (path.basename(resolved).toLowerCase() !== 'skill.md') continue
+    const skill = readSkillDocument(resolved, path.basename(path.dirname(resolved)))
+    if (skill) {
+      entries.push({
+        path: resolved,
+        name: skill.name,
+        ...(skill.description ? { description: skill.description } : {})
+      })
+    }
+  }
+  return entries
+}
+
+/**
+ * Resources Pi loads from local folders rather than from a `packages`
+ * declaration: the agent directory's `extensions/` and `skills/`, the shared
+ * `~/.agents/skills`, the open project's `.pi/` and `.agents/skills`, and the
+ * `extensions`/`skills` settings arrays.
+ *
+ * A path already shown through a registered package (`covered`) is skipped:
+ * one resource should not appear twice because its package also declares it.
+ */
+function collectLocalManagedResources(
+  cwd: string | undefined,
+  covered: string[],
+  userSettings: Record<string, unknown> | null,
+  projectSettings: Record<string, unknown> | null
+): ManagedPackage[] {
+  const agentDir = agentDirectory()
+  const discovered: Array<{
+    scope: ManagedPackage['scope']
+    resource: 'extensions' | 'skills'
+    entry: LocalResourceEntry
+  }> = []
+  const push = (
+    scope: ManagedPackage['scope'],
+    resource: 'extensions' | 'skills',
+    entries: LocalResourceEntry[]
+  ): void => {
+    for (const entry of entries) discovered.push({ scope, resource, entry })
+  }
+
+  push('user', 'extensions', localExtensionEntries(path.join(agentDir, 'extensions')))
+  push('user', 'skills', localSkillEntries(path.join(agentDir, 'skills')))
+  push('user', 'skills', localSkillEntries(path.join(os.homedir(), '.agents', 'skills')))
+  push('user', 'extensions', localSettingsResources(userSettings, 'extensions', agentDir))
+  push('user', 'skills', localSettingsResources(userSettings, 'skills', agentDir))
+  if (cwd) {
+    const projectPi = path.join(cwd, '.pi')
+    push('project', 'extensions', localExtensionEntries(path.join(projectPi, 'extensions')))
+    push('project', 'skills', localSkillEntries(path.join(projectPi, 'skills')))
+    push('project', 'skills', localSkillEntries(path.join(cwd, '.agents', 'skills')))
+    push('project', 'extensions', localSettingsResources(projectSettings, 'extensions', projectPi))
+    push('project', 'skills', localSettingsResources(projectSettings, 'skills', projectPi))
+  }
+
+  // The same skill can sit in both `~/.pi/agent/skills` and `~/.agents/skills`;
+  // Pi keeps the first one it discovers, and one name is one row here too.
+  const seen = new Set<string>()
+  const rows: ManagedPackage[] = []
+  for (const { scope, resource, entry } of discovered) {
+    if (rows.length >= MAX_LOCAL_RESOURCES) break
+    const file = path.resolve(entry.path)
+    const key = `${resource}:${entry.name.trim().toLowerCase()}`
+    if (seen.has(key)) continue
+    if (covered.some((dir) => isPathWithin(dir, file))) continue
+    seen.add(key)
+    const directory = isDirectory(file) ? file : path.dirname(file)
+    rows.push({
+      // There is no settings entry behind this row, so the id says so; the
+      // management actions that rewrite settings refuse it by design.
+      id: `${scope}:local:${file}`,
+      name: entry.name,
+      source: directory,
+      kind: resource === 'skills' ? 'skill' : 'plugin',
+      enabled: true,
+      scope,
+      ...(entry.description ? { description: entry.description } : {}),
+      path: resource === 'skills' ? directory : file,
+      local: true
+    })
+  }
+  return rows.sort((a, b) => a.name.localeCompare(b.name))
+}
+
 /**
  * Packages configured in Pi's user settings and the open project's settings,
  * shaped for the management view. One row per (scope, source).
@@ -1074,6 +1310,14 @@ export async function listManagedPackages(
   // the detail sheet reads. A package that cannot be found keeps its row and
   // the declaration, with no metadata.
   for (const row of rows) enrichManagedPackage(row, cwd)
+  // Pi also loads whatever sits in its local extensions/skills folders. Those
+  // have no `packages` declaration, so nothing above would ever list them.
+  const covered = rows
+    .map((row) => row.path)
+    .filter((dir): dir is string => typeof dir === 'string' && dir.length > 0)
+  rows.push(
+    ...collectLocalManagedResources(cwd, covered, userSettings, projectSettings?.document ?? null)
+  )
   return rows
 }
 

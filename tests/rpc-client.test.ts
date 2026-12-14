@@ -38,6 +38,32 @@ function clientFor(code = echo): PiRpcClient {
   return client
 }
 
+test('overlapping bash updates use the matching inline id while replies retain wire ids', async () => {
+  const client = clientFor(String.raw`
+    let data = ''
+    process.stdin.on('data', chunk => {
+      data += chunk
+      const lines = data.split('\n')
+      if (lines.length < 3) return
+      for (const line of lines.slice(0, 2).reverse()) {
+        const { id } = JSON.parse(line)
+        process.stdout.write(JSON.stringify({ type: 'bash_execution_update', id, delta: id }) + '\n')
+        process.stdout.write(JSON.stringify({ type: 'response', id, success: true, data: id }) + '\n')
+      }
+    })
+  `)
+  const updates: string[] = []
+  client.on('event', event => updates.push(event.id))
+  try {
+    const replies = await Promise.all(['a', 'b'].map(key =>
+      client.request({ type: 'bash' }, 5000, undefined, 'inline-bash-' + key)))
+    assert.deepEqual(replies, ['pi-1', 'pi-2'])
+    assert.deepEqual(updates, ['inline-bash-b', 'inline-bash-a'])
+  } finally {
+    await client.stop()
+  }
+})
+
 test('RPC preserves fragmented UTF-8, Unicode line separators and out-of-order responses', async () => {
   const client = clientFor()
   try {

@@ -741,6 +741,20 @@
   gap: var(--sp-2);
 }
 
+/* When the last connection check ran. It is a reading, not a control; the
+   check button takes the right edge whatever the line holds. */
+.marketplace-manage__checked {
+  color: var(--text-faint);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.marketplace-manage__check {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .marketplace-manage__section-head h3 {
   margin: 0;
   color: var(--text-primary);

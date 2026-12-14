@@ -269,6 +269,12 @@ test('#79-8: a tool card\'s code wraps, and the gutter never covers the code', (
   assert.match(globalCss, /\.snippet--wrap pre\.shiki code,[\s\S]{0,320}?white-space: normal;/)
 })
 
+test('log tails preserve empty lines and reject stale counts on short output', () => {
+  assert.deepEqual(sliceLogTail('\n\n', 2, 1000), { text: '\n\n', startLine: 1 })
+  assert.deepEqual(sliceLogTail('\n\n\n', 2, 3), { text: '\n\n', startLine: 2 })
+  assert.deepEqual(sliceLogTail('\n中文\r\nend', 2, 3), { text: '中文\r\nend', startLine: 2 })
+})
+
 test('#79-7: LogOutput tail slicing, ToolResultPanel single truncation & question guard, and CopyButton hygiene', () => {
   const log = Array.from({ length: 500 }, (_, i) => `line-${i + 1}`).join('\n') + '\n'
   const tail = sliceLogTail(log, 200, 500)

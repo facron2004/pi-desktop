@@ -111,7 +111,7 @@ import { readTraceHint } from './pi/trace'
 import type { SessionSupervisor } from './pi/supervisor'
 import { describeRunCompletion, showDesktopNotification } from './desktop-notification'
 import { shouldNotifyShellEnd, shellEndNotice } from './background-notice'
-import { readMcpConfig, removeMcpServer, setMcpServerEnabled } from './mcp'
+import { checkMcpStatus, readMcpConfig, removeMcpServer, setMcpServerEnabled } from './mcp'
 import { hooksFilePath, readHooksFile, writeHooksFile } from './hooks'
 import {
   createResource,
@@ -211,6 +211,8 @@ import { canonicalPath, canonicalSessionFile } from './pi/session-file'
 
 export interface IpcContext {
   supervisor: SessionSupervisor
+  /** Installed by bridgeRuntime so the final RPC result cannot overtake output. */
+  flushInlineCommand?: (id: string) => void
   settings: SettingsStore
   getWindow: () => BrowserWindow | null
   terminals: TerminalManager
@@ -2126,6 +2128,14 @@ export function registerIpc(context: IpcContext): void {
     if (!context.imChannels) throw new Error('IM channels are unavailable.')
     return context.imChannels.test(typeof id === 'string' ? id : '')
   })
+  ipcMain.handle('imChannels:wechatLoginCode', (_event, id: string, code: string) => {
+    if (!context.imChannels) throw new Error('IM channels are unavailable.')
+    return context.imChannels.wechatLoginCode(typeof id === 'string' ? id : '', typeof code === 'string' ? code : '')
+  })
+  ipcMain.handle('imChannels:wechatLogout', (_event, id: string) => {
+    if (!context.imChannels) throw new Error('IM channels are unavailable.')
+    return context.imChannels.wechatLogout(typeof id === 'string' ? id : '')
+  })
 
   ipcMain.handle('memory:get', (): Promise<MemoryState> => context.memory.state())
   ipcMain.handle('memory:remove', (_event, id: string): Promise<MemoryState> => context.memory.remove(id))
@@ -3357,6 +3367,14 @@ export function registerIpc(context: IpcContext): void {
       const hint = readTraceHint(trace)
       const key = typeof sessionKey === 'string' && sessionKey ? sessionKey : hint?.uiSessionId
       if (!key) throw new Error('Missing conversation id')
+      if (command === 'bash' && typeof payload.id === 'string' && payload.id.startsWith('inline-bash-')) {
+        const id = payload.id
+        try {
+          return await supervisor.request(key, command, payload, timeoutMs, hint)
+        } finally {
+          context.flushInlineCommand?.(id)
+        }
+      }
       return supervisor.request(key, command, payload, timeoutMs, hint)
     }
   )
@@ -3394,6 +3412,35 @@ export function registerIpc(context: IpcContext): void {
     const current = settings.get()
     const root = workspaceRoot(context)
     return removeMcpServer(name, root, effectiveTrust(current, root))
+  })
+  // The status door is the one that connects: a one-shot `pi mcp list`. It
+  // sets up its own connections, so it never touches a conversation's process.
+  ipcMain.handle('mcp:checkStatus', () => {
+    const current = settings.get()
+    const root = workspaceRoot(context)
+    const trusted = effectiveTrust(current, root)
+    // `pi mcp list` has no `--approve`; it reads project config only when Pi's
+    // own trust store trusts the folder. When this app does not trust the
+    // project, run from the projectless folder so a status check can never
+    // start a command from a `.pi/mcp.json` the reader refused.
+    const cwd = trusted ? root : projectlessRoot()
+    const config = readMcpConfig(cwd, trusted)
+    const slowestSeconds = config.servers
+      .filter((server) => server.enabled)
+      .reduce(
+        (longest, server) =>
+          Math.max(
+            longest,
+            typeof server.timeout === 'number' && server.timeout > 0 ? server.timeout : 60
+          ),
+        60
+      )
+    return checkMcpStatus({
+      cwd,
+      customPiPath: current.piPath,
+      // The handshake and `tools/list` each get the server's timeout.
+      timeoutMs: Math.min(Math.max(slowestSeconds * 2_000 + 30_000, 180_000), 600_000)
+    })
   })
 
   // The marketplace snapshot is bundled; refresh and install are the only
@@ -3685,6 +3732,9 @@ function cloneStreamEvent(event: PiEvent): PiEvent {
 }
 
 function isCoalescableStreamEvent(event: PiEvent): boolean {
+  if (event.type === 'bash_execution_update') {
+    return typeof event.id === 'string' && event.id.startsWith('inline-bash-') && typeof event.delta === 'string'
+  }
   if (event.type === 'message_delta' || event.type === 'tool_execution_update') {
     return true
   }
@@ -3699,6 +3749,11 @@ function isCoalescableStreamEvent(event: PiEvent): boolean {
 
 function tryCoalesceEvent(entry: CoalescedEventEntry, next: PiEvent): boolean {
   const last = entry.event
+  if (last.type === 'bash_execution_update' && next.type === last.type && last.id === next.id &&
+      typeof last.delta === 'string' && typeof next.delta === 'string') {
+    last.delta += next.delta
+    return true
+  }
   if (last.type === 'message_delta' && next.type === 'message_delta') {
     if (typeof last.delta === 'string' && typeof next.delta === 'string') {
       ;(last as Record<string, unknown>).delta = last.delta + next.delta
@@ -3790,6 +3845,16 @@ export function bridgeRuntime(context: IpcContext): void {
     sendOwnerBatch(window, batch)
   }
 
+  context.flushInlineCommand = (id) => {
+    // A draft can become a saved session during the command. Its owner key
+    // changes, but its RPC id travels with the command through the rename.
+    for (const [owner, batch] of pendingByOwner) {
+      if (batch.some(({ event }) => event.type === 'bash_execution_update' && event.id === id)) {
+        flushOwner(owner)
+      }
+    }
+  }
+
   const flushAllOwners = (): void => {
     if (deltaTimer) {
       clearTimeout(deltaTimer)
@@ -3872,7 +3937,8 @@ export function bridgeRuntime(context: IpcContext): void {
 
     const last = ownerQueue[ownerQueue.length - 1]
     if (last && tryCoalesceEvent(last, payload.event)) {
-      scheduleDeltaFlush()
+      if (last.event.type === 'bash_execution_update' && typeof last.event.delta === 'string' &&
+          last.event.delta.length >= 256 * 1024) flushOwner(payload.ownerId)
       return
     }
 
@@ -4145,4 +4211,3 @@ export function bridgeRuntime(context: IpcContext): void {
     sendToWindow(activeWindow(), 'imChannels:changed', channels)
   })
 }
-

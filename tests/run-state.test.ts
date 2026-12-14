@@ -2520,3 +2520,42 @@ test('a live status keeps its words steady and animates only the ellipsis', () =
     'the dots must stop under reduced motion'
   )
 })
+
+test('a painted pick is not a reading: cycling effort never claims the model cannot reason', async () => {
+  const previous = useAppStore.getState()
+  try {
+    await useAppStore.getState().newChat()
+    // The picker painted the model itself (`setModel`) and Pi has not answered:
+    // `piState` exists but carries no level, and no list has arrived. That is
+    // what a fresh chat looks like right after a pick.
+    const painted: ModelInfo = {
+      id: 'workbuddy/hy4flash-free',
+      provider: 'magpie',
+      name: 'Hy4 flash (FREE) · WorkBuddy',
+      reasoning: true,
+      input: ['text'],
+      contextWindow: 960000,
+      maxTokens: 64000
+    }
+    useAppStore.setState({
+      toast: undefined,
+      thinkingLevels: [],
+      piState: { model: painted, isStreaming: false, isCompacting: false }
+    })
+    await useAppStore.getState().cycleThinkingLevel(1)
+    const toast = useAppStore.getState().toast
+    assert.ok(toast, 'the door must say why it did nothing')
+    assert.equal(
+      toast.text,
+      'Reasoning effort can be changed once the conversation starts.',
+      'an empty list is a missing reading, not a verdict about the model'
+    )
+    assert.ok(
+      !toast.text.includes('no reasoning levels'),
+      'a painted pick must never be turned into "this model has no reasoning levels"'
+    )
+  } finally {
+    useAppStore.setState(previous)
+    await useAppStore.getState().newChat().catch(() => undefined)
+  }
+})

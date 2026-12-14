@@ -42,7 +42,7 @@ test('composer image-chip flex shrink and OS drag-over styling are present in gl
   assert.match(globalCss, /\.composer\[data-drag-over='true'\]/)
 })
 
-test('ImChannelSettings uses styled fields, separate checkbox label, cancelable delete, busy translated test, and valid theme tokens', () => {
+test('IM bot settings are a two-pane binding page: bot list, WeChat QR card, project and conversation rows, cancelable delete, and busy translated states', () => {
   const tsx = read('src/renderer/src/components/ImChannelSettings.tsx')
   const css = read('src/renderer/src/styles/remote-access-settings.css')
 
@@ -50,24 +50,45 @@ test('ImChannelSettings uses styled fields, separate checkbox label, cancelable 
   assert.match(css, /var\(--status-warning\)/)
   assert.match(css, /var\(--status-danger\)/)
   assert.doesNotMatch(css, /font-size:\s*\d+px/, 'raw pixel font-size remains in remote-access-settings.css')
-  assert.match(css, /\.im-channel-row-actions\b/)
-  assert.match(css, /\.im-channel-form\b/)
-  assert.match(css, /\.im-channel-field\b/)
-  assert.match(css, /\.im-channel-checkbox\b/)
-  assert.match(css, /\.im-channel-hint\b/)
+  assert.match(css, /\.im-bots\b/)
+  assert.match(css, /\.im-bot-row-button\b/)
+  assert.match(css, /\.im-bot-row-button__glyph/)
+  assert.match(css, /\.im-bot-card\b/)
+  assert.match(css, /\.im-bot-bind__qr\b/)
+  assert.match(css, /\.im-bot-bind__verify\b/)
+  assert.match(css, /\.im-bot-row\b/)
+  assert.match(css, /\.im-bot-hint\b/)
+  assert.match(css, /\.settings-picker\b/)
+  assert.doesNotMatch(css, /\.im-channel-/, 'the retired single-column form still styles the page')
 
-  assert.match(tsx, /className="im-channel-checkbox"[\s\S]{0,220}type="checkbox"/)
-  assert.match(tsx, /className="input settings-select"/)
-  assert.match(tsx, /Confirm removal[\s\S]{0,240}setConfirmRemove\(null\)/)
+  // The list is the page's first column; one bot's card is the second.
+  assert.match(tsx, /className="im-bots__list" aria-label=\{t\('Bots'\)\}/)
+  assert.match(tsx, /className="im-bot-row-button"[\s\S]{0,400}?data-state=\{stateOf\(channel\)\}/)
+  assert.match(tsx, /KIND_ICON = \{[\s\S]{0,160}?wechat: MessageCircle/)
+  // A WeChat bot is bound by scanning, and the renderer encodes the payload
+  // itself because the channel hands over the code's content, not a picture.
+  assert.match(tsx, /QRCode\.toDataURL\(payload/)
+  assert.match(tsx, /className="im-bot-bind__qr"[\s\S]{0,160}?alt=\{t\('WeChat login QR code'\)\}/)
+  assert.match(tsx, /data-login="verify"[\s\S]{0,400}?placeholder=\{t\('Verification code'\)\}/)
+  assert.match(tsx, /loggingOut \? t\('Logging out…'\) : t\('Log out'\)/)
+
+  // The project and conversation rows are the binding, not a separate form.
+  assert.match(tsx, /t\('Working directory'\)/)
+  assert.match(tsx, /t\('Driving conversation'\)/)
+  assert.match(tsx, /selected\.binding\.workspaceId \? t\('Automatic — starts with the first message'\) : t\('Pick a project first'\)/)
+  assert.match(tsx, /t\('The bot is connected with its app credentials'\)/)
+
+  assert.match(tsx, /<SettingsSelect/)
+  assert.match(tsx, /Confirm removal[\s\S]{0,240}setConfirmRemove\(''\)/)
   assert.match(tsx, /t\(result\.error \?\? 'Connection failed'\)/)
-  assert.match(tsx, /testingId === channel\.id \? t\('Testing…'\) : t\('Test'\)/)
-  assert.match(tsx, /removingId === channel\.id \? t\('Removing…'\) : t\('Confirm removal'\)/)
-  assert.match(tsx, /enablingId === channel\.id \? `\$\{t\('Enable channel'\)\} · \$\{t\('Updating…'\)\}` : t\('Enable channel'\)/)
-  assert.match(tsx, /formSaving \? t\('Saving…'\) : t\('Save'\)/)
-  assert.match(tsx, /showToast\(t\('Copied to clipboard'\)\)/)
+  assert.match(tsx, /testingId === selected\.id \? t\('Testing…'\) : t\('Test connection'\)/)
+  assert.match(tsx, /removingId === selected\.id \? t\('Removing…'\) : t\('Confirm removal'\)/)
+  assert.match(tsx, /togglingId === selected\.id \? `\$\{t\('Enable bot'\)\} · \$\{t\('Updating…'\)\}` : t\('Enable bot'\)/)
+  assert.match(tsx, /busy \? t\('Saving…'\) : t\('Save'\)/)
   assert.match(tsx, /className="remote-access-error" role="alert"/)
-  assert.match(tsx, /!channels\.length && !loaded[\s\S]{0,120}?t\('Loading…'\)/, 'an unread channel list must not say there are none')
-  assert.match(tsx, /loaded && !error[\s\S]{0,160}?t\('No IM channels yet/)
+  assert.match(tsx, /!channels\.length && !loaded[\s\S]{0,120}?t\('Loading…'\)/, 'an unread bot list must not say there are none')
+  assert.match(tsx, /loaded && !error[\s\S]{0,160}?t\('No IM bots yet'\)/)
+  assert.match(tsx, /className="im-bot-card im-bot-card--empty"/)
 })
 
 test('Popover respects defaultPrevented on arrows and DateTimeField/ColorField focus their dialog popovers', () => {
@@ -426,13 +447,21 @@ test('Settings CSS fixes card spacing, duplicate head cascade, responsive breakp
 
   for (const file of [
     'src/renderer/src/components/MemorySettings.tsx',
-    'src/renderer/src/components/ImChannelSettings.tsx',
     'src/renderer/src/components/RemoteAccessSettings.tsx'
   ]) {
     const source = read(file)
     assert.match(source, /<SettingsGroup/, `${file} still bypasses SettingsGroup`)
     assert.doesNotMatch(source, /<section className="settings-group/, `${file} still renders raw section.settings-group`)
   }
+
+  // The IM bots page is not a stack of setting groups: the bot list is the first
+  // column and the selected bot's one card is the second, so the card is the
+  // group and a SettingsGroup around it would be a card inside a card.
+  const imSource = read('src/renderer/src/components/ImChannelSettings.tsx')
+  assert.doesNotMatch(imSource, /<SettingsGroup/, 'the bot card wrapped itself in a settings group')
+  assert.doesNotMatch(imSource, /<section className="settings-group/, 'the IM page still renders raw section.settings-group')
+  assert.match(imSource, /className="im-bots"/)
+  assert.match(imSource, /className="im-bot-card"/)
 
   // Archived conversations is a list, not a form: every conversation is its own
   // card, and a settings group around them would be a card inside a card.
@@ -466,9 +495,10 @@ test('AboutSettings surfaces inline app-update controls, ArchivedSessionsSetting
   )
 
   const im = read('src/renderer/src/components/ImChannelSettings.tsx')
-  assert.match(im, /workspaceSessions/)
-  assert.match(im, /startCreateChannel/)
-  assert.match(im, /cancelEditor/)
+  assert.match(im, /sessionsByWorkspace/)
+  assert.match(im, /createBot\('wechat'\)/)
+  assert.match(im, /submitCreate/)
+  assert.match(im, /setConfirmRemove\(''\)[\s\S]{0,160}?setVerifyCode\(''\)/)
   assert.match(im, /setError\(''\)/)
 
   const remote = read('src/renderer/src/components/RemoteAccessSettings.tsx')

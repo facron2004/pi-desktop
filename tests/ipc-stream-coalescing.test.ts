@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { PiRuntime } from '../src/main/pi/runtime'
 import { test } from 'node:test'
-import { bridgeRuntime, type IpcContext } from '../src/main/ipc'
+import { app, ipcMain } from 'electron'
+import { bridgeRuntime, registerIpc, type IpcContext } from '../src/main/ipc'
 import type { PiEvent, RuntimeEvent, RuntimeQueueEvent } from '../src/shared/types'
 
 interface MockSentMessage {
@@ -59,6 +64,115 @@ function createTestContext(window: MockBrowserWindow, supervisor: EventEmitter):
     scheduledTasks: new EventEmitter() as any
   }
 }
+
+function inlineRequest(context: IpcContext) {
+  const original = ipcMain.handle
+  let request: Parameters<typeof ipcMain.handle>[1] | undefined
+  try {
+    ipcMain.handle = (channel, handler) => {
+      if (channel === 'runtime:request') request = handler
+    }
+    registerIpc(context)
+  } finally {
+    ipcMain.handle = original
+  }
+  assert.ok(request)
+  bridgeRuntime(context)
+  return (owner: string, id: string, command: string) =>
+    request!({} as Electron.IpcMainInvokeEvent, 'bash', { id, command }, undefined, undefined, owner)
+}
+
+test('bundled Pi delivers every inline output byte before its RPC reply', {
+  skip: process.env.PI_DESKTOP_AUDIT_BASH !== '1'
+}, async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'pi-inline-audit-'))
+  const previousAgent = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = cwd
+  t.mock.method(app, 'getPath', () => cwd)
+  const runtime = new PiRuntime({ getSessionDir: () => path.join(cwd, 'sessions') })
+  const window = new MockBrowserWindow()
+  const supervisor = new EventEmitter()
+  Object.assign(supervisor, {
+    request: (_key: string, type: string, payload: Record<string, unknown>) => runtime.request(type, payload)
+  })
+  const request = inlineRequest(createTestContext(window, supervisor))
+  const id = 'inline-bash-audit'
+  const chunks: string[] = []
+  runtime.on('event', (event) => {
+    if (event.type !== 'bash_execution_update') return
+    chunks.push(event.delta)
+    supervisor.emit('event', { ownerId: 'draft:audit', event })
+  })
+  try {
+    const started = await runtime.start({ cwd })
+    assert.ok(started.ok, started.error)
+    const result = await request('draft:audit', id, 'for ((i=0;i<20000;i++)); do echo "line-$i"; done')
+    assert.equal(result.exitCode, 0)
+    const events = unwrapRuntimeEvents(window.sent)
+    t.diagnostic(`CLI chunks ${chunks.length}, IPC sends ${window.sent.length}`)
+    assert.ok(events.every(({ event }) => event.id === id))
+    const expected = Array.from({ length: 20000 }, (_, i) => 'line-' + i + '\n').join('')
+    assert.equal(chunks.join('') === expected, true, 'CLI output differs from generated lines')
+    assert.equal(events.map(({ event }) => event.delta).join('') === expected, true, 'IPC output differs at reply')
+    await flushBatch()
+    assert.equal(unwrapRuntimeEvents(window.sent).length, events.length)
+  } finally {
+    if (previousAgent === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgent
+    await runtime.stop()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('inline command bursts batch across ticks without crossing commands or owners', async () => {
+  const window = new MockBrowserWindow()
+  const supervisor = new EventEmitter()
+  bridgeRuntime(createTestContext(window, supervisor))
+  const send = (ownerId: string, id: string, delta: string) =>
+    supervisor.emit('event', { ownerId, event: { type: 'bash_execution_update', id, delta } })
+  for (let i = 0; i < 1024; i++) send('a', 'inline-bash-1', 'x')
+  send('b', 'inline-bash-1', 'other')
+  send('a', 'inline-bash-2', 'second')
+  send('a', 'inline-bash-1', 'end')
+  assert.equal(window.sent.length, 0)
+  await Promise.resolve()
+  assert.equal(window.sent.length, 0)
+  await flushBatch()
+  assert.equal(window.sent.length, 2)
+  assert.deepEqual(unwrapRuntimeEvents(window.sent).map(({ ownerId, event }) =>
+    [ownerId, event.id, event.delta]), [
+    ['a', 'inline-bash-1', 'x'.repeat(1024)],
+    ['a', 'inline-bash-2', 'second'],
+    ['a', 'inline-bash-1', 'end'],
+    ['b', 'inline-bash-1', 'other']
+  ])
+  send('a', 'inline-bash-1', 'before')
+  send('a', 'terminal-1', 'terminal')
+  assert.equal(window.sent.length, 4)
+  await Promise.resolve()
+  assert.equal(window.sent.length, 4)
+})
+
+test('inline RPC success and failure flush only the command owner before returning', async () => {
+  const window = new MockBrowserWindow()
+  const supervisor = new EventEmitter()
+  const send = (ownerId: string, id: string) =>
+    supervisor.emit('event', { ownerId, event: { type: 'bash_execution_update', id, delta: 'x' } })
+  Object.assign(supervisor, {
+    request: async (_key: string, _type: string, { id, command }: { id: string; command: string }) => {
+      send('saved', id)
+      if (command === 'fail') throw new Error('command failed')
+    }
+  })
+  const request = inlineRequest(createTestContext(window, supervisor))
+  send('other', 'inline-bash-other')
+  await request('draft', 'inline-bash-a', 'ok')
+  assert.equal(window.sent.length, 1)
+  await assert.rejects(request('draft', 'inline-bash-b', 'fail'), /command failed/)
+  assert.deepEqual(unwrapRuntimeEvents(window.sent).map(({ event }) => event.id), ['inline-bash-a', 'inline-bash-b'])
+  await flushBatch()
+  assert.equal(window.sent.length, 3)
+})
 
 test('IPC: multi-session interleaved streaming token coalescing across distinct sessions', async () => {
   const window = new MockBrowserWindow()

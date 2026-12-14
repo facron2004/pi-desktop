@@ -2231,6 +2231,7 @@ Unarchive: '取消归档',
   'Done. Restart Pi Desktop to load it.': '完成。重启 Pi Desktop 后生效。',
   'Open the package folder': '打开包目录',
   'Could not open the package folder': '无法打开包目录',
+  'Open the folder': '打开所在目录',
   '{count} skill': '{count} 个技能',
   '{count} extension': '{count} 个扩展',
   Finance: '金融',
@@ -2412,8 +2413,8 @@ Unarchive: '取消归档',
     '启用、停用或移除已安装的插件。新的插件可从市场安装。',
   'Enable, disable or remove installed skills. New skills are installed from the marketplace.':
     '启用、停用或移除已安装的技能。新的技能可从市场安装。',
-  'Enable, disable or remove the MCP servers configured for Pi.':
-    '启用、停用或移除为 Pi 配置的 MCP 服务器。',
+  'Enable, disable or remove the MCP servers configured for Pi, and check whether they connect.':
+    '启用、停用或移除为 Pi 配置的 MCP 服务器，并检查它们是否能连接。',
   'Create or install': '创建或安装',
   // Hooks
   Hooks: '钩子',
@@ -2484,6 +2485,15 @@ Unarchive: '取消归档',
   'MCP server': 'MCP 服务器',
   'Capabilities unknown': '能力未知',
   'Discovery failed': '能力发现失败',
+  'Check status': '检查状态',
+  'Checked {time}': '检查于 {time}',
+  'Needs sign-in': '需要登录',
+  'Disconnected': '已断开',
+  'Closed': '已关闭',
+  'Unknown': '未知',
+  'Offers resources': '提供资源',
+  '{count} tool': '{count} 个工具',
+  'The MCP status check did not answer.': 'MCP 状态检查没有返回结果。',
   'Could not open the link': '无法打开链接',
   'Cached {time}': '缓存于 {time}',
   'Cached from the last connection.': '来自上次连接时的缓存。',
@@ -2541,10 +2551,11 @@ Unarchive: '取消归档',
   'Waiting on {session} in {folder}': '正在等待 {folder} 中的「{session}」',
   'Waiting on another window in {folder}': '正在等待 {folder} 中的另一个窗口',
   'IM channels': 'IM 频道',
-  'Bridge Feishu and WeChat to a conversation: messages drive the agent, answers come back, and runs push their results.': '把飞书和微信接入一个对话：消息驱动智能体，回答自动返回，任务完成时主动推送。',
+  'Bridge Feishu, WeChat and WeCom to a conversation: messages drive the agent, answers come back, and runs push their results.': '把飞书、微信和企业微信接入一个对话：消息驱动智能体，回答自动返回，任务完成时主动推送。',
   Channels: '频道',
   Feishu: '飞书',
   WeChat: '微信',
+  WeCom: '企业微信',
   Disabled: '已停用',
   Connecting: '连接中',
   'Connection error': '连接错误',
@@ -2553,29 +2564,97 @@ Unarchive: '取消归档',
   'Confirm removal': '确认移除',
   'Remove channel': '移除频道',
   'Enable channel': '启用频道',
-  'No IM channels yet. Add Feishu or WeChat to start.': '还没有 IM 频道，添加飞书或微信即可开始。',
+  'No IM channels yet. Add Feishu, WeChat or WeCom to start.': '还没有 IM 频道，添加飞书、微信或企业微信即可开始。',
   'Add Feishu channel': '添加飞书频道',
   'Add WeChat channel': '添加微信频道',
+  'Add WeCom channel': '添加企业微信频道',
   'Edit channel': '编辑频道',
   'Pick a project…': '选择项目…',
   'Pick a conversation…': '选择对话…',
   'Allowed chat IDs (optional, one per line)': '允许的会话 ID（可选，每行一个）',
-  'Bridge URL': '桥接服务 URL',
-  'Bridge personal token': '桥接服务个人令牌',
-  'Listen port': '监听端口',
-  'Receive token': '接收令牌',
-  'Reply target (optional)': '发送目标（可选）',
-  'Contact or group name — empty tracks the last sender': '联系人或群名——留空则回复最近的消息来源',
-  'The reply target is a group chat': '发送目标是群聊',
+  'Bot ID': '机器人 ID',
+  'Bot secret': '机器人 Secret',
   'Already set — leave empty to keep': '已设置，留空保持不变',
   'Could not read IM channel status': '无法读取 IM 频道状态',
   'Could not save the channel': '无法保存频道',
   'Could not change the channel': '无法修改频道',
   'Could not remove the channel': '无法移除频道',
+  'Could not send the code': '无法发送验证码',
+  'Could not log out': '无法退出登录',
+  'Choose the project this channel drives.': '请选择这个频道驱动的项目。',
+  'Choose the project this conversation belongs to.': '请选择这个对话所属的项目。',
   'Create a custom app on the Feishu open platform, enable the bot, subscribe to the im.message.receive_v1 event in long-connection mode, grant im:message and im:message:send_as_bot, then publish the version.':
     '在飞书开放平台创建自建应用，开启机器人能力，订阅 im.message.receive_v1 事件并选择长连接模式，开通 im:message 与 im:message:send_as_bot 权限后发布版本。',
-  'Run the open-source wechatbot-webhook bridge (npx wechatbot-webhook), scan the QR code to log in, set the copied address above as the bridge RECVD_MSG_API environment variable, and fill in the bridge personal token. Pi Desktop never hooks the WeChat client; the web protocol is a third-party open-source project with account-limit risks — assess them yourself.':
-    '运行开源桥接服务 wechatbot-webhook（npx wechatbot-webhook），微信扫码登录后，把上方复制的地址填入桥接服务的 RECVD_MSG_API 环境变量，并填入桥接服务显示的个人令牌。Pi Desktop 不注入微信进程；web 协议由第三方开源项目实现，存在账号限制风险，请自行评估。',
+  'WeChat login': '微信登录',
+  'Save and enable the channel, then scan the WeChat QR code shown here to bind it.':
+    '保存并开启频道后，在这里扫码绑定微信。',
+  'Enter the verification code WeChat asked for on your phone.':
+    '输入微信在手机上提示的验证码。',
+  'Verification code': '验证码',
+  'Send code': '发送验证码',
+  'Logged in': '已登录',
+  'Log out': '退出登录',
+  'Logging out…': '正在退出…',
+  'Scan with WeChat to bind this bot to your account.':
+    '用微信扫码，把这个机器人绑定到你的账号。',
+  'WeChat login QR code': '微信登录二维码',
+  'Getting the WeChat QR code…': '正在获取微信二维码…',
+  'Not logged in yet — enable the channel and the QR code appears here.':
+    '尚未登录——开启频道后，二维码会显示在这里。',
+  'The WeChat bot channel connects directly: enable it, scan the QR code once, and messages flow over one long-poll connection — no bridge process and no public URL. Allowed chat IDs are the contacts\' ilink user ids; leave empty to receive every chat.':
+    '微信频道直连微信智能机器人协议：开启后扫码登录一次，消息通过一条长轮询连接收发——无需桥接服务，也不需要公网地址。允许的会话 ID 填联系人的 ilink 用户 ID，留空接收所有消息。',
+  'Create an AI bot (智能机器人) with receive-and-reply mode on the WeCom admin console, choose long-connection mode, and paste its Bot ID and secret. The bot keeps the chat: one socket to WeCom, no public URL, and replies arrive as Markdown in the same bubble the question was asked in. Allowed chat IDs are the group chatid or the member userid.':
+    '在企业微信管理后台创建「接收消息并回复」的智能机器人，选择长连接模式，粘贴它的机器人 ID 和 Secret。机器人直接持有会话：与企微保持一条长连接，无需公网地址，回答以 Markdown 排版出现在提问的气泡中。允许的会话 ID 填群聊的 chatid 或成员的 userid。',
+  // The IM bots page: a bot is created first, then bound by scanning (WeChat) or
+  // by pasting credentials (Feishu / WeCom); the project and conversation are
+  // picked on the same card, and an empty conversation starts one on first use.
+  'Scan a QR code or paste app credentials, then choose the project and conversation each bot works in.':
+    '扫码或填写应用凭证创建机器人，再为它选择项目和对话。',
+  Bots: '机器人',
+  'Not bound': '未绑定',
+  'No IM bots yet': '还没有 IM 机器人',
+  'Create IM Bot': '创建 IM Bot',
+  'Up to four bots.': '最多四个机器人。',
+  'WeChat bot': '微信机器人',
+  'Feishu bot': '飞书机器人',
+  'WeCom bot': '企业微信机器人',
+  Binding: '绑定',
+  'Scan the QR code to bind the bot': '扫描二维码绑定机器人',
+  'The bot is connected with its app credentials': '机器人已通过应用凭证连接',
+  'Refresh QR code': '刷新二维码',
+  Rebind: '重新绑定',
+  'Confirm rebind': '确认重新绑定',
+  'Credentials saved': '凭证已保存',
+  'Where this bot keeps its conversations': '对话信息默认保留的位置',
+  'Not selected': '未选项目',
+  'Driving conversation': '驱动对话',
+  'Messages are answered by the agent in this conversation': '消息由这个对话里的智能体回复',
+  'Automatic — starts with the first message': '自动——首条消息开始新对话',
+  'Pick a project first': '请先选择项目',
+  'A bot without a conversation starts one with its first message, then keeps answering there until you rebind it.':
+    '没有绑定对话的机器人会在收到第一条消息时开始新对话，并一直在那里回复，直到你重新绑定。',
+  'Choose a project to let this bot work; messages answer with a reminder until then.':
+    '选择项目后这个机器人才能工作；在此之前收到的消息只会得到一个提醒。',
+  'Enable bot': '启用机器人',
+  'Turn it off to stop receiving and answering messages': '关闭后不再接收和回复消息',
+  'Only these chats are answered. Leave it empty to answer every chat the bot is in.':
+    '只有这些会话会收到回复。留空表示回复机器人所在的全部会话。',
+  'Delete bot': '删除 Bot',
+  'Remove this bot from the list': '从列表移除这个 Bot',
+  'Verification needed': '需要验证',
+  'Project removed': '项目已移除',
+  'Paste the credentials, then bind the project it works in.': '填写应用凭证，然后为它绑定工作的项目。',
+  'Create a bot, scan its QR code or paste its credentials, then choose the project it works in.':
+    '创建机器人，扫码或填写应用凭证，再为它选择项目。',
+  'Create your first bot': '创建第一个机器人',
+  'Enable the bot and the WeChat QR code appears here.': '启用机器人后，微信二维码会显示在这里。',
+  'Scan with WeChat to bind this bot': '用微信扫码绑定这个机器人',
+  'The QR code refreshes itself when it expires.': '二维码过期后会自动刷新。',
+  Bound: '已绑定',
+  'Messages from this bot are delivered to its conversation.': '这个机器人的消息会发送到它绑定的对话。',
+  'Could not refresh the QR code': '无法刷新二维码',
+  'Getting the QR code…': '正在获取二维码…',
+  'Messages are answered by this channel\'s conversation.': '消息由这个频道绑定的对话回复。',
   // Strings that reached the UI after the first translation pass: the terminal
   // panel, the marketplace toast, the channel test button and the
   // cross-conversation wait status.
@@ -2634,17 +2713,22 @@ Unarchive: '取消归档',
   'This channel has no usable configuration.': '这个频道没有可用的配置。',
   'This channel is not running.': '这个频道没有在运行。',
   'The Feishu channel is not running.': '飞书频道没有在运行。',
-  'Only feishu and wechat channels are supported.': '只支持飞书和微信两种频道。',
+  'The WeCom channel is not running.': '企业微信频道没有在运行。',
+  'Only feishu, wechat and wecom channels are supported.': '只支持飞书、微信和企业微信频道。',
   'Pick the project and conversation this channel drives.': '请选择该频道驱动的项目和对话。',
   'Pick the project this channel drives.': '请选择该频道驱动的项目。',
   'Pick the conversation this channel drives.': '请选择该频道驱动的对话。',
   'Feishu credentials are missing.': '缺少飞书凭证。',
   'Fill in the Feishu App ID.': '请填写飞书 App ID。',
   'Fill in the Feishu App Secret.': '请填写飞书 App Secret。',
-  'WeChat bridge settings are missing.': '缺少微信桥接设置。',
-  'WeChat bridge settings are required.': '请填写微信桥接设置。',
-  'The bridge URL must start with http:// or https://.': '回调地址必须以 http:// 或 https:// 开头。',
-  'The listen port must be a number between 1 and 65535.': '监听端口必须是 1 到 65535 之间的数字。',
+  'WeCom bot credentials are required.': '缺少企业微信机器人凭证。',
+'WeCom bot credentials are missing.': '缺少企业微信机器人凭证。',
+  'Fill in the WeCom Bot ID.': '请填写企业微信机器人 ID。',
+  'Fill in the WeCom bot secret.': '请填写企业微信机器人 Secret。',
+  'The WeCom connection did not complete its handshake.': '企业微信连接没有完成握手。',
+  'The WeCom connection is not established yet.': '企业微信连接尚未建立。',
+  'This environment has no WebSocket implementation.': '当前环境没有 WebSocket 实现。',
+  'WeChat channel settings are required.': '请填写微信频道设置。',
   'IM channels are unavailable.': 'IM 频道不可用。',
   'IM channel settings are not a file.': 'IM 频道设置不是一个文件。',
   'IM channel settings exceed the size limit.': 'IM 频道设置超过大小限制。',
@@ -3132,6 +3216,14 @@ export function translate(text: string, language: AppLanguage): string {
     const detail = branchSummary[1].trim()
     return detail ? `分支摘要 — ${detail}` : '分支摘要'
   }
+  // The status check's fixed sentence plus the CLI's own reason (a missing
+  // binary, a timeout) keeps both halves: the reason is the useful part.
+  const mcpStatusFailure = /^The MCP status check did not answer\.\s*(.+)$/s.exec(text)
+  if (mcpStatusFailure) {
+    return `MCP 状态检查没有返回结果。${translate(mcpStatusFailure[1].trim(), language)}`
+  }
+  const commandTimeout = /^Command timed out after (\d+)ms$/.exec(text)
+  if (commandTimeout) return `命令在 ${commandTimeout[1]} 毫秒后超时`
   const exported = /^Exported (.+)$/.exec(text)
   if (exported) return `已导出 ${exported[1]}`
   const committed = /^Committed (.+)$/.exec(text)
@@ -3261,14 +3353,6 @@ export function translate(text: string, language: AppLanguage): string {
   if (positiveModelInt) {
     return `${positiveModelInt[1] === 'contextWindow' ? '上下文长度' : '最大输出'}必须是正整数`
   }
-  const wechatDupPort = /^Listen port (\d+) is already used by another enabled WeChat channel\. Choose a different port\.$/.exec(text)
-  if (wechatDupPort) return `监听端口 ${wechatDupPort[1]} 已被另一个已启用的微信频道占用，请更换其他端口。`
-  const wechatInUsePort = /^Listen port (\d+) is already in use by another app or channel\. Choose a different port\.$/.exec(text)
-  if (wechatInUsePort) return `监听端口 ${wechatInUsePort[1]} 已被其他应用或频道占用，请更换其他端口。`
-  const wechatDeniedPort = /^Permission denied for listen port (\d+)\. Choose a port above 1024\.$/.exec(text)
-  if (wechatDeniedPort) return `监听端口 ${wechatDeniedPort[1]} 权限不足，请选择大于 1024 的端口。`
-  const wechatBindFail = /^Listen port (\d+) could not bind to the local network address\. Check your network settings or choose another port\.$/.exec(text)
-  if (wechatBindFail) return `监听端口 ${wechatBindFail[1]} 无法绑定到本地网络地址，请检查网络设置或更换端口。`
   const remoteInUse = /^Remote access could not bind its local port(?: \(port (\d+)\))? because it is already in use\.$/.exec(text)
   if (remoteInUse) {
     return remoteInUse[1]

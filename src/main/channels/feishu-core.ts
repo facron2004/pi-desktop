@@ -1,4 +1,5 @@
 import type { ImChannelConfig } from '@shared/types'
+import { buildTextDelivery } from './feishu-static-card'
 import { MAX_IM_MESSAGE_CHARS, type ChannelAdapter, type ChannelAdapterContext } from './im-channel-service'
 
 /** Feishu re-pushes an event whose handler has not answered within 3 seconds. */
@@ -13,6 +14,8 @@ function logError(channelId: string, error: unknown): void {
 
 export interface FeishuMessageClient {
   sendText(chatId: string, text: string): Promise<void>
+  /** Interactive cards are how a Markdown reply keeps its structure. */
+  sendCard(chatId: string, content: string): Promise<void>
 }
 
 export interface FeishuWsTransport {
@@ -181,7 +184,12 @@ export function createFeishuAdapter(
         logError(channelId, new Error('No Feishu chat to reply to yet.'))
         return
       }
-      await client.sendText(chatId, text.slice(0, MAX_IM_MESSAGE_CHARS))
+      const delivery = buildTextDelivery(text.slice(0, MAX_IM_MESSAGE_CHARS))
+      if (delivery.msgType === 'interactive') {
+        await client.sendCard(chatId, delivery.content)
+      } else {
+        await client.sendText(chatId, delivery.content)
+      }
     },
 
     async test(): Promise<{ ok: boolean; error?: string }> {

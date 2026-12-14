@@ -184,6 +184,33 @@ test('#125-8: EffortSlider keeps tabIndex across busy IPC, coalesces rapid steps
   assert.doesNotMatch(slider, /title=\{`\$\{t\('Select model'\)\}: \$\{modelLabel \?\? ''\}`\}/)
 })
 
+test('#125-10: the effort card claims no levels only when a reading said so', () => {
+  const slider = read('src/renderer/src/components/EffortSlider.tsx')
+  const topBar = read('src/renderer/src/components/TopBar.tsx')
+  // A painted `piState` is not an answer: `setModel` writes the model before Pi
+  // hears it, so the live level list is still empty. Reading that paint as a
+  // verdict is what printed "No reasoning" over a model that does reason (and
+  // dropped the level from the chip) — the reported card. The empty branch now
+  // names what the next send would carry and says only which reading is missing;
+  // a model Pi really cannot reason with comes back as `off`, which is content.
+  assert.doesNotMatch(slider, /piState \? t\('No reasoning'\)/)
+  assert.doesNotMatch(slider, /piState\s*\?\s*t\('This model has no reasoning levels'\)/)
+  assert.match(slider, /const coldOff = !fallbackLevel \|\| fallbackLevel\.toLowerCase\(\) === 'off'/)
+  assert.match(slider, /data-off=\{coldOff \? 'true' : undefined\}/)
+  assert.match(
+    slider,
+    /\{levelsLoading\s*\?\s*t\('Loading model reasoning levels…'\)\s*:\s*t\('No reasoning levels available for this model\.'\)\}/
+  )
+  // The picker draws Pi's list once the process answered and the static
+  // catalogue of the same model until then, so a cold or freshly painted chat
+  // still has the levels its model offers.
+  assert.match(
+    topBar,
+    /const availableThinkingLevels = preferredThinkingLevels\(thinkingLevels, configuredThinkingLevels\)/
+  )
+  assert.match(topBar, /if \(thinkingLevels\.length > 0\) \{/)
+})
+
 test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and accessibility fixes hold', () => {
   const general = read('src/renderer/src/components/settings/GeneralSettings.tsx')
   assert.match(general, /showToast\(t\(message \|\| 'Could not pick directory'\), 'error'\)/)

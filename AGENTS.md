@@ -3902,6 +3902,23 @@ cache 4 MB; 30 skills, 20 extensions, 40 tool names per resource) and never
 expose a credential value. `tests/marketplace.test.ts`, `tests/mcp.test.ts`
 and `tests/resource-details.test.ts` hold the reading and the sheet.
 
+**The manager lists what Pi discovers locally, not only `packages`.**
+A `packages` declaration used to be the only source of a row, so an extension
+or skill dropped into `~/.pi/agent/extensions` or `skills/`, the shared
+`~/.agents/skills`, a project's `.pi/` folders or `.agents/skills`, or named by
+the `extensions`/`skills` settings arrays — including everything the app's own
+*Create* writes — never appeared: Pi loaded it and the page said nothing was
+installed. `listManagedPackages` now adds those rows (`local: true`) after the
+declaration rows, reading the same layouts Pi's auto-discovery reads (an
+extensions folder that has its own manifest or `index.ts` is one extension; a
+folder with `SKILL.md` is one skill and is not scanned deeper; `+path` includes
+and `-path`/`!pattern` excludes). A path already shown through a registered
+package is skipped, and two copies of one skill name (the agent folder and
+`~/.agents/skills`) are one row, because Pi would load only the first. There is
+no settings entry behind a local row to toggle or remove, so its only control
+is **Open the folder**; `tests/marketplace.test.ts` holds the scan and the
+dedupe, and `tests/plugins-settings.test.ts` holds the row's shape.
+
 **A hook is a command the reader attaches to a Pi event, not a package.**
 `Settings → Extensions → Hooks` edits `hooks.json` in the user data folder. A
 rule names one of Pi's events (`session_start`, `agent_start`, `turn_start`,
@@ -5009,8 +5026,46 @@ with the same name, and an entry without `command`/`url`/`type` overrides only
 `enabled`/`exposure`/`toolExposure` while keeping the user server's command and env.
 When project trust is off the project file is not loaded at all, and the dialog says
 so. `env` and `headers` values are credentials: only the key names leave main, never
-the values. The dialog is read-only and never connects to a server — connection state
-is the runtime's business, and there is no RPC command for it.
+the values.
+
+**Configuration is read; status is asked for.** `mcp:read` still opens no
+connection. The MCP page's `Check status` runs one-shot `pi mcp list --json`
+(`checkMcpStatus`), because Pi owns every connection and its trust decision —
+this app never speaks MCP itself. Pi exits 1 when an enabled server is not
+connected, so the JSON on stdout is the verdict, not the exit code; each
+server's `state` (`connected`, `connecting`, `needs-auth`, `failed`,
+`disconnected`, `closed`, `disabled`), source, tool count and error become
+`McpServerStatus`. The row draws a **traffic light** with the state word beside
+it: the shared `StatusSignal` lamp is green when connected, steady amber for
+sign-in or a dropped connection, breathing amber while connecting, red when
+failed, and grey when disabled/unknown — the word is the reading and the lamp is
+the colour, never the other way round (`mcpSignalOf` in `lib/mcp-status.ts`).
+The error text is bounded and runs through the same credential masker as a
+command, because a stdio server's stderr tail can echo a secret.
+
+**The check follows this app's trust decision, and a reading belongs to the
+row it describes.** `pi mcp list` has no `--approve`; it reads project config
+only when Pi's own `trust.json` trusts the folder, which this app never writes.
+`mcp:checkStatus` therefore runs from the **projectless folder** when
+`effectiveTrust` is off, so a check can never start a command from a
+`.pi/mcp.json` the reader refused, and from the project folder when it is on
+(where Pi may still ignore the file; its `note` says so). The report is matched
+by `mcpStatusForServer`, not by name alone: a user row takes a `global` entry
+with no `override`, a project row takes a `project` entry, and an override-only
+entry must be `global` **with** Pi's `override` mark. A stale `enabled` value
+(a switch moved while the check ran) also drops the reading, so a just-enabled
+server can never paint "Disabled". A row the answered check does not name reads
+`Unknown` instead of borrowing another server's word.
+
+The timeout follows the slowest enabled server's `timeout` (two requests plus
+the process, floored at 180 s and capped at 10 minutes); the floor covers Pi's
+60 s handshake and 60 s `tools/list` plus the process itself. The check auto-runs once per
+project per app run when the MCP section is first shown. Its report — or the
+error that stood in for one — is cached per project for the rest of the run and
+published to subscribers (`lib/mcp-status.ts`), so a check that finishes after
+the settings page unmounted is not lost, and an error never replaces the last
+good reading. The button re-checks by hand, and an enabled/disabled toggle drops
+that one server's stale entry.
 
 ## Remote access
 
@@ -5173,10 +5228,15 @@ it.
 
 ## IM channels
 
-`src/main/channels/` bridges Feishu and WeChat to conversations. One channel
-is bound to one registered project and one conversation (`ImChannelBinding`);
+`src/main/channels/` bridges Feishu, WeChat and WeCom to conversations. One channel
+is bound to one registered project and one conversation (`ImChannelBinding`, and
+an unset binding means "start a new conversation in the chosen project");
 messages are dispatched as prompts, and run-state pushes come back through the
-same channel. Settings page: `ImChannelSettings` (page id `im-channels`). Confirming a
+same channel. Settings page: `ImChannelSettings` (page id `im-channels`) is a
+two-pane binding page — the bot list on the left, the selected bot's card on the
+right, and `创建 Bot` opens the create step for Feishu or WeCom (WeChat is bound
+by scanning). The create step is also the empty state: with no bot yet, the card
+says what the page is for instead of showing an empty list. Confirming a
 removal reads *Removing…* until `im-channels.json` finishes writing. The
 enable switch stays on the side that is still in effect and reads
 *Updating…* for that same write; the form's Save reads *Saving…* only
@@ -5187,7 +5247,8 @@ that read, and a failed read shows the error instead of "no channels".
 - **Config lives in `im-channels.json`** under the user data folder, written
   atomically at mode 0600 behind the same proper-lockfile the remote access
   state uses. `status()` never returns a credential — it reports
-  `appSecretSet` / `receiveTokenSet` masks, except `wechat.callbackUrl`, which
+  `appSecretSet` / `receiveTokenSet` / `botSecretSet` masks, except
+  `wechat.callbackUrl`, which
   deliberately carries the receive token because that URL is what the user
   must paste into the bridge's `RECVD_MSG_API`. An empty secret on save means
   "keep the stored one", which is why the settings form never reads one back.
@@ -5198,17 +5259,41 @@ that read, and a failed read shows the error instead of "no channels".
   `@_user_N` mention placeholders before dispatch; only `text` messages
   arrive, and an `allowedChatIds` allowlist gates which chats are routed.
   Replies go through `im.message.create` to the last inbound `chat_id`
-  (falling back to the first allowed chat). `test()` reports the connection
+  (falling back to the first allowed chat). A reply carrying Markdown goes
+  out as an **interactive card** instead of a text message
+  (`feishu-static-card.ts`): `containsMarkdown` is the branch — headings,
+  lists, quotes, fenced or inline code, links, bold or a GFM table all route
+  to `buildMarkdownCard`, which wraps the text in one Card 2.0 `markdown`
+  element; plain text stays a `text` message, so a "yes" never pays for a
+  card. `test()` reports the connection
   state only — it never sends into a chat.
-- **WeChat never hooks the client.** The channel speaks the wechatbot-webhook
-  contract against a bridge the user runs themselves (`npx wechatbot-webhook`):
-  received messages arrive as multipart POSTs on a local listener (LAN-only
-  `isPrivateClient`, receive-token digest compare, per-IP rate limit, 1 MB
-  cap, text fields only — file parts are skipped, never buffered), replies go
-  to the bridge's `webhook/msg/v2` API, and `test()` is its `/healthz`.
-  Sending targets the configured `sendTo` or the last non-self sender. The
-  account risk belongs to the bridge project, which is why Pi Desktop keeps
-  the contract and none of the hooks.
+- **WeChat is the 微信智能机器人 (iLink) protocol, in-process.** `wechat-core.ts`
+  owns the state machine — QR login (`scan` → `verify` → bound), the
+  `getUpdates` long poll with its cursor, backoff and `-14` relogin semantics,
+  and the markdown filter that keeps what WeChat renders of CJK prose — and
+  `wechat.ts` supplies the fetch transport with the iLink headers and this
+  app's own version naming the bot agent. The settings page scans the bot: its
+  `loginCode()` returns the QR **payload** (a URL), not an image, and the
+  renderer draws it (`qrcode.toDataURL`); `logout()` releases the bot and goes
+  back to `offline`, so **Log out** and **Rebind** are the same door — a new
+  scan binds again, which is the only way to fix a login bound elsewhere. No
+  bridge process, no public URL, no `RECVD_MSG_API` callback: the
+  wechatbot-webhook contract this channel used to speak is gone.
+- **WeCom is an official AI bot over one WebSocket.** The channel speaks the
+  openws protocol itself (`wecom-core.ts` is the frame core, `wecom.ts` the
+  transport over the global `WebSocket` — no SDK, no public URL, no
+  decryption): it subscribes with the bot id and secret on
+  `wss://openws.work.weixin.qq.com`, and answers arrive as
+  `aibot_msg_callback` frames. Dedupe on `msgid`; an `allowedChatIds`
+  allowlist gates which conversations are routed — a group chat's `chatid`
+  or a single chat's member `userid`, one per line. The answer goes back
+  through `aibot_respond_msg` as **one finished stream frame**, because the
+  AI-bot bubble renders Markdown; pushes use `aibot_send_msg` with a
+  `markdown` message to the last routed chat. A 30-second ping keeps the
+  socket alive, reconnects back off with doubling up to a cap, and `stop()`
+  interrupts a pending backoff. `parseWecomFrame` tolerates unescaped control
+  characters inside string values, and a frame that is not an object is not
+  a frame.
 - **Routing is one place**: `routeInbound` in `im-channel-service.ts`. Commands
   `/help`, `/status`, `/stop` and `/new`; anything else is a prompt through
   `supervisor.ensure` + `request('prompt', …, streamingBehavior: 'steer')`

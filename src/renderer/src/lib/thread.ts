@@ -175,6 +175,8 @@ export interface BashItem {
    * the whole output again on every one.
    */
   outputLines?: number
+  /** Reading the last character of a concatenation can flatten the entire log. */
+  outputEndsWithNewline?: boolean
   exitCode?: number
   excludeFromContext?: boolean
   /** When the live command started; a replayed one has no timing of its own. */
@@ -205,7 +207,7 @@ export interface BashItem {
  * helper rather than six call sites remembering.
  */
 export function withBashOutput<T extends BashItem>(item: T, output: string): T {
-  return { ...item, output, outputLines: countLines(output) }
+  return { ...item, output, outputLines: countLines(output), outputEndsWithNewline: output.endsWith('\n') }
 }
 
 export interface NoticeItem {
@@ -255,7 +257,7 @@ interface MutableThreadItemsDraft {
   changed: boolean
 }
 
-const threadItemsChanges = new WeakMap<ThreadItem[], ThreadItemsChange>()
+const threadItemsChanges = new WeakMap<readonly ThreadItem[], ThreadItemsChange>()
 const threadItemIndexes = new WeakMap<ThreadItem[], ThreadItemIndexes>()
 const mutableThreadItemsDrafts = new WeakMap<ThreadItem[], MutableThreadItemsDraft>()
 
@@ -444,6 +446,13 @@ function markThreadItemsChanged(
   }
   threadItemIndexes.set(next, indexes)
   return next
+}
+
+/** A projection may reuse its previous result after checking the changed suffix. */
+export function previousThreadSnapshot(items: readonly ThreadItem[]) {
+  const change = threadItemsChanges.get(items)
+  const base = change?.base.deref()
+  return change && base ? { base, firstChangedIndex: change.firstChangedIndex } : undefined
 }
 
 /** Earliest item changed since `base`, when the live reducer recorded it. */
@@ -1577,11 +1586,13 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
       }
       if (existing) {
         const output = existing.output + delta
+        const endedLine = existing.outputEndsWithNewline ?? existing.output.endsWith('\n')
         return replaceItem(items, existing.id, {
           ...existing,
           output,
+          outputEndsWithNewline: delta.length ? delta.endsWith('\n') : endedLine,
           outputLines: lineCountAfterAppend(
-            existing.output.endsWith('\n'),
+            endedLine,
             existing.outputLines ?? countLines(existing.output),
             delta
           )
@@ -1592,6 +1603,7 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
         kind: 'bash',
         command: '',
         output: delta,
+        outputEndsWithNewline: delta.endsWith('\n'),
         outputLines: lineCountAfterAppend(false, 0, delta),
         timestamp: Date.now(),
         order: nextOrder(),

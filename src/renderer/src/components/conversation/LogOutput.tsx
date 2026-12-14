@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useT } from '../../lib/i18n'
 import { formatNumber } from '../../lib/intl'
-import { splitLog } from '../../lib/log-output'
+import { logTailOffset, splitLog } from '../../lib/log-output'
 
 export interface LogOutputProps {
   text: string
@@ -14,6 +14,8 @@ export interface LogOutputProps {
    * stops at the page boundary instead of walking every earlier line.
    */
   lineCount?: number
+  /** Only the terminal delta stream guarantees that earlier text is unchanged. */
+  appendOnly?: boolean
   /**
    * Follow a live command's output: show the newest page and keep following as
    * it grows. "Show first lines" is how the reader leaves the tail, and "Jump to
@@ -34,18 +36,8 @@ export function sliceLogTail(
 ): { text: string; startLine: number } {
   const limit = Math.max(1, Math.floor(maxLines))
   if (totalLines <= limit || text.length === 0) return { text, startLine: 1 }
-  let index = text.endsWith('\n') ? text.length - 2 : text.length - 1
-  let linesFound = 0
-  let startOffset = 0
-  for (; index >= 0; index -= 1) {
-    if (text.charCodeAt(index) === 10) {
-      linesFound += 1
-      if (linesFound >= limit) {
-        startOffset = index + 1
-        break
-      }
-    }
-  }
+  const startOffset = logTailOffset(text, limit)
+  if (!startOffset) return { text, startLine: 1 }
   return {
     text: text.slice(startOffset),
     startLine: totalLines - limit + 1
@@ -61,7 +53,7 @@ export function sliceLogTail(
  * selectable and copyable — splitting it into one element per line would break
  * copying across lines.
  */
-export function LogOutput({ text, pageSize = 200, className, lineCount, follow = false }: LogOutputProps) {
+export function LogOutput({ text, pageSize = 200, className, lineCount, appendOnly = false, follow = false }: LogOutputProps) {
   const t = useT()
   const [pages, setPages] = useState(1)
   const [tail, setTail] = useState(false)
@@ -70,48 +62,48 @@ export function LogOutput({ text, pageSize = 200, className, lineCount, follow =
   // can resume following from its own "Jump to latest" control.
   const [leftTail, setLeftTail] = useState(false)
   const previousText = useRef(text)
-  const previousLength = useRef(text.length)
   const effectivePageSize = Math.max(1, Math.floor(pageSize))
 
   // A growing result keeps its opened pages; a different result starts over.
-  // A caller that already counted the lines is appending, so the length is
-  // enough — `startsWith` would read the whole log on every chunk.
+  // A line count alone says nothing about whether a tool replaced its output.
+  // Only skip the prefix comparison for append-only terminal deltas.
   useEffect(() => {
-    if (lineCount !== undefined) {
-      if (text.length < previousLength.current) {
-        setPages(1)
-        setTail(false)
-        setLeftTail(false)
-      }
-    } else if (!text.startsWith(previousText.current)) {
+    if (appendOnly ? text.length < previousText.current.length : !text.startsWith(previousText.current)) {
       setPages(1)
       setTail(false)
       setLeftTail(false)
     }
     previousText.current = text
-    previousLength.current = text.length
-  }, [text, lineCount])
+  }, [text, appendOnly])
 
-  const page = useMemo(
-    () => splitLog(text, effectivePageSize * pages, lineCount),
-    [text, effectivePageSize, pages, lineCount]
-  )
-  const showTail = (tail || (follow && !leftTail)) && page.totalLines > effectivePageSize
-  const tailView = useMemo(
-    () => (showTail ? sliceLogTail(text, effectivePageSize, page.totalLines) : null),
-    [showTail, text, effectivePageSize, page.totalLines]
-  )
+  const wantsTail = tail || (follow && !leftTail)
+  const page = useMemo(() => {
+    // Following the tail should not rescan every page the reader opened at
+    // the head. A missing boundary also detects a stale count on a short log.
+    if (wantsTail && lineCount !== undefined && lineCount > effectivePageSize) {
+      const end = sliceLogTail(text, effectivePageSize, lineCount)
+      if (end.startLine > 1) {
+        return { visibleText: end.text, startLine: end.startLine, totalLines: lineCount, hiddenLines: 0 }
+      }
+    }
+    const head = splitLog(text, effectivePageSize * pages, lineCount)
+    if (wantsTail && head.totalLines > effectivePageSize) {
+      const end = sliceLogTail(text, effectivePageSize, head.totalLines)
+      return { ...head, visibleText: end.text, startLine: end.startLine }
+    }
+    return { ...head, startLine: 1 }
+  }, [text, effectivePageSize, pages, lineCount, wantsTail])
   const nextPage = Math.min(effectivePageSize, page.hiddenLines)
 
   return (
     <div className="log-output">
       <pre className={`tool__pre${className ? ` ${className}` : ''}`}>
-        {tailView ? tailView.text : page.visibleText}
+        {page.visibleText}
       </pre>
-      {tailView ? (
+      {page.startLine > 1 ? (
         <div className="log-output__actions">
           <span className="log-output__range">
-            {formatNumber(tailView.startLine)}–{formatNumber(page.totalLines)} /{' '}
+            {formatNumber(page.startLine)}–{formatNumber(page.totalLines)} /{' '}
             {formatNumber(page.totalLines)} {t('lines')}
           </span>
           <button

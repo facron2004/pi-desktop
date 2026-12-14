@@ -16,7 +16,9 @@ export function McpSettings() {
   return (
     <div className="settings-page settings-page--wide">
       <PageIntro
-        description={t('Enable, disable or remove the MCP servers configured for Pi.')}
+        description={t(
+          'Enable, disable or remove the MCP servers configured for Pi, and check whether they connect.'
+        )}
       />
       <ResourceManager
         embedded

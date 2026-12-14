@@ -1196,6 +1196,7 @@ test('remote SSE streams coalesce token deltas and flush before structural event
 
 test('a select keeps the extension\'s own option strings, and a dialog the phone cannot show stays on the desktop', async t => {
   const userData = mkdtempSync(path.join(tmpdir(), 'pi-remote-dialog-options-'))
+  const lookup = t.mock.fn(() => undefined)
   const workspacePath = path.join(userData, 'workspace')
   mkdirSync(workspacePath, { recursive: true })
   const device = { id: 'phone-1', name: 'Phone', pairedAt: 1, tokenHash: 'a'.repeat(64) }
@@ -1204,7 +1205,7 @@ test('a select keeps the extension\'s own option strings, and a dialog the phone
     userData,
     uiDirectory: userData,
     settings: { get: () => ({ workspaces: [{ id: 'workspace-1', path: workspacePath }] }) } as never,
-    supervisor: new EventEmitter() as never,
+    supervisor: Object.assign(new EventEmitter(), { sessionInfo: lookup }) as never,
     customInstructions: () => undefined
   })
   const internals = service as unknown as {
@@ -1221,6 +1222,8 @@ test('a select keeps the extension\'s own option strings, and a dialog the phone
   const file = path.join(workspacePath, 'session.jsonl')
   const emit = (event: Record<string, unknown>) => internals.onRuntimeEvent({ ownerId: file, event })
 
+  for (let i = 0; i < 1000; i++) emit({ type: 'tool_execution_update' })
+  assert.equal(lookup.mock.callCount(), 0)
   // A select is answered by echoing the string the reader tapped, so trimming
   // the option produced an answer Pi never offered.
   const long = 'o'.repeat(250)

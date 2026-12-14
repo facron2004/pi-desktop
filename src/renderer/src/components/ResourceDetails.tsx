@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink, Package, Server, Sparkles, X } from 'lucide-react'
 import type { ManagedPackage } from '@shared/marketplace'
-import type { McpServerInfo } from '@shared/types'
+import type { McpServerInfo, McpServerStatus } from '@shared/types'
 import { useNow } from '../hooks/useNow'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { formatRelativeTime } from '../lib/format'
@@ -14,12 +14,14 @@ import {
   managedSourceLabel,
   mcpServerSummary
 } from '../lib/managed-resources'
+import { mcpSignalOf, mcpStateLabel } from '../lib/mcp-status'
+import { StatusSignal } from './StatusSignal'
 import { useAppStore } from '../store/useAppStore'
 import '../styles/resource-detail.css'
 
 export type ResourceDetailTarget =
   | { kind: 'package'; item: ManagedPackage }
-  | { kind: 'mcp'; server: McpServerInfo }
+  | { kind: 'mcp'; server: McpServerInfo; status?: McpServerStatus }
 
 /**
  * The detail sheet behind one installed row.
@@ -51,6 +53,7 @@ export function ResourceDetails({
 
   const item = target.kind === 'package' ? target.item : null
   const server = target.kind === 'mcp' ? target.server : null
+  const status = target.kind === 'mcp' ? target.status : undefined
   const packageUrl = item ? managedPackageUrl(item) : null
   const cachedAt = server?.capabilities?.cachedAt ? Date.parse(server.capabilities.cachedAt) : NaN
   const hasCachedAt = Number.isFinite(cachedAt)
@@ -213,6 +216,11 @@ export function ResourceDetails({
           {server ? (
             <>
               <p className="marketplace-detail__desc">{mcpServerSummary(server, t)}</p>
+              {status?.error ? (
+                <p className="marketplace-manage__row-error" title={status.error}>
+                  {status.error}
+                </p>
+              ) : null}
 
               <section className="resource-detail__section" aria-labelledby="resource-detail-capabilities">
                 <h3 id="resource-detail-capabilities">{t('Capabilities')}</h3>
@@ -279,6 +287,17 @@ export function ResourceDetails({
               ) : null}
 
               <dl className="marketplace-detail__facts">
+                {status ? (
+                  <div className="marketplace-detail__fact">
+                    <dt>{t('Connection')}</dt>
+                    <dd>
+                      <span className="mcp-status" data-status={mcpSignalOf(status.state)}>
+                        <StatusSignal />
+                        <span className="mcp-status__word">{mcpStateLabel(status.state, t)}</span>
+                      </span>
+                    </dd>
+                  </div>
+                ) : null}
                 <div className="marketplace-detail__fact">
                   <dt>{t('Transport')}</dt>
                   <dd>{server.transport === 'unknown' ? t('unknown') : server.transport}</dd>

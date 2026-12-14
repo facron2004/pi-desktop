@@ -10,7 +10,7 @@ import { Popover } from './Popover'
 import { useT } from '../lib/i18n'
 import { filterModels } from '../lib/model-search'
 import { modelRecencyKey, readModelRecency, sortModelsByRecency } from '../lib/model-recency'
-import { resolveThinkingLevel } from '../lib/thinking'
+import { preferredThinkingLevels, resolveThinkingLevel } from '../lib/thinking'
 import { SidebarTip, useHoverTip, type SidebarTipRow } from './SidebarTip'
 import '../styles/model-picker.css'
 
@@ -166,9 +166,15 @@ export const ModelPicker = memo(function ModelPicker({
   useEffect(() => {
     let cancelled = false
     setConfiguredThinkingLevels([])
-    // A live process already reported the levels through `get_state`. Reading
-    // the static catalog again would only duplicate that answer.
-    if (piState?.model?.provider && piState.model.id) {
+    // A live process reported the levels through `get_state` — and only a
+    // non-empty list proves it did. An empty one is either a conversation Pi
+    // has not started or a `piState` this picker painted to answer a click
+    // (`setModel` writes the model before Pi hears it, `setThinkingLevel` the
+    // level), and the catalogue is the only reading of that model until the
+    // process answers. Treating the paint as the answer is what collapsed the
+    // effort card to "This model has no reasoning levels" and dropped the
+    // level from the chip.
+    if (thinkingLevels.length > 0) {
       setConfiguredLevelsLoading(false)
       return () => {
         cancelled = true
@@ -201,9 +207,9 @@ export const ModelPicker = memo(function ModelPicker({
     return () => {
       cancelled = true
     }
-  }, [currentModel?.provider, currentModel?.id, piState?.model?.provider, piState?.model?.id])
+  }, [currentModel?.provider, currentModel?.id, thinkingLevels.length])
 
-  const availableThinkingLevels = piState ? thinkingLevels : configuredThinkingLevels
+  const availableThinkingLevels = preferredThinkingLevels(thinkingLevels, configuredThinkingLevels)
   // Before a runtime exists, use the exact level list resolved from Pi's model
   // catalog. A live session's RPC result takes precedence once it is available.
   const currentLevel =

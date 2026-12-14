@@ -75,12 +75,17 @@ export function mcpServerSummary(server: McpServerInfo, t: Translate): string {
   return t('MCP server')
 }
 
+/** "1 tool" is one tool; a count of one must not read like a crowd. */
+export function mcpToolCountLabel(count: number, t: Translate): string {
+  return t(count === 1 ? '{count} tool' : '{count} tools').replace('{count}', String(count))
+}
+
 /** The row's capability line; the detail sheet always shows all three counts. */
 export function mcpCapabilitySummary(server: McpServerInfo, t: Translate): string {
   const capabilities = server.capabilities
   if (!capabilities) return t('Capabilities unknown')
   if (capabilities.discoveryFailed) return t('Discovery failed')
-  const parts = [t('{count} tools').replace('{count}', String(capabilities.tools))]
+  const parts = [mcpToolCountLabel(capabilities.tools, t)]
   if (capabilities.resources > 0) {
     parts.push(t('{count} resources').replace('{count}', String(capabilities.resources)))
   }

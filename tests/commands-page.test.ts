@@ -83,7 +83,7 @@ test('the registry view is grouped by conversation scope and says what it covers
 test('a live log follows its output, and the reader can leave and rejoin the tail', () => {
   const log = read('src/renderer/src/components/conversation/LogOutput.tsx')
   assert.match(log, /follow = false/)
-  assert.match(log, /\(tail \|\| \(follow && !leftTail\)\)/)
+  assert.match(log, /tail \|\| \(follow && !leftTail\)/)
   assert.match(log, /setLeftTail\(true\)/)
   assert.match(log, /setLeftTail\(false\)/)
   assert.match(log, /t\('Jump to latest'\)/)

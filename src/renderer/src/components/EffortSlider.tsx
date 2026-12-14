@@ -283,14 +283,21 @@ export function EffortSlider({
   }
 
   if (levels.length === 0) {
-    // A cold chat has not queried the model yet. A live model with no levels
-    // has reported that it cannot reason, so distinguish the two states.
+    // No reading has produced a level list: the conversation has not asked Pi
+    // yet, or neither Pi nor the model catalogue knows this model. The card must
+    // not turn that into a verdict about the model — `piState` is not an answer,
+    // it is what the picker painted to answer a click (`setModel` writes the
+    // model before Pi hears it), and a model that genuinely cannot reason comes
+    // back as `off` and is drawn by the single-level branch below. Reading the
+    // paint as an answer is what made this card say "No reasoning" and "This
+    // model has no reasoning levels" for a model that does reason.
     const coldTitle = fallbackLevel ? t(levelLabel(fallbackLevel)) : t('Automatic (Pi default)')
+    const coldOff = !fallbackLevel || fallbackLevel.toLowerCase() === 'off'
     return (
       <div className="effort-card">
         <div className="effort-card__header">
-          <div className="effort-card__title" data-off={piState || !fallbackLevel ? 'true' : undefined}>
-            {piState ? t('No reasoning') : coldTitle}
+          <div className="effort-card__title" data-off={coldOff ? 'true' : undefined}>
+            {coldTitle}
           </div>
           <button
             type="button"
@@ -304,11 +311,9 @@ export function EffortSlider({
           </button>
         </div>
         <div className="effort-card__empty-hint">
-          {piState
-            ? t('This model has no reasoning levels')
-            : levelsLoading
-              ? t('Loading model reasoning levels…')
-              : t('No reasoning levels available for this model.')}
+          {levelsLoading
+            ? t('Loading model reasoning levels…')
+            : t('No reasoning levels available for this model.')}
         </div>
       </div>
     )

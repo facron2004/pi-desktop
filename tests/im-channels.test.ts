@@ -12,9 +12,14 @@ import {
 } from '../src/main/channels/im-channel-service'
 import { createFeishuAdapter } from '../src/main/channels/feishu-core'
 import { createChannelAdapter } from '../src/main/channels/adapters'
-import { buildWechatAdapter, formatListenError, WECHAT_HTTP_LIMITS } from '../src/main/channels/wechat'
-import { parseMultipartTextFields } from '../src/main/channels/multipart'
-import type { ImChannelConfig } from '../src/shared/types'
+import { createWecomAdapter, parseWecomFrame } from '../src/main/channels/wecom-core'
+import {
+  createWechatAdapter,
+  filterMarkdownForWechat,
+  parseWeixinApiJson,
+  type WechatHttpCall
+} from '../src/main/channels/wechat-core'
+import type { ImChannelConfig, WechatBotSession, WechatLoginStatus } from '../src/shared/types'
 
 const FEISHU: ImChannelConfig = {
   id: 'channel-1',
@@ -22,6 +27,14 @@ const FEISHU: ImChannelConfig = {
   enabled: true,
   binding: { workspaceId: 'ws-1', sessionId: 'session-1' },
   feishu: { appId: 'cli_app', appSecret: 'very-secret', allowedChatIds: ['oc_chat'] }
+}
+
+const WECOM: ImChannelConfig = {
+  id: 'wecom-1',
+  kind: 'wecom',
+  enabled: true,
+  binding: { workspaceId: 'ws-1', sessionId: 'session-1' },
+  wecom: { botId: 'wecom-bot', botSecret: 'wecom-secret', allowedChatIds: [] }
 }
 
 test('loading channel adapters defers the Feishu SDK until a Feishu adapter is built', async () => {
@@ -90,7 +103,7 @@ function service(t: { after: (fn: () => void) => void }, adapter: FakeAdapter, e
 test('channel save masks secrets, validates input and keeps an empty secret on update', async (t) => {
   const adapter = fakeAdapter()
   const { instance } = service(t, adapter)
-  await assert.rejects(instance.save({ ...FEISHU, kind: 'other' }), /Only feishu and wechat/)
+  await assert.rejects(instance.save({ ...FEISHU, kind: 'other' }), /Only feishu, wechat and wecom/)
   await assert.rejects(instance.save({ ...FEISHU, feishu: { ...FEISHU.feishu!, appId: '' } }), /App ID/)
   const saved = await instance.save({ ...FEISHU, feishu: { ...FEISHU.feishu!, appSecret: 'very-secret' } }).catch((error: Error) => { throw new Error(`save failed: ${error.message}`) })
   assert.equal(saved.length, 1)
@@ -160,6 +173,10 @@ test('a settled run pushes its answer; an aborted or crashed one does not', asyn
   await instance.initialize()
   ;(instance as unknown as { matchesBinding: () => Promise<boolean> }).matchesBinding = async () => true
   const emit = (event: Record<string, unknown>) => supervisor.emit('event', { ownerId: 'C:/project/session.jsonl', event })
+  const lookup = t.mock.fn(() => undefined)
+  supervisor.sessionInfo = lookup
+  for (let i = 0; i < 1000; i++) emit({ type: 'bash_execution_update', delta: 'x' })
+  assert.equal(lookup.mock.callCount(), 0)
 
   emit({ type: 'agent_end', messages: [{ role: 'assistant', content: 'the answer', timestamp: 1 }] })
   emit({ type: 'agent_settled', aborted: false })
@@ -191,7 +208,7 @@ test('Feishu stop() closes WSClient and blocks late inbound events from stale so
       onState: () => {}
     },
     {
-      createClient: () => ({ sendText: async () => {} }),
+      createClient: () => ({ sendText: async () => {}, sendCard: async () => {} }),
       createWsClient: () => ({
         async start(onMessage) {
           registeredHandler = onMessage
@@ -232,7 +249,7 @@ test('a Feishu channel is connected only once the handshake reports ready', asyn
     FEISHU,
     { router: async () => {}, onState: (state) => states.push(state) },
     {
-      createClient: () => ({ sendText: async () => {} }),
+      createClient: () => ({ sendText: async () => {}, sendCard: async () => {} }),
       createWsClient: () => ({
         // The real transport resolves before a socket exists.
         async start(_onMessage, handlers) {
@@ -298,66 +315,229 @@ test('/stop only claims a stop when the conversation is running', async (t) => {
   await instance.dispose()
 })
 
-test('multipart parser enforces MAX_FIELDS, skips files, and uses a null-prototype map', () => {
-  const boundary = '----piBoundary'
-  const part = (name: string, value: string, filename?: string) =>
-    `--${boundary}\r\nContent-Disposition: form-data; name="${name}"${filename ? `; filename="${filename}"` : ''}\r\n\r\n${value}\r\n`
-  const okBody = Buffer.from(`${part('type', 'text')}${part('file', 'binary', 'a.png')}--${boundary}--\r\n`)
-  const parsed = parseMultipartTextFields(`multipart/form-data; boundary=${boundary}`, okBody)
-  assert.equal(Object.getPrototypeOf(parsed), null)
-  assert.equal(parsed.type, 'text')
-  assert.equal(parsed.file, undefined)
+test('WeChat markdown filter strips what WeChat smears, and the JSON parser quotes uint64 ids', () => {
+  // Images do not render at all; the filter drops the whole marker.
+  assert.equal(filterMarkdownForWechat('看图 ![logo](https://x.test/a.png) 完'), '看图  完')
+  // Blockquote markers pass through: WeChat renders '>' as text and the
+  // upstream filter leaves them (verified against the openclaw-weixin
+  // package verbatim).
+  assert.equal(filterMarkdownForWechat('> 引用一段'), '> 引用一段')
+  assert.equal(filterMarkdownForWechat('##### 标题'), '标题')
+  // Italics around CJK read as literal asterisks in WeChat.
+  assert.equal(filterMarkdownForWechat('看*这段*话'), '看这段话')
+  // Code, fences and tables pass through untouched.
+  const code = '代码：\n```js\nconst a = 1\n```'
+  assert.equal(filterMarkdownForWechat(code), code)
+  const table = '| a | b |\n| --- | --- |\n| 1 | 2 |'
+  assert.equal(filterMarkdownForWechat(table), table)
 
-  let tooMany = ''
-  for (let i = 0; i < 21; i += 1) tooMany += part(`f${i}`, 'v')
-  tooMany += `--${boundary}--\r\n`
-  assert.throws(
-    () => parseMultipartTextFields(`multipart/form-data; boundary=${boundary}`, Buffer.from(tooMany)),
-    /field limit/
+  const parsed = parseWeixinApiJson<{ msgs: Array<{ msg_id: unknown; svr_id: unknown; text: string }>; ret: number }>(
+    '{"ret":0,"msgs":[{"msg_id":12345678901234567890,"svr_id":98765432109876543210,"text":"msg_id: 1"}]}'
   )
+  assert.equal(parsed.ret, 0)
+  assert.equal(parsed.msgs[0].msg_id, '12345678901234567890')
+  assert.equal(parsed.msgs[0].svr_id, '98765432109876543210')
+  assert.equal(parsed.msgs[0].text, 'msg_id: 1')
 })
 
-test('WeChat adapter uses redirect:error, timeout signal, bounded reads, and scrubs bridge tokens from errors', async () => {
-  assert.equal(WECHAT_HTTP_LIMITS.maxConnections, 64)
-  assert.ok(WECHAT_HTTP_LIMITS.headersTimeoutMs > 0 && WECHAT_HTTP_LIMITS.requestTimeoutMs > 0)
-  const seenInit: RequestInit[] = []
-  const token = 'secret-bridge-token-999'
+/** Transport scripted per endpoint: queued answers first, then parked long polls. */
+class ScriptedWechatTransport {
+  readonly calls: Array<{ endpoint: string; body?: unknown; token?: string; label: string }> = []
+  readonly bases: string[] = []
+  private readonly queue: Array<{ endpoint: string; payload: unknown }> = []
+  private readonly parked: Array<{ endpoint: string; resolve: (raw: string) => void; reject: (error: Error) => void }> = []
+
+  respond(endpoint: string, payload: unknown): void {
+    this.queue.push({ endpoint, payload })
+  }
+
+  /**
+   * Answer the oldest parked long poll with a payload. The endpoint filter
+   * matters: fire-and-forget notifications (notifystart) park here too and
+   * must not swallow a reply meant for the monitor's getUpdates.
+   */
+  release(payload: unknown, endpoint = 'ilink/bot/getupdates'): void {
+    const waiter = this.parked.find((entry) => entry.endpoint === endpoint)
+    if (!waiter) throw new Error(`no parked call for ${endpoint}`)
+    this.parked.splice(this.parked.indexOf(waiter), 1)
+    waiter.resolve(JSON.stringify(payload))
+  }
+
+  parkedCount(): number {
+    return this.parked.length
+  }
+
+  async call(request: WechatHttpCall): Promise<string> {
+    this.calls.push({ endpoint: request.endpoint, body: request.body, token: request.token, label: request.label })
+    const index = this.queue.findIndex((entry) => request.endpoint.startsWith(entry.endpoint))
+    if (index >= 0) {
+      const [entry] = this.queue.splice(index, 1)
+      return JSON.stringify(entry.payload)
+    }
+    return new Promise<string>((resolve, reject) => {
+      const rejectAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      if (request.abortSignal?.aborted) {
+        rejectAbort()
+        return
+      }
+      const waiter = { endpoint: request.endpoint, resolve, reject }
+      request.abortSignal?.addEventListener('abort', () => {
+        const at = this.parked.indexOf(waiter)
+        if (at >= 0) this.parked.splice(at, 1)
+        rejectAbort()
+      }, { once: true })
+      this.parked.push(waiter)
+    })
+  }
+}
+
+function wechatContext() {
+  const seen = {
+    states: [] as string[],
+    logins: [] as WechatLoginStatus[],
+    sessions: [] as (WechatBotSession | undefined)[],
+    routed: [] as Array<{ channelId: string; text: string; from?: string }>,
+    inbound: [] as string[]
+  }
+  const context: ChannelAdapterContext = {
+    router: async (channelId, text, from) => { seen.routed.push({ channelId, text, from }) },
+    rememberInbound: (id) => { seen.inbound.push(id); return true },
+    onState: (state) => { seen.states.push(state) },
+    onWechatLogin: (info) => { seen.logins.push(info) },
+    persistWechatSession: (session) => { seen.sessions.push(session) }
+  }
+  return { context, seen }
+}
+
+async function untilWechat(condition: () => boolean, what: string, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+test('WeChat adapter logs in by QR, long-polls, routes messages, and replies in the asking chat', async () => {
+  const transport = new ScriptedWechatTransport()
+  const { context, seen } = wechatContext()
   const channel: ImChannelConfig = {
     id: 'wx-1',
     kind: 'wechat',
     enabled: true,
     binding: { workspaceId: 'ws-1', sessionId: 's-1' },
-    wechat: {
-      bridgeUrl: 'http://127.0.0.1:3001',
-      bridgeToken: token,
-      listenPort: 19876,
-      receiveToken: 'recv-token',
-      sendTo: 'Alice',
-      sendToIsRoom: false
-    }
+    wechat: { allowedChatIds: [] }
   }
-  const adapter = buildWechatAdapter(
-    channel,
-    { router: async () => {}, onState: () => {}, onBridgeHealth: () => {} },
-    {
-      fetcher: async (url, init) => {
-        seenInit.push(init ?? {})
-        throw new Error(`connect ECONNREFUSED ${String(url)}`)
-      }
-    }
-  )
-  const probed = await adapter.test()
-  assert.equal(probed.ok, false)
-  assert.equal(probed.error?.includes(token), false, 'bridgeToken must never leak into test errors')
-  assert.equal(seenInit[0]?.redirect, 'error')
-  assert.ok(seenInit[0]?.signal)
+  const adapter = createWechatAdapter(channel, context, {
+    createTransport: (base) => { transport.bases.push(base); return transport },
+    clientVersion: '9.9.9',
+    sleep: async () => {}
+  })
+  transport.respond('ilink/bot/get_bot_qrcode', { qrcode: 'qr-1', qrcode_img_content: 'data:image/png;base64,AAA' })
+  transport.respond('ilink/bot/get_qrcode_status', {
+    status: 'confirmed',
+    bot_token: 'tok-1',
+    ilink_bot_id: 'bot-1',
+    baseurl: 'https://wx.example',
+    ilink_user_id: 'user-9'
+  })
+  transport.respond('ilink/bot/getupdates', {
+    ret: 0,
+    get_updates_buf: 'buf-1',
+    msgs: [{
+      message_type: 1,
+      from_user_id: 'user-7',
+      msg_id: 'm-1',
+      context_token: 'ctx-7',
+      item_list: [{ type: 1, text_item: { text: '你好 Pi' } }]
+    }]
+  })
+  await adapter.start()
+  await untilWechat(() => seen.routed.length > 0, 'the first inbound message')
+  assert.deepEqual(seen.logins.map((login) => login.login), ['scanning', 'online'])
+  assert.equal(seen.logins[0].qrDataUrl, 'data:image/png;base64,AAA')
+  assert.equal(seen.logins[1].userId, 'user-9')
+  assert.equal(seen.sessions.at(-1)?.accountId, 'bot-1')
+  assert.ok(seen.states.includes('connected'))
+  assert.deepEqual(seen.routed, [{ channelId: 'wx-1', text: '你好 Pi', from: 'user-7' }])
+  // One transport per phase: the fixed login host, then the account's own base.
+  assert.deepEqual(transport.bases, ['https://ilinkai.weixin.qq.com', 'https://wx.example'])
 
-  await assert.rejects(
-    () => adapter.send('hi'),
-    (error: Error) => !error.message.includes(token)
+  // Replies keep the chat: filtered text, the sender's context token, the bot's session token.
+  transport.respond('ilink/bot/sendmessage', { ret: 0 })
+  await adapter.send('看图 ![x](https://x.test/a.png) 回复*完成*')
+  const sent = transport.calls.filter((call) => call.endpoint === 'ilink/bot/sendmessage').at(-1)!
+  assert.equal(sent.token, 'tok-1')
+  const sentBody = sent.body as {
+    msg: { to_user_id: string; context_token?: string; item_list: Array<{ text_item: { text: string } }> }
+    base_info: { channel_version: string }
+  }
+  assert.equal(sentBody.msg.to_user_id, 'user-7')
+  assert.equal(sentBody.msg.context_token, 'ctx-7')
+  assert.equal(sentBody.msg.item_list[0].text_item.text, '看图  回复完成')
+  assert.equal(sentBody.base_info.channel_version, '2.4.10')
+
+  // A transport probe with the live session answers ok.
+  transport.respond('ilink/bot/getupdates', { ret: 0 })
+  assert.equal((await adapter.test()).ok, true)
+
+  // The allowlist updates in place: a disallowed sender and the bot's own echo never route.
+  const liveSession = seen.sessions.at(-1)!
+  assert.equal(adapter.reconfigure({ ...channel, wechat: { session: liveSession, allowedChatIds: ['user-7'] } }), true)
+  const getUpdatesCalls = () => transport.calls.filter((call) => call.endpoint === 'ilink/bot/getupdates').length
+  const baseline = getUpdatesCalls()
+  transport.release({
+    ret: 0,
+    get_updates_buf: 'buf-2',
+    msgs: [
+      { message_type: 2, from_user_id: 'user-7', item_list: [{ type: 1, text_item: { text: 'bot echo' } }] },
+      { message_type: 1, from_user_id: 'user-8', msg_id: 'm-8', item_list: [{ type: 1, text_item: { text: 'not allowed' } }] }
+    ]
+  })
+  await untilWechat(() => getUpdatesCalls() > baseline, 'the monitor to poll again after the release')
+  assert.equal(seen.routed.length, 1, 'a bot echo and a disallowed sender must not route')
+
+  // A revoked session (-14) drops the stored login and re-enters the QR flow.
+  transport.release({ ret: -14 })
+  await untilWechat(
+    () => transport.calls.filter((call) => call.endpoint.startsWith('ilink/bot/get_bot_qrcode')).length >= 2,
+    'a fresh QR after the session went stale'
   )
-  assert.equal(seenInit[1]?.redirect, 'error')
-  assert.ok(seenInit[1]?.signal)
+  assert.equal(seen.sessions.at(-1), undefined, 'the stale session is cleared through the service seam')
+  await adapter.stop()
+})
+
+test('WeChat QR login waits for the phone verification code', async () => {
+  const transport = new ScriptedWechatTransport()
+  const { context, seen } = wechatContext()
+  const channel: ImChannelConfig = {
+    id: 'wx-2',
+    kind: 'wechat',
+    enabled: true,
+    binding: { workspaceId: 'ws-1', sessionId: 's-1' },
+    wechat: { allowedChatIds: [] }
+  }
+  const adapter = createWechatAdapter(channel, context, {
+    createTransport: () => transport,
+    clientVersion: '9.9.9',
+    sleep: async () => {}
+  })
+  transport.respond('ilink/bot/get_bot_qrcode', { qrcode: 'qr-v' })
+  transport.respond('ilink/bot/get_qrcode_status', { status: 'need_verifycode' })
+  await adapter.start()
+  await untilWechat(() => seen.logins.some((login) => login.login === 'verify'), 'the verify prompt')
+  adapter.submitLoginCode('1234')
+  transport.respond('ilink/bot/get_qrcode_status', { status: 'scaned' })
+  transport.respond('ilink/bot/get_qrcode_status', {
+    status: 'confirmed',
+    bot_token: 'tok-2',
+    ilink_bot_id: 'bot-2',
+    baseurl: 'https://wx.example',
+    ilink_user_id: 'user-9'
+  })
+  await untilWechat(() => seen.logins.some((login) => login.login === 'online'), 'the confirmed login')
+  const statusCalls = transport.calls.filter((call) => call.endpoint.startsWith('ilink/bot/get_qrcode_status'))
+  assert.ok(statusCalls.some((call) => call.endpoint.includes('verify_code=1234')), 'the code rides the next status poll')
+  await adapter.stop()
 })
 
 test('IM /new prompts real text (not "/new"), crash settles notify, a fifth channel is refused, and transient workspace loss preserves channels', async (t) => {
@@ -494,7 +674,7 @@ test('a re-pushed platform event is dropped even after the adapter is rebuilt', 
       FEISHU,
       { router: async (_id, text) => { routed.push(text) }, onState: () => {}, rememberInbound },
       {
-        createClient: () => ({ sendText: async () => {} }),
+        createClient: () => ({ sendText: async () => {}, sendCard: async () => {} }),
         createWsClient: () => ({
           async start(onMessage, handlers) {
             handler = onMessage
@@ -562,7 +742,7 @@ test('ImChannelService preserves Feishu connecting/error state when start() reso
     supervisor: supervisor as never,
     customInstructions: () => undefined,
     createAdapter: (channel, context) => createFeishuAdapter(channel, context, {
-      createClient: () => ({ sendText: async () => {} }),
+      createClient: () => ({ sendText: async () => {}, sendCard: async () => {} }),
       createWsClient: () => ({
         async start(_onMessage, handlers) {
           ready = handlers?.onReady
@@ -592,7 +772,7 @@ test('ImChannelService preserves Feishu connecting/error state when start() reso
   await instance.dispose()
 })
 
-test('WeChat channels reject duplicate enabled listen ports and translate raw bind errnos', async (t) => {
+test('WeChat channel saves keep the bot session, and logout drops it', async (t) => {
   const adapter = fakeAdapter()
   const { instance } = service(t, adapter)
   const wechatBase: ImChannelConfig = {
@@ -600,45 +780,287 @@ test('WeChat channels reject duplicate enabled listen ports and translate raw bi
     kind: 'wechat',
     enabled: true,
     binding: { workspaceId: 'ws-1', sessionId: 's-1' },
-    wechat: {
-      bridgeUrl: 'http://127.0.0.1:3001',
-      bridgeToken: 'bridge-secret',
-      listenPort: 8740,
-      receiveToken: 'recv-1',
-      sendTo: '',
-      sendToIsRoom: false
-    }
+    wechat: { allowedChatIds: ['user-7'] }
   }
-  await instance.save(wechatBase)
+  const saved = await instance.save(wechatBase)
+  assert.equal(saved[0].wechat?.login, 'offline')
+  assert.deepEqual(saved[0].wechat?.allowedChatIds, ['user-7'])
+  assert.equal('session' in (saved[0].wechat ?? {}), false, 'the bot session never reaches the renderer')
 
-  await assert.rejects(
-    () => instance.save({
-      ...wechatBase,
-      id: 'wx-2',
-      wechat: { ...wechatBase.wechat!, listenPort: 8740, receiveToken: 'recv-2' }
-    }),
-    /Listen port 8740 is already used by another enabled WeChat channel/
+  // The adapter's QR login persists through the seam the service wired.
+  const runtime = adapter.contexts.at(-1)
+  runtime?.persistWechatSession?.({ accountId: 'bot-1', botToken: 'tok-1', baseUrl: 'https://wx.example', userId: 'user-9', savedAt: 1 })
+  assert.equal(instance.status().find((item) => item.id === 'wx-1')?.wechat?.userId, 'user-9')
+
+  // An allowlist-only save keeps the stored session, like the secret flows.
+  const updated = await instance.save({ ...wechatBase, wechat: { allowedChatIds: ['user-7', 'user-8'] } })
+  assert.equal(updated[0].wechat?.userId, 'user-9')
+  assert.deepEqual(updated[0].wechat?.allowedChatIds, ['user-7', 'user-8'])
+  assert.equal(instance.storedChannels()[0].wechat?.session?.botToken, 'tok-1')
+
+  // Logout drops the stored session; the channel returns to its QR flow.
+  const loggedOut = await instance.wechatLogout('wx-1')
+  assert.equal(loggedOut[0].wechat?.login, 'offline')
+  assert.equal(loggedOut[0].wechat?.userId, undefined)
+  assert.equal(instance.storedChannels()[0].wechat?.session, undefined)
+
+  // A verify code from the settings page reaches the waiting adapter, trimmed.
+  const codes: string[] = []
+  adapter.submitLoginCode = (code) => { codes.push(code) }
+  instance.wechatLoginCode('wx-1', ' 9911 ')
+  assert.deepEqual(codes, ['9911'])
+  await instance.dispose()
+})
+
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+interface FakeWecomTransport {
+  sent: string[]
+  closed: boolean
+  open(): Promise<void>
+  onMessage(handler: (raw: string) => void): void
+  onClose(handler: () => void): void
+  send(raw: string): void
+  close(): void
+  fire(raw: string): void
+}
+
+function fakeWecomTransport(): FakeWecomTransport {
+  const sent: string[] = []
+  let messageHandler: ((raw: string) => void) | undefined
+  let closeHandler: (() => void) | undefined
+  let closed = false
+  const transport: FakeWecomTransport = {
+    sent,
+    closed,
+    async open() {},
+    onMessage(handler) { messageHandler = handler },
+    onClose(handler) { closeHandler = handler },
+    send(raw) { sent.push(raw) },
+    close() {
+      if (closed) return
+      closed = true
+      transport.closed = true
+      closeHandler?.()
+    },
+    fire(raw) { messageHandler?.(raw) }
+  }
+  return transport
+}
+
+test('Feishu answers keep their Markdown structure as interactive cards', async () => {
+  const cards: string[] = []
+  const texts: string[] = []
+  const adapter = createFeishuAdapter(
+    FEISHU,
+    { router: async () => {}, onState: () => {} },
+    {
+      createClient: () => ({
+        sendText: async (_chatId, content) => { texts.push(content) },
+        sendCard: async (_chatId, content) => { cards.push(content) }
+      }),
+      createWsClient: () => ({ async start() {}, close() {} })
+    }
   )
+  await adapter.start()
 
-  // Updating the same channel on its own port succeeds, and a disabled channel may keep the default port.
-  await instance.save({ ...wechatBase, wechat: { ...wechatBase.wechat!, sendTo: 'Alice' } })
-  await instance.save({
-    ...wechatBase,
-    id: 'wx-disabled',
-    enabled: false,
-    wechat: { ...wechatBase.wechat!, listenPort: 8740, receiveToken: 'recv-3' }
-  })
-  // Enabling a second channel on a distinct port succeeds.
-  await instance.save({
-    ...wechatBase,
-    id: 'wx-2',
-    enabled: true,
-    wechat: { ...wechatBase.wechat!, listenPort: 8741, receiveToken: 'recv-2' }
-  })
+  await adapter.send('**bold** answer with `code`', 'oc_chat')
+  assert.equal(texts.length, 0, 'a Markdown answer must not be flattened to plain text')
+  const card = JSON.parse(cards[0]!)
+  assert.equal(card.schema, '2.0')
+  assert.equal(card.body.elements[0].tag, 'markdown')
+  assert.equal(card.body.elements[0].content, '**bold** answer with `code`')
 
-  const makeErrno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`listen ${code}`), { code })
-  assert.match(formatListenError(makeErrno('EADDRINUSE'), 8740).message, /8740.*already in use/i)
-  assert.match(formatListenError(makeErrno('EACCES'), 80).message, /Permission denied.*80.*1024/i)
-  assert.match(formatListenError(makeErrno('EADDRNOTAVAIL'), 8740).message, /8740.*could not bind/i)
+  await adapter.send('plain answer', 'oc_chat')
+  assert.equal(cards.length, 1)
+  assert.equal(JSON.parse(texts[0]!).text, 'plain answer')
+  await adapter.stop()
+})
+
+test('WeCom adapter subscribes, answers callbacks in place, and dedupes re-pushes', async () => {
+  const transports: FakeWecomTransport[] = []
+  const states: string[] = []
+  const routed: Array<{ text: string; replyTo?: string }> = []
+  const adapter = createWecomAdapter(
+    WECOM,
+    {
+      router: async (_id, text, replyTo) => { routed.push({ text, replyTo }) },
+      onState: (state) => states.push(state)
+    },
+    { createTransport: () => { const t = fakeWecomTransport(); transports.push(t); return t } }
+  )
+  await adapter.start()
+  await settle()
+
+  const socket = transports[0]!
+  const subscribe = JSON.parse(socket.sent[0]!)
+  assert.equal(subscribe.cmd, 'aibot_subscribe')
+  assert.equal(subscribe.body.bot_id, 'wecom-bot')
+  assert.equal(subscribe.body.secret, 'wecom-secret')
+  assert.equal(adapter.state().state, 'connecting')
+  assert.equal((await adapter.test()).ok, false)
+
+  socket.fire(JSON.stringify({ cmd: '', headers: { req_id: 'resp-1' }, errcode: 0, errmsg: 'ok' }))
+  assert.equal(adapter.state().state, 'connected')
+  assert.equal((await adapter.test()).ok, true)
+
+  socket.fire(JSON.stringify({
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-abc' },
+    body: { msgid: 'wxm-1', msgtype: 'text', chattype: 'single', from: { userid: 'zhangsan' }, text: { content: 'deploy it' } }
+  }))
+  await settle()
+  assert.deepEqual(routed, [{ text: 'deploy it', replyTo: 'req-abc' }])
+
+  // The same msgid re-pushed must not run the instruction twice.
+  socket.fire(JSON.stringify({
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-late' },
+    body: { msgid: 'wxm-1', msgtype: 'text', chattype: 'single', from: { userid: 'zhangsan' }, text: { content: 'deploy it' } }
+  }))
+  await settle()
+  assert.equal(routed.length, 1)
+
+  // A reply answers the callback that asked, on the same wire, as one
+  // finished stream whose content is the Markdown answer.
+  await adapter.send('# Done\n- shipped', 'req-abc')
+  const respond = JSON.parse(socket.sent.at(-1)!)
+  assert.equal(respond.cmd, 'aibot_respond_msg')
+  assert.equal(respond.headers.req_id, 'req-abc')
+  assert.equal(respond.body.msgtype, 'stream')
+  assert.equal(respond.body.stream.finish, true)
+  assert.equal(respond.body.stream.content, '# Done\n- shipped')
+
+  // A push nobody asked for (a desktop run finishing) goes to the last chat.
+  await adapter.send('run finished')
+  const push = JSON.parse(socket.sent.at(-1)!)
+  assert.equal(push.cmd, 'aibot_send_msg')
+  assert.equal(push.body.chatid, 'zhangsan')
+  assert.equal(push.body.chat_type, 1)
+  assert.equal(push.body.msgtype, 'markdown')
+  assert.equal(push.body.markdown.content, 'run finished')
+
+  await adapter.stop()
+  assert.equal(adapter.state().state, 'disabled')
+  // Like the Feishu adapter, stop() is a teardown the service owns: it does
+  // not broadcast a state change, it just answers `state()` afterwards.
+  assert.deepEqual(states, ['connected'])
+})
+
+test('WeCom adapter gates allowed chats and knows a group from a single chat', async () => {
+  const transports: FakeWecomTransport[] = []
+  const routed: string[] = []
+  const adapter = createWecomAdapter(
+    { ...WECOM, wecom: { botId: 'wecom-bot', botSecret: 'wecom-secret', allowedChatIds: ['wr_group'] } },
+    { router: async (_id, text) => { routed.push(text) }, onState: () => {} },
+    { createTransport: () => { const t = fakeWecomTransport(); transports.push(t); return t } }
+  )
+  await adapter.start()
+  await settle()
+  const socket = transports[0]!
+
+  socket.fire(JSON.stringify({
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-1' },
+    body: { msgid: 'wxm-g', msgtype: 'text', chattype: 'group', chatid: 'wr_group', text: { content: 'hello team' } }
+  }))
+  socket.fire(JSON.stringify({
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-2' },
+    body: { msgid: 'wxm-s', msgtype: 'text', chattype: 'single', from: { userid: 'lisi' }, text: { content: 'hello bot' } }
+  }))
+  await settle()
+  assert.deepEqual(routed, ['hello team'], 'a single chat outside the allow list is not routed')
+
+  // A group push answers to the group's chatid with chat_type 2.
+  await adapter.send('group answer')
+  const push = JSON.parse(socket.sent.at(-1)!)
+  assert.equal(push.cmd, 'aibot_send_msg')
+  assert.equal(push.body.chatid, 'wr_group')
+  assert.equal(push.body.chat_type, 2)
+  await adapter.stop()
+})
+
+test('WeCom subscribe failures surface their error and close the broken socket', async () => {
+  const transports: FakeWecomTransport[] = []
+  const errors: string[] = []
+  const adapter = createWecomAdapter(
+    WECOM,
+    { router: async () => {}, onState: (_state, error) => { errors.push(error ?? '') } },
+    { createTransport: () => { const t = fakeWecomTransport(); transports.push(t); return t } }
+  )
+  await adapter.start()
+  await settle()
+  const socket = transports[0]!
+
+  socket.fire(JSON.stringify({ cmd: '', errcode: 40001, errmsg: 'invalid credential' }))
+  assert.equal(adapter.state().state, 'error')
+  assert.match(adapter.state().error ?? '', /errcode 40001.*invalid credential/)
+  assert.equal(socket.closed, true, 'bad credentials must not sit on a dead socket')
+  assert.equal((await adapter.test()).ok, false)
+  await adapter.stop()
+})
+
+test('WeCom reconnects after a drop with doubling backoff', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const transports: FakeWecomTransport[] = []
+  const adapter = createWecomAdapter(
+    WECOM,
+    { router: async () => {}, onState: () => {} },
+    { createTransport: () => { const t = fakeWecomTransport(); transports.push(t); return t } }
+  )
+  await adapter.start()
+  await settle()
+  assert.equal(transports.length, 1)
+
+  transports[0]!.fire(JSON.stringify({ cmd: '', errcode: 0, errmsg: 'ok' }))
+  assert.equal(adapter.state().state, 'connected')
+
+  // The socket drops: the loop waits the base 5 seconds, then resubscribes.
+  transports[0]!.close()
+  await settle()
+  t.mock.timers.tick(5_000)
+  await settle()
+  assert.equal(transports.length, 2, 'the drop did not reconnect after the base backoff')
+  assert.equal(JSON.parse(transports[1]!.sent[0]!).cmd, 'aibot_subscribe')
+  assert.equal(adapter.state().state, 'connecting', 'a dropped healthy link is honest about retrying')
+
+  transports[1]!.fire(JSON.stringify({ cmd: '', errcode: 0, errmsg: 'ok' }))
+  assert.equal(adapter.state().state, 'connected')
+  await adapter.stop()
+  assert.equal(transports[1]!.closed, true)
+})
+
+test('parseWecomFrame survives unescaped control characters and refuses garbage', () => {
+  const lenient = parseWecomFrame('{"cmd":"aibot_msg_callback","body":{"text":{"content":"line\u0000one"}}}')
+  assert.equal(lenient?.cmd, 'aibot_msg_callback')
+  assert.equal((lenient?.body as { text?: { content?: string } })?.text?.content, 'line\u0000one')
+  assert.equal(parseWecomFrame('not json at all'), null)
+  assert.equal(parseWecomFrame('[]'), null)
+})
+
+test('WeCom channel save validates credentials and masks the secret', async (t) => {
+  const adapter = fakeAdapter()
+  const { instance } = service(t, adapter)
+  await assert.rejects(
+    instance.save({ ...WECOM, wecom: { botId: '', botSecret: 's', allowedChatIds: [] } }),
+    /WeCom Bot ID/
+  )
+  await assert.rejects(
+    instance.save({ ...WECOM, wecom: { botId: 'b', botSecret: '', allowedChatIds: [] } }),
+    /WeCom bot secret/
+  )
+  const saved = await instance.save(WECOM)
+  assert.equal(saved[0].wecom?.botId, 'wecom-bot')
+  assert.equal(saved[0].wecom?.botSecretSet, true)
+  assert.equal(JSON.stringify(saved).includes('wecom-secret'), false)
+
+  // An empty secret on update keeps the stored one, like the Feishu flow.
+  const updated = await instance.save({ ...WECOM, wecom: { botId: 'wecom-bot', botSecret: '', allowedChatIds: ['wr_group'] } })
+  assert.equal(updated[0].wecom?.botSecretSet, true)
+  assert.deepEqual(updated[0].wecom?.allowedChatIds, ['wr_group'])
+  assert.equal(instance.storedChannels()[0].wecom?.botSecret, 'wecom-secret')
   await instance.dispose()
 })
