@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, 
 import path from 'node:path'
 import {
   isSideSessionKey,
+  type FeishuAppCredentials,
   type FeishuChannelConfig,
+  type FeishuLoginStatus,
   type ImChannelConfig,
   type ImChannelStatus,
   type ImChannelTestResult,
@@ -81,6 +83,14 @@ export interface ChannelAdapterContext {
   onWechatLogin?: (info: WechatLoginStatus) => void
   /** WeChat only: persist or clear the adapter's bot session in the channel file. */
   persistWechatSession?: (session: WechatBotSession | undefined) => void
+  /** Feishu only: publish QR app-creation progress (scanning, bound). */
+  onFeishuLogin?: (info: FeishuLoginStatus) => void
+  /**
+   * Feishu only: store the credentials a QR scan created. Resolves false when
+   * the channel was removed or bound by another path meanwhile, so the adapter
+   * stops instead of connecting with credentials nobody kept.
+   */
+  persistFeishuCredentials?: (credentials: FeishuAppCredentials) => Promise<boolean> | boolean
 }
 
 interface ChannelRuntime {
@@ -89,6 +99,7 @@ interface ChannelRuntime {
   error?: string
   lastMessageAt?: number
   wechatLogin?: WechatLoginStatus
+  feishuLogin?: FeishuLoginStatus
   startTask?: Promise<void>
 }
 
@@ -321,6 +332,59 @@ export class ImChannelService extends EventEmitter {
     return this.status()
   }
 
+  /**
+   * Restart a Feishu channel's QR binding: stop the live adapter so the channel
+   * is rebuilt into a fresh `registerApp` link. A channel that already carries
+   * app credentials is bound and left alone.
+   */
+  async feishuRefreshQr(id: string): Promise<ImChannelStatus[]> {
+    await this.enqueueChannelOp(id, async () => {
+      const channel = this.channels.find((item) => item.id === id)
+      if (!channel?.feishu) return
+      if (channel.feishu.appId && channel.feishu.appSecret) return
+      if (!channel.enabled || this.disposed) return
+      const runtime = this.runtimes.get(id)
+      if (!runtime) return
+      this.runtimes.delete(id)
+      await runtime.adapter.stop().catch(() => {})
+    })
+    await this.reconcileChannel(id)
+    this.emit('changed', this.status())
+    return this.status()
+  }
+
+  /**
+   * Store the app credentials a Feishu QR scan created. Only fills a channel
+   * that is still unbound, so a manual save that landed first wins; false
+   * means the channel is gone or already bound.
+   */
+  private async saveFeishuCredentials(id: string, credentials: FeishuAppCredentials): Promise<boolean> {
+    let saved = false
+    let found = false
+    await this.withStateLock(() => {
+      const stored = this.readPersistedState()
+      const next = stored.channels.map((item) => {
+        if (item.id !== id || !item.feishu) return item
+        found = true
+        if (item.feishu.appId || item.feishu.appSecret) return item
+        saved = true
+        const feishu: FeishuChannelConfig = {
+          ...item.feishu,
+          appId: credentials.appId,
+          appSecret: credentials.appSecret
+        }
+        if (credentials.domain === 'lark') feishu.domain = 'lark'
+        else delete feishu.domain
+        return { ...item, feishu }
+      })
+      if (!saved) return
+      this.channels = next
+      this.writeState({ channels: next })
+    })
+    if (saved && !this.disposed) this.emit('changed', this.status())
+    return found && saved
+  }
+
   /** An empty secret on update means "keep the stored one". */
   private mergeSecrets(channel: ImChannelConfig, existing: StoredChannel[]): StoredChannel[] {
     const previous = existing.find((item) => item.id === channel.id)
@@ -374,14 +438,26 @@ export class ImChannelService extends EventEmitter {
     if (kind === 'feishu') {
       const raw = config.feishu
       if (!isPlainObject(raw)) return { ok: false, error: 'Feishu app credentials are required.' }
-      const appId = boundedString(raw.appId, 120)
-      if (!appId) return { ok: false, error: 'Fill in the Feishu App ID.' }
+      const appId = boundedString(raw.appId, 120) ?? ''
       const secret = boundedString(raw.appSecret, 400)
-      if (!secret && !(previous?.feishu?.appSecret)) return { ok: false, error: 'Fill in the Feishu App Secret.' }
+      const storedAppId = previous?.feishu?.appId ?? ''
+      const storedSecret = previous?.feishu?.appSecret ?? ''
+      // A channel created for the QR flow has no credentials until the scan
+      // confirms, so both fields empty is a valid waiting state. Sending one
+      // half still names a manual app and is an error, not a request to scan.
+      if (!appId && (secret || storedAppId || storedSecret)) {
+        return { ok: false, error: 'Fill in the Feishu App ID.' }
+      }
+      if (appId && !secret && !storedSecret) {
+        return { ok: false, error: 'Fill in the Feishu App Secret.' }
+      }
       const allowedChatIds = stringArray(raw.allowedChatIds, 32, 120) ?? []
+      const rawDomain = raw.domain === 'lark' || raw.domain === 'feishu' ? raw.domain : undefined
+      const domain = rawDomain ?? previous?.feishu?.domain
       const feishu: FeishuChannelConfig = {
         appId,
-        appSecret: secret ?? previous?.feishu?.appSecret ?? '',
+        appSecret: secret ?? storedSecret,
+        ...(domain === 'lark' ? { domain } : {}),
         allowedChatIds
       }
       return { ok: true, channel: { ...base, feishu } }
@@ -464,6 +540,13 @@ export class ImChannelService extends EventEmitter {
             entry.wechatLogin = info
             if (!this.disposed) this.emit('changed', this.status())
           },
+          onFeishuLogin: (info) => {
+            const entry = this.runtimes.get(id)
+            if (!entry || entry !== next || this.disposed) return
+            entry.feishuLogin = info
+            if (!this.disposed) this.emit('changed', this.status())
+          },
+          persistFeishuCredentials: (credentials) => this.saveFeishuCredentials(id, credentials),
           persistWechatSession: (session) => {
             const channel = this.channels.find((item) => item.id === id)
             if (!channel?.wechat) return
@@ -517,9 +600,16 @@ export class ImChannelService extends EventEmitter {
       lastMessageAt: runtime?.lastMessageAt
     }
     if (channel.feishu) {
+      const bound = Boolean(channel.feishu.appId && channel.feishu.appSecret)
+      const login = runtime?.feishuLogin?.login ?? (
+        bound ? 'online' : channel.enabled && runtime?.state !== 'error' ? 'scanning' : 'offline'
+      )
       status.feishu = {
         appId: channel.feishu.appId,
         appSecretSet: channel.feishu.appSecret.length > 0,
+        ...(channel.feishu.domain ? { domain: channel.feishu.domain } : {}),
+        login,
+        ...(runtime?.feishuLogin?.qrDataUrl ? { qrDataUrl: runtime.feishuLogin.qrDataUrl } : {}),
         allowedChatIds: channel.feishu.allowedChatIds
       }
     }

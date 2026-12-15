@@ -653,6 +653,11 @@
   color: #fff;
 }
 
+.im-bot-bind__mark--feishu {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
 .im-bot-bind__text {
   display: flex;
   min-width: 0;

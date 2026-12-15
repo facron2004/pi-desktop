@@ -1635,16 +1635,42 @@ export interface ImChannelBinding {
   sessionId: string
 }
 
+/** Which Feishu open platform hosts the app: Feishu (CN) or Lark (international). */
+export type FeishuAppDomain = 'feishu' | 'lark'
+
+/** Feishu app credentials the transport and the QR-creation flow share. */
+export interface FeishuAppCredentials {
+  appId: string
+  appSecret: string
+  /** Absent means Feishu (the default platform). */
+  domain?: FeishuAppDomain
+}
+
 /**
- * Feishu credentials for a 自建应用 (custom app) in long-connection mode.
- * The event subscription itself is configured in the Feishu developer
- * console; no public URL is needed, which is why this mode is the default.
+ * Feishu credentials for a bot app in long-connection mode.
+ *
+ * The default onboarding is one click: `registerApp` creates the app, bot
+ * capability, event subscription and permissions in a QR scan, then this
+ * channel saves the returned credentials. A manually created 自建应用 can
+ * still be pasted in from its developer console. Until a scan confirms (or
+ * the form is filled), `appId` and `appSecret` are empty strings and the
+ * channel is waiting for its QR code.
  */
 export interface FeishuChannelConfig {
   appId: string
   appSecret: string
+  /** Open platform brand of the app; absent means Feishu. */
+  domain?: FeishuAppDomain
   /** chat_id allowlist; empty receives every chat the bot is in. */
   allowedChatIds: string[]
+}
+
+/** Progress of the Feishu QR app-creation / binding flow. */
+export interface FeishuLoginStatus {
+  /** offline = no app bound yet, scanning = QR waiting, online = app credentials stored. */
+  login: 'offline' | 'scanning' | 'online'
+  /** Verification URL the renderer draws as a QR code. */
+  qrDataUrl?: string
 }
 
 /**
@@ -1728,6 +1754,9 @@ export interface ImChannelStatus {
   feishu?: {
     appId: string
     appSecretSet: boolean
+    domain?: FeishuAppDomain
+    login: FeishuLoginStatus['login']
+    qrDataUrl?: string
     allowedChatIds: string[]
   }
   wechat?: WechatLoginStatus & {
@@ -2012,6 +2041,8 @@ export interface PiDesktopBridge {
     wechatLoginCode(id: string, code: string): Promise<ImChannelStatus[]>
     /** Drop the stored WeChat session; the channel restarts into the QR flow. */
     wechatLogout(id: string): Promise<ImChannelStatus[]>
+    /** Mint a fresh QR code for a Feishu bot that has no app bound yet. */
+    feishuRefreshQr(id: string): Promise<ImChannelStatus[]>
     /** Fires after any channel config or connection-state change. */
     onChanged(handler: (channels: ImChannelStatus[]) => void): () => void
   }

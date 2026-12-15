@@ -34,7 +34,15 @@ function kindName(kind: ImChannelKind, t: (text: string) => string): string {
   return t(kind === 'wechat' ? 'WeChat bot' : kind === 'feishu' ? 'Feishu bot' : 'WeCom bot')
 }
 
-/** One bot's connection line: the WeChat login owns the word before it is bound. */
+/** Feishu login phase; falls back for a status written before QR creation existed. */
+function feishuLoginOf(status: ImChannelStatus): 'offline' | 'scanning' | 'online' {
+  const feishu = status.feishu
+  if (!feishu) return 'offline'
+  if (feishu.login) return feishu.login
+  return feishu.appId && feishu.appSecretSet ? 'online' : 'offline'
+}
+
+/** One bot's connection line: the WeChat and Feishu QR flows own the word before they are bound. */
 function stateOf(status: ImChannelStatus): 'online' | 'scanning' | 'verify' | 'error' | 'off' {
   if (!status.enabled) return 'off'
   if (status.state === 'error') return 'error'
@@ -43,6 +51,9 @@ function stateOf(status: ImChannelStatus): 'online' | 'scanning' | 'verify' | 'e
     if (status.wechat.login === 'verify') return 'verify'
     if (status.wechat.login === 'scanning') return 'scanning'
     return 'off'
+  }
+  if (status.kind === 'feishu' && status.feishu) {
+    return feishuLoginOf(status) === 'online' && status.state === 'connected' ? 'online' : 'scanning'
   }
   return status.state === 'connected' ? 'online' : 'scanning'
 }
@@ -78,6 +89,7 @@ function configOf(
       feishu: {
         appId: status.feishu?.appId ?? '',
         appSecret: '',
+        ...(status.feishu?.domain ? { domain: status.feishu.domain } : {}),
         allowedChatIds: patch.allowedChatIds ?? status.feishu?.allowedChatIds ?? []
       }
     }
@@ -135,8 +147,8 @@ export function ImChannelSettings() {
   const [verifyCode, setVerifyCode] = useState('')
   const [qrImages, setQrImages] = useState<Record<string, string>>({})
   const [menuOpen, setMenuOpen] = useState(false)
-  const [createKind, setCreateKind] = useState<Exclude<ImChannelKind, 'wechat'> | null>(null)
-  const [createForm, setCreateForm] = useState({ appId: '', appSecret: '', botId: '', botSecret: '' })
+  const [createKind, setCreateKind] = useState<'wecom' | null>(null)
+  const [createForm, setCreateForm] = useState({ botId: '', botSecret: '' })
   const [sessionsByWorkspace, setSessionsByWorkspace] = useState<Record<string, SessionMeta[]>>({})
   const [allowedIdsDraft, setAllowedIdsDraft] = useState<Record<string, string>>({})
   const requestedSessions = useRef(new Set<string>())
@@ -180,13 +192,20 @@ export function ImChannelSettings() {
   )
 
   // The QR login hands the renderer the payload that belongs *inside* the code
-  // (an https mini-program link), not a picture: encode it here. A value that
-  // already is a picture is drawn as one.
+  // (an https mini-program link, or a Feishu app-creation URL), not a picture:
+  // encode it here. A value that already is a picture is drawn as one.
   useEffect(() => {
     let cancelled = false
     for (const channel of channels) {
-      const payload = channel.wechat?.qrDataUrl
-      if (!payload) continue
+      const payload = channel.wechat?.qrDataUrl ?? channel.feishu?.qrDataUrl
+      if (!payload) {
+        setQrImages((current) => {
+          if (!(channel.id in current)) return current
+          const { [channel.id]: _drop, ...rest } = current
+          return rest
+        })
+        continue
+      }
       if (/^data:image\//i.test(payload)) {
         setQrImages((current) => (current[channel.id] === payload ? current : { ...current, [channel.id]: payload }))
         continue
@@ -314,14 +333,35 @@ export function ImChannelSettings() {
 
   const refreshQr = async () => {
     if (!selected || refreshingQr) return
+    const id = selected.id
+    const kind = selected.kind
     setRefreshingQr(true)
     setError('')
     try {
-      setChannels(await window.pi.imChannels.wechatLogout(selected.id))
+      const next = kind === 'feishu'
+        ? await window.pi.imChannels.feishuRefreshQr(id)
+        : await window.pi.imChannels.wechatLogout(id)
+      setQrImages((current) => {
+        if (!(id in current)) return current
+        const { [id]: _drop, ...rest } = current
+        return rest
+      })
+      setChannels(next)
     } catch (cause) {
       setError(errorTextOr(cause, t('Could not refresh the QR code')))
     } finally {
       setRefreshingQr(false)
+    }
+  }
+
+  const openFeishuConsole = async (status: ImChannelStatus) => {
+    const appId = status.feishu?.appId ?? ''
+    const base = status.feishu?.domain === 'lark' ? 'https://open.larksuite.com' : 'https://open.feishu.cn'
+    const url = appId ? `${base}/app/${encodeURIComponent(appId)}/version` : `${base}/app`
+    try {
+      await window.pi.shell.openExternal(url)
+    } catch (cause) {
+      setError(errorTextOr(cause, t('Could not open the developer console')))
     }
   }
 
@@ -380,23 +420,35 @@ export function ImChannelSettings() {
   const createBot = async (kind: ImChannelKind) => {
     setMenuOpen(false)
     setError('')
-    if (kind !== 'wechat') {
-      setCreateKind(kind)
-      setCreateForm({ appId: '', appSecret: '', botId: '', botSecret: '' })
+    if (kind === 'wecom') {
+      setCreateKind('wecom')
+      setCreateForm({ botId: '', botSecret: '' })
       return
     }
+    // WeChat and Feishu are both bound by scanning: create the waiting channel
+    // at once so its QR flow starts while the reader is looking at it.
     setBusy(true)
     try {
       const before = new Set(channels.map((channel) => channel.id))
-      const next = await window.pi.imChannels.save({
-        id: '',
-        kind: 'wechat',
-        enabled: true,
-        binding: { workspaceId: '', sessionId: '' },
-        wechat: { allowedChatIds: [] }
-      })
+      const next = await window.pi.imChannels.save(
+        kind === 'wechat'
+          ? {
+              id: '',
+              kind: 'wechat',
+              enabled: true,
+              binding: { workspaceId: '', sessionId: '' },
+              wechat: { allowedChatIds: [] }
+            }
+          : {
+              id: '',
+              kind: 'feishu',
+              enabled: true,
+              binding: { workspaceId: '', sessionId: '' },
+              feishu: { appId: '', appSecret: '', allowedChatIds: [] }
+            }
+      )
       setChannels(next)
-      const created = next.find((channel) => channel.kind === 'wechat' && !before.has(channel.id))
+      const created = next.find((channel) => channel.kind === kind && !before.has(channel.id))
       if (created) setSelectedId(created.id)
     } catch (cause) {
       setError(errorTextOr(cause, t('Could not save the channel')))
@@ -406,22 +458,20 @@ export function ImChannelSettings() {
   }
 
   const submitCreate = async () => {
-    if (!createKind) return
+    if (createKind !== 'wecom') return
     setBusy(true)
     setError('')
     try {
       const before = new Set(channels.map((channel) => channel.id))
       const next = await window.pi.imChannels.save({
         id: '',
-        kind: createKind,
+        kind: 'wecom',
         enabled: true,
         binding: { workspaceId: '', sessionId: '' },
-        ...(createKind === 'feishu'
-          ? { feishu: { appId: createForm.appId.trim(), appSecret: createForm.appSecret.trim(), allowedChatIds: [] } }
-          : { wecom: { botId: createForm.botId.trim(), botSecret: createForm.botSecret.trim(), allowedChatIds: [] } })
+        wecom: { botId: createForm.botId.trim(), botSecret: createForm.botSecret.trim(), allowedChatIds: [] }
       })
       setChannels(next)
-      const created = next.find((channel) => channel.kind === createKind && !before.has(channel.id))
+      const created = next.find((channel) => channel.kind === 'wecom' && !before.has(channel.id))
       if (created) setSelectedId(created.id)
       setCreateKind(null)
     } catch (cause) {
@@ -484,7 +534,7 @@ export function ImChannelSettings() {
     return options
   }, [selected, conversations, conversationName])
 
-  const createTitle = createKind === 'feishu' ? t('Add Feishu channel') : t('Add WeCom channel')
+  const createTitle = t('Add WeCom channel')
 
   const testLine = selected ? testResult[selected.id] : undefined
 
@@ -573,8 +623,8 @@ export function ImChannelSettings() {
             <div className="im-bot-card">
               <header className="im-bot-card__head">
                 <div className="im-bot-card__identity">
-                  <span className="im-bot-row-button__glyph" data-kind={createKind} aria-hidden="true">
-                    {createKind === 'feishu' ? <Send size={18} /> : <Building2 size={18} />}
+                  <span className="im-bot-row-button__glyph" data-kind="wecom" aria-hidden="true">
+                    <Building2 size={18} />
                   </span>
                   <div>
                     <strong>{createTitle}</strong>
@@ -583,39 +633,22 @@ export function ImChannelSettings() {
                 </div>
               </header>
               <div className="im-bot-section">
-                {createKind === 'feishu' ? (
-                  <>
-                    <label className="im-bot-field">
-                      <span className="im-bot-row__title">App ID</span>
-                      <input className="input" value={createForm.appId} onChange={(event) => setCreateForm({ ...createForm, appId: event.target.value })} />
-                    </label>
-                    <label className="im-bot-field">
-                      <span className="im-bot-row__title">App Secret</span>
-                      <input className="input" type="password" value={createForm.appSecret} onChange={(event) => setCreateForm({ ...createForm, appSecret: event.target.value })} />
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    <label className="im-bot-field">
-                      <span className="im-bot-row__title">{t('Bot ID')}</span>
-                      <input className="input" value={createForm.botId} onChange={(event) => setCreateForm({ ...createForm, botId: event.target.value })} />
-                    </label>
-                    <label className="im-bot-field">
-                      <span className="im-bot-row__title">{t('Bot secret')}</span>
-                      <input className="input" type="password" value={createForm.botSecret} onChange={(event) => setCreateForm({ ...createForm, botSecret: event.target.value })} />
-                    </label>
-                  </>
-                )}
+                <label className="im-bot-field">
+                  <span className="im-bot-row__title">{t('Bot ID')}</span>
+                  <input className="input" value={createForm.botId} onChange={(event) => setCreateForm({ ...createForm, botId: event.target.value })} />
+                </label>
+                <label className="im-bot-field">
+                  <span className="im-bot-row__title">{t('Bot secret')}</span>
+                  <input className="input" type="password" value={createForm.botSecret} onChange={(event) => setCreateForm({ ...createForm, botSecret: event.target.value })} />
+                </label>
                 <p className="im-bot-hint">
-                  {createKind === 'feishu'
-                    ? t('Create a custom app on the Feishu open platform, enable the bot, subscribe to the im.message.receive_v1 event in long-connection mode, grant im:message and im:message:send_as_bot, then publish the version.')
-                    : t('Create an AI bot (智能机器人) with receive-and-reply mode on the WeCom admin console, choose long-connection mode, and paste its Bot ID and secret. The bot keeps the chat: one socket to WeCom, no public URL, and replies arrive as Markdown in the same bubble the question was asked in. Allowed chat IDs are the group chatid or the member userid.')}
+                  {t('Create an AI bot (智能机器人) with receive-and-reply mode on the WeCom admin console, choose long-connection mode, and paste its Bot ID and secret. The bot keeps the chat: one socket to WeCom, no public URL, and replies arrive as Markdown in the same bubble the question was asked in. Allowed chat IDs are the group chatid or the member userid.')}
                 </p>
                 <div className="im-bot-section__actions">
                   <button
                     type="button"
                     className="btn btn--primary btn--sm"
-                    disabled={busy || !(createKind === 'feishu' ? createForm.appId.trim() && createForm.appSecret.trim() : createForm.botId.trim() && createForm.botSecret.trim())}
+                    disabled={busy || !(createForm.botId.trim() && createForm.botSecret.trim())}
                     onClick={() => void submitCreate()}
                   >
                     {busy ? t('Saving…') : t('Save')}
@@ -648,7 +681,12 @@ export function ImChannelSettings() {
                   <button
                     type="button"
                     className="btn btn--sm"
-                    disabled={busy || testingId === selected.id || !selected.enabled}
+                    disabled={
+                      busy ||
+                      testingId === selected.id ||
+                      !selected.enabled ||
+                      (selected.kind === 'feishu' && feishuLoginOf(selected) !== 'online')
+                    }
                     onClick={() => void runTest(selected.id)}
                   >
                     {testingId === selected.id ? t('Testing…') : t('Test connection')}
@@ -657,6 +695,8 @@ export function ImChannelSettings() {
               </header>
               {testLine ? (
                 <p className="im-bot-test" data-tone={testLine.ok ? 'ok' : 'error'}>{testLine.text}</p>
+              ) : !testLine && selected.state === 'error' && selected.error ? (
+                <p className="im-bot-test" data-tone="error">{t(selected.error)}</p>
               ) : null}
 
               <section className="im-bot-section im-bot-section--bind">
@@ -664,7 +704,9 @@ export function ImChannelSettings() {
                   <div>
                     <span className="im-bot-row__title">{t('Binding')}</span>
                     <span className="im-bot-row__desc">
-                      {selected.kind === 'wechat' ? t('Scan the QR code to bind the bot') : t('The bot is connected with its app credentials')}
+                      {selected.kind === 'wecom' || (selected.kind === 'feishu' && feishuLoginOf(selected) === 'online')
+                        ? t('The bot is connected with its app credentials')
+                        : t('Scan the QR code to bind the bot')}
                     </span>
                   </div>
                   {selected.kind === 'wechat' ? (
@@ -712,8 +754,27 @@ export function ImChannelSettings() {
                         </button>
                       )
                     })()
+                  ) : selected.kind === 'feishu' ? (
+                    feishuLoginOf(selected) === 'online' ? (
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        onClick={() => void openFeishuConsole(selected)}
+                      >
+                        {t('Open developer console')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        disabled={refreshingQr || !selected.enabled}
+                        onClick={() => void refreshQr()}
+                      >
+                        <RefreshCw size={13} className={refreshingQr ? 'spin' : undefined} /> {t('Refresh QR code')}
+                      </button>
+                    )
                   ) : (
-                    <span className="im-bot-chip" data-set={selected.kind === 'feishu' ? String(Boolean(selected.feishu?.appSecretSet)) : String(Boolean(selected.wecom?.botSecretSet))}>
+                    <span className="im-bot-chip" data-set={String(Boolean(selected.wecom?.botSecretSet))}>
                       {t('Credentials saved')}
                     </span>
                   )}
@@ -727,10 +788,28 @@ export function ImChannelSettings() {
                     onVerifyCode={setVerifyCode}
                     onSubmitVerify={() => void submitVerifyCode()}
                   />
+                ) : selected.kind === 'feishu' ? (
+                  <>
+                    <FeishuBinding status={selected} qrImage={qrImages[selected.id]} />
+                    {feishuLoginOf(selected) === 'online' ? (
+                      <p className="im-bot-hint">
+                        {t('If the bot does not answer in chats, publish a version for this app in the Feishu developer console.')}
+                      </p>
+                    ) : null}
+                  </>
                 ) : (
                   <ConnectionDetails status={selected} busy={busy} onSave={saveCredentials} />
                 )}
               </section>
+
+              {selected.kind === 'feishu' ? (
+                <details className="im-bot-details">
+                  <summary>{t('Use an existing Feishu app')}</summary>
+                  <div className="im-bot-section">
+                    <ConnectionDetails status={selected} busy={busy} onSave={saveCredentials} />
+                  </div>
+                </details>
+              ) : null}
 
               <section className="im-bot-section">
                 <div className="im-bot-row">
@@ -936,6 +1015,69 @@ function WechatBinding({
         <div className="im-bot-bind__text">
           <strong>{t('Scan with WeChat to bind this bot')}</strong>
           <span className="im-bot-row__desc">{t('The QR code refreshes itself when it expires.')}</span>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** The Feishu scan: a code while unbound, the created app once scanned. */
+function FeishuBinding({
+  status,
+  qrImage
+}: {
+  status: ImChannelStatus
+  qrImage?: string
+}) {
+  const t = useT()
+  const login = feishuLoginOf(status)
+
+  if (login === 'online') {
+    return (
+      <div className="im-bot-bind" data-login="online">
+        <span className="im-bot-bind__check" aria-hidden="true"><Check size={16} /></span>
+        <div className="im-bot-bind__copy">
+          <strong>{t('Bound')}</strong>
+          <span className="im-bot-row__desc">
+            {status.feishu?.appId
+              ? t('App ID: {appId}').replace('{appId}', status.feishu.appId)
+              : t('Messages from this bot are delivered to its conversation.')}
+          </span>
+        </div>
+      </div>
+    )
+  }
+
+  if (!status.enabled) {
+    return (
+      <p className="im-bot-hint" role="status">
+        {t('Enable the bot and the Feishu QR code appears here.')}
+      </p>
+    )
+  }
+
+  if (login === 'offline') {
+    return (
+      <p className="im-bot-hint" role="status">
+        {t('The QR code is not ready. Refresh it, or bind an existing Feishu app below.')}
+      </p>
+    )
+  }
+
+  return (
+    <div className="im-bot-bind">
+      <div className="im-bot-bind__qr">
+        {qrImage ? (
+          <img src={qrImage} width={168} height={168} alt={t('Feishu registration QR code')} />
+        ) : (
+          <span className="im-bot-bind__placeholder" role="status">{t('Getting the QR code…')}</span>
+        )}
+      </div>
+      <div className="im-bot-bind__copy">
+        <span className="im-bot-bind__mark im-bot-bind__mark--feishu" aria-hidden="true"><Send size={16} /></span>
+        <div className="im-bot-bind__text">
+          <strong>{t('Scan with Feishu to create and bind this bot')}</strong>
+          <span className="im-bot-row__desc">{t('The scan creates the app, turns on the bot and long-connection events, then binds it here automatically.')}</span>
         </div>
       </div>
     </div>

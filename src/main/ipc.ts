@@ -2136,6 +2136,10 @@ export function registerIpc(context: IpcContext): void {
     if (!context.imChannels) throw new Error('IM channels are unavailable.')
     return context.imChannels.wechatLogout(typeof id === 'string' ? id : '')
   })
+  ipcMain.handle('imChannels:feishuRefreshQr', (_event, id: string) => {
+    if (!context.imChannels) throw new Error('IM channels are unavailable.')
+    return context.imChannels.feishuRefreshQr(typeof id === 'string' ? id : '')
+  })
 
   ipcMain.handle('memory:get', (): Promise<MemoryState> => context.memory.state())
   ipcMain.handle('memory:remove', (_event, id: string): Promise<MemoryState> => context.memory.remove(id))
