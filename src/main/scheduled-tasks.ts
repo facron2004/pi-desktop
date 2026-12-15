@@ -347,8 +347,19 @@ export class ScheduledTaskService extends EventEmitter {
   }
 
   create(input: ScheduledTaskInput): ScheduledTask[] {
+    this.createOne(input)
+    return this.list()
+  }
+
+  /**
+   * Create one task and answer the row it wrote. The loopback bridge needs the
+   * task's id and next run to tell the model what it just scheduled; a diff of
+   * the list would race another window's create.
+   */
+  createOne(input: ScheduledTaskInput): ScheduledTask {
     const normalized = validateInput(input)
     this.assertWorkspace(normalized.workspaceId)
+    let created: ScheduledTask | undefined
     this.mutateTasks((tasks) => {
       if (tasks.length >= MAX_SCHEDULED_TASKS) {
         throw new Error(`You can create up to ${MAX_SCHEDULED_TASKS} scheduled tasks.`)
@@ -361,9 +372,11 @@ export class ScheduledTaskService extends EventEmitter {
         createdAt: now,
         nextRunAt: nextOccurrence(normalized.schedule, now)
       }
+      created = task
       return [...tasks, task]
     })
-    return this.list()
+    if (!created) throw new Error('The scheduled task was not created.')
+    return { ...created, schedule: { ...created.schedule } }
   }
 
   update(id: string, input: ScheduledTaskInput): ScheduledTask[] {

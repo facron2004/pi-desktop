@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { Type } from 'typebox'
 import { AGENT_MODES } from '@shared/types'
 import {
@@ -68,7 +69,8 @@ function fixture(
   computerUse = false,
   defaultMode: TaskModeSeed = 'default',
   toolSettings: { active?: string[]; defaultTools?: string[] } = {},
-  browserUse = false
+  browserUse = false,
+  scheduleEnabled = true
 ) {
   const handlers = new Map<string, Handler>()
   const commands = new Map<string, Command>()
@@ -167,7 +169,7 @@ function fixture(
       sentMessages.push({ message, options })
     }
   }
-  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse)
+  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse, scheduleEnabled)
     .replace("import { Type } from 'typebox';", '')
     .replace('export default function', 'return function')
   const install = new Function('Type', source)(Type) as (extensionApi: typeof api) => void
@@ -210,6 +212,9 @@ function fixture(
       tools.get('desktop_goal_finish')!.execute('goal', { status, summary: 'Verified outcome' }, undefined, undefined, ctx),
     todo: (items: { text: string; status: string }[]) =>
       tools.get('desktop_todo')!.execute('todo', { items }, undefined, undefined, ctx),
+    schedule: (input: Record<string, unknown>, signal?: AbortSignal) =>
+      tools.get('desktop_schedule')!.execute('schedule', input, signal, undefined, ctx),
+    hasTool: (name: string) => tools.has(name),
     toolGuidelines: (name: string) => tools.get(name)?.promptGuidelines ?? []
   }
 }
@@ -217,7 +222,7 @@ function fixture(
 // A completed assistant response needs the new custom message before Pi can continue.
 const boundary = { outcome: 'completed', continue: false, context: { canContinue: false } }
 const PLAN_TOOLS = ['read', 'grep', 'find', 'ls', 'exit_plan_mode', 'desktop_ask_user']
-const DESKTOP_TOOLS = ['subagent', 'desktop_todo', 'desktop_ask_user']
+const DESKTOP_TOOLS = ['subagent', 'desktop_todo', 'desktop_ask_user', 'desktop_schedule']
 
 test('the user question is available in every desktop task mode and returns the exact selected option', async () => {
   const f = fixture()
@@ -1539,6 +1544,97 @@ test('desktop_todo records the checklist and is never offered in Plan Mode', asy
 
   await f.modeCommand('plan')
   assert.equal(f.active().includes('desktop_todo'), false)
+})
+
+test('desktop_schedule creates a task through the app bridge and reports the row it wrote', async () => {
+  const requests: { body: Record<string, unknown>; authorization?: string }[] = []
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+      requests.push({ body, authorization: req.headers.authorization })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        message: 'Created the scheduled task "Morning report" (every day at 09:00, local time).',
+        workspaceName: 'Alpha',
+        task: {
+          id: 'task-1',
+          title: 'Morning report',
+          nextRunAt: 1,
+          schedule: { kind: 'daily', time: '09:00' }
+        }
+      }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const previous = {
+    url: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL,
+    token: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN,
+    cwd: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD
+  }
+  process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL = `http://127.0.0.1:${address.port}`
+  process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN = 'bridge-token'
+  process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD = 'E:/alpha'
+  try {
+    const f = fixture()
+    f.emit('session_start')
+    assert.ok(f.active().includes('desktop_schedule'), 'a working mode lost the scheduling tool')
+    const result = await f.schedule({
+      title: 'Morning report',
+      prompt: 'Summarize yesterday.',
+      kind: 'daily',
+      time: '09:00'
+    })
+    assert.match(result.content[0].text, /Morning report/)
+    assert.deepEqual(result.details, {
+      taskId: 'task-1',
+      title: 'Morning report',
+      nextRunAt: 1,
+      schedule: { kind: 'daily', time: '09:00' },
+      workspaceName: 'Alpha'
+    })
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].authorization, 'Bearer bridge-token')
+    assert.equal(requests[0].body.cwd, 'E:/alpha')
+    assert.equal(requests[0].body.title, 'Morning report')
+    assert.equal(requests[0].body.kind, 'daily')
+    assert.equal(requests[0].body.time, '09:00')
+  } finally {
+    if (previous.url === undefined) delete process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL
+    else process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL = previous.url
+    if (previous.token === undefined) delete process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN
+    else process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN = previous.token
+    if (previous.cwd === undefined) delete process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD
+    else process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD = previous.cwd
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test('Plan Mode and a scheduled run are never offered the scheduling tool', async () => {
+  const plan = fixture()
+  plan.emit('session_start')
+  await plan.modeCommand('plan')
+  assert.equal(plan.active().includes('desktop_schedule'), false)
+
+  // A background run's approval dialog would have nobody in front of it, so
+  // the process that runs a task does not register the tool at all.
+  const scheduled = fixture([], false, 'default', {}, false, false)
+  scheduled.emit('session_start')
+  assert.equal(scheduled.hasTool('desktop_schedule'), false)
+  assert.equal(scheduled.active().includes('desktop_schedule'), false)
+})
+
+test('desktop_schedule teaches the model to interview before it creates', () => {
+  const f = fixture()
+  f.emit('session_start')
+  const guidelines = f.toolGuidelines('desktop_schedule').join('\n')
+  assert.match(guidelines, /Ask for what you still need/)
+  assert.match(guidelines, /desktop_ask_user/)
+  assert.match(guidelines, /self-contained/)
+  assert.match(guidelines, /Leave model and thinkingLevel unset/)
 })
 
 test('Mode changes require an idle run', async () => {

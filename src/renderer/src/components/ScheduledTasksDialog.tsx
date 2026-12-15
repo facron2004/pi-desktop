@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   AlertTriangle,
+  ChevronDown,
   Clock,
   Ellipsis,
   FolderOpen,
   Loader2,
+  MessageSquarePlus,
   Pause,
   Play,
   Plus,
   Search,
   Square,
+  SquarePen,
   X
 } from 'lucide-react'
 import type {
@@ -205,12 +208,15 @@ export function ScheduledTasksDialog() {
   const [detailTab, setDetailTab] = useState<DetailTab>('rule')
   const [draft, setDraft] = useState<TaskForm | null>(null)
   const [blockedSwitch, setBlockedSwitch] = useState<
-    { kind: 'task'; task: ScheduledTask } | { kind: 'new' } | { kind: 'close' } | null
+    { kind: 'task'; task: ScheduledTask } | { kind: 'new' } | { kind: 'conversation' } | { kind: 'close' } | null
   >(null)
   const [draftBase, setDraftBase] = useState('')
   const titleRef = useRef<HTMLInputElement>(null)
   const unsavedRef = useRef<HTMLDivElement>(null)
   const deleteConfirmRef = useRef<HTMLDivElement>(null)
+  /** One creation flow at a time: a second press while the chat starts would start another. */
+  const startingConversationRef = useRef(false)
+  const [startingConversation, setStartingConversation] = useState(false)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active')
   const [search, setSearch] = useState('')
   const [saving, setSaving] = useState(false)
@@ -357,6 +363,71 @@ export function ScheduledTasksDialog() {
   }
 
   /**
+   * The other way to create a task: a new chat in this project, where Pi asks
+   * the questions and calls `desktop_schedule` with the answers. The first
+   * message is the reader's request, so the agent starts on the task they
+   * chose; the tool is the only thing that writes the task.
+   */
+  const startConversationCreation = async () => {
+    if (startingConversationRef.current) return
+    // The project on screen is the truth: selecting a conversation in another
+    // project writes `workspace` in the same commit, while the saved
+    // `activeWorkspaceId` can still name the project the reader just left.
+    const store = useAppStore.getState()
+    const target = store.workspace
+      ?? workspaces.find((workspace) => workspace.id === settings.activeWorkspaceId)
+      ?? workspaces[0]
+    if (!target) return
+    startingConversationRef.current = true
+    setStartingConversation(true)
+    try {
+      if (useAppStore.getState().workspace?.id !== target.id) {
+        await useAppStore.getState().switchProject(target.path)
+        if (useAppStore.getState().workspace?.id !== target.id) {
+          throw new Error(t('Could not open the project.'))
+        }
+      }
+      // The task tool is a working-mode tool: this conversation must start in
+      // Default even when Settings seeds new chats into Plan Mode.
+      const previousDraft = useAppStore.getState().draftId
+      const previousMode = previousDraft ? useAppStore.getState().threads[previousDraft]?.agentMode : undefined
+      await useAppStore.getState().newChat({ agentMode: 'default' })
+      const draftKey = useAppStore.getState().draftId
+      if (
+        draftKey &&
+        draftKey === previousDraft &&
+        previousMode !== undefined &&
+        previousMode !== 'default' &&
+        (typeof window.pi.runtime.has === 'function'
+          ? await window.pi.runtime.has(draftKey).catch(() => false)
+          : false)
+      ) {
+        // A blank chat the reader already switched (a mode chip starts a real
+        // process, not a speculative one) must hear the mode the kickoff needs.
+        await useAppStore.getState().setAgentMode('default', draftKey)
+      }
+      await useAppStore.getState().send(
+        t('I want to create a scheduled task. Ask me what you still need to know — what the task should do, when it should run, which project it belongs to, and whether every run starts a new conversation — then create it with desktop_schedule. Use the default model and reasoning effort unless I say otherwise.'),
+        [],
+        'steer'
+      )
+    } catch (cause) {
+      useAppStore.getState().showToast(errorText(cause), 'error')
+    } finally {
+      startingConversationRef.current = false
+      setStartingConversation(false)
+    }
+  }
+
+  const openConversationCreation = () => {
+    if (dirty) {
+      setBlockedSwitch({ kind: 'conversation' })
+      return
+    }
+    void startConversationCreation()
+  }
+
+  /**
    * A dirty form is the reader's work. Clicking another row, New task or the
    * close button used to replace it on the spot and lose a typed prompt; the
    * switch waits here until the reader keeps editing or discards it. The
@@ -410,6 +481,10 @@ export function ScheduledTasksDialog() {
       showNewTask()
       return
     }
+    if (target.kind === 'conversation') {
+      void startConversationCreation()
+      return
+    }
     closeDetail()
   }
 
@@ -456,8 +531,13 @@ export function ScheduledTasksDialog() {
         closeDetail()
       }
       // A switch that was waiting on this draft can happen now: the form is
-      // clean, so the guard in the row handlers would let it through.
-      if (blockedSwitch) runBlockedSwitch()
+      // clean, so the guard in the row handlers would let it through. The
+      // conversation door is the exception: the reader just saved the task, so
+      // carrying that door out would create a second task in a chat.
+      if (blockedSwitch) {
+        if (blockedSwitch.kind === 'conversation') setBlockedSwitch(null)
+        else runBlockedSwitch()
+      }
     } catch (cause) {
       setError(errorText(cause))
     } finally {
@@ -599,6 +679,62 @@ export function ScheduledTasksDialog() {
       : stateLabel(selectedState!, t)
     : ''
 
+  /**
+   * The one creation entry: a menu with the two doors. The header and the
+   * empty state render the same control, so two buttons named "New task" can
+   * never mean two different things.
+   */
+  const newTaskMenu = (triggerClassName: string) => (
+    <Popover
+      align="left"
+      width={240}
+      renderTrigger={({ open, toggle }) => (
+        <button
+          type="button"
+          className={triggerClassName}
+          disabled={workspaces.length === 0 || startingConversation}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-busy={startingConversation || undefined}
+          onClick={toggle}
+        >
+          <Plus size={13} />
+          {startingConversation ? t('Starting…') : t('New task')}
+          <ChevronDown size={13} aria-hidden="true" />
+        </button>
+      )}
+    >
+      {(close) => (
+        <div role="menu" aria-label={t('Create a scheduled task')}>
+          <button
+            type="button"
+            role="menuitem"
+            className="popover__item"
+            onClick={() => {
+              close()
+              openNewTask()
+            }}
+          >
+            <SquarePen size={15} />
+            {t('Create directly')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="popover__item"
+            onClick={() => {
+              close()
+              openConversationCreation()
+            }}
+          >
+            <MessageSquarePlus size={15} />
+            {t('Create in conversation')}
+          </button>
+        </div>
+      )}
+    </Popover>
+  )
+
   return (
     <div className="scheduled-tasks" data-detail={detailOpen ? 'open' : 'closed'}>
       <section className="scheduled-tasks__list-pane" aria-label={t('Scheduled tasks')}>
@@ -607,15 +743,7 @@ export function ScheduledTasksDialog() {
             <header className="scheduled-tasks__page-head">
               <h1 id="scheduled-tasks-title">{t('Scheduled tasks')}</h1>
               <div className="scheduled-tasks__create-actions">
-                <button
-                  type="button"
-                  className="btn btn--primary scheduled-tasks__new"
-                  disabled={workspaces.length === 0}
-                  onClick={openNewTask}
-                >
-                  <Plus size={13} />
-                  {t('New task')}
-                </button>
+                {newTaskMenu('btn btn--primary scheduled-tasks__new')}
               </div>
             </header>
 
@@ -720,9 +848,7 @@ export function ScheduledTasksDialog() {
                     {t('Show all')}
                   </button>
                 ) : tasks.length === 0 && workspaces.length > 0 ? (
-                  <button type="button" className="btn scheduled-tasks__empty-action" onClick={openNewTask}>
-                    {t('New task')}
-                  </button>
+                  newTaskMenu('btn scheduled-tasks__empty-action')
                 ) : null}
               </div>
             ) : (

@@ -180,6 +180,8 @@ const suites = [
   'commands-page.test.ts',
   'background-notice.test.ts',
   'scheduled-tasks.test.ts',
+  'scheduled-task-bridge.test.ts',
+  'scheduled-create-modes.test.ts',
   'scheduled-session-mode.test.ts',
   'session-tree.test.ts',
   'renderer-utils.test.ts',

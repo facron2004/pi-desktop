@@ -1183,7 +1183,12 @@ export interface AppStore {
   archiveSession: (file: string) => Promise<void>
   /** Bring an archived conversation back to the sidebar. */
   restoreSession: (file: string) => Promise<void>
-  newChat: () => Promise<void>
+  /**
+   * Leave the conversation on screen for a new chat. `agentMode` seeds the new
+   * draft (and the process that will run it) for an app-driven conversation
+   * that needs a working mode regardless of the saved default.
+   */
+  newChat: (options?: { agentMode?: AgentMode }) => Promise<void>
   ensureRuntime: (sessionKey?: string, sourceAction?: string) => Promise<string>
   prewarmRuntime: (sessionKey?: string) => void
   /** Resolve (or lazily bind) the Side Chat thread for the active Main conversation. */
@@ -4299,7 +4304,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
   },
 
-  async newChat() {
+  async newChat(options) {
     const state = get()
     const currentKey = viewKeyOf(state)
     const currentSideKey = state.sideSessionKey
@@ -4318,7 +4323,18 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
     beginViewChange()
     drainPending()
-    const thread = state.threads[draftId] ?? emptyThread(state.workspace?.path, draftMode(state.settings), true)
+    const existingThread = state.threads[draftId]
+    const thread = existingThread
+      ? options?.agentMode && existingThread.agentMode !== options.agentMode
+        ? { ...existingThread, agentMode: options.agentMode }
+        : existingThread
+      : emptyThread(state.workspace?.path, options?.agentMode ?? draftMode(state.settings), true)
+    // A kept warm chat was started with the old mode's seed. Stop the
+    // speculative process so the prewarm below boots into the new mode instead
+    // of the kickoff landing in a process that cannot run the tool.
+    if (keepsWarmChat && options?.agentMode && existingThread?.agentMode !== options.agentMode) {
+      stopPrewarmOnlyRuntime(draftId)
+    }
     const prunedThreads = pruneIdleDraftThreads(state.threads, draftId)
     const threads = enforceSessionLru(
       { ...prunedThreads, [draftId]: thread },
@@ -4418,6 +4434,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // A resumed conversation restores its own model and reasoning from Pi.
       model: launchModel,
       thinkingLevel: launchThinking,
+      // A draft's chip is the mode the reader sees before Pi boots, so a new
+      // process starts in that mode instead of re-reading the saved default.
+      // Resumed conversations ignore this: their session entries decide.
+      ...(fresh && !isSide ? { defaultAgentMode: state.threads[key]?.agentMode } : {}),
       ...(isPrewarm ? { prewarm: true } : {}),
       trace: { sourceAction, uiSessionId: key }
     }

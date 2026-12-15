@@ -174,6 +174,41 @@ test('New chat on the blank new chat keeps that chat, and its warm process', asy
   assert.equal(ensures.filter((options) => options.prewarm).length, 1, 'the kept chat was not warmed again')
 })
 
+test('an app-driven new chat can start in a working mode, not the Plan default', async () => {
+  const before = useAppStore.getState().settings
+  useAppStore.setState({ settings: { ...before, defaultPlanMode: true } })
+  const current = useAppStore.getState().draftId
+  if (current) {
+    useAppStore.setState((state) => ({
+      threads: {
+        ...state.threads,
+        [current]: { ...state.threads[current], agentMode: 'plan' }
+      }
+    }))
+  }
+  try {
+    reset()
+    await useAppStore.getState().newChat({ agentMode: 'default' })
+    await warmed()
+    const key = useAppStore.getState().draftId
+    assert.ok(key)
+    assert.equal(
+      useAppStore.getState().threads[key]?.agentMode,
+      'default',
+      'the new chat kept the Plan Mode seed'
+    )
+    const warm = ensures.find((options) => options.sessionKey === key && options.prewarm)
+    assert.ok(warm, 'the new chat was not warmed')
+    assert.equal(
+      warm.defaultAgentMode,
+      'default',
+      'the process was asked to seed Plan Mode instead of the chat mode'
+    )
+  } finally {
+    useAppStore.setState({ settings: before })
+  }
+})
+
 test('New chat leaves a blank chat that failed', async () => {
   const failed = useAppStore.getState().draftId
   assert.ok(failed)

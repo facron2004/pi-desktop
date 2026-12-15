@@ -2379,7 +2379,10 @@ test('a dirty task form asks before the pane moves on', () => {
   assert.match(source, /if \(dirty\) \{\s*setBlockedSwitch\(\{ kind: 'close' \}\)/)
   assert.match(source, /className="scheduled-detail__unsaved"/)
   assert.match(source, /onClick=\{requestCloseDetail\}/)
-  assert.match(source, /if \(blockedSwitch\) runBlockedSwitch\(\)/)
+  // Saving the form answers the guard; a pending conversation door is dropped
+  // instead of being carried out after the save.
+  assert.match(source, /if \(blockedSwitch\.kind === 'conversation'\) setBlockedSwitch\(null\)/)
+  assert.match(source, /else runBlockedSwitch\(\)/)
 })
 
 test('re-enabling a paused recurring task advances past stale occurrences instead of firing a catch-up run', async (t) => {

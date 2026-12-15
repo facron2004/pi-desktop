@@ -27,6 +27,9 @@ export const LOCAL_TOOL_NAMES = [
   ...LOCAL_BUILTIN_TOOL_NAMES,
   'desktop_goal_finish',
   'desktop_todo',
+  // Creating a scheduled task is Pi Desktop bookkeeping, like the todo list:
+  // it reads and writes the app's own task file, not outside context.
+  'desktop_schedule',
   ASK_USER_TOOL_NAME,
   'exit_plan_mode'
 ] as const

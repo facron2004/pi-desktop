@@ -2,6 +2,7 @@ import {
   Bot,
   Camera,
   ClipboardList,
+  Clock,
   FilePen,
   FilePlus,
   FileSearch,
@@ -63,6 +64,7 @@ const NAME_ICONS: Record<string, LucideIcon> = {
   // Plans, goals, checklists and questions.
   desktop_todo: ListChecks,
   desktop_goal_finish: Target,
+  desktop_schedule: Clock,
   exit_plan_mode: ClipboardList,
   [ASK_USER_TOOL_NAME]: MessageCircleQuestion,
   // Drawing pictures.

@@ -2428,6 +2428,12 @@ export interface RuntimeStartOptions {
   thinkingLevel?: string
   /** App-level instructions appended to the system prompt for this process. */
   customInstructions?: string
+  /**
+   * The task mode a brand-new conversation starts in. Absent follows the saved
+   * "start new chats in Plan Mode" default; a resumed conversation keeps the
+   * mode its own entries recorded.
+   */
+  defaultAgentMode?: AgentMode
   /** Diagnostic only. Stripped before the process is spawned. */
   trace?: RpcTraceHint
 }

@@ -1042,6 +1042,7 @@ export class SessionSupervisor extends EventEmitter {
         model: options.model,
         thinkingLevel: options.thinkingLevel,
         customInstructions: options.customInstructions,
+        defaultAgentMode: options.defaultAgentMode,
         trace: { ...options.trace, sourceAction: options.trace?.sourceAction ?? 'ensure', uiSessionId: id }
       })
     } catch (error) {
