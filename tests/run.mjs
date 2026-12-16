@@ -62,6 +62,7 @@ const suites = [
   'terminal-font.test.ts',
   'session-export.test.ts',
   'session-timing.test.ts',
+  'session-timing-shared.test.ts',
   'generation-timing.test.ts',
   'context-reading.test.ts',
   'context-composition.test.ts',

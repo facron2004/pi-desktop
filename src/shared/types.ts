@@ -5,6 +5,7 @@
 import type { ProviderConnection, ProviderModel, ProviderProbeResult, ProviderProfile, SaveProviderInput } from './providers'
 import type { TurnUndoEdit, TurnUndoPreview } from './turn-undo'
 import type { HookConfig, HookRule } from './hooks'
+import type { SessionTimingBatch, SessionTimingReadResult } from './session-timing'
 import type {
   SessionRuntimeRole,
   SideChatReference,
@@ -2102,6 +2103,19 @@ export interface PiDesktopBridge {
     usageStats(): Promise<AggregatedUsageStats>
     /** A conversation was renamed in the main process (auto-title, hot or cold). */
     onChanged(handler: (change: SessionNameChange) => void): () => void
+  }
+  sessionTiming: {
+    /**
+     * The shared timing store's records, keyed by session key.
+     *
+     * `localStorage` is scoped to the page's origin, so the dev server and the
+     * built app cannot see each other's client-observed samples; this store is
+     * their union. On the first dev-server launch it also carries the raw
+     * records the built app saved under `file://`, for the renderer to fold.
+     */
+    read(): Promise<SessionTimingReadResult>
+    /** Merge samples or a backfill, and move/forget whole conversations. */
+    apply(batch: SessionTimingBatch): Promise<void>
   }
   terminal: {
     /** Start a real PTY shell for the open workspace. */

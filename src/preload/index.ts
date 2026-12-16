@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { TurnUndoEdit, TurnUndoPreview } from '@shared/turn-undo'
 import type { HookConfig, HookRule } from '@shared/hooks'
+import type { SessionTimingBatch, SessionTimingReadResult } from '@shared/session-timing'
 import type { ProviderConnection, SaveProviderInput } from '@shared/providers'
 import type {
   CreateResourceInput,
@@ -280,6 +281,14 @@ const bridge: PiDesktopBridge = {
     usageStats: (): Promise<AggregatedUsageStats> => ipcRenderer.invoke('sessions:usageStats'),
     onChanged: (handler: (change: SessionNameChange) => void) =>
       subscribe<SessionNameChange>('sessions:changed', handler)
+  },
+  sessionTiming: {
+    // Client-observed timing samples are stored per renderer origin in
+    // `localStorage`; the main process keeps the union so a dev-server launch
+    // still sees the TTFT a built (`file://`) run measured.
+    read: (): Promise<SessionTimingReadResult> => ipcRenderer.invoke('session-timing:read'),
+    apply: (batch: SessionTimingBatch): Promise<void> =>
+      ipcRenderer.invoke('session-timing:apply', batch)
   },
   terminal: {
     create: (options: TerminalCreateOptions) => ipcRenderer.invoke('terminal:create', options),

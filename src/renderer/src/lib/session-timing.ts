@@ -1,16 +1,15 @@
-/** Client-observed timing samples kept outside Pi's session transcript. */
-export interface SessionTimingRecord {
-  modelDurationsMs: Record<string, number>
-  /** Prompt-to-first-text TTFT keyed by the client-minted run id. */
-  ttftDurationsMs: Record<string, number>
-  toolDurationsMs: Record<string, number>
-  /** Keyed by user ordinal and timestamp; unique samples recover across transcript tails. */
-  runDurationsMs: Record<string, number>
-  /** Generation windows use the same stable timestamp fallback for restored TPS. */
-  generationWindowMs: Record<string, number>
-}
+import {
+  SESSION_TIMING_FIELDS,
+  SESSION_TIMING_STORAGE_PREFIX,
+  type SessionTimingBatch,
+  type SessionTimingReadResult,
+  type SessionTimingRecord,
+  type SessionTimingSample
+} from '@shared/session-timing'
 
-const STORAGE_PREFIX = 'pi-desktop:session-timing:v1:'
+export type { SessionTimingRecord } from '@shared/session-timing'
+
+const STORAGE_PREFIX = SESSION_TIMING_STORAGE_PREFIX
 const MODEL_TIMING_VERSION = 10
 const SOFT_JOURNAL_COMPACT_SAMPLES = 64
 const MAX_JOURNAL_SAMPLES = 128
@@ -19,14 +18,10 @@ export const MAX_STORED_TIMING_SESSIONS = 100
 const STORAGE_SWEEP_THRESHOLD = 180
 const SAMPLE_MARKER = ':sample:'
 const JOURNAL_MARKER = ':journal:'
-const TIMING_FIELDS = [
-  'modelDurationsMs',
-  'ttftDurationsMs',
-  'toolDurationsMs',
-  'runDurationsMs',
-  'generationWindowMs'
-] as const satisfies readonly (keyof SessionTimingRecord)[]
+const TIMING_FIELDS = SESSION_TIMING_FIELDS
 type TimingField = typeof TIMING_FIELDS[number]
+/** The debounce for renderer→main sample mirroring; a turn records a handful. */
+const MIRROR_DELAY_MS = 120
 
 interface MemoryTimingEntry {
   record: SessionTimingRecord
@@ -65,6 +60,266 @@ function entriesForStorage(store: Storage): Map<string, MemoryTimingEntry> {
     memoryByStorage.set(store, map)
   }
   return map
+}
+
+/**
+ * Records the main process knows that this origin's journal does not.
+ *
+ * `localStorage` is scoped to the page's origin, so a conversation measured by
+ * the built app (`file://`) has no samples in a dev-server launch, and the
+ * panel read "Not measured yet" for the one reading (TTFT) that has no
+ * transcript fallback. Reads merge this map in; `syncSharedSessionTiming`
+ * fills it from the main process at startup and mirrors every new sample back.
+ */
+const sharedRecords = new Map<string, SessionTimingRecord>()
+let mirrorBatch: TimingMirrorBatch | null = null
+let mirrorTimer: ReturnType<typeof setTimeout> | null = null
+
+interface TimingMirrorBatch {
+  samples: SessionTimingSample[]
+  migrate: { from: string; to: string }[]
+  forget: string[]
+}
+
+interface TimingBridge {
+  read(): Promise<SessionTimingReadResult>
+  apply(batch: SessionTimingBatch): Promise<void>
+}
+
+function resetTimingIndexes(record: SessionTimingRecord): void {
+  userTimingIndexes.delete(record.runDurationsMs)
+  roundTimingIndexes.delete(record.runDurationsMs)
+  userTimingIndexes.delete(record.generationWindowMs)
+  roundTimingIndexes.delete(record.generationWindowMs)
+}
+
+/** Add the samples `target` does not have; an existing id is never rewritten. */
+function mergeMissingSamples(target: SessionTimingRecord, source: SessionTimingRecord): boolean {
+  let changed = false
+  for (const field of TIMING_FIELDS) {
+    const bucket = target[field]
+    for (const [id, duration] of Object.entries(source[field])) {
+      if (!id || bucket[id] !== undefined) continue
+      if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) continue
+      bucket[id] = duration
+      changed = true
+    }
+  }
+  if (changed) {
+    for (const field of TIMING_FIELDS) bumpFieldRevision(target[field])
+    resetTimingIndexes(target)
+  }
+  return changed
+}
+
+function applySharedRecord(sessionKey: string, incoming: SessionTimingRecord): boolean {
+  let shared = sharedRecords.get(sessionKey)
+  if (!shared) {
+    shared = recordOf(undefined)
+    sharedRecords.set(sessionKey, shared)
+  }
+  let changed = mergeMissingSamples(shared, incoming)
+  const store = storage()
+  const entry = store ? entriesForStorage(store).get(sessionKey) : undefined
+  if (entry && mergeMissingSamples(entry.record, incoming)) changed = true
+  return changed
+}
+
+/**
+ * Fold the shared store's records into this origin's view.
+ *
+ * Existing samples win: both sides describe the same measurement boundary, so
+ * a conflicting id can only be the same reading written twice.
+ */
+export function hydrateSessionTiming(snapshot: unknown): boolean {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false
+  let changed = false
+  for (const [sessionKey, raw] of Object.entries(snapshot as Record<string, unknown>)) {
+    if (!sessionKey || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const incoming = recordOf({ ...(raw as Record<string, unknown>), modelTimingVersion: MODEL_TIMING_VERSION })
+    if (!hasTimingSamples(incoming)) continue
+    if (applySharedRecord(sessionKey, incoming)) changed = true
+  }
+  return changed
+}
+
+/** A `Storage` view over raw entries another origin saved. */
+function importedStorage(entries: ReadonlyArray<readonly [string, string]>): Storage {
+  const values = new Map<string, string>()
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length < 2) continue
+    const [key, value] = entry
+    if (typeof key === 'string' && typeof value === 'string') values.set(key, value)
+  }
+  return {
+    get length() {
+      return values.size
+    },
+    key: (index: number) => [...values.keys()][index] ?? null,
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value)
+    },
+    removeItem: (key: string) => {
+      values.delete(key)
+    },
+    clear: () => {
+      values.clear()
+    }
+  }
+}
+
+/**
+ * Fold raw `localStorage` entries another origin saved (the built app's
+ * `file://` records) through this module's own journal and version rules.
+ */
+export function importForeignSessionTiming(
+  entries: ReadonlyArray<readonly [string, string]> | undefined | null
+): boolean {
+  if (!entries || entries.length === 0) return false
+  const store = importedStorage(entries)
+  let changed = false
+  for (let index = 0; index < store.length; index += 1) {
+    const key = store.key(index)
+    if (!key || !isTimingBaseKey(key)) continue
+    const raw = store.getItem(key)
+    if (!raw) continue
+    let sessionKey: string
+    try {
+      sessionKey = decodeURIComponent(key.slice(STORAGE_PREFIX.length))
+    } catch {
+      continue
+    }
+    if (!sessionKey) continue
+    let record: SessionTimingRecord
+    try {
+      record = readStoredRecord(store, key, raw).record
+    } catch {
+      continue
+    }
+    if (!hasTimingSamples(record)) continue
+    if (applySharedRecord(sessionKey, record)) changed = true
+  }
+  return changed
+}
+
+/** Every record this origin knows, for the shared store's backfill. */
+export function exportSessionTimingSnapshot(): Record<string, SessionTimingRecord> {
+  const snapshot: Record<string, SessionTimingRecord> = {}
+  const store = storage()
+  if (store) {
+    for (let index = 0; index < store.length; index += 1) {
+      const key = store.key(index)
+      if (!key || !isTimingBaseKey(key)) continue
+      const raw = store.getItem(key)
+      if (!raw) continue
+      let sessionKey: string
+      try {
+        sessionKey = decodeURIComponent(key.slice(STORAGE_PREFIX.length))
+      } catch {
+        continue
+      }
+      if (!sessionKey || snapshot[sessionKey]) continue
+      try {
+        const record = readStoredRecord(store, key, raw).record
+        if (hasTimingSamples(record)) snapshot[sessionKey] = record
+      } catch {
+        // One unreadable record must not cost the others.
+      }
+    }
+    for (const [sessionKey, entry] of entriesForStorage(store)) {
+      if (!hasTimingSamples(entry.record)) continue
+      const target = snapshot[sessionKey] ?? recordOf(undefined)
+      mergeMissingSamples(target, entry.record)
+      snapshot[sessionKey] = target
+    }
+  }
+  for (const [sessionKey, record] of sharedRecords) {
+    if (!hasTimingSamples(record)) continue
+    const target = snapshot[sessionKey] ?? recordOf(undefined)
+    mergeMissingSamples(target, record)
+    snapshot[sessionKey] = target
+  }
+  return snapshot
+}
+
+function timingBridge(): TimingBridge | undefined {
+  if (typeof window === 'undefined') return undefined
+  const pi = (window as unknown as { pi?: { sessionTiming?: TimingBridge } }).pi
+  return pi?.sessionTiming
+}
+
+function queueTimingMirror(mutate: (batch: TimingMirrorBatch) => void): void {
+  if (!timingBridge()) return
+  if (!mirrorBatch) mirrorBatch = { samples: [], migrate: [], forget: [] }
+  mutate(mirrorBatch)
+  if (mirrorTimer !== null) return
+  mirrorTimer = setTimeout(() => {
+    mirrorTimer = null
+    flushTimingMirror()
+  }, MIRROR_DELAY_MS)
+}
+
+/** Send whatever the mirror has queued; exposed for tests. */
+export function flushTimingMirror(): void {
+  if (mirrorTimer !== null) {
+    clearTimeout(mirrorTimer)
+    mirrorTimer = null
+  }
+  const batch = mirrorBatch
+  mirrorBatch = null
+  if (!batch) return
+  if (batch.samples.length === 0 && batch.migrate.length === 0 && batch.forget.length === 0) return
+  const bridge = timingBridge()
+  if (!bridge) return
+  try {
+    void Promise.resolve(bridge.apply(batch)).catch(() => {})
+  } catch {
+    // Mirroring is best effort; the origin's own journal is the record.
+  }
+}
+
+/**
+ * Pull the shared timing records from the main process and push this origin's
+ * records back.
+ *
+ * The pull is what makes a reading survive a launch-mode change; the push is
+ * the backfill that carries this origin's existing records into the shared
+ * store. No bridge (tests, an older preload) is not an error.
+ */
+export async function syncSharedSessionTiming(): Promise<boolean> {
+  const bridge = timingBridge()
+  if (!bridge || typeof bridge.read !== 'function' || typeof bridge.apply !== 'function') return false
+  try {
+    const result = await bridge.read()
+    if (!result || typeof result !== 'object') return false
+    let changed = false
+    if (Array.isArray(result.foreignEntries)) {
+      if (importForeignSessionTiming(result.foreignEntries as [string, string][])) changed = true
+    }
+    if (hydrateSessionTiming(result.sessions)) changed = true
+    const snapshot = exportSessionTimingSnapshot()
+    if (Object.keys(snapshot).length > 0) await bridge.apply({ merge: snapshot })
+    return changed
+  } catch {
+    return false
+  }
+}
+
+/** Test seam: drop the shared records and any queued mirror write. */
+export function resetSharedSessionTimingForTests(): void {
+  sharedRecords.clear()
+  if (mirrorTimer !== null) {
+    clearTimeout(mirrorTimer)
+    mirrorTimer = null
+  }
+  mirrorBatch = null
+}
+
+// A closing renderer sends its last queued samples before it goes away; the
+// origin's journal stays the crash-safe copy either way.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushTimingMirror)
 }
 
 function cancelIdleCompaction(store: Storage, key: string): void {
@@ -419,6 +674,11 @@ function readTimingEntry(store: Storage, sessionKey: string): MemoryTimingEntry 
   } catch {
     record = recordOf(undefined)
   }
+  // The shared store may hold samples this origin's journal never saw (a
+  // measurement made by the built app while the dev server was the launch
+  // mode). They join the record before it is cached, so every read sees them.
+  const shared = sharedRecords.get(sessionKey)
+  if (shared) mergeMissingSamples(record, shared)
   const entry: MemoryTimingEntry = { record, version, journalCount }
   rememberEntry(store, sessionKey, entry)
   return entry
@@ -433,7 +693,7 @@ export function readSessionTiming(sessionKey: string | undefined): SessionTiming
 
 function recordDuration(
   sessionKey: string | undefined,
-  field: keyof SessionTimingRecord,
+  field: TimingField,
   id: string | undefined,
   durationMs: number
 ): void {
@@ -449,6 +709,13 @@ function recordDuration(
     userTimingIndexes.delete(record[field])
     roundTimingIndexes.delete(record[field])
   }
+  // Mirror the sample to the shared store: `localStorage` below is the
+  // crash-safe copy for this origin, the shared file is what another launch
+  // mode reads.
+  const sample: SessionTimingSample = { sessionKey, field, id, duration: durationMs }
+  queueTimingMirror((batch) => {
+    batch.samples.push(sample)
+  })
   try {
     const key = storageKey(sessionKey)
     if (entry.version < MODEL_TIMING_VERSION) {
@@ -662,8 +929,13 @@ export function forgetSessionTiming(sessionKey: string | undefined): void {
     return
   }
   if (!store) return
+  const forgotten = sessionKey
   entriesForStorage(store).delete(sessionKey)
+  sharedRecords.delete(sessionKey)
   cancelIdleCompaction(store, key)
+  queueTimingMirror((batch) => {
+    batch.forget.push(forgotten)
+  })
   try {
     store.removeItem(key)
     removeSampleRecords(store, key)
@@ -687,6 +959,18 @@ export function migrateSessionTiming(from: string, to: string): void {
   if (!from || !to || from === to) return
   const store = storage()
   if (!store) return
+  // The shared store may hold the draft's samples from another launch; move
+  // them to the file's key there too, whether or not this origin copied any.
+  queueTimingMirror((batch) => {
+    batch.migrate.push({ from, to })
+  })
+  const sharedSource = sharedRecords.get(from)
+  if (sharedSource) {
+    const sharedTarget = sharedRecords.get(to) ?? recordOf(undefined)
+    mergeMissingSamples(sharedTarget, sharedSource)
+    sharedRecords.set(to, sharedTarget)
+    sharedRecords.delete(from)
+  }
   const entries = entriesForStorage(store)
   try {
     const sourceKey = storageKey(from)

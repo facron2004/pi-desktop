@@ -2557,9 +2557,25 @@ A stalled request is refused by both readers with the same cap. The engine's
 own reading is preferred because it is taken beside the wire; the fallback is
 what keeps the reading from disappearing when that record is what went missing.
 These timing samples live in localStorage per conversation and migrate when a
-draft gets its session file. A reopened transcript with no client samples is
-approximated from each assistant message's `durationMs` for model time and TPS;
-TTFT remains unavailable without observed token arrivals. Version 1 model-time
+draft gets its session file. `localStorage` is scoped to the page's origin, and
+the dev server (`http://localhost:5173`) and the built app (`file://`) are
+different origins: a conversation measured under one launch mode had no samples
+under the other, and TTFT — the one reading with no transcript fallback — read
+"Not measured yet" after the next launch. The main process therefore keeps the
+union in `<userData>/session-timing.json` (`src/main/session-timing.ts`): the
+renderer merges it in during bootstrap, mirrors every new sample back in a small
+batch, and backfills its own journal, so both launch modes read one set. On the
+first dev-server launch the main process also reads the `file://` origin's raw
+timer entries through a hidden local page
+([`src/main/session-timing-origin.ts`](src/main/session-timing-origin.ts)),
+which is how records written before the shared store existed reach dev; the
+renderer folds them with the same journal and version rules
+(`hydrateSessionTiming` / `importForeignSessionTiming`); the store, the import,
+hydration, mirroring and the startup sync are held by
+`tests/session-timing-shared.test.ts`. A reopened transcript
+with no client samples is approximated from each assistant message's
+`durationMs` for model time and TPS; TTFT remains unavailable without observed
+token arrivals. Version 1 model-time
 samples used the wall clock and are dropped; version 2 changed model time to
 a monotonic clock. TTFT, run, generation and fallback tool samples before
 version 4 also used the wall clock,

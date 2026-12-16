@@ -96,7 +96,10 @@ function usageMetricsSignature(slice: SessionViewSlice, state: AppStore): string
     run.runId ?? '',
     hasStreamingAssistant ? '' : (run.lastTokenAt ?? ''),
     slice.hydrating ? 1 : 0,
-    slice.historyTruncated ? 1 : 0
+    slice.historyTruncated ? 1 : 0,
+    // The shared timing store can merge records after this panel was drawn
+    // (a startup sync, a dev/server origin hand-off); it must read them again.
+    state.timingRevision ?? 0
   ].join('\u0000')
 }
 

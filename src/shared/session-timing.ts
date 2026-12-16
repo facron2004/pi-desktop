@@ -1,0 +1,69 @@
+/**
+ * Client-observed timing samples for one Pi conversation.
+ *
+ * The renderer measures these; Pi's transcript only carries per-message
+ * durations, so TTFT in particular has no fallback once its sample is gone.
+ * The renderer keeps a per-conversation journal in `localStorage`, which
+ * Chromium scopes to the page's origin — the Vite dev server and the built
+ * app are different origins, so the main process keeps the union of every
+ * origin's records in one file and the renderer syncs it at startup.
+ */
+export const SESSION_TIMING_STORAGE_PREFIX = 'pi-desktop:session-timing:v1:'
+
+export interface SessionTimingRecord {
+  modelDurationsMs: Record<string, number>
+  /** Prompt-to-first-text TTFT keyed by the client-minted run id. */
+  ttftDurationsMs: Record<string, number>
+  toolDurationsMs: Record<string, number>
+  /** Keyed by user ordinal and timestamp; unique samples recover across transcript tails. */
+  runDurationsMs: Record<string, number>
+  /** Generation windows use the same stable timestamp fallback for restored TPS. */
+  generationWindowMs: Record<string, number>
+}
+
+export const SESSION_TIMING_FIELDS = [
+  'modelDurationsMs',
+  'ttftDurationsMs',
+  'toolDurationsMs',
+  'runDurationsMs',
+  'generationWindowMs'
+] as const satisfies readonly (keyof SessionTimingRecord)[]
+
+export type SessionTimingField = (typeof SESSION_TIMING_FIELDS)[number]
+
+/** One sample as the renderer records and the shared store merges it. */
+export interface SessionTimingSample {
+  sessionKey: string
+  field: SessionTimingField
+  id: string
+  duration: number
+}
+
+/**
+ * One renderer→main update. Samples are appended in batches; whole records
+ * (backfill and imported origins) and the rare migrate/forget operations ride
+ * the same call so one conversation's writes stay in order.
+ */
+export interface SessionTimingBatch {
+  /** Whole records to merge into the shared store. Existing ids win. */
+  merge?: Record<string, Partial<SessionTimingRecord>>
+  samples?: SessionTimingSample[]
+  /** A draft became its session file: move the draft's samples onto the file. */
+  migrate?: { from: string; to: string }[]
+  /** A conversation was deleted: drop its samples. */
+  forget?: string[]
+}
+
+export interface SessionTimingReadResult {
+  /** The shared store's records, keyed by conversation session key. */
+  sessions: Record<string, Partial<SessionTimingRecord>>
+  /**
+   * Raw `localStorage` entries the built app saved under the `file://` origin.
+   *
+   * Chromium keys `localStorage` by origin, so a launch from the Vite dev
+   * server cannot read what a `loadFile` run stored. The main process reads
+   * those entries once through a hidden `file://` page and hands them over so
+   * the renderer folds them with its own journal and version rules.
+   */
+  foreignEntries?: [string, string][]
+}

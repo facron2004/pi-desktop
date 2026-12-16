@@ -63,6 +63,7 @@ import {
   type BrowserHistoryDirection
 } from './webview-policy'
 import { isolateUserDataEnvironment } from './user-data'
+import { flushSessionTimingStoreSync } from './session-timing'
 
 const isMac = process.platform === 'darwin'
 
@@ -1034,6 +1035,9 @@ if (primaryInstance) {
 app.on('before-quit', () => {
   // Set before any window closes, so the close handler does not hide a quit.
   noteQuitting()
+  // The shared session-timing store holds the union of every renderer
+  // origin's samples; write the debounced tail before the process goes away.
+  flushSessionTimingStoreSync()
   windowDelivery.clear()
   disposeRemoteAccess()
   memoryService?.dispose()

@@ -115,7 +115,8 @@ import {
   recordRoundDuration,
   recordRunDuration,
   recordToolDuration,
-  recordTtftDuration
+  recordTtftDuration,
+  syncSharedSessionTiming
 } from '../lib/session-timing'
 import { conversationStarted, nextWorktreeBranch } from '../lib/worktree-name'
 import {
@@ -952,6 +953,13 @@ export interface AppStore {
   historyTruncated?: boolean
   /** Transcript and run of every conversation, keyed by file path or draft id. */
   threads: Record<string, SessionThread>
+  /**
+   * Bumps when the shared session-timing store merges records.
+   *
+   * The usage line memoizes its readings; this lets a startup sync that lands
+   * after the panel was first drawn make it read the merged samples again.
+   */
+  timingRevision: number
   /**
    * Monotonic counter bumped only when thread keys change or a thread's
    * sidebar/dialog metadata changes (`isStreaming`, `notice`, `pendingUiRequests.length`,
@@ -2577,6 +2585,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   settings: DEFAULT_SETTINGS,
   sessions: [],
   status: { phase: 'stopped' },
+  timingRevision: 0,
   gitReadAt: 0,
   pullRequestReadAt: 0,
   agentMode: 'default',
@@ -2998,6 +3007,16 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // listeners are installed, so a half-built start cannot stack a second
       // set either.
       set({ error: undefined })
+      // Client-observed timing samples live in `localStorage`, which Chromium
+      // scopes by origin: a conversation measured by the built app (`file://`)
+      // had no samples when the dev server was the launch mode, and TTFT — the
+      // one usage reading with no transcript fallback — showed "Not measured
+      // yet". The main process keeps the union; pull it in and backfill it
+      // with this origin's records. The bump is for a sync that lands after
+      // the usage line was first drawn.
+      void syncSharedSessionTiming().then((changed) => {
+        if (changed) set((state) => ({ timingRevision: (state.timingRevision ?? 0) + 1 }))
+      })
       const startupTheme = new URLSearchParams(window.location.search).get('piDesktopTheme')
       const startupForcedTheme =
         startupTheme === 'light' || startupTheme === 'dark' ? startupTheme : undefined

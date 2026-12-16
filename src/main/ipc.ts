@@ -208,6 +208,9 @@ import type { SideChatBindingService } from './side-chats'
 import type { MainConversationMirror } from './pi/main-mirror'
 import type { SideChatBridgeServer } from './pi/side-chat-bridge'
 import { canonicalPath, canonicalSessionFile } from './pi/session-file'
+import { SESSION_TIMING_STORAGE_PREFIX, type SessionTimingReadResult } from '@shared/session-timing'
+import { configureSessionTimingStore } from './session-timing'
+import { readFileOriginTimingEntries, rendererRunsFromDevOrigin } from './session-timing-origin'
 
 export interface IpcContext {
   supervisor: SessionSupervisor
@@ -1489,6 +1492,15 @@ export function registerIpc(context: IpcContext): void {
   // npm's own answer about a package (licence, README, the `pi` manifest) is
   // fetched when its details sheet opens and kept beside the catalog pages.
   configureNpmDetailsCache(path.join(app.getPath('userData'), 'marketplace-details.json'))
+  // Session timing samples are measured in the renderer and kept there in
+  // `localStorage`, which Chromium scopes by page origin — the Vite dev server
+  // and the built (`file://`) app cannot see each other's records. This file is
+  // the union both launch modes read and write, which is what keeps the TTFT
+  // reading (it has no transcript fallback) from vanishing when the launch mode
+  // changes between runs.
+  const sessionTiming = configureSessionTimingStore(
+    path.join(app.getPath('userData'), 'session-timing.json')
+  )
   registerProviderIpc(context)
 
   // The tray menu lists conversations the renderer knows about (including
@@ -2612,6 +2624,27 @@ export function registerIpc(context: IpcContext): void {
     return await getAggregatedUsage(userDir || undefined)
   })
 
+  // The renderer's fast journal lives per origin; this answers the union and,
+  // on the first dev-server launch after this shipped, also hands over the raw
+  // records the built app saved under `file://` so they can be folded with the
+  // renderer's own journal and version rules.
+  ipcMain.handle('session-timing:read', async (): Promise<SessionTimingReadResult> => {
+    await sessionTiming.load()
+    let foreignEntries: [string, string][] | undefined
+    if (rendererRunsFromDevOrigin() && !sessionTiming.seededFromFileOrigin) {
+      const entries = await readFileOriginTimingEntries(SESSION_TIMING_STORAGE_PREFIX)
+      if (entries) {
+        if (entries.length > 0) foreignEntries = entries
+        sessionTiming.markFileOriginSeeded()
+      }
+    }
+    return { sessions: sessionTiming.snapshot(), ...(foreignEntries ? { foreignEntries } : {}) }
+  })
+  // Samples arrive in batches; `merge` carries a startup backfill, and the rare
+  // migrate/forget operations ride the same door so their order is preserved.
+  ipcMain.handle('session-timing:apply', (_event, batch: unknown) => {
+    sessionTiming.applyBatch(batch)
+  })
   // Git is read from the folder Pi runs in: the review panel and the branch
   // chip describe the work tree the agent is actually editing.
   ipcMain.handle('git:status', (_event, expectedRoot?: unknown, options?: unknown) => {
