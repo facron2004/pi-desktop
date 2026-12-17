@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import type { PiEvent } from '@shared/types'
 import {
   normalizePiEvent,
+  beginStream,
   finishStream,
   rekeyStreamState,
   resetStreamState,
@@ -353,7 +354,7 @@ test('sequence is monotonic per thread and independent between threads', () => {
   assert.equal(laterRun.sequence, nextOnA.sequence + 1)
 })
 
-test('finishing a stream clears tool identity mappings but preserves sequence', () => {
+test('finishing a stream clears tool identity mappings but keeps the open message', () => {
   resetStreamState()
   const context = contextOf('thread-finished')
   const message = normalizeOne(
@@ -365,14 +366,77 @@ test('finishing a stream clears tool identity mappings but preserves sequence', 
   finishStream(context.sessionKey)
 
   const lateExecution = normalizeOne({ type: 'tool_execution_start', toolCallId: 'call-1' }, context)
-  const nextMessage = normalizeOne(
-    { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 2 } },
+  const lateDelta = normalizeOne(
+    update({ type: 'text_delta', contentIndex: 0, delta: 'still here' }),
     context
   )
 
   assert.equal(lateExecution.messageId, undefined, 'settled calls no longer retain message identity')
-  assert.ok(nextMessage.sequence > settled.sequence, 'the per-thread sequence remains monotonic')
+  // A settle is a notification about a run, and a stale one can land in the
+  // middle of an answer. The deltas after it keep writing the bubble on screen
+  // instead of minting an id no item carries.
+  assert.equal(lateDelta.messageId, message.messageId, 'a settle mid-answer minted a new message id')
+  assert.ok(lateDelta.sequence > settled.sequence, 'the per-thread sequence remains monotonic')
+
+  // The next real run starts a new message: `agent_start` resets the identity.
+  beginStream(context.sessionKey)
+  const nextMessage = normalizeOne(
+    { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 2 } },
+    context
+  )
   assert.notEqual(nextMessage.messageId, message.messageId)
+})
+
+test('a text delta after a stale settle appends to the bubble it belongs to', () => {
+  resetStreamState()
+  const context = contextOf('thread-settle-mid-answer')
+  let items = applyEvents(
+    [],
+    [
+      { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } },
+      update({ type: 'text_start', contentIndex: 0 }),
+      update({ type: 'text_delta', contentIndex: 0, delta: 'Hel' })
+    ],
+    context
+  )
+  finishStream(context.sessionKey)
+  items = applyEvents(
+    items,
+    [update({ type: 'text_delta', contentIndex: 0, delta: 'lo' })],
+    context
+  )
+  const assistants = items.filter((item) => item.kind === 'assistant')
+  assert.equal(assistants.length, 1, 'the continuation opened a second bubble')
+  const blocks = assistants[0]?.kind === 'assistant' ? assistants[0].blocks : []
+  assert.equal(blocks[0]?.type === 'text' ? blocks[0].text : '', 'Hello')
+})
+
+test('a crashed settle still lets the later message_end close its bubble', () => {
+  resetStreamState()
+  const context = contextOf('thread-crashed-settle')
+  let items = applyEvents(
+    [],
+    [
+      { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } },
+      update({ type: 'text_delta', contentIndex: 0, delta: 'partial' })
+    ],
+    context
+  )
+  // The supervisor mints this settle when the process died before Pi wrote its
+  // own; the record Pi had already emitted still reaches the client.
+  finishStream(context.sessionKey)
+  items = applyEvents(
+    items,
+    [{
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'final' }], timestamp: 2 }
+    }],
+    context
+  )
+  const assistant = items.find((item) => item.kind === 'assistant')
+  assert.ok(assistant && assistant.kind === 'assistant')
+  assert.equal(assistant.streaming, false, 'the final record did not close the bubble')
+  assert.equal(assistant.blocks[0]?.type === 'text' ? assistant.blocks[0].text : '', 'final')
 })
 
 /* ------------------------------------------------------------------ *

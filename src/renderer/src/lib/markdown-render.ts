@@ -14,6 +14,12 @@
  * elements. The tree kept is the `post`-transform output of `react-markdown`
  * itself: raw HTML is turned into text and URLs are sanitised before caching.
  *
+ * A **live tail** is the one text that must be parsed but not kept: the
+ * streaming transcript hands over a different string on every animation frame,
+ * so a kept tail would fill the whole cache with strings no render asks for
+ * again and evict the settled answers the cache exists for. `StreamingText`
+ * passes `streaming`, which becomes `keep: false` here.
+ *
  * `tests/markdown-render.test.ts` compares the whole element tree with
  * `react-markdown`'s for a corpus of documents, and
  * `scripts/perf/markdown-cache.mjs` holds the counts in the gate.
@@ -150,8 +156,8 @@ function post(tree: Root, components: Components | undefined): ReactElement {
   }) as ReactElement
 }
 
-/** The hast tree for one document, parsed once and kept for the next render. */
-function treeFor(text: string, remarkPlugins: PluggableList): Root {
+/** The hast tree for one document, parsed once and kept for the next render when `keep` is set. */
+function treeFor(text: string, remarkPlugins: PluggableList, keep: boolean): Root {
   const key = `${pluginSetId(remarkPlugins)}\u0000${text}`
   const cached = trees.get(key)
   if (cached) {
@@ -166,7 +172,7 @@ function treeFor(text: string, remarkPlugins: PluggableList): Root {
   const tree = processor.runSync(processor.parse(file), file) as unknown as Root
   sanitizeTree(tree)
   parses += 1
-  if (text.length <= MAX_CACHEABLE_CHARS) {
+  if (keep && text.length <= MAX_CACHEABLE_CHARS) {
     trees.set(key, { tree, chars: text.length })
     cachedChars += text.length
     while (trees.size > MAX_CACHED_TREES || cachedChars > MAX_CACHED_CHARS) {
@@ -185,13 +191,19 @@ function treeFor(text: string, remarkPlugins: PluggableList): Root {
  *
  * The returned elements are new every call (React needs them), but the parse
  * behind them is paid once per (plugin set, text) for the life of the process.
+ *
+ * `keep` false parses without inserting: the text is a live tail, and the next
+ * frame will hand over a different one. A tail that happens to match a kept
+ * tree still reads it — the refusal is about what streaming writes, not what it
+ * may reuse.
  */
 export function renderMarkdown(
   text: string,
   remarkPlugins: PluggableList,
-  components: Components | undefined
+  components: Components | undefined,
+  keep = true
 ): ReactElement {
   if (!text) return post({ type: 'root', children: [] }, components)
-  return post(treeFor(text, remarkPlugins), components)
+  return post(treeFor(text, remarkPlugins, keep), components)
 }
 

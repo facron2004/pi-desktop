@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
@@ -10,11 +10,13 @@ import path from 'node:path'
 import {
   awaitRemoteDeviceAuthorization,
   configureRemoteHttpServer,
+  DIALOG_EXPIRY_GRACE_MS,
   hasRemoteEventStreamCapacity,
   isPrivateClient,
   MAX_PAIR_ATTEMPT_SOURCES,
   MAX_REMOTE_EVENT_STREAMS,
   MAX_REMOTE_MESSAGE_BODY_BYTES,
+  MAX_REMOTE_STREAM_BUFFER_BYTES,
   recordPairAttempt,
   RemoteAccessService,
   safeRemoteValue
@@ -1107,6 +1109,8 @@ test('safeRemoteValue still redacts and replaces shallow sensitive values', () =
       cwd: 'C:/private/project',
       sessionFile: 'C:/private/sessions/chat.jsonl',
       content: [{ type: 'image', data: 'image bytes' }],
+      // The phone renders `args` and `result`; a tool result's details are
+      // undo evidence and child transcripts, so they never reach it at all.
       details: { image: { data: 'A'.repeat(20_000), mimeType: 'image/png' } },
       toolCall: {
         arguments: {
@@ -1118,7 +1122,6 @@ test('safeRemoteValue still redacts and replaces shallow sensitive values', () =
     }),
     {
       content: [{ type: 'text', text: '[Image omitted on mobile]' }],
-      details: { image: { type: 'text', text: '[Image omitted on mobile]' } },
       toolCall: { arguments: {} }
     }
   )
@@ -1902,6 +1905,96 @@ test('phone project routes answer from the kept listing instead of walking it', 
   assert.deepEqual(ids, ['four', 'one', 'three', 'two'])
 })
 
+/**
+ * Undo evidence is not phone content.
+ *
+ * A turn's tool result can carry `details.desktopUndo` — the file's whole
+ * before/after text — a patch body and a subagent's child transcripts. The
+ * snapshot sanitizes newest-first under one 64K/2,000-node budget, so one
+ * such record used to spend it before the older messages were read: a window
+ * that fit the phone's hundred-message limit arrived shortened and was
+ * reported `truncated`. The phone renders `args` and `result`, so those
+ * fields are skipped outright and the window survives whole.
+ */
+test('a phone snapshot keeps its message window when a tool result carries undo evidence', async (t) => {
+  const h = remoteHarness(t)
+  const workspacePath = path.join(h.userData, 'budget-workspace')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'budget-one', path: workspacePath }]
+  const sessionId = 'budget-session'
+  const file = writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionId)
+
+  const entries: string[] = []
+  let parentId: string | undefined
+  let timestamp = 1_700_000_000_000
+  for (let index = 0; index < 99; index += 1) {
+    const id = `entry-${index}`
+    entries.push(JSON.stringify({
+      type: 'message',
+      id,
+      ...(parentId ? { parentId } : {}),
+      timestamp: new Date(timestamp).toISOString(),
+      message: {
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content: [{ type: 'text', text: `message ${index}` }],
+        timestamp
+      }
+    }))
+    parentId = id
+    timestamp += 1
+  }
+  // The newest record is the heavy one: sanitizing newest-first would spend
+  // the whole budget on it before reaching any older message.
+  entries.push(JSON.stringify({
+    type: 'message',
+    id: 'entry-undo',
+    parentId,
+    timestamp: new Date(timestamp).toISOString(),
+    message: {
+      role: 'toolResult',
+      toolCallId: 'call-undo',
+      toolName: 'edit',
+      content: [{ type: 'text', text: 'edited src/app.ts' }],
+      isError: false,
+      timestamp,
+      details: {
+        desktopUndo: {
+          path: path.join(workspacePath, 'src', 'app.ts'),
+          before: 'B'.repeat(128 * 1024),
+          after: 'A'.repeat(128 * 1024)
+        },
+        patch: 'P'.repeat(128 * 1024),
+        results: [{
+          messages: [
+            { role: 'assistant', content: [{ type: 'text', text: 'C'.repeat(32 * 1024) }] },
+            { role: 'assistant', content: [{ type: 'text', text: 'D'.repeat(32 * 1024) }] }
+          ]
+        }]
+      }
+    }
+  }))
+  appendFileSync(file, `${entries.join('\n')}\n`)
+  // The desktop's own listing is what the phone route answers from.
+  assert.equal((await listSessions()).length, 1)
+
+  const answer = await h.request({
+    url: `/api/session?workspaceId=budget-one&sessionId=${sessionId}`,
+    token: h.token
+  })
+  assert.equal(answer.status, 200, answer.body)
+  const snapshot = JSON.parse(answer.body) as {
+    messages: Record<string, unknown>[]
+    truncated: boolean
+  }
+  assert.equal(snapshot.messages.length, 100, 'the undo evidence shortened the message window')
+  assert.equal(snapshot.truncated, false, 'the history fit; only the details were heavy')
+  assert.equal(answer.body.includes('desktopUndo'), false)
+  assert.equal(answer.body.includes('B'.repeat(64)), false)
+  for (const message of snapshot.messages) {
+    assert.equal('details' in message, false, 'a message kept its tool result details')
+  }
+})
+
 test('POST /api/session/name renames through the verified session file', async (t) => {
   interface RenameCall {
     file: string
@@ -1999,4 +2092,187 @@ test('a rename for a conversation Pi has not written falls back to its hot runti
   assert.equal(calls[0]!.name, 'Named later')
   assert.equal(calls[0]!.handle, undefined)
   assert.equal(calls[0]!.hotOnly, true)
+})
+
+test('isPrivateClient enforces valid IPv6 ULA 4-hex-digit prefixes', () => {
+  assert.equal(isPrivateClient('fc00::1'), true)
+  assert.equal(isPrivateClient('fd12:3456::1'), true)
+  assert.equal(isPrivateClient('FD12::1'), true)
+  assert.equal(isPrivateClient('fe80::1'), true)
+  assert.equal(isPrivateClient('FE80::1%eth0'), true)
+  assert.equal(isPrivateClient('::FFFF:192.168.1.5'), true)
+  // Shortened prefixes represent 0fc1::/0fd0::/00fc::, NOT fc00::/7 ULA.
+  assert.equal(isPrivateClient('fc1::1'), false)
+  assert.equal(isPrivateClient('fd0::1'), false)
+  assert.equal(isPrivateClient('fc::1'), false)
+  assert.equal(isPrivateClient('fd_evil'), false)
+  assert.equal(isPrivateClient('2001:db8::1'), false)
+})
+
+test('GET /api/workspaces/:id/sessions returns 400 on malformed percent-encoding', async (t) => {
+  const h = remoteHarness(t)
+  const response = await h.request({
+    url: '/api/workspaces/%E0%A4%A/sessions',
+    token: h.token
+  })
+  assert.equal(response.status, 400)
+  assert.match(response.body, /Invalid workspace id/)
+})
+
+test('SSE writeStream closes a wedged stream once buffered bytes exceed the cap', (t) => {
+  const h = remoteHarness(t)
+  const workspacePath = path.join(h.userData, 'workspace')
+  const file = path.join(workspacePath, 'wedged.jsonl')
+  const fileKey = pathKeyOf(file)
+  let ended = 0
+  let destroyed = 0
+  const writes: string[] = []
+  const heartbeat = setInterval(() => {}, 60_000)
+  t.after(() => clearInterval(heartbeat))
+
+  const response = {
+    writableEnded: false,
+    destroyed: false,
+    writableLength: MAX_REMOTE_STREAM_BUFFER_BYTES - 10,
+    write: (chunk: string) => {
+      writes.push(chunk)
+      response.writableLength += Buffer.byteLength(chunk, 'utf8')
+      return false
+    },
+    end: () => {
+      ended += 1
+      response.writableEnded = true
+    },
+    destroy: () => {
+      destroyed += 1
+      response.destroyed = true
+    }
+  }
+  const stream = {
+    deviceId: 'dev-1',
+    workspaceId: 'workspace-1',
+    sessionId: 'session-1',
+    fileKey,
+    response,
+    heartbeat
+  }
+  const internals = h.service as unknown as {
+    streams: Set<typeof stream>
+    sessionRefs: Map<string, { workspaceId: string; sessionId: string; cwd: string; file: string }>
+    writeStream: (target: typeof stream, chunk: string) => void
+  }
+  internals.streams.add(stream)
+  internals.sessionRefs.set(fileKey, { workspaceId: 'workspace-1', sessionId: 'session-1', cwd: workspacePath, file })
+
+  internals.writeStream(stream, 'event: pi\ndata: {"type":"text_delta","delta":"too-large-for-remaining-budget"}\n\n')
+  assert.equal(writes.length, 0, 'frame that would exceed the buffer cap is not queued')
+  assert.equal(ended, 1)
+  assert.equal(destroyed, 1)
+  assert.equal(internals.streams.size, 0)
+})
+
+test('activitySignature reflects active streaming turns and pending dialog ids', async (t) => {
+  let isStreaming = false
+  const liveFile = path.join(tmpdir(), 'sig-live.jsonl')
+  const liveKey = pathKeyOf(liveFile)
+  const supervisor = Object.assign(new EventEmitter(), {
+    runningKeys: () => [liveKey],
+    sessionInfo: (file: string) => (
+      pathKeyOf(file) === liveKey
+        ? { cwd: '', externalContext: false, running: isStreaming, waitingForInput: false }
+        : undefined
+    )
+  })
+  const h = remoteHarness(t, { supervisor })
+  const internals = h.service as unknown as {
+    activitySignature: () => string
+    onRuntimeEvent: (payload: { ownerId: string; event: Record<string, unknown> }) => void
+  }
+
+  const idleSig = internals.activitySignature()
+  // Same live runtime starts streaming: runningKeys() did not change, but signature must.
+  isStreaming = true
+  const runningSig = internals.activitySignature()
+  assert.notEqual(runningSig, idleSig)
+
+  // Swapping one pending dialog for another keeps pendingDialogs.size === 1,
+  // yet the signature must change so clients see the new dialog immediately.
+  internals.onRuntimeEvent({
+    ownerId: liveFile,
+    event: { type: 'extension_ui_request', id: 'dlg-1', method: 'confirm', title: 'First?' }
+  })
+  const dialogOneSig = internals.activitySignature()
+  assert.notEqual(dialogOneSig, runningSig)
+
+  internals.onRuntimeEvent({
+    ownerId: liveFile,
+    event: { type: 'extension_ui_request', id: 'dlg-2', method: 'confirm', title: 'Second?' }
+  })
+  const dialogTwoSig = internals.activitySignature()
+  assert.notEqual(dialogTwoSig, dialogOneSig)
+})
+
+test('timed-out pending dialogs expire after deadline plus grace without sending respondUi', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const responses: unknown[] = []
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    respondUi: (...args: unknown[]) => {
+      responses.push(args)
+      return true
+    }
+  })
+  const h = remoteHarness(t, { supervisor })
+  const workspacePath = path.join(h.userData, 'workspace')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'workspace-1', path: workspacePath }]
+  const file = path.join(workspacePath, 'timeout-dialog.jsonl')
+  const fileKey = pathKeyOf(file)
+  const writes: string[] = []
+  const heartbeat = setInterval(() => {}, 60_000)
+  t.after(() => clearInterval(heartbeat))
+  const internals = h.service as unknown as {
+    streams: Set<{
+      deviceId: string
+      workspaceId: string
+      sessionId: string
+      fileKey: string
+      response: { write: (data: string) => boolean; end: () => void }
+      heartbeat: ReturnType<typeof setInterval>
+    }>
+    sessionRefs: Map<string, { workspaceId: string; sessionId: string; cwd: string; file: string }>
+    pendingDialogs: Map<string, { id: string; timeout?: number }>
+    onRuntimeEvent: (payload: { ownerId: string; event: Record<string, unknown> }) => void
+  }
+  internals.streams.add({
+    deviceId: 'phone-1',
+    workspaceId: 'workspace-1',
+    sessionId: 'session-1',
+    fileKey,
+    response: {
+      write: (chunk: string) => { writes.push(chunk); return true },
+      end: () => {}
+    },
+    heartbeat
+  })
+  internals.sessionRefs.set(fileKey, { workspaceId: 'workspace-1', sessionId: 'session-1', cwd: workspacePath, file })
+
+  internals.onRuntimeEvent({
+    ownerId: file,
+    event: { type: 'extension_ui_request', id: 'dlg-exp', method: 'confirm', title: 'Auto-expire?', timeout: 2_000 }
+  })
+  assert.equal(internals.pendingDialogs.get(fileKey)?.id, 'dlg-exp')
+
+  // Before deadline + grace, the dialog stays open.
+  t.mock.timers.tick(2_000 + DIALOG_EXPIRY_GRACE_MS - 1)
+  assert.equal(internals.pendingDialogs.get(fileKey)?.id, 'dlg-exp')
+
+  // After deadline + grace, it is pruned and phones are notified, with zero respondUi calls.
+  t.mock.timers.tick(1)
+  assert.equal(internals.pendingDialogs.has(fileKey), false)
+  assert.equal(responses.length, 0, 'pruning a timed-out dialog must never send a late respondUi')
+  assert.ok(
+    writes.some((frame) => frame.includes('"remote_dialog_closed"') && frame.includes('"dlg-exp"')),
+    'connected phones receive remote_dialog_closed when the dialog expires'
+  )
 })

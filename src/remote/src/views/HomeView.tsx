@@ -347,7 +347,11 @@ export function HomeView(): React.JSX.Element {
               )}
             </section>
           </>
-        ) : workspacesError ? (
+        ) : workspacesError && workspaces.length === 0 ? (
+          // The error panel is the empty list's state, not a replacement for a
+          // list that loaded: a failed refresh must leave rows the reader can
+          // still open where they are, and the connection banner says why the
+          // list is not moving.
           <div className="m-list__state" role="alert">
             <p className="m-list__state-title">无法加载项目</p>
             <p>{workspacesError}</p>

@@ -1672,5 +1672,39 @@ test('a settled turn is asked to close on its conclusion, not on its steps', () 
   assert.match(ANSWER_SUMMARY_GUIDELINE, /do not replay the tool steps/i, 'the guideline does not forbid replaying the steps')
 })
 
+test('Browser Use context survives context filtering when Computer Use is off and capability/mode notices deduplicate', async () => {
+  const f = fixture([], false, 'default', {}, true)
+  f.emit('session_start')
+  const first = f.emit('before_agent_start') as { message: { customType: string; content: string } }
+  const second = f.emit('before_agent_start') as { message: { customType: string; content: string } }
+  const user = { role: 'user', content: 'Check the page' }
+  const filtered = f.emit('context', {
+    messages: [first.message, user, second.message]
+  }) as { messages: Array<{ customType?: string; content?: string }> }
+  // Only the newest Browser Use capability notice is kept, even with Computer Use disabled.
+  assert.deepEqual(filtered.messages, [user, second.message])
+
+  // Turning Browser Use off drops the notice from context.
+  await f.command('desktop-browser', 'off')
+  const dropped = f.emit('context', {
+    messages: [first.message, user, second.message]
+  }) as { messages: Array<{ customType?: string }> }
+  assert.deepEqual(dropped.messages, [user])
+
+  // Swarm and Plugin mode notices also keep only the latest copy.
+  await f.modeCommand('swarm')
+  const swarm1 = { role: 'custom', customType: 'desktop-swarm-context', content: 'old swarm' }
+  const swarm2 = { role: 'custom', customType: 'desktop-swarm-context', content: 'new swarm' }
+  const swarmCtx = f.emit('context', { messages: [swarm1, user, swarm2] }) as { messages: unknown[] }
+  assert.deepEqual(swarmCtx.messages, [user, swarm2])
+
+  await f.modeCommand('plugin')
+  const plugin1 = { role: 'custom', customType: 'desktop-plugin-context', content: 'old plugin' }
+  const plugin2 = { role: 'custom', customType: 'desktop-plugin-context', content: 'new plugin' }
+  const pluginCtx = f.emit('context', { messages: [plugin1, user, plugin2] }) as { messages: unknown[] }
+  assert.deepEqual(pluginCtx.messages, [user, plugin2])
+})
+
+
 
 

@@ -3,6 +3,11 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { ASK_USER_TOOL_NAME, type ToolApproval } from '@shared/types'
 
+/** Use native realpath so Windows 8.3 short names expand to canonical long names. */
+function resolveRealPath(target: string): string {
+  return typeof realpathSync.native === 'function' ? realpathSync.native(target) : realpathSync(target)
+}
+
 /** Resolve existing ancestors too, so a new file beneath a symlink cannot escape. */
 function realPath(target: string): string {
   const missing: string[] = []
@@ -12,7 +17,7 @@ function realPath(target: string): string {
     missing.unshift(path.basename(target))
     target = parent
   }
-  return path.join(realpathSync(target), ...missing)
+  return path.join(resolveRealPath(target), ...missing)
 }
 
 function huggingFaceCredentialPaths(cwd: string, env: NodeJS.ProcessEnv): string[] {
@@ -56,8 +61,8 @@ export function canAutoApprove(approval: ToolApproval, cwd: string, env: NodeJS.
   try {
     const workingDirectory = approval.cwd ?? cwd
     const target = path.resolve(workingDirectory, raw)
-    const sessionRoot = realpathSync(cwd)
-    const root = realpathSync(workingDirectory)
+    const sessionRoot = resolveRealPath(cwd)
+    const root = resolveRealPath(workingDirectory)
     const inside = (relative: string) => relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
     if (!inside(path.relative(sessionRoot, root))) return false
     const lexical = path.relative(workingDirectory, target)
@@ -171,7 +176,22 @@ export function permissionExtension(
       // foreign tool and the call is confirmed instead of exempted.
       return pi.getAllTools().find(tool => tool.name === name)?.sourceInfo?.path;
     }
-    pi.on('session_start', (_event, ctx) => ctx.ui.setStatus(${JSON.stringify(title)}, 'ready'));
+    pi.on('session_start', (_event, ctx) => ctx.ui.setStatus(${JSON.stringify(title)}, 'ready'));${!exemptDesktopTools ? `
+    // Detached subagent/swarm children on POSIX sit in their own process group,
+    // so a SIGKILL of the parent Pi process cannot reach them via -parentPid.
+    // Watch ppid directly so orphaned children tear down their own process group.
+    const watchParentPid = Number(process.env.PI_DESKTOP_WATCH_PARENT_PID);
+    if (process.platform !== 'win32' && Number.isSafeInteger(watchParentPid) && watchParentPid > 1 && process.ppid === watchParentPid) {
+      const parentWatchTimer = setInterval(() => {
+        if (process.ppid !== watchParentPid) {
+          clearInterval(parentWatchTimer);
+          try { process.kill(-process.pid, 'SIGKILL'); } catch {}
+          process.exit(1);
+        }
+      }, 2000);
+      if (typeof parentWatchTimer.unref === 'function') parentWatchTimer.unref();
+      pi.on('session_shutdown', () => clearInterval(parentWatchTimer));
+    }` : ''}
     pi.on('tool_call', (event, ctx) => {
       // Mode, swarm, and desktop-owned tools record session state or run their
       // own approval, verified strictly against the generated extension path.

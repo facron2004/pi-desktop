@@ -7,6 +7,8 @@ import { projectReusableItems } from '../src/renderer/src/lib/reuse-items'
 import { buildTurns } from '../src/renderer/src/lib/turns'
 import type { AgentMessage } from '../src/shared/types'
 import {
+  findSubagentTask,
+  subagentTaskTool,
   subagentCalls,
   subagentTasks,
   isActiveSubagent,
@@ -52,6 +54,43 @@ test('subagentTasks flattens two subagent calls in order and ignores unrelated t
   assert.deepEqual(tasks.map((t) => t.id), ['call-1:0', 'call-1:1', 'call-2:0'])
   // Equivalent to subagentCalls(items).flatMap((call) => call.tasks).
   assert.deepEqual(tasks, subagentCalls(items).flatMap((call) => call.tasks))
+})
+
+test('selection resolves the current child across replay, live updates and session switches', () => {
+  const id = 'provider:call:3'
+  const selected = id + ':0'
+  const row = tool({ toolName: 'swarm_task', toolCallId: id, args: { name: 'worker', task: 'Inspect' } })
+  const history = [row, tool({ toolCallId: 'batch:2' }), tool({ toolCallId: 'reader', toolName: 'read' })]
+  const expected = subagentTasks(history)
+  assert.equal(findSubagentTask(history, selected), expected[0])
+  assert.equal(findSubagentTask(history, selected), expected[0])
+  assert.equal(findSubagentTask(history, 'batch:2:1'), expected[2])
+  assert.equal(subagentTaskTool(history, selected)?.toolCallId, id)
+  for (const invalid of [id, id + ':00', id + ':', id + ':1', 'reader:0', 'missing:0']) {
+    assert.equal(findSubagentTask(history, invalid), undefined)
+    assert.equal(subagentTaskTool(history, invalid), undefined)
+  }
+  const live = applyEvent(history, {
+    type: 'tool_execution_end', toolCallId: id, toolName: 'swarm_task', isError: false,
+    result: { content: [{ type: 'text', text: 'Result' }] }
+  })
+  assert.equal(findSubagentTask(live, selected)?.output, 'Result')
+  assert.equal(findSubagentTask(history, selected)?.output, undefined)
+  const alternate = [tool({ ...row, args: { name: 'other', task: 'Different' } })]
+  assert.equal(findSubagentTask(alternate, selected)?.task, 'Different')
+  assert.equal(findSubagentTask(live, selected)?.output, 'Result')
+  const legacy = [tool({ id: 'legacy:row', toolCallId: '' })]
+  assert.equal(findSubagentTask(legacy, 'legacy:row:1')?.task, 'Verify')
+  assert.equal(subagentTaskTool(legacy, 'legacy:row:1'), undefined)
+})
+
+test('selecting a Swarm child leaves unrelated delegation payloads untouched', () => {
+  const unrelated = tool({ toolCallId: 'other' })
+  Object.defineProperty(unrelated, 'details', { get: () => assert.fail('unrelated results were projected') })
+  const row = tool({ toolName: 'swarm_message', toolCallId: 'target', args: { name: 'worker', message: 'Check' } })
+  const items = [unrelated, row]
+  assert.equal(findSubagentTask(items, 'target:0')?.task, 'Check')
+  assert.equal(subagentTaskTool(items, 'target:0')?.toolCallId, 'target')
 })
 
 test('subagentTasks returns [] for a thread with no subagent calls', () => {

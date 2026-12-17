@@ -73,7 +73,11 @@ function parseFrame(frame: string): PiEvent | null {
   }
 }
 
-export function useConversationStream(workspaceId: string | null, sessionId: string | null): void {
+export function useConversationStream(
+  workspaceId: string | null,
+  sessionId: string | null,
+  conversationEpoch: number
+): void {
   const token = useAppStore((state) => state.token)
 
   useEffect(() => {
@@ -92,8 +96,18 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     let retryDelay = 0
     let lastActivityAt = Date.now()
+    /**
+     * How many live frames this attempt has applied.
+     *
+     * A snapshot read over HTTP describes the run as it was when the read
+     * began; a frame parsed after that is newer. The counter is how
+     * `readSnapshot` knows whether its answer may still settle the run.
+     */
+    let liveGeneration = 0
     let live = false
     let waking: (() => void) | null = null
+    let streamController: AbortController | null = null
+    let forceReconnect = false
     const streamContext = { sessionKey: session }
 
     beginStream(session)
@@ -223,8 +237,18 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
       }, SNAPSHOT_REFRESH_MS)
     }
 
-    /** Replace the transcript with the disk snapshot plus the events that raced it. */
-    const applySnapshot = (snapshot: SessionDetail, events: PiEvent[]) => {
+    /**
+     * Replace the transcript with the disk snapshot plus the events that raced it.
+     *
+     * `runtime` says whether the answer may also settle the run's state. It is
+     * true for the connect handshake, whose buffered events are replayed after
+     * it, and for a snapshot read while no stream is speaking. A periodic
+     * refresh read while the stream is live passes false when a frame has
+     * arrived since the read began: that frame is newer than the answer, so
+     * `running`/`runStartedAt`/`dialog` stay as the stream left them while the
+     * items still apply — which is what the refresh is for.
+     */
+    const applySnapshot = (snapshot: SessionDetail, events: PiEvent[], runtime = true) => {
       cancelFrame()
       pending.length = 0
       useAppStore.getState().setConversationItems(key, (items) =>
@@ -241,12 +265,17 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
         pendingUser && lastUser && contentText(lastUser.content).trim() === pendingUser.text
       )
       const current = useAppStore.getState().conversations[key]
+      const runState: Partial<ConversationState> = runtime
+        ? {
+            running: snapshot.isRunning,
+            runStartedAt: snapshot.isRunning ? current?.runStartedAt || Date.now() : 0,
+            dialog: snapshot.pendingDialog
+          }
+        : {}
       patch({
         truncated: snapshot.truncated,
-        running: snapshot.isRunning,
-        runStartedAt: snapshot.isRunning ? current?.runStartedAt || Date.now() : 0,
+        ...runState,
         pendingUser: echoed ? null : pendingUser ?? null,
-        dialog: snapshot.pendingDialog,
         loading: false,
         error: ''
       })
@@ -255,10 +284,14 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
 
     /** Read the transcript over HTTP without touching the buffered frame path. */
     async function readSnapshot(): Promise<void> {
+      // Captured before the read: a frame applied after this point is newer
+      // than the answer, so the answer may replace the transcript but must not
+      // settle the run the stream is speaking for.
+      const generationAtRead = liveGeneration
       try {
         const snapshot = await api.session(token, workspace, session, controller.signal)
         if (!isActive()) return
-        applySnapshot(snapshot, [])
+        applySnapshot(snapshot, [], liveGeneration === generationAtRead)
       } catch (cause) {
         if (controller.signal.aborted) return
         if (cause instanceof ApiError && cause.status === 401) {
@@ -298,14 +331,24 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
       let connectedBefore = false
       const carryOver: PiEvent[] = []
       while (!controller.signal.aborted) {
+        const attempt = new AbortController()
+        const abortAttempt = () => attempt.abort()
+        controller.signal.addEventListener('abort', abortAttempt, { once: true })
+        streamController = attempt
+        forceReconnect = false
         let buffered: PiEvent[] | null = null
         let snapshotHandled = false
         try {
-          const handle = await openEventStream(token, workspace, session, controller.signal)
-          if (!isActive()) {
+          const handle = await openEventStream(token, workspace, session, attempt.signal)
+          if (!isActive() || attempt.signal.aborted) {
             void handle.reader.cancel().catch(() => {})
-            return
+            if (!isActive()) return
+            continue
           }
+          const cancelReader = () => {
+            void handle.reader.cancel().catch(() => {})
+          }
+          attempt.signal.addEventListener('abort', cancelReader, { once: true })
           live = true
           retryDelay = 0
           lastActivityAt = Date.now()
@@ -319,7 +362,7 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
             let buffer = ''
             for (;;) {
               const { value, done } = await handle.reader.read()
-              if (!isActive() || done) return
+              if (!isActive() || attempt.signal.aborted || done) return
               buffer += decoder.decode(value, { stream: true })
               let split = buffer.indexOf('\n\n')
               while (split >= 0) {
@@ -328,6 +371,7 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
                 split = buffer.indexOf('\n\n')
                 const event = parseFrame(frame)
                 if (!event) continue
+                liveGeneration += 1
                 lastActivityAt = Date.now()
                 if (buffered) {
                   buffered.push(event)
@@ -348,16 +392,16 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
           })()
 
           const snapshotTask = api
-            .session(token, workspace, session, controller.signal)
+            .session(token, workspace, session, attempt.signal)
             .then((snapshot) => {
-              if (!isActive()) return
+              if (!isActive() || attempt.signal.aborted) return
               const events = buffered ?? []
               buffered = null
               snapshotHandled = true
               applySnapshot(snapshot, events)
             })
             .catch((cause: unknown) => {
-              if (!isActive()) return
+              if (!isActive() || attempt.signal.aborted) return
               snapshotHandled = true
               if (cause instanceof ApiError && cause.status === 401) {
                 useAppStore.getState().unpair()
@@ -383,39 +427,51 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
               }
             })
 
-          await Promise.all([reading, snapshotTask])
+          try {
+            await Promise.all([reading, snapshotTask])
+          } finally {
+            attempt.signal.removeEventListener('abort', cancelReader)
+          }
         } catch (cause) {
           if (!isActive()) return
-          if (cause instanceof ApiError && cause.status === 401) {
+          if (attempt.signal.aborted) {
+            if (buffered) {
+              carryOver.push(...buffered)
+              buffered = null
+            }
+          } else if (cause instanceof ApiError && cause.status === 401) {
             useAppStore.getState().unpair()
             return
-          }
           // A conversation the desktop deleted ends the watch: retrying a 404
           // would flip the banner to "reconnecting" forever and spend the
           // phone's battery keeping a dead stream alive.
-          if (cause instanceof ApiError && cause.status === 404) {
+          } else if (cause instanceof ApiError && cause.status === 404) {
             patch({ stream: 'idle', loading: false, error: GONE_MESSAGE })
             useAppStore.getState().setConnection('online')
             return
-          }
-          if (buffered) {
-            carryOver.push(...buffered)
-            buffered = null
-          }
-          const offline = !navigator.onLine || (cause instanceof ApiError && cause.status === 0)
-          patch({ stream: offline ? 'offline' : 'retrying', loading: false })
-          useAppStore.getState().setConnection(offline ? 'offline' : 'reconnecting')
-          if (!connectedBefore && !snapshotHandled) {
-            // The stream could not be established at all; the transcript is
-            // still readable over plain HTTP, so read it once instead of
-            // showing an empty conversation.
-            void readSnapshot()
+          } else {
+            if (buffered) {
+              carryOver.push(...buffered)
+              buffered = null
+            }
+            const offline = !navigator.onLine || (cause instanceof ApiError && cause.status === 0)
+            patch({ stream: offline ? 'offline' : 'retrying', loading: false })
+            useAppStore.getState().setConnection(offline ? 'offline' : 'reconnecting')
+            if (!connectedBefore && !snapshotHandled) {
+              // The stream could not be established at all; the transcript is
+              // still readable over plain HTTP, so read it once instead of
+              // showing an empty conversation.
+              void readSnapshot()
+            }
           }
         } finally {
           live = false
+          controller.signal.removeEventListener('abort', abortAttempt)
+          if (streamController === attempt) streamController = null
         }
         if (controller.signal.aborted) return
         patch({ stream: navigator.onLine ? 'retrying' : 'offline' })
+        if (forceReconnect) continue
         await waitBeforeRetry()
       }
     }
@@ -425,6 +481,10 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
       const silent = Date.now() - lastActivityAt
       if (live && silent < STALE_STREAM_MS) return
       retryDelay = 0
+      if (live && streamController) {
+        forceReconnect = true
+        streamController.abort()
+      }
       waking?.()
     }
     const onOnline = () => {
@@ -452,7 +512,10 @@ export function useConversationStream(workspaceId: string | null, sessionId: str
       window.removeEventListener('offline', onOffline)
       useAppStore.getState().patchConversation(key, { stream: 'idle' })
     }
-    // The pair is the identity of this effect; `workspaceId`/`sessionId` are
+    // The triple is the identity of this effect; `workspaceId`/`sessionId` are
     // copied into locals above so the dependencies stay primitive.
-  }, [token, workspaceId, sessionId])
+    // `conversationEpoch` is the reader's reload: moving it tears this effect
+    // down (aborting the SSE) and starts a fresh attempt that reads
+    // `/api/session` before streaming again.
+  }, [token, workspaceId, sessionId, conversationEpoch])
 }

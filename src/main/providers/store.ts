@@ -33,6 +33,15 @@ function revision(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
+function connectionOrigin(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null
+  try {
+    return new URL(rawUrl.trim()).origin.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
 function providerMap(document: Record<string, unknown>): Record<string, unknown> {
   if (document.providers !== undefined && (!document.providers || typeof document.providers !== 'object' || Array.isArray(document.providers))) {
     throw new Error('The providers field in models.json must be an object')
@@ -105,6 +114,7 @@ export class ProviderStore {
   private readonly desktopFile: string
   private lockDepth = 0
   private authLockDepth = 0
+  private asyncQueue: Promise<void> = Promise.resolve()
   private undoWrites?: Array<() => void>
 
   constructor(directory: string) {
@@ -116,24 +126,108 @@ export class ProviderStore {
   /** Keep both locks held through publication and any rollback. */
   withMutation<T>(operation: () => T): T {
     if (this.undoWrites) return operation()
-    return this.withLock(() => this.withAuthLock(() => {
-      const undoWrites: Array<() => void> = []
-      this.undoWrites = undoWrites
+    return this.withLock(() => this.withAuthLock(() => this.runMutation(operation)))
+  }
+
+  /** Async variant for IPC handlers: waits on cross-process locks without blocking the event loop. */
+  withMutationAsync<T>(operation: () => Promise<T> | T): Promise<T> {
+    if (this.undoWrites) return Promise.resolve().then(operation)
+    return this.enqueueAsync(() =>
+      this.withLockAsync(() => this.withAuthLockAsync(() => this.runMutationAsync(operation)))
+    )
+  }
+
+  private runMutation<T>(operation: () => T): T {
+    const undoWrites: Array<() => void> = []
+    this.undoWrites = undoWrites
+    try {
+      return operation()
+    } catch (error) {
+      this.rollbackWrites(error, undoWrites)
+      throw error
+    } finally {
+      this.undoWrites = undefined
+    }
+  }
+
+  private async runMutationAsync<T>(operation: () => Promise<T> | T): Promise<T> {
+    const undoWrites: Array<() => void> = []
+    this.undoWrites = undoWrites
+    try {
+      return await operation()
+    } catch (error) {
+      this.rollbackWrites(error, undoWrites)
+      throw error
+    } finally {
+      this.undoWrites = undefined
+    }
+  }
+
+  private rollbackWrites(error: unknown, undoWrites: Array<() => void>): void {
+    const rollbackErrors: unknown[] = []
+    for (const undo of undoWrites.reverse()) {
+      try { undo() } catch (failure) { rollbackErrors.push(failure) }
+    }
+    if (rollbackErrors.length) {
+      throw new AggregateError([error, ...rollbackErrors], 'Could not fully restore the previous provider configuration.', { cause: error })
+    }
+  }
+
+  private enqueueAsync<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.asyncQueue.then(operation, operation)
+    this.asyncQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private ensureAuthFile(): void {
+    mkdirSync(path.dirname(this.authFile), { recursive: true })
+    if (!existsSync(this.authFile)) {
       try {
-        return operation()
+        writeFileSync(this.authFile, '{}', { encoding: 'utf8', mode: 0o600, flag: 'wx' })
       } catch (error) {
-        const rollbackErrors: unknown[] = []
-        for (const undo of undoWrites.reverse()) {
-          try { undo() } catch (failure) { rollbackErrors.push(failure) }
-        }
-        if (rollbackErrors.length) {
-          throw new AggregateError([error, ...rollbackErrors], 'Could not fully restore the previous provider configuration.', { cause: error })
-        }
-        throw error
-      } finally {
-        this.undoWrites = undefined
+        if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'EEXIST') throw error
       }
-    }))
+    }
+  }
+
+  private async withLockAsync<T>(operation: () => Promise<T> | T): Promise<T> {
+    if (this.lockDepth > 0) return await operation()
+    mkdirSync(path.dirname(this.file), { recursive: true })
+    const release = await properLockfile.lock(this.file, {
+      realpath: false,
+      retries: { retries: 25, minTimeout: 20, maxTimeout: 100 }
+    })
+    this.lockDepth = 1
+    try {
+      return await operation()
+    } finally {
+      this.lockDepth = 0
+      try {
+        await release()
+      } catch (error) {
+        console.error('[pi-desktop] could not release provider configuration lock:', error)
+      }
+    }
+  }
+
+  private async withAuthLockAsync<T>(operation: () => Promise<T> | T): Promise<T> {
+    if (this.authLockDepth > 0) return await operation()
+    this.ensureAuthFile()
+    // Match Pi's default realpath behavior so aliases share the same lock.
+    const release = await properLockfile.lock(this.authFile, {
+      retries: { retries: 25, minTimeout: 20, maxTimeout: 100 }
+    })
+    this.authLockDepth = 1
+    try {
+      return await operation()
+    } finally {
+      this.authLockDepth = 0
+      try {
+        await release()
+      } catch (error) {
+        console.error('[pi-desktop] could not release Pi auth lock:', error)
+      }
+    }
   }
 
   private writeDocument(file: string, data: Record<string, unknown>): void {
@@ -232,21 +326,29 @@ export class ProviderStore {
   }
 
   list(): ProviderProfile[] {
-    return this.withLock(() => this.withAuthLock(() => {
-      const providers = providerMap(readObject(this.file))
-      const entries = Object.entries(providers)
-      if (entries.length === 0) return []
-      const desktopDocument = this.desktopDocument()
-      const authDocument = readObject(this.authFile)
-      return entries.map(([id, value]) => {
-        const raw = record(value)
-        const auth = Object.hasOwn(authDocument, id) ? record(authDocument[id]) : {}
-        const profile = this.profileFrom(id, raw, desktopDocument, auth)
-        if (profile.external) return profile
-        const apiKey = this.savedKeyFrom(id, raw, auth)
-        return apiKey ? { ...profile, apiKey } : profile
-      })
-    }))
+    return this.withLock(() => this.withAuthLock(() => this.listUnlocked()))
+  }
+
+  listAsync(): Promise<ProviderProfile[]> {
+    return this.enqueueAsync(() =>
+      this.withLockAsync(() => this.withAuthLockAsync(() => this.listUnlocked()))
+    )
+  }
+
+  private listUnlocked(): ProviderProfile[] {
+    const providers = providerMap(readObject(this.file))
+    const entries = Object.entries(providers)
+    if (entries.length === 0) return []
+    const desktopDocument = this.desktopDocument()
+    const authDocument = readObject(this.authFile)
+    return entries.map(([id, value]) => {
+      const raw = record(value)
+      const auth = Object.hasOwn(authDocument, id) ? record(authDocument[id]) : {}
+      const profile = this.profileFrom(id, raw, desktopDocument, auth)
+      if (profile.external) return profile
+      const apiKey = this.savedKeyFrom(id, raw, auth)
+      return apiKey ? { ...profile, apiKey } : profile
+    })
   }
 
   /** Editor catalog. A missing or unreadable file only hides disabled models; Pi's own list still loads. */
@@ -319,14 +421,39 @@ export class ProviderStore {
     }
   }
 
-  key(connection: ProviderConnection): string {
-    return this.withLock(() => this.withAuthLock(() => {
-      if (connection.apiKey?.trim()) return connection.apiKey.trim()
-      const auth = this.credential(connection.id)
-      const key = auth.type === 'api_key' && typeof auth.key === 'string' ? auth.key : resolveKey(this.configured(connection.id).apiKey)
-      if (!key) throw new Error('Enter an API key. Pi sign-in and credential commands remain managed by Pi.')
-      return key
-    }))
+  key(
+    connection: ProviderConnection,
+    options?: { requireMatchingOrigin?: boolean }
+  ): string {
+    return this.withLock(() => this.withAuthLock(() => this.keyUnlocked(connection, options)))
+  }
+
+  keyAsync(
+    connection: ProviderConnection,
+    options?: { requireMatchingOrigin?: boolean }
+  ): Promise<string> {
+    return this.enqueueAsync(() =>
+      this.withLockAsync(() => this.withAuthLockAsync(() => this.keyUnlocked(connection, options)))
+    )
+  }
+
+  private keyUnlocked(
+    connection: ProviderConnection,
+    options?: { requireMatchingOrigin?: boolean }
+  ): string {
+    if (connection.apiKey?.trim()) return connection.apiKey.trim()
+    const configured = this.configured(connection.id)
+    if (options?.requireMatchingOrigin) {
+      const savedOrigin = connectionOrigin(configured.baseUrl)
+      const requestedOrigin = connectionOrigin(connection.baseUrl)
+      if (!savedOrigin || !requestedOrigin || savedOrigin !== requestedOrigin) {
+        throw new Error('Re-enter the API key after changing the base URL origin.')
+      }
+    }
+    const auth = this.credential(connection.id)
+    const key = auth.type === 'api_key' && typeof auth.key === 'string' ? auth.key : resolveKey(configured.apiKey)
+    if (!key) throw new Error('Enter an API key. Pi sign-in and credential commands remain managed by Pi.')
+    return key
   }
 
   private savedKeyFrom(
@@ -342,13 +469,21 @@ export class ProviderStore {
 
   /** The key the editor shows. A `!` credential command is left for Pi to run; this UI does not. */
   savedKey(id: string): string {
-    return this.withLock(() => this.withAuthLock(() => {
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/.test(id) || ['constructor', 'prototype'].includes(id)) return ''
-      const auth = this.credential(id)
-      if (auth.type && auth.type !== 'api_key') return ''
-      const key = auth.type === 'api_key' && typeof auth.key === 'string' ? auth.key : resolveKey(this.configured(id).apiKey)
-      return key?.trim() ?? ''
-    }))
+    return this.withLock(() => this.withAuthLock(() => this.savedKeyUnlocked(id)))
+  }
+
+  savedKeyAsync(id: string): Promise<string> {
+    return this.enqueueAsync(() =>
+      this.withLockAsync(() => this.withAuthLockAsync(() => this.savedKeyUnlocked(id)))
+    )
+  }
+
+  private savedKeyUnlocked(id: string): string {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/.test(id) || ['constructor', 'prototype'].includes(id)) return ''
+    const auth = this.credential(id)
+    if (auth.type && auth.type !== 'api_key') return ''
+    const key = auth.type === 'api_key' && typeof auth.key === 'string' ? auth.key : resolveKey(this.configured(id).apiKey)
+    return key?.trim() ?? ''
   }
 
   save(input: SaveProviderInput): ProviderProfile {
@@ -367,6 +502,14 @@ export class ProviderStore {
     const previous = Object.hasOwn(providers, id) ? record(providers[id]) : undefined
     if (previous && input.revision !== revision(previous)) throw new Error('Provider configuration changed. Reload it before saving.')
     const models = validateModels(input.models, input.selectedModel)
+    // A saved key belongs to the origin it was entered under. `key()` would
+    // silently reuse it for a new host, and the credential-command branch below
+    // would carry a command (and the secret it produces) along the same way, so
+    // an origin change needs a freshly typed key — the refusal `keyUnlocked`
+    // already makes for a read, applied before either file is written.
+    if (previous && !input.apiKey?.trim() && connectionOrigin(previous.baseUrl) !== connectionOrigin(connection.baseUrl)) {
+      throw new Error('Re-enter the API key after changing the base URL origin.')
+    }
     // A Pi credential command is opaque to this editor. An empty key field means
     // "keep it"; resolving it here would both reject ordinary connection/model
     // edits and risk confusing a command with a literal user-entered key.

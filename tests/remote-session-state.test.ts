@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import type { AgentMessage, PiEvent } from '../src/shared/types'
 import { applyEvent, type ThreadItem } from '../src/renderer/src/lib/thread'
 import { beginStream } from '../src/renderer/src/lib/stream-events'
@@ -443,6 +445,44 @@ test('a snapshot refresh reuses every unchanged row', () => {
   assert.notEqual(fifth[2], third[2], 'a tool row with new details kept its old object')
   assert.equal(fifth[0], third[0])
   assert.equal(fifth[1], third[1])
+})
+
+/**
+ * A periodic snapshot cannot settle a run the live stream has since changed.
+ *
+ * `readSnapshot` reads `/api/session` over HTTP while the SSE is live, so its
+ * `isRunning` / `pendingDialog` describe the run as it was when the read began.
+ * A frame applied after that point is newer; the answer may replace the items,
+ * but it must not clear `running`/`runStartedAt`/`dialog`. Without the guard a
+ * snapshot read taken just before `agent_start` erased the live row and its
+ * Stop for the rest of that run.
+ */
+test('a periodic snapshot cannot settle a run the live stream has since changed', () => {
+  const stream = readFileSync(
+    path.resolve(process.cwd(), 'src/remote/src/lib/use-conversation.ts'),
+    'utf8'
+  )
+  // Every parsed live frame counts, whichever path applies it (the immediate
+  // one and the coalesced delta one).
+  assert.match(stream, /let liveGeneration = 0/)
+  assert.match(stream, /if \(!event\) continue\s*\n\s*liveGeneration \+= 1/)
+
+  // The read captures the counter before it awaits the answer...
+  const captured = stream.indexOf('const generationAtRead = liveGeneration')
+  assert.ok(captured >= 0, 'the periodic read captures the generation')
+  const awaited = stream.indexOf(
+    'await api.session(token, workspace, session, controller.signal)',
+    captured
+  )
+  assert.ok(awaited > captured, 'the generation is captured before the answer is awaited')
+
+  // ...and the run state only patches while no frame has spoken since. The
+  // items still apply either way — that is what the refresh is for.
+  assert.match(stream, /applySnapshot\(snapshot, \[\], liveGeneration === generationAtRead\)/)
+  assert.match(stream, /const runState: Partial<ConversationState> = runtime/)
+
+  // The reconnect buffer path is untouched.
+  assert.match(stream, /carryOver\.push\(\.\.\.buffered\)/)
 })
 
 /**

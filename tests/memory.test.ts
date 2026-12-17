@@ -56,6 +56,7 @@ import {
 } from '../src/main/memory/prompt'
 import { extractFromSession } from '../src/main/memory/extract'
 import { MemoryService } from '../src/main/memory/service'
+import { canonicalKnownPath, getSessionPathCacheStats } from '../src/main/pi/session-file'
 import { properLockfile } from '../src/main/proper-lockfile'
 
 const isWindows = process.platform === 'win32'
@@ -1572,6 +1573,75 @@ test('MemoryService.generate scans recent sessions and serializes extraction', a
   assert.equal(state.generating, false)
 })
 
+/**
+ * A large listing is filtered without resolving a single session path, and
+ * without holding the main thread for the whole scan.
+ *
+ * `listSessions` keys every row by the canonical path of the folder it
+ * enumerated, so the service can format that key (`canonicalKnownPath`) instead
+ * of asking the filesystem for it. `canonicalSessionFile` is two synchronous
+ * disk calls per row — `lstatSync` and `realpathSync` — and this scan runs after
+ * every settled turn against the whole library. The scan also yields between
+ * pages, which is what keeps the window painting while it is filtered.
+ */
+test('a large listing is scanned without resolving paths or holding the main thread', async (t) => {
+  const dir = tempDir(t, 'service-large-listing')
+  const store = new MemoryStore(path.join(dir, 'memories'))
+  store.ensure()
+  const count = 300
+  const files = Array.from({ length: count }, (_, index) => path.join(dir, `large-${index}.jsonl`))
+  const sessions: Record<string, unknown> = {}
+  const metas: SessionMeta[] = []
+  files.forEach((file, index) => {
+    writeSessionFile(file, alphaCwd, `large-${index}`)
+    const stats = statSync(file)
+    // The ledger a previous pass would have written: every row already learned.
+    sessions[canonicalKnownPath(file)] = {
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      identity: `${stats.dev}:${stats.ino}`,
+      at: 1_700_000_000_000 + index,
+      skipped: 'too-short'
+    }
+    metas.push(metaFor(file, alphaCwd, 1_000 + index, 3))
+  })
+  writeFileSync(store.ledgerFile, JSON.stringify({ version: 1, generation: 0, sessions }), 'utf8')
+
+  let settingsReads = 0
+  let armed = false
+  let yieldedDuringScan = false
+  const service = new MemoryService(store, () => {
+    settingsReads += 1
+    if (!armed) {
+      armed = true
+      // Armed on the first read, before the scan starts. It can only run while
+      // the scan is still going if the scan lets go of the thread; a scan that
+      // never yields reaches `count` reads first, because it is synchronous.
+      setTimeout(() => {
+        yieldedDuringScan = settingsReads < count
+      }, 0)
+    }
+    return { memoriesEnabled: true } as AppSettings
+  }, {
+    list: async () => metas,
+    extract: async () => {
+      throw new Error('an already-learned listing must not start an extraction')
+    }
+  })
+
+  const before = getSessionPathCacheStats()
+  const result = await service.generate({ limit: 3 })
+  await delay(20)
+  const after = getSessionPathCacheStats()
+
+  assert.equal(result.ok, true)
+  assert.equal(result.added, 0)
+  assert.equal(result.skipped, 'All recent conversations are already learned')
+  assert.equal(after.misses, before.misses, 'the scan resolved paths the listing already knew')
+  assert.ok(after.knownPathCalls > before.knownPathCalls, 'the formatted key was not used for the ledger')
+  assert.equal(yieldedDuringScan, true, 'the scan held the main thread for the whole listing')
+})
+
 test('MemoryService.generate({ sessionFile }) bypasses the processed ledger guard', async (t) => {
   const dir = tempDir(t, 'service-session')
   const store = new MemoryStore(path.join(dir, 'memories'))
@@ -2195,13 +2265,20 @@ test('rewriting a rollout note does not list the folder', async (t) => {
     // — without that, the assertion below passes whether the walk happens or
     // not, and a test that cannot fail is worse than none.
     await store.writeRolloutSummary(path.join(root, 'session-a.jsonl'), { candidates: [] })
-    const list = t.mock.method(fs, 'readdirSync')
+    const listSync = t.mock.method(fs, 'readdirSync')
+    const listAsync = t.mock.method(fs.promises, 'readdir')
     syncBuiltinESMExports()
-    const before = list.mock.callCount()
+    const beforeSync = listSync.mock.callCount()
+    const beforeAsync = listAsync.mock.callCount()
     await store.writeRolloutSummary(path.join(root, 'session-a.jsonl'), { candidates: [] })
     assert.equal(
-      list.mock.callCount(),
-      before,
+      listSync.mock.callCount(),
+      beforeSync,
+      'rewriting an existing rollout note called readdirSync'
+    )
+    assert.equal(
+      listAsync.mock.callCount(),
+      beforeAsync,
       'rewriting an existing rollout note walked the folder again'
     )
   } finally {
@@ -2236,4 +2313,83 @@ test('writing one rollout note prunes the folder back to its cap', async () => {
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('extractFromSession forwards settings.piPath as customPiPath to the runner', async (t) => {
+  const dir = tempDir(t, 'custom-pi-path')
+  const store = new MemoryStore(dir)
+  const sessionFile = path.join(dir, 'chat.jsonl')
+  let runnerCalled = false
+  let seenCustomPiPath: string | undefined
+  const messages: AgentMessage[] = [
+    { role: 'user', content: 'Please always explain architecture changes clearly and keep PR diffs focused on one subsystem at a time so review stays fast and every change can be checked in isolation.' },
+    { role: 'assistant', content: 'Understood. I will explain architecture changes clearly and keep every diff focused on a single subsystem so reviews stay straightforward and concise.' }
+  ]
+  const outcome = await extractFromSession(store, sessionFile, {
+    cwd: alphaCwd,
+    settings: { piPath: '/custom/bin/pi' } as AppSettings,
+    deps: {
+      getMeta: async () => ({ id: 's1', file: sessionFile, cwd: alphaCwd, preview: '', createdAt: 1, updatedAt: 1, messageCount: 2 }),
+      readConversation: async () => ({ messages, externalContext: false, contextChecked: true }),
+      run: async (args) => {
+        runnerCalled = true
+        seenCustomPiPath = args.customPiPath
+        return { code: 0, stdout: '{"memories":[]}', stderr: '' }
+      }
+    }
+  })
+  assert.equal(outcome.error, undefined)
+  assert.equal(runnerCalled, true, 'the extraction runner was never called')
+  assert.equal(seenCustomPiPath, '/custom/bin/pi')
+})
+
+test('MemoryService skips canonicalSessionFile path resolution for draft keys', async (t) => {
+  const dir = tempDir(t, 'draft-key-skip')
+  const store = new MemoryStore(dir)
+  const service = new MemoryService(store, () => ({ memoryGeneration: true }) as AppSettings)
+  const fakeSupervisor = new EventEmitter()
+  service.attach(fakeSupervisor as never)
+  t.after(() => service.dispose())
+
+  const before = getSessionPathCacheStats()
+  fakeSupervisor.emit('event', { ownerId: 'draft:unique-memory-test-1', event: { type: 'agent_start' } })
+  fakeSupervisor.emit('rekey', { from: 'draft:unique-memory-test-1', to: path.join(dir, 'real.jsonl'), replace: true })
+  const after = getSessionPathCacheStats()
+  assert.equal(after.misses, before.misses, 'draft keys must not trigger canonicalSessionFile misses')
+})
+
+test('MemoryStore.merge deduplicates near-duplicate CJK memories via character bigrams', async (t) => {
+  const store = new MemoryStore(tempDir(t, 'cjk-dedup'))
+  const first = await store.merge([
+    {
+      scope: 'project',
+      kind: 'knowledge',
+      text: '这个仓库使用 pnpm 来安装依赖并运行全部单元测试脚本',
+      projectPath: alphaCwd
+    }
+  ])
+  assert.equal(first.added, 1)
+
+  const second = await store.merge([
+    {
+      scope: 'project',
+      kind: 'knowledge',
+      text: '这个仓库使用 pnpm 来安装依赖并运行全部单元测试脚本。',
+      projectPath: alphaCwd
+    },
+    {
+      scope: 'project',
+      kind: 'knowledge',
+      text: '这个仓库使用 pnpm 来安装依赖并运行全部单元测试',
+      projectPath: alphaCwd
+    },
+    {
+      scope: 'project',
+      kind: 'knowledge',
+      text: '用户偏好使用深色主题并关闭不必要的过渡动画效果',
+      projectPath: alphaCwd
+    }
+  ])
+  assert.equal(second.added, 1, 'near-duplicate CJK entries should merge while distinct CJK entry is added')
+  assert.equal(second.total, 2)
 })

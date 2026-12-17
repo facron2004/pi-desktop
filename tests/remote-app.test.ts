@@ -21,19 +21,30 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { formatDuration, formatRelative, previewLine, remoteToolStatusLabel, shouldClearSubmittedMessage, toolLabel } from '../src/remote/src/lib/format'
 import { formatRoute, HOME_ROUTE, parentRoute, parseRoute, routeEquals } from '../src/remote/src/lib/route'
+import { ApiError } from '../src/remote/src/lib/api'
 import {
   conversationKey,
+  isNetworkFailure,
   isSessionUnread,
   recentSessions,
   runningRows,
   sessionTitle,
-  splitConversationKey
+  splitConversationKey,
+  useAppStore
 } from '../src/remote/src/lib/store'
 import { installKind } from '../src/remote/src/lib/mobile'
 import { stableRowNodes } from '../src/remote/src/lib/stable-rows'
 
 const read = (rel: string): string => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
 const root = path.resolve(process.cwd(), 'src/remote')
+
+/** The source between two markers, so an assertion names the region it holds to. */
+const between = (source: string, start: string, end: string): string => {
+  const from = source.indexOf(start)
+  const to = source.indexOf(end, from + start.length)
+  if (from < 0 || to < 0) throw new Error(`missing region ${start} … ${end}`)
+  return source.slice(from, to)
+}
 
 /* ------------------------------------------------------------------ *
  * Routing
@@ -422,7 +433,10 @@ test('the shell is split so typing and streaming do not re-render each other', (
   assert.match(conversationView, /const rows = useStableRows\(/)
   // The reading column is a route chunk of its own: a home screen does not
   // download the conversation engine.
-  assert.match(remoteApp, /const ConversationView = lazyView<\{ workspaceId: string; sessionId: string \}>/)
+  assert.match(
+    remoteApp,
+    /const ConversationView = lazyView<\{ workspaceId: string; sessionId: string; conversationEpoch: number \}>/
+  )
   assert.match(remoteApp, /import\('\.\/views\/ConversationView'\)/)
   // Stop is one round control at the bottom, and also reachable from the bar
   // while the box holds a draft.
@@ -472,4 +486,235 @@ test('a question docks on the box and accepts the reader\'s own words', () => {
   assert.match(dialog, /setPicked\(null\)[\s\S]{0,80}?setTyped\(''\)/)
   assert.match(dialog, /askChoiceOf\(option\)/)
   assert.match(dialog, /onAnswer\(\{ cancelled: true \}\)/)
+})
+
+test('a stale mobile SSE socket is aborted via its per-stream AbortController on resume', () => {
+  const stream = read('src/remote/src/lib/use-conversation.ts')
+  // A frozen socket while live has no retry timer (`waking === null`); the
+  // visibility watchdog must abort the per-attempt controller so the stream
+  // tears down and reconnects immediately without waiting out backoff.
+  assert.match(stream, /let streamController: AbortController \| null = null/)
+  assert.match(stream, /const attempt = new AbortController\(\)/)
+  assert.match(stream, /openEventStream\(token, workspace, session, attempt\.signal\)/)
+  assert.match(stream, /if \(live && streamController\) \{\s*\n\s*forceReconnect = true\s*\n\s*streamController\.abort\(\)/)
+  assert.match(stream, /if \(forceReconnect\) continue/)
+})
+
+/* ------------------------------------------------------------------ *
+ * Reloading a conversation
+ * ------------------------------------------------------------------ */
+
+test('a reload is a new stream for its conversation, not a re-selection of the route', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  const stream = read('src/remote/src/lib/use-conversation.ts')
+  const conversationView = read('src/remote/src/views/ConversationView.tsx')
+  const remoteApp = read('src/remote/src/RemoteApp.tsx')
+  const sheet = read('src/remote/src/components/SessionActionsSheet.tsx')
+
+  // The reload token is per conversation. `重新加载` used to call
+  // `openConversation` with the route already on screen, which re-selected it,
+  // so the SSE stayed open and `/api/session` was never read a second time.
+  assert.match(store, /conversationEpoch: number/)
+  assert.match(store, /conversationEpoch: current\.conversationEpoch \+ 1/)
+
+  useAppStore.getState().ensureConversation('epoch-w/s-1')
+  useAppStore.getState().ensureConversation('epoch-w/s-2')
+  assert.equal(useAppStore.getState().conversations['epoch-w/s-1']?.conversationEpoch, 0)
+  // A conversation the last read gave up on is retried from the same door.
+  useAppStore.getState().patchConversation('epoch-w/s-1', { error: '这个对话已经不存在了。' })
+  useAppStore.getState().reloadConversation('epoch-w', 's-1')
+  useAppStore.getState().reloadConversation('epoch-w', 's-1')
+  const reloaded = useAppStore.getState().conversations['epoch-w/s-1']
+  assert.equal(reloaded?.conversationEpoch, 2, 'each reload moves the token')
+  assert.equal(reloaded?.loading, true, 'the read in flight says so')
+  assert.equal(reloaded?.error, '', 'a stale failure does not survive a reload')
+  assert.equal(
+    useAppStore.getState().conversations['epoch-w/s-2']?.conversationEpoch,
+    0,
+    'another conversation is untouched'
+  )
+
+  // The sheet's reload is the action, and the route door is gone from it.
+  assert.match(sheet, /reloadConversation\(workspaceId, sessionId\)/)
+  assert.doesNotMatch(sheet, /openConversation/)
+
+  // The epoch is the stream effect's dependency, so the SSE is torn down and a
+  // fresh attempt reads `/api/session` before streaming again.
+  assert.match(
+    stream,
+    /export function useConversationStream\(\s*workspaceId: string \| null,\s*sessionId: string \| null,\s*conversationEpoch: number\s*\)/
+  )
+  assert.match(stream, /\}, \[token, workspaceId, sessionId, conversationEpoch\]\)/)
+  // The shell reads it for the conversation on screen and hands it down.
+  assert.match(remoteApp, /state\.conversations\[conversationKey\(/)
+  assert.match(remoteApp, /conversationEpoch=\{conversationEpoch\}/)
+  // The reading column is remounted through the key, so its page window, scroll
+  // position and row cache belong to the read that replaced them.
+  assert.match(conversationView, /useConversationStream\(workspaceId, sessionId, conversationEpoch\)/)
+  assert.match(conversationView, /key=\{`\$\{key\}:\$\{conversationEpoch\}`\}/)
+})
+
+/* ------------------------------------------------------------------ *
+ * The connection phase
+ * ------------------------------------------------------------------ */
+
+test('a failed home refresh keeps the rows it has, and a lost connection is the connection phase', () => {
+  const homeView = read('src/remote/src/views/HomeView.tsx')
+  const store = read('src/remote/src/lib/store.ts')
+  const remoteApp = read('src/remote/src/RemoteApp.tsx')
+
+  // The error panel is the empty list's state, not a replacement for a list
+  // that loaded: a failed refresh leaves every row (and its tap) on screen and
+  // lets the banner say why nothing is moving.
+  assert.match(homeView, /: workspacesError && workspaces\.length === 0 \? \(/)
+
+  // A poll that never reached the desktop is "offline"; a 500 is the server
+  // talking and must not repaint the app as disconnected.
+  assert.equal(isNetworkFailure(new ApiError('无法连接', 0)), true)
+  assert.equal(isNetworkFailure(new ApiError('请求失败', 500)), false)
+  assert.equal(isNetworkFailure(new Error('boom')), false)
+
+  const activity = between(store, 'async refreshActivity()', 'async refreshHome()')
+  assert.match(activity, /isNetworkFailure\(cause\)/)
+  assert.match(activity, /connection: 'offline'/)
+  // An answer proves the connection, not the project listing: it carries runs,
+  // never `workspaces`, so it must not clear the error of a list it did not
+  // read. The poll asks for the home listing again when the failure left no
+  // rows — the same door the Retry button opens — and one in-flight guard keeps
+  // an older desktop's 404 fallback from looping back into the poll.
+  assert.doesNotMatch(activity, /workspacesError: ''/)
+  assert.match(activity, /recoverHomeIfEmpty\(\)/)
+  assert.match(store, /const recoverHomeIfEmpty = \(\): void => \{/)
+  assert.match(
+    store,
+    /if \(!state\.token \|\| state\.workspaces\.length > 0 \|\| !state\.workspacesError \|\| state\.workspacesLoading\) return/
+  )
+  assert.match(activity, /connection: 'online'/)
+
+  // The window's network switch is registered once by the shell. The only pair
+  // used to live inside the conversation stream, so the home screen said
+  // "online" after Wi-Fi was lost and never recovered until a chat was opened.
+  assert.match(remoteApp, /window\.addEventListener\('online', onOnline\)/)
+  assert.match(remoteApp, /window\.addEventListener\('offline', onOffline\)/)
+  assert.match(remoteApp, /state\.setConnection\('offline'\)/)
+  assert.match(remoteApp, /void state\.refreshActivity\(\)/)
+})
+
+/* ------------------------------------------------------------------ *
+ * An activity poll and the project listing
+ * ------------------------------------------------------------------ */
+
+/** A fetch answer just wide enough for the store's two reads. */
+function jsonResponse(body: unknown, init: { status?: number; etag?: string } = {}): Response {
+  const status = init.status ?? 200
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(init.etag ? { ETag: init.etag } : {}),
+    json: async () => body
+  } as unknown as Response
+}
+
+/** Let the recovery read (which the poll starts without awaiting) land. */
+async function waitFor(check: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (check()) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  assert.fail('the recovery read never landed')
+}
+
+test('an activity poll recovers a project list that never loaded instead of clearing its error', async () => {
+  const saved = useAppStore.getState()
+  const calls: string[] = []
+  const previousFetch = globalThis.fetch
+  try {
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === '/api/activity') {
+        // The common poll after the first answer: nothing it reports changed.
+        return jsonResponse({}, { status: 304, etag: 'v1' })
+      }
+      if (url === '/api/home') {
+        return jsonResponse({
+          workspaces: [{ id: 'w1', name: 'Pi' }],
+          sessions: {
+            w1: [{ id: 's1', preview: '你好', updatedAt: 5, messageCount: 1, isRunning: false }]
+          },
+          activity: { checkedAt: 2, runs: [], workspaces: [] }
+        })
+      }
+      return jsonResponse({ error: 'not found' }, { status: 404 })
+    }) as typeof fetch
+
+    // A phone launched before Wi-Fi returned: the home read failed and left no
+    // rows, so the home screen is showing the error panel and its Retry.
+    useAppStore.setState({
+      token: 'recovery-token',
+      connection: 'offline',
+      workspaces: [],
+      workspacesLoading: false,
+      workspacesError: '无法加载项目。',
+      sessions: {},
+      activity: null,
+      activityEtag: 'v1'
+    })
+
+    await useAppStore.getState().refreshActivity()
+
+    // The poll's own answer proves the connection...
+    assert.equal(useAppStore.getState().connection, 'online')
+    // ...and the listing the error was about is actually read again, rather
+    // than cleared into a false "no projects yet" with the retry gone.
+    await waitFor(() => useAppStore.getState().workspaces.length > 0)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(useAppStore.getState().workspaces, [{ id: 'w1', name: 'Pi' }])
+    assert.equal(useAppStore.getState().workspacesError, '')
+    assert.deepEqual(useAppStore.getState().sessions.w1?.map((session) => session.id), ['s1'])
+    assert.ok(calls.includes('/api/home'), 'the failed listing is what the poll re-reads')
+  } finally {
+    globalThis.fetch = previousFetch
+    useAppStore.setState(saved)
+  }
+})
+
+test('an activity answer never clears a project-listing error it did not read the list for', async () => {
+  const saved = useAppStore.getState()
+  const calls: string[] = []
+  const previousFetch = globalThis.fetch
+  try {
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === '/api/activity') {
+        return jsonResponse({ checkedAt: 3, runs: [], workspaces: [] }, { etag: 'v2' })
+      }
+      return jsonResponse({ error: 'not found' }, { status: 404 })
+    }) as typeof fetch
+
+    const workspaces = [{ id: 'w1', name: 'Pi' }]
+    useAppStore.setState({
+      token: 'activity-token',
+      connection: 'offline',
+      workspaces,
+      workspacesLoading: false,
+      workspacesError: '刷新失败。',
+      activity: null,
+      activityEtag: ''
+    })
+
+    await useAppStore.getState().refreshActivity()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    assert.equal(useAppStore.getState().connection, 'online')
+    // A 500 from the last home refresh is not answered by a poll of a different
+    // endpoint: the error stands until a project read of its own succeeds.
+    assert.equal(useAppStore.getState().workspacesError, '刷新失败。')
+    assert.deepEqual(useAppStore.getState().workspaces, workspaces)
+    assert.deepEqual(calls, ['/api/activity'], 'a list already on screen is not re-read by every poll')
+  } finally {
+    globalThis.fetch = previousFetch
+    useAppStore.setState(saved)
+  }
 })

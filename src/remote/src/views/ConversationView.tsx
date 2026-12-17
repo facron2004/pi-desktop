@@ -12,9 +12,14 @@ import { toolIdKey, toolIdSet } from '../lib/tool-ids'
 import { REMOTE_PAGE_TURNS, visibleStart } from '../lib/transcript-window'
 import { useConversationStream } from '../lib/use-conversation'
 
-interface ConversationViewProps {
+interface ConversationIdProps {
   workspaceId: string
   sessionId: string
+}
+
+interface ConversationViewProps extends ConversationIdProps {
+  /** The reader's reload count for this conversation; see `reloadConversation`. */
+  conversationEpoch: number
 }
 
 const EMPTY_ITEMS: ThreadItem[] = []
@@ -29,7 +34,7 @@ const EMPTY_ITEMS: ThreadItem[] = []
  * two used to be one component, so every keystroke walked the whole transcript
  * and every frame rebuilt the composer.
  */
-export function ConversationView({ workspaceId, sessionId }: ConversationViewProps) {
+export function ConversationView({ workspaceId, sessionId, conversationEpoch }: ConversationViewProps) {
   const key = conversationKey(workspaceId, sessionId)
   const session = useAppStore((state) =>
     state.sessions[workspaceId]?.find((entry) => entry.id === sessionId)
@@ -46,7 +51,7 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
   const openSheet = useAppStore((state) => state.openSheet)
   const stopRun = useAppStore((state) => state.stopRun)
 
-  useConversationStream(workspaceId, sessionId)
+  useConversationStream(workspaceId, sessionId, conversationEpoch)
 
   const title = session ? sessionTitle(session) : activityRun?.name || activityRun?.preview || '对话'
   const running = liveRunning || activityRun?.isRunning === true
@@ -99,7 +104,14 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
         }
       />
 
-      <Transcript key={key} workspaceId={workspaceId} sessionId={sessionId} />
+      {/* The epoch is in the key so a reload remounts the reading column: its
+          page window, scroll position and row cache all belong to the read
+          that was replaced. */}
+      <Transcript
+        key={`${key}:${conversationEpoch}`}
+        workspaceId={workspaceId}
+        sessionId={sessionId}
+      />
       <ConversationDock workspaceId={workspaceId} sessionId={sessionId} running={running} />
     </>
   )
@@ -117,7 +129,7 @@ export function ConversationView({ workspaceId, sessionId }: ConversationViewPro
  * hands back the element each unchanged row already had, which turns a
  * streamed frame into one row's work.
  */
-function Transcript({ workspaceId, sessionId }: ConversationViewProps) {
+function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
   const key = conversationKey(workspaceId, sessionId)
   const items = useAppStore((state) => state.conversations[key]?.items ?? EMPTY_ITEMS)
   const loading = useAppStore((state) => state.conversations[key]?.loading === true)
@@ -292,7 +304,7 @@ function useElapsed(startedAt: number): string {
  * subscribes by itself, so its one-second clock re-renders the row and not the
  * transcript it sits under.
  */
-function RunStatus({ workspaceId, sessionId }: ConversationViewProps) {
+function RunStatus({ workspaceId, sessionId }: ConversationIdProps) {
   const key = conversationKey(workspaceId, sessionId)
   const running = useAppStore((state) => state.conversations[key]?.running === true)
   const startedAt = useAppStore((state) => state.conversations[key]?.runStartedAt ?? 0)
@@ -328,7 +340,7 @@ function ConversationDock({
   workspaceId,
   sessionId,
   running
-}: ConversationViewProps & { running: boolean }) {
+}: ConversationIdProps & { running: boolean }) {
   const key = conversationKey(workspaceId, sessionId)
   const draft = useAppStore((state) => state.drafts[key] ?? '')
   const sending = useAppStore((state) => state.conversations[key]?.sending === true)

@@ -3,11 +3,16 @@ import path from 'node:path'
 import type { ProviderModel } from '@shared/providers'
 import { parseModel, record } from './metadata'
 
-let catalogRequest: Promise<ProviderModel[]> | undefined
+const catalogRequests = new Map<string, Promise<ProviderModel[]>>()
 
 export function loadModelCatalog(directory: string): Promise<ProviderModel[]> {
-  catalogRequest ??= readCatalog(directory)
-  return catalogRequest
+  const key = path.resolve(directory)
+  let request = catalogRequests.get(key)
+  if (!request) {
+    request = readCatalog(key)
+    catalogRequests.set(key, request)
+  }
+  return request
 }
 
 async function readCatalog(directory: string): Promise<ProviderModel[]> {

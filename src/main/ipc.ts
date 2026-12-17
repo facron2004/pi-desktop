@@ -128,6 +128,7 @@ import {
 import { fetchPiCatalog, configurePiCatalogCache } from './pi-catalog'
 import { fetchNpmCatalog, configureNpmCatalogCache } from './npm-catalog'
 import { localMarketplaceEntries } from './local-packages'
+import { openMarketplaceFolder } from './marketplace-folders'
 import { marketplaceSetupStatus, runMarketplaceSetup } from './marketplace-setup'
 import { configureNpmDetailsCache, fetchNpmPackageDetails } from './npm-details'
 import type { MemoryService } from './memory/service'
@@ -166,6 +167,8 @@ import {
 import { readPullRequest } from './pull-request'
 import { SettingsStore } from './settings'
 import {
+  isBlockedWindowsExternalPath,
+  isDeniedExternalFile,
   isPathWithin,
   openExternalFile,
   openWorkspaceFile,
@@ -183,6 +186,7 @@ import {
   getSessionMeta,
   invalidateSessionCache,
   listSessions,
+  normalizeSessionListAnswer,
   openSessionFile,
   pathsEqual,
   readSessionConversation,
@@ -197,7 +201,7 @@ import {
   warmSessionSearchIndexes
 } from './sessions'
 import { querySystemFonts } from './fonts'
-import { searchWorkspaceFiles, walkProjectFiles } from './file-search'
+import { invalidateFileSearchWalk, searchWorkspaceFiles, walkProjectFiles } from './file-search'
 import { launchEditor } from './editor-launch'
 import { registerProviderIpc } from './providers/ipc'
 import { cleanupStorage, readStorageUsage } from './storage-usage'
@@ -509,12 +513,43 @@ async function gitWrite<T extends GitCommitResult>(
   try {
     const workspace = expectedRoot ?? ''
     const root = await gitWorktreeRoot(context, workspace)
-    return await context.supervisor.withCwdLock(root, () => {
+    const result = await context.supervisor.withCwdLock(root, () => {
       gitWorkspaceRoot(context, workspace)
       return action(root)
     })
+    if (result.ok) invalidateFileSearchWalk()
+    return result
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** Every root folder registered across workspaces, including multi-folder entries. */
+function registeredWorkspaceFolders(context: IpcContext): string[] {
+  const seen = new Set<string>()
+  const folders: string[] = []
+  for (const workspace of context.settings.get().workspaces ?? []) {
+    for (const candidate of [workspace.path, ...(workspace.folders ?? [])]) {
+      const trimmed = typeof candidate === 'string' ? candidate.trim() : ''
+      if (!trimmed) continue
+      const key = workspacePathKey(trimmed)
+      if (seen.has(key)) continue
+      seen.add(key)
+      folders.push(trimmed)
+    }
+  }
+  return folders
+}
+
+function appSecretFiles(): string[] {
+  try {
+    const userData = app.getPath('userData')
+    return [
+      path.join(userData, 'im-channels.json'),
+      path.join(userData, 'remote-access.json')
+    ]
+  } catch {
+    return []
   }
 }
 
@@ -532,9 +567,12 @@ function runtimeCwdStillRegistered(context: IpcContext, resolved: ResolvedRuntim
   if (registration.kind === 'projectless') {
     return workspacePathKey(projectlessPath()) === workspacePathKey(registration.path)
   }
+  const targetKey = workspacePathKey(registration.path)
   return context.settings.get().workspaces.some(workspace =>
     workspace.id === registration.id &&
-    workspacePathKey(workspace.path) === workspacePathKey(registration.path)
+    [workspace.path, ...(workspace.folders ?? [])].some(
+      (folder) => typeof folder === 'string' && folder.trim() && workspacePathKey(folder) === targetKey
+    )
   )
 }
 
@@ -545,12 +583,22 @@ async function resolveRuntimeCwd(context: IpcContext, cwd: unknown): Promise<Res
   const target = requested || projectlessRoot()
   const projectless = projectlessPath()
   const roots: { path: string; registration: RuntimeCwdRegistration }[] = [
-    { path: projectless, registration: { kind: 'projectless', path: projectless } },
-    ...(context.settings.get().workspaces ?? []).map(workspace => ({
-      path: workspace.path,
-      registration: { kind: 'workspace' as const, id: workspace.id, path: workspace.path }
-    }))
+    { path: projectless, registration: { kind: 'projectless', path: projectless } }
   ]
+  for (const workspace of context.settings.get().workspaces ?? []) {
+    const seenWorkspaceFolders = new Set<string>()
+    for (const candidate of [workspace.path, ...(workspace.folders ?? [])]) {
+      const trimmed = typeof candidate === 'string' ? candidate.trim() : ''
+      if (!trimmed) continue
+      const key = workspacePathKey(trimmed)
+      if (seenWorkspaceFolders.has(key)) continue
+      seenWorkspaceFolders.add(key)
+      roots.push({
+        path: trimmed,
+        registration: { kind: 'workspace', id: workspace.id, path: trimmed }
+      })
+    }
+  }
 
   for (const root of roots) {
     if (!root.path) continue
@@ -577,7 +625,7 @@ export function resolveTerminalCwd(context: IpcContext, requested: unknown): str
   const realCandidate = canonicalPath(candidate)
   const roots = [
     projectlessPath(),
-    ...(context.settings.get().workspaces ?? []).map((workspace) => workspace.path)
+    ...registeredWorkspaceFolders(context)
   ]
   for (const root of roots) {
     if (root && isPathWithin(root, candidate) && isPathWithin(canonicalPath(root), realCandidate)) return candidate
@@ -681,9 +729,9 @@ export async function readImageDataUrl(
   const root = workspaceRoot(context)
   let opened = await openWorkspaceFile(root, file)
   if (!opened && typeof file === 'string' && path.isAbsolute(file)) {
-    for (const workspace of context.settings.get().workspaces ?? []) {
-      if (!workspace.path || workspace.path === root) continue
-      opened = await openWorkspaceFile(workspace.path, file)
+    for (const folder of registeredWorkspaceFolders(context)) {
+      if (folder === root) continue
+      opened = await openWorkspaceFile(folder, file)
       if (opened) break
     }
   }
@@ -723,20 +771,48 @@ export async function readFileForViewer(
   let opened = await openWorkspaceFile(root, file)
   if (!opened && typeof file === 'string' && path.isAbsolute(file)) {
     const absolute = path.resolve(file)
-    const projects = (context.settings.get().workspaces ?? []).filter((workspace) => workspace.path)
-    if (projects.some((workspace) => isPathWithin(workspace.path, absolute))) {
-      // A registered project the active read did not cover: same rules.
-      for (const workspace of projects) {
-        if (workspace.path === root) continue
-        opened = await openWorkspaceFile(workspace.path, absolute)
+    // A Windows device, an alternate data stream or a UNC share is not a file
+    // the viewer can read, and the containment probe below would `realpath`
+    // it first — which can stat a share that never answers.
+    if (process.platform === 'win32' && isBlockedWindowsExternalPath(absolute)) return null
+    const projectRoots = registeredWorkspaceFolders(context)
+    let belongsToProject = projectRoots.some((folder) => isPathWithin(folder, absolute))
+    if (!belongsToProject && projectRoots.length > 0) {
+      try {
+        const realAbsolute = await realpath(absolute)
+        for (const folder of projectRoots) {
+          try {
+            if (isPathWithin(await realpath(folder), realAbsolute)) {
+              belongsToProject = true
+              break
+            }
+          } catch {
+            /* ignore missing project folders */
+          }
+        }
+      } catch {
+        /* missing or broken targets will be rejected below */
+      }
+    }
+    if (belongsToProject) {
+      // A registered project (or symlinked root) the active read did not cover: same rules.
+      for (const folder of projectRoots) {
+        if (folder === root) continue
+        opened = await openWorkspaceFile(folder, absolute)
         if (opened) break
       }
     } else {
-      opened = await openExternalFile(absolute)
+      opened = await openExternalFile(absolute, appSecretFiles())
     }
   }
   if (!opened) return null
   try {
+    // The workspace gate proves containment, not what a file is: a project
+    // that is itself an agent or app-data folder would otherwise hand
+    // `auth.json` (or the app's own `.tmp` copy of a store) to the viewer. The
+    // opened handle's identity and its resolved path decide, whichever door
+    // opened it.
+    if (await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())) return null
     const result = await readBoundedHandle(opened.handle, MAX_FILE_BYTES, undefined, opened.stats)
     if (!result) return null
     return {
@@ -916,6 +992,13 @@ async function searchFileText(
   let content: string
   let bytesRead = 0
   try {
+    // The search is a second reader of the same workspace files, so it obeys
+    // the viewer's rule: a project that is itself an agent or app-data folder
+    // must not expose the credential stores (or the app's own copies of them)
+    // in its result previews. The caller reports the skip as incomplete.
+    if (await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())) {
+      return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: true }
+    }
     const stats = opened.stats
     if (!stats.isFile() || stats.size === 0n) {
       return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: false }
@@ -2051,6 +2134,89 @@ export function registerIpc(context: IpcContext): void {
     await settings.waitForLock?.()
   }
 
+  /**
+   * The reserved roots a project may not claim: a filesystem root, the
+   * app-owned chats folder, or this app's own data folder.
+   *
+   * Both doors into the project list run this — `workspaces:add` (the picker
+   * and the folder drop) and `settings:patch` (the Project dialog) — because a
+   * guard the other door can skip is not a guard. A folder that has gone is
+   * judged by the spelling it was given here; `workspaces:add` is the door
+   * that also requires it to exist.
+   */
+  const assertProjectRootUnreserved = async (rawPath: string): Promise<void> => {
+    const dir = path.resolve(rawPath)
+    if (path.dirname(dir) === dir) {
+      throw new Error('A filesystem root cannot be opened as a project.')
+    }
+    let realDir = dir
+    try {
+      realDir = await realpath(dir)
+    } catch {
+      /* a missing folder is still judged by the name that was handed in */
+    }
+    if (path.dirname(realDir) === realDir) {
+      throw new Error('A filesystem root cannot be opened as a project.')
+    }
+    const reservedRoots = [projectlessPath(), app.getPath('userData')]
+    const dirKey = workspacePathKey(dir)
+    const realDirKey = workspacePathKey(realDir)
+    for (const reserved of reservedRoots) {
+      if (!reserved) continue
+      const reservedKey = workspacePathKey(reserved)
+      let reservedRealKey = reservedKey
+      try {
+        reservedRealKey = workspacePathKey(await realpath(reserved))
+      } catch {
+        /* reserved folder may not exist yet */
+      }
+      if (
+        dirKey === reservedKey ||
+        dirKey === reservedRealKey ||
+        realDirKey === reservedKey ||
+        realDirKey === reservedRealKey
+      ) {
+        throw new Error('This app folder cannot be opened as a project.')
+      }
+    }
+  }
+
+  /**
+   * Gate the project folders a settings patch introduces.
+   *
+   * A save sends the complete list (a reorder, a `lastOpenedAt` bump, a
+   * rename), so only a folder no current project already claims is checked:
+   * re-checking an existing claim would reject an unrelated save in a profile
+   * that already holds a reserved folder — and would make renaming a project
+   * impossible. That is also why this lives here and not in the store's merge:
+   * the file-load path must keep the projects it finds.
+   */
+  const assertAddedProjectFolders = async (
+    current: readonly Workspace[],
+    proposed: readonly Workspace[]
+  ): Promise<void> => {
+    const claimed = new Set<string>()
+    const remember = (workspace: Workspace): void => {
+      for (const folder of [workspace.path, ...(workspace.folders ?? [])]) {
+        const trimmed = typeof folder === 'string' ? folder.trim() : ''
+        if (trimmed) claimed.add(workspacePathKey(trimmed))
+      }
+    }
+    for (const workspace of current) remember(workspace)
+    const checked = new Set<string>()
+    for (const workspace of proposed) {
+      if (!workspace || typeof workspace !== 'object') continue
+      for (const folder of [workspace.path, ...(workspace.folders ?? [])]) {
+        const trimmed = typeof folder === 'string' ? folder.trim() : ''
+        if (!trimmed) continue
+        const key = workspacePathKey(trimmed)
+        if (claimed.has(key) || checked.has(key)) continue
+        checked.add(key)
+        await assertProjectRootUnreserved(trimmed)
+      }
+    }
+  }
+
   // Browser Use: the Plugins page's status, its Connect now button and its
   // Stop. The tool itself never comes through here — it reaches the main
   // process over the loopback bridge, not the renderer bridge.
@@ -2076,6 +2242,13 @@ export function registerIpc(context: IpcContext): void {
     // asynchronously keeps the window responsive when one holds it (see
     // `SettingsStore.waitForLock`).
     await waitForSettingsLock()
+    // The Project dialog writes its list through this door, not through
+    // `workspaces:add`; the reserved-root rule has to run here too, or the
+    // dialog registers what the picker refuses. After the lock wait, so the
+    // claims it compares against are the ones the patch merges into.
+    if (patch && typeof patch === 'object' && Array.isArray(patch.workspaces)) {
+      await assertAddedProjectFolders(settings.get().workspaces ?? [], patch.workspaces)
+    }
     const next = settings.patch(patch, baseline)
     // A new conversation can start immediately after the preference is saved.
     if ('thinkingLevel' in patch) await settings.waitForPiDefaults()
@@ -2098,11 +2271,17 @@ export function registerIpc(context: IpcContext): void {
           /* a process that is exiting can miss the command; the next start reads settings */
         })
       }
-      if (!patch.browserUse) void context.browserUse?.stop()
+      if (!patch.browserUse) {
+        void context.browserUse?.stop().catch((error: unknown) => {
+          console.error('[pi-desktop] browser stop failed:', error)
+        })
+      }
     } else if ('browserUseEngine' in patch || 'browserUseVisible' in patch) {
       // The next action re-reads the choice; the running browser was started
       // with the old one, so it is retired rather than kept under a false label.
-      void context.browserUse?.stop()
+      void context.browserUse?.stop().catch((error: unknown) => {
+        console.error('[pi-desktop] browser stop failed:', error)
+      })
     }
     if ('trayPersistent' in patch || 'language' in patch || 'theme' in patch) context.syncTray?.()
     if ('language' in patch) context.syncMenu?.()
@@ -2254,6 +2433,10 @@ export function registerIpc(context: IpcContext): void {
         : await dialog.showOpenDialog({ properties: ['openDirectory'] })
       if (result.canceled || !result.filePaths.length) return null
       const dir = path.resolve(result.filePaths[0])
+      // The picker's own dialog is a door to the project list too; the
+      // reserved-root rule belongs to the folder about to be registered, not
+      // to one handler that happens to register it.
+      await assertProjectRootUnreserved(dir)
       await waitForSettingsLock()
       return await serializeWorkspaceMutation(dir, () => {
         const existing = settings.get().workspaces.find(
@@ -2306,8 +2489,11 @@ export function registerIpc(context: IpcContext): void {
   // decided here where the file system is reachable.
   ipcMain.handle(
     'workspaces:add',
-    async (_event, rawPath: string): Promise<{ workspace: Workspace; settings: AppSettings }> => {
-      const dir = path.resolve(rawPath)
+    async (_event, rawPath: unknown): Promise<{ workspace: Workspace; settings: AppSettings }> => {
+      if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new Error('Choose a folder to open as a project.')
+      }
+      const dir = path.resolve(rawPath.trim())
       // A dropped file is not a project. The renderer cannot stat, so the
       // check lives where the folder is about to be registered.
       let isDirectory = false
@@ -2317,6 +2503,9 @@ export function registerIpc(context: IpcContext): void {
         // A path that cannot be stat'd is not a folder either.
       }
       if (!isDirectory) throw new Error('Choose a folder to open as a project.')
+      // The same reserved-root rule the Project dialog's door applies through
+      // `settings:patch`.
+      await assertProjectRootUnreserved(dir)
       await waitForSettingsLock()
       return serializeWorkspaceMutation(dir, () => {
         const current = settings.get()
@@ -2367,19 +2556,26 @@ export function registerIpc(context: IpcContext): void {
     // conversations first, and the older ones would otherwise build their sidecars
     // inside the reader's first query.
     if (!wantsDelta && (typeof cwd !== 'string' || !cwd)) {
-      setTimeout(() => {
+      const warmupTimer = setTimeout(() => {
         const roots = resolveSessionRoots(settings.get().externalChatFolder)
-        void warmSessionSearchIndexes(listed as SessionMeta[], roots).then(() =>
-          warmRemainingSessionSearchIndexes(listed as SessionMeta[], roots)
-        )
+        void warmSessionSearchIndexes(listed as SessionMeta[], roots)
+          .then(() => warmRemainingSessionSearchIndexes(listed as SessionMeta[], roots))
+          .catch((error: unknown) => {
+            console.error('[pi-desktop] session search warmup failed:', error)
+          })
       }, 3_000)
+      warmupTimer.unref?.()
     }
     if (wantsDelta) {
-      const delta = listed as SessionListDelta
+      // A delta request answers the delta shape only while the kept listing
+      // can serve it; a cold or stale snapshot answers every row instead, and
+      // the handler must not read `changed` off an array.
+      const answer = normalizeSessionListAnswer(listed as SessionMeta[] | SessionListDelta)
+      if (Array.isArray(answer)) return answer.map(withoutProjectFolder)
       return {
-        changed: delta.changed.map(withoutProjectFolder),
-        removed: delta.removed,
-        total: delta.total
+        changed: answer.changed.map(withoutProjectFolder),
+        removed: answer.removed,
+        total: answer.total
       }
     }
     return (listed as SessionMeta[]).map(withoutProjectFolder)
@@ -2645,6 +2841,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('session-timing:apply', (_event, batch: unknown) => {
     sessionTiming.applyBatch(batch)
   })
+
   // Git is read from the folder Pi runs in: the review panel and the branch
   // chip describe the work tree the agent is actually editing.
   ipcMain.handle('git:status', (_event, expectedRoot?: unknown, options?: unknown) => {
@@ -2779,6 +2976,7 @@ export function registerIpc(context: IpcContext): void {
               gitWorkspaceRoot(context, workspace)
               const result = await remove()
               if (!result.ok) return result
+              invalidateFileSearchWalk()
               try {
                 await waitForSettingsLock()
                 return { ...result, settings: settings.removeWorkspace(registration?.id, resolved) }
@@ -3048,9 +3246,8 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('fs:reveal', async (_event, file: string) => {
     let target = await resolveWorkspacePath(workspaceRoot(context), file)
     if (!target && typeof file === 'string' && path.isAbsolute(file)) {
-      for (const workspace of context.settings.get().workspaces ?? []) {
-        if (!workspace.path) continue
-        target = await resolveWorkspacePath(workspace.path, file)
+      for (const folder of registeredWorkspaceFolders(context)) {
+        target = await resolveWorkspacePath(folder, file)
         if (target) break
       }
     }
@@ -3062,7 +3259,9 @@ export function registerIpc(context: IpcContext): void {
     // lands: the folder is the app-wide setting, resolved per project, and a
     // request may still override it (an older client, a test).
     const outputDir = request?.outputDir || normaliseImageOutputDir(context.settings.get().imageOutputDir)
-    return generateImages({ ...request, outputDir }, workspaceRoot(context))
+    const generated = await generateImages({ ...request, outputDir }, workspaceRoot(context))
+    if (generated.length > 0) invalidateFileSearchWalk()
+    return generated
   })
 
   /**
@@ -3103,6 +3302,7 @@ export function registerIpc(context: IpcContext): void {
           }
           return null
         }
+        invalidateFileSearchWalk()
         return { path: target, root }
       }
       return null
@@ -3381,34 +3581,78 @@ export function registerIpc(context: IpcContext): void {
     if (target) await stopWorkspaceProcesses(target)
   })
 
+  const ALLOWED_RUNTIME_COMMANDS = new Set([
+    'prompt',
+    'steer',
+    'follow_up',
+    'abort',
+    'clear_queue',
+    'new_session',
+    'get_state',
+    'set_model',
+    'cycle_model',
+    'get_available_models',
+    'set_thinking_level',
+    'cycle_thinking_level',
+    'get_available_thinking_levels',
+    'set_steering_mode',
+    'set_follow_up_mode',
+    'compact',
+    'set_auto_compaction',
+    'set_auto_retry',
+    'abort_retry',
+    'bash',
+    'abort_bash',
+    'get_session_stats',
+    'fork',
+    'clone',
+    'get_fork_messages',
+    'get_entries',
+    'get_tree',
+    'get_last_assistant_text',
+    'set_session_name',
+    'get_messages',
+    'get_commands'
+  ])
+
   ipcMain.handle(
     'runtime:request',
     async (
       _event,
-      command: string,
-      payload: Record<string, unknown> = {},
+      command: unknown,
+      payload: unknown = {},
       timeoutMs?: number,
       trace?: unknown,
       sessionKey?: string
     ) => {
+      if (typeof command !== 'string' || !command.trim()) {
+        throw new Error('Invalid runtime command')
+      }
       if (command === 'switch_session') {
         throw new Error('Session switching must go through runtime:start/ensure')
       }
       if (command === 'export_html') {
         throw new Error('Conversation export must go through sessions:exportHtml')
       }
+      if (!ALLOWED_RUNTIME_COMMANDS.has(command)) {
+        throw new Error(`Unsupported runtime command: ${command}`)
+      }
+      const safePayload: Record<string, unknown> =
+        payload && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : {}
       const hint = readTraceHint(trace)
       const key = typeof sessionKey === 'string' && sessionKey ? sessionKey : hint?.uiSessionId
       if (!key) throw new Error('Missing conversation id')
-      if (command === 'bash' && typeof payload.id === 'string' && payload.id.startsWith('inline-bash-')) {
-        const id = payload.id
+      if (command === 'bash' && typeof safePayload.id === 'string' && safePayload.id.startsWith('inline-bash-')) {
+        const id = safePayload.id
         try {
-          return await supervisor.request(key, command, payload, timeoutMs, hint)
+          return await supervisor.request(key, command, safePayload, timeoutMs, hint)
         } finally {
           context.flushInlineCommand?.(id)
         }
       }
-      return supervisor.request(key, command, payload, timeoutMs, hint)
+      return supervisor.request(key, command, safePayload, timeoutMs, hint)
     }
   )
 
@@ -3499,6 +3743,15 @@ export function registerIpc(context: IpcContext): void {
   // The packages this build ships in `plugins/`: they are not on npm, so the
   // catalog cannot list them. The page merges them into its plugin tab.
   ipcMain.handle('marketplace:localPackages', () => localMarketplaceEntries())
+  // A shipped package's folder is a directory, and `shell:openPath` may only
+  // hand the OS the documents the app wrote. The id is resolved through the
+  // same scans that drew the card or the managed row, so the renderer never
+  // names a path.
+  ipcMain.handle('marketplace:openPackageFolder', (_event, id: unknown) =>
+    openMarketplaceFolder(typeof id === 'string' ? id : '', {
+      cwd: workspaceRoot(context)
+    })
+  )
   // The finish step a shipped package declares. The id is resolved through the
   // same scan that produced its card, so a renderer cannot name a command.
   ipcMain.handle('marketplace:setupStatus', (_event, id: unknown) => {
@@ -4128,6 +4381,8 @@ export function bridgeRuntime(context: IpcContext): void {
               }
             }
           })
+        }).catch((error: unknown) => {
+          console.error('[pi-desktop] notification failed:', error)
         })
       }
     }
@@ -4188,16 +4443,18 @@ export function bridgeRuntime(context: IpcContext): void {
         },
         reply: settled ? {
           placeholder: chinese ? '回复此对话…' : 'Reply to this conversation…',
-          submit: (reply) => {
-            if (context.deliverToWindow) {
-              context.deliverToWindow('notification:open', { sessionKey, reply }, { reveal: false })
-            } else {
-              sendToWindow(activeWindow(), 'notification:open', { sessionKey, reply })
+            submit: (reply) => {
+              if (context.deliverToWindow) {
+                context.deliverToWindow('notification:open', { sessionKey, reply }, { reveal: false })
+              } else {
+                sendToWindow(activeWindow(), 'notification:open', { sessionKey, reply })
+              }
             }
-          }
-        } : undefined
+          } : undefined
+        })
+      }).catch((error: unknown) => {
+        console.error('[pi-desktop] notification failed:', error)
       })
-    })
   })
   supervisor.on('status', (payload: { ownerId: string; status: RuntimeStatus }) => {
     flushOwner(payload.ownerId)

@@ -468,8 +468,8 @@ transition: background var(--dur-fast) var(--ease);
   min-height: 0;
   overflow-y: scroll;
   overflow-x: hidden;
-  /* Leave room under the last row: the foot's fade sits over this edge, so
-     12px of padding made the final conversation look cut in half. */
+  /* Breathing room under the last row so it does not sit flush on the foot's
+     hairline. */
   padding: var(--sp-5) var(--sp-3) var(--sp-7);
 }
 
@@ -1210,19 +1210,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--border-subtle);
   background: var(--sidebar-bg);
-}
-
-/* The fade is the boundary between the scrolling list and the fixed foot:
-   it tells the eye the list continues without a second border. */
-.sidebar__foot::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 100%;
-  height: 24px;
-  background: linear-gradient(to bottom, transparent, var(--sidebar-bg));
-  pointer-events: none;
 }
 
 .sidebar__foot-btn {

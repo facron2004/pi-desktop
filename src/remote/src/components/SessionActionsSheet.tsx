@@ -72,7 +72,7 @@ export function SessionActionsSheet(): React.JSX.Element {
     )
   })
   const openSheet = useAppStore((state) => state.openSheet)
-  const openConversation = useAppStore((state) => state.openConversation)
+  const reloadConversation = useAppStore((state) => state.reloadConversation)
   const renameSession = useAppStore((state) => state.renameSession)
   const stopRun = useAppStore((state) => state.stopRun)
   const showToast = useAppStore((state) => state.showToast)
@@ -112,9 +112,11 @@ export function SessionActionsSheet(): React.JSX.Element {
   }
 
   const reload = (): void => {
-    // Re-opening the conversation remounts its stream; the sheet would be
-    // left floating over a view it no longer describes.
-    openConversation(workspaceId, sessionId)
+    // Re-opening the conversation used to be the reload, but the route was
+    // already this conversation, so nothing was torn down: the old socket
+    // stayed open and `/api/session` was never read again. The epoch is what
+    // remounts the stream; the sheet still closes over the view it described.
+    reloadConversation(workspaceId, sessionId)
     openSheet(null)
   }
 

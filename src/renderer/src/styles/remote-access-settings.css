@@ -240,11 +240,12 @@
 }
 
 /* The platform mark: the one colourful thing in the column, so a scan of the
-   list says which chat app each bot speaks before its name is read. */
-.im-bot-row-button__glyph {
+   list says which chat app each bot speaks before its name is read. The mark
+   itself is the app's own logo (ImChannelLogo); the disc only gives it a
+   ground to sit on. */
+.im-bot-row-button__glyph,
+.im-bots__menu-glyph {
   display: inline-flex;
-  width: 28px;
-  height: 28px;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
@@ -252,16 +253,37 @@
   color: #fff;
 }
 
-.im-bot-row-button__glyph[data-kind='wechat'] {
+.im-bot-row-button__glyph {
+  width: 28px;
+  height: 28px;
+}
+
+.im-bot-row-button__glyph[data-kind='wechat'],
+.im-bots__menu-glyph[data-kind='wechat'] {
   background: #07c160;
 }
 
-.im-bot-row-button__glyph[data-kind='feishu'] {
-  background: #3370ff;
+/* Feishu's bird is a three-colour mark drawn for a light ground, so its disc
+   stays white and a hairline keeps that disc legible on the light page. */
+.im-bot-row-button__glyph[data-kind='feishu'],
+.im-bots__menu-glyph[data-kind='feishu'] {
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--border-default);
 }
 
-.im-bot-row-button__glyph[data-kind='wecom'] {
+.im-bot-row-button__glyph[data-kind='wecom'],
+.im-bots__menu-glyph[data-kind='wecom'] {
   background: #2aa4f5;
+}
+
+.im-bot-logo {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.im-bots__menu-glyph {
+  width: 18px;
+  height: 18px;
 }
 
 .im-bot-row-button__text {

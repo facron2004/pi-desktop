@@ -258,7 +258,7 @@ interface MutableThreadItemsDraft {
 }
 
 const threadItemsChanges = new WeakMap<readonly ThreadItem[], ThreadItemsChange>()
-const threadItemIndexes = new WeakMap<ThreadItem[], ThreadItemIndexes>()
+const threadItemIndexes = new WeakMap<readonly ThreadItem[], ThreadItemIndexes>()
 const mutableThreadItemsDrafts = new WeakMap<ThreadItem[], MutableThreadItemsDraft>()
 
 function cloneIndexes(indexes: ThreadItemIndexes): ThreadItemIndexes {
@@ -683,6 +683,13 @@ function findTool(items: ThreadItem[], toolCallId: string): ToolItem | undefined
   const index = indexOfTool(items, toolCallId)
   const item = index < 0 ? undefined : items[index]
   return item?.kind === 'tool' ? item : undefined
+}
+
+/** Live snapshots have these maps already. A cold lookup need not build them all. */
+export function indexedToolPosition(items: readonly ThreadItem[], callId: string): number | undefined {
+  const indexes = threadItemIndexes.get(items)
+  if (!indexes) return undefined
+  return indexes.byToolCallId.get(callId) ?? indexes.byId.get(callId) ?? -1
 }
 
 /**

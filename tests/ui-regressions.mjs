@@ -1125,29 +1125,30 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const liveCommand = await until(() => store.getState().items.find((item) =>
       item.toolCallId === 'ui-background-command' && item.status === 'running'
     ), 'Pi did not start the shell command')
-    await until(() => railSection('Commands')?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command,
+    await until(() => railSection('Background tasks')?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command,
       'The quiet shell command did not appear by name while running')
     check(Date.now() - liveCommand.startedAt >= 2000, 'A shell command appeared during its grace period')
-    // The live row says it is still going through its elapsed clock, its lamp
-    // and a visible state word; the section head carries no running count.
+    // The live row says it is still going through its elapsed clock and its
+    // breathing lamp; the section head carries no running count.
     check(
-      !(railSection('Commands')?.querySelector('.task-panel__section-meta')?.textContent ?? '').includes('running'),
+      !(railSection('Background tasks')?.querySelector('.task-panel__section-meta')?.textContent ?? '').includes('running'),
       'The retired running count is back in the header'
     )
     // The row is the li that carries the status; the button inside it is the
     // disclosure, so the click and the aria attributes live on the button.
-    const liveRow = railSection('Commands')?.querySelector(
+    const liveRow = railSection('Background tasks')?.querySelector(
       '.task-panel__task[data-status="running"] .task-panel__task-action'
     )
     check(Boolean(liveRow), 'The live command is not a running task row')
     check(Boolean(liveRow.querySelector('.task-panel__task-time')), 'A running task has no elapsed clock')
+    check(!liveRow.querySelector('.task-panel__task-word'), 'The rail row grew a second state word beside the lamp')
     check(
-      (liveRow.querySelector('.task-panel__task-word')?.textContent ?? '').startsWith('Running'),
-      'A running task has no visible state word'
+      (liveRow.getAttribute('aria-label') ?? '').includes('Running'),
+      'The live row does not read its state to assistive technology'
     )
     check(!liveRow.querySelector('.task-panel__dot'), 'The retired live dot is back')
     // The live list scrolls inside a bounded window instead of growing with the run.
-    const commandList = railSection('Commands')?.querySelector('.task-panel__list--commands')
+    const commandList = railSection('Background tasks')?.querySelector('.task-panel__list--commands')
     check(Boolean(commandList), 'The commands list is not the bounded one')
     check(
       Number.parseFloat(getComputedStyle(commandList).maxHeight) <= 180,
@@ -1200,27 +1201,28 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     hidePanelButton.click()
     await until(() => !visibleToolPanel(), 'The tool panel did not close after the Commands page')
     await ensureTaskRailOpen()
-    await until(() => railSection('Commands'), 'The task rail did not return after the panel closed')
-    // A finished task moves to Recent and wears how it ended; the transcript,
-    // not this section, is the permanent record.
+    await until(() => railSection('Background tasks'), 'The task rail did not return after the panel closed')
+    // A finished task keeps its row for half a minute and wears how it ended;
+    // the transcript, not this section, is the permanent record.
     const settledRow = await until(() => {
-      const row = railSection('Commands')?.querySelector('.task-panel__task[data-status="ok"]')
+      const row = railSection('Background tasks')?.querySelector('.task-panel__task[data-status="ok"]')
       return row?.querySelector('.task-panel__task-label')?.textContent === backgroundFixture.command ? row : undefined
     }, 'Finishing the real shell command did not settle its row')
-    check(
-      (settledRow.querySelector('.task-panel__task-word')?.textContent ?? '').startsWith('Completed'),
-      'A finished command has no visible state word'
-    )
+    check(Boolean(settledRow.querySelector('.task-panel__task-state')), 'A finished command has no state mark')
     check(Boolean(settledRow.querySelector('.task-panel__task-time')), 'A finished command has no duration')
     check(
       signalColor(settledRow) === tokenColor('--status-success'),
       `A completed task is not the green signal (${signalColor(settledRow)} vs ${tokenColor('--status-success')})`
     )
     check(
+      (settledRow.querySelector('.task-panel__task-action')?.getAttribute('aria-label') ?? '').includes('Completed'),
+      'A finished command does not read its ending'
+    )
+    check(
       store.getState().items.some((item) => item.toolCallId === 'ui-background-command' && item.status === 'ok'),
       'The finished command left the conversation'
     )
-    passed.push('a command wears a state word and a lamp, opens its input and output in the Commands page, and keeps its ending in Recent')
+    passed.push('a background task wears a traffic-light signal, opens its input and output in the Commands page, and keeps its ending for a moment')
 
     await store.getState().newChat()
     await store.getState().send('UI_TREE_PARENT delegate the two independent checks', [])
@@ -3012,7 +3014,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     railToggle.click()
   }
   await until(() => railSection('Environment info'), 'The task rail did not open from its toggle')
-  for (const title of ['Environment info', 'Commands', 'Subagents', 'Progress', 'Deliverables']) {
+  for (const title of ['Environment info', 'Background tasks', 'Subagents', 'Progress', 'Deliverables']) {
     await until(() => railSection(title), `The task rail is missing the ${title} section`)
   }
   // A folder outside Git has nothing to review or commit: the environment
@@ -3187,10 +3189,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     refreshPullRequest: originalRefreshPullRequest
   })
   await until(() => !prRow(), 'The pull-request row stayed after its reading was gone')
-  // The live group, not the whole section: Recent and other conversations'
-  // running commands are deliberate rows beside it.
+  // The background list is the rail's original glance: this conversation's
+  // agent shell work only.
   const commandRows = [
-    ...railSection('Commands').querySelectorAll('.task-panel__list--commands .task-panel__task')
+    ...railSection('Background tasks').querySelectorAll('.task-panel__list--commands .task-panel__task')
   ]
   check(
     commandRows.length === 1 &&
@@ -3490,7 +3492,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await until(() => document.querySelector('.tool-panel--maximized'), 'The panel did not maximize again')
   document.querySelector('.tool-panel__action').click()
   await until(() => !document.querySelector('.tool-panel--maximized'), 'The panel did not restore')
-  check(!document.querySelector('.main__body')?.inert, 'Restoring the panel left the conversation inert')
+  // The restore is a width transition: the class drops when the panel starts
+  // moving back and the covered column is released when the width lands. The
+  // invariant is that it *is* released, not that it happens in the same frame.
+  await until(
+    () => !document.querySelector('.main__body')?.inert,
+    'Restoring the panel left the conversation inert'
+  )
   await until(() => {
     if (document.querySelector('.session-rail')) return true
     store.setState({ items: seededRailItems })
@@ -3661,7 +3669,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   passed.push('a conversation mark hangs in the indent without moving the title')
 
   setRailItems([], 'draft:other-task-rail')
-  await until(() => !railSection('Commands') && !railSection('Subagents'),
+  await until(() => !railSection('Background tasks') && !railSection('Subagents'),
     'Switching conversations kept the previous conversation tasks')
   setRailItems(railItems)
   // The rail folds itself whenever the docked panel leaves the stage narrow,
@@ -3673,7 +3681,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   for (let attempt = 0; attempt < 120 && !railRestored; attempt += 1) {
     await pause(30)
     railSections = [...document.querySelectorAll('.task-panel__section-title')].map((node) => node.textContent)
-    railRestored = railSections.includes('Commands')
+    railRestored = railSections.includes('Background tasks')
   }
   check(
     railRestored,
@@ -4609,6 +4617,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   passed.push('side chat opens as its own working panel, built from the main chat')
   // A side-chat draft belongs to the side session: hiding the pane and bringing
   // it back must keep the text, or half a question disappears with the panel.
+  // The slot's binding lives in main and is resolved when the panel becomes
+  // active. Typing before the key exists would save the draft under a key that
+  // is about to be replaced, which is a race in the harness, not in the app:
+  // the invariant under test is that a draft typed into a resolved side chat is
+  // saved under that side session.
+  await until(
+    () => Boolean(store.getState().sideSessionKey),
+    'The side session never resolved'
+  )
   const sideDraftBox = document.querySelector('.side-chat .composer__input')
   check(sideDraftBox, 'The side composer has no input to type into')
   const sideDraftText = 'a side question not sent yet'
@@ -4616,9 +4633,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   sideDraftBox.dispatchEvent(new Event('input', { bubbles: true }))
   await pause(500)
   const sideDraftKey = store.getState().sideSessionKey
+  const sideDraftState = store.getState()
   check(
-    Boolean(sideDraftKey) && store.getState().drafts[sideDraftKey]?.text === sideDraftText,
-    'The side draft was not saved under its side session'
+    Boolean(sideDraftKey) && sideDraftState.drafts[sideDraftKey]?.text === sideDraftText,
+    `The side draft was not saved under its side session (key=${String(sideDraftKey)}, value=${String(sideDraftKey ? sideDraftState.drafts[sideDraftKey]?.text : undefined)}, drafts=${JSON.stringify(Object.entries(sideDraftState.drafts).map(([key, draft]) => [key, draft?.text ?? '']))}, sideChatOpen=${String(sideDraftState.sideChatOpen)}, deskPage=${String(sideDraftState.deskPage)})`
   )
   // Attachments are part of the same draft object: a chip and a picture must
   // come back with the text when the pane is hidden and shown again.

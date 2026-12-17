@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { resolveSavedModel } from '@shared/provider-models'
 import { isSideSessionKey } from '@shared/side-chat'
 import { useAppStore } from '../store/useAppStore'
-import { useSessionViewSlice } from '../lib/conversation-scope'
+import { readSessionViewSlice, useConversationScope, useSessionMetaSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import { contextReading, alignBreakdown, contextShares } from '../lib/context-reading'
 
@@ -35,13 +35,16 @@ export function ContextPanel({
 }: {
   sessionKey?: string
 } = {}) {
-  const slice = useSessionViewSlice(explicitSessionKey)
+  const scope = useConversationScope()
+  const slice = useSessionMetaSlice(explicitSessionKey)
   const resolvedKey = explicitSessionKey ?? slice.sessionKey
   const isSide = Boolean(resolvedKey && isSideSessionKey(resolvedKey))
   const stats = slice.stats
   const contextBreakdown = slice.contextBreakdown
-  const items = slice.items
   const piState = slice.piState
+  const activeToolsRevision = useAppStore((state) =>
+    isSide ? state.sideToolsRevision : state.activeToolsRevision
+  )
   const mainModels = useAppStore((state) => state.models)
   const models = slice.models.length > 0 ? slice.models : mainModels
   const catalogModels = useAppStore((state) => state.catalogModels)
@@ -76,8 +79,25 @@ export function ContextPanel({
   }, [isSide, sideOverride, mainLiveModel, savedModel, savedProvider, models, catalogModels])
 
   const current = useMemo(
-    () => contextReading({ stats, items, model: piState?.model, fallbackModel }),
-    [stats, items, piState?.model, fallbackModel]
+    () =>
+      contextReading({
+        stats,
+        items: readSessionViewSlice(useAppStore.getState(), scope, explicitSessionKey).items,
+        model: piState?.model,
+        fallbackModel
+      }),
+    [
+      stats,
+      scope,
+      explicitSessionKey,
+      resolvedKey,
+      slice.hasItems,
+      slice.run.turns,
+      slice.run.settled,
+      activeToolsRevision,
+      piState?.model,
+      fallbackModel
+    ]
   )
 
   const refreshReading = useCallback(async () => {

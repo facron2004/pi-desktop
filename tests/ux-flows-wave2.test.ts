@@ -144,7 +144,7 @@ test('Finding 5: SubagentConversation renders errors after turns, ticks timer, o
   // The stage is the conversation area's reading of a child now; it resolves
   // the task the same way the removed panel did, including the draft→file
   // rekey fallback and the Stop wiring.
-  assert.match(stage, /if \(selection\.sessionKey !== activeKey && !state\.threads\[selection\.sessionKey\]\) \{\s*return findSubagentTask\(state\.items, selection\.taskId\)/, 'SubagentStage must fall back to state.items after draft->file rekey')
+  assert.match(stage, /if \(!isDirectActive && !state\.threads\[selection\.sessionKey\]\) \{\s*const fallbackTask = findSubagentTask\(state\.items, selection\.taskId\)/, 'SubagentStage must fall back to state.items after draft->file rekey')
   assert.match(stage, /onCancel=\{/, 'SubagentStage must wire onCancel to SubagentConversation')
   assert.equal(/useAppStore\(\s*\(?state\)?\s*=>\s*state\.threads\s*\)/.test(stage), false, 'SubagentStage must not subscribe directly to state.threads')
   assert.match(css, /\.subagent-conversation__error\b/, 'subagent-conversation.css must style inline error alert')

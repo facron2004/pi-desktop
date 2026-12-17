@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { IPty, IPtyForkOptions, IWindowsPtyForkOptions } from 'node-pty'
-import { resolveShellSpec } from '../src/main/shell'
+import { gitBashCandidates, resolveShellSpec } from '../src/main/shell'
 import { assertTerminalWorkingDirectory } from '../src/main/terminal-path'
 import { TerminalManager } from '../src/main/terminal'
 import { resolveTerminalCwd } from '../src/main/ipc'
@@ -58,6 +58,73 @@ test('git bash is resolved from the usual install locations', () => {
   const spec = resolveShellSpec('gitbash')
   assert.equal(spec.label, 'Git Bash')
   assert.ok(spec.args.length > 0)
+})
+
+const GIT_BASH_ENV_KEYS = ['ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'] as const
+
+function withGitBashEnv<T>(values: Record<string, string>, run: () => T): T {
+  const saved = GIT_BASH_ENV_KEYS.map((key) => [key, process.env[key]] as const)
+  for (const [key, value] of Object.entries(values)) process.env[key] = value
+  try {
+    return run()
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
+test('git bash covers 64-bit, 32-bit and per-user installs, in that order', () => {
+  const candidates = gitBashCandidates({
+    ProgramW6432: 'C:/Program Files',
+    ProgramFiles: 'C:/Program Files (x86)',
+    'ProgramFiles(x86)': 'C:/Program Files (x86)',
+    LOCALAPPDATA: 'C:/Users/reader/AppData/Local'
+  })
+  assert.deepEqual(candidates, [
+    path.win32.join('C:/Program Files', 'Git', 'bin', 'bash.exe'),
+    path.win32.join('C:/Program Files', 'Git', 'usr', 'bin', 'bash.exe'),
+    path.win32.join('C:/Program Files (x86)', 'Git', 'bin', 'bash.exe'),
+    path.win32.join('C:/Program Files (x86)', 'Git', 'usr', 'bin', 'bash.exe'),
+    path.win32.join('C:/Users/reader/AppData/Local', 'Programs', 'Git', 'bin', 'bash.exe'),
+    path.win32.join('C:/Users/reader/AppData/Local', 'Programs', 'Git', 'usr', 'bin', 'bash.exe')
+  ])
+})
+
+test('git bash finds a per-user install and only falls back to bare bash when none exists', () => {
+  withGitBashEnv(
+    {
+      ProgramW6432: 'C:/Program Files',
+      ProgramFiles: 'C:/Program Files (x86)',
+      'ProgramFiles(x86)': 'C:/Program Files (x86)',
+      LOCALAPPDATA: 'C:/Users/reader/AppData/Local'
+    },
+    () => {
+      const system = path.win32.join('C:/Program Files', 'Git', 'bin', 'bash.exe')
+      const local = path.win32.join(
+        'C:/Users/reader/AppData/Local',
+        'Programs',
+        'Git',
+        'bin',
+        'bash.exe'
+      )
+
+      // The per-user install the Git installer offers without administrator
+      // rights used to be invisible, so Git Bash fell through to a PATH lookup.
+      assert.equal(resolveShellSpec('gitbash', 'win32', (file) => file === local).file, local)
+
+      // A machine-wide install wins over the per-user one.
+      assert.equal(
+        resolveShellSpec('gitbash', 'win32', (file) => file === system || file === local).file,
+        system
+      )
+
+      // Nothing installed: the PATH lookup is the last door, not a candidate
+      // that outranks an install.
+      assert.equal(resolveShellSpec('gitbash', 'win32', () => false).file, 'bash.exe')
+    }
+  )
 })
 
 test('wsl runs the wsl executable', () => {

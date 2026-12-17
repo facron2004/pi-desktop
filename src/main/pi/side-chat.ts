@@ -60,6 +60,7 @@ export default function (pi) {
 
   let currentRunDigest;
   let currentRunStartedAt = 0;
+  let metaPending = false;
 
   ${WORKSPACE_TOOL_HOOKS}
 
@@ -148,7 +149,14 @@ export default function (pi) {
     const hasMeta = Array.isArray(branch) && branch.some(
       entry => entry?.type === 'custom' && entry?.customType === metaEntryType
     );
-    if (!hasMeta && initialParentSessionKey) {
+    // Defer persisting the side-chat metadata entry until the first turn so
+    // warming a side chat never creates an empty JSONL file on disk.
+    metaPending = !hasMeta && Boolean(initialParentSessionKey);
+  });
+
+  pi.on('before_agent_start', async (event, ctx) => {
+    if (metaPending && initialParentSessionKey) {
+      metaPending = false;
       pi.appendEntry(metaEntryType, {
         version: 1,
         parentSessionKey: initialParentSessionKey,
@@ -156,9 +164,6 @@ export default function (pi) {
         createdAt: Date.now()
       });
     }
-  });
-
-  pi.on('before_agent_start', async (event, ctx) => {
     if (event.systemPromptOptions) {
       if (!event.systemPromptOptions.sections || typeof event.systemPromptOptions.sections !== 'object') {
         event.systemPromptOptions.sections = {};

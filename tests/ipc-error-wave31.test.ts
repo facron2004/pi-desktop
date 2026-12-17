@@ -48,6 +48,27 @@ test('errorText is the one conversion from a caught value to on-screen text', ()
   assert.equal(errorTextOr(new Error(''), 'fallback'), 'fallback')
 })
 
+test('a rejection that is not an Error still reaches the picker’s fallback', () => {
+  // The folder picker's promise can reject with a plain string. The old catch
+  // converted only Errors and answered everything else with '', so a thrown
+  // string silently became the generic line; the shared helper keeps that
+  // fallback while the transport wrapper is peeled off a real failure.
+  assert.equal(
+    errorTextOr('The folder is unavailable', 'Could not pick directory'),
+    'Could not pick directory'
+  )
+  assert.equal(
+    errorTextOr(
+      new Error("Error invoking remote method 'dialog:pickDirectory': Error: The folder is gone"),
+      'Could not pick directory'
+    ),
+    'The folder is gone'
+  )
+  const general = read('src/renderer/src/components/settings/GeneralSettings.tsx')
+  assert.match(general, /errorTextOr\(error, 'Could not pick directory'\)/, 'the picker keeps its hand conversion')
+  assert.doesNotMatch(general, /instanceof Error/, 'the picker converts a caught value by hand again')
+})
+
 test('no renderer surface converts a caught value by hand any more', () => {
   const root = path.resolve(process.cwd(), 'src/renderer/src')
   const offenders: string[] = []
@@ -60,7 +81,10 @@ test('no renderer surface converts a caught value by hand any more', () => {
       }
       if (!/\.(ts|tsx)$/.test(name) || name === 'ipc-error.ts') continue
       const text = readFileSync(full, 'utf8')
-      if (/instanceof Error \? [^:\n]{0,80}message : String\(/.test(text)) {
+      // Both shapes the sweep has met: `… ? cause.message : String(cause)` and
+      // the one that hides a thrown string behind an empty fallback,
+      // `… ? strip(error.message) : ''`.
+      if (/instanceof Error \?[^\n]{0,100}message[^\n]{0,40}?: (?:String\(|'')/.test(text)) {
         offenders.push(path.relative(root, full))
       }
     }

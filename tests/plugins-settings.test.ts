@@ -90,6 +90,38 @@ test('a locally discovered resource offers its folder, not settings actions', ()
   )
 })
 
+test("a local row's folder goes through the marketplace's id door, not shell:openPath", () => {
+  const manager = read('src/renderer/src/components/ResourceManager.tsx')
+  // The row's `path` is a skill's directory or an extension's `.ts` file, and
+  // `shell:openPath` only hands the OS the documents this app wrote, so it
+  // refused every local row. The folder door resolves the id in the main
+  // process instead — the same door the marketplace shelf's own cards use.
+  assert.match(
+    manager,
+    /window\.pi\?\.marketplace\?\.openPackageFolder/,
+    'the settings shelf no longer asks the folder door'
+  )
+  assert.match(manager, /openFolder\(item\.id\)/, 'the row names itself by something other than its id')
+  assert.doesNotMatch(
+    manager,
+    /openPath\(/,
+    'a renderer path is still handed to shell:openPath'
+  )
+  assert.match(manager, /typeof openFolder !== 'function'/, 'a build without the door has no fallback')
+  assert.match(manager, /if \(result\.ok\) return/, 'a refused open is not reported')
+  const marketplace = read('src/renderer/src/components/Marketplace.tsx')
+  assert.match(
+    marketplace,
+    /window\.pi\?\.marketplace\?\.openPackageFolder/,
+    'the shelf and the settings page no longer ask the same door'
+  )
+  assert.match(marketplace, /openFolder\(entry\.id\)/)
+  assert.notEqual(
+    translate('Could not open the package folder', 'zh-CN'),
+    'Could not open the package folder'
+  )
+})
+
 test('creating and leaving hand the reader a next step', () => {
   const manager = read('src/renderer/src/components/ResourceManager.tsx')
   assert.match(

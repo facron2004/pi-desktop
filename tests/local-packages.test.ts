@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { marketplaceEntryKeys } from '@shared/marketplace'
-import { findLocalPackage, listLocalPackages } from '../src/main/local-packages'
+import type { ManagedPackage } from '@shared/marketplace'
+import { findLocalPackage, listLocalPackages, openLocalPackageFolder } from '../src/main/local-packages'
+import { openMarketplaceFolder } from '../src/main/marketplace-folders'
 
 function fixture(): { root: string; plugins: string; cleanup: () => void } {
   const root = mkdtempSync(path.join(tmpdir(), 'pi-local-packages-'))
@@ -290,6 +292,140 @@ test('a missing plugins folder is an empty shelf, not an error', async () => {
   const { root, cleanup } = fixture()
   try {
     assert.deepEqual(await listLocalPackages(path.join(root, 'nope')), [])
+  } finally {
+    cleanup()
+  }
+})
+
+test('a local id opens the folder the scan produced, and nothing else', async () => {
+  const { plugins, cleanup } = fixture()
+  try {
+    const dir = path.join(plugins, 'mermaid')
+    packageAt(dir, { name: 'pi-mermaid-plugin', pi: { extensions: ['./extensions/mermaid.ts'] } })
+    const opened: string[] = []
+    const result = await openLocalPackageFolder(
+      'local:pi-mermaid-plugin',
+      async (folder) => {
+        opened.push(folder)
+        return ''
+      },
+      plugins
+    )
+    assert.equal(result.ok, true)
+    assert.equal(result.path, path.resolve(dir))
+    assert.deepEqual(opened, [path.resolve(dir)])
+
+    // An id the scan did not produce is refused before the opener runs, so the
+    // page cannot name a folder of its own.
+    const unknown = await openLocalPackageFolder(
+      'local:../outside',
+      async (folder) => {
+        opened.push(folder)
+        return ''
+      },
+      plugins
+    )
+    assert.equal(unknown.ok, false)
+    assert.deepEqual(opened, [path.resolve(dir)])
+
+    // The system's refusal is reported with the package's own path.
+    const refused = await openLocalPackageFolder('local:pi-mermaid-plugin', async () => 'No handler', plugins)
+    assert.equal(refused.ok, false)
+    assert.equal(refused.output, 'No handler')
+  } finally {
+    cleanup()
+  }
+})
+
+test('a managed row opens the folder it lives in, or reveals its file', async () => {
+  const { root, cleanup } = fixture()
+  try {
+    // A skill is a directory; an extension is a file. The same door serves the
+    // managed rows Pi discovers (user:local:<file>, project:<source>, …), which
+    // `findLocalPackage` never sees, and it never takes a path from the page.
+    const skillDir = path.join(root, 'skills', 'pdf')
+    mkdirSync(skillDir, { recursive: true })
+    const extensionFile = path.join(root, 'extensions', 'notes.ts')
+    mkdirSync(path.dirname(extensionFile), { recursive: true })
+    writeFileSync(extensionFile, 'export default {}\n', 'utf8')
+    const rows: ManagedPackage[] = [
+      {
+        id: 'user:local:pdf',
+        name: 'pdf',
+        source: skillDir,
+        kind: 'skill',
+        enabled: true,
+        scope: 'user',
+        local: true,
+        path: skillDir
+      },
+      {
+        id: 'user:local:notes.ts',
+        name: 'notes',
+        source: extensionFile,
+        kind: 'plugin',
+        enabled: true,
+        scope: 'user',
+        local: true,
+        path: extensionFile
+      }
+    ]
+    const opened: string[] = []
+    const revealed: string[] = []
+    const options = {
+      list: async () => rows,
+      shipped: async () => undefined,
+      open: async (target: string) => {
+        opened.push(target)
+        return ''
+      },
+      reveal: (target: string) => {
+        revealed.push(target)
+      }
+    }
+
+    const directory = await openMarketplaceFolder('user:local:pdf', options)
+    assert.equal(directory.ok, true)
+    assert.equal(directory.path, skillDir)
+    assert.deepEqual(opened, [skillDir])
+    assert.deepEqual(revealed, [])
+
+    const file = await openMarketplaceFolder('user:local:notes.ts', options)
+    assert.equal(file.ok, true)
+    assert.deepEqual(revealed, [extensionFile], 'an extension file is revealed beside its siblings')
+    assert.deepEqual(opened, [skillDir], 'a file is never handed to openPath')
+
+    const unknown = await openMarketplaceFolder('user:local:missing', options)
+    assert.equal(unknown.ok, false)
+    assert.deepEqual(opened, [skillDir])
+
+    // A shipped package still opens through the same call.
+    const shippedDir = path.join(root, 'plugins', 'mermaid')
+    mkdirSync(shippedDir, { recursive: true })
+    const shipped = await openMarketplaceFolder('local:mermaid', {
+      ...options,
+      shipped: async () => ({ dir: shippedDir })
+    })
+    assert.equal(shipped.ok, true)
+    assert.equal(shipped.path, shippedDir)
+    assert.deepEqual(opened, [skillDir, shippedDir])
+
+    // A row that names nothing on this machine is refused, not guessed.
+    const unanchored = await openMarketplaceFolder('project:npm:left-pad', {
+      ...options,
+      list: async () => [
+        {
+          id: 'project:npm:left-pad',
+          name: 'left-pad',
+          source: 'npm:left-pad',
+          kind: 'package',
+          enabled: true,
+          scope: 'project'
+        }
+      ]
+    })
+    assert.equal(unanchored.ok, false, 'a declared-only row has no folder to open')
+    assert.equal(opened.length + revealed.length, 3, 'nothing was opened or revealed for it')
   } finally {
     cleanup()
   }

@@ -17,6 +17,7 @@ import {
   withBashOutput
 } from '../src/renderer/src/lib/thread'
 import { extractPlan } from '../src/renderer/src/lib/plan'
+import { finishStream, resetStreamState } from '../src/renderer/src/lib/stream-events'
 import { StreamingText, ThreadRevealContext, type ThreadRevealController } from '../src/renderer/src/components/conversation/StreamingText'
 
 /* ------------------------------------------------------------------ *
@@ -294,6 +295,38 @@ test('message_end makes the message authoritative and stops the stream', () => {
   assert.ok(done && done.kind === 'assistant')
   assert.equal(done.streaming, false)
   assert.equal(texts(items), 'final')
+})
+
+test('a settle in the middle of an answer does not split its bubble', () => {
+  // The supervisor mints a settle when a process dies, and a runtime being
+  // replaced publishes one while the next process keeps talking. Either can
+  // land between two deltas of the same answer. If that settle dropped the
+  // adapter's message identity, every later delta would arrive under an id no
+  // bubble carries and be dropped; the final message_end could not close it
+  // either. The answer is one bubble from start to end.
+  resetStreamState()
+  const context = { sessionKey: 'settle-mid-answer', runId: 'run-1', turnId: 'turn-1' }
+  let items = applyEvents(
+    [],
+    [
+      { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 2 } },
+      update({ type: 'text_start', contentIndex: 0 }),
+      update({ type: 'text_delta', contentIndex: 0, delta: 'Hel' })
+    ],
+    context
+  )
+  finishStream(context.sessionKey)
+  items = applyEvents(
+    items,
+    [update({ type: 'text_delta', contentIndex: 0, delta: 'lo' })],
+    context
+  )
+  items = applyEvents(items, [assistantEnd([{ type: 'text', text: 'Hello' }])], context)
+
+  const assistants = items.filter((item): item is AssistantItem => item.kind === 'assistant')
+  assert.equal(assistants.length, 1, 'the continuation after the settle opened a second bubble')
+  assert.equal(assistants[0]?.blocks[0]?.type === 'text' ? assistants[0].blocks[0].text : '', 'Hello')
+  assert.equal(assistants[0]?.streaming, false, 'the final record did not close the bubble')
 })
 
 test('a completion whose message identity moved still lands its usage', () => {

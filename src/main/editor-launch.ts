@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -6,6 +6,55 @@ export interface EditorLaunchSpec {
   executable: string
   args: string[]
   env?: NodeJS.ProcessEnv
+}
+
+export interface WindowsWhereInvocation {
+  executable: string
+  args: string[]
+  cwd: string
+  env: NodeJS.ProcessEnv
+}
+
+const WHERE_TIMEOUT_MS = 5_000
+
+/**
+ * Build an explicit System32 `where.exe` invocation that refuses CWD lookup.
+ *
+ * Without an explicit System32 path, safe `cwd`, and
+ * `NoDefaultCurrentDirectoryInExePath=1`, a malicious `code.exe`/`code.cmd` in
+ * the process working directory can shadow the real editor binary.
+ */
+export function windowsWhereInvocation(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env
+): WindowsWhereInvocation {
+  const systemRoot = env.SystemRoot?.trim() || 'C:\\Windows'
+  return {
+    executable: path.win32.join(systemRoot, 'System32', 'where.exe'),
+    args: [command],
+    cwd: systemRoot,
+    env: { ...env, NoDefaultCurrentDirectoryInExePath: '1' }
+  }
+}
+
+function runWindowsWhere(invocation: WindowsWhereInvocation): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      invocation.executable,
+      invocation.args,
+      {
+        cwd: invocation.cwd,
+        env: invocation.env,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: WHERE_TIMEOUT_MS
+      },
+      (error, stdout) => {
+        if (error) reject(error)
+        else resolve(typeof stdout === 'string' ? stdout : '')
+      }
+    )
+  })
 }
 
 /** Resolve the app and CLI entrypoint from a Windows editor's standard .cmd wrapper. */
@@ -34,18 +83,28 @@ export function windowsEditorLaunchSpec(wrapperPath: string, target: string): Ed
   }
 }
 
-/** Resolve a configured editor without asking a shell to parse the file path. */
-export function editorLaunchSpec(opener: string, target: string): EditorLaunchSpec | null {
-  const command = opener === 'vscode' ? 'code' : opener
-  if (process.platform !== 'win32') return { executable: command, args: [target] }
+export interface EditorLaunchOptions {
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  runWhere?: (invocation: WindowsWhereInvocation) => Promise<string>
+}
 
+/** Resolve a configured editor without asking a shell to parse the file path. */
+export async function editorLaunchSpec(
+  opener: string,
+  target: string,
+  options: EditorLaunchOptions = {}
+): Promise<EditorLaunchSpec | null> {
+  const command = opener === 'vscode' ? 'code' : opener
+  if (!/^[a-zA-Z0-9._-]+$/.test(command)) return null
+  const platform = options.platform ?? process.platform
+  if (platform !== 'win32') return { executable: command, args: [target] }
+
+  const invocation = windowsWhereInvocation(command, options.env ?? process.env)
   let candidates: string[]
   try {
-    candidates = execFileSync('where.exe', [command], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true
-    })
+    const stdout = await (options.runWhere ?? runWindowsWhere)(invocation)
+    candidates = stdout
       .split(/\r?\n/)
       .map((candidate) => candidate.trim())
       .filter(Boolean)
@@ -88,6 +147,6 @@ export async function spawnEditor(spec: EditorLaunchSpec): Promise<boolean> {
 
 /** Start a configured editor, reporting whether its process launched. */
 export async function launchEditor(opener: string, target: string): Promise<boolean> {
-  const spec = editorLaunchSpec(opener, target)
+  const spec = await editorLaunchSpec(opener, target)
   return spec ? await spawnEditor(spec) : false
 }

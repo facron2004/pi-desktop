@@ -38,17 +38,21 @@ export function usageLevelScale(values: number[]): (value: number) => number {
  */
 export function usageCacheHitPercent(
   cacheRead: number | undefined,
-  input: number | undefined
+  input: number | undefined,
+  cacheWrite = 0,
+  unknownInput = 0
 ): number | null {
-  const denominator = (cacheRead ?? 0) + (input ?? 0)
+  const denominator = (cacheRead ?? 0) + cacheWrite + Math.max(0, (input ?? 0) - unknownInput)
   return denominator > 0 ? Math.round(((cacheRead ?? 0) / denominator) * 1000) / 10 : null
 }
 
 /** The day bubble's reading: `98.1%`, or an em dash for an unused day. */
 export function usageDayHitRate(
   cacheRead: number | undefined,
-  input: number | undefined
+  input: number | undefined,
+  cacheWrite = 0,
+  unknownInput = 0
 ): string {
-  const percent = usageCacheHitPercent(cacheRead, input)
+  const percent = usageCacheHitPercent(cacheRead, input, cacheWrite, unknownInput)
   return percent === null ? '—' : `${percent.toFixed(1)}%`
 }

@@ -34,7 +34,12 @@ export const TURN_UNDO_HOOKS = String.raw`
         const opened = await handle.stat();
         if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== named.dev || opened.ino !== named.ino) return;
         const buffer = Buffer.alloc(undoFileLimit + 1);
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        let bytesRead = 0;
+        while (bytesRead < buffer.length) {
+          const chunk = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+          if (chunk.bytesRead === 0) break;
+          bytesRead += chunk.bytesRead;
+        }
         const end = await handle.stat();
         if (bytesRead > undoFileLimit || bytesRead !== end.size || end.mtimeMs !== opened.mtimeMs ||
             path.relative(file, await realpath(file)) !== '') return;

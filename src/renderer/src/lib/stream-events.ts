@@ -437,11 +437,21 @@ export function beginStream(threadId?: string): void {
   resetMessageState(stateFor(threadId ?? ''))
 }
 
-/** Release per-call identity mappings after the run's authoritative settle. */
+/**
+ * Release per-call identity mappings after the run's authoritative settle.
+ *
+ * Only the tool-call mapping belongs to the run that just ended. The open
+ * message keeps its identity until the next `agent_start` calls `beginStream`
+ * (or the message's own `message_end` clears it earlier): a settle can be
+ * stale — the supervisor mints one when a process dies mid-answer, and a
+ * runtime being replaced publishes one while the next process keeps talking —
+ * and minting a new id for the deltas after it would leave them under a bubble
+ * no item carries, so the rest of the answer vanished. A crash that leaves a
+ * message open still lets its `message_end` close the bubble it started.
+ */
 export function finishStream(threadId?: string): void {
   const state = threadStates.get(threadId ?? '')
   if (!state) return
-  resetMessageState(state)
   state.messageByToolCall.clear()
 }
 

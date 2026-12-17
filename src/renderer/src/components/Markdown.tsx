@@ -619,15 +619,22 @@ type MarkdownPlugins = Parameters<typeof renderMarkdown>[1]
  * parse used to run inside `react-markdown`'s own render, which was inside it.
  * `memo` keeps a parent re-render from asking for the element tree again; the
  * parse behind it is cached separately (`lib/markdown-render.ts`).
+ *
+ * `keep` is false while the text is a live tail: a streamed block is a
+ * different string on every frame, and keeping those trees would evict the
+ * settled answers the cache exists for. The tail's final render happens after
+ * `streaming` flips false, and that one is kept.
  */
 const MarkdownDocument = memo(function MarkdownDocument({
   text,
-  plugins
+  plugins,
+  keep
 }: {
   text: string
   plugins: MarkdownPlugins
+  keep: boolean
 }) {
-  return renderMarkdown(text, plugins, markdownComponents)
+  return renderMarkdown(text, plugins, markdownComponents, keep)
 })
 
 export const Markdown = memo(function Markdown({
@@ -655,7 +662,7 @@ export const Markdown = memo(function Markdown({
   const body = (
     <SearchContext.Provider value={activeSearchQuery}>
       <ImageResolverContext.Provider value={resolveImage ?? null}>
-        <MarkdownDocument text={children} plugins={plugins} />
+        <MarkdownDocument text={children} plugins={plugins} keep={!streaming} />
       </ImageResolverContext.Provider>
     </SearchContext.Provider>
   )

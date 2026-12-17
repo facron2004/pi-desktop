@@ -1,3 +1,4 @@
+import { unknownCacheInput } from '../shared/cache-usage'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
@@ -311,6 +312,8 @@ interface ConversationAppendState {
   pendingSideRefs: SideChatReference[] | undefined
   /** The index of the last user message without an assistant reply. */
   unansweredUserIndex: number
+  /** The branch carries an external-context mark that could not be classified. */
+  contextUnknown: boolean
 }
 
 const sessionMessagesCache = new Map<
@@ -2761,12 +2764,89 @@ function taskModeFromBranch(branch: BaseEntry[]): SessionTaskMode | undefined {
 }
 
 /**
+ * A desktop bookkeeping record that continues the branch without changing it.
+ *
+ * These entries say what the agent was doing (a task mode, the external-context
+ * classification) and never carry a message or a reference. Any other custom
+ * entry — a side-chat reference, a rewind marker — has rules about the whole
+ * conversation, so a file that grew by one is read again.
+ */
+function isAppendableBookkeepingEntry(entry: BaseEntry): boolean {
+  if (entry.type !== 'custom') return false
+  const customType = (entry as BaseEntry & { customType?: unknown }).customType
+  return customType === EXTERNAL_CONTEXT_ENTRY ||
+    customType === EXTERNAL_CONTEXT_CHECKED_ENTRY ||
+    customType === EXTERNAL_CONTEXT_UNKNOWN_ENTRY ||
+    customType === EXTERNAL_TOOL_OVERRIDE_ENTRY ||
+    customType === TASK_MODE_STATUS_KEY
+}
+
+/**
+ * The conversation state the appended records changed.
+ *
+ * The classification is a reading of the branch, so an unknown or checked mark
+ * written at the end of the file has to move it exactly as a full read would:
+ * a checked mark counts only when it follows the last message, and an unknown
+ * mark or a local tool call clears it. The mode status is the newest one on the
+ * branch, which is the last one appended (or the cached reading when none was).
+ */
+function appendedConversationState(
+  cached: SessionConversationRead,
+  state: ConversationAppendState,
+  appended: BaseEntry[]
+): {
+  externalContext: boolean
+  contextChecked: boolean
+  contextUnknown: boolean
+  taskMode?: SessionTaskMode
+} {
+  const lastMessageIndex = appended.reduce(
+    (last, entry, index) => entry.type === 'message' ? index : last,
+    -1
+  )
+  let checked = false
+  let unknown = false
+  for (let index = 0; index < appended.length; index += 1) {
+    const entry = appended[index]!
+    if (entry.type !== 'custom') continue
+    const record = entry as BaseEntry & { customType?: unknown; data?: unknown }
+    if (record.customType === EXTERNAL_CONTEXT_UNKNOWN_ENTRY) unknown = true
+    if (record.customType !== EXTERNAL_CONTEXT_CHECKED_ENTRY) continue
+    const data = record.data as { version?: unknown } | undefined
+    if (index > lastMessageIndex && data?.version === EXTERNAL_CONTEXT_CLASSIFICATION_VERSION) {
+      checked = true
+    }
+  }
+  // An unclassifiable mark is cumulative: once the branch has one, a later
+  // "checked" mark cannot turn the reading back on. Otherwise the old reading
+  // stays true unless the appended records say otherwise — a local tool call is
+  // what the classification was about, and a checked mark after the last
+  // message settles it.
+  const contextUnknown = state.contextUnknown || unknown
+  const contextChecked = !contextUnknown &&
+    (checked || (cached.contextChecked && !hasLocalToolCall(appended)))
+  const taskModeEntry = appended.findLast(
+    (entry) => entry.type === 'custom' &&
+      (entry as BaseEntry & { customType?: unknown }).customType === TASK_MODE_STATUS_KEY
+  )
+  const taskMode = taskModeEntry ? taskModeFromBranch([taskModeEntry]) : cached.taskMode
+  return {
+    externalContext: cached.externalContext || hasExternalContext(appended),
+    contextChecked,
+    contextUnknown,
+    ...(taskMode ? { taskMode } : {})
+  }
+}
+
+/**
  * Extend a conversation's projection with the records Pi appended.
  *
- * Only the records the projection understands are extended this way: a record
- * that carries a classification, a task-mode status or a side-chat reference
- * has its own rules about what it means for the whole conversation, so a file
- * that grew by one is read again.
+ * The messages and the desktop's own bookkeeping are extended this way: the
+ * bookkeeping continues the branch without changing a message, so a turn that
+ * writes a mode status or a classification does not cost the whole file. A
+ * record that carries a side-chat reference, a goal continuation or a rewind
+ * marker has its own rules about the whole conversation, so a file that grew
+ * by one is read again.
  */
 async function appendConversation(
   file: string,
@@ -2786,37 +2866,40 @@ async function appendConversation(
   const deltaBytes = stats.size - cached.size
   if (deltaBytes <= 0) return null
 
+  const appended: BaseEntry[] = []
   const entries: BaseEntry[] = []
   let parent = state.leafId
   for await (const record of readJsonlRecords(file, deltaBytes, cached.size, false, handle)) {
     if (shouldStop?.()) return null
     const entry = parseSessionTreeEntry(record.line)
-    // A record the projection could not read, or one whose rules reach the
-    // whole conversation, ends the fast path.
+    // A record the projection could not read ends the fast path.
     if (!entry) return null
-    if (entry.type !== 'message') return null
     // The chain has to continue the branch the projection was taken from: a
     // fork hangs its first record on an older entry, and the branch changes
     // with it.
     if ((entry.parentId ?? undefined) !== parent) return null
     if (!entry.id) return null
     parent = entry.id
-    entries.push(entry)
+    if (entry.type === 'message') {
+      entries.push(entry)
+      appended.push(entry)
+      continue
+    }
+    if (!isAppendableBookkeepingEntry(entry)) return null
+    appended.push(entry)
   }
-  if (!entries.length) return null
+  if (!appended.length) return null
 
   const projection = messagesFromBranch(entries, {
     messages: cached.messages,
     pendingSideRefs: state.pendingSideRefs,
     unansweredUserIndex: state.unansweredUserIndex
   })
+  const appendedState = appendedConversationState(cached, state, appended)
+  const { contextUnknown, ...reading } = appendedState
   const conversation: SessionConversationRead = {
     messages: projection.messages,
-    externalContext: cached.externalContext,
-    // The classification the old projection carried stays true unless the
-    // appended records hold a local tool call, which is what it was about.
-    contextChecked: cached.contextChecked && !hasLocalToolCall(entries),
-    ...(cached.taskMode ? { taskMode: cached.taskMode } : {}),
+    ...reading,
     ...(cached.historyTruncated ? { historyTruncated: true } : {})
   }
   return {
@@ -2824,7 +2907,8 @@ async function appendConversation(
     append: {
       leafId: parent,
       pendingSideRefs: projection.pendingSideRefs,
-      unansweredUserIndex: projection.unansweredUserIndex
+      unansweredUserIndex: projection.unansweredUserIndex,
+      contextUnknown
     }
   }
 }
@@ -2981,7 +3065,8 @@ export async function readSessionConversation(
     {
       leafId: branch[branch.length - 1]?.id,
       pendingSideRefs: projection.pendingSideRefs,
-      unansweredUserIndex: projection.unansweredUserIndex
+      unansweredUserIndex: projection.unansweredUserIndex,
+      contextUnknown: hasExternalContextUnknown(branch)
     }
   )
   return { ...conversation, historyTruncated }
@@ -3658,7 +3743,8 @@ export async function parseSession(
         {
           leafId: branch[branch.length - 1]?.id,
           pendingSideRefs: projection.pendingSideRefs,
-          unansweredUserIndex: projection.unansweredUserIndex
+          unansweredUserIndex: projection.unansweredUserIndex,
+          contextUnknown: hasExternalContextUnknown(branch)
         }
       )
     } else {
@@ -3783,12 +3869,19 @@ async function appendSessionMeta(
       return null
     }
     if (!record || typeof record !== 'object') continue
+    // Every record with an id continues the chain, whatever its type: Pi's
+    // bookkeeping (a task-mode status, a rename, an external-context mark)
+    // sits between messages, and a reader that only advanced through the
+    // records it counts would see the next message hang on an entry it
+    // skipped. The chain still has to continue the branch the count was taken
+    // from: a fork hangs its first record on an older entry, and the branch
+    // changes with it.
+    if (record.id) {
+      if ((record.parentId ?? undefined) !== parent) return null
+      parent = record.id
+    }
     if (record.type !== 'message' && record.type !== 'session_info' && record.type !== 'model_change') continue
-    // The chain has to continue the branch the count was taken from: a fork
-    // hangs its first record on an older entry, and the branch changes with it.
-    if ((record.parentId ?? undefined) !== parent) return null
     if (!record.id) return null
-    parent = record.id
     if (record.timestamp) timestamp = record.timestamp
     if (record.type === 'session_info') {
       if (record.name) name = record.name
@@ -3923,6 +4016,22 @@ export interface SessionListDelta {
   removed: string[]
   /** How many rows the listing holds, so a caller can notice a stale count. */
   total: number
+}
+
+/**
+ * The answer a `delta: true` request actually produced.
+ *
+ * The listing answers a delta only while the kept listing can serve the hint:
+ * a launch with no snapshot yet, a project-scoped listing and a library whose
+ * snapshot went stale all have nothing to diff, so they answer every row
+ * instead. A caller that assumed the delta would read `changed` off an array;
+ * this puts the two shapes back into one before anything maps them.
+ */
+export function normalizeSessionListAnswer(
+  listed: SessionMeta[] | SessionListDelta
+): SessionMeta[] | SessionListDelta {
+  if (Array.isArray(listed)) return listed
+  return { changed: listed.changed, removed: listed.removed, total: listed.total }
 }
 
 /**
@@ -6074,6 +6183,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
         output: number
         cacheRead: number
         cacheWrite: number
+        unknownCacheInput?: number
         cost: number
         conversations: Set<string>
         messageCount: number
@@ -6105,6 +6215,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
       messageCount: d.messageCount,
       input: d.input,
       output: d.output,
+      ...(d.unknownCacheInput ? { unknownCacheInput: d.unknownCacheInput } : {}),
       cacheRead: d.cacheRead,
       cacheWrite: d.cacheWrite,
       cost: d.cost
@@ -6118,7 +6229,9 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
 
   type UsageMetric = CachedFileUsage['metrics'][number]
   const recordMetric = (sessionId: string, m: UsageMetric, includeUsage = true) => {
+    const unknown = unknownCacheInput(m.model, m)
     const addMetrics = (target: PeriodUsage) => {
+      if (unknown) target.tokens.unknownCacheInput = (target.tokens.unknownCacheInput ?? 0) + unknown
       target.tokens.input += m.input
       target.tokens.output += m.output
       target.tokens.cacheRead += m.cacheRead
@@ -6162,6 +6275,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
           dayBucket.totalTokens += m.total
           dayBucket.input += m.input
           dayBucket.output += m.output
+          if (unknown) dayBucket.unknownCacheInput = (dayBucket.unknownCacheInput ?? 0) + unknown
           dayBucket.cacheRead += m.cacheRead
           dayBucket.cacheWrite += m.cacheWrite
           dayBucket.cost += m.cost

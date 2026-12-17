@@ -24,6 +24,13 @@ const zhCN: Record<string, string> = {
   'Select a provider': '选择一个提供商',
   'Pick a provider on the left, or add a new one.': '在左侧选择一个提供商，或添加新的提供商。',
   'Provider connection': '连接配置',
+  'Provider setup': '提供商设置',
+  'Model provider': '模型提供商',
+  'Custom model API': '自定义模型 API',
+  'Choose a provider…': '选择一个提供商…',
+  'Choose a provider from Pi’s built-in catalog, enter its API key, and it is ready to use.':
+    '从 Pi 内置目录中选择服务商，填入 API Key 即可使用。',
+  'After saving, new conversations can choose these models.': '保存后，新会话即可选择这些模型。',
   'e.g. My API provider': '例如：我的中转服务',
   'API format': '接口格式',
   'Fetch model list': '获取模型列表',
@@ -365,8 +372,8 @@ const zhCN: Record<string, string> = {
     '运行期间把连续的工具调用收在一条可展开的摘要下。',
   'Chat titles': '会话标题',
   'Auto-generate title': '自动生成标题',
-  'Name a new conversation from its first exchange. This spends one extra model call.':
-    '根据首轮问答为新对话命名。这会额外发起一次模型调用。',
+  'Name a new conversation as soon as its first prompt is sent. This spends one extra model call.':
+    '在发出第一条提示词后就为新对话命名。这会额外发起一次模型调用。',
   Off: '关闭',
   Minimal: '最低',
   Low: '低',
@@ -728,8 +735,8 @@ Unarchive: '取消归档',
   'New input': '新增输入',
   'Every token billed in this period: input, output and cache reads and writes.':
     '这个周期实际计费的 Token 全量：输入、输出与缓存读写之和。',
-  'Cache hits divided by all prompt tokens, cached and new.':
-    '缓存命中 ÷（缓存命中 + 新增输入）。',
+  'Cache reads divided by prompt tokens with reported cache usage. Requests without cache data are excluded.':
+    '缓存读取量除以已上报缓存数据的输入总量。未上报缓存数据的请求不参与计算。',
   'Tokens written into the prompt cache.': '写入缓存的 Token 数。',
   'Show how this is calculated': '查看这个数值怎么算',
   'Total cost': '总成本',
@@ -1501,6 +1508,8 @@ Unarchive: '取消归档',
   'Drop a folder to open it as a project': '拖入文件夹以打开项目',
   'That folder could not be opened': '无法打开该文件夹',
   'Choose a folder to open as a project.': '请选择一个文件夹作为项目打开。',
+  'A filesystem root cannot be opened as a project.': '不能把文件系统根目录作为项目打开。',
+  'This app folder cannot be opened as a project.': '不能把应用自身的文件夹作为项目打开。',
   'Show the project folder': '在文件管理器中显示项目文件夹',
   'Copy the project path': '复制项目路径',
   'Open or close the tools panel': '打开或关闭工具栏',
@@ -2683,6 +2692,7 @@ Unarchive: '取消归档',
   'The file is outside the project.': '文件不在项目内。',
   'No file was given.': '没有指定文件。',
   'Invalid runtime options.': '运行时参数无效。',
+  'Invalid runtime command': '无效的运行时命令。',
   'There is nothing to commit.': '没有可以提交的更改。',
   'Nothing is staged. Stage a file or include unstaged changes.': '没有已暂存的更改。请先暂存文件，或勾选包含未暂存更改。',
   'That is not a branch name.': '这不是有效的分支名。',
@@ -2862,6 +2872,7 @@ Unarchive: '取消归档',
   'The goal was edited during this request. Use the current goal before reporting an outcome.': '本次请求期间目标已被编辑，请以当前目标为准再汇报结果。',
   'Unsupported API format': '不支持的接口格式',
   'Base URL must be an HTTP(S) API address without credentials or query parameters': 'Base URL 必须是 HTTP(S) 接口地址，且不能包含账号密码或查询参数',
+  'Re-enter the API key after changing the base URL origin.': '修改 Base URL 来源后，请重新输入 API Key。',
   'The provider model catalogue exceeds the 16 MB limit': '提供商的模型目录超过 16 MB 上限',
   'The endpoint did not return a model list': '该接口没有返回模型列表',
   'The upstream model list exceeds 10,000 entries': '上游模型列表超过 10,000 条',
@@ -2912,6 +2923,7 @@ Unarchive: '取消归档',
   'The scheduled task file is not a regular file.': '定时任务文件不是普通文件。',
   'The selected project is no longer available.': '所选项目已不可用。',
   'This task is already running.': '这个任务正在运行。',
+  'Another window is running this task.': '另一个窗口正在运行这个任务。',
   'This conversation already has an active run.': '此对话已有请求正在运行。',
   'This conversation is changing sessions. Try again when it finishes.': '此对话正在切换会话，请在切换完成后重试。',
   'This task is still running or saving its result. Wait for it to finish before deleting it.': '这个任务仍在运行或正在保存结果，请等它结束后再删除。',
@@ -3028,6 +3040,7 @@ Unarchive: '取消归档',
   'Double-click to reset width': '双击重置宽度',
   'Could not open the picture': '无法打开图片',
   'Another project already uses this primary folder.': '另一个项目已使用该主文件夹。',
+  'Another project already uses this folder.': '另一个项目已使用该文件夹。',
   'Could not send your response': '无法发送回复',
   'Pi resolves this on its own in 1 second': 'Pi 将在 1 秒后自动处理',
   '1 second': '1 秒',
@@ -3304,6 +3317,8 @@ export function translate(text: string, language: AppLanguage): string {
   if (invalidChatFolder) return `对话文件夹必须是绝对路径：${invalidChatFolder[1]}`
   const invalidCliPath = /^The Pi CLI path must be an absolute path:\s*(.+)$/.exec(text)
   if (invalidCliPath) return `Pi CLI 路径必须是绝对路径：${invalidCliPath[1]}`
+  const unsupportedRuntimeCommand = /^Unsupported runtime command:\s*(.+)$/.exec(text)
+  if (unsupportedRuntimeCommand) return `不支持的运行时命令：${unsupportedRuntimeCommand[1]}`
   const promptTooLong = /^Task prompts must be at most (.+) characters\.$/.exec(text)
   if (promptTooLong) return `任务提示词最多 ${promptTooLong[1]} 个字符。`
   const tooManyTasks = /^You can create up to (.+) scheduled tasks\.$/.exec(text)

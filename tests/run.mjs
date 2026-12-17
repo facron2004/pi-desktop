@@ -105,6 +105,7 @@ const suites = [
   'cli-version.test.ts',
   'pi-cli-update.test.ts',
   'providers.test.ts',
+  'provider-presets.test.ts',
   'model-catalog.test.ts',
   'retry-policy.test.ts',
   'rpc-trace.test.ts',
@@ -169,6 +170,7 @@ const suites = [
   'remote-storage-cache.test.ts',
   'remote-app.test.ts',
   'im-channels.test.ts',
+  'im-channel-logos.test.ts',
   'fs-read.test.ts',
   'ipc-window.test.ts',
   'ipc-stream-coalescing.test.ts',
@@ -196,6 +198,7 @@ const suites = [
   'highlight-languages.test.ts',
   'markdown-render.test.ts',
   'new-chat-opening.test.ts',
+  'reload-place.test.ts',
   'hover-tip.test.ts',
   'native-tooltip.test.ts',
   'sidebar-tip.test.ts',
@@ -410,7 +413,7 @@ try {
     // startup can be told apart from a failing test (`scripts/test-retry.mjs`).
     // The runner pipes the same bytes back out either way, so the CI log is
     // unchanged.
-    const args = ['--test', '--test-concurrency=4', '--test-timeout=180000', '--test-force-exit']
+    const args = ['--test', '--test-reporter=spec', '--test-concurrency=4', '--test-timeout=180000', '--test-force-exit']
     const run = (files) =>
       spawnSync(process.execPath, [...args, ...files], {
         encoding: 'utf8',

@@ -79,6 +79,7 @@ import {
   type SideChatReferenceInput
 } from '../lib/side-chat-context'
 import { basename, samePath } from '../lib/path'
+import { placeForWorkspace, readReloadPlace } from '../lib/reload-place'
 import { pullRequestKeyOf } from '../lib/pull-request'
 import {
   activeConversationTitle,
@@ -1138,7 +1139,14 @@ export interface AppStore {
   openWorkspace: (
     workspace: Workspace | undefined,
     sessionFile?: string,
-    sourceAction?: string
+    sourceAction?: string,
+    /**
+     * The draft to reopen when no session file is given. A window reload comes
+     * back to the exact new chat it was showing, not to the project's last
+     * remembered one; a normal open (a project switch, a launch) names none and
+     * keeps the remembered draft.
+     */
+    restoreDraftId?: string
   ) => Promise<string | undefined>
   pickWorkspace: () => Promise<void>
   closeWorkspace: () => Promise<void>
@@ -2133,6 +2141,27 @@ function scheduleSidePrewarm(sessionKey: string | undefined, messageCount: numbe
   ;(scheduledSidePrewarmTimer as unknown as { unref?: () => void }).unref?.()
 }
 
+/** True when the folder is one of the project's folders, primary or secondary. */
+function workspaceHasFolder(workspace: Pick<Workspace, 'path' | 'folders'>, folder: string): boolean {
+  return [workspace.path, ...(workspace.folders ?? [])].some(
+    (candidate) => Boolean(candidate && candidate.trim()) && samePath(candidate, folder)
+  )
+}
+
+/**
+ * The project that owns a folder, by the same rule the main process uses for
+ * trust: a primary `path` claim outranks a secondary one, so a folder named by
+ * two projects resolves to one owner instead of to whichever row comes first.
+ */
+function workspaceOwningFolder(
+  workspaces: readonly Workspace[],
+  folder: string
+): Workspace | undefined {
+  const primary = workspaces.find((workspace) => samePath(workspace.path, folder))
+  if (primary) return primary
+  return workspaces.find((workspace) => workspaceHasFolder(workspace, folder))
+}
+
 /**
  * The project a conversation belongs to.
  *
@@ -2152,8 +2181,15 @@ function workspaceOfSession(
   // conversation is projectless, so it hands back nothing.
   const projectless = state.info?.projectlessRoot
   if (projectless && samePath(projectless, session.cwd)) return undefined
-  if (state.workspace && samePath(session.cwd, state.workspace.path)) return state.workspace
-  const known = state.settings.workspaces.find((workspace) => samePath(workspace.path, session.cwd))
+  // A conversation in a secondary folder of a project is that project's
+  // conversation. Matching `path` alone synthesized a `session-*` project for
+  // the folder, so opening the conversation registered a second project beside
+  // the one it already belonged to.
+  const candidates =
+    state.workspace && !state.settings.workspaces.some((workspace) => workspace.id === state.workspace?.id)
+      ? [state.workspace, ...state.settings.workspaces]
+      : state.settings.workspaces
+  const known = workspaceOwningFolder(candidates, session.cwd)
   if (known) return known
   return {
     id: `session-${session.id.slice(0, 8)}`,
@@ -2182,13 +2218,19 @@ function projectSettingsPatch(
       : { value: { activeWorkspaceId: null } }
   }
   const workspaces = state.settings.workspaces
-  const known = workspaces.find((workspace) => samePath(workspace.path, session.cwd))
-  if (!known) {
+  // The project on screen that settings does not know is a new claim on the
+  // folder, so it is registered — but one that settings knows is not written
+  // again: a conversation in a secondary folder already has a project, and
+  // registering the folder as a new one would put two rows in the sidebar for
+  // one folder.
+  const registered = workspaces.some((workspace) => workspace.id === selected.id)
+  if (!registered) {
     return {
       value: { workspaces: [...workspaces, selected], activeWorkspaceId: selected.id },
       baseline: { workspaces }
     }
   }
+  const known = workspaceOwningFolder(workspaces, session.cwd) ?? selected
   return state.settings.activeWorkspaceId === known.id
     ? null
     : { value: { activeWorkspaceId: known.id } }
@@ -2482,7 +2524,7 @@ function withRevisions(
     hasKey = true
     break
   }
-  if (!hasKey && !options?.activeThreadHydrated && !options?.sideThreadHydrated) return patch
+  if (!hasKey && !options?.activeThreadHydrated && !options?.sideThreadHydrated) return prev
   const bumpMeta =
     'threads' in patch && patch.threads !== undefined && hasThreadsMetaChange(prev.threads, patch.threads)
 
@@ -3218,16 +3260,34 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         offTrayOpen?.()
       }
 
+      // A launch starts a new chat; a *reload* of a window that was already
+      // reading comes back to what it held. `sessionStorage` is the difference:
+      // it survives a reload and dies with the window, so the in-app Browser
+      // page closing on a reload (and a run continuing off screen while the
+      // window shows a new chat) cannot happen to a window that comes back.
+      const reloadPlace = readReloadPlace()
       const active = settings.workspaces.find((w) => w.id === settings.activeWorkspaceId)
       const target = active ?? settings.workspaces[0]
       if (settings.activeWorkspaceId === null) {
-        await get().openWorkspace(undefined, undefined, 'restore-projectless')
+        const place = placeForWorkspace(reloadPlace, null)
+        await get().openWorkspace(
+          undefined,
+          place?.sessionFile ?? undefined,
+          place ? 'restore-reload' : 'restore-projectless',
+          place?.draftId ?? undefined
+        )
       } else if (target) {
-        // The project is reopened so Pi is ready where the user works, but the
-        // conversation is not: a start stays a new chat. The last conversation is
-        // still remembered for the next one and offered by name on the welcome
-        // screen, and a click there is the reader asking for it.
-        await get().openWorkspace(target, undefined, 'restore-project')
+        const place = placeForWorkspace(reloadPlace, target.path)
+        // The project is reopened so Pi is ready where the user works. Without
+        // a reload place the conversation is not: a start stays a new chat. The
+        // last conversation is still remembered for the next one and offered by
+        // name on the welcome screen, and a click there is the reader asking for it.
+        await get().openWorkspace(
+          target,
+          place?.sessionFile ?? undefined,
+          place ? 'restore-reload' : 'restore-project',
+          place?.draftId ?? undefined
+        )
       } else {
         // No saved project can be restored (a fresh profile, or the active
         // project was deleted). A projectless chat is a valid start; leaving
@@ -3372,7 +3432,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     )
   },
 
-  async openWorkspace(workspace, sessionFile, sourceAction = 'project-open') {
+  async openWorkspace(workspace, sessionFile, sourceAction = 'project-open', restoreDraftId) {
     void sourceAction
     if (sessionFile) sessionFile = threadKey(sessionFile)
     flushPendingDraftWrite()
@@ -3396,7 +3456,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     let restoredDraftId: string | undefined
     let reusedDraftThread = false
     if (!effectiveSessionFile) {
-      restoredDraftId = savedDrafts.lastDraftKeys[draftWorkspaceKey(workspace)]
+      // A reload names the new chat it was showing; a normal open falls back to
+      // the project's remembered draft pointer.
+      const preferredDraft =
+        restoreDraftId && restoreDraftId.startsWith('draft:') ? restoreDraftId : undefined
+      restoredDraftId = preferredDraft ?? savedDrafts.lastDraftKeys[draftWorkspaceKey(workspace)]
       if (restoredDraftId) {
         const resolved = threadKey(restoredDraftId)
         if (resolved !== restoredDraftId) {
@@ -3677,8 +3741,18 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const projectless = get().info?.projectlessRoot
     const effectiveCwd =
       session.cwd && projectless && samePath(session.cwd, projectless) ? '' : session.cwd
+    // The project that owns the folder, resolved before this is classified as
+    // a project change or a view change. Membership in the *open* project's
+    // folders is not the question: when two projects claim one folder (a
+    // settings file written before the claim was refused), the settings owner
+    // is the primary claimant, and the project painted below must be the one
+    // `projectSettingsPatch` names — otherwise the view stays on one project
+    // while `activeWorkspaceId` (and every read after it) moves to the other.
+    const targetWorkspace = workspaceOfSession(get(), session)
+    // A conversation in one of the open project's secondary folders is a view
+    // change, not a project change: the project on screen is already its owner.
     const changesProject = effectiveCwd
-      ? !workspace || !samePath(effectiveCwd, workspace.path)
+      ? !workspace || targetWorkspace?.id !== workspace.id
       : Boolean(workspace || get().settings.activeWorkspaceId !== null)
     if (changesProject) beginProjectChange(effectiveCwd || null)
     else beginViewChange()
@@ -3687,7 +3761,6 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // named P1, and a New chat, a Git read or a runtime start in that window
     // used the folder of the conversation the reader had just left.
     const projectToken = projectEpoch
-    const targetWorkspace = workspaceOfSession(get(), session)
     // Paint anything still queued for the conversation being left. Those
     // reducers name their own owner, so they cannot land in the new view.
     drainPending()
@@ -4319,9 +4392,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   async newChat() {
+    const current = get()
+    const currentKey = viewKeyOf(current)
+    const currentSideKey = current.sideSessionKey
+    // Paint everything still queued for the conversation being left before the
+    // snapshot this method commits from. The drain writes into `threads`, so a
+    // snapshot taken ahead of it carried the map that predates the queued
+    // message_start/delta: committing that stale map dropped the message, and
+    // every later update for the conversation followed it.
+    beginViewChange()
+    drainPending()
     const state = get()
-    const currentKey = viewKeyOf(state)
-    const currentSideKey = state.sideSessionKey
     const draftId = newChatDraft(state)
     // New chat on the blank new chat that is already on screen keeps that
     // chat — and with it the Pi that is warming the box it is about to be
@@ -4335,8 +4416,6 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       cancelScheduledPrewarm()
       cancelScheduledSidePrewarm()
     }
-    beginViewChange()
-    drainPending()
     const thread = state.threads[draftId] ?? emptyThread(state.workspace?.path, draftMode(state.settings), true)
     const prunedThreads = pruneIdleDraftThreads(state.threads, draftId)
     const threads = enforceSessionLru(
@@ -8798,6 +8877,13 @@ function bindSet(
     // it, instead of pointing the row at whichever project the reader opened.
     const thread = base ?? emptyThread()
     const patch = typeof partial === 'function' ? partial({ ...state, ...projectThread(thread) }) : partial
+    if (!patch) return
+    let hasKey = false
+    for (const _key in patch) {
+      hasKey = true
+      break
+    }
+    if (!hasKey) return
     const next = threadFromPatch(thread, patch)
     const threads = { ...state.threads, ...(key ? { [key]: next } : {}) }
     const viewKey = viewKeyOf(state)
@@ -9604,7 +9690,7 @@ function handleEvent(
   // run before the event is projected so the status, the stop control and the
   // sidebar spinner follow the events rather than a stale settle.
   const lateActivity = liveRunActivityOf(event)
-  if (lateActivity) {
+  if (lateActivity && get().run.settled) {
     set((state) => {
       const revived = reviveSettledRun(state.run, lateActivity, Date.now(), monotonicNow())
       return revived ? { run: revived, isStreaming: true, notice: undefined } : {}
@@ -10136,6 +10222,11 @@ function handleEvent(
     case 'compaction_end':
     case 'extension_error':
     case 'client_notice': {
+      // Compaction is a reading on the run, not run activity: `run.compaction`
+      // says a manual compaction is under way while a settled idle run stays
+      // settled. `liveRunActivityOf` deliberately does not read it as proof the
+      // run is live, or compacting an old conversation would reopen a turn that
+      // had already finished.
       if (event.type === 'compaction_start') {
         const startedAt = Date.now()
         const startedMonotonicAt = monotonicNow()

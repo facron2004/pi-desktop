@@ -34,6 +34,30 @@ const MIN_TERMINAL_HEIGHT = 160
 const MAX_TERMINAL_HEIGHT_RATIO = 0.65
 const RESIZE_STEP = 16
 
+export interface TerminalGridSize {
+  cols: number
+  rows: number
+}
+
+/**
+ * The grid a PTY still has to be told about, or null when it already knows it.
+ *
+ * `previous` is what the PTY was last told — at `create`, that is the size sent
+ * with the request, not whatever the element measures when the answer lands.
+ * A resize between the two moved the screen but had no session to reach, so
+ * the answer has to send that grid once. A non-positive measurement is the
+ * panel before its first layout, which is not a size at all.
+ */
+export function nextPtySize(
+  previous: TerminalGridSize | null,
+  cols: number,
+  rows: number
+): TerminalGridSize | null {
+  if (cols <= 0 || rows <= 0) return null
+  if (previous && previous.cols === cols && previous.rows === rows) return null
+  return { cols, rows }
+}
+
 function clampHeight(value: number): number {
   const max = Math.round(window.innerHeight * MAX_TERMINAL_HEIGHT_RATIO)
   return Math.max(MIN_TERMINAL_HEIGHT, Math.min(max, Math.round(value)))
@@ -231,11 +255,11 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
   }, [completeRequest])
 
   const resizePty = useCallback((id: string | null, cols: number, rows: number) => {
-    if (!id || cols <= 0 || rows <= 0) return
-    const previous = lastSizeRef.current
-    if (previous && previous.cols === cols && previous.rows === rows) return
-    lastSizeRef.current = { cols, rows }
-    void window.pi.terminal.resize(id, cols, rows)
+    if (!id) return
+    const next = nextPtySize(lastSizeRef.current, cols, rows)
+    if (!next) return
+    lastSizeRef.current = next
+    void window.pi.terminal.resize(id, next.cols, next.rows)
   }, [])
 
   // Create the shell and the screen together. The xterm instance is created
@@ -383,6 +407,9 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
         /* the panel may no longer be laid out */
       }
       term.refresh(0, term.rows - 1)
+      // The face's real metrics moved the grid; a shell created before the
+      // font loaded is still laying its lines out for the fallback's cells.
+      resizePty(sessionRef.current, term.cols, term.rows)
     })
     let resizeFrame = 0
     // Only the window between the mount and our own `create` resolving may
@@ -438,8 +465,12 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     })
     observer.observe(container)
 
+    // The grid this create hands the PTY. A resize between the request and its
+    // answer moved the screen with no session to reach, so the PTY knows this
+    // size, not whatever the element measures by the time the answer lands.
+    const createSize: TerminalGridSize = { cols: term.cols, rows: term.rows }
     void window.pi.terminal
-      .create({ cols: term.cols, rows: term.rows, cwd, shell })
+      .create({ ...createSize, cwd, shell })
       .then((info) => {
         awaitingCreate = false
         if (!disposed) setStarting(false)
@@ -449,10 +480,13 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
         }
         const earlyExit = pendingExits.takeFor(info.id)
         sessionRef.current = earlyExit ? null : info.id
-        lastSizeRef.current = earlyExit ? null : { cols: term.cols, rows: term.rows }
+        lastSizeRef.current = earlyExit ? null : createSize
         unavailableRef.current = earlyExit !== undefined
         onLabelRef.current(info.shell)
         if (earlyExit) setExited(earlyExit.exitCode)
+        // Give the PTY the grid the reader is looking at now; the identical
+        // case is a no-op because the sizes match.
+        if (!earlyExit) resizePty(info.id, term.cols, term.rows)
         const pendingOutput = pendingOutputRef.current.get(info.id) ?? []
         pendingOutputRef.current.clear()
         for (const payload of pendingOutput) {

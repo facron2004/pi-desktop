@@ -377,3 +377,11 @@ test('an approval whose input cannot be protected refuses the call', async () =>
   assert.equal(answer?.block, true, 'the call ran on an input the approval could not protect')
   assert.match(answer?.reason ?? '', /could not be protected|did not approve/)
 })
+
+test('subagent permission extension embeds the POSIX parent-death watchdog while main does not', () => {
+  const childSource = permissionExtension('child-title', false)
+  const mainSource = permissionExtension('main-title', true)
+  assert.match(childSource, /PI_DESKTOP_WATCH_PARENT_PID/)
+  assert.match(childSource, /process\.ppid !== watchParentPid/)
+  assert.doesNotMatch(mainSource, /PI_DESKTOP_WATCH_PARENT_PID/)
+})

@@ -336,6 +336,8 @@ test('Wave 4 shared static keys and dynamic patterns translate in zh-CN', () => 
     'Double-click to reset width',
     'Could not open the picture',
     'Another project already uses this primary folder.',
+    'Another project already uses this folder.',
+    'Another window is running this task.',
     'Could not send your response',
     'Pi resolves this on its own in 1 second',
     '1 second',

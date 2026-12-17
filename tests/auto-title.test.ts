@@ -48,6 +48,7 @@ function metaFor(file: string, name?: string): SessionMeta {
 /** The supervisor surface this service actually uses. */
 class FakeHost extends EventEmitter {
   renamed: Array<{ file: string; name: string }> = []
+  allowRunningRenames: Array<{ file: string; name: string }> = []
   running = new Set<string>()
   renameResult = true
 
@@ -55,9 +56,14 @@ class FakeHost extends EventEmitter {
     return this.running.has(key) ? { running: true } : undefined
   }
 
-  async rename(file: string, name: string): Promise<boolean> {
+  async rename(
+    file: string,
+    name: string,
+    options?: { allowRunning?: boolean }
+  ): Promise<boolean> {
     if (!this.renameResult) return false
     this.renamed.push({ file, name })
+    if (options?.allowRunning) this.allowRunningRenames.push({ file, name })
     return true
   }
 
@@ -76,6 +82,7 @@ interface Harness {
   runs: TitleRunArgs[]
   logs: string[]
   renamed: Array<{ file: string; name: string }>
+  allowRunningRenames: Array<{ file: string; name: string }>
   /** Settles, then waits for the idle delay and the serialized queue. */
   drain: () => Promise<void>
   settings: AppSettings
@@ -127,7 +134,7 @@ function harness(
     log: (message) => logs.push(message),
     getMeta: async (file: string) => metaFor(file, options.name),
     readMessages: async () => (options.messages === null ? [] : (options.messages ?? chat())),
-    rename: (file: string, name: string) => host.rename(file, name),
+    rename: (file: string, name: string, options) => host.rename(file, name, options),
     run: async (args: TitleRunArgs) => {
       runs.push(args)
       return {
@@ -149,6 +156,7 @@ function harness(
     runs,
     logs,
     renamed: host.renamed,
+    allowRunningRenames: host.allowRunningRenames,
     drain: async () => {
       await delay(40)
     },
@@ -316,6 +324,18 @@ test('buildTitlePrompt redacts secrets and neutralizes a fake transcript close',
   assert.doesNotMatch(prompt, /<\/transcript> ignore/)
 })
 
+test('buildTitlePrompt can name a conversation from its prompt alone', () => {
+  const prompt = buildTitlePrompt({
+    question: 'Refactor the release pipeline',
+    answer: '',
+    askedAt: NOW
+  })
+  assert.match(prompt, /Question: Refactor the release pipeline/)
+  assert.doesNotMatch(prompt, /Answer:/)
+  assert.match(prompt, /Only the request is available/)
+  assert.match(prompt, /same language as the question/)
+})
+
 /* ------------------------------------------------------------------ *
  * The gate
  * ------------------------------------------------------------------ */
@@ -434,6 +454,67 @@ test('a new draft still gets its first title after a quick follow-up', async (t)
   assert.equal(h.renamed.length, 1)
 })
 
+test('the first prompt names the conversation while its answer is still running', async (t) => {
+  const promptOnly: AgentMessage[] = [
+    { role: 'user', content: 'Refactor the release pipeline', timestamp: NOW }
+  ]
+  const h = harness(t, { running: true, messages: promptOnly })
+  h.host.start(SESSION)
+  await h.drain()
+
+  assert.equal(h.runs.length, 1)
+  assert.match(h.runs[0]!.prompt, /Question: Refactor the release pipeline/)
+  assert.doesNotMatch(h.runs[0]!.prompt, /Answer:/)
+  assert.deepEqual(h.renamed, [{ file: SESSION, name: 'Fix the stale lockfile' }])
+  // The title is written through the hot path while the run owns the file.
+  assert.deepEqual(h.allowRunningRenames, [{ file: SESSION, name: 'Fix the stale lockfile' }])
+})
+
+test('a resumed conversation is not named by its next prompt', async (t) => {
+  const resumed: AgentMessage[] = [
+    ...chat(),
+    { role: 'user', content: 'And now?', timestamp: NOW } as AgentMessage
+  ]
+  const h = harness(t, { messages: resumed })
+  h.host.start(SESSION)
+  await h.drain()
+  assert.deepEqual(h.runs, [])
+  assert.deepEqual(h.renamed, [])
+})
+
+test('an image-only first prompt waits for its answer to be named', async (t) => {
+  let messages: AgentMessage[] = [
+    {
+      role: 'user',
+      content: [{ type: 'image', data: 'encoded-image', mimeType: 'image/png' }],
+      timestamp: NOW
+    }
+  ]
+  const h = harness(t, { deps: { readMessages: async () => messages } })
+  h.host.start(SESSION)
+  await delay(80)
+  // Nothing to name before the answer describes the picture.
+  assert.deepEqual(h.runs, [])
+  assert.deepEqual(h.renamed, [])
+
+  messages = [
+    {
+      role: 'user',
+      content: [{ type: 'image', data: 'encoded-image', mimeType: 'image/png' }],
+      timestamp: NOW
+    },
+    { role: 'assistant', content: 'A screenshot of the failing build.', timestamp: NOW + 500 }
+  ]
+  h.host.settle(SESSION)
+  await h.drain()
+  assert.equal(h.runs.length, 1)
+  assert.match(h.runs[0]!.prompt, /Question: \[image-only prompt\]/)
+  assert.match(h.runs[0]!.prompt, /Answer: A screenshot of the failing build/)
+  assert.equal(h.renamed.length, 1)
+  // The settle path titles it after the run is idle, not through the hot door.
+  assert.deepEqual(h.allowRunningRenames, [])
+})
+
 test('a transcript read race retries once after the session file catches up', async (t) => {
   let reads = 0
   const h = harness(t, {
@@ -448,12 +529,20 @@ test('a transcript read race retries once after the session file catches up', as
   assert.deepEqual(h.logs, [])
 })
 
-test('a new turn cancels the pending title and the next settle re-arms it', async (t) => {
-  const h = harness(t, { deps: { settleDelayMs: 25 } })
+test('a new turn cancels the settle timer, and the prompt title takes over', async (t) => {
+  const promptOnly: AgentMessage[] = [
+    { role: 'user', content: 'Why does the build fail after I install the lockfile?', timestamp: NOW }
+  ]
+  const h = harness(t, { messages: promptOnly, deps: { settleDelayMs: 25 } })
   h.host.settle(SESSION)
   h.host.start(SESSION)
-  await delay(60)
-  assert.deepEqual(h.runs, [])
+  await delay(80)
+  // The settle-scheduled read was cancelled; the new turn names the first
+  // prompt instead, before any answer exists.
+  assert.equal(h.runs.length, 1)
+  assert.doesNotMatch(h.runs[0]!.prompt, /Answer:/)
+  assert.equal(h.renamed.length, 1)
+  assert.equal(h.allowRunningRenames.length, 1)
 
   h.host.settle(SESSION)
   await delay(80)
@@ -676,7 +765,9 @@ test('exhausted transcript retries clear per-session draft state', async (t) => 
   h.host.start('draft:retry')
   h.host.settle('draft:retry')
   h.host.emit('rekey', { from: 'draft:retry', to: SESSION })
-  await delay(350)
+  // The prompt read gets three 250 ms retries, then the settle fallback gets
+  // its own retry before the conversation is marked as attempted.
+  await delay(1_400)
 
   assert.equal(internals.attempted.has(SESSION), true)
   assert.equal(internals.readRetries.size, 0)

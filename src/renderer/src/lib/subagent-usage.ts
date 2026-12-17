@@ -1,3 +1,4 @@
+import { unknownCacheInput } from '../../../shared/cache-usage'
 import type { ThreadItem } from './thread'
 import { subagentCallOf, type SubagentCall } from './subagents'
 
@@ -20,6 +21,7 @@ export interface SubagentUsage {
   tokens: number
   input: number
   output: number
+  unknownCacheInput?: number
   cacheRead: number
   cacheWrite: number
   /** Sum of the costs tasks reported, or undefined when none reported one. */
@@ -42,6 +44,8 @@ export function accumulateSubagentCall(usage: SubagentUsage, call: SubagentCall)
     usage.tasks += 1
     usage.tokens += task.tokens ?? 0
     if (task.tokenUsage) {
+      const unknown = unknownCacheInput(task.model, task.tokenUsage)
+      if (unknown) usage.unknownCacheInput = (usage.unknownCacheInput ?? 0) + unknown
       usage.input += task.tokenUsage.input
       usage.output += task.tokenUsage.output
       usage.cacheRead += task.tokenUsage.cacheRead

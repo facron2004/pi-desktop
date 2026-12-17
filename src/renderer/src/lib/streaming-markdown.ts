@@ -458,18 +458,18 @@ export type StreamingTailFastPath =
  * indented code block. Anything else, including a mermaid fence, stays on the
  * Markdown path.
  */
-export function streamingTailFastPath(tail: string): StreamingTailFastPath {
+export function streamingTailFastPath(tail: string, key?: string): StreamingTailFastPath {
   if (!tail) return { kind: 'markdown' }
   if (tail.length >= OPEN_FENCE_FAST_PATH_CHARS) {
-    const fence = parseOpenFenceTail(tail)
+    const fence = parseOpenFenceTail(tail, key)
     const language = fence?.language?.toLowerCase()
     if (fence && language !== 'mermaid' && language !== 'mmd') {
       return { kind: 'fence', language: fence.language, code: fence.code }
     }
   }
-  const table = parseOpenTableTail(tail)
+  const table = parseOpenTableTail(tail, key)
   if (table) return { kind: 'table', table }
-  const indented = indentedTailPage(tail)
+  const indented = indentedTailPage(tail, key)
   if (indented) return { kind: 'indented', code: indented.code, hiddenLines: indented.hiddenLines }
   return { kind: 'markdown' }
 }
@@ -498,13 +498,14 @@ function stripFenceIndent(text: string, indent: number): string {
 /**
  * What a tail that only grows lets this module keep, instead of re-reading it.
  *
- * One entry per shape, and each is valid only for the exact tail it was built
- * from: a caller that hands over a different string of the same length gets a
- * fresh parse, because a prefix/suffix guard cannot see the middle. The
- * checks are the cheap half of "is this the same document plus an append".
+ * One entry per tail (see {@link TAIL_CACHE_KEYS}), and each is valid only for
+ * the exact tail it was built from: a caller that hands over a different string
+ * of the same length gets a fresh parse, because a prefix/suffix guard cannot
+ * see the middle. The checks are the cheap half of "is this the same document
+ * plus an append".
  */
 interface OpenFenceCache {
-  tail: string
+  fingerprint: TailFingerprint
   language?: string
   contentStart: number
   markerChar: string
@@ -512,35 +513,157 @@ interface OpenFenceCache {
   indent: number
 }
 
-let openFenceCache: OpenFenceCache | null = null
+/**
+ * How many live tails keep a parse between frames.
+ *
+ * These caches used to be a single entry per shape for the whole process, so a
+ * second live tail cleared the first one's parse on every call and neither ever
+ * extended — each frame re-read the whole growing block. The key is the tail's
+ * identity (`StreamingText` passes its `revealKey`); the bound keeps a long
+ * transcript of live blocks from growing the cache without limit. An entry
+ * keeps a bounded fingerprint of its tail (see {@link TailFingerprint}) rather
+ * than the string itself, so eight entries hold samples, not eight blocks;
+ * `releaseTailCache` drops a block's slot once it settles.
+ */
+const TAIL_CACHE_KEYS = 8
+/** A caller with no key shares one slot, which is all a single-tail surface needs. */
+const DEFAULT_TAIL_KEY = ''
+
+/** Remember an entry and keep the map bounded, oldest first. */
+function rememberTail<V>(caches: Map<string, V>, slot: string, value: V): V {
+  caches.delete(slot)
+  caches.set(slot, value)
+  while (caches.size > TAIL_CACHE_KEYS) {
+    const oldest = caches.keys().next().value
+    if (oldest === undefined) break
+    caches.delete(oldest)
+  }
+  return value
+}
+
+const openFenceCaches = new Map<string, OpenFenceCache>()
 
 /**
- * Whether `next` is `previous` plus an append.
+ * Bounded samples of a tail, enough to tell an append from a replacement.
  *
- * The head, a middle sample and the tail are compared instead of the whole
- * string: an append keeps every earlier character, so all three must match,
- * and the middle is what a caller replacing text in place would have to keep
- * unchanged by coincidence. It is a filter, not a proof — the equal-length
- * case is settled by comparing the strings.
+ * The samples are what makes a cache entry's memory constant. An entry used to
+ * keep its whole tail string, so eight settled tables, logs or diff blocks
+ * pinned their full text after the conversation was closed — the entry count
+ * was bounded but an entry was not. The head, a middle window and the end are
+ * the same comparison "is this the previous tail plus an append" always made;
+ * `lastLineHead` is what lets a closing fence completed across a delta
+ * boundary be tested without the previous string, and it lives here because
+ * the previous string is exactly what is no longer kept.
  */
-function continuesAfter(previous: string, next: string, head: number, tail: number): boolean {
+interface TailFingerprint {
+  /** Length of the tail the samples were taken from. */
+  length: number
+  /** First `FINGERPRINT_HEAD` characters. */
+  head: string
+  /** Up to `FINGERPRINT_MIDDLE` characters from the middle of the tail. */
+  middle: string
+  /** Last up to `FINGERPRINT_END` characters. */
+  end: string
+  /** Whether the tail ended with a newline. */
+  endsWithNewline: boolean
+  /** Offset of the last line's first character. */
+  lastLineStart: number
+  /** Up to `FINGERPRINT_LAST_LINE` first characters of the last line. */
+  lastLineHead: string
+  /** Whether the last line is longer than its stored head. */
+  lastLineLong: boolean
+}
+
+const FINGERPRINT_HEAD = 24
+const FINGERPRINT_MIDDLE = 24
+const FINGERPRINT_END = 64
+const FINGERPRINT_LAST_LINE = 64
+
+function fingerprintOf(tail: string): TailFingerprint {
+  const middleStart = tail.length >> 1
+  const lastLineStart = tail.lastIndexOf('\n') + 1
+  return {
+    length: tail.length,
+    head: tail.slice(0, FINGERPRINT_HEAD),
+    middle: tail.slice(middleStart, middleStart + FINGERPRINT_MIDDLE),
+    end: tail.slice(Math.max(0, tail.length - FINGERPRINT_END)),
+    endsWithNewline: tail.endsWith('\n'),
+    lastLineStart,
+    lastLineHead: tail.slice(lastLineStart, lastLineStart + FINGERPRINT_LAST_LINE),
+    lastLineLong: tail.length - lastLineStart > FINGERPRINT_LAST_LINE
+  }
+}
+
+/**
+ * The fingerprint of an appended tail, without reading the whole block again.
+ *
+ * `fingerprintOf` finds the last line with `lastIndexOf`, which walks to the
+ * start of that line — on a streamed minified file or a long log line that is
+ * the whole block, on every frame. An append only adds `delta`, so the last
+ * newline is the last one in the delta (or the line stays where it was) and
+ * only the growing samples are sliced again.
+ */
+function fingerprintAfter(previous: TailFingerprint, tail: string): TailFingerprint {
+  const delta = tail.slice(previous.length)
+  const newline = delta.lastIndexOf('\n')
+  const lastLineStart = newline === -1 ? previous.lastLineStart : previous.length + newline + 1
+  const middleStart = tail.length >> 1
+  return {
+    length: tail.length,
+    head:
+      previous.head.length >= FINGERPRINT_HEAD ? previous.head : tail.slice(0, FINGERPRINT_HEAD),
+    middle: tail.slice(middleStart, middleStart + FINGERPRINT_MIDDLE),
+    end: tail.slice(Math.max(0, tail.length - FINGERPRINT_END)),
+    endsWithNewline: delta.endsWith('\n'),
+    lastLineStart,
+    lastLineHead:
+      newline === -1 && previous.lastLineHead.length >= FINGERPRINT_LAST_LINE
+        ? previous.lastLineHead
+        : tail.slice(lastLineStart, lastLineStart + FINGERPRINT_LAST_LINE),
+    lastLineLong: tail.length - lastLineStart > FINGERPRINT_LAST_LINE
+  }
+}
+
+/**
+ * Whether `next` is the fingerprinted tail plus an append.
+ *
+ * An append keeps every earlier character, so the head, a middle sample and
+ * the end must all match. It is a filter, not a proof — which is why a tail
+ * whose length is not larger than the cached one is parsed fresh instead of
+ * being served from the cache.
+ */
+function continuesAfter(previous: TailFingerprint, next: string, head: number, tail: number): boolean {
   if (next.length < previous.length || previous.length < 4) return false
-  const headChars = Math.min(head, previous.length)
-  if (next.slice(0, headChars) !== previous.slice(0, headChars)) return false
-  const anchor = Math.min(tail, previous.length)
-  if (next.slice(previous.length - anchor, previous.length) !== previous.slice(previous.length - anchor)) {
+  const headChars = Math.min(head, previous.head.length)
+  if (next.slice(0, headChars) !== previous.head.slice(0, headChars)) return false
+  const anchor = Math.min(tail, previous.end.length)
+  if (
+    next.slice(previous.length - anchor, previous.length) !==
+    previous.end.slice(previous.end.length - anchor)
+  ) {
     return false
   }
   const middle = previous.length >> 1
-  const window = Math.min(24, previous.length - middle)
-  return next.slice(middle, middle + window) === previous.slice(middle, middle + window)
+  return next.slice(middle, middle + previous.middle.length) === previous.middle
 }
 
-function fenceContinues(previous: string, next: string): boolean {
+function fenceContinues(previous: TailFingerprint, next: string): boolean {
   return continuesAfter(previous, next, 8, 32)
 }
 
-function isClosingFenceLine(line: string, markerChar: string, markerLength: number): boolean {
+/**
+ * Whether `line` can close the fence. `openEnded` says the stored line is only
+ * its beginning (the rest was longer than the fingerprint keeps): then a run of
+ * markers is enough to call it a possible close, and the fresh parse — which
+ * reads the whole tail — decides. Guessing "closed" costs one full parse;
+ * guessing "open" would draw the closing fence as code.
+ */
+function isClosingFencePrefix(
+  line: string,
+  markerChar: string,
+  markerLength: number,
+  openEnded: boolean
+): boolean {
   let index = 0
   while (index < line.length && index < 3 && line.charCodeAt(index) === 32) index += 1
   if (line[index] !== markerChar) return false
@@ -550,6 +673,7 @@ function isClosingFenceLine(line: string, markerChar: string, markerLength: numb
     index += 1
   }
   if (marks < markerLength) return false
+  if (openEnded) return true
   for (; index < line.length; index += 1) {
     const code = line.charCodeAt(index)
     if (code !== 32 && code !== 9) return false
@@ -557,15 +681,30 @@ function isClosingFenceLine(line: string, markerChar: string, markerLength: numb
   return true
 }
 
+function isClosingFenceLine(line: string, markerChar: string, markerLength: number): boolean {
+  return isClosingFencePrefix(line, markerChar, markerLength, false)
+}
+
+/**
+ * Whether the appended text closes the fence.
+ *
+ * When the cached tail did not end on a newline, the delta's first characters
+ * finish the line it left open: a closing fence split by the provider — '``'
+ * and then '`\n' — completes there and must be seen, or its line and the prose
+ * after it become code. Only the delta's later lines are complete on their own.
+ */
 function deltaClosesFence(
+  previous: TailFingerprint,
   delta: string,
   markerChar: string,
-  markerLength: number,
-  atLineStart: boolean
+  markerLength: number
 ): boolean {
   let index = 0
-  if (!atLineStart) {
+  if (!previous.endsWithNewline) {
     const newline = delta.indexOf('\n')
+    const firstEnd = newline === -1 ? delta.length : newline
+    const completed = previous.lastLineHead + delta.slice(0, firstEnd)
+    if (isClosingFencePrefix(completed, markerChar, markerLength, previous.lastLineLong)) return true
     if (newline === -1) return false
     index = newline + 1
   }
@@ -609,7 +748,7 @@ function parseOpenFenceTailFresh(tail: string): OpenFenceCache | null {
 
   const indent = openerLine.length - openerLine.trimStart().length
   return {
-    tail,
+    fingerprint: fingerprintOf(tail),
     language: info ? info.split(/[ \t]+/)[0] : undefined,
     contentStart: openerEnd + 1,
     markerChar: marker[0],
@@ -647,20 +786,23 @@ function fenceCode(tail: string, cached: OpenFenceCache): OpenFenceTail {
  * a fence that follows other text, or an opener whose own line is still
  * arriving.
  */
-export function parseOpenFenceTail(tail: string): OpenFenceTail | null {
-  const cached = openFenceCache
-  if (cached && tail === cached.tail) return fenceCode(tail, cached)
-  if (cached && tail.length > cached.tail.length && fenceContinues(cached.tail, tail)) {
-    const atLineStart = cached.tail.endsWith('\n')
-    const delta = tail.slice(cached.tail.length)
-    if (!deltaClosesFence(delta, cached.markerChar, cached.markerLength, atLineStart)) {
-      openFenceCache = { ...cached, tail }
-      return fenceCode(tail, cached)
+export function parseOpenFenceTail(tail: string, key?: string): OpenFenceTail | null {
+  const slot = key ?? DEFAULT_TAIL_KEY
+  const cached = openFenceCaches.get(slot)
+  if (cached && tail.length > cached.fingerprint.length && fenceContinues(cached.fingerprint, tail)) {
+    const delta = tail.slice(cached.fingerprint.length)
+    if (!deltaClosesFence(cached.fingerprint, delta, cached.markerChar, cached.markerLength)) {
+      const extended = { ...cached, fingerprint: fingerprintAfter(cached.fingerprint, tail) }
+      return fenceCode(tail, rememberTail(openFenceCaches, slot, extended))
     }
   }
   const parsed = parseOpenFenceTailFresh(tail)
-  openFenceCache = parsed
-  return parsed ? fenceCode(tail, parsed) : null
+  if (!parsed) {
+    openFenceCaches.delete(slot)
+    return null
+  }
+  rememberTail(openFenceCaches, slot, parsed)
+  return fenceCode(tail, parsed)
 }
 
 const TABLE_SEPARATOR = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/
@@ -693,11 +835,13 @@ function tableAlign(cell: string): 'left' | 'center' | 'right' {
  * Characters a cell would not read as literal text.
  *
  * The fast path draws cells as text, so a tail that Markdown would emphasise,
- * link, strike, code, document as HTML or decode as an entity stays on the
- * Markdown path: the reader would otherwise watch `**bold**` turn into bold the
- * moment the table's block ended.
+ * link, strike, code, document as HTML, decode as an entity, autolink or
+ * unescape stays on the Markdown path: the reader would otherwise watch
+ * `**bold**`, `www.example.com` or `2\\.0` change shape the moment the table's
+ * block ended. A backslash before any ASCII punctuation is an escape (the GFM
+ * autolink literals are the other half), so both are refused.
  */
-const TABLE_INLINE_MARKUP = /[`*_[\]<>~&]|\\\||https?:\/\//
+const TABLE_INLINE_MARKUP = /[`*_[\]<>~&]|\\[!-/:-@[-`{-~]|\bwww\.|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|https?:\/\//
 
 /** A line that opens a different block, so it cannot be a table's live row. */
 const TABLE_BLOCK_START = /^(?:#{1,6}\s|[-+*]\s|>\s?|~{3}|`{3}|\d{1,9}[.)]\s|<|(?:[-*_][ \t]*){3,}$)/
@@ -755,8 +899,13 @@ function parseOpenTableTailFresh(tail: string): OpenTableTail | null {
   }
 }
 
-/** The last table this process parsed, so a growing tail does not re-split its finished rows. */
-let tableParseCache: { tail: string; table: OpenTableTail } | null = null
+/**
+ * The open table each tail last parsed, so a growing tail does not re-split its
+ * finished rows. The rows are the parse the fast path draws — what the tail
+ * string itself no longer is: an entry keeps a fingerprint of its tail, not a
+ * second copy of the document.
+ */
+const tableTailCaches = new Map<string, { fingerprint: TailFingerprint; table: OpenTableTail }>()
 
 function tableLinesFrom(
   text: string,
@@ -786,29 +935,36 @@ function tableLinesFrom(
   return { rows: next, live: null }
 }
 
-function extendOpenTable(previousTail: string, previous: OpenTableTail, tail: string): OpenTableTail | null {
-  const delta = tail.slice(previousTail.length)
-  const width = previous.header.length
-  if (!previousTail.endsWith('\n')) {
-    const lineStart = previousTail.lastIndexOf('\n') + 1
-    const liveLine = tail.slice(lineStart)
+function extendOpenTable(previous: TailFingerprint, table: OpenTableTail, tail: string): OpenTableTail | null {
+  const width = table.header.length
+  if (!previous.endsWithNewline) {
+    const liveLine = tail.slice(previous.lastLineStart)
     const newline = liveLine.indexOf('\n')
     if (newline === -1) {
-      return { ...previous, live: fitTableRow(splitTableRow(liveLine), width) }
+      // The cell being typed is literal text, not Markdown: emphasis, a link,
+      // an entity, an autolink or an escape is the settled parse's to read, and
+      // the fresh parse refuses it — the incremental path must refuse it the
+      // same way, or a streamed table shows asterisks that turn into bold the
+      // moment the block ends.
+      if (TABLE_INLINE_MARKUP.test(liveLine)) return null
+      return { ...table, live: fitTableRow(splitTableRow(liveLine), width) }
     }
     const finished = liveLine.slice(0, newline)
     if (finished.trim() === '' || !finished.includes('|')) return null
+    // The line that just completed is a row now, and the same refusal applies
+    // to it as to the live one.
+    if (TABLE_INLINE_MARKUP.test(finished)) return null
     const rest = tableLinesFrom(
       liveLine.slice(newline + 1),
-      [...previous.rows, fitTableRow(splitTableRow(finished), width)],
+      [...table.rows, fitTableRow(splitTableRow(finished), width)],
       width
     )
     if (!rest) return null
-    return { header: previous.header, aligns: previous.aligns, rows: rest.rows, live: rest.live }
+    return { header: table.header, aligns: table.aligns, rows: rest.rows, live: rest.live }
   }
-  const rest = tableLinesFrom(delta, previous.rows, width)
+  const rest = tableLinesFrom(tail.slice(previous.length), table.rows, width)
   if (!rest) return null
-  return { header: previous.header, aligns: previous.aligns, rows: rest.rows, live: rest.live }
+  return { header: table.header, aligns: table.aligns, rows: rest.rows, live: rest.live }
 }
 
 /**
@@ -818,23 +974,34 @@ function extendOpenTable(previousTail: string, previous: OpenTableTail, tail: st
  * the line being typed, not the rows above it. A different string (or one that
  * appends markup the fast path cannot draw) is parsed again from the start.
  */
-export function parseOpenTableTail(tail: string): OpenTableTail | null {
-  const cached = tableParseCache
-  if (cached && tail === cached.tail) return cached.table
-  if (cached && tail.length > cached.tail.length && continuesAfter(cached.tail, tail, 24, 64)) {
-    const extended = extendOpenTable(cached.tail, cached.table, tail)
+export function parseOpenTableTail(tail: string, key?: string): OpenTableTail | null {
+  const slot = key ?? DEFAULT_TAIL_KEY
+  const cached = tableTailCaches.get(slot)
+  if (
+    cached &&
+    tail.length > cached.fingerprint.length &&
+    continuesAfter(cached.fingerprint, tail, 24, 64)
+  ) {
+    const extended = extendOpenTable(cached.fingerprint, cached.table, tail)
     if (extended) {
-      tableParseCache = { tail, table: extended }
+      rememberTail(tableTailCaches, slot, {
+        fingerprint: fingerprintAfter(cached.fingerprint, tail),
+        table: extended
+      })
       return extended
     }
   }
   const parsed = parseOpenTableTailFresh(tail)
-  tableParseCache = parsed ? { tail, table: parsed } : null
+  if (!parsed) {
+    tableTailCaches.delete(slot)
+    return null
+  }
+  rememberTail(tableTailCaches, slot, { fingerprint: fingerprintOf(tail), table: parsed })
   return parsed
 }
 
 /** An append, checked the same way the fence's cache checks one. */
-function continuesIndented(previous: string, next: string): boolean {
+function continuesIndented(previous: TailFingerprint, next: string): boolean {
   if (previous.length < MIN_SPLIT_CHARS) return false
   return continuesAfter(previous, next, 16, 48)
 }
@@ -909,7 +1076,11 @@ function indentedLineCount(tail: string): number {
  * only the appended piece is checked and the page is sliced from the end.
  */
 const INDENTED_PAGE_LINES = 120
-let indentedPageCache: { tail: string; lines: number; code: string; hiddenLines: number } | null = null
+/** The indented page each tail last drew, so its hidden-line count is kept while it grows. */
+const indentedTailCaches = new Map<
+  string,
+  { fingerprint: TailFingerprint; lines: number; code: string; hiddenLines: number }
+>()
 
 function indentedPageFrom(tail: string, lines: number): { code: string; hiddenLines: number } | null {
   const hiddenLines = Math.max(0, lines - INDENTED_PAGE_LINES)
@@ -922,36 +1093,116 @@ function indentedPageFrom(tail: string, lines: number): { code: string; hiddenLi
   }
 }
 
-export function indentedTailPage(tail: string): { code: string; hiddenLines: number } | null {
+export function indentedTailPage(tail: string, key?: string): { code: string; hiddenLines: number } | null {
   if (!tail || tail.length < MIN_SPLIT_CHARS) return null
-  const cached = indentedPageCache
-  if (cached && tail === cached.tail) return { code: cached.code, hiddenLines: cached.hiddenLines }
-  if (cached && tail.length > cached.tail.length && continuesIndented(cached.tail, tail)) {
-    const atLineStart = cached.tail.endsWith('\n')
-    const delta = tail.slice(cached.tail.length)
+  const slot = key ?? DEFAULT_TAIL_KEY
+  const cached = indentedTailCaches.get(slot)
+  if (
+    cached &&
+    tail.length > cached.fingerprint.length &&
+    continuesIndented(cached.fingerprint, tail)
+  ) {
+    const atLineStart = cached.fingerprint.endsWithNewline
+    const delta = tail.slice(cached.fingerprint.length)
     const extra = stripIndentedDelta(delta, atLineStart)
     if (extra !== null) {
       const lines = lineCountAfterAppend(atLineStart, cached.lines, delta)
+      const fingerprint = fingerprintAfter(cached.fingerprint, tail)
       if (!atLineStart && !delta.includes('\n')) {
         const code = cached.code + extra
         const hiddenLines = cached.hiddenLines
-        indentedPageCache = { tail, lines, code, hiddenLines }
+        rememberTail(indentedTailCaches, slot, { fingerprint, lines, code, hiddenLines })
         return { code, hiddenLines }
       }
       const page = indentedPageFrom(tail, lines)
       if (page) {
-        indentedPageCache = { tail, lines, code: page.code, hiddenLines: page.hiddenLines }
+        rememberTail(indentedTailCaches, slot, {
+          fingerprint,
+          lines,
+          code: page.code,
+          hiddenLines: page.hiddenLines
+        })
         return page
       }
     }
   }
-  indentedPageCache = null
+  indentedTailCaches.delete(slot)
   const lines = indentedLineCount(tail)
   if (!lines) return null
   const page = indentedPageFrom(tail, lines)
   if (!page) return null
-  indentedPageCache = { tail, lines, code: page.code, hiddenLines: page.hiddenLines }
+  rememberTail(indentedTailCaches, slot, {
+    fingerprint: fingerprintOf(tail),
+    lines,
+    code: page.code,
+    hiddenLines: page.hiddenLines
+  })
   return page
+}
+
+/**
+ * Drop the live-tail parses kept for one block.
+ *
+ * An entry is only useful while its tail is still growing; a component that
+ * knows the block has settled (or unmounted) can release its slot here instead
+ * of waiting for eight newer tails of the same shape to evict it. With no key,
+ * the shared slot a caller without one uses is released.
+ */
+export function releaseTailCache(key?: string): void {
+  const slot = key ?? DEFAULT_TAIL_KEY
+  openFenceCaches.delete(slot)
+  tableTailCaches.delete(slot)
+  indentedTailCaches.delete(slot)
+}
+
+/** Drop every live-tail parse, for a fresh measurement or a conversation reset. */
+export function clearTailCaches(): void {
+  openFenceCaches.clear()
+  tableTailCaches.clear()
+  indentedTailCaches.clear()
+}
+
+export interface StreamingTailCacheStats {
+  /** Entries held across the fence, table and indented caches. */
+  slots: number
+  /** Characters of the bounded continuation samples and a fence's language label, never a whole tail. */
+  sampleChars: number
+  /** Characters of parsed table cells kept for the rows already finished. */
+  tableChars: number
+  /** Characters of the indented last page kept for the block still being written. */
+  pageChars: number
+}
+
+function fingerprintChars(fingerprint: TailFingerprint): number {
+  return (
+    fingerprint.head.length +
+    fingerprint.middle.length +
+    fingerprint.end.length +
+    fingerprint.lastLineHead.length
+  )
+}
+
+/** What the live-tail caches retain, so a gate can hold them to samples, not blocks. */
+export function getStreamingTailCacheStats(): StreamingTailCacheStats {
+  let sampleChars = 0
+  for (const entry of openFenceCaches.values()) {
+    sampleChars += fingerprintChars(entry.fingerprint) + (entry.language?.length ?? 0)
+  }
+  for (const entry of indentedTailCaches.values()) sampleChars += fingerprintChars(entry.fingerprint)
+  let tableChars = 0
+  for (const entry of tableTailCaches.values()) {
+    sampleChars += fingerprintChars(entry.fingerprint)
+    for (const cell of entry.table.header) tableChars += cell.length
+    for (const row of entry.table.rows) for (const cell of row) tableChars += cell.length
+  }
+  let pageChars = 0
+  for (const entry of indentedTailCaches.values()) pageChars += entry.code.length
+  return {
+    slots: openFenceCaches.size + tableTailCaches.size + indentedTailCaches.size,
+    sampleChars,
+    tableChars,
+    pageChars
+  }
 }
 
 const SETTLED_SPLIT_CACHE_LIMIT = 64

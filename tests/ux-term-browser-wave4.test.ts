@@ -106,6 +106,52 @@ test('TerminalPanel syncs presets/tone/fontScale, registers URL link provider, a
 })
 
 /* ------------------------------------------------------------------ *
+ * Tool panel under Settings: concealed, not unmounted
+ * ------------------------------------------------------------------ */
+
+test('Settings conceals the tools panel instead of unmounting it, so a terminal is not killed and the browser survives', () => {
+  const appSource = read('src/renderer/src/App.tsx')
+  const toolPanel = read('src/renderer/src/components/ToolPanel.tsx')
+  const terminal = read('src/renderer/src/components/TerminalPanel.tsx')
+
+  // The panel used to be unmounted for the settings page
+  // (`panelMounted && deskPage !== 'settings' ?`), which tore down everything
+  // its live pages hold: TerminalPanel's effect cleanup kills the PTY, the
+  // browser's guest is destroyed and the side chat loses its state. It now
+  // stays mounted for the whole app run and Settings only conceals it — the
+  // settings screen already spans every grid track, so nothing is drawn beside
+  // it either way.
+  assert.doesNotMatch(
+    appSource,
+    /panelMounted && deskPage !== 'settings' \?/,
+    'the panel is still unmounted for the settings page'
+  )
+  assert.match(appSource, /\{panelMounted \? \(\s*<>/, 'the panel is not rendered for the whole app run')
+  assert.match(
+    appSource,
+    /concealed=\{panelConcealed \|\| deskPage === 'settings'\}/,
+    'the settings page does not conceal the panel it covers'
+  )
+  // A desk page still folds the panel the way every other one does, and the
+  // overlay scrim is never painted over the settings page in the exit window.
+  assert.match(appSource, /if \(deskPage\) setChangesOpen\(false\)/)
+  assert.match(appSource, /inspectorOverlay && !panelConcealed && deskPage !== 'settings'/)
+
+  // Concealed means hidden and inert, not unmounted: the tabs and the pages
+  // they hold (the terminal above all) keep running while the column is folded.
+  assert.match(toolPanel, /hidden=\{concealed\}/)
+  assert.match(toolPanel, /inert=\{concealed \|\| undefined\}/)
+
+  // The PTY is killed from the effect's cleanup — the only place — so keeping
+  // the panel mounted is exactly what keeps a shell and its output alive
+  // across a visit to Settings and back.
+  assert.match(
+    terminal,
+    /const id = sessionRef\.current\s*sessionRef\.current = null\s*lastSizeRef\.current = null\s*if \(id\) void window\.pi\.terminal\.kill\(id\)/
+  )
+})
+
+/* ------------------------------------------------------------------ *
  * BrowserView: URL resolution, zoom math, retry, Escape, Stop, hint
  * ------------------------------------------------------------------ */
 

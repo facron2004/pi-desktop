@@ -31,6 +31,23 @@ function assistant(id: string, output: number, input = 100, cacheRead = 100): As
   }
 }
 
+test('Magpie Doubao missing cache counts are not measured misses', () => {
+  const missing = { ...assistant('doubao', 10, 900, 0), model: 'doubao-work/minimax-m4' }
+  const only = sessionMetrics([missing], undefined, {})
+  assert.equal(only.cacheHitPercent, null)
+  assert.equal(only.unknownCacheInput, 900)
+  assert.equal(only.totalTokens, 910)
+  const mixed = [missing, assistant('known', 10)]
+  assert.equal(sessionMetrics(mixed, undefined, {}).cacheHitPercent, 50)
+  const live = stats({ tokens: { input: 1000, cacheRead: 100, cacheWrite: 0, output: 20, total: 1120 } })
+  assert.equal(sessionMetrics(mixed, live, {}).cacheHitPercent, 50)
+  const zero = { ...missing, usage: { ...missing.usage!, cacheUnknown: false } }
+  assert.equal(sessionMetrics([zero], undefined, {}).cacheHitPercent, 0)
+  assert.equal(sessionMetrics([assistant('other', 10, 900, 0)], undefined, {}).cacheHitPercent, 0)
+  const reported = { ...assistant('reported', 10), model: 'magpie/doubao-work/glm-5.4' }
+  assert.equal(sessionMetrics([reported], undefined, {}).cacheHitPercent, 50)
+})
+
 function stats(overrides: Partial<SessionStats> = {}): SessionStats {
   return {
     userMessages: 1,

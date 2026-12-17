@@ -385,6 +385,41 @@ export function visibleLiveTasks(records: readonly TaskRecord[], now: number): T
   return records.filter((record) => record.state === 'running' && record.visibleAt <= now)
 }
 
+/** How long a finished background task keeps its row before leaving the rail. */
+export const TASK_LINGER_MS = 30_000
+
+/**
+ * The rows the task rail shows at `now`.
+ *
+ * The rail is the original glance over this conversation's agent shell work: a
+ * live command appears after the two-second grace, and a finished one stays for
+ * the linger only when it outlived the grace while it ran. Inline `!` commands
+ * and other conversations belong to the registry and the Commands page, not
+ * the rail.
+ */
+export function backgroundTasksAt(records: readonly TaskRecord[], now: number): TaskRecord[] {
+  const rows: TaskRecord[] = []
+  for (const record of records) {
+    if (record.source !== 'agent') continue
+    if (record.state === 'running') {
+      if (record.visibleAt <= now) rows.push(record)
+      continue
+    }
+    if (!record.qualified || record.finishedAt === undefined) continue
+    if (now < record.finishedAt + TASK_LINGER_MS) rows.push(record)
+  }
+  return rows
+}
+
+/** Whether the rail still has a clock to tick: live work or a lingering row. */
+export function backgroundTasksTicking(records: readonly TaskRecord[], now: number): boolean {
+  return records.some((record) => {
+    if (record.source !== 'agent') return false
+    if (record.state === 'running') return true
+    return record.qualified && record.finishedAt !== undefined && record.finishedAt + TASK_LINGER_MS > now
+  })
+}
+
 /**
  * One command by its target, from the thread it belongs to.
  *

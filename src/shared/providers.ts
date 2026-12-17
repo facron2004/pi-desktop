@@ -1,8 +1,12 @@
-export type ProviderApi =
-  | 'openai-completions'
-  | 'openai-responses'
-  | 'anthropic-messages'
-  | 'google-generative-ai'
+/** The API formats this app can create a provider for. Pi's catalog lists more; those stay Pi-managed. */
+export const PROVIDER_APIS = [
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai'
+] as const
+
+export type ProviderApi = (typeof PROVIDER_APIS)[number]
 
 export type ParameterSource = 'upstream' | 'catalog' | 'saved' | 'manual'
 export type ModelParameter = 'name' | 'contextWindow' | 'maxTokens' | 'reasoning' | 'input' | 'output' | 'tools' | 'cost'
@@ -59,6 +63,16 @@ export interface SaveProviderInput extends ProviderConnection {
   revision?: string
   models: ProviderModel[]
   selectedModel: string
+}
+
+/** One endpoint Pi's bundled provider catalog knows, offered as a starting point for a new provider. */
+export interface ProviderPreset {
+  /** Pi's provider id, e.g. `deepseek`. */
+  id: string
+  /** Pi's name for the provider, e.g. `DeepSeek`. */
+  name: string
+  api: ProviderApi
+  baseUrl: string
 }
 
 export interface ProviderProbeResult {

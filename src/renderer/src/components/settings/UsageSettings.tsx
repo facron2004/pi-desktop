@@ -192,7 +192,8 @@ export function UsageSettings() {
   const activeRequests = activeMsgs
   const activeCacheRead = activeTokens?.cacheRead ?? 0
   const activeCacheHitRate =
-    usageCacheHitPercent(activeTokens?.cacheRead, activeTokens?.input) ?? 0
+    usageCacheHitPercent(activeTokens?.cacheRead, activeTokens?.input, activeTokens?.cacheWrite, activeTokens?.unknownCacheInput)
+  const cacheMissing = activeCacheHitRate === null && Boolean(activeTokens?.unknownCacheInput)
 
   const heatmap = useMemo(() => {
     const locale = settings.language === 'zh-CN' ? 'zh-CN' : 'en'
@@ -287,18 +288,18 @@ export function UsageSettings() {
     {
       key: 'hit-rate',
       label: t('Cache hit rate'),
-      value: `${activeCacheHitRate.toFixed(1)}%`,
-      hint: t('Cache hits divided by all prompt tokens, cached and new.')
+      value: activeCacheHitRate === null ? (cacheMissing ? t('Unknown') : '—') : `${activeCacheHitRate.toFixed(1)}%`,
+      hint: t('Cache reads divided by prompt tokens with reported cache usage. Requests without cache data are excluded.')
     },
-    { key: 'input', label: t('New input'), value: formatUsageTokens(activeTokens?.input) },
+    { key: 'input', label: activeTokens?.unknownCacheInput ? t('Input tokens') : t('New input'), value: formatUsageTokens(activeTokens?.input) },
     { key: 'output', label: t('Output'), value: formatUsageTokens(activeTokens?.output) },
     {
       key: 'cache-write',
       label: t('Cache write'),
-      value: formatUsageTokens(activeTokens?.cacheWrite),
+      value: cacheMissing ? t('Unknown') : formatUsageTokens(activeTokens?.cacheWrite),
       hint: t('Tokens written into the prompt cache.')
     },
-    { key: 'cache-hit', label: t('Cache hit'), value: formatUsageTokens(activeCacheRead) }
+    { key: 'cache-hit', label: t('Cache hit'), value: cacheMissing ? t('Unknown') : formatUsageTokens(activeCacheRead) }
   ]
 
   const models = usageStats?.byModel ?? []
@@ -382,7 +383,7 @@ export function UsageSettings() {
                 >
                   {heatmap.cells.map(({ date, day, week, weekday, level }) => {
                     const dateLabel = heatmap.fullDateFormatter.format(date)
-                    const description = `${dateLabel} · ${t('Total tokens')}: ${formatNumber(day.totalTokens, heatmap.locale)} · ${t('Cache hit rate')}: ${usageDayHitRate(day.cacheRead, day.input)}`
+                    const description = `${dateLabel} · ${t('Total tokens')}: ${formatNumber(day.totalTokens, heatmap.locale)} · ${t('Cache hit rate')}: ${usageDayHitRate(day.cacheRead, day.input, day.cacheWrite, day.unknownCacheInput)}`
                     return (
                       <span
                         key={day.date}
@@ -625,7 +626,7 @@ export function UsageSettings() {
               </div>
               <div className="usage-heatmap-tooltip__row">
                 <span>{t('Cache hit rate')}</span>
-                <strong>{usageDayHitRate(hoveredDay.day.cacheRead, hoveredDay.day.input)}</strong>
+                <strong>{usageDayHitRate(hoveredDay.day.cacheRead, hoveredDay.day.input, hoveredDay.day.cacheWrite, hoveredDay.day.unknownCacheInput)}</strong>
               </div>
               <div className="usage-heatmap-tooltip__row">
                 <span>{t('Conversations')}</span>

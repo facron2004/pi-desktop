@@ -81,6 +81,23 @@ class TestSessionRuntime extends EventEmitter implements ManagedSessionRuntime {
   }
 }
 
+/** A start that asks a timed question and then fails before the process is ready. */
+class FailingStartRuntime extends TestSessionRuntime {
+  override async start(options: RuntimeStartOptions): Promise<{ ok: boolean; error?: string }> {
+    this.starts += 1
+    this.status = { phase: 'stopped', cwd: options.cwd }
+    this.emit('event', {
+      type: 'extension_ui_request',
+      id: 'dlg-failed-start',
+      method: 'select',
+      title: 'Pick one',
+      options: ['a'],
+      timeout: 20
+    } as PiEvent)
+    return { ok: false, error: 'pi exited during startup' }
+  }
+}
+
 function supervisorOf(runtimes: TestSessionRuntime[]): SessionSupervisor {
   const pending = [...runtimes]
   return new SessionSupervisor(() => {
@@ -88,6 +105,15 @@ function supervisorOf(runtimes: TestSessionRuntime[]): SessionSupervisor {
     if (!next) throw new Error('unexpected runtime')
     return next
   })
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  assert.fail('condition was not met before the deadline')
 }
 
 test('cross-session routing: answering dialog delivers to originating session even when view switches', async () => {
@@ -413,6 +439,173 @@ test('overlapping extension UI dialogs stay pending until every dialog is answer
   supervisor.respondUi('A.jsonl', 'dlg-2', { value: 'hello' })
   assert.equal(a.hasPendingUi('dlg-2'), false)
   assert.equal(supervisor.sessionInfo('A.jsonl')?.waitingForInput, false)
+})
+
+test('a timed dialog releases its conversation at the deadline without writing an answer', async () => {
+  const a = new TestSessionRuntime()
+  const supervisor = supervisorOf([a])
+  await supervisor.ensure({ sessionKey: 'A.jsonl', cwd: 'C:/timed-dialog', sessionFile: 'A.jsonl' })
+  await supervisor.request('A.jsonl', 'prompt', { message: 'work' })
+
+  a.pendingUiIds.add('dlg-timed')
+  a.emit('event', {
+    type: 'extension_ui_request',
+    id: 'dlg-timed',
+    method: 'select',
+    title: 'Pick one',
+    options: ['a'],
+    timeout: 80
+  } as PiEvent)
+
+  const approvals = (supervisor as unknown as { approvals: Set<string> }).approvals
+  assert.equal(supervisor.sessionInfo('A.jsonl')?.waitingForInput, true)
+  assert.equal(approvals.has('A.jsonl'), true)
+
+  // Pi resolved the request on its own; the supervisor must forget it and
+  // must not answer it (a late response is a record Pi never asked for).
+  await waitFor(() => supervisor.sessionInfo('A.jsonl')?.waitingForInput === false)
+  assert.equal(approvals.has('A.jsonl'), false)
+  assert.equal(a.approvals.length, 0, 'no extension_ui_response may be written for a timed-out dialog')
+})
+
+test('a dialog asked during a failed start is released with the runtime that failed', async () => {
+  const failing = new FailingStartRuntime()
+  const retry = new TestSessionRuntime()
+  const supervisor = supervisorOf([failing, retry])
+  const approvals = (supervisor as unknown as { approvals: Set<string> }).approvals
+
+  const first = await supervisor.ensure({ sessionKey: 'A.jsonl', cwd: 'C:/failed-start', sessionFile: 'A.jsonl' })
+  assert.equal(first.ok, false)
+  // The question was tracked while the process started. Once the failed
+  // runtime leaves the map, its deadline can no longer resolve an owner, so
+  // the failure itself must release the conversation.
+  assert.equal(approvals.has('A.jsonl'), false, 'the failed start must not strand its dialog approval')
+
+  const second = await supervisor.ensure({ sessionKey: 'A.jsonl', cwd: 'C:/failed-start', sessionFile: 'A.jsonl' })
+  assert.equal(second.ok, true, second.error)
+  assert.equal(
+    supervisor.sessionInfo('A.jsonl')?.waitingForInput,
+    false,
+    'a retried conversation must not report an input wait nobody is in'
+  )
+})
+
+test('stopping a conversation with no runtime drops a stranded approval', async () => {
+  const supervisor = supervisorOf([])
+  const approvals = (supervisor as unknown as { approvals: Set<string> }).approvals
+  approvals.add('A.jsonl')
+  await supervisor.stop('A.jsonl')
+  assert.equal(approvals.has('A.jsonl'), false)
+})
+
+test('an expiring timed dialog does not clear a second dialog still open', async () => {
+  const a = new TestSessionRuntime()
+  const supervisor = supervisorOf([a])
+  await supervisor.ensure({ sessionKey: 'A.jsonl', cwd: 'C:/timed-overlap', sessionFile: 'A.jsonl' })
+  await supervisor.request('A.jsonl', 'prompt', { message: 'work' })
+
+  a.pendingUiIds.add('dlg-timed')
+  a.emit('event', {
+    type: 'extension_ui_request',
+    id: 'dlg-timed',
+    method: 'select',
+    title: 'Timed',
+    options: ['a'],
+    timeout: 80
+  } as PiEvent)
+  a.pendingUiIds.add('dlg-open')
+  a.emit('event', {
+    type: 'extension_ui_request',
+    id: 'dlg-open',
+    method: 'input',
+    title: 'Still open'
+  } as PiEvent)
+
+  const supervisorState = supervisor as unknown as {
+    approvals: Set<string>
+    pendingDialogs: WeakMap<TestSessionRuntime, Set<string>>
+  }
+  assert.equal(supervisorState.approvals.has('A.jsonl'), true)
+
+  // The timed id leaves the tracked set at its deadline; the real runtime
+  // forgets it on the same schedule, so the fake does too.
+  await waitFor(() => !supervisorState.pendingDialogs.get(a)?.has('dlg-timed'))
+  a.pendingUiIds.delete('dlg-timed')
+  assert.equal(
+    supervisor.sessionInfo('A.jsonl')?.waitingForInput,
+    true,
+    'the dialog still open must keep the conversation waiting'
+  )
+
+  supervisor.respondUi('A.jsonl', 'dlg-open', { value: 'ok' })
+  assert.equal(a.approvals.length, 1)
+  assert.equal(a.approvals[0]?.id, 'dlg-open')
+  assert.equal(supervisorState.approvals.has('A.jsonl'), false)
+})
+
+test('PiRuntime forgets a timed dialog at the deadline and never answers it', async (t) => {
+  const tempDir = mkdtempSync(path.join(tmpdir(), 'pi-runtime-dialog-timeout-'))
+  const fakePi = path.join(tempDir, 'fake-pi-timed.cjs')
+  writeFileSync(fakePi, String.raw`
+const args = process.argv.slice(2);
+let permissionTitle = '';
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--extension' && args[i + 1] && args[i + 1].includes('pi-desktop-permissions-')) {
+    const src = require('node:fs').readFileSync(args[i + 1], 'utf8');
+    const m = src.match(/setStatus\("([^"]+)", 'ready'\)/);
+    if (m) permissionTitle = m[1];
+  }
+}
+process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: permissionTitle, statusText: 'ready' }) + '\n');
+process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'pi-desktop-mode', statusText: 'default' }) + '\n');
+const uiResponses = [];
+let buf = '';
+process.stdin.on('end', () => process.exit(0));
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\n')) !== -1) {
+    const rec = JSON.parse(buf.slice(0, nl));
+    buf = buf.slice(nl + 1);
+    if (rec.type === 'extension_ui_response') {
+      uiResponses.push(rec);
+      continue;
+    }
+    if (rec.type === 'get_state') {
+      process.stdout.write(JSON.stringify({ type: 'response', id: rec.id, command: 'get_state', success: true, data: { sessionId: 'timed', sessionFile: undefined } }) + '\n');
+    } else if (rec.type === 'emit_timed') {
+      process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id: 'dlg-timed', method: 'select', title: 'Pick one', options: ['a'], timeout: 100 }) + '\n');
+      process.stdout.write(JSON.stringify({ type: 'response', id: rec.id, command: 'emit_timed', success: true, data: {} }) + '\n');
+    } else if (rec.type === 'get_ui_responses') {
+      process.stdout.write(JSON.stringify({ type: 'response', id: rec.id, command: 'get_ui_responses', success: true, data: uiResponses }) + '\n');
+    } else {
+      process.stdout.write(JSON.stringify({ type: 'response', id: rec.id, command: rec.type, success: true, data: {} }) + '\n');
+    }
+  }
+});
+`, 'utf8')
+
+  const runtime = new PiRuntime({ getCustomPiPath: () => fakePi, getPermissionMode: () => 'ask' })
+  t.after(async () => {
+    // The child's cwd is this folder; it must be gone before the folder is.
+    await runtime.stop()
+    await cleanupStaticExtensionCache()
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+  const started = await runtime.start({ cwd: tempDir })
+  assert.equal(started.ok, true, started.error)
+
+  await runtime.request('emit_timed')
+  assert.equal(runtime.hasPendingUi('dlg-timed'), true)
+
+  await waitFor(() => !runtime.hasPendingUi('dlg-timed'))
+  assert.equal(runtime.hasAnyPendingUi(), false)
+  const responses = await runtime.request<{ id: string }[]>('get_ui_responses')
+  assert.equal(
+    responses.some((response) => response.id === 'dlg-timed'),
+    false,
+    'Pi resolved the dialog itself; a late extension_ui_response must not be written'
+  )
 })
 
 test('PiRuntime tracks overlapping UI dialogs in sets, cancels all on abort, and reads live trustProject/customPiPath getters', async (t) => {

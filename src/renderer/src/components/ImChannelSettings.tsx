@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Building2, Check, MessageCircle, Plus, RefreshCw, Send } from 'lucide-react'
+import { Check, MessageCircle, Plus, RefreshCw } from 'lucide-react'
 import QRCode from 'qrcode'
 import type {
   ImChannelConfig,
@@ -12,17 +12,12 @@ import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import { errorTextOr } from '../lib/ipc-error'
 import { SettingsSelect } from './settings/SettingsShared'
+import { ImChannelLogo } from './ImChannelLogo'
 import { Switch } from './Switch'
 import '../styles/remote-access-settings.css'
 
 /** The value a binding uses when the bot starts a conversation on its own. */
 const AUTO_SESSION = ''
-
-const KIND_ICON = {
-  wechat: MessageCircle,
-  feishu: Send,
-  wecom: Building2
-} as const
 
 const KIND_SHORT = {
   wechat: 'WeChat',
@@ -497,41 +492,38 @@ export function ImChannelSettings() {
       <div className="im-bots">
         <aside className="im-bots__list" aria-label={t('Bots')}>
           <div className="im-bots__rows">
-            {channels.map((channel) => {
-              const Icon = KIND_ICON[channel.kind]
-              return (
-                <button
-                  key={channel.id}
-                  type="button"
-                  className="im-bot-row-button"
-                  data-state={stateOf(channel)}
-                  data-selected={selected?.id === channel.id || undefined}
-                  aria-current={selected?.id === channel.id ? 'true' : undefined}
-                  onClick={() => {
-                    setSelectedId(channel.id)
-                    setConfirmRemove('')
-                    setConfirmRebind(false)
-                    setVerifyCode('')
-                    setError('')
-                  }}
-                >
-                  <span className="im-bot-row-button__dot" data-state={stateOf(channel)} aria-hidden="true" />
-                  <span className="im-bot-row-button__glyph" data-kind={channel.kind} aria-hidden="true">
-                    <Icon size={16} />
-                  </span>
-                  <span className="im-bot-row-button__text">
-                    <strong>{kindName(channel.kind, t)}</strong>
-                    <small>
-                      {channel.binding.workspaceId
-                        ? [workspaceName(channel.binding.workspaceId), conversationName(channel)].filter(Boolean).join(' · ')
-                        : t('Not bound')}
-                      {' · '}
-                      {stateLabel(channel, t)}
-                    </small>
-                  </span>
-                </button>
-              )
-            })}
+            {channels.map((channel) => (
+              <button
+                key={channel.id}
+                type="button"
+                className="im-bot-row-button"
+                data-state={stateOf(channel)}
+                data-selected={selected?.id === channel.id || undefined}
+                aria-current={selected?.id === channel.id ? 'true' : undefined}
+                onClick={() => {
+                  setSelectedId(channel.id)
+                  setConfirmRemove('')
+                  setConfirmRebind(false)
+                  setVerifyCode('')
+                  setError('')
+                }}
+              >
+                <span className="im-bot-row-button__dot" data-state={stateOf(channel)} aria-hidden="true" />
+                <span className="im-bot-row-button__glyph" data-kind={channel.kind} aria-hidden="true">
+                  <ImChannelLogo kind={channel.kind} size={16} />
+                </span>
+                <span className="im-bot-row-button__text">
+                  <strong>{kindName(channel.kind, t)}</strong>
+                  <small>
+                    {channel.binding.workspaceId
+                      ? [workspaceName(channel.binding.workspaceId), conversationName(channel)].filter(Boolean).join(' · ')
+                      : t('Not bound')}
+                    {' · '}
+                    {stateLabel(channel, t)}
+                  </small>
+                </span>
+              </button>
+            ))}
             {!channels.length && !loaded ? (
               <p className="im-bots__empty" role="status">{t('Loading…')}</p>
             ) : null}
@@ -554,13 +546,22 @@ export function ImChannelSettings() {
             {menuOpen ? (
               <div className="im-bots__menu" role="menu">
                 <button type="button" role="menuitem" onClick={() => void createBot('wechat')}>
-                  <MessageCircle size={14} /> {t('Add WeChat channel')}
+                  <span className="im-bots__menu-glyph" data-kind="wechat" aria-hidden="true">
+                    <ImChannelLogo kind="wechat" size={12} />
+                  </span>
+                  {t('Add WeChat channel')}
                 </button>
                 <button type="button" role="menuitem" onClick={() => void createBot('feishu')}>
-                  <Send size={14} /> {t('Add Feishu channel')}
+                  <span className="im-bots__menu-glyph" data-kind="feishu" aria-hidden="true">
+                    <ImChannelLogo kind="feishu" size={12} />
+                  </span>
+                  {t('Add Feishu channel')}
                 </button>
                 <button type="button" role="menuitem" onClick={() => void createBot('wecom')}>
-                  <Building2 size={14} /> {t('Add WeCom channel')}
+                  <span className="im-bots__menu-glyph" data-kind="wecom" aria-hidden="true">
+                    <ImChannelLogo kind="wecom" size={12} />
+                  </span>
+                  {t('Add WeCom channel')}
                 </button>
               </div>
             ) : null}
@@ -574,7 +575,7 @@ export function ImChannelSettings() {
               <header className="im-bot-card__head">
                 <div className="im-bot-card__identity">
                   <span className="im-bot-row-button__glyph" data-kind={createKind} aria-hidden="true">
-                    {createKind === 'feishu' ? <Send size={18} /> : <Building2 size={18} />}
+                    <ImChannelLogo kind={createKind} size={18} />
                   </span>
                   <div>
                     <strong>{createTitle}</strong>
@@ -631,10 +632,7 @@ export function ImChannelSettings() {
               <header className="im-bot-card__head">
                 <div className="im-bot-card__identity">
                   <span className="im-bot-row-button__glyph" data-kind={selected.kind} aria-hidden="true">
-                    {(() => {
-                      const Icon = KIND_ICON[selected.kind]
-                      return <Icon size={18} />
-                    })()}
+                    <ImChannelLogo kind={selected.kind} size={18} />
                   </span>
                   <div>
                     <strong>{kindName(selected.kind, t)}</strong>
@@ -655,6 +653,9 @@ export function ImChannelSettings() {
                   </button>
                 </div>
               </header>
+              {selected.error ? (
+                <p className="im-bot-test" data-tone="error">{t(selected.error)}</p>
+              ) : null}
               {testLine ? (
                 <p className="im-bot-test" data-tone={testLine.ok ? 'ok' : 'error'}>{testLine.text}</p>
               ) : null}
@@ -932,7 +933,7 @@ function WechatBinding({
         )}
       </div>
       <div className="im-bot-bind__copy">
-        <span className="im-bot-bind__mark" aria-hidden="true"><MessageCircle size={16} /></span>
+        <span className="im-bot-bind__mark" aria-hidden="true"><ImChannelLogo kind="wechat" size={16} /></span>
         <div className="im-bot-bind__text">
           <strong>{t('Scan with WeChat to bind this bot')}</strong>
           <span className="im-bot-row__desc">{t('The QR code refreshes itself when it expires.')}</span>

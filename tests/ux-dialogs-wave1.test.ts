@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 import { translate } from '../src/renderer/src/lib/i18n'
+import { summarizeApprovalInput } from '../src/renderer/src/components/ExtensionDialog'
 import { archiveSessionKey } from '../src/shared/session-archive'
 
 const read = (rel: string) => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
@@ -64,7 +65,7 @@ test('IM bot settings are a two-pane binding page: bot list, WeChat QR card, pro
   // The list is the page's first column; one bot's card is the second.
   assert.match(tsx, /className="im-bots__list" aria-label=\{t\('Bots'\)\}/)
   assert.match(tsx, /className="im-bot-row-button"[\s\S]{0,400}?data-state=\{stateOf\(channel\)\}/)
-  assert.match(tsx, /KIND_ICON = \{[\s\S]{0,160}?wechat: MessageCircle/)
+  assert.match(tsx, /<ImChannelLogo kind=\{channel\.kind\} size=\{16\} \/>/)
   // A WeChat bot is bound by scanning, and the renderer encodes the payload
   // itself because the channel hands over the code's content, not a picture.
   assert.match(tsx, /QRCode\.toDataURL\(payload/)
@@ -141,7 +142,11 @@ test('settings is a page of the shell, not a dialog over it', () => {
     /deskPage === 'settings' \? null : \(\s*<ErrorBoundary scope="Sidebar"/,
     'the sidebar is still drawn beside the settings page'
   )
-  assert.match(app, /panelMounted && deskPage !== 'settings' \?/, 'the tools panel is still drawn beside settings')
+  assert.match(
+    app,
+    /concealed=\{panelConcealed \|\| deskPage === 'settings'\}/,
+    'settings conceal the tools panel instead of unmounting it'
+  )
   assert.match(
     css,
     /\.app\[data-desk='settings'\] > \.main \{[^}]*grid-column: 1 \/ -1;/,
@@ -540,4 +545,84 @@ test('Wave 3 Popover, ProjectIconPicker, Font/Select pickers, and ProviderEditor
   assert.match(modelsSettings, /data-provider-edit=\{provider\.id\}/)
   assert.match(modelsSettings, /data-add-provider="true"/)
   assert.doesNotMatch(editor, /provider-editor__back/, 'the pane still draws a Back button')
+})
+
+test('ExtensionDialog approval previews, isolated timeout countdown, IME Escape guard, ContextPanel meta slice, and PermissionPicker portal cleanup hold', () => {
+  // Structured approval previews for shell, edit, write, and raw fallback.
+  assert.deepEqual(summarizeApprovalInput('bash', { command: 'npm test' }), {
+    kind: 'command',
+    command: 'npm test'
+  })
+  assert.deepEqual(summarizeApprovalInput('powershell', { command: 'Get-ChildItem' }), {
+    kind: 'command',
+    command: 'Get-ChildItem'
+  })
+  assert.deepEqual(summarizeApprovalInput('bash', { command: '   ' }), { kind: 'raw' })
+
+  const multiEdit = summarizeApprovalInput('edit', {
+    path: 'src/app.ts',
+    edits: [
+      { oldText: 'a', newText: 'b' },
+      { oldText: 'c', newText: 'd' },
+      { oldText: 'e', newText: 'f' },
+      { oldText: 'g', newText: 'h' },
+      { oldText: 'i', newText: 'j' }
+    ]
+  })
+  assert.equal(multiEdit.kind, 'edit')
+  if (multiEdit.kind === 'edit') {
+    assert.equal(multiEdit.path, 'src/app.ts')
+    assert.equal(multiEdit.edits.length, 4)
+    assert.equal(multiEdit.totalEdits, 5)
+  }
+
+  const singleEdit = summarizeApprovalInput('edit', {
+    file_path: 'src/one.ts',
+    old_string: 'old',
+    new_string: 'new'
+  })
+  assert.deepEqual(singleEdit, {
+    kind: 'edit',
+    path: 'src/one.ts',
+    edits: [{ oldText: 'old', newText: 'new' }],
+    totalEdits: 1
+  })
+
+  const writeSummary = summarizeApprovalInput('write', {
+    path: 'src/out.ts',
+    content: Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n')
+  })
+  assert.equal(writeSummary.kind, 'write')
+  if (writeSummary.kind === 'write') {
+    assert.equal(writeSummary.path, 'src/out.ts')
+    assert.equal(writeSummary.lineCount, 30)
+    assert.equal(writeSummary.truncated, true)
+    assert.equal(writeSummary.preview.split('\n').length, 24)
+  }
+
+  assert.deepEqual(summarizeApprovalInput('mcp_lookup', { query: 'test' }), { kind: 'raw' })
+  assert.deepEqual(summarizeApprovalInput('edit', null), { kind: 'raw' })
+
+  const dialog = read('src/renderer/src/components/ExtensionDialog.tsx')
+  assert.match(dialog, /if \(event\.isComposing \|\| event\.keyCode === 229\) return/)
+  assert.match(dialog, /const TimeoutNote = memo\(function TimeoutNote/)
+  assert.match(dialog, /const ApprovalPreview = memo\(function ApprovalPreview/)
+  assert.match(dialog, /key=\{`\$\{choice\.value\}-\$\{index\}`\}/)
+  assert.match(
+    dialog,
+    /useMemo\(\s*\(\) => summarizeApprovalInput\(approval\.toolName, approval\.input\),\s*\[approval\.toolName, approval\.input\]\s*\)/
+  )
+
+  const permCss = read('src/renderer/src/styles/permissions.css')
+  assert.match(permCss, /\.modal__approval-cmd\b/)
+  assert.match(permCss, /\.modal__approval-diff\b/)
+  assert.match(permCss, /var\(--diff-del-bg\)/)
+  assert.match(permCss, /var\(--diff-add-bg\)/)
+  assert.doesNotMatch(permCss, /var\(--danger-soft\b|var\(--success-soft\b/)
+
+  const contextPanel = read('src/renderer/src/components/ContextPanel.tsx')
+  assert.match(contextPanel, /useSessionMetaSlice\(explicitSessionKey\)/)
+
+  const picker = read('src/renderer/src/components/PermissionPicker.tsx')
+  assert.doesNotMatch(picker, /createPortal/)
 })

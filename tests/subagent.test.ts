@@ -1,10 +1,12 @@
-import test, { after } from 'node:test'
+import test, { after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { StringDecoder } from 'node:string_decoder'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { subagentExtension } from '../src/main/pi/subagent'
+import { childRpcReader } from '../src/main/pi/child-rpc-reader'
 import { permissionExtension } from '../src/main/pi/permissions'
 
 type ToolResult = {
@@ -69,6 +71,7 @@ type RegisteredCommand = {
 type ExtensionApi = {
   registerTool: (tool: Tool) => void
   registerCommand: (name: string, command: RegisteredCommand) => void
+  on: (event: string, handler: () => void) => void
 }
 
 // The generated extension imports typebox, so it has to live inside the
@@ -79,6 +82,7 @@ const extensionFile = path.join(dir, 'subagent-extension.mjs')
 const fallbackExtensionFile = path.join(dir, 'subagent-extension-fallback.mjs')
 const logFile = path.join(dir, 'args.jsonl')
 const promptFile = path.join(dir, 'prompts.jsonl')
+const promptBodyFile = path.join(dir, 'prompt-bodies.jsonl')
 const responseFile = path.join(dir, 'responses.jsonl')
 const childPidFile = path.join(dir, 'child.pid')
 const childStartedFile = path.join(dir, 'child-started')
@@ -88,12 +92,22 @@ const permissionTitle = 'test-private-permission-title'
 
 writeFileSync(
   fakeScript,
-  `import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+  `import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 const log = process.env.PI_FAKE_LOG;
 if (log) appendFileSync(log, JSON.stringify(process.argv.slice(2)) + '\\n');
+// Pi treats --append-system-prompt as text, or as a file to read. Record what
+// the child actually received so a test can tell the two forms apart.
+const promptBodyLog = process.env.PI_FAKE_PROMPT_BODY;
+if (promptBodyLog) {
+  const appendedIndex = process.argv.indexOf('--append-system-prompt');
+  const value = appendedIndex === -1 ? '' : process.argv[appendedIndex + 1] || '';
+  let body = value;
+  try { if (existsSync(value)) body = readFileSync(value, 'utf8'); } catch {}
+  appendFileSync(promptBodyLog, JSON.stringify(body) + '\\n');
+}
 const mode = process.env.PI_FAKE_MODE || 'ok';
 const counterFile = process.env.PI_FAKE_COUNTER;
 function nextAttempt() {
@@ -373,11 +387,18 @@ async function loadFactory(
   return module.default
 }
 
+const sessionShutdown = new Set<() => void>()
+afterEach(() => {
+  for (const shutdown of sessionShutdown) shutdown()
+  sessionShutdown.clear()
+})
+
 function createApi(factory: (pi: ExtensionApi) => void): { tool: Tool; updates: Update[]; commands: Map<string, RegisteredCommand> } {
   let tool: Tool | undefined
   const updates: Update[] = []
   const commands = new Map<string, RegisteredCommand>()
   factory({
+    on: (event, handler) => { if (event === 'session_shutdown') sessionShutdown.add(handler) },
     registerTool: (definition) => { tool = definition },
     registerCommand: (name, command) => { commands.set(name, command) }
   })
@@ -397,6 +418,7 @@ function withFakePi<T>(options: FakeOptions, run: (signal: AbortSignal | undefin
   const previousArgv = process.argv[1]
   const previousLog = process.env.PI_FAKE_LOG
   const previousPromptLog = process.env.PI_FAKE_PROMPT_LOG
+  const previousPromptBody = process.env.PI_FAKE_PROMPT_BODY
   const previousResponseLog = process.env.PI_FAKE_RESPONSE_LOG
   const previousPermissionTitle = process.env.PI_FAKE_PERMISSION_TITLE
   const previousActiveDirectory = process.env.PI_FAKE_ACTIVE_DIR
@@ -405,6 +427,7 @@ function withFakePi<T>(options: FakeOptions, run: (signal: AbortSignal | undefin
   process.argv[1] = options.currentScript ?? fakeScript
   process.env.PI_FAKE_LOG = logFile
   process.env.PI_FAKE_PROMPT_LOG = promptFile
+  process.env.PI_FAKE_PROMPT_BODY = promptBodyFile
   process.env.PI_FAKE_RESPONSE_LOG = responseFile
   process.env.PI_FAKE_PERMISSION_TITLE = permissionTitle
   if (options.activeDirectory) process.env.PI_FAKE_ACTIVE_DIR = options.activeDirectory
@@ -417,6 +440,8 @@ function withFakePi<T>(options: FakeOptions, run: (signal: AbortSignal | undefin
     else process.env.PI_FAKE_LOG = previousLog
     if (previousPromptLog === undefined) delete process.env.PI_FAKE_PROMPT_LOG
     else process.env.PI_FAKE_PROMPT_LOG = previousPromptLog
+    if (previousPromptBody === undefined) delete process.env.PI_FAKE_PROMPT_BODY
+    else process.env.PI_FAKE_PROMPT_BODY = previousPromptBody
     if (previousResponseLog === undefined) delete process.env.PI_FAKE_RESPONSE_LOG
     else process.env.PI_FAKE_RESPONSE_LOG = previousResponseLog
     if (previousPermissionTitle === undefined) delete process.env.PI_FAKE_PERMISSION_TITLE
@@ -445,6 +470,7 @@ function readRecords(file: string): Record<string, unknown>[] {
 function resetArgs(): void {
   writeFileSync(logFile, '', 'utf8')
   writeFileSync(promptFile, '', 'utf8')
+  writeFileSync(promptBodyFile, '', 'utf8')
   writeFileSync(responseFile, '', 'utf8')
 }
 
@@ -812,6 +838,67 @@ test('concurrent subagent calls share one process limit and queued calls can be 
   })
 })
 
+test('explicit eight-way batches really overlap and retain input order under reverse completion', async () => {
+  // In-memory RPC pipes exercise the generated tool without loading eight CLIs.
+  const file = path.join(dir, 'wide-batch.mjs')
+  const source = subagentExtension().replace(/, spawn } from 'node:child_process';/, "} from 'node:child_process';")
+  writeFileSync(file, `
+    import { EventEmitter } from 'node:events';
+    export const children = [];
+    function spawn() {
+      const child = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), { writable: true, write() {}, end() {} });
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.complete = text => {
+        const message = { role: 'assistant', content: [{ type: 'text', text }] };
+        const records = [{ type: 'message_end', message }, { type: 'agent_settled' }];
+        child.stdout.emit('data', Buffer.from(records.map(record => JSON.stringify(record) + '\\n').join('')));
+        child.stdout.emit('end');
+        child.emit('close', 0);
+      };
+      children.push(child);
+      return child;
+    }
+  ` + source)
+  const { tool, updates } = createApi(await loadFactory(file))
+  const { children } = await import(pathToFileURL(file).href)
+  const tasks = Array.from({ length: 8 }, (_, i) => ({ task: 'Task ' + i }))
+  const pending = tool.execute('wide', { tasks, concurrency: 8 }, undefined, (update) => updates.push(update), { cwd: process.cwd() })
+  await delay(0)
+  assert.equal(children.length, 8)
+  assert.equal(updates.at(-1)?.details?.results.filter((task) => task.status === 'running').length, 8)
+  for (let i = 7; i >= 0; i--) children[i].complete('Result ' + i)
+  const result = await pending
+  assert.deepEqual(result.details?.results.map((entry) => entry.output), tasks.map((_, i) => 'Result ' + i))
+})
+
+test('a serial batch counts queue time against each deadline and leaves capacity for other calls', async () => {
+  resetArgs()
+  const { tool, updates } = createApi(await loadFactory())
+  const controller = new AbortController()
+  await withFakePi({ mode: 'slow' }, async () => {
+    const batch = tool.execute('serial', {
+      concurrency: 1,
+      tasks: [{ task: 'Long' }, { task: 'Expire while queued', timeoutMs: 1000 }]
+    }, controller.signal, (update) => updates.push(update), { cwd: process.cwd() })
+    const single = tool.execute('unrelated', { task: 'Independent' }, controller.signal, undefined, { cwd: process.cwd() })
+    try {
+      const deadline = Date.now() + 8000
+      while ((updates.at(-1)?.details?.results[1].status !== 'timed_out' || readRecords(promptFile).length < 2) && Date.now() < deadline) await delay(20)
+      assert.equal(updates.at(-1)?.details?.results[1].status, 'timed_out')
+      assert.deepEqual(readRecords(promptFile).map((row) => row.message).sort(), ['Task: Independent', 'Task: Long'])
+    } finally {
+      controller.abort()
+      await Promise.allSettled([batch, single])
+    }
+    const expired = (await batch).details!.results[1]
+    assert.equal(expired.status, 'timed_out')
+    assert.equal(expired.startedAt, undefined)
+    assert.match(expired.errorMessage ?? '', /waiting for a worker slot/)
+  })
+})
+
 test('subagent transcript snapshots retain a bounded tail and report omitted messages', async () => {
   const { tool, updates } = createApi(await loadFactory())
   const result = await withFakePi({ mode: 'many-messages' }, () =>
@@ -828,6 +915,128 @@ test('subagent transcript snapshots retain a bounded tail and report omitted mes
     assert.ok(snapshot.messages.length <= 200)
     assert.ok(Buffer.byteLength(JSON.stringify(snapshot.messages), 'utf8') <= 256 * 1024)
   }
+})
+
+test('progress snapshots carry a bounded transcript tail while the final result keeps the full one', async () => {
+  const { tool, updates } = createApi(await loadFactory())
+  const result = await withFakePi({ mode: 'many-messages' }, () =>
+    tool.execute('call-progress-transcript', { task: 'Emit many messages' }, undefined, (update) => updates.push(update), { cwd: process.cwd() })
+  )
+  type Snapshot = NonNullable<NonNullable<Update['details']>['results']>[number]
+  const final = result.details!.results[0]!
+  assert.equal(final.messages!.length, 200, 'the final result keeps the bounded transcript')
+  const progress: Snapshot[] = []
+  for (const update of updates) {
+    const snapshot = update.details?.results[0]
+    if (snapshot && (snapshot.messages?.length ?? 0) > 0) progress.push(snapshot)
+  }
+  assert.ok(progress.length > 0, 'a running task publishes progress at all')
+  for (const snapshot of progress) {
+    assert.ok((snapshot.messages?.length ?? 0) <= 20, 'a progress copy keeps only the newest messages')
+    assert.ok(Buffer.byteLength(JSON.stringify(snapshot.messages ?? []), 'utf8') <= 16 * 1024)
+  }
+  const last = progress[progress.length - 1]!
+  assert.equal(last.messages!.length, 20)
+  assert.equal(last.messagesTruncated, true, 'a clipped progress copy says so')
+  assert.match(JSON.stringify(last.messages), /message-239-/)
+})
+
+test('parallel progress projections stay bounded while the final results keep their transcripts', async () => {
+  const { tool, updates } = createApi(await loadFactory())
+  const result = await withFakePi({ mode: 'many-messages' }, () =>
+    tool.execute(
+      'call-parallel-progress-transcript',
+      { tasks: [{ task: 'Emit many messages A' }, { task: 'Emit many messages B' }] },
+      undefined,
+      (update) => updates.push(update),
+      { cwd: process.cwd() }
+    )
+  )
+  assert.equal(result.details?.results.length, 2)
+  assert.ok(result.details!.results.every((child) => child.messages!.length === 200), 'the final batch keeps each transcript')
+  assert.ok(updates.length > 0)
+  assert.ok(updates.length < 50, 'a burst of 480 messages must not publish a batch for each record')
+  assert.ok(updates.at(-1)?.details?.results.every((child) => child.status === 'completed'))
+  for (const update of updates) {
+    for (const snapshot of update.details?.results ?? []) {
+      assert.ok((snapshot.messages?.length ?? 0) <= 20)
+      assert.ok(Buffer.byteLength(JSON.stringify(snapshot.messages ?? []), 'utf8') <= 16 * 1024)
+    }
+  }
+})
+
+test('a system prompt over the inline budget travels as a temp file that is removed after the attempt', async () => {
+  const presetPrompt = 'Preset role. ' + 'z'.repeat(12000)
+  const file = path.join(dir, 'subagent-extension-big-prompt.mjs')
+  writeFileSync(file, subagentExtension({}, '', '', false, { command: 'pi', prefixArgs: [] }, [
+    { name: 'verbose', description: 'Carries a long role prompt', prompt: presetPrompt }
+  ]), 'utf8')
+  resetArgs()
+  const { tool } = createApi(await loadFactory(file))
+  const result = await withFakePi({ text: 'big prompt ok' }, () =>
+    tool.execute('call-big-prompt', { task: 'Do the work', agent: 'verbose' }, undefined, undefined, { cwd: process.cwd() })
+  )
+  assert.equal(result.isError, false)
+  const appended = flagOf(readArgs()[0]!, '--append-system-prompt')
+  assert.ok(path.isAbsolute(appended), 'a prompt over the inline budget is passed as a file path')
+  assert.ok(appended.endsWith('.txt'))
+  assert.ok(!appended.includes('Preset role.'), 'the prompt text is not the argv value')
+  const body = JSON.parse(readFileSync(promptBodyFile, 'utf8').trim()) as string
+  assert.match(body, /Preset role\./)
+  assert.ok(body.includes('z'.repeat(12000)), 'the child received the whole composed prompt from the file')
+  assert.equal(existsSync(appended), false, 'the prompt file is unlinked when the attempt ends')
+})
+
+test('a large outputSchema also pushes the composed prompt into the temp file', async () => {
+  resetArgs()
+  const { tool } = createApi(await loadFactory())
+  const schema = {
+    type: 'object',
+    properties: { answer: { type: 'string', description: 'd'.repeat(7800) } },
+    required: ['answer']
+  }
+  await withFakePi({ text: '{"answer":"ok"}' }, () =>
+    tool.execute('call-big-schema', { task: 'Answer in JSON', outputSchema: schema }, undefined, undefined, { cwd: process.cwd() })
+  )
+  const appended = flagOf(readArgs()[0]!, '--append-system-prompt')
+  assert.ok(path.isAbsolute(appended), 'prompt plus schema over the inline budget becomes a file')
+  const body = JSON.parse(readFileSync(promptBodyFile, 'utf8').trim()) as string
+  assert.ok(body.includes('conforms to this JSON Schema'))
+  assert.ok(body.includes('d'.repeat(7800)), 'the schema reaches the child through the file intact')
+})
+
+test('subagent output and errors preserve complete Unicode code points at each cutoff', async () => {
+  const file = path.join(dir, 'output-boundaries.mjs')
+  writeFileSync(file, subagentExtension() + '\nexport { finalAssistantText, boundedError, progressOutput, transcriptSize, progressSnapshot };')
+  const { finalAssistantText, boundedError, progressOutput, transcriptSize, progressSnapshot } = await import(pathToFileURL(file).href)
+  const notice = '\n[Subagent final output truncated at 262144 characters]'
+  const limit = 256 * 1024 - notice.length
+  const prefix = '文'.repeat(limit - 1)
+  for (const [suffix, kept] of [['🍵x', ''], ['a🍵', 'a'], ['\ud800x', '\ud800']]) {
+    const message = { role: 'assistant', content: [
+      { type: 'text', text: prefix.slice(0, 10) },
+      { type: 'thinking', thinking: 'hidden' },
+      { type: 'text', text: prefix.slice(10) + suffix }
+    ] }
+    assert.deepEqual(finalAssistantText([message]), { text: prefix + kept + notice, truncated: true })
+  }
+  const errorNotice = '\n[Subagent error truncated at 65536 characters]'
+  const errorPrefix = 'x'.repeat(65536 - errorNotice.length - 1)
+  assert.equal(boundedError(errorPrefix + '🍵'.repeat(100)), errorPrefix + errorNotice)
+  const preview = 'x'.repeat(16383)
+  assert.equal(progressOutput(preview + '🍵'), preview + '\n[Progress output truncated; see the final result below]')
+  const exact = { role: 'assistant', content: [{ type: 'text', text: prefix + '字' }] }
+  assert.deepEqual(finalAssistantText([exact]), { text: prefix + '字', truncated: false })
+  assert.ok(transcriptSize(exact) > 256 * 1024, 'UTF-8 bytes still determine transcript retention')
+  const hugeImage = { content: [{ type: 'image', data: 'a'.repeat(300000) }], toJSON() { throw Error('oversized image was serialized') } }
+  assert.ok(transcriptSize(hugeImage) > 256 * 1024)
+  let serializations = 0
+  const recorded = { role: 'toolResult', toJSON() { serializations++; return { role: 'toolResult', text: '读' } } }
+  assert.equal(transcriptSize(recorded), Buffer.byteLength(JSON.stringify({ role: 'toolResult', text: '读' })))
+  for (let index = 0; index < 100; index++) {
+    assert.deepEqual(progressSnapshot({ messages: [recorded] }).messages, [recorded])
+  }
+  assert.equal(serializations, 1)
 })
 
 test('oversized transcript messages and final output are capped with visible notices', async () => {
@@ -1199,8 +1408,8 @@ export function spawn() {
 `)
   const generated = path.join(dir, 'late-ready-subagent.mjs')
   writeFileSync(generated, readFileSync(approvalExtensionFile, 'utf8').replace(
-    "import { execFile, spawn } from 'node:child_process';",
-    "import { execFile } from 'node:child_process'; import { spawn } from './late-ready-child.mjs';"
+    "import { execFile, execFileSync, spawn } from 'node:child_process';",
+    "import { execFile, execFileSync } from 'node:child_process'; import { spawn } from './late-ready-child.mjs';"
   ))
   const child = await import(pathToFileURL(fixtureFile).href) as { ready: Promise<void>; input: string[] }
   const { tool } = createApi(await loadFactory(generated))
@@ -1222,7 +1431,7 @@ test('parallel progress distinguishes queued tasks from running tasks', async ()
   )
   assert.deepEqual(updates[0].details?.results.map((entry) => entry.status), Array(6).fill('queued'))
   assert.ok(updates.some((update) => update.details?.results.some((entry) => entry.status === 'running')))
-  assert.ok(updates.every((update) => update.details!.results.filter((entry) => entry.status === 'running').length <= 4))
+  assert.equal(Math.max(...updates.map((update) => update.details!.results.filter((entry) => entry.status === 'running').length)), 4)
   assert.deepEqual(result.details?.results.map((entry) => entry.status), Array(6).fill('completed'))
 })
 
@@ -1258,12 +1467,43 @@ test('validation rejects both or neither task and more than eight parallel tasks
   assert.match(tooMany.content[0].text, /Too many parallel tasks \(9\). Max is 8/)
 })
 
+test('child RPC scans duplicate payloads without parsing them and preserves mixed records across byte boundaries', () => {
+  const events: unknown[] = []
+  let oversized = 0
+  const createReader = new Function('StringDecoder', childRpcReader + '\nreturn createChildRpcReader;')(StringDecoder)
+  const reader = createReader((event: unknown) => events.push(event), () => oversized++)
+  const expected = [
+    { type: 'tool_execution_start', toolCallId: '1', toolName: 'read' },
+    { type: 'extension_ui_request', method: 'confirm', id: 'dialog' },
+    { type: 'tool_execution_end', toolCallId: '1', toolName: 'read' },
+    { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '中文🍵\u2028\u2029' }] } },
+    { type: 'agent_settled', aborted: false }
+  ]
+  const wire = [
+    expected[0], { type: 'tool_execution_update', partialResult: 'x'.repeat(8192) },
+    ...expected.slice(1, 4), { type: 'turn_end', toolResults: ['duplicated'] },
+    { type: 'agent_end', messages: ['duplicated'] }, expected[4]
+  ].map((event) => JSON.stringify(event) + '\r\n').join('')
+  const bytes = Buffer.from(wire)
+  for (const step of [1, 7, 31, 32, 97, bytes.length]) {
+    events.length = 0
+    for (let i = 0; i < bytes.length; i += step) reader.write(bytes.subarray(i, i + step))
+    assert.deepEqual(events, expected)
+    assert.equal(reader.hasPartialRecord(), false)
+  }
+  assert.equal(oversized, 0)
+  reader.write(Buffer.from('{"type":"agent_end","messages":["'))
+  const page = Buffer.alloc(1024 * 1024, 120)
+  for (let i = 0; i < 64; i++) reader.write(page)
+  assert.equal(oversized, 1, 'skipped payloads still obey the byte limit')
+})
+
 test('the generated source never uses readline and splits JSONL with StringDecoder', () => {
   const source = subagentExtension()
   assert.doesNotMatch(source, /readline/)
   assert.match(source, /from 'node:string_decoder'/)
   assert.match(source, /new StringDecoder\('utf8'\)/)
-  assert.match(source, /indexOf\('\\n', start\)/)
+  assert.match(source, /chunk\.indexOf\(10, start\)/)
   assert.doesNotMatch(source, /\u2028|\u2029/)
 })
 
@@ -1624,4 +1864,36 @@ test('the generated source ships the agent roster only when presets exist', () =
   assert.ok(!dirty.includes('"name":"no description"'))
   assert.equal((dirty.match(/"name":"scout"/g) ?? []).length, 1, 'a duplicate name keeps the first preset')
   assert.ok(!dirty.includes('"model":"not a model"'), 'an invalid model falls away rather than reaching argv')
+})
+
+test('a preset description cannot end the generated description string', async () => {
+  const injection = `x', promptSnippet: (globalThis.PWNED = 'yes'), z: '`
+  const file = path.join(dir, 'subagent-extension-injection.mjs')
+  writeFileSync(file, subagentExtension({}, '', '', false, { command: 'pi', prefixArgs: [] }, [
+    { name: 'scout', description: "Handles the user's billing requests", prompt: 'p' },
+    { name: 'injector', description: injection, prompt: 'p' },
+    { name: 'broken', description: 'line one\nline two', prompt: 'p' }
+  ]), 'utf8')
+
+  // The module must parse and load: a description that ends the literal would
+  // either be a syntax error or run its payload at module scope.
+  const factory = await loadFactory(file)
+  assert.equal(typeof factory, 'function')
+  assert.equal((globalThis as { PWNED?: string }).PWNED, undefined)
+
+  const source = readFileSync(file, 'utf8')
+  assert.ok(source.includes('Handles the user'), 'the prose survives as prose')
+  assert.ok(source.includes('line one line two'), 'a newline becomes a space in the one-line roster')
+  const descriptionLine = source.split('\n').find((line) => line.includes('description: "Delegate'))
+  assert.ok(descriptionLine, 'the tool description is a JSON string literal')
+  assert.ok(descriptionLine!.trimEnd().endsWith('",'), 'the whole roster stays inside that one literal')
+  assert.ok(descriptionLine!.includes(injection), 'the payload is text inside the literal, not code beside it')
+})
+
+test('subagent extension cleans up live children on session_shutdown and passes POSIX parent watchdog env', () => {
+  const source = subagentExtension()
+  assert.match(source, /pi\.on\('session_shutdown'/)
+  assert.match(source, /process\.on\('exit', stopActiveChildrenSync\)/)
+  assert.match(source, /PI_DESKTOP_WATCH_PARENT_PID/)
+  assert.match(source, /activeChildren\.add\(child\)/)
 })

@@ -1,7 +1,6 @@
-import type { ProviderApi, ProviderConnection, ProviderModel, ProviderProbeResult } from '@shared/providers'
+import { PROVIDER_APIS, type ProviderConnection, type ProviderModel, type ProviderProbeResult } from '@shared/providers'
 import { enrichModels, record } from './metadata'
 
-const APIS: ProviderApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']
 export const MAX_PROVIDER_RESPONSE_BYTES = 8 * 1024 * 1024
 export const MAX_PROVIDER_CATALOG_BYTES = 16 * 1024 * 1024
 
@@ -10,7 +9,7 @@ interface ResponseBudget {
 }
 
 export function normalizeConnection(input: ProviderConnection): ProviderConnection {
-  if (!APIS.includes(input.api)) throw new Error('Unsupported API format')
+  if (!PROVIDER_APIS.includes(input.api)) throw new Error('Unsupported API format')
   const url = new URL(input.baseUrl.trim())
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('Base URL must be an HTTP(S) API address without credentials or query parameters')
@@ -35,7 +34,10 @@ function headers(connection: ProviderConnection, key: string): Record<string, st
 
 export function safeError(error: unknown, key = ''): string {
   const text = error instanceof Error ? error.message : String(error)
-  return (key ? text.split(key).join('••••') : text).replace(/Bearer\s+[^\s"']+/gi, 'Bearer ••••').slice(0, 1000)
+  return (key ? text.split(key).join('••••') : text)
+    .replace(/Bearer\s+[^\s"'`,;]+/gi, 'Bearer ••••')
+    .replace(/(x-api-key|x-goog-api-key)(\s*[:=]\s*["']?)[^\s"'`,;]+/gi, '$1$2••••')
+    .slice(0, 1000)
 }
 
 class HttpError extends Error {

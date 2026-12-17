@@ -74,8 +74,8 @@ const corpus: Record<string, string> = {
   footnotes: 'A claim[^1].\n\n[^1]: The note.\n'
 }
 
-const draw = (text: string, pluginsUsed = plugins, componentsUsed = components) =>
-  paint(renderMarkdown(text, pluginsUsed, componentsUsed))
+const draw = (text: string, pluginsUsed = plugins, componentsUsed = components, keep = true) =>
+  paint(renderMarkdown(text, pluginsUsed, componentsUsed, keep))
 
 const drawReference = (text: string, pluginsUsed = plugins, componentsUsed = components) =>
   paint(
@@ -134,6 +134,64 @@ test('a reopened transcript parses each answer once, not once per mount', () => 
   assert.deepEqual(again, painted)
   assert.equal(stats.parses, answers.length, 'the remount parsed the answers again')
   assert.equal(stats.hits, answers.length)
+})
+
+test('a live tail is parsed but never kept, so streaming cannot evict settled answers', () => {
+  resetMarkdownRenderCache()
+  const answers = Object.values(corpus).filter((text) => text.length > 0)
+  const painted = answers.map((text) => draw(text))
+  const settled = getMarkdownRenderStats()
+  assert.equal(settled.parses, answers.length)
+  assert.equal(settled.entries, answers.length)
+
+  // The streaming transcript renders a growing tail on every frame, and every
+  // frame's string is different. Those renders are keep-false.
+  for (const text of answers.slice(0, 3)) {
+    const step = Math.max(1, Math.floor(text.length / 8))
+    for (let cut = 1; cut <= text.length; cut += step) {
+      draw(text.slice(0, cut), plugins, components, false)
+    }
+  }
+  const streamed = getMarkdownRenderStats()
+  assert.ok(streamed.parses > settled.parses, 'the streamed tails were not parsed')
+  assert.equal(streamed.entries, settled.entries, 'a streamed tail entered the settled cache')
+
+  // The settled trees survived the stream: re-rendering them parses nothing.
+  const again = answers.map((text) => draw(text))
+  const afterStream = getMarkdownRenderStats()
+  assert.deepEqual(again, painted)
+  assert.equal(afterStream.parses, streamed.parses, 'the stream evicted a settled answer')
+  assert.equal(afterStream.entries, answers.length)
+})
+
+test('a tail is kept only by the render that happens once it has settled', () => {
+  resetMarkdownRenderCache()
+  const tail = `${corpus.table}\nstill being written`
+  const streamed = draw(tail, plugins, components, false)
+  assert.equal(getMarkdownRenderStats().parses, 1)
+  assert.equal(getMarkdownRenderStats().entries, 0, 'a keep-false render filled the cache')
+  // The next frame is a different string, so it parses again — a tail is
+  // parsed, never reused, and the cache is kept for answers.
+  assert.equal(draw(tail, plugins, components, false), streamed)
+  assert.equal(getMarkdownRenderStats().parses, 2)
+  assert.equal(getMarkdownRenderStats().entries, 0)
+  // `streaming` flips false at text_end; that render is the settled one.
+  assert.equal(draw(tail), streamed)
+  assert.equal(getMarkdownRenderStats().parses, 3)
+  assert.equal(getMarkdownRenderStats().entries, 1)
+  assert.equal(draw(tail), streamed)
+  assert.equal(getMarkdownRenderStats().parses, 3)
+  assert.equal(getMarkdownRenderStats().hits, 1)
+})
+
+test('a keep-false render still reuses a kept tree', () => {
+  resetMarkdownRenderCache()
+  const settled = draw(corpus.table)
+  assert.equal(draw(corpus.table, plugins, components, false), settled)
+  const stats = getMarkdownRenderStats()
+  assert.equal(stats.parses, 1)
+  assert.equal(stats.hits, 1)
+  assert.equal(stats.entries, 1)
 })
 
 test('a document too large to keep is drawn correctly and parsed again', () => {

@@ -14,6 +14,8 @@ export interface CliResult {
 }
 
 const CLI_TIMEOUT_MS = 10_000
+/** How long a killed tree may take to release the child's pipes before they are dropped. */
+export const PROCESS_TREE_CLOSE_WAIT_MS = 5_000
 const MAX_CLI_OUTPUT_CHARS = 1024 * 1024
 const CLI_OUTPUT_TRUNCATION_NOTICE = `\n[Pi CLI output truncated at ${MAX_CLI_OUTPUT_CHARS} characters]`
 let activeBundledCommands = 0
@@ -60,22 +62,45 @@ function cliOutput(capture: CapturedOutput): string {
   return capture.truncated ? `${capture.text}${CLI_OUTPUT_TRUNCATION_NOTICE}` : capture.text
 }
 
+/**
+ * Wait for the child's `close`, but never longer than the tree-wait deadline.
+ *
+ * A descendant that inherited the child's stdio keeps `close` from firing even
+ * after the child itself is gone. Its pipes are dropped at the deadline so the
+ * caller's `done` still runs: that callback releases the bundled-CLI command
+ * and resolves the one-shot call, and a missing `close` used to leave both
+ * pending for the app's whole life.
+ */
+function waitForChildClose(child: ChildProcess): Promise<void> {
+  const closed =
+    (child.exitCode !== null || child.signalCode !== null) &&
+    [child.stdin, child.stdout, child.stderr].every((stream) => !stream || stream.destroyed)
+  if (closed) return Promise.resolve()
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer)
+      child.removeListener('close', finish)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      child.stdin?.destroy()
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      finish()
+    }, PROCESS_TREE_CLOSE_WAIT_MS)
+    child.once('close', finish)
+  })
+}
+
 export function killProcessTree(child: ChildProcess, done: () => void): void {
   const killChild = () => {
     try { child.kill('SIGKILL') } catch { /* the process may already have exited */ }
-  }
-  const waitForChildClose = (): Promise<void> => {
-    const closed =
-      (child.exitCode !== null || child.signalCode !== null) &&
-      [child.stdin, child.stdout, child.stderr].every((stream) => !stream || stream.destroyed)
-    if (closed) return Promise.resolve()
-    return new Promise((resolve) => child.once('close', () => resolve()))
   }
   const waitForProcessGroupExit = async (pid: number): Promise<void> => {
     // A process group can keep one member that cannot die (a D-state child or
     // a process stuck in an uninterruptible call). Waiting on it forever would
     // leave the caller — and CLI maintenance — pending for the app's lifetime.
-    const deadline = Date.now() + 5_000
+    const deadline = Date.now() + PROCESS_TREE_CLOSE_WAIT_MS
     for (;;) {
       try {
         process.kill(-pid, 0)
@@ -92,7 +117,7 @@ export function killProcessTree(child: ChildProcess, done: () => void): void {
       timeout: 10_000
     }, () => {
       if (child.exitCode === null && child.signalCode === null) killChild()
-      void waitForChildClose().then(done)
+      void waitForChildClose(child).then(done)
     })
     return
   }
@@ -106,7 +131,7 @@ export function killProcessTree(child: ChildProcess, done: () => void): void {
   } catch {
     killChild()
   }
-  void Promise.all([waitForProcessGroupExit(child.pid), waitForChildClose()]).then(done)
+  void Promise.all([waitForProcessGroupExit(child.pid), waitForChildClose(child)]).then(done)
 }
 
 /** Block new bundled CLI processes and wait for existing one-shot commands to exit. */

@@ -5,7 +5,9 @@ import path from 'node:path'
 import {
   isSideSessionKey,
   type FeishuChannelConfig,
+  type ImChannelBinding,
   type ImChannelConfig,
+  type ImChannelKind,
   type ImChannelStatus,
   type ImChannelTestResult,
   type PiEvent,
@@ -20,6 +22,7 @@ import type { SettingsStore } from '../settings'
 import { describeRunCompletion } from '../desktop-notification'
 import { listSessions } from '../sessions'
 import { properLockfile } from '../proper-lockfile'
+import { isAllowedWechatBaseUrl } from './wechat-core'
 
 const MAX_CHANNELS = 4
 const MAX_CHANNEL_FILE_BYTES = 16 * 1024
@@ -98,6 +101,19 @@ interface PersistedChannelState {
 
 type StoredChannel = ImChannelConfig
 
+/**
+ * A stored channel whose entry failed validation. It is not loaded — nothing
+ * may start from a config the app cannot read — but the entry is remembered
+ * while it is on disk so the settings page shows the bot as broken instead of
+ * letting it vanish without a word.
+ */
+interface InvalidChannel {
+  id: string
+  kind: ImChannelKind
+  error: string
+  binding: ImChannelBinding
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
@@ -120,6 +136,35 @@ function stringArray(value: unknown, max: number, itemMax: number): string[] | u
 }
 
 /**
+ * An allowlist is either absent — the documented "every chat" — or a list of
+ * chat ids. A list that is present but cannot be parsed must not fall back to
+ * that same "every chat": it is the one reading a broken value must never
+ * produce, because it turns a typo in the file into a bot that answers anyone.
+ */
+function parseAllowlist(value: unknown): string[] | undefined {
+  if (value === undefined) return []
+  return stringArray(value, 32, 120)
+}
+
+/** The status row for a stored entry `validateConfig` refused; absent when not even its id/kind survive. */
+function invalidChannelOf(raw: unknown, error: string): InvalidChannel | undefined {
+  if (!isPlainObject(raw)) return undefined
+  const id = boundedString(raw.id, 120)
+  const kind = raw.kind
+  if (!id || (kind !== 'feishu' && kind !== 'wechat' && kind !== 'wecom')) return undefined
+  const binding = isPlainObject(raw.binding) ? raw.binding : {}
+  return {
+    id,
+    kind,
+    error,
+    binding: {
+      workspaceId: boundedString(binding.workspaceId, 200) ?? '',
+      sessionId: boundedString(binding.sessionId, 200) ?? ''
+    }
+  }
+}
+
+/**
  * A persisted WeChat QR session, read back from `im-channels.json`. The
  * renderer never supplies one, so the only source of a session through here
  * is rehydrating the file — an update keeps the stored binding instead, and
@@ -133,6 +178,7 @@ function parseStoredWechatSession(value: unknown): WechatBotSession | undefined 
   const baseUrl = boundedString(value.baseUrl, 500)
   const userId = boundedString(value.userId, 200)
   if (!accountId || !botToken || !baseUrl || !userId) return undefined
+  if (!isAllowedWechatBaseUrl(baseUrl)) return undefined
   const savedAt = typeof value.savedAt === 'number' && Number.isFinite(value.savedAt) ? value.savedAt : 0
   return { accountId, botToken, baseUrl, userId, savedAt }
 }
@@ -146,8 +192,11 @@ export class ImChannelService extends EventEmitter {
   private readonly stateFile: string
   private readonly seenFile: string
   private channels: StoredChannel[] = []
+  /** Entries on disk that validation refused; they have a status row, never a runtime. */
+  private invalidChannels: InvalidChannel[] = []
   private readonly runtimes = new Map<string, ChannelRuntime>()
   private readonly channelOps = new Map<string, Promise<void>>()
+  private stateLockChain: Promise<void> = Promise.resolve()
   private readonly boundFileCache = new Map<string, { workspaceId: string; sessionId: string; fileKey: string }>()
   private readonly pendingNewConversation = new Set<string>()
   private readonly activeRekeys = new Set<() => void>()
@@ -203,7 +252,7 @@ export class ImChannelService extends EventEmitter {
     this.inboundChains.clear()
     this.seenInbound.clear()
     this.seenLoaded = false
-    await Promise.allSettled([...this.channelOps.values()])
+    await Promise.allSettled([...this.channelOps.values(), this.stateLockChain])
     await this.stopAll()
   }
 
@@ -226,10 +275,25 @@ export class ImChannelService extends EventEmitter {
   }
 
   status(): ImChannelStatus[] {
-    return this.channels.map((channel) => {
+    const rows = this.channels.map((channel) => {
       const runtime = this.runtimes.get(channel.id)
       return this.maskChannel(channel, runtime)
     })
+    // A broken entry is listed, disabled and in error, with what validation
+    // said. It is not a channel — no adapter, no toggle — but a row that the
+    // reader can select and remove beats a bot that silently disappeared.
+    for (const invalid of this.invalidChannels) {
+      if (this.channels.some((channel) => channel.id === invalid.id)) continue
+      rows.push({
+        id: invalid.id,
+        kind: invalid.kind,
+        enabled: false,
+        state: 'error',
+        error: invalid.error,
+        binding: { ...invalid.binding }
+      })
+    }
+    return rows
   }
 
   async save(config: unknown): Promise<ImChannelStatus[]> {
@@ -299,16 +363,26 @@ export class ImChannelService extends EventEmitter {
    */
   async wechatLogout(id: string): Promise<ImChannelStatus[]> {
     await this.enqueueChannelOp(id, async () => {
-      const channel = this.channels.find((item) => item.id === id)
-      if (!channel?.wechat) return
-      if (channel.wechat.session) {
+      let droppedSession = false
+      await this.withStateLock(() => {
+        const stored = this.readPersistedState()
+        const target = stored.channels.find((item) => item.id === id)
+        if (!target?.wechat?.session) return
+        droppedSession = true
         // A plain reconfigure would keep the adapter logged in: the session is
         // part of its identity, so dropping it forces the rebuild into the QR
         // flow (the adapter reports `reconfigure` false when it changes).
-        channel.wechat = { allowedChatIds: channel.wechat.allowedChatIds }
-        this.writeState({ channels: this.channels })
-        return
-      }
+        const next = stored.channels.map((item) =>
+          item.id === id && item.wechat
+            ? { ...item, wechat: { allowedChatIds: item.wechat.allowedChatIds } }
+            : item
+        )
+        this.channels = next
+        this.writeState({ channels: next })
+      })
+      if (droppedSession) return
+      const channel = this.channels.find((item) => item.id === id)
+      if (!channel?.wechat) return
       // No session to drop: the adapter would answer `reconfigure` true and keep
       // the stale QR it is holding, so stop it here and let reconcile build one.
       const runtime = this.runtimes.get(id)
@@ -378,7 +452,11 @@ export class ImChannelService extends EventEmitter {
       if (!appId) return { ok: false, error: 'Fill in the Feishu App ID.' }
       const secret = boundedString(raw.appSecret, 400)
       if (!secret && !(previous?.feishu?.appSecret)) return { ok: false, error: 'Fill in the Feishu App Secret.' }
-      const allowedChatIds = stringArray(raw.allowedChatIds, 32, 120) ?? []
+      // The app's own reading for a stored entry that cannot be used: a
+      // field-specific sentence would need a translation key, and this one
+      // already has a Chinese reading.
+      const allowedChatIds = parseAllowlist(raw.allowedChatIds)
+      if (!allowedChatIds) return { ok: false, error: 'This channel has no usable configuration.' }
       const feishu: FeishuChannelConfig = {
         appId,
         appSecret: secret ?? previous?.feishu?.appSecret ?? '',
@@ -394,7 +472,8 @@ export class ImChannelService extends EventEmitter {
       if (!botId) return { ok: false, error: 'Fill in the WeCom Bot ID.' }
       const secret = boundedString(raw.botSecret, 400)
       if (!secret && !(previous?.wecom?.botSecret)) return { ok: false, error: 'Fill in the WeCom bot secret.' }
-      const allowedChatIds = stringArray(raw.allowedChatIds, 32, 120) ?? []
+      const allowedChatIds = parseAllowlist(raw.allowedChatIds)
+      if (!allowedChatIds) return { ok: false, error: 'This channel has no usable configuration.' }
       const wecom: WecomChannelConfig = {
         botId,
         botSecret: secret ?? previous?.wecom?.botSecret ?? '',
@@ -405,7 +484,8 @@ export class ImChannelService extends EventEmitter {
 
     const raw = config.wechat
     if (!isPlainObject(raw)) return { ok: false, error: 'WeChat channel settings are required.' }
-    const allowedChatIds = stringArray(raw.allowedChatIds, 32, 120) ?? []
+    const allowedChatIds = parseAllowlist(raw.allowedChatIds)
+    if (!allowedChatIds) return { ok: false, error: 'This channel has no usable configuration.' }
     // The session belongs to the adapter's QR login; the renderer never
     // sends one. An update keeps the stored binding, and rehydrating the
     // file accepts the session it carries (the read-back channel is the
@@ -465,6 +545,10 @@ export class ImChannelService extends EventEmitter {
             if (!this.disposed) this.emit('changed', this.status())
           },
           persistWechatSession: (session) => {
+            if (session && !isAllowedWechatBaseUrl(session.baseUrl)) {
+              console.error('[pi-desktop] ignored wechat session with untrusted baseUrl')
+              return
+            }
             const channel = this.channels.find((item) => item.id === id)
             if (!channel?.wechat) return
             if (session) channel.wechat = { ...channel.wechat, session }
@@ -472,8 +556,22 @@ export class ImChannelService extends EventEmitter {
               const { session: _drop, ...rest } = channel.wechat
               channel.wechat = rest
             }
-            this.writeState({ channels: this.channels })
             if (!this.disposed) this.emit('changed', this.status())
+            void this.withStateLock(() => {
+              const stored = this.readPersistedState()
+              const target = stored.channels.find((item) => item.id === id)
+              if (!target?.wechat) return
+              const next = stored.channels.map((item) => {
+                if (item.id !== id || !item.wechat) return item
+                if (session) return { ...item, wechat: { ...item.wechat, session } }
+                const { session: _drop, ...rest } = item.wechat
+                return { ...item, wechat: rest }
+              })
+              this.channels = next
+              this.writeState({ channels: next })
+            }).catch((error: unknown) => {
+              console.error('[pi-desktop] im channel wechat session persist failed:', error)
+            })
           }
         })
       } catch (error) {
@@ -558,21 +656,34 @@ export class ImChannelService extends EventEmitter {
         console.error('[pi-desktop] im channel settings could not be read or set aside:', renameError)
       }
       this.channels = []
+      this.invalidChannels = []
     }
   }
 
   private readPersistedState(): PersistedChannelState {
-    if (!existsSync(this.stateFile)) return { channels: [] }
+    if (!existsSync(this.stateFile)) {
+      this.invalidChannels = []
+      return { channels: [] }
+    }
     const stats = statSync(this.stateFile)
     if (!stats.isFile()) throw new Error('IM channel settings are not a file.')
     if (stats.size > MAX_CHANNEL_FILE_BYTES) throw new Error('IM channel settings exceed the size limit.')
     const parsed = JSON.parse(readFileSync(this.stateFile, 'utf8')) as Partial<PersistedChannelState>
     const channels = Array.isArray(parsed.channels) ? parsed.channels : []
     const validated: StoredChannel[] = []
+    const invalid: InvalidChannel[] = []
     for (const raw of channels.slice(0, MAX_CHANNELS)) {
       const result = this.validateConfig(raw, validated, { requireRegisteredWorkspace: false })
-      if (result.ok) validated.push(result.channel)
+      if (result.ok) {
+        validated.push(result.channel)
+        continue
+      }
+      const dropped = invalidChannelOf(raw, result.error)
+      if (!dropped) continue
+      console.error(`[pi-desktop] im channel ${dropped.id} was dropped: ${result.error}`)
+      if (!invalid.some((entry) => entry.id === dropped.id)) invalid.push(dropped)
     }
+    this.invalidChannels = invalid
     return { channels: validated }
   }
 
@@ -582,6 +693,9 @@ export class ImChannelService extends EventEmitter {
     try {
       writeFileSync(tempFile, JSON.stringify(state), { mode: 0o600 })
       renameSync(tempFile, this.stateFile)
+      // Every writer builds the file from validated channels, so the entries a
+      // read could not use are gone from disk once this lands.
+      this.invalidChannels = []
     } catch (error) {
       try {
         unlinkSync(tempFile)
@@ -592,17 +706,22 @@ export class ImChannelService extends EventEmitter {
     }
   }
 
-  private async withStateLock<T>(action: () => T | Promise<T>): Promise<T> {
-    mkdirSync(path.dirname(this.stateFile), { recursive: true })
-    const release = await properLockfile.lock(this.stateFile, {
-      realpath: false,
-      retries: { retries: 5, minTimeout: 10, maxTimeout: 40, factor: 2 }
-    })
-    try {
-      return await action()
-    } finally {
-      await release()
+  private withStateLock<T>(action: () => T | Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      mkdirSync(path.dirname(this.stateFile), { recursive: true })
+      const release = await properLockfile.lock(this.stateFile, {
+        realpath: false,
+        retries: { retries: 5, minTimeout: 10, maxTimeout: 40, factor: 2 }
+      })
+      try {
+        return await action()
+      } finally {
+        await release()
+      }
     }
+    const result = this.stateLockChain.then(run, run)
+    this.stateLockChain = result.then(() => undefined, () => undefined)
+    return result
   }
 
   /* ---------------------------------------------------------------- *
@@ -619,10 +738,11 @@ export class ImChannelService extends EventEmitter {
     return this.channels.find((item) => item.id === id)
   }
 
-  private async reply(channelId: string, text: string): Promise<void> {
+  private async reply(channelId: string, text: string, options?: { push?: boolean }): Promise<void> {
     const runtime = this.runtimes.get(channelId)
     if (!runtime) return
-    await runtime.adapter.send(text.slice(0, MAX_IM_MESSAGE_CHARS), this.replyTargets.get(channelId))
+    const target = options?.push ? undefined : this.replyTargets.get(channelId)
+    await runtime.adapter.send(text.slice(0, MAX_IM_MESSAGE_CHARS), target)
   }
 
   /**
@@ -721,75 +841,80 @@ export class ImChannelService extends EventEmitter {
   private async handleInbound(channelId: string, text: string, replyTo?: string): Promise<void> {
     if (this.disposed) return
     if (replyTo) this.replyTargets.set(channelId, replyTo)
-    const channel = this.channelById(channelId)
-    if (!channel || !channel.enabled) return
-    const runtime = this.runtimes.get(channelId)
-    if (runtime) runtime.lastMessageAt = Date.now()
+    else this.replyTargets.delete(channelId)
+    try {
+      const channel = this.channelById(channelId)
+      if (!channel || !channel.enabled) return
+      const runtime = this.runtimes.get(channelId)
+      if (runtime) runtime.lastMessageAt = Date.now()
 
-    const message = text.trim()
-    if (!message) return
-    if (message.length > MAX_INBOUND_CHARS) {
-      await this.reply(channelId, `消息过长（上限 ${MAX_INBOUND_CHARS.toLocaleString()} 字），请拆开发送。`)
-      return
-    }
-
-    const command = /^\/(help|status|stop)$/i.exec(message)
-    if (command) {
-      const verb = command[1].toLowerCase()
-      if (verb === 'help') {
-        await this.reply(channelId, '可用命令：/status 查看绑定对话、/stop 停止当前运行、/new [消息] 开始新对话。其他文字会作为指令发送给 Pi。')
+      const message = text.trim()
+      if (!message) return
+      if (message.length > MAX_INBOUND_CHARS) {
+        await this.reply(channelId, `消息过长（上限 ${MAX_INBOUND_CHARS.toLocaleString()} 字），请拆开发送。`)
         return
       }
-      if (verb === 'status') {
-        await this.replyStatus(channelId, channel)
+
+      const command = /^\/(help|status|stop)$/i.exec(message)
+      if (command) {
+        const verb = command[1].toLowerCase()
+        if (verb === 'help') {
+          await this.reply(channelId, '可用命令：/status 查看绑定对话、/stop 停止当前运行、/new [消息] 开始新对话。其他文字会作为指令发送给 Pi。')
+          return
+        }
+        if (verb === 'status') {
+          await this.replyStatus(channelId, channel)
+          return
+        }
+        const file = await this.resolveBoundFile(channel)
+        if (!file) return // resolveBoundFile already explained the failure
+        const info = this.options.supervisor.sessionInfo(file)
+        // stop() aborts whatever is running, but a conversation with nothing
+        // running must not be told that something was stopped.
+        if (!info?.running && !info?.waitingForInput) {
+          await this.reply(channelId, '当前对话没有正在运行的任务。')
+          return
+        }
+        await this.options.supervisor.stop(file)
+        await this.reply(channelId, '已停止当前运行。')
         return
       }
-      const file = await this.resolveBoundFile(channel)
-      if (!file) return // resolveBoundFile already explained the failure
-      const info = this.options.supervisor.sessionInfo(file)
-      // stop() aborts whatever is running, but a conversation with nothing
-      // running must not be told that something was stopped.
-      if (!info?.running && !info?.waitingForInput) {
-        await this.reply(channelId, '当前对话没有正在运行的任务。')
+
+      const newMatch = /^\/new(?:\s+([\s\S]+))?$/i.exec(message)
+      if (newMatch) {
+        const promptText = (newMatch[1] ?? '').trim()
+        if (!promptText) {
+          this.pendingNewConversation.add(channelId)
+          await this.reply(channelId, '已准备新对话，请发送第一条消息（或直接用 /new 消息内容）。')
+          return
+        }
+        this.pendingNewConversation.delete(channelId)
+        await this.startNewConversation(channelId, channel, promptText)
         return
       }
-      await this.options.supervisor.stop(file)
-      await this.reply(channelId, '已停止当前运行。')
-      return
-    }
 
-    const newMatch = /^\/new(?:\s+([\s\S]+))?$/i.exec(message)
-    if (newMatch) {
-      const promptText = (newMatch[1] ?? '').trim()
-      if (!promptText) {
-        this.pendingNewConversation.add(channelId)
-        await this.reply(channelId, '已准备新对话，请发送第一条消息（或直接用 /new 消息内容）。')
+      if (this.pendingNewConversation.delete(channelId)) {
+        await this.startNewConversation(channelId, channel, message)
         return
       }
-      this.pendingNewConversation.delete(channelId)
-      await this.startNewConversation(channelId, channel, promptText)
-      return
-    }
 
-    if (this.pendingNewConversation.delete(channelId)) {
-      await this.startNewConversation(channelId, channel, message)
-      return
-    }
+      // A bot that has a project but no conversation yet starts one with the
+      // message that arrived, the same way `/new` would. That is what makes the
+      // settings page's bind-by-scanning flow work: the reader scans the QR,
+      // picks a project, and the first WeChat message begins the conversation.
+      if (!channel.binding.workspaceId) {
+        await this.reply(channelId, UNBOUND_WORKSPACE_REPLY)
+        return
+      }
+      if (!channel.binding.sessionId) {
+        await this.startNewConversation(channelId, channel, message, { quiet: true })
+        return
+      }
 
-    // A bot that has a project but no conversation yet starts one with the
-    // message that arrived, the same way `/new` would. That is what makes the
-    // settings page's bind-by-scanning flow work: the reader scans the QR,
-    // picks a project, and the first WeChat message begins the conversation.
-    if (!channel.binding.workspaceId) {
-      await this.reply(channelId, UNBOUND_WORKSPACE_REPLY)
-      return
+      await this.dispatchPrompt(channelId, channel, message)
+    } finally {
+      this.replyTargets.delete(channelId)
     }
-    if (!channel.binding.sessionId) {
-      await this.startNewConversation(channelId, channel, message, { quiet: true })
-      return
-    }
-
-    await this.dispatchPrompt(channelId, channel, message)
   }
 
   private async boundWorkspace(channel: StoredChannel): Promise<{ id: string; path: string; name: string } | null> {
@@ -1067,9 +1192,14 @@ export class ImChannelService extends EventEmitter {
       // bindings carry the file identity only through the id → resolve lazily
       // but never block the event: the check below runs on the next tick.
       if (!workspace) continue
-      void this.matchesBinding(channel, ownerKey).then((matches) => {
-        if (matches) void this.reply(channel.id, text).catch(() => {})
-      })
+      void this.matchesBinding(channel, ownerKey)
+        .then((matches) => {
+          if (matches) return this.reply(channel.id, text, { push: true })
+          return undefined
+        })
+        .catch((error: unknown) => {
+          console.error('[pi-desktop] im channel push failed:', error)
+        })
     }
   }
 

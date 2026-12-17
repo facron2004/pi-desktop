@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
 
 import { planTestRetry } from '../scripts/test-retry.mjs'
@@ -42,12 +46,19 @@ test('a file failure beside a named test failure is not a runner hiccup', () => 
   assert.deepEqual(planTestRetry(output), { retry: null, files: [] })
 })
 
-test('a run without any TAP report is retried whole', () => {
+test('a run without any test report is retried whole', () => {
   assert.deepEqual(planTestRetry(''), { retry: 'all', files: [] })
   assert.deepEqual(planTestRetry('Error: spawn EPERM\n    at ChildProcess.spawn'), {
     retry: 'all',
     files: []
   })
+})
+
+test('a completed test summary with no recognized failure line is not retried whole', () => {
+  const specSummary = ['✔ ok (1.0ms)', 'ℹ tests 1', 'ℹ fail 0'].join('\n')
+  assert.deepEqual(planTestRetry(specSummary), { retry: null, files: [] })
+  const tapSummary = ['ok 1 - ok', '1..1'].join('\n')
+  assert.deepEqual(planTestRetry(tapSummary), { retry: null, files: [] })
 })
 
 test('several dying suites are retried together, and passing lines are ignored', () => {
@@ -60,4 +71,55 @@ test('several dying suites are retried together, and passing lines are ignored',
     retry: 'files',
     files: ['C:\\\\tmp\\\\a.test.mjs', 'D:\\\\a\\\\b.test.mjs']
   })
+})
+
+test('spec reporter output with ANSI codes is parsed accurately', () => {
+  const coloredFail = [
+    '\u001b[31m✖ failing tests:\u001b[39m',
+    '',
+    'test at C:\\tmp\\settings.test.mjs:1:1',
+    '\u001b[31m✖ a settings lock held by another instance (661.4ms)\u001b[39m',
+    '  AssertionError: expected < 500ms'
+  ].join('\n')
+  assert.deepEqual(planTestRetry(coloredFail), { retry: null, files: [] })
+})
+
+test('real node --test spec output: named failure is never retried, dying suite retries only that file, mixed stays red', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-test-retry-real-'))
+  try {
+    const passFile = path.join(dir, 'pass.test.mjs')
+    const failFile = path.join(dir, 'fail.test.mjs')
+    const dieFile = path.join(dir, 'die.test.mjs')
+    writeFileSync(passFile, "import { test } from 'node:test'\ntest('ok', () => {})\n")
+    writeFileSync(
+      failFile,
+      "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\ntest('deliberate failure', () => { assert.equal(1, 2) })\n"
+    )
+    writeFileSync(dieFile, 'process.exit(1)\n')
+
+    const childEnv = { ...process.env }
+    delete childEnv.NODE_TEST_CONTEXT
+    const runSpec = (files: string[]) => {
+      const res = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...files], {
+        encoding: 'utf8',
+        env: childEnv
+      })
+      assert.notEqual(res.status, 0)
+      return `${res.stdout ?? ''}\n${res.stderr ?? ''}`
+    }
+
+    // Real named test failure must NOT trigger a retry.
+    assert.deepEqual(planTestRetry(runSpec([passFile, failFile])), { retry: null, files: [] })
+
+    // A suite process dying before reporting any test retries ONLY that file.
+    const diePlan = planTestRetry(runSpec([passFile, dieFile]))
+    assert.equal(diePlan.retry, 'files')
+    assert.equal(diePlan.files.length, 1)
+    assert.equal(path.basename(diePlan.files[0]), 'die.test.mjs')
+
+    // A dying suite alongside a real named failure must NOT trigger a retry.
+    assert.deepEqual(planTestRetry(runSpec([failFile, dieFile])), { retry: null, files: [] })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

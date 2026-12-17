@@ -57,6 +57,13 @@ import {
 
 // Pi reads its first command after loading resources and awaiting session_start hooks.
 const STARTUP_STATE_TIMEOUT_MS = 90_000
+/**
+ * Grace after Pi's own dialog timeout before the id stops being reported as
+ * pending. Pi resolves a timed request on its own without publishing a cancel
+ * record, so the client has to forget it on the deadline — and must not write
+ * a late `extension_ui_response` for a request Pi already closed.
+ */
+const EXTENSION_UI_TIMEOUT_GRACE_MS = 300
 
 export interface RuntimeOptions {
   customPiPath?: string
@@ -121,6 +128,8 @@ export class PiRuntime extends EventEmitter {
   private status: RuntimeStatus = { phase: 'stopped' }
   private pendingApprovalIds = new Set<string>()
   private pendingUiRequestIds = new Set<string>()
+  /** Dialog ids Pi will resolve by itself, keyed to the moment it does. */
+  private uiDeadlines = new Map<string, ReturnType<typeof setTimeout>>()
   private pendingSubagentEditor?: { token: string; requestId?: string; cancelled: boolean }
   private aborting = false
   /** Bumped on every start and stop so a superseded launch cannot publish status. */
@@ -164,6 +173,7 @@ export class PiRuntime extends EventEmitter {
     this.observed = {}
     this.pendingApprovalIds.clear()
     this.pendingUiRequestIds.clear()
+    this.clearAllUiDeadlines()
     this.pendingSubagentEditor = undefined
     this.aborting = false
     // "starting" goes out before the old process is touched. Waiting for it
@@ -444,6 +454,7 @@ export class PiRuntime extends EventEmitter {
         this.aborting = false
         this.pendingApprovalIds.clear()
         this.pendingUiRequestIds.clear()
+        this.clearAllUiDeadlines()
         this.pendingSubagentEditor = undefined
       }
       let cancelSubagentEditorRequestId: string | undefined
@@ -493,6 +504,7 @@ export class PiRuntime extends EventEmitter {
             return
           }
           this.pendingApprovalIds.add(request.id)
+          this.trackUiDeadline(request.id, request.timeout)
           this.emit('event', {
             ...request,
             title: 'Approve tool operation?',
@@ -512,6 +524,7 @@ export class PiRuntime extends EventEmitter {
             if (this.pendingSubagentEditor.cancelled) cancelSubagentEditorRequestId = request.id
           }
           this.pendingUiRequestIds.add(request.id)
+          this.trackUiDeadline(request.id, request.timeout)
         }
       }
       this.emit('event', event)
@@ -559,6 +572,7 @@ export class PiRuntime extends EventEmitter {
       if (this.status.phase === 'starting') return
       this.pendingApprovalIds.clear()
       this.pendingUiRequestIds.clear()
+      this.clearAllUiDeadlines()
       this.pendingSubagentEditor = undefined
       this.setStatus({
         phase: 'stopped',
@@ -647,6 +661,7 @@ export class PiRuntime extends EventEmitter {
         this.client.respondUi(id, { confirmed: false, cancelled: true }, this.outbound('extension-ui-cancel', trace))
       }
       this.pendingUiRequestIds.clear()
+      this.clearAllUiDeadlines()
       this.pendingSubagentEditor = undefined
     }
     const hint = readTraceHint(trace)
@@ -681,6 +696,7 @@ export class PiRuntime extends EventEmitter {
    * Silently ignored when the runtime is already gone.
    */
   respondUi(id: string, response: ExtensionUiResponse): boolean {
+    this.clearUiDeadline(id)
     const knownApproval = this.pendingApprovalIds.delete(id)
     const knownDialog = this.pendingUiRequestIds.delete(id)
     if (knownDialog) {
@@ -698,6 +714,44 @@ export class PiRuntime extends EventEmitter {
 
   hasAnyPendingUi(): boolean {
     return this.pendingApprovalIds.size > 0 || this.pendingUiRequestIds.size > 0
+  }
+
+  /**
+   * Forget a dialog when Pi's own deadline passes.
+   *
+   * The request carried `timeout`, so Pi answers it agent-side and publishes no
+   * cancel record. Keeping the id would leave `hasPendingUi` true for the rest
+   * of the process's life — the supervisor would never read the conversation as
+   * idle and never retire the process — while answering it late would write an
+   * `extension_ui_response` for a request Pi has already closed.
+   */
+  private trackUiDeadline(id: string, timeout: unknown): void {
+    if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0) return
+    if (this.uiDeadlines.has(id)) return
+    const timer = setTimeout(() => {
+      this.uiDeadlines.delete(id)
+      this.forgetUiRequest(id)
+    }, timeout + EXTENSION_UI_TIMEOUT_GRACE_MS)
+    timer.unref?.()
+    this.uiDeadlines.set(id, timer)
+  }
+
+  private forgetUiRequest(id: string): void {
+    this.pendingApprovalIds.delete(id)
+    this.pendingUiRequestIds.delete(id)
+    if (this.pendingSubagentEditor?.requestId === id) this.pendingSubagentEditor = undefined
+  }
+
+  private clearUiDeadline(id: string): void {
+    const timer = this.uiDeadlines.get(id)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.uiDeadlines.delete(id)
+  }
+
+  private clearAllUiDeadlines(): void {
+    for (const timer of this.uiDeadlines.values()) clearTimeout(timer)
+    this.uiDeadlines.clear()
   }
 
   async stop(): Promise<void> {
@@ -720,6 +774,7 @@ export class PiRuntime extends EventEmitter {
     }
     this.pendingApprovalIds.clear()
     this.pendingUiRequestIds.clear()
+    this.clearAllUiDeadlines()
     this.pendingSubagentEditor = undefined
     const client = this.client
     this.client = null

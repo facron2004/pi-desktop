@@ -4,7 +4,7 @@ import type {
   SubagentTaskProgress,
   SubagentTaskStatus
 } from '@shared/types'
-import type { ThreadItem, ToolItem } from './thread'
+import { indexedToolPosition, type ThreadItem, type ToolItem } from './thread'
 
 /** The four token kinds a child reports, kept apart so a parent can total them. */
 export interface SubagentTokenUsage {
@@ -206,13 +206,57 @@ export interface SubagentSelection {
   taskId: string
 }
 
+// History may have no live reducer index. Only index its delegations, on demand.
+const replayDelegations = new WeakMap<readonly ThreadItem[], Map<string, ToolItem>>()
+
+function delegationRow(items: readonly ThreadItem[], callId: string): ToolItem | undefined {
+  const index = indexedToolPosition(items, callId)
+  if (index !== undefined) {
+    const row = items[index]
+    return row?.kind === 'tool' && (row.toolCallId || row.id) === callId && isDelegationTool(row.toolName)
+      ? row : undefined
+  }
+  let rows = replayDelegations.get(items)
+  if (!rows) {
+    rows = new Map()
+    for (const row of items) {
+      if (row.kind !== 'tool' || !isDelegationTool(row.toolName)) continue
+      const id = row.toolCallId || row.id
+      if (!rows.has(id)) rows.set(id, row)
+    }
+    replayDelegations.set(items, rows)
+  }
+  return rows.get(callId)
+}
+
+// The title and stage repeatedly request one selection between transcript
+// updates. Keep only the most recent hit per immutable thread snapshot.
+const selectedChild = new WeakMap<readonly ThreadItem[], { item: ToolItem; task: SubagentTreeTask }>()
+
+// A child ID ends with its position in the call. Provider call IDs may
+// themselves contain colons. Use the current snapshot's row on every lookup.
+function taskOwner(items: readonly ThreadItem[] | undefined, taskId: string) {
+  if (!items) return undefined
+  const previous = selectedChild.get(items)
+  if (previous?.task.id === taskId) return previous
+  const split = taskId.lastIndexOf(':')
+  if (split < 0) return undefined
+  const item = delegationRow(items, taskId.slice(0, split))
+  if (!item) return undefined
+  const index = Number(taskId.slice(split + 1))
+  const task = subagentCallOf(item).tasks[index]
+  if (task?.id !== taskId) return undefined
+  const owner = { item, task }
+  selectedChild.set(items, owner)
+  return owner
+}
+
 /** One child task of a conversation, by id. */
 export function findSubagentTask(
   items: readonly ThreadItem[] | undefined,
   taskId: string
 ): SubagentTreeTask | undefined {
-  if (!items) return undefined
-  return subagentTasks(items).find((task) => task.id === taskId)
+  return taskOwner(items, taskId)?.task
 }
 
 export interface SubagentTaskToolRef {
@@ -233,19 +277,15 @@ export function subagentTaskTool(
   items: readonly ThreadItem[] | undefined,
   taskId: string
 ): SubagentTaskToolRef | undefined {
-  if (!items) return undefined
-  for (const item of items) {
-    if (item.kind !== 'tool' || !item.toolCallId || !isDelegationTool(item.toolName)) continue
-    if (!subagentCallOf(item).tasks.some((task) => task.id === taskId)) continue
-    return {
-      toolCallId: item.toolCallId,
-      detailsTruncated: item.detailsTruncated === true,
-      resultTruncated: item.resultTruncated === true,
-      resultLoading: item.resultLoading === true,
-      resultLoadFailed: item.resultLoadFailed === true
-    }
+  const item = taskOwner(items, taskId)?.item
+  if (!item?.toolCallId) return undefined
+  return {
+    toolCallId: item.toolCallId,
+    detailsTruncated: item.detailsTruncated === true,
+    resultTruncated: item.resultTruncated === true,
+    resultLoading: item.resultLoading === true,
+    resultLoadFailed: item.resultLoadFailed === true
   }
-  return undefined
 }
 
 /** Only a task that still occupies a worker slot is in flight. */

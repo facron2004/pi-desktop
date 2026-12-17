@@ -3,6 +3,7 @@ import {
   SUBAGENT_EDITOR_PENDING_STATUS_KEY
 } from '@shared/types'
 import type { AgentPreset } from './agents'
+import { childRpcReader } from './child-rpc-reader'
 
 /** Settings choices for a spawned subagent; an absent one follows the conversation. */
 export interface SubagentDefaults {
@@ -43,7 +44,13 @@ const MAX_AGENT_TOOLS = 32
  */
 function sanitizeAgentPreset(preset: AgentPreset): AgentPreset | null {
   const name = typeof preset?.name === 'string' ? preset.name.trim().toLowerCase() : ''
-  const description = typeof preset?.description === 'string' ? preset.description.trim() : ''
+  // The description is interpolated into the generated tool description, so a
+  // line break or a control character in a preset file must not reach that
+  // source; the string literal itself is JSON-encoded where it is interpolated,
+  // so quotes and backticks are prose here, not syntax.
+  const description = typeof preset?.description === 'string'
+    ? preset.description.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+    : ''
   const prompt = typeof preset?.prompt === 'string' ? preset.prompt.trim().slice(0, MAX_AGENT_PROMPT_CHARS) : ''
   if (!AGENT_NAME_PATTERN.test(name) || !description) return null
   const clean: AgentPreset = {
@@ -114,15 +121,23 @@ export function subagentExtension(
   const agentGuideline = sanitizedAgents.length > 0
     ? ['When one of the named agent presets fits the work (see the subagent tool description), pass its name in agent and write the briefing about the goal; the preset already carries the role instructions, the model and the tool allowlist.']
     : []
-return `import { execFile, spawn } from 'node:child_process';
+  // The tool description is generated source, so it is emitted through
+  // JSON.stringify: a preset name or description can hold a quote, an
+  // apostrophe or a backslash, and a hand-quoted literal would let it end the
+  // string and run as code inside the Pi process.
+  const subagentToolDescription =
+    'Delegate self-contained work to isolated Pi subagents. Each child runs in its own process and context window: it sees only the briefing you write, the project files and the tools you allow. Use task for one child, or tasks for a parallel batch (max 8, default concurrency 4, default timeout 30 minutes including queue time). Write a complete briefing and give each task a short label; per-task agent, model, thinking, tools, timeoutMs, retries and cwd may differ. Give a task an outputSchema when you need a machine-checkable answer: the child must then reply with one JSON value that matches it, and a mismatch fails the task instead of passing as success. Set worktree when a task writes files in parallel with other tasks: it runs in its own git worktree and branch, so the writes cannot collide; a worktree with changes is kept and its branch is reported, a clean one is removed. Every child returns a final text report, with status, usage, attempts and transcript in the details.'
+    + agentRoster
+return `import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { Type } from 'typebox';
 
 const MAX_PARALLEL_TASKS = 8;
-const MAX_CONCURRENCY = 4;
+const DEFAULT_CONCURRENCY = 4;
 // A child that stops making progress must not hold a slot (or the parent turn)
 // forever. The default is generous enough for a real implementation task, but
 // a task that needs more can ask for it explicitly.
@@ -147,11 +162,24 @@ const OUTPUT_SCHEMA_KEYWORDS = new Set([
   '$schema', '$id', '$comment', 'title', 'description', 'default', 'examples',
   'deprecated', 'readOnly', 'writeOnly'
 ]);
-const MAX_SUBAGENT_RECORD_BYTES = 64 * 1024 * 1024;
+${childRpcReader}
 const MAX_SUBAGENT_OUTPUT_CHARS = 256 * 1024;
 const MAX_SUBAGENT_ERROR_CHARS = 64 * 1024;
 const MAX_SUBAGENT_STDERR_CHARS = 256 * 1024;
 const MAX_SUBAGENT_PROGRESS_OUTPUT_CHARS = 16 * 1024;
+// Progress is a glance, not the record. A result's transcript holds up to 200
+// messages / 256 KiB, and copying that into every update made the parent's RPC
+// traffic grow with the batch (eight finished tasks could publish 2 MB per
+// tick). A progress copy keeps the newest messages inside this budget and says
+// it was clipped; the tool's final result keeps the full bounded transcript.
+const MAX_PROGRESS_TRANSCRIPT_MESSAGES = 20;
+const MAX_PROGRESS_TRANSCRIPT_BYTES = 16 * 1024;
+// The composed system prompt (an agent preset's role plus an outputSchema) is
+// a single argv value, and Windows caps a command line at 32,767 characters.
+// Pi reads --append-system-prompt as text or as the contents of an existing
+// file, so a prompt above this inline budget travels as a per-attempt temp file
+// and is unlinked when that attempt ends.
+const MAX_INLINE_SYSTEM_PROMPT_CHARS = 8 * 1024;
 const MAX_SUBAGENT_TRANSCRIPT_MESSAGES = 200;
 const MAX_SUBAGENT_TRANSCRIPT_BYTES = 256 * 1024;
 // Worktrees live inside the project so the realpath cwd sandbox still holds.
@@ -168,10 +196,46 @@ const AGENTS = ${JSON.stringify(sanitizedAgents)};
 const AGENT_NAMES = AGENTS.map(agent => agent.name);
 let uiQueue = Promise.resolve();
 let uiRequestSequence = 0;
-let activeSubagentCount = 0;
-const subagentWaiters = [];
 /** Cancellable tasks by \`toolCallId:index\`, including tasks waiting in a batch queue. */
 const taskCancels = new Map();
+/** Live child processes spawned by this extension, torn down on exit/shutdown. */
+const activeChildren = new Set();
+/** Per-attempt system-prompt files, unlinked when the attempt or the process ends. */
+const promptFiles = new Set();
+let exitCleanupRegistered = false;
+
+function killChildTreeSync(child) {
+  if (!child) return;
+  try {
+    if (process.platform === 'win32') {
+      if (child.pid) {
+        if (typeof execFileSync === 'function') {
+          try {
+            execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000, stdio: 'ignore' });
+            return;
+          } catch {}
+        }
+        try { child.kill('SIGKILL'); } catch {}
+        return;
+      }
+      child.kill('SIGKILL');
+      return;
+    }
+    if (child.pid) process.kill(-child.pid, 'SIGKILL');
+    else child.kill('SIGKILL');
+  } catch {
+    try { child.kill('SIGKILL'); } catch {}
+  }
+}
+
+function stopActiveChildrenSync() {
+  for (const child of activeChildren) killChildTreeSync(child);
+  activeChildren.clear();
+  for (const file of promptFiles) {
+    try { rmSync(file, { force: true }); } catch {}
+  }
+  promptFiles.clear();
+}
 
 function registerTaskCancel(taskId, controller, cancelQueued) {
   const task = { controller, cancelQueued };
@@ -179,6 +243,43 @@ function registerTaskCancel(taskId, controller, cancelQueued) {
   return () => {
     if (taskCancels.get(taskId) === task) taskCancels.delete(taskId);
   };
+}
+
+let activeSubagentCount = 0;
+const subagentWaiters = [];
+
+// Normal calls share the default width. Only a batch explicitly asking for
+// more can use extra capacity. Skip a batch waiting for its own serial task.
+function dispatchSubagents() {
+  while (subagentWaiters.length > 0) {
+    const index = subagentWaiters.findIndex(({ batch }) => batch.active < batch.limit &&
+      activeSubagentCount < Math.max(DEFAULT_CONCURRENCY, batch.limit));
+    if (index < 0) return;
+    const [waiter] = subagentWaiters.splice(index, 1);
+    waiter.signal.removeEventListener('abort', waiter.abort);
+    activeSubagentCount += 1;
+    waiter.batch.active += 1;
+    waiter.resolve(() => {
+      activeSubagentCount -= 1;
+      waiter.batch.active -= 1;
+      dispatchSubagents();
+    });
+  }
+}
+
+function acquireWorkerSlot(signal, batch = { active: 0, limit: 1 }) {
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise(resolve => {
+    const waiter = { resolve, signal, batch };
+    waiter.abort = () => {
+      const index = subagentWaiters.indexOf(waiter);
+      if (index !== -1) subagentWaiters.splice(index, 1);
+      resolve(undefined);
+    };
+    subagentWaiters.push(waiter);
+    signal.addEventListener('abort', waiter.abort, { once: true });
+    dispatchSubagents();
+  });
 }
 
 function combinedSignal(signals) {
@@ -194,47 +295,7 @@ function combinedSignal(signals) {
   return controller.signal;
 }
 
-function releaseSubagentSlot() {
-  activeSubagentCount -= 1;
-  while (subagentWaiters.length > 0) {
-    const waiter = subagentWaiters.shift();
-    if (waiter.abort) waiter.signal.removeEventListener('abort', waiter.abort);
-    if (waiter.signal && waiter.signal.aborted) {
-      waiter.resolve(() => {});
-      continue;
-    }
-    activeSubagentCount += 1;
-    waiter.resolve(releaseSubagentSlot);
-    return;
-  }
-}
-
-function acquireSubagentSlot(signal) {
-  if (signal && signal.aborted) return Promise.resolve(() => {});
-  if (activeSubagentCount < MAX_CONCURRENCY) {
-    activeSubagentCount += 1;
-    return Promise.resolve(releaseSubagentSlot);
-  }
-  return new Promise(resolve => {
-    const waiter = { resolve, signal, abort: undefined };
-    if (signal) {
-      waiter.abort = () => {
-        const index = subagentWaiters.indexOf(waiter);
-        if (index === -1) return;
-        subagentWaiters.splice(index, 1);
-        signal.removeEventListener('abort', waiter.abort);
-        resolve(() => {});
-      };
-    }
-    subagentWaiters.push(waiter);
-    if (signal) {
-      signal.addEventListener('abort', waiter.abort, { once: true });
-      if (signal.aborted) waiter.abort();
-    }
-  });
-}
-
-async function runWithSubagentSlot(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
+async function runWithSubagentSlot(defaultCwd, params, task, cwd, signal, onUpdate, ctx, batch) {
   const queuedAtMonotonic = performance.now();
   const queueAbort = new AbortController();
   let timedOut = false;
@@ -247,9 +308,9 @@ async function runWithSubagentSlot(defaultCwd, params, task, cwd, signal, onUpda
     timedOut = true;
     abortQueue();
   }, params.timeoutMs);
-  let release = () => {};
+  let release;
   try {
-    release = await acquireSubagentSlot(queueAbort.signal);
+    release = await acquireWorkerSlot(queueAbort.signal, batch);
     const elapsed = Math.max(0, performance.now() - queuedAtMonotonic);
     if (timedOut || elapsed >= params.timeoutMs) {
       return queuedTaskResult(defaultCwd, params, task, cwd, 'timed_out',
@@ -292,7 +353,7 @@ async function runWithSubagentSlot(defaultCwd, params, task, cwd, signal, onUpda
   } finally {
     clearTimeout(timeout);
     if (signal) signal.removeEventListener('abort', abortQueue);
-    release();
+    release?.();
   }
 }
 
@@ -345,7 +406,7 @@ function normalizeTimeout(value, fallback) {
 }
 
 function normalizeConcurrency(value) {
-  const number = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : MAX_CONCURRENCY;
+  const number = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : DEFAULT_CONCURRENCY;
   return Math.min(MAX_PARALLEL_TASKS, Math.max(1, number));
 }
 
@@ -684,7 +745,7 @@ const SubagentParams = Type.Object({
   thinking: Type.Optional(Type.String({ description: 'Default thinking level override.' })),
   tools: Type.Optional(Type.Array(Type.String(), { description: 'Default allowlist of tool names for the children.' })),
   timeoutMs: Type.Optional(Type.Number({ description: 'Default wall-clock timeout in milliseconds for every task in this call (1000-86400000, default 1800000).' })),
-  concurrency: Type.Optional(Type.Number({ description: 'Maximum tasks of this batch running at once (1-8, default 4; the process-wide cap is 4).' })),
+  concurrency: Type.Optional(Type.Number({ description: 'Maximum tasks of this batch running at once (1-8, default 4).' })),
   retries: Type.Optional(Type.Number({ description: 'Default retry count for this call, 0-2. Only an attempt that never reached the model is retried.' })),
   outputSchema: OutputSchemaParam,
   worktree: Type.Optional(Type.Boolean({ description: 'Run every task of this batch in its own git worktree and branch, so parallel write tasks cannot overwrite each other.' })),
@@ -852,6 +913,19 @@ function emptyUsage() {
   return { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0 };
 }
 
+// The budgets count UTF-16 units. Only the two units touching the cut can
+// belong to a split code point, even for a multi-megabyte tool response.
+function boundedPrefix(text, end) {
+  if (end <= 0) return '';
+  if (end >= text.length) return text;
+  const before = text.charCodeAt(end - 1);
+  if (before >= 0xd800 && before <= 0xdbff) {
+    const after = text.charCodeAt(end);
+    if (after >= 0xdc00 && after <= 0xdfff) end--;
+  }
+  return text.slice(0, end);
+}
+
 function finalAssistantText(messages) {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
@@ -870,12 +944,7 @@ function finalAssistantText(messages) {
         length += part.text.length;
         continue;
       }
-      let end = 0;
-      for (const character of part.text) {
-        if (end + character.length > remaining) break;
-        end += character.length;
-      }
-      if (end > 0) parts.push(part.text.slice(0, end));
+      parts.push(boundedPrefix(part.text, remaining));
       truncated = true;
       break;
     }
@@ -887,18 +956,93 @@ function finalAssistantText(messages) {
 function boundedError(text) {
   const notice = '\\n[Subagent error truncated at 65536 characters]';
   if (text.length <= MAX_SUBAGENT_ERROR_CHARS) return text;
-  const contentLimit = MAX_SUBAGENT_ERROR_CHARS - notice.length;
-  let end = 0;
-  for (const character of text) {
-    if (end + character.length > contentLimit) break;
-    end += character.length;
-  }
-  return text.slice(0, end) + notice;
+  return boundedPrefix(text, MAX_SUBAGENT_ERROR_CHARS - notice.length) + notice;
 }
 
 function progressOutput(text) {
   if (text.length <= MAX_SUBAGENT_PROGRESS_OUTPUT_CHARS) return text;
-  return text.slice(0, MAX_SUBAGENT_PROGRESS_OUTPUT_CHARS) + '\\n[Progress output truncated; see the final result below]';
+  return boundedPrefix(text, MAX_SUBAGENT_PROGRESS_OUTPUT_CHARS) + '\\n[Progress output truncated; see the final result below]';
+}
+
+// Completed JSON messages are immutable here. Reuse the exact admission
+// size for progress snapshots and eviction. A large text or image alone can
+// already exceed the whole transcript budget, even before UTF-8 encoding.
+const messageSizes = new WeakMap();
+function transcriptSize(message) {
+  const cached = messageSizes.get(message);
+  if (cached !== undefined) return cached;
+  if (Array.isArray(message.content)) {
+    for (const part of message.content) {
+      if ((typeof part?.text === 'string' && part.text.length > MAX_SUBAGENT_TRANSCRIPT_BYTES) ||
+          (typeof part?.data === 'string' && part.data.length > MAX_SUBAGENT_TRANSCRIPT_BYTES)) {
+        return MAX_SUBAGENT_TRANSCRIPT_BYTES + 1;
+      }
+    }
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(message), 'utf8');
+  if (typeof message === 'object') messageSizes.set(message, bytes);
+  return bytes;
+}
+
+/**
+ * The copy of one result a progress update may carry.
+ *
+ * The record keeps its full transcript for the final answer; a progress tick
+ * carries the newest messages inside a fixed budget and marks the copy as
+ * clipped, so a batch's updates stay small however long its children talk.
+ */
+function progressSnapshot(result) {
+  const messages = Array.isArray(result.messages) ? result.messages : [];
+  const kept = [];
+  let bytes = 0;
+  let clipped = result.messagesTruncated === true;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (kept.length >= MAX_PROGRESS_TRANSCRIPT_MESSAGES) {
+      clipped = true;
+      break;
+    }
+    const size = transcriptSize(messages[index]);
+    if (bytes + size > MAX_PROGRESS_TRANSCRIPT_BYTES) {
+      clipped = true;
+      break;
+    }
+    kept.push(messages[index]);
+    bytes += size;
+  }
+  if (kept.length < messages.length) clipped = true;
+  kept.reverse();
+  return {
+    ...result,
+    output: result.output ? progressOutput(result.output) : '',
+    stderr: result.stderr ? progressOutput(result.stderr) : '',
+    structured: undefined,
+    usage: { ...result.usage },
+    messages: kept,
+    messagesTruncated: clipped
+  };
+}
+
+/**
+ * Pi reads --append-system-prompt as text, or as the contents of an existing
+ * file. A composed prompt within the inline budget stays a plain argument; a
+ * larger one (a long agent preset plus an outputSchema) is written to a
+ * per-attempt temp file so the child's command line never approaches the
+ * Windows limit. The returned file is unlinked by the attempt that owns it.
+ */
+function systemPromptArgument(systemPrompt) {
+  if (systemPrompt.length <= MAX_INLINE_SYSTEM_PROMPT_CHARS) {
+    return { value: systemPrompt, file: undefined };
+  }
+  const file = path.join(tmpdir(), 'pi-subagent-prompt-' + randomUUID() + '.txt');
+  writeFileSync(file, systemPrompt, { encoding: 'utf8', mode: 0o600 });
+  promptFiles.add(file);
+  return { value: file, file };
+}
+
+function releasePromptFile(file) {
+  if (!file) return;
+  promptFiles.delete(file);
+  try { rmSync(file, { force: true }); } catch {}
 }
 
 function failedResult(result) {
@@ -932,8 +1076,9 @@ function buildArgs(params) {
     systemPrompt += '\\n\\nYour final answer must be a single JSON value that conforms to this JSON Schema. Output only the JSON value: no prose, no markdown fences, no notes.\\n'
       + JSON.stringify(params.outputSchema);
   }
-  args.push('--append-system-prompt', systemPrompt);
-  return args;
+  const promptArg = systemPromptArgument(systemPrompt);
+  args.push('--append-system-prompt', promptArg.value);
+  return { args, promptFile: promptArg.file };
 }
 
 /**
@@ -962,7 +1107,7 @@ async function runSubagent(defaultCwd, params, task, cwd, signal, onUpdate, ctx)
       try {
         onUpdate({
           content: [{ type: 'text', text: 'Retrying (' + (attempt - 1) + '/' + (attemptsAllowed - 1) + ')...' }],
-          details: { mode: 'single', results: [{ ...result }] }
+          details: { mode: 'single', results: [progressSnapshot(result)] }
         });
       } catch {
         // Progress reporting must never cancel the retry it is describing.
@@ -1051,21 +1196,33 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
     result.finishedAt = Date.now();
     return Promise.resolve(result);
   }
-  const messages = [];
+  const messages = result.messages;
+  const activeTools = new Map();
   let transcriptBytes = 0;
   let lastProgressAt = 0;
   let outputTruncated = false;
+  let progressTimer;
   const emitUpdate = () => {
+    clearTimeout(progressTimer);
+    progressTimer = undefined;
     if (!onUpdate) return;
-    const output = result.output ? progressOutput(result.output) : '';
+    const snapshot = progressSnapshot(result);
+    if (result.activity === 'Running a tool') snapshot.toolName = [...activeTools.values()].join(', ');
     try {
       onUpdate({
-        content: [{ type: 'text', text: output || '(running...)' }],
-        details: { mode: 'single', results: [{ ...result, output, usage: { ...result.usage } }] }
+        content: [{ type: 'text', text: snapshot.output || '(running...)' }],
+        details: { mode: 'single', results: [snapshot] }
       });
     } catch {
       // Progress reporting must not detach a child process from its parent task.
     }
+  };
+  // A burst of tool results used to copy the transcript and republish every
+  // sibling for each record. Flush the latest state once, including a quiet
+  // tail. Starting, settling and cancellation always bypass this timer.
+  const scheduleProgress = () => {
+    if (!onUpdate || progressTimer) return;
+    progressTimer = setTimeout(emitUpdate, 100);
   };
   return new Promise(resolve => {
     if (signal?.aborted) {
@@ -1098,17 +1255,20 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
     let permissionReady = !APPROVAL_EXTENSION_PATH;
     let permissionFailed = false;
     let promptSent = false;
-    let stdoutBuffer = '';
-    let stdoutBufferBytes = 0;
     let protocolFailed = false;
     let rejectOversizedRecord = () => {};
-    const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
-    const invocation = piInvocation(buildArgs(params));
+    const built = buildArgs(params);
+    const invocation = piInvocation(built.args);
+    const promptFile = built.promptFile;
     let child;
     try {
+      const childEnv = process.platform !== 'win32' && typeof process.pid === 'number' && process.pid > 1
+        ? { ...process.env, PI_DESKTOP_WATCH_PARENT_PID: String(process.pid) }
+        : undefined;
       child = spawn(invocation.command, invocation.args, {
         cwd: workingDirectory,
+        ...(childEnv ? { env: childEnv } : {}),
         shell: false,
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
@@ -1119,10 +1279,12 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
       result.errorMessage = boundedError(error instanceof Error ? error.message : String(error));
       result.status = 'failed';
       result.finishedAt = Date.now();
+      releasePromptFile(promptFile);
       emitUpdate();
       resolve(result);
       return;
     }
+    activeChildren.add(child);
     result.status = 'running';
     result.startedAt = Date.now();
     result.activity = 'Starting';
@@ -1181,6 +1343,10 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
       if (typeof killTimer.unref === 'function') killTimer.unref();
     };
     const finish = code => {
+      activeChildren.delete(child);
+      // The child has read its system prompt by now (Pi resolves the file at
+      // startup), so the attempt's temp file has done its work.
+      releasePromptFile(promptFile);
       if (settled) return;
       settled = true;
       cancelPendingUi();
@@ -1200,7 +1366,6 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
         result.aborted = true;
         result.errorMessage = result.errorMessage || 'Subagent was aborted';
       }
-      result.messages = messages.map(entry => entry.message);
       result.progressText = '';
       // The schema is a contract, not a hint: an answer that does not match it
       // must not be reported as success, or the parent would trust a shape the
@@ -1239,22 +1404,16 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
       if (treeKillPending) waitForTreeKill(treeKillPending);
       else complete();
     };
-    const activeTools = new Map();
-    const setActivity = (activity, toolName) => {
-      if (result.activity === activity && result.toolName === toolName) return;
+    const setActivity = activity => {
+      const changed = result.activity !== activity;
+      if (!changed && activity !== 'Running a tool') return;
       result.activity = activity;
-      result.toolName = toolName;
-      emitUpdate();
+      // A parallel tool burst changes the set on every record. Build its
+      // display string only when the next progress snapshot is actually sent.
+      if (params.parallel || !changed) scheduleProgress();
+      else emitUpdate();
     };
-    const processLine = line => {
-      if (line.endsWith('\\r')) line = line.slice(0, -1);
-      if (!line.trim()) return;
-      let event;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return;
-      }
+    const processEvent = event => {
       if (event.type === 'extension_ui_request' && event.method === 'setStatus' && event.statusKey === PERMISSION_TITLE) {
         if (event.statusText === 'ready' && !permissionFailed) {
           permissionReady = true;
@@ -1355,11 +1514,11 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
       if (event.type === 'tool_execution_start') {
         result.sawTool = true;
         activeTools.set(event.toolCallId, event.toolName || 'tool');
-        setActivity('Running a tool', [...activeTools.values()].join(', '));
+        setActivity('Running a tool');
       } else if (event.type === 'tool_execution_end') {
         result.sawTool = true;
         activeTools.delete(event.toolCallId);
-        setActivity(activeTools.size ? 'Running a tool' : 'Working', activeTools.size ? [...activeTools.values()].join(', ') : undefined);
+        setActivity(activeTools.size ? 'Running a tool' : 'Working');
       }
       if ((event.type === 'message_end' || event.type === 'tool_result_end') && event.message) {
         const message = event.message;
@@ -1382,55 +1541,29 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
           if (message.stopReason) result.stopReason = message.stopReason;
           if (message.errorMessage) result.errorMessage = boundedError(String(message.errorMessage));
         }
-        const messageBytes = Buffer.byteLength(JSON.stringify(message), 'utf8');
+        const messageBytes = transcriptSize(message);
         if (messageBytes > MAX_SUBAGENT_TRANSCRIPT_BYTES) {
           messages.length = 0;
           transcriptBytes = 0;
           result.messagesTruncated = true;
         } else {
-          messages.push({ message, bytes: messageBytes });
+          messages.push(message);
           transcriptBytes += messageBytes;
           while (messages.length > MAX_SUBAGENT_TRANSCRIPT_MESSAGES || transcriptBytes > MAX_SUBAGENT_TRANSCRIPT_BYTES) {
-            transcriptBytes -= messages.shift().bytes;
+            transcriptBytes -= transcriptSize(messages.shift());
             result.messagesTruncated = true;
           }
         }
-        result.messages = messages.map(entry => entry.message);
-        emitUpdate();
+        scheduleProgress();
       }
     };
-    const consumeStdout = text => {
-      if (protocolFailed) return;
-      let start = 0;
-      while (true) {
-        const newline = text.indexOf('\\n', start);
-        const end = newline === -1 ? text.length : newline;
-        const segment = text.slice(start, end);
-        const segmentBytes = Buffer.byteLength(segment, 'utf8');
-        if (stdoutBufferBytes + segmentBytes > MAX_SUBAGENT_RECORD_BYTES) {
-          stdoutBuffer = '';
-          stdoutBufferBytes = 0;
-          rejectOversizedRecord();
-          return;
-        }
-        stdoutBuffer += segment;
-        stdoutBufferBytes += segmentBytes;
-        if (newline === -1) return;
-        processLine(stdoutBuffer);
-        stdoutBuffer = '';
-        stdoutBufferBytes = 0;
-        start = newline + 1;
-      }
-    };
-    child.stdout.on('data', chunk => consumeStdout(stdoutDecoder.write(chunk)));
+    const reader = createChildRpcReader(processEvent, () => rejectOversizedRecord());
+    child.stdout.on('data', chunk => reader.write(chunk));
     child.stdout.on('end', () => {
-      consumeStdout(stdoutDecoder.end());
-      if (!protocolFailed && stdoutBuffer.trim()) {
+      if (!protocolFailed && reader.hasPartialRecord()) {
         result.errorMessage = result.errorMessage || 'Subagent RPC record was not terminated by LF.';
         result.stopReason = 'error';
       }
-      stdoutBuffer = '';
-      stdoutBufferBytes = 0;
     });
     let stderrTruncated = false;
     const appendStderr = text => {
@@ -1439,7 +1572,7 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
       const contentLimit = MAX_SUBAGENT_STDERR_CHARS - notice.length;
       const remaining = contentLimit - result.stderr.length;
       if (text.length > remaining) {
-        result.stderr += text.slice(0, Math.max(0, remaining)) + notice;
+        result.stderr += boundedPrefix(text, remaining) + notice;
         stderrTruncated = true;
       } else {
         result.stderr += text;
@@ -1524,36 +1657,18 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
   });
 }
 
-async function mapWithConcurrency(items, concurrency, fn) {
-  if (items.length === 0) return [];
-  const results = new Array(items.length);
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  let nextIndex = 0;
-  const workers = [];
-  for (let worker = 0; worker < limit; worker++) {
-    workers.push((async () => {
-      while (true) {
-        const index = nextIndex++;
-        if (index >= items.length) return;
-        results[index] = await fn(items[index], index);
-      }
-    })());
-  }
-  await Promise.all(workers);
-  return results;
-}
-
 export default function (pi) {
   pi.registerTool({
     name: 'subagent',
     label: 'Subagent',
-    description: 'Delegate self-contained work to isolated Pi subagents. Each child runs in its own process and context window: it sees only the briefing you write, the project files and the tools you allow. Use task for one child, or tasks for a parallel batch (max 8, default concurrency 4, default timeout 30 minutes). Write a complete briefing and give each task a short label; per-task agent, model, thinking, tools, timeoutMs, retries and cwd may differ. Give a task an outputSchema when you need a machine-checkable answer: the child must then reply with one JSON value that matches it, and a mismatch fails the task instead of passing as success. Set worktree when a task writes files in parallel with other tasks: it runs in its own git worktree and branch, so the writes cannot collide; a worktree with changes is kept and its branch is reported, a clean one is removed. Every child returns a final text report, with status, usage, attempts and transcript in the details.${agentRoster}',
+    description: ${JSON.stringify(subagentToolDescription)},
     parameters: SubagentParams,
     promptSnippet: 'Delegate self-contained work to isolated subagents',
     promptGuidelines: [
       'Use the subagent tool when work is independent enough to run in a fresh context, when several files or questions can be explored in parallel, or when a long investigation would otherwise fill the main context.',
       'Write each subagent task as a complete briefing: state the goal, the exact paths or data to use, the constraints and the definition of done. A child cannot see this conversation, so never refer to "the file we discussed" without naming it.',
       'Use the subagent tool with a tasks array for independent work that can run at the same time; keep one coherent goal per task and give each a short label so the results are easy to tell apart.',
+      'Choose concurrency based on the work. Lightweight independent lookups can overlap. Avoid running several memory-intensive builds or full test suites together, and share their results across related tasks.',
       'Do not use the subagent tool for a trivial one-step read or edit that is cheaper to do directly, and do not delegate work that needs to see the live conversation.',
       'Set worktree to true when two or more delegated tasks may write to the same files, so each child gets its own git worktree and branch instead of overwriting another child. Review the reported branches before merging.',
       'Report every child result faithfully: if a child failed, timed out or was stopped, say so and show its error instead of claiming success.',
@@ -1668,7 +1783,13 @@ export default function (pi) {
         aborted: false,
         status: 'queued'
       }));
+      // Child updates are already bounded. Only project the full results
+      // once, when each task settles, and reuse unchanged sibling snapshots.
+      const snapshots = results.slice();
+      let batchTimer;
       const publishProgress = () => {
+        clearTimeout(batchTimer);
+        batchTimer = undefined;
         if (!onUpdate) return;
         const done = results.filter(result => result.exitCode !== -1 || result.aborted).length;
         const running = results.filter(result => result.status === 'running').length;
@@ -1676,7 +1797,9 @@ export default function (pi) {
         try {
           onUpdate({
             content: [{ type: 'text', text: 'Parallel: ' + done + '/' + results.length + ' done, ' + running + ' running, ' + queued + ' queued' }],
-            details: { mode: 'parallel', results: results.slice() }
+            // A progress tick is a bounded projection of every result: the
+            // batch's final answer is what carries each full transcript.
+            details: { mode: 'parallel', results: snapshots.slice() }
           });
         } catch {
           // Progress reporting must not detach child processes from the batch.
@@ -1694,10 +1817,13 @@ export default function (pi) {
           'Subagent task was stopped by the user.'
         );
         results[index].cancelled = true;
+        snapshots[index] = results[index];
         publishProgress();
       }));
       publishProgress();
-      await mapWithConcurrency(tasks, effective.concurrency, async (item, index) => {
+      // Enqueue every task now so its deadline includes the whole wait.
+      const batch = { active: 0, limit: effective.concurrency };
+      await Promise.all(tasks.map(async (item, index) => {
         const perTask = taskParams(effective, item);
         const slot = slots[index];
         let result;
@@ -1709,11 +1835,19 @@ export default function (pi) {
             : perTask.agentError
               ? queuedTaskResult(ctx.cwd, perTask, item.task, item.cwd || effective.cwd, 'failed', perTask.agentError)
               : markCancelled(
-                await runWithSubagentSlot(ctx.cwd, perTask, item.task, item.cwd || effective.cwd, slot.signal, partial => {
+                await runWithSubagentSlot(ctx.cwd, { ...perTask, parallel: true }, item.task, item.cwd || effective.cwd, slot.signal, partial => {
                   const current = partial.details && partial.details.results && partial.details.results[0];
-                  if (current) results[index] = current;
-                  publishProgress();
-                }, ctx),
+                  if (!current) return;
+                  const starting = results[index].status !== 'running';
+                  results[index] = current;
+                  snapshots[index] = current;
+                  // A released slot can start its next child before the
+                  // final result reaches this batch. Retire the old row
+                  // immediately, then publish completion with its full result.
+                  if (current.status !== 'running') return;
+                  if (starting) publishProgress();
+                  else if (!batchTimer) batchTimer = setTimeout(publishProgress, 50);
+                }, ctx, batch),
                 slot
               );
         } catch (error) {
@@ -1723,9 +1857,9 @@ export default function (pi) {
           slot.release();
         }
         results[index] = result;
+        snapshots[index] = progressSnapshot(result);
         publishProgress();
-        return result;
-      });
+      }));
       const successCount = results.filter(result => !failedResult(result)).length;
       const sections = results.map((result, index) => {
         const status = failedResult(result) ? 'failed' : 'completed';
@@ -1772,6 +1906,25 @@ export default function (pi) {
       await runGit(['branch', '-D', 'pi-subagent/' + name], process.cwd());
     }
   });
+
+  if (!exitCleanupRegistered) {
+    exitCleanupRegistered = true;
+    process.on('exit', stopActiveChildrenSync);
+  }
+  if (typeof pi.on === 'function') {
+    pi.on('session_shutdown', () => {
+      if (exitCleanupRegistered) {
+        exitCleanupRegistered = false;
+        process.removeListener('exit', stopActiveChildrenSync);
+      }
+      for (const task of taskCancels.values()) {
+        task.controller.abort();
+        task.cancelQueued?.();
+      }
+      taskCancels.clear();
+      stopActiveChildrenSync();
+    });
+  }
 }
 `
 }

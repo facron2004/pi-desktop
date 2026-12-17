@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
 import {
+  applyWebviewAttachPolicy,
+  BROWSER_WEBVIEW_PARTITION,
   browserGuestShortcut,
   browserHistoryCommand,
   browserMouseDirection,
   claimBrowserHistoryNav,
   denyWebviewPopups,
   hardenWebviewPreferences,
-  isAllowedWebviewUrl
+  isAllowedWebviewUrl,
+  mainPermissionAllowed
 } from '../src/main/webview-policy'
+
+const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
 
 test('mouse side buttons and browser app commands map to history', () => {
   assert.equal(browserMouseDirection(3), 'back')
@@ -160,4 +167,72 @@ test('browserGuestShortcut classifies browser-chrome and app-level chords across
     ),
     null
   )
+})
+
+test('the main renderer may read and write the clipboard and go fullscreen, and nothing else', () => {
+  for (const permission of ['clipboard-read', 'clipboard-sanitized-write', 'fullscreen']) {
+    assert.equal(mainPermissionAllowed(permission), true, `${permission} is allowed for the main renderer`)
+  }
+  // The terminal's paste is navigator.clipboard.readText(); without this grant
+  // Chromium's request is refused and the paste chord answers "not available".
+  for (const permission of [
+    'geolocation',
+    'media',
+    'notifications',
+    'midi',
+    'midiSysex',
+    'openExternal',
+    'pointerLock',
+    'display-capture',
+    'usb',
+    'serial',
+    'fileSystem',
+    'unknown'
+  ]) {
+    assert.equal(mainPermissionAllowed(permission), false, `${permission} stays refused`)
+  }
+})
+
+test('every webview attach is forced into the browser partition', () => {
+  const preferences: Electron.WebPreferences = {
+    partition: 'persist:attacker',
+    preload: 'C:/Users/Public/attacker.js',
+    nodeIntegration: true,
+    contextIsolation: false,
+    sandbox: false,
+    webSecurity: false
+  }
+  const params: Record<string, string> = {
+    src: 'https://example.com/',
+    partition: 'persist:attacker'
+  }
+
+  applyWebviewAttachPolicy(preferences, params)
+
+  // The guest partition is the one whose session denies every permission, so
+  // neither entry may keep the partition the tag asked for.
+  assert.equal(BROWSER_WEBVIEW_PARTITION, 'persist:browser')
+  assert.equal(preferences.partition, BROWSER_WEBVIEW_PARTITION)
+  assert.equal(params.partition, BROWSER_WEBVIEW_PARTITION)
+  assert.equal('preload' in preferences, false)
+  assert.equal(preferences.nodeIntegration, false)
+  assert.equal(preferences.contextIsolation, true)
+  assert.equal(preferences.sandbox, true)
+  assert.equal(preferences.webSecurity, true)
+})
+
+test('app-main consults the shared permission policy instead of keeping a second allowlist', () => {
+  const main = read('src/main/app-main.ts')
+  assert.doesNotMatch(main, /allowedMainPermissions/, 'the inline permission allowlist is back')
+  assert.equal(
+    (main.match(/mainPermissionAllowed\(permission\)/g) ?? []).length,
+    2,
+    'the request and the check handler must both consult the policy'
+  )
+  assert.match(
+    main,
+    /applyWebviewAttachPolicy\(webPreferences, params\)/,
+    'will-attach-webview no longer applies the shared attach policy'
+  )
+  assert.doesNotMatch(main, /webPreferences\.partition =/, 'the attach handler names a partition of its own')
 })

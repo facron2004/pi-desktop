@@ -19,6 +19,7 @@ import {
   IMPORT_TEXT_CHARS_LIMIT
 } from '@shared/import-limits'
 import { encodeWorkspaceDir, readJsonlLines } from './sessions'
+import { isBlockedWindowsExternalPath } from './workspace-files'
 
 /**
  * Conversation import from other coding agents.
@@ -1152,7 +1153,17 @@ async function convertCodex(
 }
 
 async function directoryOrProjectless(cwd: string, paths: DataImportPaths): Promise<string> {
-  if (cwd.trim() && path.isAbsolute(cwd) && (await isDirectory(cwd))) return path.resolve(cwd)
+  const requested = cwd.trim()
+  // A UNC share, an alternate data stream or a device name must not reach
+  // `isDirectory`: resolving one can stat a share that never answers. The
+  // shape is judged before the call, and such a session lands in the
+  // projectless folder like any other folder this machine does not have.
+  const blocked = requested !== '' &&
+    process.platform === 'win32' &&
+    isBlockedWindowsExternalPath(requested)
+  if (requested && !blocked && path.isAbsolute(requested) && (await isDirectory(requested))) {
+    return path.resolve(requested)
+  }
   // A session from another machine names a folder that does not exist here.
   // Pi needs an existing cwd, and the projectless folder is the one folder the
   // app already uses for a conversation that belongs to no project.

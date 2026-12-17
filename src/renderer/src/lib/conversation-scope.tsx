@@ -251,15 +251,34 @@ export function readSessionViewSlice(
   }
 }
 
+export interface SessionMetaSlice extends Omit<SessionViewSlice, 'items'> {
+  /** Whether the conversation has at least one transcript item. */
+  hasItems: boolean
+}
+
+export function readSessionMetaSlice(
+  state: AppStore,
+  scope: ConversationScopeValue = DEFAULT_SCOPE,
+  explicitKey?: string
+): SessionMetaSlice {
+  const { items, ...rest } = readSessionViewSlice(state, scope, explicitKey)
+  return {
+    ...rest,
+    hasItems: items.length > 0
+  }
+}
+
 export function useSessionViewSlice(explicitKey?: string): SessionViewSlice {
   const scope = useConversationScope()
   return useAppStore(useShallow((state) => readSessionViewSlice(state, scope, explicitKey)))
 }
 
-export function useSessionSelector<T>(
-  selector: (slice: SessionViewSlice, state: AppStore) => T,
-  explicitKey?: string
-): T {
+/**
+ * Subscribe to a conversation's metadata without its `items` array, so controls
+ * like `ModelPicker`, `EffortSlider`, `GoalBar`, and `SideChatHeader` never
+ * re-render at 60fps on streamed text deltas.
+ */
+export function useSessionMetaSlice(explicitKey?: string): SessionMetaSlice {
   const scope = useConversationScope()
-  return useAppStore((state) => selector(readSessionViewSlice(state, scope, explicitKey), state))
+  return useAppStore(useShallow((state) => readSessionMetaSlice(state, scope, explicitKey)))
 }

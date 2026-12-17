@@ -1,7 +1,7 @@
 import { memo, useState } from 'react'
 import { RotateCcw } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
-import { useSessionViewSlice } from '../../lib/conversation-scope'
+import { useSessionMetaSlice } from '../../lib/conversation-scope'
 import { useT } from '../../lib/i18n'
 import { ConfirmDialog } from '../ConfirmDialog'
 
@@ -24,9 +24,9 @@ export const SideChatHeader = memo(function SideChatHeader({
   onClear
 }: SideChatHeaderProps) {
   const t = useT()
-  const slice = useSessionViewSlice(sideSessionKey)
+  const slice = useSessionMetaSlice(sideSessionKey)
   const resolvedSideKey = sideSessionKey ?? slice.sessionKey
-  const sideItemCount = slice.items.length
+  const sideHasItems = slice.hasItems
   const sideStreaming = slice.isStreaming
   const hasDraftOrRefs = useAppStore((state) => {
     if (!resolvedSideKey) return false
@@ -39,7 +39,7 @@ export const SideChatHeader = memo(function SideChatHeader({
         (quotes?.length ?? 0) > 0
     )
   })
-  const canClear = sideItemCount > 0 || sideStreaming || hasDraftOrRefs
+  const canClear = sideHasItems || sideStreaming || hasDraftOrRefs
 
   const [confirmClearOpen, setConfirmClearOpen] = useState(false)
   const [clearing, setClearing] = useState(false)

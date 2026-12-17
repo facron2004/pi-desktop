@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { ipcMain } from 'electron'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import fsPromises, { open, writeFile } from 'node:fs/promises'
@@ -35,6 +36,7 @@ import {
   invalidateSessionCache,
   listSessions,
   listSessionsForProjects,
+  normalizeSessionListAnswer,
   openSessionFile,
   parseLargeSessionMeta,
   parseSession,
@@ -55,6 +57,9 @@ import {
   EXTERNAL_CONTEXT_CLASSIFICATION_VERSION,
   EXTERNAL_CONTEXT_UNKNOWN_ENTRY
 } from '../src/main/memory/policy'
+import { TASK_MODE_STATUS_KEY } from '@shared/types'
+import { SIDE_CHAT_TURN_META_ENTRY_TYPE } from '@shared/side-chat'
+import { registerIpc, type IpcContext } from '../src/main/ipc'
 
 /**
  * Hold the event loop open for the duration of one awaited background call.
@@ -1047,6 +1052,39 @@ test('usage cache stays within its source-byte budget across large sessions', as
     else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
     clearSessionCache()
     rmSync(parent, { recursive: true, force: true })
+  }
+})
+
+test('periods and heatmap days preserve unknown Doubao input across cached scans', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-cache-rate-'))
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  const workspace = path.join(root, encodeWorkspaceDir('C:/cache-rate'))
+  mkdirSync(workspace, { recursive: true })
+  try {
+    process.env.PI_CODING_AGENT_SESSION_DIR = root
+    clearSessionCache()
+    const timestamp = new Date().toISOString()
+    const messages = [
+      { model: 'doubao-work/minimax-m4', usage: { input: 900, output: 1 } },
+      { model: 'other', usage: { input: 30, output: 1, cacheRead: 50, cacheWrite: 20 } }
+    ]
+    const rows = messages.map((message, i) => ({
+      type: 'message', id: String(i), timestamp, message: { role: 'assistant', ...message }
+    }))
+    const session = { type: 'session', version: 3, id: 'cache-rate', cwd: 'C:/cache-rate' }
+    writeFileSync(path.join(workspace, 'rate.jsonl'), [session, ...rows].map(r => JSON.stringify(r)).join('\n') + '\n')
+    for (let pass = 0; pass < 2; pass++) {
+      const usage = await getAggregatedUsage(root)
+      assert.equal(usage.allTime.tokens.input, 930)
+      assert.equal(usage.allTime.tokens.unknownCacheInput, 900)
+      assert.equal(usage.today.tokens.unknownCacheInput, 900)
+      assert.equal(usage.heatmapDays?.at(-1)?.unknownCacheInput, 900)
+    }
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
   }
 })
 
@@ -2548,6 +2586,118 @@ test('a conversation read extends with the records Pi appended', async () => {
   }
 })
 
+test('a conversation extends through the bookkeeping records Pi writes between turns', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-conversation-bookkeeping-'))
+  const file = path.join(root, 'bookkeeping.jsonl')
+  const message = (id: string, parentId: string | null, role: string, content: unknown): string =>
+    JSON.stringify({
+      type: 'message',
+      id,
+      parentId,
+      timestamp: new Date().toISOString(),
+      message: { role, content }
+    })
+  const custom = (id: string, parentId: string, customType: string, data?: unknown): string =>
+    JSON.stringify({
+      type: 'custom',
+      id,
+      parentId,
+      timestamp: new Date().toISOString(),
+      customType,
+      ...(data === undefined ? {} : { data })
+    })
+  // The assistant read a file, so the external-context classification starts
+  // unchecked: a checked mark is what turns it on.
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'bookkeeping', cwd: 'C:/proj' }),
+      message('u-1', null, 'user', 'the first question'),
+      message('a-1', 'u-1', 'assistant', [{ type: 'toolCall', id: 'call-1', name: 'read', arguments: {} }])
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  try {
+    clearSessionCache()
+    const first = await readSessionConversation(file)
+    assert.equal(first.messages.length, 2)
+    assert.equal(first.contextChecked, false, 'a local tool call needs a classification')
+    const afterFirst = getSessionConversationCacheStats()
+
+    // A mode status continues the branch without touching a message: the
+    // projection is extended, and the reading follows the newest status.
+    appendFileSync(
+      file,
+      custom('mode-1', 'a-1', TASK_MODE_STATUS_KEY, {
+        mode: 'goal',
+        goal: { text: 'Ship the release', status: 'active' }
+      }) + '\n',
+      'utf8'
+    )
+    const withMode = await readSessionConversation(file)
+    assert.equal(withMode.messages.length, 2, 'a mode status adds no message')
+    assert.equal(withMode.taskMode?.mode, 'goal')
+    assert.equal(withMode.taskMode?.goal?.text, 'Ship the release')
+    const afterMode = getSessionConversationCacheStats()
+    assert.equal(afterMode.appends, afterFirst.appends + 1, 'the mode status took the append path')
+    assert.equal(afterMode.reads, afterFirst.reads, 'the status did not read the file again')
+
+    // The classification is written after the last message, and it is what the
+    // next read has to report.
+    appendFileSync(
+      file,
+      custom('check-1', 'mode-1', EXTERNAL_CONTEXT_CHECKED_ENTRY, {
+        version: EXTERNAL_CONTEXT_CLASSIFICATION_VERSION
+      }) + '\n',
+      'utf8'
+    )
+    const classified = await readSessionConversation(file)
+    assert.equal(classified.contextChecked, true, 'a checked mark after the last message settles the reading')
+    const afterClassified = getSessionConversationCacheStats()
+    assert.equal(afterClassified.appends, afterMode.appends + 1)
+    assert.equal(afterClassified.reads, afterMode.reads)
+
+    // A side-chat reference has rules about the turn that follows it, so that
+    // record still reads the file again.
+    appendFileSync(
+      file,
+      custom('ref-1', 'check-1', SIDE_CHAT_TURN_META_ENTRY_TYPE, { references: [] }) + '\n',
+      'utf8'
+    )
+    await readSessionConversation(file)
+    const afterReference = getSessionConversationCacheStats()
+    assert.equal(afterReference.reads, afterClassified.reads + 1, 'a side-chat reference re-reads the file')
+
+    // An unclassifiable mark is cumulative: a checked mark after it cannot turn
+    // the reading back on.
+    appendFileSync(
+      file,
+      custom('unknown-1', 'ref-1', EXTERNAL_CONTEXT_UNKNOWN_ENTRY) + '\n' +
+        custom('check-2', 'unknown-1', EXTERNAL_CONTEXT_CHECKED_ENTRY, {
+          version: EXTERNAL_CONTEXT_CLASSIFICATION_VERSION
+        }) + '\n',
+      'utf8'
+    )
+    const unknown = await readSessionConversation(file)
+    assert.equal(unknown.contextChecked, false, 'an unknown mark outranks a later checked mark')
+    const afterUnknown = getSessionConversationCacheStats()
+    assert.equal(afterUnknown.appends, afterReference.appends + 1, 'the classification records took the append path')
+    appendFileSync(file, message('u-2', 'check-2', 'user', 'the next question') + '\n', 'utf8')
+    const continued = await readSessionConversation(file)
+    assert.equal(continued.messages.length, 3)
+    assert.equal(continued.contextChecked, false, 'the unknown mark stays with the branch')
+    assert.equal(
+      getSessionConversationCacheStats().appends,
+      afterUnknown.appends + 1,
+      'a later message still extends the projection'
+    )
+  } finally {
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('session metadata extends with the records Pi appended, and a fork falls back to a full scan', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'pi-session-append-'))
   const folder = path.join(root, '--C--proj--')
@@ -2607,6 +2757,66 @@ test('session metadata extends with the records Pi appended, and a fork falls ba
     assert.equal(forked?.messageCount, 3, 'the fork is the branch now')
     const afterFork = getSessionMetaCacheStats()
     assert.equal(afterFork.scans, afterAppend.scans + 1, 'a fork reads the file again')
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('session metadata extends through the bookkeeping records between messages', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-session-append-bookkeeping-'))
+  const folder = path.join(root, '--C--proj--')
+  mkdirSync(folder)
+  const file = path.join(folder, 'bookkeeping.jsonl')
+  const message = (id: string, parentId: string | null, role: string, content: string): string =>
+    JSON.stringify({
+      type: 'message',
+      id,
+      parentId,
+      timestamp: new Date().toISOString(),
+      message: { role, content }
+    })
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'bookkeeping', cwd: 'C:/proj' }),
+      message('u-1', null, 'user', 'the first question'),
+      message('a-1', 'u-1', 'assistant', 'the first answer')
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  try {
+    clearSessionCache()
+    const first = await getSessionMeta(file, root, root, true)
+    assert.equal(first?.messageCount, 2)
+    const afterFirst = getSessionMetaCacheStats()
+
+    // Pi writes a status between turns. The record continues the chain and is
+    // not counted, so the next message still extends the count instead of
+    // sending the scan back to the file.
+    appendFileSync(
+      file,
+      JSON.stringify({
+        type: 'custom',
+        id: 'status-1',
+        parentId: 'a-1',
+        timestamp: new Date().toISOString(),
+        customType: TASK_MODE_STATUS_KEY,
+        data: { mode: 'default' }
+      }) + '\n' +
+        message('u-2', 'status-1', 'user', 'the second question') + '\n',
+      'utf8'
+    )
+    const second = await getSessionMeta(file, root, root, true)
+    assert.equal(second?.messageCount, 3, 'the status is not a message and the question is counted')
+    const afterAppend = getSessionMetaCacheStats()
+    assert.equal(afterAppend.appends, afterFirst.appends + 1, 'the status advanced the chain')
+    assert.equal(afterAppend.scans, afterFirst.scans, 'the status did not send the scan back to the file')
   } finally {
     if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
     else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
@@ -3966,6 +4176,76 @@ test('a refresh that says what changed answers with the delta, not every row', a
     else process.env.PI_CODING_AGENT_SESSION_DIR = prior
     rmSync(parent, { recursive: true, force: true })
   }
+})
+
+/**
+ * A delta request has two answers, and the handler must survive both.
+ *
+ * The listing answers a `SessionListDelta` only while the kept listing can
+ * serve the hint; a cold launch (no snapshot yet), a stale snapshot and a
+ * project-scoped listing all answer every row instead. The IPC handler cast the
+ * answer to the delta and read `changed` off it, which crashed a turn's first
+ * refresh after a restart. `normalizeSessionListAnswer` is the one place that
+ * tells the shapes apart.
+ */
+test('a delta request answers the whole list when the kept listing cannot serve it', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-list-delta-fallback-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/delta-fallback'))
+  mkdirSync(workspace, { recursive: true })
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  writeCacheTestSession(path.join(workspace, 'only.jsonl'), 'C:/delta-fallback', [['a question', 'an answer']])
+  clearSessionCache()
+
+  // A cold process holds no listing to diff against, so the request has no
+  // delta to answer even though it asked for one.
+  const cold = await listSessions(undefined, undefined, { changed: [], delta: true })
+  assert.equal(Array.isArray(cold), true, 'a cold delta request answers the whole list')
+  assert.equal(Array.isArray(normalizeSessionListAnswer(cold)), true, 'the handler keeps the array shape')
+  assert.equal((cold as { length: number }).length, 1)
+
+  // Once the listing is kept, the same request answers the delta shape and
+  // carries only what changed.
+  const full = await listSessions()
+  assert.equal(full.length, 1)
+  const delta = await listSessions(undefined, undefined, { changed: [], delta: true })
+  assert.equal(Array.isArray(delta), false, 'a warm delta request answers the delta')
+  const normalized = normalizeSessionListAnswer(delta)
+  assert.equal(Array.isArray(normalized), false)
+  assert.equal((normalized as { total: number }).total, 1)
+  assert.deepEqual((normalized as { changed: unknown[] }).changed, [])
+  assert.deepEqual((normalized as { removed: unknown[] }).removed, [])
+
+  // The handler is the caller that crashed on the cold shape: it read
+  // `changed` off the array. It must answer every row instead.
+  clearSessionCache()
+  const ipc = ipcMain as unknown as {
+    _reset: () => void
+    _invoke: (channel: string, event: unknown, ...args: unknown[]) => Promise<unknown>
+  }
+  ipc._reset()
+  registerIpc({
+    supervisor: {},
+    settings: {
+      get: () => ({
+        externalChatFolder: undefined,
+        activeWorkspaceId: null,
+        workspaces: []
+      })
+    },
+    getWindow: () => null,
+    terminals: {}
+  } as unknown as IpcContext)
+  const answered = await ipc._invoke('sessions:list', {}, undefined, { changed: [], delta: true })
+  assert.equal(Array.isArray(answered), true, 'a cold delta request answers the whole list')
+  assert.equal((answered as unknown[]).length, 1)
 })
 
 /**

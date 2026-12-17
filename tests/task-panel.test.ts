@@ -5,17 +5,16 @@ import path from 'node:path'
 import { listDeliverables, listSubagentTasks, summariseDiff } from '../src/renderer/src/lib/task-panel'
 import {
   TASK_STATE_LABEL,
-  recentTasks,
+  backgroundTasksAt,
+  backgroundTasksTicking,
   signalStatusOf,
-  taskRecordsOfThread,
-  tasksAcrossThreads,
-  visibleLiveTasks
+  taskRecordsOfThread
 } from '../src/renderer/src/lib/task-registry'
 import { extractPlan } from '../src/renderer/src/lib/plan'
 import { subagentTaskTool } from '../src/renderer/src/lib/subagents'
 import { isImageName } from '../src/renderer/src/lib/files'
 import type { GitStatus } from '../src/shared/types'
-import type { AssistantItem, ToolItem } from '../src/renderer/src/lib/thread'
+import type { AssistantItem, BashItem, ToolItem } from '../src/renderer/src/lib/thread'
 
 function tool(overrides: Partial<ToolItem> & Pick<ToolItem, 'id' | 'toolName'>): ToolItem {
   return {
@@ -129,7 +128,18 @@ test('a folder that is not a repository has no diff to summarise', () => {
   assert.equal(summariseDiff(undefined), null)
 })
 
-test('the rail reads the shared registry for its live, recent and elsewhere groups', () => {
+test("the rail shows the conversation's agent commands after the grace and keeps an outcome for thirty seconds", () => {
+  const inline: BashItem = {
+    id: 'inline',
+    kind: 'bash',
+    command: 'echo hi',
+    output: '',
+    timestamp: 4_000,
+    order: 5,
+    startedAt: 4_000,
+    finishedAt: 4_500,
+    exitCode: 0
+  }
   const items = [
     tool({
       id: 'live',
@@ -145,39 +155,64 @@ test('the rail reads the shared registry for its live, recent and elsewhere grou
       toolName: 'bash',
       status: 'ok',
       args: { command: 'npm run build' },
-      startedAt: 2_000,
+      startedAt: 1_500,
       finishedAt: 8_000
-    })
+    }),
+    tool({
+      id: 'quick',
+      toolCallId: 'call-quick',
+      toolName: 'bash',
+      status: 'ok',
+      args: { command: 'git status' },
+      startedAt: 2_000,
+      finishedAt: 2_500
+    }),
+    tool({
+      id: 'declined',
+      toolCallId: 'call-declined',
+      toolName: 'bash',
+      status: 'proposed',
+      args: { command: 'rm -rf build' }
+    }),
+    inline
   ]
   const records = taskRecordsOfThread(items, { sessionKey: 's1' })
-  assert.deepEqual(records.map((record) => record.state), ['running', 'completed'])
-  // The two-second grace is a visibility gate, not a lifetime: the finished
-  // command is still in the registry a day later.
-  assert.deepEqual(visibleLiveTasks(records, 2_999).map((record) => record.target.taskKey), [])
-  assert.deepEqual(visibleLiveTasks(records, 3_000).map((record) => record.target.taskKey), ['call-live'])
-  assert.deepEqual(recentTasks(records).map((record) => record.target.taskKey), ['call-done'])
+  assert.deepEqual(records.map((record) => record.state), ['running', 'completed', 'completed', 'completed'])
+  // The two-second grace gates the live row; a finished row stays for the
+  // thirty-second linger and then leaves. Both edges are read from `now`.
+  assert.deepEqual(backgroundTasksAt(records, 2_999).map((record) => record.target.taskKey), ['call-done'])
+  assert.deepEqual(backgroundTasksAt(records, 3_000).map((record) => record.target.taskKey), ['call-live', 'call-done'])
+  assert.deepEqual(backgroundTasksAt(records, 37_999).map((record) => record.target.taskKey), ['call-live', 'call-done'])
+  assert.deepEqual(backgroundTasksAt(records, 38_000).map((record) => record.target.taskKey), ['call-live'])
+  // A command that came back before the grace was never a background task, and
+  // an inline `!` command belongs to the Commands page, not this rail.
+  for (const now of [3_000, 10_000, 37_999]) {
+    assert.equal(backgroundTasksAt(records, now).some((record) => record.target.taskKey === 'call-quick'), false)
+    assert.equal(backgroundTasksAt(records, now).some((record) => record.source === 'you'), false)
+  }
+  // The clock ticks for live work and for a row still in its linger, and stops
+  // once the rail has nothing left to watch.
+  assert.equal(backgroundTasksTicking(records, 10_000), true)
+  const finished = records.filter((record) => record.state !== 'running')
+  assert.equal(backgroundTasksTicking(finished, 10_000), true)
+  assert.equal(backgroundTasksTicking(finished, 38_000), false)
+  assert.equal(
+    backgroundTasksTicking(finished.filter((record) => record.target.taskKey === 'call-quick'), 3_000),
+    false
+  )
   assert.equal(TASK_STATE_LABEL.completed, 'Completed')
   assert.equal(signalStatusOf('unrecorded'), 'aborted')
+})
 
-  const elsewhere = tasksAcrossThreads(
-    {
-      other: {
-        items: [
-          tool({ id: 'far', toolCallId: 'call-far', toolName: 'bash', status: 'running', args: { command: 'pnpm dev' }, startedAt: 5 })
-        ],
-        run: { settled: false, runId: 'run-2' }
-      },
-      'draft:side:x': {
-        items: [
-          tool({ id: 'side', toolCallId: 'call-side', toolName: 'bash', status: 'running', args: { command: 'side' }, startedAt: 6 })
-        ]
-      }
-    },
-    { currentKey: 's1', nameOf: () => 'Other conversation' }
-  )
-  assert.deepEqual(elsewhere.map((record) => [record.target.taskKey, record.sessionName]), [
-    ['call-far', 'Other conversation']
-  ])
+test('the rail has no second background-command list beside the registry', () => {
+  // The rail's commands are `taskRecordsOfThread`'s records; the old
+  // `listBackgroundCommands`/`visibleBackgroundCommands` pair was a visibility
+  // filter with its own grace and linger. It is deleted, not shadowed.
+  const lib = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/lib/task-panel.ts'), 'utf8')
+  assert.doesNotMatch(lib, /listBackgroundCommands|visibleBackgroundCommands|BackgroundCommand/)
+  assert.doesNotMatch(lib, /commandSummary/)
+  assert.match(lib, /export function listSubagentTasks/)
+  assert.match(lib, /export function listDeliverables/)
 })
 
 test('subagent rows preserve child identities, titles and separate outcomes in one parallel call', () => {
@@ -307,7 +342,9 @@ test('subagentTaskTool and SubagentStage expose loading/failure/retry state and 
   assert.equal(subagentTaskTool([failedTool], 'sub-trunc:0')?.resultLoadFailed, true)
 
   const stage = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/SubagentStage.tsx'), 'utf8')
-  assert.match(stage, /const direct = state\.threads\[selection\.sessionKey\]\?\.items[\s\S]{0,160}?return state\.items/)
+  assert.match(stage, /state\.activeToolsRevision[\s\S]{0,80}?state\.threadsToolsRevision/)
+  assert.doesNotMatch(stage, /useAppStore\(\(state\) =>[\s\S]{0,160}?state\.items\b/)
+  assert.match(stage, /!isDirectActive && !state\.threads\[selection\.sessionKey\][\s\S]{0,160}?findSubagentTask\(state\.items, selection\.taskId\)/)
   assert.match(stage, /transcriptLoad=\{transcriptLoad\}/)
   assert.match(stage, /loadToolOutput\(targetSessionKey, parentToolCallId, \{ retry: true \}\)/)
 
@@ -320,9 +357,8 @@ test('subagentTaskTool and SubagentStage expose loading/failure/retry state and 
 test('a background task row is the shell glyph, the command, its signal and its clock', () => {
   const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
   assert.match(panel, /className="task-panel__task"[\s\S]{0,160}?data-status=\{signalStatusOf\(task\.state\)\}/, 'a command row does not wear its state')
-  assert.match(panel, /data-state=\{task\.state\}/, 'a command row keeps no state of its own')
-  // The glyph names the work (the shell's own drawing); the signal is the lamp,
-  // and the state word beside it is what can be read.
+  // The glyph names the work (the shell's own drawing); the signal is the one
+  // visible status mark, and the state word lives in the tooltip and name.
   assert.match(panel, /toolIconOf\(task\.toolName, 'command'\)/, 'the row does not wear the shell glyph')
   assert.match(panel, /className="task-panel__tile task-panel__tile--command"/, 'the row has no glyph tile')
   assert.match(
@@ -330,21 +366,23 @@ test('a background task row is the shell glyph, the command, its signal and its 
     /className="task-panel__task-label task-panel__task-label--command"/,
     'the command is not set as a command'
   )
-  assert.match(panel, /className="task-panel__task-word"[\s\S]{0,120}?stateLabel/, 'the row has no visible state word')
   assert.match(panel, /className="task-panel__task-time"/, 'the row has no clock')
   assert.match(panel, /className="task-panel__task-state"[\s\S]{0,80}?<StatusSignal \/>/, 'the row has no status signal')
   assert.match(panel, /import \{ StatusSignal \} from '\.\/StatusSignal'/, 'the row does not share the signal')
   assert.doesNotMatch(panel, /task-panel__dot/, 'the retired live dot is back')
-  assert.match(
+  assert.match(panel, /backgroundTasksAt\(records, clock\)/, 'the rail ignores the task lifetime')
+  assert.match(panel, /useNow\(1000, ticking\)/, 'the live clock does not tick')
+  // The original glance is back: no empty state, no View all door, no Recent
+  // fold, no other-conversation group, and no second visible state word.
+  assert.doesNotMatch(
     panel,
-    /visibleLiveTasks\(records, clock\)/,
-    'the rail ignores the task lifetime'
+    /onOpenCommands|View all|No commands running|Running elsewhere|task-panel__group-head|task-panel__task-word/,
+    'the rail grew back the command-log furniture'
   )
-  assert.match(panel, /useNow\(1000, live\.length > 0 \|\| justEnded\)/, 'the live clock does not tick')
-  // The running count was furniture: the state words are what say work is live,
-  // and the header says the section's name only.
+  assert.match(panel, /if \(!visible\.length\) return null/, 'an empty background section stays in the rail')
   assert.doesNotMatch(panel, /count--live|\{count\} running/, 'the retired running count is back')
-  // The words live in the registry, so the rail and the page cannot disagree.
+  // The words live in the registry, so the rail's name/tooltip and the page
+  // cannot disagree.
   const lib = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/lib/task-registry.ts'), 'utf8')
   assert.match(
     lib,
@@ -363,7 +401,7 @@ test('clicking a command opens its input and output in the Commands page, not a 
   assert.match(app, /const openTask = useCallback\(/, 'App has no commands-page opener')
   assert.match(app, /setRunTaskTarget\(target\)/, 'the page does not know which command to read')
   assert.match(app, /panelView === 'commands' \? \([\s\S]{0,120}?<CommandsPanel target=\{runTaskTarget\} onSelect=\{setRunTaskTarget\} \/>/, 'App does not render the Commands page')
-  assert.match(app, /<TaskPanel[\s\S]{0,180}?onOpenCommand=\{openTask\}[\s\S]{0,120}?onOpenCommands=\{openCommands\}/, 'the rail is not wired to the page')
+  assert.match(app, /<TaskPanel[\s\S]{0,180}?onOpenCommand=\{openTask\}[\s\S]{0,120}?\/>/, 'the rail is not wired to the page')
   assert.match(app, /const CommandsPanel = lazyDoor\(/, 'the Commands page is not split out of the entry bundle')
   assert.match(toolPanel, /'commands'/, 'the panel view union has no Commands page')
   assert.match(toolPanel, /view: 'commands',[\s\S]{0,140}?label: 'Commands'/, 'the Commands tab has no entry')
@@ -407,6 +445,7 @@ test('the signal is one shared traffic light, and the rail keeps only its slot',
   const signal = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/status-signal.css'), 'utf8')
   assert.match(signal, /\.status-signal \{[^}]*width: 9px;/, 'the signal has no size')
   assert.match(signal, /\.status-signal \{[^}]*background: currentColor;/, 'the signal does not wear its state colour')
+  assert.doesNotMatch(signal, /box-shadow:/, 'the signal grew a blurry glow ring around its solid dot')
   assert.match(signal, /\[data-status='running'\] \.status-signal \{[^}]*color: var\(--status-warning\)/, 'running is not amber')
   assert.match(signal, /\[data-status='ok'\] \.status-signal \{[^}]*color: var\(--status-success\)/, 'completed is not green')
   assert.match(signal, /\[data-status='error'\] \.status-signal \{[^}]*color: var\(--status-danger\)/, 'failed is not red')
@@ -435,7 +474,7 @@ test('the commands list scroll-follow tracks latestVisibleId and threadKey', () 
   const page = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommandsPanel.tsx'), 'utf8')
   const thread = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'), 'utf8')
 
-  assert.match(panel, /const latestVisibleId = visible\[visible\.length - 1\]\?\.itemId \?\? null/)
+  assert.match(panel, /const latestVisibleId = visible\[visible\.length - 1\]\?\.target\.taskKey \?\? null/)
   assert.match(panel, /\[visibleCount, latestVisibleId, threadKey\]/)
   // The page's door back to the transcript was redundant: the rail's row opens
   // the page, and the transcript is already the full record. The event had no

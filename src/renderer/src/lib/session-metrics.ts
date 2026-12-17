@@ -1,3 +1,4 @@
+import { unknownCacheInput } from '../../../shared/cache-usage'
 import type { SessionStats } from '@shared/types'
 import type { ThreadItem } from './thread'
 import { subagentCallOf } from './subagents'
@@ -47,6 +48,7 @@ export interface SessionMetrics {
   totalTokens: number
   inputTokens: number
   outputTokens: number
+  unknownCacheInput?: number
   cacheReadTokens: number
   cacheWriteTokens: number
   turnCount: number
@@ -124,6 +126,7 @@ interface ItemsDigest {
   toolDurationsRev: number
   input: number
   output: number
+  unknownInput: number
   cacheRead: number
   cacheWrite: number
   total: number
@@ -167,6 +170,7 @@ function summarizeItems(
 
   let input = 0
   let output = 0
+  let unknownInput = 0
   let cacheRead = 0
   let cacheWrite = 0
   let total = 0
@@ -269,6 +273,7 @@ function summarizeItems(
         hasStreamingAssistant = true
       }
       if (item.usage) {
+        unknownInput += unknownCacheInput(item.model, item.usage)
         input += item.usage.input
         output += item.usage.output
         cacheRead += item.usage.cacheRead
@@ -283,6 +288,7 @@ function summarizeItems(
     toolDurationsRev: toolRev,
     input,
     output,
+    unknownInput,
     cacheRead,
     cacheWrite,
     total,
@@ -323,6 +329,7 @@ export function sessionMetrics(
   const {
     input,
     output,
+    unknownInput,
     cacheRead,
     cacheWrite,
     total,
@@ -372,7 +379,8 @@ export function sessionMetrics(
   const cacheWriteTokens = parentCacheWrite + subagents.cacheWrite
   // Every prompt token is either fresh input, a cache read or a cache write;
   // leaving writes out of the base inflated the rate on a growing context.
-  const hitBase = cacheReadTokens + inputTokens + cacheWriteTokens
+  const excluded = Math.min(parentInput, unknownInput) + (subagents.unknownCacheInput ?? 0)
+  const hitBase = cacheReadTokens + inputTokens + cacheWriteTokens - excluded
   const cacheHitPercent = hitBase > 0 ? round((cacheReadTokens / hitBase) * 100) : null
 
   // A round is a prompt the reader wrote, not every user message: an
@@ -536,6 +544,7 @@ export function sessionMetrics(
     totalTokens,
     inputTokens,
     outputTokens,
+    unknownCacheInput: excluded,
     cacheReadTokens,
     cacheWriteTokens,
     turnCount,

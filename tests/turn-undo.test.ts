@@ -165,3 +165,8 @@ test('Pi hooks record only successful writes and reject overlapping snapshots', 
   await repo.write('file.txt', third.input.content)
   assert.equal(await recordUndoAfter(third), undefined)
 })
+
+test('turn-undo read loop handles partial reads up to EOF', () => {
+  assert.match(TURN_UNDO_HOOKS, /while\s*\(bytesRead\s*<\s*buffer\.length\)/)
+  assert.match(TURN_UNDO_HOOKS, /if\s*\(chunk\.bytesRead\s*===\s*0\)\s*break/)
+})

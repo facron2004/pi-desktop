@@ -65,6 +65,71 @@ export function clearAllRevealedOffsets(): void {
 }
 
 /**
+ * Clamp a reveal cut so it never bisects a UTF-16 surrogate pair (emoji or
+ * supplementary CJK glyphs), which would otherwise flash a replacement glyph
+ * for one frame while streaming.
+ */
+export function safeRevealCut(text: string, shown: number): number {
+  const cut = Math.max(0, Math.min(Math.floor(shown), text.length))
+  if (cut > 0 && cut < text.length) {
+    const code = text.charCodeAt(cut - 1)
+    if (code >= 0xd800 && code <= 0xdbff) return cut + 1
+  }
+  return cut
+}
+
+export function safeRevealSlice(text: string, shown: number): string {
+  const cut = safeRevealCut(text, shown)
+  return cut >= text.length ? text : text.slice(0, cut)
+}
+
+const reducedMotionListeners = new Set<() => void>()
+let stopReducedMotionWatch: (() => void) | null = null
+
+function subscribeReducedMotion(listener: () => void): () => void {
+  reducedMotionListeners.add(listener)
+  if (!stopReducedMotionWatch && typeof window !== 'undefined') {
+    const notify = () => {
+      for (const fn of reducedMotionListeners) fn()
+    }
+    const query =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null
+    query?.addEventListener?.('change', notify)
+    let observer: MutationObserver | null = null
+    if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
+      observer = new MutationObserver(notify)
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-reduce-motion']
+      })
+    }
+    stopReducedMotionWatch = () => {
+      query?.removeEventListener?.('change', notify)
+      observer?.disconnect()
+    }
+  }
+  return () => {
+    reducedMotionListeners.delete(listener)
+    if (reducedMotionListeners.size === 0 && stopReducedMotionWatch) {
+      stopReducedMotionWatch()
+      stopReducedMotionWatch = null
+    }
+  }
+}
+
+function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() => prefersReducedMotion())
+  useEffect(() => {
+    const sync = () => setReduced(prefersReducedMotion())
+    sync()
+    return subscribeReducedMotion(sync)
+  }, [])
+  return reduced
+}
+
+/**
  * How much of a growing block to paint.
  *
  * The store owns the complete text; this is only a presentation cursor. It
@@ -77,7 +142,7 @@ export function clearAllRevealedOffsets(): void {
  * so a half-written Markdown construct is never parsed as a finished block.
  */
 function useRevealedText(text: string, streaming: boolean, revealKey?: string): string {
-  const reduceMotion = useMemo(() => prefersReducedMotion(), [])
+  const reduceMotion = useReducedMotion()
   // A block that mounts already settled is a history message: show it whole.
   // A live block remounting after switching views resumes from its remembered
   // offset instead of blanking and re-typing from char 0.
@@ -212,7 +277,7 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
   }, [streaming, reduceMotion, target, revealKey])
 
   if (reduceMotion || (!streaming && shown >= target)) return text
-  return text.slice(0, Math.min(shown, target))
+  return safeRevealSlice(text, shown)
 }
 
 /**
@@ -250,22 +315,27 @@ export const StreamingText = memo(function StreamingText({
   // content is literal, so parse it once as the code block it will be instead of
   // re-parsing the whole growing text on every frame. Diagrams stay on the
   // Markdown path — a mermaid fence becomes a rendered diagram, not a code block.
+  // The keys keep this block's parse: another live tail (another reply, the
+  // subagent stage) must not clear it between two of its own frames.
   const openFence = useMemo(
-    () => (split.tail.length >= OPEN_FENCE_FAST_PATH_CHARS ? parseOpenFenceTail(split.tail) : null),
-    [split.tail]
+    () =>
+      split.tail.length >= OPEN_FENCE_FAST_PATH_CHARS
+        ? parseOpenFenceTail(split.tail, revealKey)
+        : null,
+    [revealKey, split.tail]
   )
   const codeTail = openFence && !isMermaidLanguage(openFence.language) ? openFence : null
   const openTable = useMemo(
-    () => (revealing && !codeTail ? parseOpenTableTail(split.tail) : null),
-    [revealing, codeTail, split.tail]
+    () => (revealing && !codeTail ? parseOpenTableTail(split.tail, revealKey) : null),
+    [revealKey, revealing, codeTail, split.tail]
   )
   // Only while the block is still growing. A settled reply's last block also
   // stays in the tail, and a fast path drawing it would be the final
   // rendering: a table's cells would never be parsed as Markdown, and a long
   // indented block would keep showing only its last page.
   const indentedCode = useMemo(
-    () => (revealing && !codeTail && !openTable ? indentedTailPage(split.tail) : null),
-    [revealing, codeTail, openTable, split.tail]
+    () => (revealing && !codeTail && !openTable ? indentedTailPage(split.tail, revealKey) : null),
+    [revealKey, revealing, codeTail, openTable, split.tail]
   )
 
   return (

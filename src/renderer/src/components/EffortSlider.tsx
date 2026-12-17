@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { isSideSessionKey } from '@shared/side-chat'
 import { useAppStore } from '../store/useAppStore'
-import { useSessionViewSlice } from '../lib/conversation-scope'
+import { useSessionMetaSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import { resolveThinkingLevel } from '../lib/thinking'
 
@@ -64,7 +64,7 @@ export function EffortSlider({
   sessionKey?: string
   rememberDefaults?: boolean
 }) {
-  const slice = useSessionViewSlice(sessionKey)
+  const slice = useSessionMetaSlice(sessionKey)
   const isSide = Boolean(sessionKey && isSideSessionKey(sessionKey))
   const piState = slice.piState
   const liveLevel = piState?.thinkingLevel

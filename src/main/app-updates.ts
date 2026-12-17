@@ -100,6 +100,17 @@ export function orderedInstallerAssetNames(version: string, arch: string): strin
 }
 
 /**
+ * How long the optional installer-size probe may take before the check answers
+ * without a size.
+ *
+ * The size is a label on the update card, not the answer — the version is. Six
+ * candidates under an 8-second timeout each could hold the check (and the
+ * update button's reading) for almost a minute on a network that accepts
+ * connections and never replies, so the whole probe gets one deadline.
+ */
+export const INSTALLER_PROBE_DEADLINE_MS = 3_000
+
+/**
  * Size of the release installer, so an update card can say how large the
  * download is before it starts. A missing answer is not an error: the version
  * check still stands on its own.
@@ -108,19 +119,26 @@ export function orderedInstallerAssetNames(version: string, arch: string): strin
  * anonymous requests per hour per network, and the old implementation spent one
  * of them on every check; a machine that restarted the app a few times could
  * exhaust that quota and then could not download an update at all.
+ *
+ * `deadline` is the caller's one budget for every candidate; without it each
+ * HEAD gets its own 8-second timeout, which is what a direct caller expects.
  */
 export async function fetchInstallerBytes(
   version: string,
   arch: string,
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  deadline?: AbortSignal
 ): Promise<number | undefined> {
   for (const name of orderedInstallerAssetNames(version, arch)) {
+    // One deadline covers the list: a hanging first answer must not buy the
+    // next five their own wait.
+    if (deadline?.aborted) return undefined
     try {
       const response = await fetcher(releaseDownloadUrl(version, name), {
         method: 'HEAD',
         redirect: 'follow',
         headers: { 'User-Agent': 'Pi-Desktop' },
-        signal: AbortSignal.timeout(8_000)
+        signal: deadline ?? AbortSignal.timeout(8_000)
       })
       if (!response.ok) continue
       const bytes = Number(response.headers.get('content-length'))
@@ -134,13 +152,20 @@ export async function fetchInstallerBytes(
 
 export async function checkAppVersion(
   current: string,
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  /** Test seam for the probe budget; the app passes none and gets the default. */
+  deadline?: AbortSignal
 ): Promise<VersionItemStatus> {
   try {
     const latest = await fetchLatestAppVersion(fetcher)
     const hasUpdate = isNewerVersion(latest, current)
     if (!hasUpdate) return { current, latest, hasUpdate }
-    const installerBytes = await fetchInstallerBytes(latest, process.arch, fetcher)
+    const installerBytes = await fetchInstallerBytes(
+      latest,
+      process.arch,
+      fetcher,
+      deadline ?? AbortSignal.timeout(INSTALLER_PROBE_DEADLINE_MS)
+    )
     return installerBytes
       ? { current, latest, hasUpdate, installerBytes }
       : { current, latest, hasUpdate }

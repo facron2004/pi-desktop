@@ -66,6 +66,7 @@ import { toggleTaskRail } from './lib/task-rail'
 import type { TaskTarget } from './lib/task-registry'
 import { installNativeTooltipDisarm } from './lib/native-tooltip'
 import { conversationOpening } from './lib/worktree-name'
+import { rememberReloadPlace } from './lib/reload-place'
 import { lazyDoor } from './lib/lazy-door'
 import './styles/side-chat.css'
 
@@ -658,7 +659,10 @@ export default function App() {
         if (current && current !== document.body && !current.closest('.settings-screen')) return
         if (target?.element?.isConnected) {
           target.element.focus()
-          return
+          // A control inside the concealed tools panel is still connected but
+          // no longer focusable, so a failed focus falls through to the doors
+          // below instead of leaving the keyboard on <body>.
+          if (document.activeElement === target.element) return
         }
         if (target?.selector) {
           const remounted = document.querySelector<HTMLElement>(target.selector)
@@ -1141,6 +1145,23 @@ export default function App() {
     const frame = window.requestAnimationFrame(dismissStartupScreen)
     return () => window.cancelAnimationFrame(frame)
   }, [bootstrapComplete])
+
+  // A window reload (the crash recovery, or a reload the reader asked for) is
+  // the same window coming back, not a launch — it must return to the
+  // conversation it was reading. `bootstrap` reads this record; the effect
+  // writes it only once the first start has settled, so the record the reload
+  // is meant to restore is never overwritten by the empty state before it is
+  // read. `sessionStorage` dies with the window, so a launch still starts a
+  // new chat.
+  useEffect(() => {
+    if (!bootstrapComplete) return
+    rememberReloadPlace({
+      version: 1,
+      workspace: workspace?.path ?? null,
+      sessionFile: activeSessionFile ?? null,
+      draftId: draftId ?? null
+    })
+  }, [bootstrapComplete, workspace?.path, activeSessionFile, draftId])
 
   // Chromium can fail to find the platform emoji font through a broken
   // registry entry (this Windows image has Segoe UI Emoji registered with an
@@ -2101,7 +2122,6 @@ export default function App() {
                     <TaskPanel
                       onOpenTask={openSubagentTask}
                       onOpenCommand={openTask}
-                      onOpenCommands={openCommands}
                     />
                   </ErrorBoundary>
                 ) : null}
@@ -2111,9 +2131,17 @@ export default function App() {
         </div>
       </main>
 
-      {panelMounted && deskPage !== 'settings' ? (
+      {/* Settings owns the whole window, but the panel stays mounted under it.
+          The condition here used to unmount the panel for the settings page,
+          which tore down everything its live pages hold: TerminalPane's effect
+          cleanup kills the PTY, the browser's guest is destroyed, side-chat
+          state is thrown away. A desk page already folds the panel (the effect
+          above closes it), and a concealed panel keeps its tabs and pages
+          alive, so the Settings branch only needs to conceal it — the settings
+          screen covers the column it would have drawn. */}
+      {panelMounted ? (
         <>
-          {inspectorOverlay && !panelConcealed ? (
+          {inspectorOverlay && !panelConcealed && deskPage !== 'settings' ? (
             <button
               className="inspector-scrim"
               data-closing={panelClosing || undefined}
@@ -2139,7 +2167,7 @@ export default function App() {
                 setTerminalRequests([])
               }
             }}
-            concealed={panelConcealed}
+            concealed={panelConcealed || deskPage === 'settings'}
             className={[inspectorOverlay ? 'tool-panel--overlay' : '', panelClosing ? 'tool-panel--closing' : '']
               .filter(Boolean)
               .join(' ')}

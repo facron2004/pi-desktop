@@ -1,7 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ListChecks, MessageCircleQuestion, Pencil, TriangleAlert } from 'lucide-react'
-import { isSideSessionKey, PLAN_REVIEW_TITLE, type ExtensionUiRequest, type SessionMeta } from '@shared/types'
+import {
+  isSideSessionKey,
+  PLAN_REVIEW_TITLE,
+  type ExtensionUiRequest,
+  type SessionMeta,
+  type ToolApproval
+} from '@shared/types'
 import { askChoiceOf } from '@shared/ask-choice'
 import {
   draftKeyOf,
@@ -84,6 +90,254 @@ export function choiceOptionIndexForDigit(key: string, optionCount: number): num
   const index = Number(key) - 1
   return index < optionCount ? index : null
 }
+
+const APPROVAL_PREVIEW_MAX_LINES = 24
+const APPROVAL_PREVIEW_MAX_CHARS = 1600
+const APPROVAL_EDIT_MAX_HUNKS = 4
+const APPROVAL_EDIT_MAX_SIDE_LINES = 12
+
+export type ApprovalPreviewModel =
+  | { kind: 'command'; command: string }
+  | {
+      kind: 'edit'
+      path: string
+      edits: { oldText: string; newText: string }[]
+      totalEdits: number
+    }
+  | {
+      kind: 'write'
+      path: string
+      lineCount: number
+      preview: string
+      truncated: boolean
+    }
+  | { kind: 'raw' }
+
+function clipPreviewLines(text: string, maxLines: number, maxChars: number): { text: string; truncated: boolean } {
+  const lines = text.split(/\r?\n/)
+  let truncated = lines.length > maxLines
+  let body = (truncated ? lines.slice(0, maxLines) : lines).join('\n')
+  if (body.length > maxChars) {
+    body = body.slice(0, maxChars)
+    truncated = true
+  }
+  return { text: body, truncated }
+}
+
+/**
+ * Turn a tool approval's raw arguments into a scannable preview for built-in
+ * shell and file tools so the reader can judge an action without decoding
+ * escaped JSON strings.
+ */
+export function summarizeApprovalInput(
+  toolName: string,
+  input: Record<string, unknown> | undefined
+): ApprovalPreviewModel {
+  const args = input ?? {}
+  if (toolName === 'bash' || toolName === 'powershell') {
+    const command = typeof args.command === 'string' ? args.command.trim() : ''
+    if (command) return { kind: 'command', command }
+  }
+  if (toolName === 'edit') {
+    // Pi's primary edit tool names its file `path`; the beta one (the
+    // Anthropic-shaped schema it also ships) names it `file_path`.
+    const path = typeof args.path === 'string'
+      ? args.path.trim()
+      : typeof args.file_path === 'string'
+        ? args.file_path.trim()
+        : ''
+    if (path) {
+      const pairs: { oldText: string; newText: string }[] = []
+      if (Array.isArray(args.edits)) {
+        for (const entry of args.edits) {
+          if (!entry || typeof entry !== 'object') continue
+          const typed = entry as { oldText?: unknown; newText?: unknown }
+          const oldText = typeof typed.oldText === 'string' ? typed.oldText : ''
+          const newText = typeof typed.newText === 'string' ? typed.newText : ''
+          if (oldText || newText) pairs.push({ oldText, newText })
+        }
+      } else if (typeof args.oldText === 'string' || typeof args.newText === 'string') {
+        pairs.push({
+          oldText: typeof args.oldText === 'string' ? args.oldText : '',
+          newText: typeof args.newText === 'string' ? args.newText : ''
+        })
+      } else if (typeof args.old_string === 'string' || typeof args.new_string === 'string') {
+        pairs.push({
+          oldText: typeof args.old_string === 'string' ? args.old_string : '',
+          newText: typeof args.new_string === 'string' ? args.new_string : ''
+        })
+      }
+      return {
+        kind: 'edit',
+        path,
+        edits: pairs.slice(0, APPROVAL_EDIT_MAX_HUNKS),
+        totalEdits: pairs.length
+      }
+    }
+  }
+  if (toolName === 'write') {
+    const path = typeof args.path === 'string'
+      ? args.path.trim()
+      : typeof args.file_path === 'string'
+        ? args.file_path.trim()
+        : ''
+    if (path && typeof args.content === 'string') {
+      const lineCount = args.content === '' ? 0 : args.content.split(/\r?\n/).length
+      const clipped = clipPreviewLines(args.content, APPROVAL_PREVIEW_MAX_LINES, APPROVAL_PREVIEW_MAX_CHARS)
+      return {
+        kind: 'write',
+        path,
+        lineCount,
+        preview: clipped.text,
+        truncated: clipped.truncated
+      }
+    }
+  }
+  return { kind: 'raw' }
+}
+
+const ApprovalPreview = memo(function ApprovalPreview({ approval }: { approval: ToolApproval }) {
+  const t = useT()
+  const [showRaw, setShowRaw] = useState(false)
+  const summary = useMemo(
+    () => summarizeApprovalInput(approval.toolName, approval.input),
+    [approval.toolName, approval.input]
+  )
+  const rawJson = useMemo(
+    () => (summary.kind === 'raw' || showRaw ? JSON.stringify(approval.input, null, 2) : ''),
+    [summary.kind, showRaw, approval.input]
+  )
+
+  return (
+    <div className="modal__approval">
+      <div className="modal__approval-head">
+        <strong>{approval.toolName}</strong>
+        {summary.kind !== 'raw' ? (
+          <button
+            type="button"
+            className="modal__approval-toggle"
+            aria-expanded={showRaw}
+            onClick={() => setShowRaw((open) => !open)}
+          >
+            {t('Details')}
+          </button>
+        ) : null}
+      </div>
+      {approval.toolSource !== 'builtin' ? (
+        <div className="modal__approval-cwd">
+          <span>{t('Tool source')}</span>
+          <code>{approval.toolSource || t('Unverified')}</code>
+        </div>
+      ) : null}
+      {approval.cwd ? (
+        <div className="modal__approval-cwd">
+          <span>{t('Working directory')}</span>
+          <code>{approval.cwd}</code>
+        </div>
+      ) : null}
+      {summary.kind === 'command' ? (
+        <div className="modal__approval-section">
+          <span className="modal__approval-label">{t('Command')}</span>
+          <pre className="modal__approval-cmd">{summary.command}</pre>
+        </div>
+      ) : null}
+      {summary.kind === 'edit' ? (
+        <div className="modal__approval-section">
+          <div className="modal__approval-cwd">
+            <span>{t('File')}</span>
+            <code>{summary.path}</code>
+          </div>
+          {summary.edits.map((pair, idx) => {
+            const oldClip = pair.oldText
+              ? clipPreviewLines(pair.oldText, APPROVAL_EDIT_MAX_SIDE_LINES, APPROVAL_PREVIEW_MAX_CHARS)
+              : null
+            const newClip = pair.newText
+              ? clipPreviewLines(pair.newText, APPROVAL_EDIT_MAX_SIDE_LINES, APPROVAL_PREVIEW_MAX_CHARS)
+              : null
+            return (
+              <div className="modal__approval-diff" key={idx}>
+                {oldClip ? (
+                  <pre className="modal__approval-del">
+                    {oldClip.text}
+                    {oldClip.truncated ? '\n…' : ''}
+                  </pre>
+                ) : null}
+                {newClip ? (
+                  <pre className="modal__approval-add">
+                    {newClip.text}
+                    {newClip.truncated ? '\n…' : ''}
+                  </pre>
+                ) : null}
+              </div>
+            )
+          })}
+          {summary.totalEdits > summary.edits.length ? (
+            <span className="modal__approval-more">+{summary.totalEdits - summary.edits.length}</span>
+          ) : null}
+        </div>
+      ) : null}
+      {summary.kind === 'write' ? (
+        <div className="modal__approval-section">
+          <div className="modal__approval-cwd">
+            <span>
+              {t('File')} · {summary.lineCount} {summary.lineCount === 1 ? t('line') : t('lines')}
+            </span>
+            <code>{summary.path}</code>
+          </div>
+          {summary.preview ? (
+            <pre className="modal__approval-preview">
+              {summary.preview}
+              {summary.truncated ? '\n…' : ''}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
+      {summary.kind === 'raw' || showRaw ? <pre>{rawJson}</pre> : null}
+    </div>
+  )
+})
+
+/**
+ * Isolated 500ms timeout countdown so ticking never re-renders the dialog's
+ * Markdown plan preview or tool approval body.
+ */
+const TimeoutNote = memo(function TimeoutNote({ request }: { request: ExtensionUiRequest }) {
+  const t = useT()
+  const [remaining, setRemaining] = useState<number | null>(null)
+
+  // Pi resolves the request on its own once the timeout expires, so the
+  // countdown runs from arrival time (`receivedAt`) rather than mount time.
+  useEffect(() => {
+    if (!request?.timeout) {
+      setRemaining(null)
+      return
+    }
+    const existingReceivedAt = extensionUiReceivedAt.get(request.id)
+    const receivedAt = existingReceivedAt ?? Date.now()
+    if (existingReceivedAt === undefined) {
+      extensionUiReceivedAt.set(request.id, receivedAt)
+    }
+    const deadline = receivedAt + request.timeout
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+      setRemaining(left)
+    }
+    tick()
+    const timer = window.setInterval(tick, 500)
+    return () => window.clearInterval(timer)
+  }, [request.id, request.timeout])
+
+  const timeoutNote = useMemo(() => {
+    if (!request?.timeout) return null
+    if (remaining === null) return t('Pi resolves this on its own')
+    if (remaining <= 0) return t('Pi is resolving this on its own')
+    return remaining === 1
+      ? t('Pi resolves this on its own in 1 second')
+      : `${t('Pi resolves this on its own in')} ${remaining} ${t('seconds')}`
+  }, [request?.timeout, remaining, t])
+
+  return <span className="modal__note">{timeoutNote ?? ''}</span>
+})
 
 export interface ExtensionDialogProps {
   /**
@@ -220,7 +474,6 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   /** The answer typed on a question's own line instead of picked from its rows. */
   const [custom, setCustom] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
-  const [remaining, setRemaining] = useState<number | null>(null)
   /** Which answer is on its way. The others keep their own words. */
   const [sending, setSending] = useState<'send' | 'cancel' | 'yes' | 'no' | null>(null)
   const sendingLock = useRef(false)
@@ -301,6 +554,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   useEffect(() => {
     if (!docked) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key !== 'Escape' || event.defaultPrevented) return
       const card = dialogRef.current
       if (!card || !card.contains(document.activeElement)) return
@@ -373,43 +627,12 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
     return () => cancelAnimationFrame(frame)
   }, [request?.id, request?.method, request?.prefill, request?.options, planReview])
 
-  // Pi resolves the request on its own once the timeout expires, so the
-  // countdown runs from arrival time (`receivedAt`) rather than mount time.
-  useEffect(() => {
-    if (!request?.timeout) {
-      setRemaining(null)
-      return
-    }
-    const existingReceivedAt = extensionUiReceivedAt.get(request.id)
-    const receivedAt = existingReceivedAt ?? Date.now()
-    if (existingReceivedAt === undefined) {
-      extensionUiReceivedAt.set(request.id, receivedAt)
-    }
-    const deadline = receivedAt + request.timeout
-    const tick = () => {
-      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
-      setRemaining(left)
-    }
-    tick()
-    const timer = window.setInterval(tick, 500)
-    return () => window.clearInterval(timer)
-  }, [request?.id, request?.timeout])
-
   useEffect(() => {
     if (request?.method !== 'select' || !selected) return
     optionsRef.current
       ?.querySelector<HTMLElement>('[data-active="true"]')
       ?.scrollIntoView({ block: 'nearest' })
   }, [request?.method, selected])
-
-  const timeoutNote = useMemo(() => {
-    if (!request?.timeout) return null
-    if (remaining === null) return t('Pi resolves this on its own')
-    if (remaining <= 0) return t('Pi is resolving this on its own')
-    return remaining === 1
-      ? t('Pi resolves this on its own in 1 second')
-      : `${t('Pi resolves this on its own in')} ${remaining} ${t('seconds')}`
-  }, [request?.timeout, remaining, t])
 
   if (!request) return null
 
@@ -624,24 +847,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
         </div>
       ) : null}
 
-      {request.approval ? (
-        <div className="modal__approval">
-          <strong>{request.approval.toolName}</strong>
-          {request.approval.toolSource !== 'builtin' ? (
-            <div className="modal__approval-cwd">
-              <span>{t('Tool source')}</span>
-              <code>{request.approval.toolSource || t('Unverified')}</code>
-            </div>
-          ) : null}
-          {request.approval.cwd ? (
-            <div className="modal__approval-cwd">
-              <span>{t('Working directory')}</span>
-              <code>{request.approval.cwd}</code>
-            </div>
-          ) : null}
-          <pre>{JSON.stringify(request.approval.input, null, 2)}</pre>
-        </div>
-      ) : null}
+      {request.approval ? <ApprovalPreview key={request.id} approval={request.approval} /> : null}
 
       {request.method === 'select' ? (
         <>
@@ -698,7 +904,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
           >
             {choices.map((choice, index) => (
               <button
-                key={choice.value}
+                key={`${choice.value}-${index}`}
                 type="button"
                 id={`extension-option-${index}`}
                 role="option"
@@ -799,7 +1005,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
       ) : null}
 
       <footer className="modal__foot">
-        <span className="modal__note">{timeoutNote ?? ''}</span>
+        <TimeoutNote request={request} />
         {request.method === 'confirm' ? null : (
           <button
             type="button"

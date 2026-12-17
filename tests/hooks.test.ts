@@ -275,3 +275,79 @@ test('the hooks file is the file the runtime tells the extension about', () => {
   assert.match(read('src/main/pi/runtime.ts'), /path\.join\(userData, HOOKS_FILE_NAME\)/)
   assert.equal(existsSync(path.resolve(process.cwd(), 'src/shared/hooks.ts')), true)
 })
+
+test('tool_result hooks serialize text from Pi content blocks and guard taskkill spawn errors', async () => {
+  const source = hooksExtension()
+  assert.match(source, /taskkill\.exe/)
+  assert.match(source, /killer\.on\('error'/)
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pi-hooks-result-'))
+  const hooksFile = path.join(dir, 'hooks.json')
+  const extensionFile = path.join(dir, 'hooks.mjs')
+  const outputFile = path.join(dir, 'payload.json')
+  const captureScript = path.join(dir, 'capture.mjs')
+  const previous = process.env.PI_DESKTOP_HOOKS_FILE
+  try {
+    writeFileSync(
+      captureScript,
+      `import { writeFileSync } from 'node:fs';\nconst chunks = [];\nprocess.stdin.on('data', (chunk) => chunks.push(chunk));\nprocess.stdin.on('end', () => writeFileSync(${JSON.stringify(outputFile)}, Buffer.concat(chunks).toString('utf8'), 'utf8'));\n`
+    )
+    writeFileSync(
+      hooksFile,
+      JSON.stringify({
+        version: 1,
+        hooks: [
+          {
+            id: 'res',
+            event: 'tool_result',
+            tool: 'bash',
+            command: `node "${captureScript}"`,
+            timeoutMs: 5000,
+            enabled: true
+          }
+        ]
+      })
+    )
+    writeFileSync(extensionFile, source)
+    process.env.PI_DESKTOP_HOOKS_FILE = hooksFile
+
+    const handlers = new Map<string, (data: unknown) => void>()
+    const module = (await import(`${pathToFileURL(extensionFile).href}?v=${Date.now()}`)) as {
+      default: (pi: { on: (event: string, handler: (data: unknown) => void) => void }) => void
+    }
+    module.default({ on: (event, handler) => handlers.set(event, handler) })
+
+    handlers.get('tool_result')?.({
+      toolName: 'bash',
+      toolCallId: 'tc-42',
+      isError: false,
+      content: [
+        { type: 'text', text: 'build succeeded' },
+        { type: 'image', data: 'AAAA', mimeType: 'image/png' }
+      ]
+    })
+
+    let received = ''
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      if (existsSync(outputFile)) {
+        const raw = readFileSync(outputFile, 'utf8')
+        if (raw.trim()) {
+          received = raw
+          break
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    }
+    assert.ok(received, 'tool_result hook did not capture stdin payload')
+    const parsed = JSON.parse(received) as { event: string; tool: string; toolCallId: string; isError: boolean; result?: string }
+    assert.equal(parsed.event, 'tool_result')
+    assert.equal(parsed.tool, 'bash')
+    assert.equal(parsed.toolCallId, 'tc-42')
+    assert.equal(parsed.isError, false)
+    assert.equal(parsed.result, 'build succeeded\n[image]')
+  } finally {
+    if (previous === undefined) delete process.env.PI_DESKTOP_HOOKS_FILE
+    else process.env.PI_DESKTOP_HOOKS_FILE = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

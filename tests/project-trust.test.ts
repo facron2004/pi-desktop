@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import type { AppSettings, Workspace } from '../src/shared/types'
 import { folderKey } from '../src/main/folder-key'
 import { effectiveTrust, workspaceForCwd } from '../src/main/project-trust'
+import { dedupeWorkspaces } from '../src/main/settings'
 
 const workspace = (over: Partial<Workspace> & { path: string }): Workspace => ({
   id: over.id ?? over.path,
@@ -35,6 +36,36 @@ const extraPath = path.resolve(tmpdir(), 'pi-desktop-trust', 'alpha-extra')
 
 test('a folder key ignores a trailing separator', () => {
   assert.equal(folderKey(`${alphaPath}${path.sep}`), folderKey(alphaPath))
+})
+
+test('a folder claimed twice resolves to its primary owner, whatever the list order', () => {
+  // A hand-edited settings file can name one folder as project A's secondary
+  // folder and project B's primary one. Trust has to answer with one owner, and
+  // the primary claim is that owner; array order must not decide it.
+  const secondary = workspace({ id: 'secondary', path: alphaPath, folders: [alphaPath, extraPath], trust: false })
+  const primary = workspace({ id: 'primary', path: extraPath, trust: true })
+
+  assert.equal(workspaceForCwd([secondary, primary], extraPath)?.id, 'primary')
+  assert.equal(workspaceForCwd([primary, secondary], extraPath)?.id, 'primary')
+  assert.equal(effectiveTrust(settings([secondary, primary], false), extraPath), true)
+})
+
+test('the workspace list repairs the folders a hand-edited file can hold', () => {
+  const base = workspace({ id: 'alpha', path: alphaPath, folders: [alphaPath, ` ${extraPath} `, extraPath] })
+  const repaired = dedupeWorkspaces([base])[0]
+  assert.deepEqual(repaired?.folders, [extraPath], 'folders are trimmed, deduped and never the primary')
+
+  const junk = { ...workspace({ id: 'junk', path: alphaPath }), folders: [42, null, {}, extraPath] as unknown as string[] }
+  const cleaned = dedupeWorkspaces([junk])[0]
+  assert.deepEqual(cleaned?.folders, [extraPath], 'a non-string folder is ignored')
+
+  const degenerate = { ...workspace({ id: 'one', path: alphaPath }), folders: [alphaPath, alphaPath + path.sep] }
+  const stripped = dedupeWorkspaces([degenerate])[0]
+  assert.equal('folders' in (stripped ?? {}), false, 'a folder that is only the primary is not a second folder')
+
+  const stringField = { ...workspace({ id: 'stringy', path: alphaPath }), folders: extraPath as unknown as string[] }
+  const healed = dedupeWorkspaces([stringField])[0]
+  assert.equal('folders' in (healed ?? {}), false, 'a string instead of a list is refused')
 })
 
 test('a workspace is found by its primary or by a secondary folder', () => {

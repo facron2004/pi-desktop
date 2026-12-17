@@ -10,13 +10,15 @@ import {
   type SessionMeta
 } from '@shared/types'
 import type { SessionSupervisor } from '../pi/supervisor'
-import { canonicalSessionFile } from '../pi/session-file'
+import { canonicalKnownPath, canonicalSessionFile } from '../pi/session-file'
 import { getSessionMeta, listSessions, openSessionFile } from '../sessions'
 import { extractFromSession, type ExtractionDeps, type ExtractionOutcome } from './extract'
 import { quotePromptData } from './prompt'
 import { sanitizeMemoryError, type MemorySessionRevision, type MemoryStore } from './store'
 
 const DEFAULT_SETTLE_DELAY_MS = 20_000
+/** How many listed conversations are filtered between two yields. */
+const LISTING_YIELD_ROWS = 64
 
 export interface MemoryServiceDeps extends ExtractionDeps {
   extract?: typeof extractFromSession
@@ -115,14 +117,16 @@ export class MemoryService extends EventEmitter {
     // A new turn means the settled transcript is no longer final. Cancel the
     // idle timer; the next settle schedules a fresh pass.
     if (event.type === 'agent_start') {
-      const attempts = this.activeExtractions.get(canonicalSessionFile(ownerId))
-      if (attempts) {
-        for (const attempt of attempts) {
-          attempt.cancelled = true
-          attempt.controller.abort()
+      if (ownerId && !ownerId.startsWith('draft:')) {
+        const attempts = this.activeExtractions.get(sessionKeyOf(ownerId))
+        if (attempts) {
+          for (const attempt of attempts) {
+            attempt.cancelled = true
+            attempt.controller.abort()
+          }
         }
+        this.cancelScheduled(ownerId)
       }
-      this.cancelScheduled(ownerId)
       return
     }
     if (event.aborted === true) return
@@ -142,15 +146,18 @@ export class MemoryService extends EventEmitter {
 
   private handleRuntimeRekey = (payload: { from: string; to: string; replace?: boolean }): void => {
     if (this.disposed) return
-    const fromKey = canonicalSessionFile(payload.from)
-    const toKey = canonicalSessionFile(payload.to)
-    if (fromKey !== toKey && payload.replace) {
+    // Draft keys are never scheduled for memory extraction; avoid resolving
+    // non-existent `draft:` strings through `canonicalSessionFile`.
+    if (!payload.replace || !payload.from || payload.from.startsWith('draft:')) return
+    const fromKey = sessionKeyOf(payload.from)
+    const toKey = sessionKeyOf(payload.to)
+    if (fromKey !== toKey) {
       this.cancelScheduled(payload.from)
     }
   }
 
   private schedule(file: string, cwd?: string): void {
-    const key = canonicalSessionFile(file)
+    const key = sessionKeyOf(file)
     const existing = this.timers.get(key)
     if (existing) clearTimeout(existing)
     this.pending.set(key, file)
@@ -168,7 +175,7 @@ export class MemoryService extends EventEmitter {
   }
 
   private cancelScheduled(file: string): void {
-    const key = canonicalSessionFile(file)
+    const key = sessionKeyOf(file)
     const timer = this.timers.get(key)
     if (!timer) return
     clearTimeout(timer)
@@ -192,7 +199,7 @@ export class MemoryService extends EventEmitter {
     manual: boolean,
     lifecycleVersion = this.lifecycleVersion
   ): Promise<MemoryGenerateResult> {
-    const key = canonicalSessionFile(file)
+    const key = sessionKeyOf(file)
     if (this.disposed) return { ok: false, added: 0, error: 'Memory service is shutting down' }
     if (lifecycleVersion !== this.lifecycleVersion) return { ok: true, added: 0, skipped: 'Memory was cleared' }
     if (!manual && this.getSettings().memoryGeneration === false) {
@@ -398,10 +405,17 @@ export class MemoryService extends EventEmitter {
     }
     const requestedLimit = Number.isFinite(options.limit) ? Math.floor(options.limit ?? 3) : 3
     const limit = Math.max(1, Math.min(10, requestedLimit))
-    const list = this.deps.list ?? listSessions
     let listed: SessionMeta[]
     try {
-      listed = await list()
+      // The memory pass cannot name what changed, so the default read answers
+      // from the kept listing — a walk of a 6 000-conversation library after
+      // every settled turn is main-thread work for an answer the app already
+      // has. `reuse` still enumerates the folders, so a conversation created
+      // elsewhere is found; only an append waits for the next walk, and this is
+      // background learning. Tests inject `deps.list` for their own library.
+      listed = this.deps.list
+        ? await this.deps.list()
+        : await listSessions(undefined, undefined, { reuse: true })
     } catch (error) {
       if (automaticBatchCancelled()) return { ok: true, added: 0, skipped: 'Automatic memory generation was cancelled' }
       return {
@@ -418,9 +432,33 @@ export class MemoryService extends EventEmitter {
     const sessions: SessionMeta[] = []
     // Keep only the newest candidates without allocating and sorting the full
     // history. Most unprocessed sessions need no additional filesystem stat.
+    let scannedRows = 0
     for (const session of listed) {
+      // The listing can hold thousands of rows. Yielding between pages keeps
+      // the window responsive while they are filtered, and it is a real chance
+      // for the reader to clear memories or turn learning off — so the batch's
+      // two conditions are re-read on the far side of every yield.
+      if (scannedRows % LISTING_YIELD_ROWS === 0) {
+        await yieldToMainThread()
+        if (lifecycleVersion !== this.lifecycleVersion) {
+          return { ok: true, added: 0, skipped: 'Memory was cleared' }
+        }
+        if (automaticBatchCancelled()) {
+          return { ok: true, added: 0, skipped: 'Automatic memory generation was cancelled' }
+        }
+      }
+      scannedRows += 1
       if (session.messageCount < 2 || session.file.startsWith('draft:')) continue
-      const record = ledger.sessions[canonicalSessionFile(session.file)] ?? ledger.sessions[session.file]
+      // The listing enumerated this file through a folder it already resolved,
+      // so its canonical key is formatting, not disk work: `canonicalSessionFile`
+      // costs an `lstatSync` plus a `realpathSync` per row. The slow spelling is
+      // only consulted when the formatted key has no record (a ledger written
+      // through a link or an older path form).
+      const knownKey = canonicalKnownPath(session.file)
+      const record =
+        ledger.sessions[knownKey] ??
+        ledger.sessions[canonicalSessionFile(session.file)] ??
+        ledger.sessions[session.file]
       if (ledgerRecordSkipsLearning(record, {
         processed: Boolean(record) && this.store.wasProcessed(session.file, undefined, record),
         skipExternalContext: this.getSettings().memorySkipExternalContext !== false
@@ -574,6 +612,15 @@ export function ledgerRecordSkipsLearning(
   if (record.skipped === 'external-context' && !options.skipExternalContext) return false
   if (record.skipped === 'error' && (record.attempts ?? 0) < 3) return false
   return true
+}
+
+function sessionKeyOf(file: string): string {
+  return file.startsWith('draft:') ? file : canonicalSessionFile(file)
+}
+
+/** Let timers and I/O run between two pages of a long listing. */
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
 }
 
 function statSafe(file: string): MemorySessionRevision | undefined {

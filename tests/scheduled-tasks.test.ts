@@ -2174,6 +2174,198 @@ test('stopping a task that is not running reports that there is nothing to stop'
   }
 })
 
+/**
+ * Recreate what a window that died mid-run leaves on disk: the task record
+ * still says `running`, and its lease (a lock directory plus the owner record
+ * naming the processes) is all that is left of the run. `lockAge` is how long
+ * the lock directory has gone without proper-lockfile's heartbeat: `stale` is a
+ * lease nobody owns any more, `fresh` is one another window may have just
+ * taken.
+ */
+function seedInterruptedRun(
+  userData: string,
+  file: string,
+  taskId: string,
+  owner: { ownerPid: number; piPid?: number },
+  lockAge: 'fresh' | 'stale' = 'fresh'
+): { lockDirectory: string; ownerFile: string } {
+  const lastRunAt = Date.now()
+  const stored = JSON.parse(readFileSync(file, 'utf8')) as Array<Record<string, unknown>>
+  const entry = stored.find((item) => item.id === taskId)
+  assert.ok(entry, 'the task must be on disk before its run can be simulated')
+  entry.lastStatus = 'running'
+  entry.lastRunAt = lastRunAt
+  writeFileSync(file, JSON.stringify(stored))
+  const digest = createHash('sha256').update(taskId).digest('hex')
+  const lock = path.join(userData, `scheduled-task-${digest}.run`)
+  mkdirSync(`${lock}.lock`)
+  if (lockAge === 'stale') {
+    const staleTime = new Date(Date.now() - 90_000)
+    utimesSync(`${lock}.lock`, staleTime, staleTime)
+  }
+  const ownerFile = `${lock}.owner.json`
+  writeFileSync(ownerFile, JSON.stringify({
+    token: 'left-behind',
+    ownerPid: owner.ownerPid,
+    ...(owner.piPid === undefined ? {} : { piPid: owner.piPid }),
+    lastRunAt
+  }))
+  return { lockDirectory: `${lock}.lock`, ownerFile }
+}
+
+test('stopping a task whose run lease died clears the running record', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-stop-dead-lease-'))
+  const file = path.join(userData, 'scheduled-tasks.json')
+  const supervisor = new StoppableRunSupervisor()
+  const service = new ScheduledTaskService({
+    userData,
+    settings: { get: () => ({ workspaces: [{ id: 'project', path: userData }] }) } as unknown as SettingsStore,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined
+  })
+
+  try {
+    const task = service.create({
+      title: 'Abandoned run',
+      prompt: 'Do the work',
+      workspaceId: 'project',
+      schedule: { kind: 'once', at: Date.now() + 3_600_000 }
+    })[0]
+    assert.ok(task)
+    // Both recorded processes are gone and the lock has aged out, so nobody
+    // is left to update it: this is an abandoned lease.
+    const lease = seedInterruptedRun(userData, file, task.id, { ownerPid: unusedProcessId() }, 'stale')
+    assert.equal(service.list()[0]?.lastStatus, 'running')
+
+    // The window that owned the run is gone, so Stop has to answer the row
+    // that says Running instead of returning "nothing to stop".
+    assert.equal(await service.stopRun(task.id), true)
+
+    const stopped = service.list()[0]
+    assert.equal(stopped?.lastStatus, 'error')
+    assert.equal(stopped?.lastError, 'Pi Desktop closed before this task finished.')
+    assert.ok(!readdirSync(userData).includes(path.basename(lease.lockDirectory)), 'the stale lease is released')
+    assert.ok(!readdirSync(userData).includes(path.basename(lease.ownerFile)))
+    assert.deepEqual(supervisor.stopCalls, [], 'no local process existed to stop')
+
+    // Releasing the lease also lets the task run again at once.
+    await service.runNow(task.id)
+    assert.equal(service.list()[0]?.lastStatus, 'running')
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test('stopping a task another window is running is refused instead of clearing it', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-stop-foreign-lease-'))
+  const file = path.join(userData, 'scheduled-tasks.json')
+  const supervisor = new StoppableRunSupervisor()
+  const service = new ScheduledTaskService({
+    userData,
+    settings: { get: () => ({ workspaces: [{ id: 'project', path: userData }] }) } as unknown as SettingsStore,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined
+  })
+
+  try {
+    const task = service.create({
+      title: 'Other window run',
+      prompt: 'Do the work',
+      workspaceId: 'project',
+      schedule: { kind: 'daily', time: '23:59' }
+    })[0]
+    assert.ok(task)
+    const lease = seedInterruptedRun(userData, file, task.id, { ownerPid: process.pid })
+
+    // The recorded process is alive, so this window cannot stop its Pi; the
+    // pane shows the refusal instead of a Stop that silently did nothing.
+    await assert.rejects(() => service.stopRun(task.id), /Another window is running this task/)
+    assert.equal(service.list()[0]?.lastStatus, 'running')
+    assert.ok(readdirSync(userData).includes(path.basename(lease.lockDirectory)), 'a live lease is not removed')
+    assert.ok(readdirSync(userData).includes(path.basename(lease.ownerFile)))
+    assert.deepEqual(supervisor.stopCalls, [])
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test('stopping a task is refused while the window that launched it is still alive after its Pi exits', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-stop-live-window-'))
+  const file = path.join(userData, 'scheduled-tasks.json')
+  const supervisor = new StoppableRunSupervisor()
+  const service = new ScheduledTaskService({
+    userData,
+    settings: { get: () => ({ workspaces: [{ id: 'project', path: userData }] }) } as unknown as SettingsStore,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined
+  })
+
+  try {
+    const task = service.create({
+      title: 'Window still saving',
+      prompt: 'Do the work',
+      workspaceId: 'project',
+      schedule: { kind: 'once', at: Date.now() + 3_600_000 }
+    })[0]
+    assert.ok(task)
+    // The window that launched the run is alive (this process) and has not
+    // saved the run's outcome yet; its Pi exited a moment ago. The lock has
+    // aged out, so only the owner record can answer for the lease — and a
+    // reclaim here would record a failure over a result still on its way.
+    const lease = seedInterruptedRun(userData, file, task.id, {
+      ownerPid: process.pid,
+      piPid: unusedProcessId()
+    }, 'stale')
+
+    await assert.rejects(() => service.stopRun(task.id), /Another window is running this task/)
+    assert.equal(service.list()[0]?.lastStatus, 'running', 'the live window still owns the run')
+    assert.ok(readdirSync(userData).includes(path.basename(lease.lockDirectory)), 'a live window\'s lease is not removed')
+    assert.ok(readdirSync(userData).includes(path.basename(lease.ownerFile)))
+    assert.deepEqual(supervisor.stopCalls, [])
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test('a fresh lease is not cleared even when its owner record names only dead processes', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-stop-fresh-lease-'))
+  const file = path.join(userData, 'scheduled-tasks.json')
+  const supervisor = new StoppableRunSupervisor()
+  const service = new ScheduledTaskService({
+    userData,
+    settings: { get: () => ({ workspaces: [{ id: 'project', path: userData }] }) } as unknown as SettingsStore,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined
+  })
+
+  try {
+    const task = service.create({
+      title: 'Just taken',
+      prompt: 'Do the work',
+      workspaceId: 'project',
+      schedule: { kind: 'once', at: Date.now() + 3_600_000 }
+    })[0]
+    assert.ok(task)
+    // A peer reclaimed the old lease: its lock is fresh (proper-lockfile's
+    // heartbeat) but it has not published its own owner record yet, so the
+    // record still names the dead processes of the run before it. Deleting the
+    // lock it just took would let a third window start a second run.
+    const lease = seedInterruptedRun(userData, file, task.id, { ownerPid: unusedProcessId() })
+
+    await assert.rejects(() => service.stopRun(task.id), /Another window is running this task/)
+    assert.equal(service.list()[0]?.lastStatus, 'running')
+    assert.ok(readdirSync(userData).includes(path.basename(lease.lockDirectory)), 'the peer\'s fresh lock is not removed')
+    assert.ok(readdirSync(userData).includes(path.basename(lease.ownerFile)), 'the owner record is left for the peer to replace')
+    assert.deepEqual(supervisor.stopCalls, [])
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
 /** The quarantined copies of an unreadable task file, newest first. */
 const quarantined = (userData: string): string[] =>
   readdirSync(userData).filter((name) => name.startsWith('scheduled-tasks.corrupt-')).sort()
@@ -2447,4 +2639,61 @@ test('ScheduledTasksDialog exposes action errors on Run history, offers retry on
   assert.match(source, /togglingId === selectedTask\.id && selectedTask\.enabled\s*\? 'Pausing…'/)
   assert.match(source, /togglingId === selectedTask\.id\s*\? 'Resuming…'/)
   assert.match(source, /workingId === selectedTask\.id \? 'Deleting…' : 'Delete'/)
+})
+
+test('user mutations retry transient ELOCKED on scheduled-tasks.json and idle polling backs off when empty', (t) => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-retry-lock-'))
+  const file = path.join(userData, 'scheduled-tasks.json')
+  const supervisor = new FakeSupervisor()
+  const settings = {
+    get: () => ({ workspaces: [{ id: 'project', path: userData }] })
+  } as unknown as SettingsStore
+  const service = new ScheduledTaskService({
+    userData,
+    settings,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined
+  })
+  t.after(() => {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  // With zero tasks, the service enters idle refresh backoff.
+  assert.equal((service as unknown as { refreshIdleMode: boolean }).refreshIdleMode, true)
+
+  // Simulate two transient ELOCKED failures before lock acquisition succeeds.
+  const originalLock = properLockfile.lockSync
+  let failures = 0
+  const lockMock = t.mock.method(properLockfile, 'lockSync', (target, options) => {
+    if (target === file && failures < 2) {
+      failures += 1
+      throw Object.assign(new Error('Lock file is already being held'), { code: 'ELOCKED' })
+    }
+    return originalLock(target, options)
+  })
+  try {
+    const tasks = service.create({
+      title: 'Survived brief lock',
+      prompt: 'Check status',
+      workspaceId: 'project',
+      schedule: { kind: 'daily', time: '09:00' }
+    })
+    assert.equal(failures, 2)
+    assert.equal(tasks.length, 1)
+    assert.equal(tasks[0]?.title, 'Survived brief lock')
+    // Creating a task immediately exits idle backoff back to active polling.
+    assert.equal((service as unknown as { refreshIdleMode: boolean }).refreshIdleMode, false)
+  } finally {
+    lockMock.mock.restore()
+  }
+})
+
+test('the Stop control stays live while a manual launch is in flight', () => {
+  const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ScheduledTasksDialog.tsx'), 'utf8')
+  // Run now shares `workingId` with the pane's other waits, so gating Stop on
+  // it disabled the one control that could end a task whose record already
+  // says Running. Only the stop's own wait disables it.
+  assert.match(source, /disabled=\{stoppingId === selectedTask\.id \|\| saving\}/)
+  assert.doesNotMatch(source, /disabled=\{workingId === selectedTask\.id \|\| saving\}/)
 })

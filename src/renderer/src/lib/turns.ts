@@ -1,3 +1,4 @@
+import { unknownCacheInput } from '../../../shared/cache-usage'
 import type { Usage } from '@shared/types'
 import type { AssistantBlock, AssistantItem, NoticeItem, RoundBreakItem, ThreadItem, ToolItem, UserItem } from './thread'
 import { changedThreadItemsFrom } from './thread'
@@ -100,6 +101,8 @@ export function usageForTurn(turn: Turn): Usage | undefined {
   for (const assistant of turn.assistants) {
     const message = assistant.usage
     if (!message) return undefined
+    const unknown = unknownCacheInput(assistant.model, message)
+    if (unknown) usage.unknownCacheInput = (usage.unknownCacheInput ?? 0) + unknown
     usage.input += message.input
     usage.output += message.output
     usage.cacheRead += message.cacheRead

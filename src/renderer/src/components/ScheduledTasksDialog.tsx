@@ -833,7 +833,7 @@ export function ScheduledTasksDialog() {
                       aria-label={t(stoppingId === selectedTask.id ? 'Stopping…' : 'Stop the running task')}
                       title={t(stoppingId === selectedTask.id ? 'Stopping…' : 'Stop the running task')}
                       aria-busy={stoppingId === selectedTask.id || undefined}
-                      disabled={workingId === selectedTask.id || saving}
+                      disabled={stoppingId === selectedTask.id || saving}
                       onClick={() => void stopTaskRun(selectedTask)}
                     >
                       <Square size={16} />

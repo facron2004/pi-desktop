@@ -13,8 +13,6 @@ interface ConversationViewState {
   fileOpen: Map<string, boolean>
   processOpen: Map<string, boolean>
   historyFirstVisibleTurn?: number
-  /** The rail's Recent commands group is open. */
-  commandsRecentOpen?: boolean
 }
 
 export const MAX_VIEW_STATE_CONVERSATIONS = 200
@@ -54,8 +52,7 @@ function prune(threadId: string, state: ConversationViewState): void {
     state.toolFull.size === 0 &&
     state.fileOpen.size === 0 &&
     state.processOpen.size === 0 &&
-    state.historyFirstVisibleTurn === undefined &&
-    state.commandsRecentOpen === undefined
+    state.historyFirstVisibleTurn === undefined
   ) {
     conversations.delete(threadId)
   }
@@ -112,22 +109,6 @@ export function writeProcessOpen(
   prune(threadId, state)
 }
 
-/** Whether the rail's Recent commands group is open; absent means its default. */
-export function readCommandsRecentOpen(threadId: string): boolean | undefined {
-  return stateFor(threadId)?.commandsRecentOpen
-}
-
-export function writeCommandsRecentOpen(threadId: string, open: boolean | undefined): void {
-  if (open !== undefined) {
-    stateFor(threadId, true)!.commandsRecentOpen = open
-    return
-  }
-  const state = stateFor(threadId)
-  if (!state) return
-  delete state.commandsRecentOpen
-  prune(threadId, state)
-}
-
 export function readHistoryFirstVisibleTurn(threadId: string): number | undefined {
   return stateFor(threadId)?.historyFirstVisibleTurn
 }
@@ -155,7 +136,6 @@ export function clearViewState(
   state.toolFull.clear()
   state.fileOpen.clear()
   state.processOpen.clear()
-  delete state.commandsRecentOpen
   prune(threadId, state)
 }
 
@@ -182,9 +162,6 @@ export function migrateViewState(from: string, to: string): void {
   }
   for (const [id, value] of source.processOpen) {
     if (!target.processOpen.has(id)) target.processOpen.set(id, value)
-  }
-  if (target.commandsRecentOpen === undefined && source.commandsRecentOpen !== undefined) {
-    target.commandsRecentOpen = source.commandsRecentOpen
   }
   if (source.historyFirstVisibleTurn !== undefined) {
     target.historyFirstVisibleTurn = target.historyFirstVisibleTurn === undefined

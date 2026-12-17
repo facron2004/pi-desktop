@@ -36,6 +36,10 @@ const REMOTE_STREAM_BATCH_MS = 16
 const MAX_REMOTE_PENDING_EVENTS = 64
 export const MAX_PAIR_ATTEMPT_SOURCES = 256
 export const MAX_REMOTE_EVENT_STREAMS = 24
+/** Max buffered bytes on one SSE response before the peer is treated as wedged. */
+export const MAX_REMOTE_STREAM_BUFFER_BYTES = 1024 * 1024
+/** Grace after a timed-out extension dialog deadline before pruning it locally. */
+export const DIALOG_EXPIRY_GRACE_MS = 300
 const MAX_PAIR_BODY_BYTES = 64 * 1024
 export const MAX_REMOTE_MESSAGE_BODY_BYTES = 1024 * 1024
 const MAX_REMOTE_HTTP_CONNECTIONS = 64
@@ -46,6 +50,29 @@ const MAX_REMOTE_STRING = 16_000
 const MAX_REMOTE_VALUE_CHARS = 64_000
 const MAX_REMOTE_VALUE_NODES = 2_000
 const REMOTE_CONTENT_OMITTED = '[Content omitted on mobile]'
+/**
+ * Keys that never reach the phone, at any depth.
+ *
+ * Paths and session identity are main-process facts the phone API never
+ * exposes. `details`, `desktopUndo` and `patch` are the heavy half of a tool
+ * result: undo evidence holds a file's before/after text (bounded at 128 KB
+ * per file), and `details` carries edit patches and a subagent's child
+ * transcripts — while the phone renders only `args` and `result`. They used
+ * to spend the snapshot's 64K/2,000-node budget and the phone's localStorage
+ * transcript cache, shortening the messages the reader does see.
+ */
+const REMOTE_OMITTED_KEYS = new Set([
+  'ownerId',
+  'sessionKey',
+  'sessionFile',
+  'cwd',
+  'path',
+  'filePath',
+  'absolutePath',
+  'details',
+  'desktopUndo',
+  'patch'
+])
 const MAX_DIALOG_TEXT = 2_000
 /** More options than the phone's card can list are left to the desktop. */
 const MAX_DIALOG_OPTIONS = 12
@@ -227,10 +254,11 @@ function localIpv4Addresses(): string[] {
 
 export function isPrivateClient(address?: string): boolean {
   if (!address) return false
-  if (address === '::1') return true
-  if (address.startsWith('::ffff:')) return isPrivateIpv4(address.slice('::ffff:'.length))
-  if (address.startsWith('fc') || address.startsWith('fd') || address.startsWith('fe80:')) return true
-  return isPrivateIpv4(address)
+  const normalized = address.toLowerCase()
+  if (normalized === '::1') return true
+  if (normalized.startsWith('::ffff:')) return isPrivateIpv4(normalized.slice('::ffff:'.length))
+  if (/^(?:f[cd][0-9a-f]{2}|fe80):/.test(normalized)) return true
+  return isPrivateIpv4(normalized)
 }
 
 export function safeRemoteValue(value: unknown, depth = 0): unknown {
@@ -347,7 +375,7 @@ function sanitizeRemoteValue(value: unknown, depth: number, budget: RemoteValueB
       (type === 'thinking_delta' && key === 'delta') ||
       (type === 'thinking_end' && key === 'content')
     ) continue
-    if (['ownerId', 'sessionKey', 'sessionFile', 'cwd', 'path', 'filePath', 'absolutePath'].includes(key)) continue
+    if (REMOTE_OMITTED_KEYS.has(key)) continue
     budget.chars -= key.length
     Object.defineProperty(result, key, {
       value: sanitizeRemoteValue((value as Record<string, unknown>)[key], depth + 1, budget),
@@ -444,6 +472,10 @@ export class RemoteAccessService {
    * run settles.
    */
   private readonly pendingDialogs = new Map<string, RemoteDialogRequest>()
+  private readonly pendingDialogTimers = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; keyRef: { key: string } }
+  >()
   /** The last activity answer, for the polls inside `ACTIVITY_ANSWER_TTL_MS`. */
   private activityCache: { at: number; signature: string; body: string; etag: string } | null = null
   private readonly activeRekeys = new Set<() => void>()
@@ -564,6 +596,7 @@ export class RemoteAccessService {
     if (this.stateSyncTimer) clearTimeout(this.stateSyncTimer)
     this.stateSyncTimer = undefined
     this.clearPendingStreamEvents()
+    this.clearAllPendingDialogs()
     await this.enqueueLifecycle(async () => {
       this.enabled = false
       await this.stopServer()
@@ -802,6 +835,57 @@ export class RemoteAccessService {
     this.scheduleStateSync()
   }
 
+  private clearPendingDialogTimer(fileKey: string): void {
+    const entry = this.pendingDialogTimers.get(fileKey)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    this.pendingDialogTimers.delete(fileKey)
+  }
+
+  private deletePendingDialog(fileKey: string): void {
+    this.clearPendingDialogTimer(fileKey)
+    this.pendingDialogs.delete(fileKey)
+  }
+
+  private clearAllPendingDialogs(): void {
+    for (const entry of this.pendingDialogTimers.values()) clearTimeout(entry.timer)
+    this.pendingDialogTimers.clear()
+    this.pendingDialogs.clear()
+  }
+
+  private broadcastDialogClosed(fileKey: string, id: string): void {
+    const data = JSON.stringify({ type: 'remote_dialog_closed', id })
+    for (const stream of [...this.streams]) {
+      if (stream.fileKey !== fileKey) continue
+      this.writeStream(stream, `event: pi\ndata: ${data}\n\n`)
+    }
+  }
+
+  private setPendingDialog(fileKey: string, dialog: RemoteDialogRequest): void {
+    if (this.pendingDialogs.get(fileKey)?.id === dialog.id) return
+    if (this.pendingDialogs.size >= 64 && !this.pendingDialogs.has(fileKey)) {
+      const oldest = this.pendingDialogs.keys().next().value
+      if (oldest !== undefined) this.deletePendingDialog(oldest)
+    }
+    this.clearPendingDialogTimer(fileKey)
+    this.pendingDialogs.set(fileKey, dialog)
+    if (typeof dialog.timeout === 'number' && Number.isFinite(dialog.timeout) && dialog.timeout > 0) {
+      const keyRef = { key: fileKey }
+      const timer = setTimeout(() => {
+        const currentKey = keyRef.key
+        this.pendingDialogTimers.delete(currentKey)
+        if (this.pendingDialogs.get(currentKey)?.id !== dialog.id) return
+        this.pendingDialogs.delete(currentKey)
+        // Pi resolves timed-out dialogs on its own without a cancel record;
+        // prune locally and tell phones to close the card without ever sending
+        // a late respondUi.
+        this.broadcastDialogClosed(currentKey, dialog.id)
+      }, dialog.timeout + DIALOG_EXPIRY_GRACE_MS)
+      timer.unref?.()
+      this.pendingDialogTimers.set(fileKey, { timer, keyRef })
+    }
+  }
+
   private readonly onRuntimeRekey = (change: { from: string; to: string }): void => {
     const fromKey = pathKey(change.from)
     const toKey = pathKey(change.to)
@@ -810,6 +894,13 @@ export class RemoteAccessService {
     if (dialog) {
       this.pendingDialogs.delete(fromKey)
       this.pendingDialogs.set(toKey, dialog)
+      const entry = this.pendingDialogTimers.get(fromKey)
+      if (entry) {
+        this.pendingDialogTimers.delete(fromKey)
+        this.clearPendingDialogTimer(toKey)
+        entry.keyRef.key = toKey
+        this.pendingDialogTimers.set(toKey, entry)
+      }
     }
   }
 
@@ -817,12 +908,8 @@ export class RemoteAccessService {
     const fileKey = pathKey(payload.ownerId)
     const dialog = this.pendingDialogs.get(fileKey)
     if (!dialog || dialog.id !== payload.id) return
-    this.pendingDialogs.delete(fileKey)
-    const data = JSON.stringify({ type: 'remote_dialog_closed', id: payload.id })
-    for (const stream of [...this.streams]) {
-      if (stream.fileKey !== fileKey) continue
-      this.writeStream(stream, `event: pi\ndata: ${data}\n\n`)
-    }
+    this.deletePendingDialog(fileKey)
+    this.broadcastDialogClosed(fileKey, payload.id)
   }
 
   private async stopServer(): Promise<void> {
@@ -834,7 +921,7 @@ export class RemoteAccessService {
     for (const cancel of [...this.activeRekeys]) cancel()
     this.activeRekeys.clear()
     this.clearPendingStreamEvents()
-    this.pendingDialogs.clear()
+    this.clearAllPendingDialogs()
     for (const stream of [...this.streams]) this.closeStream(stream)
     const server = this.server
     this.server = null
@@ -968,10 +1055,10 @@ export class RemoteAccessService {
       // reconnecting phone re-renders it.
       const dialog = sanitizeDialogRequest(event)
       if (!dialog) return
-      this.pendingDialogs.set(fileKey, dialog)
+      this.setPendingDialog(fileKey, dialog)
       event = dialog as unknown as PiEvent
     } else if (event.type === 'agent_settled') {
-      this.pendingDialogs.delete(fileKey)
+      this.deletePendingDialog(fileKey)
     }
     const data = JSON.stringify(safeRemoteValue(event))
     for (const stream of authorizedStreams) {
@@ -992,15 +1079,9 @@ export class RemoteAccessService {
     // phone opening or reconnecting to `/api/session` can still render & answer it.
     if (payload.event.type === 'extension_ui_request') {
       const dialog = sanitizeDialogRequest(payload.event)
-      if (dialog) {
-        if (this.pendingDialogs.size >= 64 && !this.pendingDialogs.has(fileKey)) {
-          const oldest = this.pendingDialogs.keys().next().value
-          if (oldest !== undefined) this.pendingDialogs.delete(oldest)
-        }
-        this.pendingDialogs.set(fileKey, dialog)
-      }
+      if (dialog) this.setPendingDialog(fileKey, dialog)
     } else if (payload.event.type === 'agent_settled') {
-      this.pendingDialogs.delete(fileKey)
+      this.deletePendingDialog(fileKey)
     }
 
     if (this.streams.size === 0) return
@@ -1051,20 +1132,31 @@ export class RemoteAccessService {
   /**
    * Write one SSE frame.
    *
-   * `write() === false` means the socket buffer passed its high-water mark: the
-   * peer must drain, not die. Closing on it dropped every frame still batched
-   * for that conversation and cost the phone a reconnect in the middle of a
-   * run. Only an ended or destroyed response is a dead peer.
+   * `write() === false` means the socket buffer passed its high-water mark: a
+   * brief burst should drain rather than drop the stream. A peer that stops
+   * draining altogether, however, would grow the main-process buffer without
+   * bound, so close the stream once queued bytes exceed the cap.
    */
   private writeStream(stream: EventStream, chunk: string): void {
     if (stream.response.writableEnded || stream.response.destroyed) {
       this.closeStream(stream)
       return
     }
+    const queued = typeof stream.response.writableLength === 'number' ? stream.response.writableLength : 0
+    if (queued + Buffer.byteLength(chunk, 'utf8') > MAX_REMOTE_STREAM_BUFFER_BYTES) {
+      this.closeStream(stream, true)
+      return
+    }
     stream.response.write(chunk)
+    if (
+      typeof stream.response.writableLength === 'number' &&
+      stream.response.writableLength > MAX_REMOTE_STREAM_BUFFER_BYTES
+    ) {
+      this.closeStream(stream, true)
+    }
   }
 
-  private closeStream(stream: EventStream): void {
+  private closeStream(stream: EventStream, force = false): void {
     if (!this.streams.delete(stream)) return
     clearInterval(stream.heartbeat)
     if (![...this.streams].some((active) => active.fileKey === stream.fileKey)) {
@@ -1072,6 +1164,9 @@ export class RemoteAccessService {
       this.pendingEvents.delete(stream.fileKey)
     }
     stream.response.end()
+    if (force && typeof stream.response.destroy === 'function') {
+      stream.response.destroy()
+    }
   }
 
   private async handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -1170,7 +1265,12 @@ export class RemoteAccessService {
 
     const workspaceSessions = /^\/api\/workspaces\/([^/]+)\/sessions$/.exec(url.pathname)
     if (request.method === 'GET' && workspaceSessions) {
-      const workspaceId = decodeURIComponent(workspaceSessions[1])
+      let workspaceId: string
+      try {
+        workspaceId = decodeURIComponent(workspaceSessions[1])
+      } catch {
+        throw new HttpError(400, 'Invalid workspace id.')
+      }
       const workspace = this.getWorkspace(workspaceId)
       const listed = await this.awaitWorkspaceAction(device.id, workspace, () =>
         listSessions(workspace.path, undefined, { reuse: true })
@@ -1645,12 +1745,19 @@ export class RemoteAccessService {
   /** What an activity answer depends on, read without listing a project. */
   private activitySignature(): string {
     const workspaces = this.registeredWorkspaces().slice(0, MAX_REMOTE_ACTIVITY_WORKSPACES)
-    const running = this.options.supervisor.runningKeys?.() ?? []
+    const sessionInfo = this.options.supervisor.sessionInfo?.bind(this.options.supervisor)
+    const activeRuns = (this.options.supervisor.runningKeys?.() ?? []).filter((key) =>
+      sessionInfo ? sessionInfo(key)?.running === true : true
+    )
+    const dialogs = [...this.pendingDialogs.entries()]
+      .map(([fileKey, dialog]) => `${fileKey}:${dialog.id}`)
+      .sort()
+      .join(',')
     return [
       getSessionRevision(),
       workspaces.map((workspace) => workspace.id).join(','),
-      [...running].sort().join(','),
-      this.pendingDialogs.size
+      activeRuns.sort().join(','),
+      dialogs
     ].join('|')
   }
 
@@ -1875,7 +1982,7 @@ export class RemoteAccessService {
     // and the tap. Saying `ok` would drop the card while the agent carried on
     // with Pi's default answer, so report the truth instead.
     if (!answered) {
-      this.pendingDialogs.delete(fileKey)
+      this.deletePendingDialog(fileKey)
       throw new HttpError(409, 'The dialog is no longer open.')
     }
     this.sendJson(response, 200, { ok: true })

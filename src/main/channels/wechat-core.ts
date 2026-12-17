@@ -58,6 +58,54 @@ const MESSAGE_STATE_FINISH = 2
 
 const LOG_TAG = '[pi-desktop] wechat channel:'
 
+/** Only official WeChat / Tencent iLink HTTPS hosts may receive bot tokens. */
+function isAllowedWechatHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  if (!host || !/^[a-z0-9.-]+$/.test(host) || host.endsWith('.')) return false
+  return (
+    host === 'weixin.qq.com' ||
+    host.endsWith('.weixin.qq.com') ||
+    host === 'wechat.com' ||
+    host.endsWith('.wechat.com')
+  )
+}
+
+/** Validate a WeChat iLink API base URL (`https:` + allowed WeChat hostname). */
+export function isAllowedWechatBaseUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'https:') return false
+  if (parsed.username || parsed.password) return false
+  if (parsed.port && parsed.port !== '443') return false
+  if (parsed.search || parsed.hash) return false
+  return isAllowedWechatHostname(parsed.hostname)
+}
+
+/** Validate a `redirect_host` value and return its `https://<host>` origin, or null. */
+export function parseWechatRedirectHost(rawHost: unknown): string | null {
+  if (typeof rawHost !== 'string') return null
+  const trimmed = rawHost.trim()
+  if (!trimmed || /[/?#@\\\s]/.test(trimmed)) return null
+  let parsed: URL
+  try {
+    parsed = new URL(`https://${trimmed}`)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:') return null
+  if (parsed.username || parsed.password) return null
+  if (parsed.port && parsed.port !== '443') return null
+  if (parsed.pathname !== '/' || parsed.search || parsed.hash) return null
+  if (!isAllowedWechatHostname(parsed.hostname)) return null
+  return parsed.origin
+}
+
 /** Session revoked server-side; the QR flow has to run again. */
 const STALE_SESSION_CODE = -14
 
@@ -818,12 +866,18 @@ export function createWechatAdapter(
           // With a verify code carried, scaned means the code was accepted.
           pendingVerifyCode = undefined
           break
-        case 'scaned_but_redirect':
-          if (status.redirect_host && pollBase !== `https://${status.redirect_host}`) {
-            pollBase = `https://${status.redirect_host}`
+        case 'scaned_but_redirect': {
+          const redirectOrigin = parseWechatRedirectHost(status.redirect_host)
+          if (status.redirect_host && !redirectOrigin) {
+            console.error(`${LOG_TAG} ignored untrusted redirect_host: ${String(status.redirect_host)}`)
+            break
+          }
+          if (redirectOrigin && pollBase !== redirectOrigin) {
+            pollBase = redirectOrigin
             pollTransport = deps.createTransport(pollBase)
           }
           break
+        }
         case 'need_verifycode': {
           reportLogin({ login: 'verify' })
           pendingVerifyCode = undefined
@@ -846,11 +900,14 @@ export function createWechatAdapter(
         case 'confirmed': {
           if (!status.ilink_bot_id) throw new Error('The WeChat login server did not return a bot id.')
           if (!status.bot_token || !status.baseurl) throw new Error('The WeChat login server did not return a usable session.')
+          if (!isAllowedWechatBaseUrl(status.baseurl)) {
+            throw new Error('The WeChat login server returned an untrusted base URL.')
+          }
           pendingVerifyCode = undefined
           return {
             accountId: status.ilink_bot_id,
             botToken: status.bot_token,
-            baseUrl: status.baseurl,
+            baseUrl: status.baseurl.trim(),
             userId: typeof status.ilink_user_id === 'string' ? status.ilink_user_id : '',
             savedAt: now()
           }
@@ -919,6 +976,10 @@ export function createWechatAdapter(
    * the outer loop clears it and runs the QR login again.
    */
   async function runMonitor(active: WechatBotSession): Promise<boolean> {
+    if (!isAllowedWechatBaseUrl(active.baseUrl)) {
+      console.error(`${LOG_TAG} rejected untrusted stored baseUrl, clearing session`)
+      return true
+    }
     const transport = deps.createTransport(active.baseUrl)
     accountTransport = transport
     cursor = ''

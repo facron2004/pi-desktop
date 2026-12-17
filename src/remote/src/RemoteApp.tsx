@@ -10,10 +10,10 @@ import { InstallSheet } from './components/InstallSheet'
 import { SessionActionsSheet } from './components/SessionActionsSheet'
 import { captureInstallPrompt } from './lib/mobile'
 import { useActivityPolling } from './lib/use-activity'
-import { useAppStore } from './lib/store'
+import { conversationKey, useAppStore } from './lib/store'
 
 // The transcript's reading engine is its own chunk; see `lib/lazy-view.tsx`.
-const ConversationView = lazyView<{ workspaceId: string; sessionId: string }>(() =>
+const ConversationView = lazyView<{ workspaceId: string; sessionId: string; conversationEpoch: number }>(() =>
   import('./views/ConversationView').then((module) => ({ default: module.ConversationView }))
 )
 
@@ -34,6 +34,14 @@ export function RemoteApp() {
   const sheet = useAppStore((state) => state.sheet)
   const boot = useAppStore((state) => state.boot)
   const setCanPromptInstall = useAppStore((state) => state.setCanPromptInstall)
+  // Only the conversation on screen has an epoch to read; a selector returning
+  // a number re-renders the shell only when the reader reloads it.
+  const conversationEpoch = useAppStore((state) =>
+    state.route.view === 'conversation'
+      ? (state.conversations[conversationKey(state.route.workspaceId, state.route.sessionId)]
+          ?.conversationEpoch ?? 0)
+      : 0
+  )
 
   useEffect(() => {
     void boot()
@@ -52,6 +60,35 @@ export function RemoteApp() {
   useEffect(() => captureInstallPrompt(setCanPromptInstall), [setCanPromptInstall])
   useActivityPolling(Boolean(token))
 
+  // The network's own switch belongs to the app, not to a conversation.
+  //
+  // The only listeners used to live inside `useConversationStream`, so the home
+  // screen kept saying "online" after Wi-Fi was lost and never recovered when it
+  // came back — a reader had to open a conversation to learn the truth. One
+  // pair here owns the phase for every view; the stream still keeps its own
+  // pair, because waking a live socket is its business.
+  useEffect(() => {
+    const onOnline = (): void => {
+      const state = useAppStore.getState()
+      if (!state.token) return
+      // The radio is back, but the desktop has not answered yet: claiming
+      // "online" here would paint a working app over a server that may not be
+      // there. The poll that follows is what earns the word.
+      if (state.connection === 'offline') state.setConnection('reconnecting')
+      void state.refreshActivity()
+    }
+    const onOffline = (): void => {
+      const state = useAppStore.getState()
+      if (state.token) state.setConnection('offline')
+    }
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [])
+
   const reconnecting = token !== '' && (connection === 'offline' || connection === 'reconnecting')
 
   return (
@@ -63,7 +100,11 @@ export function RemoteApp() {
           {route.view === 'home' ? <HomeView /> : null}
           {route.view === 'project' ? <ProjectView workspaceId={route.workspaceId} /> : null}
           {route.view === 'conversation' ? (
-            <ConversationView workspaceId={route.workspaceId} sessionId={route.sessionId} />
+            <ConversationView
+              workspaceId={route.workspaceId}
+              sessionId={route.sessionId}
+              conversationEpoch={conversationEpoch}
+            />
           ) : null}
         </>
       ) : null}

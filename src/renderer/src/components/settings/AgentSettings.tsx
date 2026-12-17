@@ -488,7 +488,7 @@ export function AgentSettings() {
       <SettingsGroup title={t('Chat titles')}>
         <SettingsItemRow
           title={t('Auto-generate title')}
-          description={savingKey === 'title' ? t('Updating…') : t('Name a new conversation from its first exchange. This spends one extra model call.')}
+          description={savingKey === 'title' ? t('Updating…') : t('Name a new conversation as soon as its first prompt is sent. This spends one extra model call.')}
         >
           <Switch
             checked={settings.autoTitle === true}

@@ -144,8 +144,13 @@ async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS):
  * whether the folder is a repository); writes keep the spawning door below, which
  * falls back to `rev-parse` for exactly those setups.
  */
+interface GitDirs {
+  gitDir: string
+  commonDir: string
+}
+
 const selfWorktreeRoots = new Set<string>()
-const gitDirCache = new Map<string, string>()
+const gitDirCache = new Map<string, GitDirs>()
 
 export async function findGitWorktreeRoot(directory: string): Promise<string | undefined> {
   if (!directory) return undefined
@@ -276,6 +281,7 @@ function invalidateGitReadCache(root: string): void {
   clearPrefixedFlights(inFlightFileDiff, key)
   clearPrefixedFlights(inFlightChangeGraph, key)
   clearPrefixedFlights(inFlightLog, key)
+  clearFileDiffCacheFor(key)
 }
 
 async function withGitMutation<T>(root: string, action: () => Promise<T>): Promise<T> {
@@ -572,21 +578,26 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
 }
 
 /**
- * The directory that holds a checkout's refs, or undefined when it cannot be read
- * cheaply.
+ * The directories that hold a checkout's HEAD/index and refs, or undefined when
+ * they cannot be read cheaply.
  *
- * A linked worktree and a submodule store their git directory in a `.git` file
- * whose refs live in the common repository; their history is left uncached rather
- * than resolved here.
+ * Ordinary checkouts keep everything inside `.git/`. Linked worktrees and
+ * submodules store a `.git` file pointing at their per-worktree gitdir, with an
+ * optional `commondir` file pointing at the shared common repository where
+ * `refs/` and `packed-refs` live.
  */
-async function gitDirectoryFor(root: string): Promise<string | undefined> {
+async function gitDirectoryFor(root: string): Promise<GitDirs | undefined> {
   if (!root) return undefined
   const key = repoCacheKey(root)
   const cached = gitDirCache.get(key)
   if (cached) {
     try {
-      const stats = await lstat(cached)
-      if (stats.isDirectory()) return cached
+      const stats = await lstat(cached.gitDir)
+      if (stats.isDirectory()) {
+        if (cached.commonDir === cached.gitDir || (await lstat(cached.commonDir)).isDirectory()) {
+          return cached
+        }
+      }
     } catch {
       /* fall through to resolve again */
     }
@@ -602,9 +613,33 @@ async function gitDirectoryFor(root: string): Promise<string | undefined> {
     const candidate = path.join(current, '.git')
     try {
       const stats = await lstat(candidate)
-      if (!stats.isDirectory()) return undefined
-      gitDirCache.set(key, candidate)
-      return candidate
+      if (stats.isDirectory()) {
+        const dirs: GitDirs = { gitDir: candidate, commonDir: candidate }
+        gitDirCache.set(key, dirs)
+        return dirs
+      }
+      if (stats.isFile() && stats.size > 0 && stats.size <= 4096) {
+        const content = await readFile(candidate, 'utf8')
+        const match = /^gitdir:\s*(.+)$/m.exec(content)
+        const rawGitDir = match?.[1]?.trim()
+        if (!rawGitDir) return undefined
+        const gitDir = path.resolve(current, rawGitDir)
+        if (!(await lstat(gitDir)).isDirectory()) return undefined
+        let commonDir = gitDir
+        try {
+          const commonContent = (await readFile(path.join(gitDir, 'commondir'), 'utf8')).trim()
+          if (commonContent) {
+            const resolvedCommon = path.resolve(gitDir, commonContent)
+            if ((await lstat(resolvedCommon)).isDirectory()) commonDir = resolvedCommon
+          }
+        } catch {
+          /* standalone gitdir (e.g. submodule) keeps refs in gitDir */
+        }
+        const dirs: GitDirs = { gitDir, commonDir }
+        gitDirCache.set(key, dirs)
+        return dirs
+      }
+      return undefined
     } catch {
       /* keep walking up */
     }
@@ -632,12 +667,15 @@ async function refState(gitDir: string, relative: string): Promise<string> {
  * `git gc`/`git pack-refs` rewrites `packed-refs` — so a reading kept under this
  * signature is still the right reading until one of those files moves.
  */
-async function logSignature(gitDir: string): Promise<string> {
-  const parts = [await refState(gitDir, 'HEAD'), await refState(gitDir, 'packed-refs')]
+async function logSignature(dirs: GitDirs): Promise<string> {
+  const parts = [await refState(dirs.gitDir, 'HEAD'), await refState(dirs.commonDir, 'packed-refs')]
   try {
-    const head = await readFile(path.join(gitDir, 'HEAD'), 'utf8')
+    const head = await readFile(path.join(dirs.gitDir, 'HEAD'), 'utf8')
     const match = /^ref:\s*(\S+)/.exec(head.trim())
-    if (match?.[1]) parts.push(await refState(gitDir, match[1]))
+    if (match?.[1]) {
+      const refBase = match[1].startsWith('refs/worktree/') ? dirs.gitDir : dirs.commonDir
+      parts.push(await refState(refBase, match[1]))
+    }
   } catch {
     /* a detached HEAD is its own file, already in the signature */
   }
@@ -650,14 +688,17 @@ async function logSignature(gitDir: string): Promise<string> {
  * A branch added, deleted or packed moves one of these; a branch rewritten in
  * place does not, which is what the per-ref pass below is for.
  */
-async function refsStateSignature(gitDir: string): Promise<string> {
-  const paths = ['HEAD', 'packed-refs', 'refs', 'refs/heads', 'refs/tags', 'refs/remotes']
-  return (await Promise.all(paths.map(relative => refState(gitDir, relative)))).join('|')
+async function refsStateSignature(dirs: GitDirs): Promise<string> {
+  const commonPaths = ['packed-refs', 'refs', 'refs/heads', 'refs/tags', 'refs/remotes']
+  return (await Promise.all([
+    refState(dirs.gitDir, 'HEAD'),
+    ...commonPaths.map(relative => refState(dirs.commonDir, relative))
+  ])).join('|')
 }
 
 /** The file state of each ref the change graph labels. */
 async function refFilesSignature(
-  gitDir: string,
+  dirs: GitDirs,
   refs: Map<string, GitCommitRef[]> | undefined
 ): Promise<string> {
   if (!refs) return ''
@@ -676,7 +717,7 @@ async function refFilesSignature(
               ? `refs/remotes/${ref.name}`
               : ''
       if (!relative) continue
-      batch.push(refState(gitDir, relative))
+      batch.push(refState(dirs.commonDir, relative))
       if (batch.length === 16) {
         parts.push(...await Promise.all(batch))
         batch.length = 0
@@ -689,10 +730,10 @@ async function refFilesSignature(
 
 /** The state of every ref the change graph labels, plus the state they live in. */
 async function graphSignature(
-  gitDir: string,
+  dirs: GitDirs,
   refs: Map<string, GitCommitRef[]> | undefined
 ): Promise<string> {
-  return `${await refsStateSignature(gitDir)}|${await refFilesSignature(gitDir, refs)}`
+  return `${await refsStateSignature(dirs)}|${await refFilesSignature(dirs, refs)}`
 }
 
 /** A window of history kept while the refs it was read from are unchanged. */
@@ -803,21 +844,26 @@ const REF_ORDER: Record<GitCommitRef['kind'], number> = { branch: 0, head: 1, re
  * a loose ref file or a line in `packed-refs`; both are a read away, and a process
  * start is 150–200 ms here.
  */
-async function headCommitFromFiles(gitDir: string): Promise<string | undefined> {
+async function headCommitFromFiles(dirs: GitDirs): Promise<string | undefined> {
   try {
-    const head = (await readFile(path.join(gitDir, 'HEAD'), 'utf8')).trim()
+    const head = (await readFile(path.join(dirs.gitDir, 'HEAD'), 'utf8')).trim()
     const isCommit = (value: string | undefined): value is string =>
       typeof value === 'string' && /^[0-9a-f]{40,64}$/i.test(value)
     const symbolic = /^ref:\s*(\S+)$/.exec(head)
     if (!symbolic) return isCommit(head) ? head : undefined
     const refName = symbolic[1]!
-    try {
-      const loose = (await readFile(path.join(gitDir, refName), 'utf8')).trim()
-      if (isCommit(loose)) return loose
-    } catch {
-      /* the ref is packed below */
+    const looseCandidates = dirs.commonDir === dirs.gitDir
+      ? [dirs.gitDir]
+      : [dirs.commonDir, dirs.gitDir]
+    for (const base of looseCandidates) {
+      try {
+        const loose = (await readFile(path.join(base, refName), 'utf8')).trim()
+        if (isCommit(loose)) return loose
+      } catch {
+        /* try the next ref location or packed-refs */
+      }
     }
-    const packed = await readFile(path.join(gitDir, 'packed-refs'), 'utf8')
+    const packed = await readFile(path.join(dirs.commonDir, 'packed-refs'), 'utf8')
     for (const line of packed.split('\n')) {
       if (!line || line.startsWith('#') || line.startsWith('^')) continue
       const [oid, name] = line.trim().split(/\s+/)
@@ -839,7 +885,7 @@ async function headCommitFromFiles(gitDir: string): Promise<string | undefined> 
  */
 async function readCommitRefs(
   root: string,
-  gitDir?: string
+  gitDir?: GitDirs
 ): Promise<Map<string, GitCommitRef[]>> {
   const byCommit = new Map<string, GitCommitRef[]>()
   const add = (commit: string, ref: GitCommitRef) => {
@@ -1363,20 +1409,31 @@ const MAX_CACHED_FILE_DIFF_BYTES = 8 * 1024 * 1024
 const fileDiffCache = new Map<string, FileDiffCacheEntry>()
 let fileDiffCacheBytes = 0
 
+function clearFileDiffCacheFor(key: string): void {
+  for (const diffKey of [...fileDiffCache.keys()]) {
+    const sep = diffKey.indexOf('\u0000')
+    const diffRoot = sep === -1 ? diffKey : diffKey.slice(0, sep)
+    if (!pathContains(key, diffRoot)) continue
+    const entry = fileDiffCache.get(diffKey)
+    fileDiffCache.delete(diffKey)
+    fileDiffCacheBytes = Math.max(0, fileDiffCacheBytes - (entry?.bytes ?? 0))
+  }
+}
+
 /** HEAD commit + index stat signature shared by diff caching and status snapshots. */
-async function headIndexSignature(gitDir: string): Promise<string> {
+async function headIndexSignature(dirs: GitDirs): Promise<string> {
   const [head, index] = await Promise.all([
-    headCommitFromFiles(gitDir).then((commit) => commit ?? 'no-head'),
-    refState(gitDir, 'index')
+    headCommitFromFiles(dirs).then((commit) => commit ?? 'no-head'),
+    refState(dirs.gitDir, 'index')
   ])
   return `${head}|${index}`
 }
 
 /** HEAD's commit, the index and the file: what a worktree diff depends on. */
-async function diffSignature(gitDir: string, root: string, filePath: string): Promise<string> {
+async function diffSignature(dirs: GitDirs, root: string, filePath: string): Promise<string> {
   const target = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath)
   const [headIndex, fileState] = await Promise.all([
-    headIndexSignature(gitDir),
+    headIndexSignature(dirs),
     lstat(target).then(
       (stats) => `file:${stats.mtimeMs}:${stats.size}`,
       () => 'file:missing'
@@ -1396,7 +1453,11 @@ function readFileDiffCache(key: string, signature: string): GitFileDiff | undefi
 
 function writeFileDiffCache(key: string, signature: string, value: GitFileDiff): void {
   const bytes = value.oldText.length + value.newText.length + 256
-  fileDiffCache.delete(key)
+  const existing = fileDiffCache.get(key)
+  if (existing) {
+    fileDiffCacheBytes = Math.max(0, fileDiffCacheBytes - existing.bytes)
+    fileDiffCache.delete(key)
+  }
   fileDiffCache.set(key, { signature, bytes, value })
   fileDiffCacheBytes += bytes
   while (fileDiffCache.size > MAX_CACHED_FILE_DIFFS || fileDiffCacheBytes > MAX_CACHED_FILE_DIFF_BYTES) {
@@ -1404,7 +1465,7 @@ function writeFileDiffCache(key: string, signature: string, value: GitFileDiff):
     if (oldest.done) break
     const entry = fileDiffCache.get(oldest.value)
     fileDiffCache.delete(oldest.value)
-    fileDiffCacheBytes -= entry?.bytes ?? 0
+    fileDiffCacheBytes = Math.max(0, fileDiffCacheBytes - (entry?.bytes ?? 0))
   }
 }
 
@@ -1817,7 +1878,11 @@ function readCommitCache<T>(key: string): T | undefined {
 
 function writeCommitCache(key: string, value: unknown, bytes: number): void {
   const size = Math.max(1, Math.round(bytes))
-  commitCache.delete(key)
+  const existing = commitCache.get(key)
+  if (existing) {
+    commitCacheBytes = Math.max(0, commitCacheBytes - existing.bytes)
+    commitCache.delete(key)
+  }
   commitCache.set(key, { bytes: size, value })
   commitCacheBytes += size
   while (commitCache.size > MAX_CACHED_COMMITS || commitCacheBytes > MAX_CACHED_COMMIT_BYTES) {
@@ -1825,7 +1890,7 @@ function writeCommitCache(key: string, value: unknown, bytes: number): void {
     if (oldest.done) break
     const entry = commitCache.get(oldest.value)
     commitCache.delete(oldest.value)
-    commitCacheBytes -= entry?.bytes ?? 0
+    commitCacheBytes = Math.max(0, commitCacheBytes - (entry?.bytes ?? 0))
   }
 }
 

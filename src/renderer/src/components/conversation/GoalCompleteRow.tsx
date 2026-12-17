@@ -1,7 +1,7 @@
 import { CheckCircle2 } from 'lucide-react'
 import { GOAL_STATUS_KEY } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
-import { useSessionViewSlice } from '../../lib/conversation-scope'
+import { useSessionMetaSlice } from '../../lib/conversation-scope'
 import { useT } from '../../lib/i18n'
 
 /**
@@ -25,7 +25,7 @@ import { useT } from '../../lib/i18n'
  * on the line for.
  */
 export function GoalCompleteRow() {
-  const view = useSessionViewSlice()
+  const view = useSessionMetaSlice()
   const raw = view.uiStatuses.find((entry) => entry.key === GOAL_STATUS_KEY)?.text
   const t = useT()
   const goal = readGoalStatus(raw)

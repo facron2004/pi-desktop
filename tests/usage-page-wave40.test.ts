@@ -193,4 +193,8 @@ test('the heatmap ranks used days, and an unused day has no hit rate', () => {
   assert.equal(usageDayHitRate(98, 2), '98.0%')
   assert.equal(usageCacheHitPercent(0, 0), null)
   assert.equal(usageCacheHitPercent(98, 2), 98)
+  assert.equal(usageCacheHitPercent(0, 900, 0, 900), null)
+  assert.equal(usageCacheHitPercent(50, 930, 20, 900), 50)
+  assert.equal(usageDayHitRate(0, 900, 0, 900), '—')
+  assert.equal(usageDayHitRate(0, 900), '0.0%')
 })

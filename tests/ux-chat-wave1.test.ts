@@ -514,3 +514,28 @@ test('a thought is drawn where its stretch happened, merged until the next prose
   const item = read('src/renderer/src/components/MessageItem.tsx')
   assert.match(item, /const disclosureKey = `thinking-\$\{rowId\}`/)
 })
+
+test('chrome components subscribe to useSessionMetaSlice, dead exports are removed, and MessageItem guards IME keyCode 229', () => {
+  const scope = read('src/renderer/src/lib/conversation-scope.tsx')
+  assert.match(scope, /export function useSessionMetaSlice\(/)
+  assert.doesNotMatch(scope, /\buseSessionSelector\b/)
+
+  for (const rel of [
+    'src/renderer/src/components/TopBar.tsx',
+    'src/renderer/src/components/EffortSlider.tsx',
+    'src/renderer/src/components/GoalBar.tsx',
+    'src/renderer/src/components/side-chat/SideChatHeader.tsx',
+    'src/renderer/src/components/conversation/GoalCompleteRow.tsx',
+    'src/renderer/src/components/ContextPanel.tsx'
+  ]) {
+    const src = read(rel)
+    assert.match(src, /useSessionMetaSlice\(/, `${rel} should use useSessionMetaSlice`)
+    assert.doesNotMatch(src, /useSessionViewSlice\(/, `${rel} should not subscribe to full useSessionViewSlice`)
+  }
+
+  const messageItem = read('src/renderer/src/components/MessageItem.tsx')
+  assert.match(messageItem, /event\.nativeEvent\.isComposing \|\| event\.keyCode === 229/)
+
+  const runStatusRow = read('src/renderer/src/components/RunStatusRow.tsx')
+  assert.doesNotMatch(runStatusRow, /\bNewContentHint\b/)
+})

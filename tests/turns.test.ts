@@ -47,6 +47,19 @@ function assistantWithUsage(id: string, totalTokens: number): AssistantItem {
   }
 }
 
+test('turn usage preserves missing cache input alongside measured counts', () => {
+  const missing = {
+    ...assistant('doubao'),
+    model: 'doubao-work/minimax-m4',
+    usage: { input: 900, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 905 }
+  }
+  const [turn] = buildTurns([user('start'), missing, assistantWithUsage('other', 20)])
+  const usage = usageForTurn(turn)!
+  assert.equal(usage.unknownCacheInput, 900)
+  assert.equal(usage.input, 910)
+  assert.equal(usage.totalTokens, 925)
+})
+
 function tool(id: string): ToolItem {
   return {
     id,

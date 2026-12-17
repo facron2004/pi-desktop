@@ -9,7 +9,7 @@ import {
   goalCanToggleRun
 } from '@shared/goal-display'
 import { useAppStore } from '../store/useAppStore'
-import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
+import { readSessionViewSlice, useConversationScope, useSessionMetaSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
 import { monotonicNow } from '../lib/session-timing'
 import { formatElapsed } from '../lib/elapsed'
@@ -26,7 +26,8 @@ import '../styles/goal.css'
  * transcript's last round rather than inventing one.
  */
 function GoalRunElapsed({ goal }: { goal: GoalState }) {
-  const view = useSessionViewSlice()
+  const scope = useConversationScope()
+  const view = useSessionMetaSlice()
   const language = useAppStore((state) => state.settings.language ?? 'en') as AppLanguage
   const t = useT()
   const { startedAt, startedMonotonicAt, settled } = view.run
@@ -46,7 +47,8 @@ function GoalRunElapsed({ goal }: { goal: GoalState }) {
     return () => window.clearInterval(timer)
   }, [live])
 
-  const elapsedMs = goalBarClockMs(goal, view.run, view.items, now, monotonicNow())
+  const items = readSessionViewSlice(useAppStore.getState(), scope).items
+  const elapsedMs = goalBarClockMs(goal, view.run, items, now, monotonicNow())
   if (elapsedMs === undefined) return null
 
   return (
@@ -78,7 +80,7 @@ function GoalRunElapsed({ goal }: { goal: GoalState }) {
  */
 export function GoalBar() {
   const scope = useConversationScope()
-  const view = useSessionViewSlice()
+  const view = useSessionMetaSlice()
   const rawGoal = view.uiStatuses.find((entry) => entry.key === GOAL_STATUS_KEY)?.text
   const isStreaming = view.isStreaming
   const agentMode = view.agentMode

@@ -1,7 +1,12 @@
-import { app } from 'electron'
+import { app, shell } from 'electron'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
-import type { MarketplaceEntry, MarketplaceLocalCli, MarketplaceSetup } from '@shared/marketplace'
+import type {
+  MarketplaceActionResult,
+  MarketplaceEntry,
+  MarketplaceLocalCli,
+  MarketplaceSetup
+} from '@shared/marketplace'
 
 /**
  * The Pi packages this application ships beside itself, in `plugins/`.
@@ -376,4 +381,34 @@ export async function findLocalPackage(id: string, root?: string): Promise<Local
   const wanted = id.trim().toLowerCase()
   if (!wanted.startsWith('local:')) return undefined
   return (await listLocalPackages(root)).find((pkg) => pkg.id.toLowerCase() === wanted)
+}
+
+/**
+ * Open a local package's own folder in the system file manager.
+ *
+ * The folder is not a document the export door can open — `shell:openPath`
+ * may only hand the OS the files this app wrote — so the shelf carries its own
+ * call, and the directory is resolved here from an id the scan produced. The
+ * opener is a parameter so the test can watch it without a desktop.
+ */
+export async function openLocalPackageFolder(
+  id: string,
+  open: (dir: string) => Promise<string> = (dir) => shell.openPath(dir),
+  root?: string
+): Promise<MarketplaceActionResult> {
+  if (typeof id !== 'string' || !id.trim()) {
+    return { ok: false, output: 'Invalid marketplace entry id.' }
+  }
+  const pkg = await findLocalPackage(id, root)
+  if (!pkg) {
+    return { ok: false, output: 'That package is not one this build ships.' }
+  }
+  let failure: string
+  try {
+    failure = await open(pkg.dir)
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error)
+  }
+  if (failure) return { ok: false, output: failure }
+  return { ok: true, output: pkg.dir, path: pkg.dir }
 }

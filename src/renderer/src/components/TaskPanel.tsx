@@ -1,4 +1,4 @@
-import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
 import { ChevronRight, FileDiff, GitBranch, GitCommitHorizontal, GitPullRequest } from 'lucide-react'
 import type { AppLanguage, InspectorRequest } from '@shared/types'
@@ -14,16 +14,13 @@ import type { SubagentTreeTask } from '../lib/subagents'
 import { listDeliverables, listSubagentTasks, summariseDiff, type Deliverable } from '../lib/task-panel'
 import {
   TASK_STATE_LABEL,
-  recentTasks,
+  backgroundTasksAt,
+  backgroundTasksTicking,
   signalStatusOf,
   taskRecordsOfThread,
-  tasksAcrossThreads,
-  visibleLiveTasks,
   type TaskRecord,
   type TaskTarget
 } from '../lib/task-registry'
-import { readCommandsRecentOpen, writeCommandsRecentOpen } from '../lib/view-state'
-import { rowIndexAfterKey } from '../lib/row-nav'
 import { formatElapsed } from '../lib/elapsed'
 import { StatusSignal } from './StatusSignal'
 import { pullRequestStateLabel, useVisiblePullRequest } from './PullRequestChip'
@@ -108,21 +105,16 @@ const TaskSection = memo(function TaskSection({
   )
 })
 
-/** How long a finished row keeps its "just finished" tint. */
-const JUST_FINISHED_MS = 30_000
-
-/** One command: the command, its shell glyph, its state word and its clock. */
-const CommandTaskRow = memo(function CommandTaskRow({
+/** One background task: the shell's glyph, the command, its signal and its clock. */
+const BackgroundTaskRow = memo(function BackgroundTaskRow({
   task,
   now,
   language,
-  elsewhere = false,
   onOpenTask
 }: {
   task: TaskRecord
   now: number
   language: AppLanguage
-  elsewhere?: boolean
   onOpenTask: (target: TaskTarget) => void
 }) {
   const t = useT()
@@ -138,54 +130,34 @@ const CommandTaskRow = memo(function CommandTaskRow({
     : task.durationMs !== undefined
       ? formatElapsed(task.durationMs, language)
       : ''
-  const exit = task.state !== 'running' && task.exitCode !== undefined && task.exitCode !== 0
+  const exit = task.state === 'failed' && task.exitCode !== undefined && task.exitCode !== 0
     ? `${t('exit')} ${task.exitCode}`
     : ''
-  const session = elsewhere ? task.sessionName ?? '' : ''
   // The accessible name stays put while the command runs: a live elapsed clock
   // in an aria-label would rename the button every second and make a screen
   // reader repeat it. The tooltip keeps the clock for the pointer; a finished
   // row's duration is a fixed reading and belongs in the name.
   const reading = [task.command, stateLabel, exit]
-  const description = [...reading, task.state === 'running' ? '' : time, session].filter(Boolean).join(' · ')
-  const tip = [...reading, time, session].filter(Boolean).join(' · ')
-  const justFinished =
-    task.state !== 'running' &&
-    task.finishedAt !== undefined &&
-    now - task.finishedAt < JUST_FINISHED_MS
+  const description = [...reading, task.state === 'running' ? '' : time].filter(Boolean).join(' · ')
+  const tip = [...reading, time].filter(Boolean).join(' · ')
   return (
-    <li
-      className="task-panel__task"
-      data-status={signalStatusOf(task.state)}
-      data-state={task.state}
-      data-just-finished={justFinished || undefined}
-      data-elsewhere={elsewhere || undefined}
-    >
+    <li className="task-panel__task" data-status={signalStatusOf(task.state)}>
       <button
         type="button"
         className="task-panel__task-line task-panel__task-action"
         title={tip}
         aria-label={description}
-        data-command-row
         onClick={() => onOpenTask(task.target)}
       >
-        {/* The glyph names the work; the signal is the lamp beside it. */}
+        {/* The glyph names the work; the signal names the state. */}
         <span className="task-panel__tile task-panel__tile--command" aria-hidden="true">
           <Icon size={12} strokeWidth={2.2} />
         </span>
-        <span className="task-panel__task-copy">
-          <span className="task-panel__task-label task-panel__task-label--command">{task.label}</span>
-          {session ? <span className="task-panel__task-session">{session}</span> : null}
-        </span>
+        <span className="task-panel__task-label task-panel__task-label--command">{task.label}</span>
         {/* The signal slot is reserved on every row, so the label and clock
-            columns stay put when the command ends. The signal itself is
-            decoration: the state word beside it is what can be read. */}
+            columns stay put when the command ends. */}
         <span className="task-panel__task-state" aria-hidden="true">
           <StatusSignal />
-        </span>
-        <span className="task-panel__task-word">
-          {stateLabel}
-          {exit ? <span className="task-panel__task-exit"> · {exit}</span> : null}
         </span>
         {time ? <span className="task-panel__task-time">{time}</span> : null}
       </button>
@@ -193,61 +165,28 @@ const CommandTaskRow = memo(function CommandTaskRow({
   )
 })
 
-/** Arrow keys walk one group's rows; the buttons stay Tab stops. */
-function moveCommandFocus(event: KeyboardEvent<HTMLUListElement>): void {
-  const rows = Array.from(
-    event.currentTarget.querySelectorAll<HTMLElement>('[data-command-row]')
-  )
-  const index = rows.indexOf(document.activeElement as HTMLElement)
-  const next = rowIndexAfterKey(event.key, index, rows.length)
-  if (next === undefined) return
-  event.preventDefault()
-  rows[next]?.focus()
-}
-
-const CommandsSection = memo(function CommandsSection({
+const BackgroundTasksSection = memo(function BackgroundTasksSection({
   records,
-  elsewhere,
   threadKey,
   language,
-  onOpenTask,
-  onOpenCommands
+  onOpenTask
 }: {
   records: readonly TaskRecord[]
-  elsewhere: readonly TaskRecord[]
   threadKey: string
   language: AppLanguage
   onOpenTask: (target: TaskTarget) => void
-  onOpenCommands: () => void
 }) {
   const t = useT()
-  // The clock ticks while a command runs (its elapsed reading) and for half a
-  // minute after one ends (the tint that says this row just changed). A settled
-  // rail with old rows does not re-render at all.
-  const live = records.filter((record) => record.state === 'running')
-  const justEnded = records.some(
-    (record) => record.finishedAt !== undefined && Date.now() - record.finishedAt < JUST_FINISHED_MS
-  )
-  const now = useNow(1000, live.length > 0 || justEnded)
+  // The clock ticks only while there is something to watch: a live task's
+  // elapsed time, or a finished task's thirty-second stay. Once the last row
+  // has gone the interval stops instead of re-rendering an empty section.
+  const ticking = backgroundTasksTicking(records, Date.now())
+  const now = useNow(1000, ticking)
+  // The tick drives the elapsed clock, but a row leaves on the exact reading,
+  // not on the last tick: otherwise the render that stops the clock could paint
+  // one more frame of a task whose thirty seconds just ran out.
   const clock = Math.max(now, Date.now())
-  const visible = visibleLiveTasks(records, clock)
-  const recent = useMemo(() => recentTasks(records), [records])
-  // The fold is a view preference per conversation, like the transcript's own
-  // folds; it is not task state and it does not live in a component that a tab
-  // switch would unmount.
-  const [recentOpen, setRecentOpen] = useState(() => readCommandsRecentOpen(threadKey) ?? true)
-
-  useEffect(() => {
-    setRecentOpen(readCommandsRecentOpen(threadKey) ?? true)
-  }, [threadKey])
-
-  const toggleRecent = useCallback(() => {
-    setRecentOpen((value) => {
-      const next = !value
-      writeCommandsRecentOpen(threadKey, next)
-      return next
-    })
-  }, [threadKey])
+  const visible = backgroundTasksAt(records, clock)
 
   // The list is bounded, so a new command must not land out of sight below the
   // fold. It follows while the reader has not scrolled back up, and resets
@@ -255,7 +194,7 @@ const CommandsSection = memo(function CommandsSection({
   const listRef = useRef<HTMLUListElement>(null)
   const previousThreadRef = useRef(threadKey)
   const visibleCount = visible.length
-  const latestVisibleId = visible[visible.length - 1]?.itemId ?? null
+  const latestVisibleId = visible[visible.length - 1]?.target.taskKey ?? null
   useEffect(() => {
     const list = listRef.current
     const threadChanged = previousThreadRef.current !== threadKey
@@ -267,102 +206,20 @@ const CommandsSection = memo(function CommandsSection({
     }
     list.scrollTop = list.scrollHeight
   }, [visibleCount, latestVisibleId, threadKey])
-
-  // A state change is announced by the state words; the seconds of a running
-  // clock are not a reason to make a screen reader speak.
-  const announcement = visible
-    .map((task) => `${task.label} — ${t(TASK_STATE_LABEL[task.state])}`)
-    .join('; ')
-
+  if (!visible.length) return null
   return (
-    <TaskSection
-      title={t('Commands')}
-      action={
-        <button
-          type="button"
-          className="task-panel__section-action"
-          aria-label={t('View all commands')}
-          title={t('View all commands')}
-          onClick={onOpenCommands}
-        >
-          {t('View all')}
-        </button>
-      }
-    >
-      <div className="task-panel__commands">
-        <span className="sr-only" aria-live="polite">{announcement}</span>
-        {visible.length > 0 ? (
-          <ul
-            className="task-panel__list task-panel__list--commands"
-            ref={listRef}
-            onKeyDown={moveCommandFocus}
-          >
-            {visible.map((task) => (
-              <CommandTaskRow
-                key={task.target.taskKey}
-                task={task}
-                now={clock}
-                language={language}
-                onOpenTask={onOpenTask}
-              />
-            ))}
-          </ul>
-        ) : (
-          <p className="task-panel__empty">{t('No commands running in this conversation.')}</p>
-        )}
-
-        {recent.length > 0 ? (
-          <div className="task-panel__recent">
-            <button
-              type="button"
-              className="task-panel__group-head"
-              aria-expanded={recentOpen}
-              onClick={toggleRecent}
-            >
-              <ChevronRight
-                size={12}
-                className="task-panel__group-caret"
-                data-open={recentOpen || undefined}
-                aria-hidden="true"
-              />
-              <span>{t('Recent')}</span>
-            </button>
-            {recentOpen ? (
-              <ul className="task-panel__list" onKeyDown={moveCommandFocus}>
-                {recent.map((task) => (
-                  <CommandTaskRow
-                    key={task.target.taskKey}
-                    task={task}
-                    now={clock}
-                    language={language}
-                    onOpenTask={onOpenTask}
-                  />
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        ) : null}
-
-        {elsewhere.length > 0 ? (
-          <div className="task-panel__elsewhere">
-            <div className="task-panel__group-head task-panel__group-head--static">
-              {t('Running elsewhere')}
-            </div>
-            <ul className="task-panel__list" onKeyDown={moveCommandFocus}>
-              {elsewhere.map((task) => (
-                <CommandTaskRow
-                  key={`${task.target.sessionKey}:${task.target.taskKey}`}
-                  task={task}
-                  now={clock}
-                  language={language}
-                  elsewhere
-                  onOpenTask={onOpenTask}
-                />
-              ))}
-            </ul>
-          </div>
-        ) : null}
-      </div>
+    <TaskSection title={t('Background tasks')}>
+      <ul className="task-panel__list task-panel__list--commands" ref={listRef}>
+        {visible.map((task) => (
+          <BackgroundTaskRow
+            key={task.target.taskKey}
+            task={task}
+            now={clock}
+            language={language}
+            onOpenTask={onOpenTask}
+          />
+        ))}
+      </ul>
     </TaskSection>
   )
 })
@@ -480,22 +337,18 @@ const TaskProgressSection = memo(function TaskProgressSection() {
   )
 })
 
-export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand, onOpenCommands }: {
+export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: {
   onOpenTask: (taskId: string) => void
   /** Open one command's target in the Commands page. */
   onOpenCommand: (target: TaskTarget) => void
-  /** Open the Commands page on its index. */
-  onOpenCommands: () => void
 }) {
   const t = useT()
   const activeToolsRevision = useAppStore((state) => state.activeToolsRevision)
-  const threadsToolsRevision = useAppStore((state) => state.threadsToolsRevision)
   const threadKey = useAppStore((state) => draftKeyOf(state))
   const language = useAppStore((state) => state.settings.language ?? 'en')
   const git = useAppStore((state) => state.git)
   const gitReadAt = useAppStore((state) => state.gitReadAt)
   const workspacePath = useAppStore((state) => state.workspace?.path)
-  const sessions = useAppStore((state) => state.sessions)
   const settled = useAppStore((state) => state.run.settled)
   const runId = useAppStore((state) => state.run.runId)
   const outcome = useAppStore((state) => state.run.outcome)
@@ -508,7 +361,8 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand, on
     [activeToolsRevision]
   )
   // The registry is the one projection of a shell call. It reads the untooled
-  // items too, because an inline `!` command is a bash item, not a tool call.
+  // items too, because an inline `!` command is a bash item, not a tool call;
+  // the rail below shows only this conversation's agent shell work.
   const commands = useMemo(
     () =>
       taskRecordsOfThread(useAppStore.getState().items, {
@@ -518,26 +372,6 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand, on
         outcome
       }),
     [activeToolsRevision, settled, runId, outcome, threadKey]
-  )
-  const sessionNameOf = useCallback(
-    (key: string) => {
-      const meta = sessions.find((entry) => entry.file === key)
-      const thread = useAppStore.getState().threads[key]
-      const prompt = thread?.items.find((item) => item.kind === 'user')?.text
-      const label = (meta?.name || meta?.preview || prompt || '').replace(/\s+/g, ' ').trim()
-      if (label) return label.length > 60 ? `${label.slice(0, 59)}…` : label
-      const file = key.split(/[\\/]/).pop() ?? key
-      return file.replace(/\.jsonl$/i, '')
-    },
-    [sessions]
-  )
-  const elsewhere = useMemo(
-    () =>
-      tasksAcrossThreads(useAppStore.getState().threads, {
-        currentKey: threadKey,
-        nameOf: sessionNameOf
-      }),
-    [threadsToolsRevision, threadKey, sessionNameOf]
   )
   const subagents = useMemo(() => listSubagentTasks(toolItems), [toolItems])
   const deliverables = useMemo(() => {
@@ -690,13 +524,11 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand, on
           ) : null}
         </TaskSection>
 
-        <CommandsSection
+        <BackgroundTasksSection
           records={commands}
-          elsewhere={elsewhere}
           threadKey={threadKey}
           language={language}
           onOpenTask={onOpenCommand}
-          onOpenCommands={onOpenCommands}
         />
 
         {subagents.length > 0 ? (

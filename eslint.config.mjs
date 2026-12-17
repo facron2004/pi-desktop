@@ -159,10 +159,10 @@ export default tseslint.config(
     // A synchronous child process blocks the whole process, so every IPC the
     // window is waiting for waits with it. The private-data-folder check used
     // to run that way at module scope and held the process for about 330 ms
-    // before the window could exist. Two files keep a synchronous call, each
-    // with a reason, and the block after this one exempts them.
+    // before the window could exist. One file keeps a synchronous call, with a
+    // reason, and the block after this one exempts it.
     files: ['src/main/**/*.ts', 'src/preload/**/*.ts'],
-    ignores: ['src/main/settings.ts', 'src/main/editor-launch.ts'],
+    ignores: ['src/main/settings.ts'],
     rules: {
       'no-restricted-syntax': [
         'error',
@@ -175,13 +175,12 @@ export default tseslint.config(
     }
   },
   {
-    // The two synchronous calls that stay, and why.
+    // The one synchronous call that stays, and why.
     //
     // `settings.ts` keeps the synchronous folder check because the tests call
     // it directly; the launch awaits the asynchronous pass instead, and the
-    // rule above refuses that import in the main process. The editor launch
-    // runs `where.exe` on a click, long after the window is up.
-    files: ['src/main/settings.ts', 'src/main/editor-launch.ts'],
+    // rule above refuses that import in the main process.
+    files: ['src/main/settings.ts'],
     rules: { 'no-restricted-syntax': 'off' }
   },
   {

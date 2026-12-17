@@ -2,7 +2,7 @@
  * Shared type contracts between the Electron main process, the preload bridge
  * and the renderer. Everything crossing the IPC boundary is described here.
  */
-import type { ProviderConnection, ProviderModel, ProviderProbeResult, ProviderProfile, SaveProviderInput } from './providers'
+import type { ProviderConnection, ProviderModel, ProviderPreset, ProviderProbeResult, ProviderProfile, SaveProviderInput } from './providers'
 import type { TurnUndoEdit, TurnUndoPreview } from './turn-undo'
 import type { HookConfig, HookRule } from './hooks'
 import type { SessionTimingBatch, SessionTimingReadResult } from './session-timing'
@@ -197,6 +197,8 @@ export interface ToolCallContent {
 export type ContentBlock = TextContent | ImageContent | ThinkingContent | ToolCallContent
 
 export interface Usage {
+  cacheUnknown?: boolean
+  unknownCacheInput?: number
   input: number
   output: number
   cacheRead: number
@@ -647,6 +649,7 @@ export interface SessionSearchHit {
 }
 
 export interface TokenUsageMetrics {
+  unknownCacheInput?: number
   input: number
   output: number
   cacheRead: number
@@ -672,6 +675,7 @@ export interface ModelUsageStat {
 }
 
 export interface DailyUsageStat {
+  unknownCacheInput?: number
   date: string
   totalTokens: number
   conversationsCount: number
@@ -1179,14 +1183,8 @@ export interface AppSettings {
    * browser) or 'internal' (the app's own Browser page).
    */
   urlOpenTarget?: 'external' | 'internal'
-  /** Agent environment on Windows: 'windows' | 'wsl'. */
-  agentEnvironment?: string
   /** Integrated terminal shell: 'powershell' | 'cmd' | 'gitbash' | 'wsl'. */
   terminalShell?: string
-  /** Compact older local chat history. */
-  compactChatHistory?: boolean
-  /** Allow using installed plugins. */
-  pluginsEnabled?: boolean
   /** Plain text editor mode in composer. */
   plainTextEditor?: boolean
   /** Show context window usage ring/indicator. */
@@ -1870,6 +1868,10 @@ export interface PiDesktopBridge {
   }
   providers: {
     list(): Promise<ProviderProfile[]>
+    /** The endpoints Pi's bundled catalog ships, for starting a new provider. */
+    presets(): Promise<ProviderPreset[]>
+    /** The models Pi's catalog lists for one preset endpoint. */
+    presetModels(preset: ProviderPreset): Promise<ProviderModel[]>
     /** Effective API key for one provider. Empty when there is nothing literal to show. */
     savedKey(id: string): Promise<string>
     models(connection: ProviderConnection): Promise<ProviderModel[]>
@@ -2212,6 +2214,12 @@ export interface PiDesktopBridge {
     install(id: string, runId?: string): Promise<MarketplaceInstallResult>
     /** Install an arbitrary npm package by name through `pi install npm:<name>`. */
     installNpm(packageName: string, runId?: string): Promise<MarketplaceInstallResult>
+    /**
+     * Open a package this build ships (a `local:` id) in the file manager.
+     * The id is resolved through the same scan `install` uses, so the renderer
+     * never names a folder the scan did not produce.
+     */
+    openPackageFolder(id: string): Promise<MarketplaceActionResult>
     /**
      * Live output of the install that carries this `runId`.
      *

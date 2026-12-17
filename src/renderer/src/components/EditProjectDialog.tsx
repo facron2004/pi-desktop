@@ -23,6 +23,31 @@ const TRUST_OPTIONS: ReadonlyArray<{ value: ProjectTrustChoice; label: string }>
   { value: 'trust', label: 'Trust this workspace' }
 ]
 
+/**
+ * The folder rows the form opens with: the primary first, then the extra ones.
+ *
+ * `settings.workspaces` keeps the primary folder in `path` and only the extra
+ * folders in `folders` — the main process normalizes the list on every read and
+ * write — so seeding the form from `project.folders` alone dropped the primary:
+ * its first row became a secondary folder, and a Save rewrote `path` to it and
+ * left the real primary claimed by no project. `collectProjects` hands a
+ * project with no extras `[path]`, so both shapes arrive here; the primary is
+ * put back first, once, and a duplicate spelling of it is not a second row.
+ */
+export function initialProjectFolders(
+  project: Pick<Project, 'path' | 'folders'> | null | undefined
+): string[] {
+  if (!project) return []
+  const primary = project.path
+  if (!primary) return project.folders ? [...project.folders] : []
+  const folders = [primary]
+  for (const folder of project.folders ?? []) {
+    if (!folder || folders.some((existing) => samePath(existing, folder))) continue
+    folders.push(folder)
+  }
+  return folders
+}
+
 export interface EditProjectDialogProps {
   mode?: 'create' | 'edit'
   project?: Project | null
@@ -54,15 +79,7 @@ export function EditProjectDialog({
     if (typeof project?.trust === 'boolean') return project.trust ? 'trust' : 'untrust'
     return 'default'
   })
-  const [folders, setFolders] = useState<string[]>(() => {
-    if (project?.folders && project.folders.length > 0) {
-      return [...project.folders]
-    }
-    if (project?.path) {
-      return [project.path]
-    }
-    return []
-  })
+  const [folders, setFolders] = useState<string[]>(() => initialProjectFolders(project))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const hasFolders = folders.length > 0
@@ -139,11 +156,21 @@ export function EditProjectDialog({
         ? workspaces.findIndex((w) => (project.id && w.id === project.id) || samePath(w.path, project.path))
         : -1
 
-      const primaryCollision = workspaces.some(
-        (w, idx) => idx !== existingIndex && samePath(w.path, folders[0])
+      // A folder is one project's: the main process answers a folder claimed
+      // twice with its primary owner, so the form refuses to create that claim
+      // in the first place. Every folder in the form is checked, not only the
+      // primary one — a secondary claim on another project's primary folder
+      // would be dead on arrival, because trust and session resolution follow
+      // the primary owner.
+      const folderCollision = workspaces.some(
+        (w, idx) =>
+          idx !== existingIndex &&
+          [w.path, ...(w.folders ?? [])].some(
+            (claim) => Boolean(claim) && folders.some((folder) => samePath(claim, folder))
+          )
       )
-      if (primaryCollision) {
-        setError('Another project already uses this primary folder.')
+      if (folderCollision) {
+        setError('Another project already uses this folder.')
         return
       }
 

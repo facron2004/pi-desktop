@@ -13,6 +13,7 @@ import {
   MAX_PROVIDER_RESPONSE_BYTES,
   probeProvider
 } from '../src/main/providers/network'
+import { loadPresetModels, loadProviderPresets } from '../src/main/providers/presets'
 import { ProviderStore } from '../src/main/providers/store'
 import { providerControlsExtension } from '../src/main/pi/provider-controls'
 import { mergeFetchedModels, modelsFromProfiles, resolveSavedModel, selectableModels } from '../src/shared/provider-models'
@@ -165,22 +166,75 @@ test('non-credential edits preserve a Pi credential command without resolving it
   assert.equal(current.external, false, 'command credentials must not lock the whole provider editor')
   assert.equal(current.apiKey, undefined)
 
-  store.save({
+  const edit = (baseUrl: string, apiKey?: string) => store.save({
     id: 'cmd',
-    revision: current.revision,
+    revision: store.list().find(provider => provider.id === 'cmd')!.revision,
     name: 'Command credential',
     api: current.api,
-    baseUrl: 'https://new-endpoint.example/v1',
-    apiKey: undefined,
+    baseUrl,
+    apiKey,
     models: [{ id: 'm', contextWindow: 32000 }],
     selectedModel: 'm'
   })
-
-  const saved = JSON.parse(readFileSync(store.file, 'utf8')).providers.cmd
+  // A new path on the same origin is an ordinary edit, so the command is kept.
+  edit('https://example.com/v2')
+  let saved = JSON.parse(readFileSync(store.file, 'utf8')).providers.cmd
   assert.equal(saved.apiKey, credentialCommand)
-  assert.equal(saved.baseUrl, 'https://new-endpoint.example/v1')
+  assert.equal(saved.baseUrl, 'https://example.com/v2')
   assert.equal(saved.models[0].contextWindow, 32000)
+  // A new origin must not carry the command (or the secret it produces) along.
+  assert.throws(() => edit('https://new-endpoint.example/v1'), /Re-enter the API key after changing the base URL origin/)
+  saved = JSON.parse(readFileSync(store.file, 'utf8')).providers.cmd
+  assert.equal(saved.baseUrl, 'https://example.com/v2')
+  assert.equal(saved.apiKey, credentialCommand)
   assert.equal(store.savedKey('cmd'), '', 'the editor never resolves or displays the command output')
+})
+
+test('changing a saved provider’s base URL origin requires re-entering its key', t => {
+  const root = directory(t)
+  const store = new ProviderStore(root)
+  const saved = store.save(input())
+  const elsewhere = 'https://elsewhere.example/v1'
+  assert.throws(() => store.save({
+    ...input(), id: saved.id, revision: saved.revision, baseUrl: elsewhere, apiKey: undefined
+  }), /Re-enter the API key after changing the base URL origin/)
+  // A refused save writes nothing and never moves the stored key to the new host.
+  const unchanged = JSON.parse(readFileSync(store.file, 'utf8')).providers[saved.id]
+  assert.equal(unchanged.baseUrl, 'https://example.com/v1')
+  assert.equal(unchanged.apiKey, 'test-private-key')
+  // A whitespace-only field is an empty one: the old key would still be reused.
+  assert.throws(() => store.save({
+    ...input(), id: saved.id, revision: saved.revision, baseUrl: elsewhere, apiKey: '   '
+  }), /Re-enter the API key after changing the base URL origin/)
+  // Moving down a path of the same origin keeps the saved key.
+  const moved = store.save({
+    ...input(), id: saved.id, revision: saved.revision, baseUrl: 'https://example.com/v2', apiKey: undefined
+  })
+  assert.equal(moved.baseUrl, 'https://example.com/v2')
+  assert.equal(store.savedKey(saved.id), 'test-private-key')
+  // A newly typed key is the one door through a new origin.
+  const changed = store.save({
+    ...input(), id: saved.id, revision: moved.revision, baseUrl: elsewhere, apiKey: 'another-private-key'
+  })
+  assert.equal(changed.baseUrl, elsewhere)
+  assert.equal(store.savedKey(saved.id), 'another-private-key')
+})
+
+test('an API key kept only in auth.json is guarded across base URL origins too', t => {
+  const root = directory(t)
+  const store = new ProviderStore(root)
+  writeFileSync(store.file, JSON.stringify({ providers: { saved: {
+    name: 'Saved', api: 'openai-completions', baseUrl: 'https://example.com/v1', models: [{ id: 'm' }]
+  } } }))
+  writeFileSync(path.join(root, 'auth.json'), JSON.stringify({ saved: { type: 'api_key', key: 'auth-private-key' } }))
+  const current = store.list().find(provider => provider.id === 'saved')!
+  assert.throws(() => store.save({
+    id: 'saved', revision: current.revision, name: 'Saved', api: current.api,
+    baseUrl: 'https://elsewhere.example/v1', apiKey: undefined,
+    models: [{ id: 'm' }], selectedModel: 'm'
+  }), /Re-enter the API key after changing the base URL origin/)
+  assert.equal(JSON.parse(readFileSync(store.file, 'utf8')).providers.saved.baseUrl, 'https://example.com/v1')
+  assert.equal(store.savedKey('saved'), 'auth-private-key')
 })
 
 test('literal API keys are escaped for Pi without evaluating commands or environment interpolation', t => {
@@ -664,4 +718,58 @@ test('ProviderStore.list reads desktop sidecars, auth credentials, and command k
   assert.equal(byId.get('gamma')?.apiKey, 'auth-key-g')
   assert.equal(byId.get('oauthp')?.external, true)
   assert.equal(byId.get('oauthp')?.apiKey, undefined)
+})
+
+test('provider presets read Pi’s catalog once per endpoint and API format', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-provider-presets-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const data = path.join(root, 'data')
+  fs.mkdirSync(data, { recursive: true })
+  writeFileSync(path.join(root, 'deepseek.js'), [
+    'export function deepseekProvider() {',
+    '  return createProvider({',
+    '    id: "deepseek",',
+    '    name: "DeepSeek",',
+    '    baseUrl: "https://api.deepseek.com",',
+    '    api: openAICompletionsApi(),',
+    '  })',
+    '}'
+  ].join('\n'))
+  writeFileSync(path.join(data, 'deepseek.json'), JSON.stringify({
+    'openai-completions': {
+      first: { id: 'first', provider: 'deepseek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com/' },
+      second: { id: 'second', provider: 'deepseek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com' }
+    },
+    'bedrock-converse-stream': {
+      bedrock: { id: 'bedrock', provider: 'amazon-bedrock', api: 'bedrock-converse-stream', baseUrl: 'https://bedrock.example.com' }
+    }
+  }))
+  writeFileSync(path.join(data, 'cloudflare-ai-gateway.json'), JSON.stringify({
+    'openai-completions': {
+      gateway: { id: 'gateway', provider: 'cloudflare-ai-gateway', api: 'openai-completions',
+        baseUrl: 'https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/compat' }
+    }
+  }))
+  writeFileSync(path.join(data, 'acme.json'), JSON.stringify({
+    'anthropic-messages': {
+      claude: { id: 'claude', provider: 'acme-gateway', baseUrl: 'https://api.acme.test/v1' }
+    }
+  }))
+
+  const presets = await loadProviderPresets(data)
+  assert.deepEqual(presets.map(preset => [preset.name, preset.api, preset.baseUrl]), [
+    ['Acme Gateway', 'anthropic-messages', 'https://api.acme.test/v1'],
+    ['DeepSeek', 'openai-completions', 'https://api.deepseek.com']
+  ], 'unsupported formats and account-templated addresses are not presets, and the name comes from Pi’s provider module')
+  assert.equal(await loadProviderPresets(data), presets, 'the catalog is read once per directory')
+
+  const deepseek = presets[1]
+  assert.deepEqual((await loadPresetModels(data, deepseek)).map(model => model.id).sort(), ['first', 'second'],
+    'a preset carries the models Pi lists for that endpoint, so only the key is left to type')
+  assert.deepEqual(await loadPresetModels(data, { ...deepseek, baseUrl: 'https://elsewhere.test/v1' }), [],
+    'the renderer cannot ask for a model list the catalog does not name')
+})
+
+test('a missing Pi catalog answers no presets instead of failing the editor', async () => {
+  assert.deepEqual(await loadProviderPresets(path.join(tmpdir(), 'pi-presets-that-do-not-exist')), [])
 })

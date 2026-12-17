@@ -2,9 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   appendStreamingMarkdown,
+  clearTailCaches,
+  getStreamingTailCacheStats,
   indentedTailPage,
   parseOpenFenceTail,
   parseOpenTableTail,
+  releaseTailCache,
   splitStreamingMarkdown,
   streamingTailFastPath,
   type StreamingMarkdownSplit
@@ -162,6 +165,27 @@ test('a growing open fence keeps its code and still notices the closing line', (
   assert.equal(parseOpenFenceTail(`${open} more\n\`\`\``), null)
 })
 
+test('a closing fence completed across a delta boundary closes the block', () => {
+  // A provider boundary can split the closing run: '``' + '`\n'. The delta's
+  // first characters complete the line the cached tail left open, so skipping
+  // them would keep the fence open and draw the closing line — and the prose
+  // after it — inside the code block.
+  const open = `\`\`\`log\n${Array.from({ length: 40 }, (_, index) => `line ${index} ${'x'.repeat(30)}`).join('\n')}\n`
+  const key = 'split-close'
+
+  assert.ok(parseOpenFenceTail(open, key))
+  assert.ok(parseOpenFenceTail(`${open}\`\``, key))
+  assert.equal(parseOpenFenceTail(`${open}\`\`\``, key), null, 'a close split from its last marker stayed open')
+
+  assert.ok(parseOpenFenceTail(open, key))
+  assert.ok(parseOpenFenceTail(`${open}\`\``, key))
+  assert.equal(parseOpenFenceTail(`${open}\`\`\`\n`, key), null, 'a close split from its newline stayed open')
+
+  assert.ok(parseOpenFenceTail(open, key))
+  assert.ok(parseOpenFenceTail(`${open}\`\``, key))
+  assert.equal(parseOpenFenceTail(`${open}\`\`\`\nThe end.\n`, key), null, 'the prose after a split close became code')
+})
+
 test('an opener line that is still arriving is not a fence yet', () => {
   // The info string could still grow (`ts` → `tsx`), so a code block rendered
   // from it would flicker its language label.
@@ -315,6 +339,103 @@ test('a table keeps no parse for a different string of the same length', () => {
   assert.equal(parseOpenFenceTail('```ts\nbbbbbbbbbbbbbbbbbbbb')?.code, 'bbbbbbbbbbbbbbbbbbbb')
 })
 
+test('two live tails each keep their own parse', () => {
+  const table = (tag: string): string =>
+    `| id | ${tag} |\n| --- | --- |\n| 0 | ${tag}0 |\n| 1 | ${tag}1`
+  const firstA = parseOpenTableTail(table('a'), 'tail-a')
+  const firstB = parseOpenTableTail(table('b'), 'tail-b')
+  assert.ok(firstA && firstB)
+  // Both tails grow between each other's frames. Each one's finished rows must
+  // be the arrays it already had; a single shared cache was cleared by the
+  // other tail's call, so every frame re-split every row from the start.
+  const grownA = parseOpenTableTail(`${table('a')} more`, 'tail-a')
+  const grownB = parseOpenTableTail(`${table('b')} more`, 'tail-b')
+  assert.equal(grownA?.rows, firstA.rows, 'the first tail lost its rows')
+  assert.equal(grownB?.rows, firstB.rows, 'the second tail lost its rows')
+  assert.deepEqual(grownA?.live, ['1', 'a1 more'])
+  assert.deepEqual(grownB?.live, ['1', 'b1 more'])
+  // Open fences are keyed the same way.
+  const log = '```log\nline a\n'
+  const script = '~~~js\nline b\n'
+  parseOpenFenceTail(log, 'fence-a')
+  parseOpenFenceTail(script, 'fence-b')
+  assert.deepEqual(parseOpenFenceTail(`${log}more\n`, 'fence-a'), { language: 'log', code: 'line a\nmore' })
+  assert.deepEqual(parseOpenFenceTail(`${script}more\n`, 'fence-b'), { language: 'js', code: 'line b\nmore' })
+})
+
+test('only a bounded number of live tails keeps a parse', () => {
+  const table = (tag: string): string => `| id | ${tag} |\n| --- | --- |\n| 0 | ${tag}0`
+  const first = parseOpenTableTail(table('k0'), 'bound-k0')
+  assert.ok(first)
+  for (let index = 1; index < 8; index += 1) {
+    assert.ok(parseOpenTableTail(table(`k${index}`), `bound-k${index}`), `tail ${index} did not parse`)
+  }
+  // A ninth live tail is one too many: the oldest entry is dropped, so the
+  // first tail is read from scratch instead of being extended.
+  assert.ok(parseOpenTableTail(table('k8'), 'bound-k8'))
+  const regrown = parseOpenTableTail(`${table('k0')} more`, 'bound-k0')
+  assert.deepEqual(regrown?.live, ['0', 'k00 more'])
+  assert.notEqual(regrown?.rows, first.rows, 'the evicted tail was still served from the cache')
+})
+
+test('a table fast path stops extending when its live row turns into Markdown', () => {
+  const head = '| a | b |\n| --- | --- |'
+  const plain = parseOpenTableTail(`${head}\n| 1 | 2`, 'markup-ok')
+  assert.ok(plain)
+  // Literal text still extends, and the finished rows are the ones it had.
+  const grown = parseOpenTableTail(`${head}\n| 1 | 2 more`, 'markup-ok')
+  assert.equal(grown?.rows, plain.rows)
+  assert.deepEqual(grown?.live, ['1', '2 more'])
+
+  // A cell that gains emphasis, a code span, an entity, a link or an escaped
+  // pipe is Markdown's to read. The fresh parse refuses the whole tail; the
+  // incremental path used to split and draw it as literal cells, so a streamed
+  // table showed `**bold**` and turned bold the moment the block settled.
+  const refuses = (key: string, line: string): void => {
+    assert.ok(parseOpenTableTail(`${head}\n| 1 | 2`, key), `${key} did not parse as a table`)
+    assert.equal(parseOpenTableTail(`${head}\n${line}`, key), null, `${key} was drawn as literal cells`)
+  }
+  refuses('markup-bold', '| 1 | 2 **bold**')
+  refuses('markup-code', '| 1 | 2 `code`')
+  refuses('markup-entity', '| 1 | 2 &amp;')
+  refuses('markup-link', '| 1 | 2 [link](https://x.y)')
+  refuses('markup-pipe', '| 1 | 2 \\| 3')
+
+  // The same when the growing cell completes into a row of its own.
+  assert.ok(parseOpenTableTail(`${head}\n| 1 | 2`, 'markup-finished'))
+  assert.equal(parseOpenTableTail(`${head}\n| 1 | 2 **bold**\n| 3 | 4 |`, 'markup-finished'), null)
+})
+
+test('a table fast path refuses GFM autolinks and backslash escapes', () => {
+  const head = '| a | b |\n| --- | --- |'
+  // remark-gfm turns a bare www./e-mail literal into a link and consumes a
+  // backslash escape, so a cell that carries either is Markdown's to read: the
+  // fast path would draw the URL as text and the backslash as a character, and
+  // both would change shape when the block settled.
+  const refused = (key: string, cell: string): void => {
+    assert.equal(parseOpenTableTail(`${head}\n| 1 | ${cell}`, key), null, `${key} was drawn as literal text`)
+  }
+  refused('autolink-www', 'www.example.com')
+  refused('autolink-email', 'me@example.com')
+  refused('escape-dot', '2\\.0')
+  refused('escape-pipe', 'a \\| b')
+
+  // The incremental path refuses them the same way: a streamed cell must not
+  // show plain text for one frame and turn into a link when it ends.
+  const grown = (key: string, cell: string): void => {
+    assert.ok(parseOpenTableTail(`${head}\n| 1 | 2`, key), `${key} did not parse as a table`)
+    assert.equal(parseOpenTableTail(`${head}\n| 1 | ${cell}`, key), null, `${key} was drawn as literal text`)
+  }
+  grown('grow-www', '2 www.example.com')
+  grown('grow-email', '2 me@example.com')
+  grown('grow-escape', '2 \\.0')
+
+  // A cell that only looks like a word still parses: the refusal is about what
+  // GFM reads, not about the letters.
+  assert.ok(parseOpenTableTail(`${head}\n| 1 | www dot`, 'plain-www'))
+  assert.ok(parseOpenTableTail(`${head}\n| 1 | a@b`, 'plain-at'))
+})
+
 test('a tight list leaves only the item still being written in the tail', () => {
   const items = Array.from({ length: 40 }, (_, index) => `- item ${index} ${'word '.repeat(12).trim()}`)
   const text = `${items.join('\n')}\n`
@@ -348,6 +469,43 @@ test('a nested item is not cut out of the list that holds it', () => {
   // A chunk of its own has no parent, so the item would render at the top
   // level; a nested item stays where its indentation means something.
   assert.ok(split.tail.startsWith('- parent'), `tail was ${JSON.stringify(split.tail.slice(0, 40))}`)
+})
+
+test('a live-tail cache keeps bounded samples, never the whole block', () => {
+  clearTailCaches()
+  const logLine = 'a line of a streamed build log\n'
+  const fence = `\`\`\`log\n${logLine.repeat(Math.ceil(1_200_000 / logLine.length))}`
+  assert.ok(parseOpenFenceTail(fence, 'bounded-fence'))
+  const indented = `${'    const value = read()\n'.repeat(60_000)}    still`
+  assert.ok(indentedTailPage(indented, 'bounded-indented'))
+
+  const stats = getStreamingTailCacheStats()
+  assert.equal(stats.slots, 2)
+  // A megabyte of block leaves its samples: head, middle, end and last-line
+  // head are all the cache keeps. The entry count was bounded before this;
+  // the entry itself was the whole tail, so eight settled blocks kept their
+  // full text alive after the conversation was closed.
+  assert.ok(stats.sampleChars < 1024, `a ${fence.length}-char fence kept ${stats.sampleChars} chars`)
+  // The indented shape's parse is its last page, which is what it draws.
+  assert.ok(stats.pageChars < 4096, `the page kept ${stats.pageChars} chars`)
+})
+
+test('releaseTailCache drops every shape kept for one block', () => {
+  clearTailCaches()
+  const key = 'release-me'
+  const table = '| id | value |\n| --- | --- |\n| 0 | zero |\n| 1 | one'
+  const first = parseOpenTableTail(table, key)
+  assert.ok(first)
+  assert.ok(parseOpenFenceTail('```ts\nconst a = 1\n', key))
+  assert.ok(indentedTailPage(`    ${'value\n    '.repeat(140)}last`, key))
+  assert.equal(getStreamingTailCacheStats().slots, 3)
+
+  releaseTailCache(key)
+  assert.equal(getStreamingTailCacheStats().slots, 0)
+  // The dropped parse cannot be extended: the same key reads the block again.
+  const regrown = parseOpenTableTail(`${table} more`, key)
+  assert.deepEqual(regrown?.live, ['1', 'one more'])
+  assert.notEqual(regrown?.rows, first.rows)
 })
 
 test('streaming markdown does not prematurely split a loose list on a partial next marker', () => {

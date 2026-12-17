@@ -26,45 +26,47 @@ export function SubagentStage({ selection, onBack }: {
 }) {
   const t = useT()
   const activeKey = useAppStore((state) => state.activeSessionFile ?? state.draftId ?? '')
-  // `subagentCallOf` is WeakMap-cached per ToolItem, so selecting the task
-  // directly preserves object identity across parent text-delta frames.
-  const task = useAppStore((state) => {
-    const items = selection.sessionKey === activeKey
+  // Tool calls and their details only change when tool revisions bump. Gating
+  // on the tool revision instead of subscribing to `state.items` stops parent
+  // streaming text deltas from re-rendering the child transcript at 60fps.
+  const toolsRevision = useAppStore((state) =>
+    selection.sessionKey === (state.activeSessionFile ?? state.draftId ?? '') ||
+    !state.threads[selection.sessionKey]
+      ? state.activeToolsRevision
+      : state.threadsToolsRevision
+  )
+  const { task, resolvedSessionKey, parentTool } = useMemo(() => {
+    const state = useAppStore.getState()
+    const isDirectActive = selection.sessionKey === activeKey
+    const directItems = isDirectActive
       ? state.items
       : state.threads[selection.sessionKey]?.items
-    const direct = findSubagentTask(items, selection.taskId)
-    if (direct) return direct
+    const directTask = findSubagentTask(directItems, selection.taskId)
+    if (directTask) {
+      return {
+        task: directTask,
+        resolvedSessionKey: isDirectActive ? activeKey : selection.sessionKey,
+        parentTool: subagentTaskTool(directItems, selection.taskId)
+      }
+    }
     // When Pi flushes a new draft to a JSONL session file, `threads[draft:...]`
     // is rekeyed while `state.items` keeps holding the active conversation.
-    if (selection.sessionKey !== activeKey && !state.threads[selection.sessionKey]) {
-      return findSubagentTask(state.items, selection.taskId)
+    if (!isDirectActive && !state.threads[selection.sessionKey]) {
+      const fallbackTask = findSubagentTask(state.items, selection.taskId)
+      if (fallbackTask) {
+        return {
+          task: fallbackTask,
+          resolvedSessionKey: activeKey,
+          parentTool: subagentTaskTool(state.items, selection.taskId)
+        }
+      }
     }
-    return undefined
-  })
-  const resolvedSessionKey = useAppStore((state) => {
-    if (selection.sessionKey === activeKey) return activeKey
-    if (state.threads[selection.sessionKey]) return selection.sessionKey
-    if (findSubagentTask(state.items, selection.taskId)) return activeKey
-    return selection.sessionKey
-  })
-  // A reopened conversation carries the delegation rows without their child
-  // transcripts. Opening the task asks for them, and the patched row makes the
-  // transcript appear where the reader is looking. The selector returns the
-  // items array itself (a stable reference) — a fresh object per store update
-  // would re-render this component forever.
-  const threadItems = useAppStore((state) => {
-    if (selection.sessionKey === activeKey) return state.items
-    const direct = state.threads[selection.sessionKey]?.items
-    if (direct) return direct
-    if (selection.sessionKey !== activeKey && !state.threads[selection.sessionKey]) {
-      return state.items
+    return {
+      task: undefined,
+      resolvedSessionKey: selection.sessionKey,
+      parentTool: subagentTaskTool(directItems, selection.taskId)
     }
-    return undefined
-  })
-  const parentTool = useMemo(
-    () => subagentTaskTool(threadItems, selection.taskId),
-    [threadItems, selection.taskId]
-  )
+  }, [selection.sessionKey, selection.taskId, activeKey, toolsRevision])
   const parentToolCallId = parentTool?.toolCallId
   const parentTruncated = parentTool?.detailsTruncated === true
   const loadToolOutput = useAppStore((state) => state.loadToolOutput)

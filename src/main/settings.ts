@@ -139,6 +139,32 @@ function normalizeExternalChatFolderHistory(paths: unknown, activeFolder: unknow
   return folders.slice(-MAX_EXTERNAL_CHAT_FOLDERS)
 }
 
+/**
+ * The extra folders a project works in, as one list both the trust lookup and
+ * the sidebar can compare.
+ *
+ * A hand-edited settings file can hold anything in `folders`: numbers, a bare
+ * string instead of a list, the primary folder again, two spellings of one
+ * directory. The list is trimmed and deduplicated against the primary so a
+ * folder resolves to one project, and non-strings are dropped rather than
+ * reaching `folderKey`, which takes a string.
+ */
+function normalizeWorkspaceFolders(folders: unknown, primary: string): string[] | undefined {
+  if (!Array.isArray(folders)) return undefined
+  const seen = new Set<string>([workspaceKey(primary)])
+  const result: string[] = []
+  for (const value of folders) {
+    if (typeof value !== 'string') continue
+    const folder = value.trim()
+    if (!folder || folder.length > MAX_SETTINGS_PATH_CHARS) continue
+    const key = workspaceKey(folder)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(folder)
+  }
+  return result.length > 0 ? result : undefined
+}
+
 /** One entry per folder. A later open of the same path replaces the earlier one.
  *
  * The array order is the sidebar order, and only an explicit drag may change
@@ -171,6 +197,11 @@ export function dedupeWorkspaces(workspaces: unknown): Workspace[] {
         ? { createdAt: item.createdAt }
         : {})
     }
+    // The extra folders are read by the trust lookup and the conversation view
+    // as well as the sidebar, so they heal on the same read as everything else.
+    const folders = normalizeWorkspaceFolders(item.folders, workspacePath)
+    if (folders) workspace.folders = folders
+    else delete workspace.folders
     // A project's trust choice is a boolean or nothing: a hand-edited settings
     // file must not be able to say "trusted" with a string.
     if (typeof item.trust === 'boolean') workspace.trust = item.trust
@@ -364,10 +395,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   desktopNotifications: true,
   defaultFileOpener: 'vscode',
   urlOpenTarget: 'external',
-  agentEnvironment: 'windows',
   terminalShell: 'powershell',
-  compactChatHistory: true,
-  pluginsEnabled: true,
   plainTextEditor: false,
   showContextUsage: true,
   sendShortcut: 'enter',
@@ -705,36 +733,56 @@ export function parseWindowsUserName(output: string): string | undefined {
  * window could appear. Reading one directory's ACL is cheap; only a directory
  * that is not already restricted pays for the write.
  */
-export function windowsUserDataAclSecure(acl: string, account: string, userSid: string, directory?: string): boolean {
+export function windowsUserDataAclSecure(
+  acl: string,
+  account: string,
+  userSid: string,
+  directory?: string,
+  extraAllowedPrincipals?: Iterable<string>
+): boolean {
   const userPrincipals = new Set([account, userSid, `*${userSid}`].map((value) => value.toLowerCase()))
   const allowedPrincipals = new Set([
     ...userPrincipals,
     'nt authority\\system',
+    'nt-autorität\\system',
+    'autorite nt\\système',
+    'autorite nt\\system',
     'system',
     's-1-5-18',
     '*s-1-5-18',
     'builtin\\administrators',
+    'builtin\\administratoren',
+    'vordefiniert\\administratoren',
+    'builtin\\administrateurs',
+    'builtin\\administradores',
+    'builtin\\amministratori',
+    'builtin\\администраторы',
     'administrators',
     's-1-5-32-544',
-    '*s-1-5-32-544'
+    '*s-1-5-32-544',
+    ...(extraAllowedPrincipals ? [...extraAllowedPrincipals].map((value) => value.toLowerCase()) : [])
   ])
   const output = directory && acl.slice(0, directory.length).toLowerCase() === directory.toLowerCase()
     ? acl.slice(directory.length)
     : acl
+  // Inspect every ACE line reported by icacls — not just inheriting (OI)/(CI)
+  // entries — so a non-inheriting ACE like `Everyone:(F)` or `BUILTIN\Users:(R)`
+  // cannot bypass the security check.
   const entries = output
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.includes(':(OI)') || line.includes(':(CI)'))
+    .filter((line) => /:\([^)]+\)/.test(line))
   if (entries.length === 0) return false
 
   let hasUser = false
   for (const entry of entries) {
-    const separator = entry.indexOf(':')
+    const separator = entry.indexOf(':(')
     if (separator <= 0) return false
     const principal = entry.slice(0, separator).trim().toLowerCase()
     const permissions = entry.slice(separator + 1)
-    // An allowlist is the security boundary: Full control for an additional
-    // account is not a secured directory, even when the current user is present.
+    // An allowlist is the security boundary: any unlisted principal or
+    // non-inheriting ACE is not a secured directory, even when the current user
+    // is present.
     if (!allowedPrincipals.has(principal)) return false
     if (permissions.includes('(I)') || !permissions.includes('(OI)(CI)(F)')) return false
     if (/\((?:DENY|N)\)/i.test(permissions)) return false

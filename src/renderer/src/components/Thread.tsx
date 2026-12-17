@@ -1948,10 +1948,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
                         // fresh input, cache reads and cache writes — the same
                         // base session-metrics.ts uses for the session reading.
                         const hitBase =
-                          (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0)
+                          (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0) -
+                          (usage?.unknownCacheInput ?? 0)
                         const cacheHit = hitBase > 0
                           ? `${(((usage?.cacheRead ?? 0) / hitBase) * 100).toFixed(1)}%`
-                          : null
+                          : usage?.unknownCacheInput ? t('Unknown') : null
                         const model = lastAssistant.model
                           ? modelName(models, lastAssistant.model)
                           : ''
@@ -1981,12 +1982,12 @@ const ThreadTurnView = memo(function ThreadTurnView({
                                   </div>
                                 ) : null}
                                 <div className="usage-panel__row">
-                                  <span>{t('Uncached input')}</span>
+                                  <span>{usage?.unknownCacheInput ? t('Input tokens') : t('Uncached input')}</span>
                                   <span>{formatExactTokens(usage?.input)}</span>
                                 </div>
                                 <div className="usage-panel__row">
                                   <span>{t('Cache read')}</span>
-                                  <span>{formatExactTokens(usage?.cacheRead)}</span>
+                                  <span>{usage?.unknownCacheInput && !hitBase ? t('Unknown') : formatExactTokens(usage?.cacheRead)}</span>
                                 </div>
                                 {usage?.cacheWrite ? (
                                   <div className="usage-panel__row">

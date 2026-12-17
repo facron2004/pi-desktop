@@ -90,6 +90,7 @@ export function createWecomAdapter(
   if (!config) throw new Error('WeCom bot credentials are missing.')
   const channelId = channel.id
   const seen = new Map<string, true>()
+  const consumedReqIds = new Map<string, true>()
   let stopped = false
   let current: { state: 'connecting' | 'connected' | 'error' | 'disabled'; error?: string } = { state: 'connecting' }
   let socket: WecomSocketTransport | null = null
@@ -97,7 +98,7 @@ export function createWecomAdapter(
   let settleTimer: ReturnType<typeof setTimeout> | undefined
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined
   let failures = 0
-  let stopWaiters: Array<() => void> = []
+  const stopWaiters = new Set<() => void>()
 
   const clearSettleTimer = (): void => {
     if (settleTimer) clearTimeout(settleTimer)
@@ -119,15 +120,30 @@ export function createWecomAdapter(
     return true
   }
 
+  const consumeReqId = (reqId: string): boolean => {
+    if (consumedReqIds.has(reqId)) return false
+    if (consumedReqIds.size >= DEDUPE_ENTRIES) {
+      const oldest = consumedReqIds.keys().next().value
+      if (oldest !== undefined) consumedReqIds.delete(oldest)
+    }
+    consumedReqIds.set(reqId, true)
+    return true
+  }
+
   /** A backoff sleep that `stop()` can interrupt, so teardown never waits minutes. */
   const waitInterruptible = (ms: number): Promise<boolean> =>
     new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(true), ms)
-      timer.unref?.()
-      stopWaiters.push(() => {
+      const wake = () => {
         clearTimeout(timer)
+        stopWaiters.delete(wake)
         resolve(false)
-      })
+      }
+      const timer = setTimeout(() => {
+        stopWaiters.delete(wake)
+        resolve(true)
+      }, ms)
+      timer.unref?.()
+      stopWaiters.add(wake)
     })
 
   const markConnected = (): void => {
@@ -294,8 +310,8 @@ export function createWecomAdapter(
       stopped = true
       clearSettleTimer()
       clearHeartbeat()
-      for (const wake of stopWaiters) wake()
-      stopWaiters = []
+      for (const wake of [...stopWaiters]) wake()
+      stopWaiters.clear()
       const active = socket
       socket = null
       current = { state: 'disabled' }
@@ -309,10 +325,10 @@ export function createWecomAdapter(
     async send(text: string, target?: string): Promise<void> {
       if (stopped || !socket) throw new Error('The WeCom channel is not running.')
       const content = text.slice(0, MAX_IM_MESSAGE_CHARS)
-      if (target) {
-        // `target` is the req_id of the callback that asked: answer it on the
-        // same wire as one finished stream. The AI bot bubble renders the
-        // Markdown content, so the reply keeps its structure.
+      if (target && consumeReqId(target)) {
+        // `target` is the one-time req_id of the callback that asked: answer it
+        // once on the same wire as one finished stream. Any later reply with the
+        // same req_id falls through to proactive `aibot_send_msg` below.
         socket.send(JSON.stringify({
           cmd: 'aibot_respond_msg',
           headers: { req_id: target },

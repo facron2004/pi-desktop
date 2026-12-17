@@ -188,6 +188,51 @@ test('reads the installer size from the public download URL, not the REST API', 
   assert.ok(!calls.some((url) => url.startsWith('https://api.github.com/')), 'the size read touched the REST API')
 })
 
+test('a hanging installer probe costs one deadline, and the version still answers', async () => {
+  const deadline = AbortSignal.timeout(50)
+  let probes = 0
+  const status = await checkAppVersion(
+    '0.10.7',
+    (async (url, init) => {
+      if (String(url) === APP_RELEASE_PAGE_URL) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://github.com/facron2004/pi-desktop/releases/tag/v0.10.8' }
+        })
+      }
+      probes += 1
+      // The probe must ride the caller's one deadline; a per-candidate timeout
+      // is the check that used to hold the update button for ~48 seconds.
+      assert.equal(init?.signal, deadline)
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('This operation was aborted', 'AbortError'))
+        }, { once: true })
+      })
+    }) as typeof fetch,
+    deadline
+  )
+
+  // The size is optional: the version reading is the answer and it survives.
+  assert.deepEqual(status, { current: '0.10.7', latest: '0.10.8', hasUpdate: true })
+  assert.equal(probes, 1, 'after the deadline no further candidate was probed')
+})
+
+test('every installer candidate shares the one deadline', async () => {
+  const deadline = AbortSignal.timeout(1_000)
+  const signals = new Set<AbortSignal>()
+  const bytes = await fetchInstallerBytes('0.11.2', 'x64', (async (_url, init) => {
+    const signal = init?.signal
+    assert.ok(signal)
+    signals.add(signal)
+    return new Response(null, { status: 404 })
+  }) as typeof fetch, deadline)
+
+  assert.equal(bytes, undefined)
+  assert.equal(signals.size, 1, 'each candidate started its own timeout')
+  assert.equal([...signals][0], deadline)
+})
+
 test('a rate-limited release API falls back to the public downloads and checksums', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pi-app-update-'))
   const calls: string[] = []

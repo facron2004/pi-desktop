@@ -178,7 +178,7 @@ export function StorageSettings() {
     const location = areaLocation(area)
     const empty = area.bytes === 0 && area.files === 0
     return (
-      <div className="settings-item-row storage-area" key={spec.id}>
+      <div className="settings-item-row settings-item-row--fixed-control storage-area" key={spec.id}>
         <div className="settings-item-row__info">
           <span className="settings-item-row__title">{t(spec.label)}</span>
           <span className="settings-item-row__desc">{t(spec.description)}</span>
@@ -205,31 +205,39 @@ export function StorageSettings() {
           ) : null}
         </div>
         <span className="storage-area__meta">
-          <span className="storage-area__size">
-            {area.truncated ? '≥ ' : ''}
-            {formatBytes(area.bytes)}
+          <span className="storage-area__reading">
+            <span className="storage-area__size">
+              {area.truncated ? '≥ ' : ''}
+              {formatBytes(area.bytes)}
+            </span>
+            <span className="storage-area__files">{fileCountLabel(area.files, t)}</span>
           </span>
-          <span className="storage-area__files">{fileCountLabel(area.files, t)}</span>
           {cleanup ? (
-            empty ? (
-              <span className="storage-area__nothing">{t('Nothing to clean')}</span>
-            ) : (
-              <button
-                type="button"
-                className="btn btn--sm storage-area__cleanup"
-                disabled={cleanupBusy !== null || refreshing}
-                aria-label={`${t('Clean up')}: ${t(spec.label)}`}
-                aria-busy={busy || undefined}
-                onClick={() => {
-                  setCleanupError('')
-                  setCleanupSkipped(false)
-                  setCleanupTarget(spec.id)
-                }}
-              >
-                <Trash2 size={13} aria-hidden="true" />
-                {busy ? t('Cleaning…') : t('Clean up')}
-              </button>
-            )
+            <span className="storage-area__action">
+              {empty ? (
+                <span className="storage-area__nothing">{t('Nothing to clean')}</span>
+              ) : (
+                <button
+                  type="button"
+                  className="icon-btn storage-area__cleanup"
+                  disabled={cleanupBusy !== null || refreshing}
+                  title={`${t('Clean up')}: ${t(spec.label)}`}
+                  aria-label={`${t('Clean up')}: ${t(spec.label)}`}
+                  aria-busy={busy || undefined}
+                  onClick={() => {
+                    setCleanupError('')
+                    setCleanupSkipped(false)
+                    setCleanupTarget(spec.id)
+                  }}
+                >
+                  {busy ? (
+                    <RefreshCw size={14} aria-hidden="true" className="storage-spin" />
+                  ) : (
+                    <Trash2 size={14} aria-hidden="true" />
+                  )}
+                </button>
+              )}
+            </span>
           ) : null}
         </span>
       </div>

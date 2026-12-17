@@ -4,7 +4,7 @@ import { isSideSessionKey } from '@shared/side-chat'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search, X } from 'lucide-react'
 import { selectableModels, resolveSavedModel } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
-import { useSessionViewSlice } from '../lib/conversation-scope'
+import { useSessionMetaSlice } from '../lib/conversation-scope'
 import { EffortSlider } from './EffortSlider'
 import { Popover } from './Popover'
 import { useT } from '../lib/i18n'
@@ -86,7 +86,7 @@ export const ModelPicker = memo(function ModelPicker({
 } = {}) {
   const pickerA11yId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const modelListId = `${pickerA11yId}-model-list`
-  const slice = useSessionViewSlice(sessionKey)
+  const slice = useSessionMetaSlice(sessionKey)
   const isSide = Boolean(sessionKey && isSideSessionKey(sessionKey))
   const mainModels = useAppStore((state) => state.models)
   const threadModels = slice.models.length > 0 ? slice.models : mainModels

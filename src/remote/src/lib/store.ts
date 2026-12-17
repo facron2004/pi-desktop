@@ -39,6 +39,14 @@ export interface ConversationState {
   /** When the live run started, for the status row's clock; 0 when idle. */
   runStartedAt: number
   /**
+   * The reader's reload count for this conversation.
+   *
+   * Nothing the desktop owns: the view and the stream effect watch it so that
+   * "reload" tears the socket down and reads `/api/session` again, instead of
+   * re-selecting a route that is already on screen (which changed nothing).
+   */
+  conversationEpoch: number
+  /**
    * The prompt the reader just sent, shown at once instead of waiting for the
    * stream to echo it back. Cleared by the echo, a snapshot, or a timeout.
    */
@@ -77,11 +85,25 @@ export function isSessionUnread(session: RemoteSession, seenAt: Record<string, n
 const MAX_CACHED_CONVERSATIONS = 6
 const MAX_RECENT_ROWS = 8
 
+/**
+ * A failure that says the phone cannot reach the desktop at all.
+ *
+ * `ApiError.status === 0` is the fetch that never produced an HTTP answer, and
+ * a browser that has already been told the network is gone is the same fact
+ * from the other side. Anything else — a 500, a body that would not parse — is
+ * the server talking, which is a different phase than "offline".
+ */
+export function isNetworkFailure(cause: unknown): boolean {
+  if (cause instanceof ApiError && cause.status === 0) return true
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
 function emptyConversation(): ConversationState {
   return {
     items: [],
     running: false,
     runStartedAt: 0,
+    conversationEpoch: 0,
     pendingUser: null,
     dialog: null,
     truncated: false,
@@ -160,6 +182,7 @@ export interface AppStore {
   // conversation
   ensureConversation: (key: string) => void
   patchConversation: (key: string, patch: Partial<ConversationState>) => void
+  reloadConversation: (workspaceId: string, sessionId: string) => void
   setConversationItems: (key: string, update: (items: ThreadItem[]) => ThreadItem[]) => void
   markConversationRead: (workspaceId: string, sessionId: string) => void
   setDraft: (key: string, text: string) => void
@@ -217,6 +240,34 @@ export const useAppStore = create<AppStore>((set, get) => {
     if (!changed) return
     set({ seenAt })
     storage.saveSeen(seenAt)
+  }
+
+  /**
+   * Ask for the home listing again when its failure left the screen empty.
+   *
+   * A successful activity poll proves the connection works, and the shell's
+   * `online` handler reaches the project list through that poll, so a launch
+   * that happened before Wi-Fi returned recovers on its own. It is the same
+   * read the home screen's Retry runs — projects, conversations and activity in
+   * one answer — so the error describes a list that is actually loaded again.
+   * The flag is what keeps an older desktop, whose `/api/home` 404 falls back
+   * into this very poll, to one attempt at a time instead of a loop.
+   */
+  let recoveringHome = false
+  const recoverHomeIfEmpty = (): void => {
+    if (recoveringHome) return
+    const state = get()
+    if (!state.token || state.workspaces.length > 0 || !state.workspacesError || state.workspacesLoading) return
+    recoveringHome = true
+    void state
+      .refreshHome()
+      .catch(() => {
+        // `refreshHome` reports its own failures into the store; the flag only
+        // has to come back down so the next poll can try again.
+      })
+      .finally(() => {
+        recoveringHome = false
+      })
   }
 
   return {
@@ -528,15 +579,34 @@ export const useAppStore = create<AppStore>((set, get) => {
         if (get().token !== token) return
         if (answer.notModified) {
           set({ activityLoading: false, activityError: '', connection: 'online' })
-          return
+        } else {
+          const activity = answer.value
+          set({
+            activity,
+            activityEtag: answer.etag,
+            activityLoading: false,
+            activityError: '',
+            connection: 'online'
+          })
+          seedSeen(activity.runs.map((run) => ({ workspaceId: run.workspaceId, sessionId: run.sessionId, updatedAt: run.updatedAt })))
         }
-        const activity = answer.value
-        set({ activity, activityEtag: answer.etag, activityLoading: false, activityError: '', connection: 'online' })
-        seedSeen(activity.runs.map((run) => ({ workspaceId: run.workspaceId, sessionId: run.sessionId, updatedAt: run.updatedAt })))
+        // This answer proves the connection, not the project listing: it carries
+        // runs, never `workspaces`. It used to clear `workspacesError` anyway, so
+        // a phone that launched before Wi-Fi returned — the home read failed and
+        // left no rows — painted "no projects yet" over the runs this answer had
+        // just reported, with its Retry control gone. A listing that never
+        // loaded is read again instead; one that did load (rows on screen) keeps
+        // its error until a project read of its own succeeds.
+        recoverHomeIfEmpty()
       } catch (cause) {
         if (get().token !== token) return
         const message = report(cause, '无法读取运行状态。')
-        set({ activityLoading: false, activityError: get().token ? message : '' })
+        const offline = get().token !== '' && isNetworkFailure(cause)
+        set({
+          activityLoading: false,
+          activityError: get().token ? message : '',
+          ...(offline ? { connection: 'offline' as const } : {})
+        })
       }
     },
 
@@ -579,7 +649,12 @@ export const useAppStore = create<AppStore>((set, get) => {
       } catch (cause) {
         if ((cause as { status?: number }).status !== 404) {
           const message = report(cause, '无法加载项目。')
-          set({ workspacesLoading: false, workspacesError: get().token ? message : '' })
+          const offline = get().token !== '' && isNetworkFailure(cause)
+          set({
+            workspacesLoading: false,
+            workspacesError: get().token ? message : '',
+            ...(offline ? { connection: 'offline' as const } : {})
+          })
           return
         }
       }
@@ -613,6 +688,35 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (!current) return
       set((state) => ({
         conversations: { ...state.conversations, [key]: { ...current, ...patch } }
+      }))
+    },
+
+    /**
+     * Read this conversation from the desktop again.
+     *
+     * The stream effect and the transcript watch `conversationEpoch`, so moving
+     * it is what actually reloads: the SSE is torn down and reopened,
+     * `/api/session` is read again, and the transcript re-renders from that
+     * answer. Re-opening the same route used to be the reload, and it changed
+     * nothing at all. The rows stay on screen while the read runs; a failed
+     * answer left behind (a deleted conversation, a dropped stream) is cleared
+     * so the read can speak for itself.
+     */
+    reloadConversation(workspaceId, sessionId) {
+      const key = conversationKey(workspaceId, sessionId)
+      if (!get().conversations[key]) get().ensureConversation(key)
+      const current = get().conversations[key]
+      if (!current) return
+      set((state) => ({
+        conversations: {
+          ...state.conversations,
+          [key]: {
+            ...current,
+            conversationEpoch: current.conversationEpoch + 1,
+            loading: true,
+            error: ''
+          }
+        }
       }))
     },
 

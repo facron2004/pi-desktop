@@ -1,5 +1,4 @@
 import { memo, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { Check, ChevronDown, CircleHelp, ShieldCheck, TriangleAlert, type LucideIcon } from 'lucide-react'
 import type { PermissionMode } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
@@ -99,7 +98,7 @@ export const PermissionPicker = memo(function PermissionPicker() {
           </div>
         )}
       </Popover>
-      {confirmFullAccess ? createPortal(
+      {confirmFullAccess ? (
         <ConfirmDialog
           className="permission-confirm"
           title={t('Enable full access?')}
@@ -114,8 +113,7 @@ export const PermissionPicker = memo(function PermissionPicker() {
           onConfirm={() => {
             void save('full')
           }}
-        />,
-        document.body
+        />
       ) : null}
     </>
   )

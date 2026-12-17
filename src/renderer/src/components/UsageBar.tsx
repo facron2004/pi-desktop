@@ -255,7 +255,7 @@ export const UsageBar = memo(function UsageBar({
             <span className="usage-bar__item" title={t('Cache hit rate')}>
               <span className="usage-bar__label">{t('Cache')}</span>
               <strong>
-                {metrics.cacheHitPercent !== null ? `${metrics.cacheHitPercent}%` : '—'}
+                {metrics.cacheHitPercent !== null ? `${metrics.cacheHitPercent}%` : metrics.unknownCacheInput ? t('Unknown') : '—'}
               </strong>
             </span>
           </button>

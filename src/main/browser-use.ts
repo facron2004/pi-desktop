@@ -28,6 +28,7 @@ import type {
  */
 
 const CONNECT_TIMEOUT_MS = 10_000
+const BROWSER_CLOSE_WAIT_MS = 3_000
 const START_TIMEOUT_MS = 20_000
 const ACTION_TIMEOUT_MS = 30_000
 const NAV_TIMEOUT_MS = 15_000
@@ -94,9 +95,15 @@ export interface BrowserUseServiceOptions {
    * in a guest it created itself.
    */
   findGuest?: () => WebContents | null
+  /**
+   * The browser binary to drive, resolved from the engine the settings name.
+   * Defaults to the shipped-browser candidates this machine has; a test hands
+   * in its own so the adoption path runs without a real browser installed.
+   */
+  findExecutable?: (engine: BrowserUseEngine) => BrowserCandidate | null
 }
 
-interface BrowserCandidate {
+export interface BrowserCandidate {
   engine: 'chrome' | 'edge'
   executable: string
 }
@@ -147,13 +154,49 @@ interface CdpMessage {
   sessionId?: string
 }
 
-interface WebSocketLike {
+export interface WebSocketLike {
   send(data: string): void
   close(): void
   addEventListener(
     type: 'open' | 'error' | 'close' | 'message',
     listener: (event: { data?: unknown; code?: number; reason?: string }) => void
   ): void
+}
+
+/**
+ * Wait for a WebSocket to open.
+ *
+ * A socket that refuses, or that never answers, is closed on its own way out:
+ * leaving it open would keep a client on the browser (or open one later) that
+ * nobody drains, and a failed attempt is not going to become the connection.
+ */
+export function waitForSocketOpen(
+  socket: WebSocketLike,
+  timeoutMs = CONNECT_TIMEOUT_MS
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    const refuse = (message: string): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        socket.close()
+      } catch {
+        /* an already-closed socket has nothing to undo */
+      }
+      reject(new Error(message))
+    }
+    const timer = setTimeout(() => refuse('The browser did not answer its debugging port.'), timeoutMs)
+    if (timer.unref) timer.unref()
+    socket.addEventListener('open', () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve()
+    })
+    socket.addEventListener('error', () => refuse('The browser refused its debugging connection.'))
+  })
 }
 
 function delay(ms: number): Promise<void> {
@@ -452,7 +495,7 @@ interface BrowserTransport {
   close(): void
 }
 
-class CdpConnection implements BrowserTransport {
+export class CdpConnection implements BrowserTransport {
   private socket: WebSocketLike | null = null
   private nextId = 1
   private readonly pending = new Map<number, PendingRequest>()
@@ -465,26 +508,15 @@ class CdpConnection implements BrowserTransport {
     if (!Ctor) throw new Error('This build has no WebSocket client for the Chrome DevTools Protocol.')
     const socket = new Ctor(url)
     this.socket = socket
-    await new Promise<void>((resolve, reject) => {
-      let settled = false
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        reject(new Error('The browser did not answer its debugging port.'))
-      }, CONNECT_TIMEOUT_MS)
-      socket.addEventListener('open', () => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        resolve()
-      })
-      socket.addEventListener('error', () => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        reject(new Error('The browser refused its debugging connection.'))
-      })
-    })
+    try {
+      await waitForSocketOpen(socket)
+    } catch (error) {
+      // The wait closed the socket; this connection is unusable either way, so
+      // a later `send` refuses instead of writing into a dead client.
+      if (this.socket === socket) this.socket = null
+      this.closed = true
+      throw error
+    }
     socket.addEventListener('message', (event) => {
       const raw = event.data
       if (typeof raw !== 'string') return
@@ -1149,10 +1181,114 @@ class BrowserSession {
     return this.targets.map((target) => ({ ...target, active: target.id === this.activeTargetId }))
   }
 
+  /**
+   * Ask the browser to exit over CDP.
+   *
+   * A browser this app spawned is killed as a process tree instead. One adopted
+   * from a stale DevToolsActivePort has no child process here, and closing only
+   * the socket would leave Chromium running and owning the profile. The in-app
+   * target is the app's own `<webview>`: `Browser.close` through its debugger
+   * would close the app, so it is never asked.
+   */
+  async requestBrowserClose(): Promise<void> {
+    if (this.inApp || this.closed) return
+    // A browser that answers `Browser.close` normally drops the socket before
+    // it replies; the ceiling keeps a wedged one from holding a stop for the
+    // action timeout. The socket is closed afterwards either way.
+    await Promise.race([
+      this.connection.send('Browser.close').catch(() => undefined),
+      delay(BROWSER_CLOSE_WAIT_MS)
+    ])
+  }
+
   async close(): Promise<void> {
     this.closed = true
     this.connection.close()
   }
+}
+
+/** How long a stop waits for a spawned browser to leave its process tree. */
+const BROWSER_EXIT_WAIT_MS = 5_000
+
+/**
+ * Resolve when the child is gone, or when the wait ceiling passes. A browser
+ * that will not die must not hold the app's shutdown open forever, and the
+ * next launch has `clearPreviousBrowser` as its second guard.
+ */
+function waitForProcessExit(child: ChildProcess, timeoutMs = BROWSER_EXIT_WAIT_MS): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer)
+      child.removeListener('exit', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    if (timer.unref) timer.unref()
+    child.once('exit', finish)
+  })
+}
+
+/** The part of a session the service shuts down, named so a test can fake it. */
+export interface BrowserShutdownTarget {
+  requestBrowserClose(): Promise<void>
+  close(): Promise<void>
+}
+
+/** The part of an adopted session the failed-adoption path needs to end it. */
+export interface AdoptedBrowserTarget extends BrowserShutdownTarget {
+  /**
+   * Set when the debugging socket dropped. `Browser.close` normally drops the
+   * socket before it replies, so a socket that closed during the request is
+   * how a browser that answered is told apart from one that ignored it.
+   */
+  readonly closed: boolean
+}
+
+/**
+ * Shut one browser down.
+ *
+ * A spawned browser is killed as a process tree. An adopted one has no child
+ * here — it was found through a stale `DevToolsActivePort` — so its own
+ * `Browser.close` is the only way to stop it; a socket close alone would leave
+ * it alive and owning the profile, and Chromium's ProcessSingleton would then
+ * hand every later launch to that process, which exits without a fresh port.
+ */
+export async function shutdownBrowser(
+  session: BrowserShutdownTarget | null,
+  child: ChildProcess | null,
+  waitForExit: (child: ChildProcess) => Promise<void> = waitForProcessExit
+): Promise<void> {
+  if (session) {
+    if (!child) await session.requestBrowserClose().catch(() => undefined)
+    await session.close().catch(() => undefined)
+  }
+  if (child) {
+    terminateBrowser(child)
+    await waitForExit(child)
+  }
+}
+
+/**
+ * Give up on a browser adopted from a stale `DevToolsActivePort`.
+ *
+ * The session never became the service's, so a stop cannot reach it: asking it
+ * to exit has to happen here, and before its socket is closed —
+ * `requestBrowserClose` refuses once the session is closed. The answer is
+ * whether the browser is known to be gone. A socket that was already down says
+ * nothing about Chromium, and a browser that ignored the request may still own
+ * the profile: its endpoint must then survive, or the next start cannot adopt
+ * the survivor and a fresh launch is handed to it instead.
+ */
+export async function abandonAdoptedBrowser(session: AdoptedBrowserTarget): Promise<boolean> {
+  if (session.closed) {
+    await session.close().catch(() => undefined)
+    return false
+  }
+  await session.requestBrowserClose().catch(() => undefined)
+  const gone = session.closed
+  await session.close().catch(() => undefined)
+  return gone
 }
 
 function terminateBrowser(child: ChildProcess): void {
@@ -1222,6 +1358,11 @@ export class BrowserUseService {
   private readonly options: BrowserUseServiceOptions
   private session: BrowserSession | null = null
   private starting: Promise<BrowserSession> | null = null
+  /**
+   * The stop that is in flight. `ensure()` awaits it before starting, because
+   * a browser that is still shutting down still owns the profile.
+   */
+  private stopping: Promise<void> | null = null
   private child: ChildProcess | null = null
   private lastError: string | undefined
   private idleTimer: NodeJS.Timeout | undefined
@@ -1263,6 +1404,12 @@ export class BrowserUseService {
     if (!this.options.getEnabled()) {
       throw new Error('Browser Use is turned off in Settings → Plugins.')
     }
+    // A stop that is still closing the old browser owns the profile. Starting
+    // beside it would be handed to the dying process by Chromium's
+    // ProcessSingleton, which then exits without publishing a port. The loop
+    // covers a second stop replacing the promise while this one waits.
+    while (this.stopping) await this.stopping
+    if (this.disposed) throw new Error('Browser Use is not available.')
     if (this.session && !this.session.closed) {
       this.armIdle()
       return this.session
@@ -1328,8 +1475,9 @@ export class BrowserUseService {
   private async startInternal(generation: number, requestedUrl?: string): Promise<BrowserSession> {
     const settings = this.settings()
     if (settings.engine === 'app') return this.startInApp(generation, requestedUrl)
-    const candidates = browserExecutableCandidates()
-    const candidate = resolveBrowserExecutable(settings.engine, candidates)
+    const candidate = this.options.findExecutable
+      ? this.options.findExecutable(settings.engine)
+      : resolveBrowserExecutable(settings.engine, browserExecutableCandidates())
     if (!candidate) {
       const wanted = settings.engine === 'auto' ? 'Chrome or Edge' : settings.engine === 'chrome' ? 'Chrome' : 'Edge'
       throw new Error(`Could not find ${wanted}. Install it or choose the other browser in Settings → Plugins.`)
@@ -1338,6 +1486,13 @@ export class BrowserUseService {
     mkdirSync(profileDir, { recursive: true })
     const portFile = path.join(profileDir, 'DevToolsActivePort')
 
+    // A browser this service no longer tracks may still be alive — a stop that
+    // timed out, or an adopted browser from an earlier app process. Chromium's
+    // ProcessSingleton hands a launch on the same profile to that process,
+    // which then exits without writing a fresh port, so it is closed first.
+    await this.clearPreviousBrowser()
+    if (generation !== this.generation) throw new Error('Browser Use was stopped.')
+
     // A browser left running by a crashed app still owns this profile. Chrome
     // would hand the new launch to it and exit without writing a new port, so
     // the endpoint it already published is reused when it answers; a stale
@@ -1345,20 +1500,41 @@ export class BrowserUseService {
     const existingText = await readFile(portFile, 'utf8').catch(() => '')
     const existingEndpoint = parseDevToolsActivePort(existingText)
     if (existingEndpoint) {
+      const connection = new CdpConnection()
+      // Until the generation check passes, the adopted browser is not this
+      // service's session, so no stop can ever reach it. The catch below is
+      // its only owner.
+      let session: BrowserSession | null = null
       try {
-        const connection = new CdpConnection()
         await connection.connect(`ws://127.0.0.1:${existingEndpoint.port}${existingEndpoint.path}`)
-        const session = new BrowserSession(candidate.engine, existingEndpoint.port, !settings.visible, connection)
+        session = new BrowserSession(candidate.engine, existingEndpoint.port, !settings.visible, connection)
         await session.initialize()
-        if (generation !== this.generation) {
-          await session.close()
-          throw new Error('Browser Use was stopped.')
-        }
+        if (generation !== this.generation) throw new Error('Browser Use was stopped.')
         this.session = session
         this.lastError = undefined
         this.armIdle()
         return session
-      } catch {
+      } catch (error) {
+        // A half-built adoption leaves its socket open when `initialize` is
+        // what failed, and closing only the socket would leave the adopted
+        // browser running and owning the profile. Ask it to exit first — its
+        // own `Browser.close`, not a child kill, because there is no child
+        // here — and do it before `connection.close()`, since a closed
+        // session refuses the request.
+        const gone = session ? await abandonAdoptedBrowser(session) : true
+        connection.close()
+        if (!gone) {
+          // It did not answer the close by dropping its socket, so it may
+          // still own the profile. Deleting its endpoint would leave every
+          // later launch handed to the survivor with no port to read; keep
+          // the file so the next start can adopt it instead of spawning a
+          // second instance beside it.
+          throw error
+        }
+        // A stop keeps the endpoint too: a browser that looked closed may
+        // still be on its way out, and the next start adopts a survivor
+        // rather than being handed to one with nothing to read.
+        if (generation !== this.generation) throw error
         await rm(portFile, { force: true }).catch(() => undefined)
       }
     }
@@ -1379,6 +1555,9 @@ export class BrowserUseService {
       ...(settings.visible ? [] : ['--headless=new']),
       'about:blank'
     ]
+    // A stop may have landed after this start began; spawning now would put a
+    // browser on the profile behind the stop's back.
+    if (generation !== this.generation) throw new Error('Browser Use was stopped.')
     const child = spawn(candidate.executable, args, {
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -1426,10 +1605,28 @@ export class BrowserUseService {
       if (generation === this.generation) {
         this.lastError = error instanceof Error ? error.message : String(error)
       }
-      terminateBrowser(child)
       if (this.child === child) this.child = null
+      // A half-started browser that still owns the profile would swallow the
+      // next launch as a second instance, so this failure is not reported
+      // until its process tree is gone.
+      terminateBrowser(child)
+      await waitForProcessExit(child)
       throw error
     }
+  }
+
+  /**
+   * Close whatever browser this service was still holding before a launch on
+   * the same profile. Normally empty — `stop()` is awaited first — but a stale
+   * child or an adopted session that outlived its generation must not be left
+   * to answer for the new one.
+   */
+  private async clearPreviousBrowser(): Promise<void> {
+    const child = this.child
+    this.child = null
+    const session = this.session
+    this.session = null
+    await shutdownBrowser(session, child)
   }
 
   private armIdle(): void {
@@ -1441,7 +1638,7 @@ export class BrowserUseService {
     if (this.idleTimer.unref) this.idleTimer.unref()
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
     this.generation += 1
     if (this.idleTimer) {
       clearTimeout(this.idleTimer)
@@ -1451,8 +1648,39 @@ export class BrowserUseService {
     this.session = null
     const child = this.child
     this.child = null
-    if (session) await session.close().catch(() => undefined)
-    if (child) terminateBrowser(child)
+    const starting = this.starting
+    // The promise is assigned synchronously, so an `ensure()` dispatched right
+    // after the press waits for this stop rather than racing it.
+    const run = (this.stopping ?? Promise.resolve())
+      .then(() => this.stopResources(session, child, starting))
+      .finally(() => {
+        if (this.stopping === run) this.stopping = null
+      })
+    this.stopping = run
+    return run
+  }
+
+  /**
+   * Finish one stop. A start that was already in flight may spawn (or adopt)
+   * after `stop()` took its snapshot, so it is awaited first and whatever it
+   * left behind is closed too.
+   */
+  private async stopResources(
+    session: BrowserSession | null,
+    child: ChildProcess | null,
+    starting: Promise<BrowserSession> | null
+  ): Promise<void> {
+    // Close what this stop already knows about first: a start that is waiting
+    // for its browser then sees the process gone and fails at once, instead of
+    // holding the stop for the rest of its start timeout.
+    const closing = shutdownBrowser(session, child)
+    if (starting) await starting.catch(() => undefined)
+    const lateSession = this.session
+    this.session = null
+    const lateChild = this.child
+    this.child = null
+    await closing
+    await shutdownBrowser(lateSession, lateChild)
   }
 
   dispose(): void {

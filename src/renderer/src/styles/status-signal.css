@@ -1,13 +1,14 @@
 /* ------------------------------------------------------------------ *
- * The status signal — one traffic-light lamp.
+ * The status signal — one solid traffic-light dot.
  *
  * A rail row and the task page beside it say the same state with the same
  * drawing: amber while the work runs, green when it completed, red when it
  * failed, grey when it was stopped. The parent carries `data-status`.
  *
  * A running lamp breathes. That is the rail's one live cue, which is why the
- * section head carries no running count; the soft ring stays a lens, only the
- * lamp's opacity moves, and every settled state holds perfectly still.
+ * section head carries no running count; only the dot's opacity moves, and
+ * every settled state holds perfectly still. No glow ring: the dot is solid
+ * colour edge to edge.
  * ------------------------------------------------------------------ */
 
 .status-signal {
@@ -18,12 +19,10 @@
   border-radius: 50%;
   background: currentColor;
   color: var(--text-faint);
-  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 18%, transparent);
 }
 
 [data-status='running'] .status-signal {
   color: var(--status-warning);
-  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 28%, transparent);
   animation: status-signal-breathe 1.6s ease-in-out infinite;
 }
 

@@ -119,6 +119,27 @@ test('the storage page measures and cleans; the migration page imports', () => {
   assert.match(storage, /data-tone="error"/)
 })
 
+test('a storage row keeps its reading and its action in one right-hand column', () => {
+  const storage = read('src/renderer/src/components/settings/StorageSettings.tsx')
+  const css = read('src/renderer/src/styles/storage-settings.css')
+  // The action is an icon in a slot, not a word that lengthens the row: the
+  // tooltip and the accessible name carry "Clean up: <area>", and the label
+  // nothing visible.
+  assert.match(storage, /settings-item-row--fixed-control storage-area/)
+  assert.match(storage, /className="storage-area__action"/)
+  assert.match(storage, /className="icon-btn storage-area__cleanup"/)
+  assert.match(storage, /title=\{`\$\{t\('Clean up'\)\}: \$\{t\(spec\.label\)\}`\}/)
+  assert.match(storage, /aria-label=\{`\$\{t\('Clean up'\)\}: \$\{t\(spec\.label\)\}`\}/)
+  assert.doesNotMatch(storage, /busy \? t\('Cleaning…'\) : t\('Clean up'\)/)
+  // The text column gives way instead of pushing the reading under the path,
+  // and the slot is the control's own width on every row.
+  assert.match(css, /\.settings-item-row\.storage-area \{[^}]*flex-wrap: nowrap/)
+  assert.match(css, /\.storage-area__action \{[^}]*min-width: var\(--ctl-sm\)/)
+  assert.match(css, /\.storage-area__cleanup:hover:not\(:disabled\) \{[^}]*--status-danger/)
+  // An empty store still says so in words, in that same slot.
+  assert.match(storage, /storage-area__nothing/)
+})
+
 test('the pages are findable by their own words in both languages', () => {
   const pages = SETTINGS_PAGE_IDS.map((id) => ({ id, label: SETTINGS_PAGE_LABELS[id] }))
   const zhOrEn = (query: string) => (query === '磁盘' || query === '清理' || query === '导入' || query === '迁移' ? zh : (text: string) => text)

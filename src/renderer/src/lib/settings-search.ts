@@ -26,15 +26,12 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'general', label: 'Default file opening location', keywords: ['open', 'editor', 'folder', '默认', '打开', '编辑器'] },
   { page: 'general', label: 'Where links open', keywords: ['link', 'links', 'url', 'browser', 'external', 'in-app', '链接', '浏览器', '网址'] },
   { page: 'general', label: 'Out-of-project chat folder', keywords: ['chat folder', 'storage', '数据', '文件夹', '聊天目录'] },
-  { page: 'general', label: 'Compact locally saved chat history', keywords: ['history', 'disk', 'cleanup', '历史', '磁盘', '压缩'] },
-  { page: 'general', label: 'Plugins', keywords: ['plugin', 'plugins', 'extension', 'marketplace', '插件', '扩展'] },
   { page: 'general', label: 'Keep running when closed', keywords: ['tray', 'close', 'quit', '托盘', '关闭', '后台'] },
   { page: 'general', label: 'Trust project-local extensions and settings', keywords: ['trust', 'safety', 'security', 'project', 'extension', 'local', 'mcp', '信任', '安全', '项目安全', '本地扩展'] },
   { page: 'general', label: 'Plain text editor', keywords: ['plain text', 'markdown', 'editor', '纯文本', '编辑器'] },
   { page: 'general', label: 'Show context window usage', keywords: ['context', 'usage', 'ring', '上下文', '用量'] },
   { page: 'general', label: 'Send shortcut', keywords: ['enter', 'ctrl enter', 'send', '发送', '回车'] },
   { page: 'general', label: 'Integrated terminal shell', keywords: ['terminal', 'shell', 'powershell', 'bash', '终端', '外壳'] },
-  { page: 'general', label: 'Agent environment', keywords: ['windows', 'native', 'environment', '环境', '原生'] },
   { page: 'general', label: 'Pi CLI path', keywords: ['pi', 'cli', 'executable', 'binary', 'agent', 'path', '命令行', '可执行文件', '路径', '智能体'] },
   // Agent and conversation
   { page: 'agent', label: 'Default model', keywords: ['model', 'provider', '模型', '提供商'] },
@@ -74,6 +71,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'models', label: 'Providers', keywords: ['provider', 'model list', '提供商', '模型列表'] },
   { page: 'models', label: 'Test connection', keywords: ['test', 'connection', 'probe', '测试', '连接'] },
   { page: 'models', label: 'API format', keywords: ['api', 'format', 'openai', 'anthropic', 'gemini', '格式'] },
+  { page: 'models', label: 'Model provider', keywords: ['preset', 'catalog', 'address', 'custom api', '预设', '地址', '服务商', '自定义'] },
   { page: 'models', label: 'Provider name', keywords: ['name', 'provider', '名称', '提供商'] },
   { page: 'models', label: 'Save and use', keywords: ['save', 'default', '保存', '默认'] },
   // Appearance

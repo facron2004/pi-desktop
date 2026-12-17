@@ -44,11 +44,23 @@ test('a live event after a settle reopens the run instead of leaving a finished 
   assert.equal(run.settled, true)
 })
 
-test('tool activity reopens the run as tool_running, compaction as working', () => {
+test('tool activity reopens the run as tool_running', () => {
   const tool = reviveSettledRun(settledRun(), 'tool', 2_000, 2_000)
   assert.equal(tool?.phase, 'tool_running')
-  const compacting = reviveSettledRun(settledRun(), 'compaction', 2_000, 2_000)
-  assert.equal(compacting?.phase, 'working')
+})
+
+test('a manual compaction leaves a settled idle run settled', () => {
+  // Compaction is a reading (`run.compaction`), not work the run is doing: a
+  // finished conversation that compacts its context must not reopen its last
+  // turn. The store only calls `reviveSettledRun` with a non-null activity from
+  // `liveRunActivityOf`, so both halves staying null is the whole guard; the
+  // compaction's own start/end records are what its notice rows are drawn from.
+  for (const event of [
+    { type: 'compaction_start', reason: 'manual' },
+    { type: 'compaction_end', reason: 'manual', aborted: false }
+  ]) {
+    assert.equal(liveRunActivityOf(event as never), null, JSON.stringify(event))
+  }
 })
 
 test('an open run and a stop in flight are never reopened by a late record', () => {
@@ -77,7 +89,7 @@ test('only live activity is read as proof the run goes on', () => {
     [{ type: 'tool_execution_start' } as never, 'tool'],
     [{ type: 'tool_execution_update' } as never, 'tool'],
     [{ type: 'tool_execution_end' } as never, 'tool'],
-    [{ type: 'compaction_start' } as never, 'compaction'],
+    [{ type: 'compaction_start' } as never, null],
     [{ type: 'compaction_end' } as never, null],
     [{ type: 'agent_end' } as never, null],
     [{ type: 'session_info_changed' } as never, null]
@@ -90,8 +102,237 @@ test('only live activity is read as proof the run goes on', () => {
 test('the store asks the helper before it projects a live event', () => {
   const store = read('src/renderer/src/store/useAppStore.ts')
   assert.match(store, /const lateActivity = liveRunActivityOf\(event\)/)
+  assert.match(store, /if \(lateActivity && get\(\)\.run\.settled\)/)
   assert.match(store, /reviveSettledRun\(state\.run, lateActivity, Date\.now\(\), monotonicNow\(\)\)/)
   assert.match(store, /revived \? \{ run: revived, isStreaming: true, notice: undefined \} : \{\}/)
+  assert.match(store, /if \(!hasKey && !options\?\.activeThreadHydrated && !options\?\.sideThreadHydrated\) return prev/)
+  assert.match(store, /let hasKey = false\s*for \(const _key in patch\) \{\s*hasKey = true\s*break\s*\}\s*if \(!hasKey\) return/)
+})
+
+test('streaming text_delta events on an open run coalesce without per-token Zustand writes or version bumps', async () => {
+  const rafQueue: Array<() => void> = []
+  let onEventHandler: ((event: unknown) => void) | undefined
+  const localValues = new Map<string, string>()
+  const storageMock = {
+    getItem: (key: string) => localValues.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      localValues.set(key, value)
+    },
+    removeItem: (key: string) => {
+      localValues.delete(key)
+    },
+    clear: () => {
+      localValues.clear()
+    }
+  }
+  const ok = <T,>(value: T) => Promise.resolve(value)
+  const g = globalThis as unknown as Record<string, unknown>
+  const prevDoc = g.document
+  const prevWin = g.window
+  const prevStorage = g.localStorage
+  const prevRaf = g.requestAnimationFrame
+  const prevCancelRaf = g.cancelAnimationFrame
+
+  g.document = {
+    documentElement: {
+      dataset: {},
+      style: { setProperty: () => {}, removeProperty: () => {} }
+    },
+    addEventListener: () => {}
+  }
+  g.localStorage = storageMock
+  g.requestAnimationFrame = (cb: () => void) => {
+    rafQueue.push(cb)
+    return rafQueue.length
+  }
+  g.cancelAnimationFrame = () => {}
+  g.window = {
+    pi: {
+      app: {
+        info: () => ok({ forcedTheme: undefined, platform: 'win32' }),
+        setTheme: () => ok(undefined),
+        getSystemFonts: () => ok([]),
+        onNotificationOpen: () => () => {}
+      },
+      tray: { setConversations: () => {}, onOpenConversation: () => () => {} },
+      settings: {
+        get: () => ok({ workspaces: [], activeWorkspaceId: null, theme: 'dark', language: 'en' }),
+        patch: (patch: Record<string, unknown>) => ok(patch)
+      },
+      runtime: {
+        start: () => ok({ ok: true }),
+        stop: () => ok(undefined),
+        has: () => ok(false),
+        onEvent: (handler: (event: unknown) => void) => {
+          onEventHandler = handler
+          return () => {
+            onEventHandler = undefined
+          }
+        },
+        onStatus: () => () => {},
+        onRekey: () => () => {},
+        request: () => ok({}),
+        respondUi: () => ok(undefined)
+      },
+      sessions: {
+        list: () => ok([]),
+        remove: () => ok(true),
+        read: () => ok({ messages: [], historyTruncated: false })
+      },
+      workspaces: { pick: () => ok(undefined), add: () => ok({}) },
+      git: { status: () => ok({ isRepo: false }) },
+      fs: { search: () => ok([]) },
+      sideChat: { stopForParent: () => ok(undefined) }
+    },
+    location: { search: '' },
+    localStorage: storageMock,
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout
+  }
+
+  try {
+    const { useAppStore } = await import('../src/renderer/src/store/useAppStore')
+    await useAppStore.getState().bootstrap()
+    assert.ok(onEventHandler, 'runtime.onEvent listener should be registered by bootstrap')
+
+    const sessionKey = 'C:/sessions/storm-test.jsonl'
+    useAppStore.setState({
+      activeSessionFile: sessionKey,
+      draftId: undefined,
+      items: [],
+      isStreaming: true,
+      run: {
+        phase: 'working',
+        turns: 1,
+        settled: false,
+        startedAt: 1_000,
+        startedMonotonicAt: 1_000
+      }
+    })
+    // Drain any queued frame from setup.
+    while (rafQueue.length > 0) rafQueue.shift()?.()
+
+    // A raw-event store test has to open the answer the way Pi does: the
+    // reducer only appends a delta to a bubble `message_start` created, so
+    // without it the coalesced frame would have nothing to write.
+    onEventHandler({ type: 'message_start', sessionKey, message: { role: 'assistant' } })
+    while (rafQueue.length > 0) rafQueue.shift()?.()
+
+    const versionBefore = useAppStore.getState().threads[sessionKey]?.version ?? 0
+    let notifications = 0
+    const unsubscribe = useAppStore.subscribe(() => {
+      notifications += 1
+    })
+
+    try {
+      // An empty patch is a true no-op: zero subscriber notifications and no version bump.
+      useAppStore.setState({})
+      assert.equal(notifications, 0, 'empty setState({}) must not notify subscribers')
+      assert.equal(
+        useAppStore.getState().threads[sessionKey]?.version ?? 0,
+        versionBefore,
+        'empty setState({}) must not bump thread.version'
+      )
+
+      // First text_delta transitions working -> generating (1 write); subsequent
+      // 20 streaming deltas while already generating must not write synchronously.
+      onEventHandler({
+        type: 'message_update',
+        sessionKey,
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'start ' }
+      })
+      assert.equal(useAppStore.getState().run.phase, 'generating')
+      notifications = 0
+      const versionWhileGenerating = useAppStore.getState().threads[sessionKey]?.version ?? 0
+
+      for (let i = 0; i < 20; i += 1) {
+        onEventHandler({
+          type: 'message_update',
+          sessionKey,
+          assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: `t${i} ` }
+        })
+      }
+      assert.equal(notifications, 0, 'streaming text_delta while generating must not trigger synchronous Zustand writes')
+      assert.equal(rafQueue.length, 1, 'all 21 text_delta events should coalesce into one animation frame')
+      assert.equal(
+        useAppStore.getState().threads[sessionKey]?.version ?? 0,
+        versionWhileGenerating,
+        'streaming text_delta must not bump thread.version before the rAF paint'
+      )
+
+      // Flushing the single animation frame commits all coalesced deltas in one write.
+      rafQueue.shift()?.()
+      assert.equal(notifications, 1, 'flushing the coalesced frame should notify subscribers once')
+      const assistant = useAppStore.getState().items.find((item) => item.kind === 'assistant')
+      assert.ok(assistant && assistant.kind === 'assistant')
+      assert.equal(
+        assistant.blocks[0]?.type === 'text' ? assistant.blocks[0].text : '',
+        'start ' + Array.from({ length: 20 }, (_, i) => `t${i} `).join('')
+      )
+
+      // A late text_delta arriving after settle still revives the run immediately.
+      // Events are handled through the thread's own run (`bindGet`/`bindSet`),
+      // so the settle has to land on both the view's run and the thread's.
+      const settledRun = {
+        ...useAppStore.getState().run,
+        phase: 'idle' as const,
+        settled: true,
+        outcome: 'completed' as const
+      }
+      useAppStore.setState((state) => ({
+        run: settledRun,
+        threads: {
+          ...state.threads,
+          [sessionKey]: { ...state.threads[sessionKey], run: settledRun }
+        }
+      }))
+      notifications = 0
+      onEventHandler({
+        type: 'message_update',
+        sessionKey,
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'late' }
+      })
+      assert.equal(useAppStore.getState().run.settled, false, 'late activity on a settled run must revive it')
+      // The revive reopens the run as working, then the projected text delta
+      // moves it to generating, exactly as a live delta does.
+      assert.equal(useAppStore.getState().run.phase, 'generating')
+      while (rafQueue.length > 0) rafQueue.shift()?.()
+
+      // A manual compaction of a settled conversation is a reading, not work:
+      // it sets `run.compaction` and leaves the finished turn finished.
+      const idleRun = {
+        ...useAppStore.getState().run,
+        phase: 'idle' as const,
+        settled: true,
+        outcome: 'completed' as const
+      }
+      useAppStore.setState((state) => ({
+        run: idleRun,
+        threads: {
+          ...state.threads,
+          [sessionKey]: { ...state.threads[sessionKey], run: idleRun }
+        }
+      }))
+      onEventHandler({ type: 'compaction_start', sessionKey, reason: 'manual' })
+      assert.equal(useAppStore.getState().run.settled, true, 'a compaction reopened a settled run')
+      assert.equal(useAppStore.getState().run.compaction?.reason, 'manual')
+      onEventHandler({ type: 'compaction_end', sessionKey, reason: 'manual', aborted: false })
+      assert.equal(useAppStore.getState().run.settled, true, 'the end of a compaction reopened a settled run')
+      assert.equal(useAppStore.getState().run.compaction, undefined)
+      while (rafQueue.length > 0) rafQueue.shift()?.()
+    } finally {
+      unsubscribe()
+    }
+  } finally {
+    g.document = prevDoc
+    g.window = prevWin
+    g.localStorage = prevStorage
+    g.requestAnimationFrame = prevRaf
+    g.cancelAnimationFrame = prevCancelRaf
+  }
 })
 
 function read(relative: string): string {

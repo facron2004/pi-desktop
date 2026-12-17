@@ -80,8 +80,12 @@ test('core General, Memory, Appearance, and IM rows are indexed and unmounted mo
   assert.equal(searchSettings(pages, 'computer use', en).some((r) => r.page === 'general'), false)
   assert.equal(searchSettings(pages, 'browser use', en).some((r) => r.page === 'plugins' && r.match === 'Browser Use'), true)
   assert.equal(searchSettings(pages, 'in-app', en).some((r) => r.page === 'plugins' && r.match === 'Browser Use'), true)
-  assert.equal(searchSettings(pages, 'plugin', en).some((r) => r.page === 'general' && r.match === 'Plugins'), true)
-  assert.equal(searchSettings(pages, '插件', zh).some((r) => r.page === 'general' && r.match === zh('Plugins')), true)
+  // The General page no longer carries Plugins, Agent environment or Compact
+  // history rows; a search must not land on a row that is not drawn.
+  assert.equal(searchSettings(pages, 'plugin', en).some((r) => r.page === 'general' && r.match === 'Plugins'), false)
+  assert.equal(searchSettings(pages, '插件', zh).some((r) => r.page === 'general' && r.match === zh('Plugins')), false)
+  assert.equal(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.label === 'Agent environment'), false)
+  assert.equal(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.label === 'Compact locally saved chat history'), false)
   assert.equal(searchSettings(pages, 'trust', en).some((r) => r.page === 'general' && r.match === 'Trust project-local extensions and settings'), true)
   assert.equal(searchSettings(pages, '安全', zh).some((r) => r.page === 'general' && r.match === zh('Trust project-local extensions and settings')), true)
   assert.equal(searchSettings(pages, 'unverified', en).some((r) => r.page === 'memory' && r.match === 'Skip external or unverified tool context'), true)

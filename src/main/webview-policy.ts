@@ -120,3 +120,45 @@ export function hardenWebviewPreferences(preferences: Electron.WebPreferences): 
   preferences.webSecurity = true
   preferences.allowRunningInsecureContent = false
 }
+
+/**
+ * Dedicated Chromium session partition for untrusted `<webview>` browser pages.
+ * The session created from it denies every permission request, so a guest can
+ * never inherit the app renderer's own grants.
+ */
+export const BROWSER_WEBVIEW_PARTITION = 'persist:browser'
+
+/**
+ * The permissions the app's own renderer may hold; everything else —
+ * geolocation, camera, microphone, notifications, MIDI, USB — stays refused.
+ *
+ * `clipboard-sanitized-write` is how a copy reaches the OS clipboard, and
+ * `clipboard-read` is how the terminal's paste reads it: `readText()` asks
+ * Chromium for that permission, and without it the paste chord and the
+ * right-click menu answered "The clipboard is not available" on the platforms
+ * that ask. The browser partition still denies both, so a page in the Browser
+ * panel can never see what the reader copied.
+ */
+export function mainPermissionAllowed(permission: string): boolean {
+  return (
+    permission === 'clipboard-read' ||
+    permission === 'clipboard-sanitized-write' ||
+    permission === 'fullscreen'
+  )
+}
+
+/**
+ * The policy for every `<webview>` attach: drop the preferences the tag asked
+ * for that would make it privileged, and force the guest into the browser
+ * partition. Both entries are rewritten because Chromium reads the tag's
+ * `partition` attribute as well as the preferences, so a page that names its
+ * own partition cannot keep the app session's permissions.
+ */
+export function applyWebviewAttachPolicy(
+  webPreferences: Electron.WebPreferences,
+  params: Record<string, string>
+): void {
+  hardenWebviewPreferences(webPreferences)
+  webPreferences.partition = BROWSER_WEBVIEW_PARTITION
+  params.partition = BROWSER_WEBVIEW_PARTITION
+}

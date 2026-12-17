@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, webContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell, webContents } from 'electron'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { readdir, rm, unlink } from 'node:fs/promises'
@@ -53,13 +53,15 @@ import {
 } from './window-state'
 import { isTrustedRendererNavigation, resolveRendererEntry } from './navigation-policy'
 import {
+  applyWebviewAttachPolicy,
+  BROWSER_WEBVIEW_PARTITION,
   browserGuestShortcut,
   browserHistoryCommand,
   browserMouseDirection,
   claimBrowserHistoryNav,
   denyWebviewPopups,
-  hardenWebviewPreferences,
   isAllowedWebviewUrl,
+  mainPermissionAllowed,
   type BrowserHistoryDirection
 } from './webview-policy'
 import { isolateUserDataEnvironment } from './user-data'
@@ -189,6 +191,31 @@ function logRendererCrash(reason: string, exitCode: number): void {
 /** Last time a webview walked history, so a side button's two events count once. */
 const browserHistoryNavAt = new Map<number, number>()
 
+function installSessionPermissionPolicies(): void {
+  // The guest partition denies everything: a page in the Browser panel never
+  // gets a location, a camera or the reader's clipboard, whatever a tool opened
+  // it for.
+  const browserSession = session.fromPartition(BROWSER_WEBVIEW_PARTITION)
+  browserSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false)
+  })
+  browserSession.setPermissionCheckHandler(() => false)
+
+  // The app session answers only for the main renderer, and only for the
+  // permissions `mainPermissionAllowed` names — the terminal's copy and paste,
+  // and going fullscreen. Sensitive permissions are refused by default.
+  session.defaultSession.setPermissionRequestHandler((requestContents, permission, callback) => {
+    const isMainRenderer = !requestContents.isDestroyed() && requestContents.getType() !== 'webview'
+    callback(isMainRenderer && mainPermissionAllowed(permission))
+  })
+  session.defaultSession.setPermissionCheckHandler((requestContents, permission) => {
+    const isMainRenderer = Boolean(
+      requestContents && !requestContents.isDestroyed() && requestContents.getType() !== 'webview'
+    )
+    return isMainRenderer && mainPermissionAllowed(permission)
+  })
+}
+
 function browserMousePreload(): string | undefined {
   const file = path.join(app.getAppPath(), 'out', 'preload', 'browserMouse.js')
   return existsSync(file) ? file : undefined
@@ -223,17 +250,21 @@ function attachBrowserHistoryKeys(window: BrowserWindow): void {
 
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', (event, webPreferences, params) => {
-    hardenWebviewPreferences(webPreferences)
-    // Drop anything the tag asked to preload, then install the one script
-    // that reports mouse back/forward. The page cannot see it. A build that
-    // has not emitted the script yet still opens the page; only the side
-    // buttons wait for it.
+    // Drop privileged preferences and keep the guest in the browser partition,
+    // whatever the tag or page asked for.
+    applyWebviewAttachPolicy(webPreferences, params)
+    // Install the one script that reports mouse back/forward. The page cannot
+    // see it. A build that has not emitted the script yet still opens the page;
+    // only the side buttons wait for it.
     const mousePreload = browserMousePreload()
     if (mousePreload) webPreferences.preload = mousePreload
     if (!isAllowedWebviewUrl(params.src)) event.preventDefault()
   })
 
   if (contents.getType() !== 'webview') return
+  contents.once('destroyed', () => {
+    browserHistoryNavAt.delete(contents.id)
+  })
   // A browser page is untrusted. Keep window.open from creating a separate
   // BrowserWindow that would not inherit this guest's navigation guards.
   denyWebviewPopups(contents)
@@ -273,13 +304,13 @@ function startupTheme(): 'light' | 'dark' {
     : preference
 }
 
-function disposeRemoteAccess(): void {
-  const dispose = () => {
-    const pending = remoteAccess?.dispose()
-    if (pending) void pending.catch(() => {})
+async function disposeRemoteAccessAsync(): Promise<void> {
+  try {
+    if (remoteInitialization) await remoteInitialization.catch(() => {})
+    await remoteAccess?.dispose()
+  } catch (error) {
+    console.error('[pi-desktop] remote access shutdown failed:', error)
   }
-  if (remoteInitialization) void remoteInitialization.then(dispose).catch(() => {})
-  else dispose()
 }
 
 function createWindow(): BrowserWindow {
@@ -567,7 +598,11 @@ function createWindow(): BrowserWindow {
   }
 
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url).catch((error: unknown) => {
+        console.error('[pi-desktop] failed to open external URL:', error)
+      })
+    }
     return { action: 'deny' }
   })
 
@@ -702,7 +737,11 @@ function applyApplicationMenu(): void {
     isPackaged: app.isPackaged,
     onAction: (action) => deliverToMainWindow('app:menu-action', action, { reveal: true }),
     openExternal: (url) => {
-      if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+      if (/^https?:\/\//i.test(url)) {
+        void shell.openExternal(url).catch((error: unknown) => {
+          console.error('[pi-desktop] failed to open external URL:', error)
+        })
+      }
     }
   })
 }
@@ -765,6 +804,7 @@ async function start(): Promise<void> {
   // shortcuts carry one; claiming it here is what labels a notification
   // "Pi Desktop" instead of Electron's default "electron.app.Pi Desktop".
   registerNotificationIdentity()
+  installSessionPermissionPolicies()
   void cleanupOrphanedScratchFiles()
   // The private data folder is restricted before anything is read from it.
   // A folder that cannot be restricted is a folder this app must not use.
@@ -1032,25 +1072,6 @@ if (primaryInstance) {
   })
 }
 
-app.on('before-quit', () => {
-  // Set before any window closes, so the close handler does not hide a quit.
-  noteQuitting()
-  // The shared session-timing store holds the union of every renderer
-  // origin's samples; write the debounced tail before the process goes away.
-  flushSessionTimingStoreSync()
-  windowDelivery.clear()
-  disposeRemoteAccess()
-  memoryService?.dispose()
-  autoTitleService?.dispose()
-  scheduledTaskService?.stopScheduling()
-  sideChatBindings?.dispose()
-  mainMirror?.dispose()
-  browserUseService?.dispose()
-  void browserBridge?.dispose().catch(() => {})
-  void sideChatBridge?.dispose().catch(() => {})
-  void imChannelService?.dispose().catch(() => {})
-})
-
 app.on('window-all-closed', () => {
   // The keep-alive flag is a development aid for the window-close test.
   if (!isMac && process.env.PI_DESKTOP_KEEP_ALIVE !== '1') app.quit()
@@ -1059,10 +1080,48 @@ app.on('window-all-closed', () => {
 let shutdownComplete = false
 let shuttingDown = false
 app.on('before-quit', (event) => {
-  if (shutdownComplete || (!supervisor && !terminalManager)) return
+  // Set before any window closes, so the close handler does not hide a quit.
+  noteQuitting()
+  // The shared session-timing store holds the union of every renderer
+  // origin's samples; write the debounced tail before the process goes away.
+  flushSessionTimingStoreSync()
+  if (shutdownComplete) return
+
+  const hasAsyncShutdown = Boolean(
+    supervisor ||
+    terminalManager ||
+    remoteAccess ||
+    remoteInitialization ||
+    imChannelService ||
+    browserBridge ||
+    sideChatBridge ||
+    browserUseService ||
+    scheduledTaskService
+  )
+  if (!hasAsyncShutdown) {
+    if (!shuttingDown) {
+      shuttingDown = true
+      windowDelivery.clear()
+      memoryService?.dispose()
+      autoTitleService?.dispose()
+      sideChatBindings?.dispose()
+      mainMirror?.dispose()
+    }
+    shutdownComplete = true
+    return
+  }
+
   event.preventDefault()
   if (shuttingDown) return
   shuttingDown = true
+
+  windowDelivery.clear()
+  memoryService?.dispose()
+  autoTitleService?.dispose()
+  scheduledTaskService?.stopScheduling()
+  sideChatBindings?.dispose()
+  mainMirror?.dispose()
+  browserUseService?.dispose()
 
   // Leave time for active Pi runs and subagents to process cancellation before
   // the process-tree kill fallback.
@@ -1075,7 +1134,15 @@ app.on('before-quit', (event) => {
   }, 20_000)
   watchdog.unref()
 
-  void Promise.allSettled([supervisor?.stop(), terminalManager?.disposeAll()]).then(results => {
+  void Promise.allSettled([
+    supervisor?.stop(),
+    terminalManager?.disposeAll(),
+    disposeRemoteAccessAsync(),
+    imChannelService?.dispose(),
+    browserBridge?.dispose(),
+    sideChatBridge?.dispose(),
+    browserUseService?.stop()
+  ]).then((results) => {
     for (const result of results) {
       if (result.status === 'rejected') console.error('[pi-desktop] shutdown failed:', result.reason)
     }

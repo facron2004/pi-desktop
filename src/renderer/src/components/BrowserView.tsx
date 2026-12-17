@@ -522,6 +522,7 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
             key={`browser-${requestSeq}`}
             ref={viewRef as never}
             src={activeSrc}
+            partition="persist:browser"
           />
         ) : null}
       </div>

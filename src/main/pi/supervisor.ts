@@ -35,6 +35,8 @@ export class SessionFileLockError extends Error {}
 
 /** How long an idle hot session keeps its process. Viewing it does not reset this. */
 const WARM_MS = 10 * 60 * 1000
+/** Grace after Pi's own dialog timeout before the approval stops holding its session. */
+const DIALOG_TIMEOUT_GRACE_MS = 300
 export const MAX_IDLE_RUNTIMES = 4
 const CWD_QUEUE_POLL_MIN_MS = 50
 const CWD_QUEUE_POLL_MAX_MS = 500
@@ -175,6 +177,10 @@ export class SessionSupervisor extends EventEmitter {
   private queuedJobCount = 0
   private queuedPayloadBytes = 0
   private readonly approvals = new Set<string>()
+  /** Blocking dialog ids still open per process, so one timed-out card does not answer for another. */
+  private readonly pendingDialogs = new WeakMap<ManagedSessionRuntime, Set<string>>()
+  /** Pi resolves a `timeout`-carrying dialog itself; these are its deadlines, mirrored here. */
+  private readonly dialogDeadlines = new WeakMap<ManagedSessionRuntime, Map<string, ReturnType<typeof setTimeout>>>()
   private readonly warmTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private queueDrainTimer?: ReturnType<typeof setTimeout>
   /** A drain pass is running; another one must not interleave with it. */
@@ -601,6 +607,7 @@ export class SessionSupervisor extends EventEmitter {
     if (command === 'abort' || command === 'abort_retry') {
       this.dropQueued(id)
       this.approvals.delete(id)
+      this.clearPendingDialogs(runtime)
     }
     if (command === 'abort_bash') this.dropQueued(id, 'bash')
     const writeCwd = writing ? this.cwdOf(id) : undefined
@@ -743,6 +750,7 @@ export class SessionSupervisor extends EventEmitter {
         this.touchRuntime(activity)
       }
       runtime.respondUi(id, response)
+      this.dropPendingDialog(runtime, id)
       const stillPending = runtime.hasAnyPendingUi
         ? runtime.hasAnyPendingUi()
         : Boolean(runtime.hasPendingUi?.(id))
@@ -759,8 +767,12 @@ export class SessionSupervisor extends EventEmitter {
     return false
   }
 
-  renameIfUnnamed(file: string, name: string): Promise<boolean> {
-    return this.rename(file, name, undefined, true)
+  renameIfUnnamed(
+    file: string,
+    name: string,
+    options?: { allowRunning?: boolean }
+  ): Promise<boolean> {
+    return this.rename(file, name, undefined, true, options)
   }
 
   async rename(
@@ -768,7 +780,7 @@ export class SessionSupervisor extends EventEmitter {
     name: string,
     handle?: FileHandle,
     onlyIfUnnamed = false,
-    options?: { hotOnly?: boolean }
+    options?: { hotOnly?: boolean; allowRunning?: boolean }
   ): Promise<boolean> {
     const resolveTargetId = (): string => {
       const fileOwner = this.fileOwners.get(canonicalSessionFile(file))
@@ -797,16 +809,23 @@ export class SessionSupervisor extends EventEmitter {
     let renamed: boolean
     if (runtime?.isRunning && activity && !activity.stopping) {
       if (onlyIfUnnamed) {
-        if (activity.running || activity.writes > 0 || activity.changingSession) return false
+        // A prompt-time title is written while its answer is streaming: the
+        // run owning the file is not a reason to refuse a `set_session_name`,
+        // which is the same door a manual rename uses mid-run. Everything
+        // that protects a name the reader chose still applies.
+        const allowRunning = options?.allowRunning === true
+        if (!allowRunning && (activity.running || activity.writes > 0)) return false
+        if (activity.changingSession) return false
         const nameWrites = activity.nameWrites
         const state = await runtime.request<PiState>('get_state', {}, 10_000, { sourceAction: 'auto-title' })
         // Pi can answer with a snapshot taken just before a manual rename.
         // Recheck locally before sending, with no await between check and send.
         if (
           !state?.sessionFile || canonicalSessionFile(state.sessionFile) !== canonicalSessionFile(file) ||
-          state.sessionName || state.isStreaming || state.isCompacting ||
+          state.sessionName || state.isCompacting || (!allowRunning && state.isStreaming) ||
           this.ownerOf(runtime) !== id || activity.stopping || activity.changingSession ||
-          activity.running || activity.writes > 0 || activity.nameWrites !== nameWrites
+          (!allowRunning && (activity.running || activity.writes > 0)) ||
+          activity.nameWrites !== nameWrites
         ) return false
       }
       // Pi can already be writing the new session before the supervisor
@@ -869,6 +888,9 @@ export class SessionSupervisor extends EventEmitter {
     this.clearWarm(id)
     this.dropQueued(id)
     if (!runtime) {
+      // A runtime that already failed to start has no map entry left for a
+      // dialog deadline to resolve, so nothing else releases its approval.
+      this.approvals.delete(id)
       const pending = this.starting.get(id)
       if (pending) {
         this.cancelledStarts.add(id)
@@ -919,6 +941,7 @@ export class SessionSupervisor extends EventEmitter {
         this.clearWarm(owner)
         this.dropQueued(owner)
         this.approvals.delete(owner)
+        this.clearPendingDialogs(runtime)
         // Keep the stopping runtime discoverable until its session-file lock
         // is released. Use its current owner because an in-flight state read
         // may have rebound it while shutdown was waiting for Pi to exit.
@@ -1049,6 +1072,14 @@ export class SessionSupervisor extends EventEmitter {
     }
     if (this.activity.get(runtime)?.stopping || this.runtimes.get(id) !== runtime) return { ok: false }
     if (!started.ok) {
+      // A dialog asked during startup (an extension's `session_start`
+      // question) belongs to the runtime that just failed. Once its map entry
+      // is gone the deadline can no longer resolve an owner, so a timed one
+      // would strand `approvals` for the rest of the app's life. Take the
+      // owner before the deletion: a bind may have moved it to another key.
+      const owner = this.ownerOf(runtime) ?? id
+      this.approvals.delete(owner)
+      this.clearPendingDialogs(runtime)
       await runtime.stop()
       this.runtimes.delete(id)
       this.unlinkSide(id)
@@ -1065,6 +1096,12 @@ export class SessionSupervisor extends EventEmitter {
       if (file && file !== id && options.prewarm !== true) await this.bindFile(id, file, true)
       else if (file) this.fileOwners.set(canonicalSessionFile(file), id)
     } catch (error) {
+      // Same strand as a failed start: the bind may already have moved the
+      // approval (and the map entry) to the announced session file, so the
+      // owner is read before the runtime is retired.
+      const owner = this.ownerOf(runtime) ?? id
+      this.approvals.delete(owner)
+      this.clearPendingDialogs(runtime)
       await runtime.stop()
       if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
       this.unlinkSide(id)
@@ -1101,6 +1138,7 @@ export class SessionSupervisor extends EventEmitter {
         activity.running = false
         activity.finalizing = true
         this.approvals.delete(ownerId)
+        this.clearPendingDialogs(runtime)
         if (crashed) {
           this.emit('event', {
             ownerId,
@@ -1124,17 +1162,68 @@ export class SessionSupervisor extends EventEmitter {
     return key && this.runtimes.get(key) === runtime ? key : undefined
   }
 
+  /**
+   * Track a blocking dialog so its deadline can release the conversation.
+   *
+   * A `timeout`-carrying request is answered by Pi itself, without a cancel
+   * record. Keeping the id would leave `waitingForInput` true for the rest of
+   * the process's life and stop the warm timer from ever retiring it.
+   */
+  private trackPendingDialog(runtime: ManagedSessionRuntime, request: { id?: string; timeout?: number }): void {
+    if (!request.id) return
+    const id = request.id
+    const pending = this.pendingDialogs.get(runtime) ?? new Set<string>()
+    this.pendingDialogs.set(runtime, pending)
+    pending.add(id)
+    const timeout = request.timeout
+    if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0) return
+    const deadlines = this.dialogDeadlines.get(runtime) ?? new Map<string, ReturnType<typeof setTimeout>>()
+    this.dialogDeadlines.set(runtime, deadlines)
+    if (deadlines.has(id)) return
+    const timer = setTimeout(() => {
+      deadlines.delete(id)
+      pending.delete(id)
+      if (pending.size > 0) return
+      const owner = this.ownerOf(runtime)
+      if (!owner) return
+      this.approvals.delete(owner)
+      // Pi may have finished the run while the dialog ran out: an idle process
+      // gets the retirement timer again now that nothing is waiting on it.
+      if (this.isRuntimeIdle(owner, runtime) && !this.warmTimers.has(owner)) this.scheduleWarm(owner)
+    }, timeout + DIALOG_TIMEOUT_GRACE_MS)
+    timer.unref?.()
+    deadlines.set(id, timer)
+  }
+
+  private dropPendingDialog(runtime: ManagedSessionRuntime, id: string): void {
+    this.pendingDialogs.get(runtime)?.delete(id)
+    const deadlines = this.dialogDeadlines.get(runtime)
+    const timer = deadlines?.get(id)
+    if (!timer) return
+    clearTimeout(timer)
+    deadlines?.delete(id)
+  }
+
+  private clearPendingDialogs(runtime: ManagedSessionRuntime): void {
+    this.pendingDialogs.delete(runtime)
+    const deadlines = this.dialogDeadlines.get(runtime)
+    if (!deadlines) return
+    for (const timer of deadlines.values()) clearTimeout(timer)
+    this.dialogDeadlines.delete(runtime)
+  }
+
   private note(ownerId: string, runtime: ManagedSessionRuntime, event: PiEvent): void {
     const activity = this.activity.get(runtime)!
     if (event.type === 'tool_execution_start' && isExternalToolName(event.toolName)) {
       activity.externalContext = true
     }
     if (event.type === 'extension_ui_request') {
-      const req = event as unknown as { method?: string; sessionKey?: string }
+      const req = event as unknown as { method?: string; sessionKey?: string; id?: string; timeout?: number }
       if (!req.sessionKey) req.sessionKey = ownerId
       const method = req.method
       if (method === 'select' || method === 'confirm' || method === 'input' || method === 'editor') {
         this.approvals.add(ownerId)
+        this.trackPendingDialog(runtime, req)
       }
     }
     if (event.type === 'agent_settled') {
@@ -1142,6 +1231,7 @@ export class SessionSupervisor extends EventEmitter {
       activity.settlements += 1
       this.touchRuntime(activity)
       this.approvals.delete(ownerId)
+      this.clearPendingDialogs(runtime)
       this.releaseFromEvent(ownerId)
       this.scheduleWarm(ownerId)
     } else if (event.type === 'agent_start') {

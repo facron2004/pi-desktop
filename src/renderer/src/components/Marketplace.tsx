@@ -46,6 +46,8 @@ import '../styles/marketplace.css'
 const INSTALLED_STORAGE_KEY = 'pi-desktop.marketplace.installed'
 
 /**
+
+/**
  * The create control is a menu, not a single button: a local plugin, an npm
  * package and a cloned repository are three different doors, and the dialog
  * opens on the one the user picked.
@@ -1332,11 +1334,18 @@ export function Marketplace() {
 
   const openPackageFolder = useCallback(
     (entry: MarketplaceEntry) => {
-      void window.pi.shell
-        .openPath(entry.install)
-        .then((failure) => {
-          if (!failure) return
-          showToast('error', t('Could not open the package folder'), failure)
+      // The id is resolved back to the folder the scan produced, so the page
+      // never hands a path to the OS. The call opens a directory, which
+      // `shell:openPath` deliberately refuses.
+      const openFolder = window.pi?.marketplace?.openPackageFolder
+      if (typeof openFolder !== 'function') {
+        showToast('error', t('Could not open the package folder'))
+        return
+      }
+      void openFolder(entry.id)
+        .then((result) => {
+          if (result.ok) return
+          showToast('error', t('Could not open the package folder'), result.output)
         })
         .catch((error: unknown) => {
           showToast('error', t('Could not open the package folder'), errorText(error))

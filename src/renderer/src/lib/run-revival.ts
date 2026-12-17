@@ -11,7 +11,7 @@ import type { RunState } from '../store/useAppStore'
  * Any of these events arriving *after* a settle is that work speaking for
  * itself, and it outranks the stale notification.
  */
-export type LiveRunActivity = 'message' | 'tool' | 'compaction'
+export type LiveRunActivity = 'message' | 'tool'
 
 function assistantRoleOf(event: PiEvent): string | undefined {
   return (event as { message?: { role?: string } }).message?.role
@@ -32,8 +32,10 @@ export function liveRunActivityOf(event: PiEvent): LiveRunActivity | null {
     case 'tool_execution_update':
     case 'tool_execution_end':
       return 'tool'
-    case 'compaction_start':
-      return 'compaction'
+    // A manual compaction is bookkeeping inside a conversation that is not
+    // answering anything: it carries `run.compaction` for the reading, but it is
+    // not model or tool work, so it must not reopen a settled run. A compaction
+    // Pi starts on its own happens inside a live run, which is already open.
     default:
       return null
   }

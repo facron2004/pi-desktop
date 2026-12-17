@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type {
   ScheduledTask,
@@ -66,6 +66,10 @@ interface RunSlotLease {
 
 const TIMER_SLICE_MS = 60_000
 const CROSS_PROCESS_POLL_MS = 2_000
+/** When no tasks, runs, or pending writes exist, back off idle disk polling. */
+const IDLE_CROSS_PROCESS_POLL_MS = 30_000
+const DATA_LOCK_MUTATION_RETRIES = 5
+const dataLockWait = new Int32Array(new SharedArrayBuffer(4))
 const SHUTDOWN_RESULT_FLUSH_MS = 2_000
 /**
  * How long a task waits after an automatic launch failed before it is attempted
@@ -186,6 +190,27 @@ function processLiveness(pid: number): 'alive' | 'dead' | 'unknown' {
     if (code === 'EPERM') return 'alive'
     return 'unknown'
   }
+}
+
+/**
+ * Whether every process an owner record names is provably gone.
+ *
+ * A record names the window that launched the run (`ownerPid`) and, once Pi
+ * has started, the Pi process too (`piPid`). Either one still holds the lease:
+ * a Pi process that outlived its window is still the agent doing the work, and
+ * a live window whose Pi has exited is still saving that run's outcome, so
+ * reclaiming its lease would drop a completed result. An unreadable pid is not
+ * proof either — only `dead` for every recorded process is.
+ */
+function runOwnerProcessesGone(owner: TaskRunOwner): boolean {
+  let recorded = 0
+  for (const pid of [owner.ownerPid, owner.piPid]) {
+    if (pid === undefined) continue
+    recorded += 1
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false
+    if (processLiveness(pid) !== 'dead') return false
+  }
+  return recorded > 0
 }
 
 function isStoredTask(value: unknown): value is ScheduledTask {
@@ -323,6 +348,7 @@ export class ScheduledTaskService extends EventEmitter {
   private schedulingStopped = false
   private waitingForRunSlot = false
   private refreshTimer: ReturnType<typeof setTimeout> | undefined
+  private refreshIdleMode = false
   private readonly pendingRunResults = new Map<string, PendingRunResult>()
   private tasksAfterFailedLaunch: ScheduledTask[] | undefined
 
@@ -446,7 +472,7 @@ export class ScheduledTaskService extends EventEmitter {
    */
   async stopRun(id: string): Promise<boolean> {
     const active = this.activeTasks.get(id)
-    if (!active) return false
+    if (!active) return this.stopUnclaimedRun(id)
     if (active.waitingToResume) {
       // The dispatch check will discard the queued prompt once the folder opens.
       this.finish(active, 'aborted')
@@ -680,9 +706,21 @@ export class ScheduledTaskService extends EventEmitter {
     }
   }
 
-  private withDataLock<T>(action: () => T): T {
+  private withDataLock<T>(action: () => T, retries = 0): T {
     mkdirSync(path.dirname(this.file), { recursive: true })
-    const release = properLockfile.lockSync(this.file, { realpath: false, retries: 0 })
+    let release!: () => void
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        release = properLockfile.lockSync(this.file, { realpath: false, retries: 0 })
+        break
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : undefined
+        if (code !== 'ELOCKED' || attempt >= retries) throw error
+        Atomics.wait(dataLockWait, 0, 0, Math.min(80, 10 * (1 << attempt)))
+      }
+    }
     try {
       return action()
     } finally {
@@ -695,7 +733,7 @@ export class ScheduledTaskService extends EventEmitter {
       const next = update(this.readForMutation())
       this.write(next)
       this.tasks = next
-    })
+    }, DATA_LOCK_MUTATION_RETRIES)
     this.publish()
   }
 
@@ -723,8 +761,24 @@ export class ScheduledTaskService extends EventEmitter {
     return changed
   }
 
+  private isIdleForRefresh(): boolean {
+    return (
+      this.tasks.length === 0 &&
+      this.pendingRunResults.size === 0 &&
+      this.activeTasks.size === 0 &&
+      !this.waitingForRunSlot
+    )
+  }
+
   private scheduleRefresh(): void {
     if (this.schedulingStopped) return
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer)
+      this.refreshTimer = undefined
+    }
+    const idle = this.isIdleForRefresh()
+    this.refreshIdleMode = idle
+    const delayMs = idle ? IDLE_CROSS_PROCESS_POLL_MS : CROSS_PROCESS_POLL_MS
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined
       const resultsChanged = this.flushPendingRunResults()
@@ -734,7 +788,7 @@ export class ScheduledTaskService extends EventEmitter {
       this.waitingForRunSlot = false
       this.scheduleNext()
       this.scheduleRefresh()
-    }, CROSS_PROCESS_POLL_MS)
+    }, delayMs)
     this.refreshTimer.unref?.()
   }
 
@@ -894,6 +948,123 @@ export class ScheduledTaskService extends EventEmitter {
     }
   }
 
+  /**
+   * Stop a `running` record this process does not hold in `activeTasks`.
+   *
+   * The record outlives the process that wrote it when that window crashes, so
+   * the pane's Stop used to answer "nothing to stop" while its row still read
+   * Running. A lease whose every recorded process is gone is reclaimed the way
+   * startup recovery clears one — the stale lease is released first, then the
+   * record becomes a failure with the same reason. A lease with any live
+   * recorded process belongs to another window — its app window may outlive
+   * its Pi while it saves the run's result — so the refusal is thrown for the
+   * pane to show.
+   */
+  private stopUnclaimedRun(id: string): boolean {
+    // A finished run whose outcome is still being saved has no process left to
+    // stop; flushing it is the result a stop would be asking for.
+    if (this.pendingRunResults.has(id)) {
+      this.flushPendingRunResults()
+      this.emit('changed', this.cloneTasks(this.tasks))
+      // Flushing releases the run lock, so a due task may now be launchable.
+      this.scheduleNext()
+      return true
+    }
+    this.refreshFromDisk()
+    const task = this.tasks.find((entry) => entry.id === id)
+    if (!task) throw new Error('Scheduled task not found.')
+    // A task with no run recorded has nothing to stop; this is the one case
+    // where the false answer still describes the truth.
+    if (task.lastStatus !== 'running') return false
+    const lockFile = this.taskRunLockFile(id)
+    const ownerFile = this.taskRunOwnerFile(id)
+    const lease = this.inspectTaskRunLease(lockFile, ownerFile)
+    if (lease.held) throw new Error('Another window is running this task.')
+    this.releaseTaskRunLease(lockFile, ownerFile, lease.owner)
+    if (!this.recoverInterruptedRuns()) {
+      // Another window may have taken the lease between the release and the
+      // clear; whatever it publishes is the truth now.
+      if (this.hasTaskRunLock(id)) throw new Error('Another window is running this task.')
+      return true
+    }
+    this.emit('changed', this.cloneTasks(this.tasks))
+    // The lease may have been all that kept a due task from launching.
+    this.scheduleNext()
+    return true
+  }
+
+  /**
+   * Whether a `running` record's lease still stands for a process.
+   *
+   * A readable owner record answers for itself: it holds while any process it
+   * names is still around — the launching window (it may be saving the run's
+   * result) or Pi itself (it may have outlived a crashed window). Only a record
+   * whose every process is gone proves the lease is abandoned. Without one, the
+   * lock directory is all that is left — a fresh directory can be another
+   * window between taking the lock and recording its process, so only a missing
+   * or expired lock proves the lease is gone.
+   */
+  private inspectTaskRunLease(
+    lockFile: string,
+    ownerFile: string
+  ): { held: boolean; owner?: TaskRunOwner } {
+    const owner = this.readRunLockOwner(ownerFile)
+    if (owner) return { held: !runOwnerProcessesGone(owner), owner }
+    try {
+      return {
+        held: properLockfile.checkSync(lockFile, { realpath: false, stale: TASK_LOCK_STALE_MS })
+      }
+    } catch {
+      return { held: true }
+    }
+  }
+
+  /**
+   * Remove a lease whose every recorded process is gone.
+   *
+   * The owner record is re-checked first: a peer that reclaimed the same stale
+   * lock in the meantime has written its own record, and that lease is not
+   * ours to remove. A fresh lock is refused as well, even when the record still
+   * names only dead processes — a peer can take the lock between the inspection
+   * and this removal and has not published its record yet, and deleting the
+   * lock it just took would let a third window start a second run.
+   */
+  private releaseTaskRunLease(
+    lockFile: string,
+    ownerFile: string,
+    owner: TaskRunOwner | undefined
+  ): void {
+    if (owner) {
+      const current = this.readRunLockOwner(ownerFile)
+      if (!current || current.token !== owner.token) return
+      if (!runOwnerProcessesGone(current)) return
+    }
+    try {
+      // A peer that just acquired the lock is the one holding it now.
+      if (properLockfile.checkSync(lockFile, { realpath: false, stale: TASK_LOCK_STALE_MS })) return
+    } catch {
+      return
+    }
+    if (owner) this.removeRunLockOwner(ownerFile, owner.token)
+    try {
+      // proper-lockfile appends `.lock` to the lease path it creates.
+      rmdirSync(`${lockFile}.lock`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        console.error('[pi-desktop] could not remove a stale scheduled task lease:', error)
+      }
+    }
+  }
+
+  private readRunLockOwner(file: string): TaskRunOwner | undefined {
+    try {
+      const owner = JSON.parse(readFileSync(file, 'utf8')) as TaskRunOwner
+      return owner && typeof owner.token === 'string' ? owner : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   private skipOverlappedOccurrences(): void {
     const now = Date.now()
     // A peer takes the lease before recording the run. Advancing a due task
@@ -929,6 +1100,11 @@ export class ScheduledTaskService extends EventEmitter {
   private publish(): void {
     this.emit('changed', this.cloneTasks(this.tasks))
     this.scheduleNext()
+    // Re-arm the cross-process refresh immediately when transitioning out of
+    // idle backoff so new tasks or pending results use the active poll interval.
+    if (this.refreshIdleMode && !this.isIdleForRefresh()) {
+      this.scheduleRefresh()
+    }
   }
 
   private cloneTasks(tasks: ScheduledTask[]): ScheduledTask[] {
@@ -1091,7 +1267,7 @@ export class ScheduledTaskService extends EventEmitter {
           : entry)
         this.write(next)
         this.tasks = next
-      })
+      }, DATA_LOCK_MUTATION_RETRIES)
     } catch (error) {
       releaseRunLock()
       releaseRunSlot()

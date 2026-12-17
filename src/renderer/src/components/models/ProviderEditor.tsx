@@ -1,9 +1,14 @@
-import { useEffect, useState } from 'react'
-import { Check, Eye, EyeOff, LoaderCircle, Wifi } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Check, ChevronRight, Eye, EyeOff, LoaderCircle, Wifi } from 'lucide-react'
 import type { ProviderApi } from '@shared/providers'
 import type { useProviders } from '../../hooks/useProviders'
 import { useT } from '../../lib/i18n'
+import { presetKey, presetOptions, sameBaseUrl } from '../../lib/provider-presets'
+import { SettingsSelect } from '../settings/SettingsShared'
 import { ModelList } from './ModelList'
+
+/** A new provider starts on one of two doors; an existing one is always the full form. */
+type SetupMode = 'preset' | 'custom'
 
 /**
  * The selected provider's form, shown beside the provider list. It has no
@@ -14,50 +19,127 @@ export function ProviderEditor({ controller, onCancel }: {
   controller: ReturnType<typeof useProviders>
   onCancel: () => void
 }) {
-  const { draft, busy, probe, error, change, patchModel, toggleModel, makeDefault, addModel, removeModel, fetchModels, test, save } = controller
+  const { draft, busy, probe, error, change, applyPreset, clearPreset, patchModel, toggleModel, makeDefault, addModel, removeModel, fetchModels, test, save } = controller
   const t = useT()
   const [showKey, setShowKey] = useState(false)
+  const [mode, setMode] = useState<SetupMode>('preset')
+  const keyInput = useRef<HTMLInputElement>(null)
   // A revealed key must not stay visible after the editor moves to another provider.
   useEffect(() => {
     setShowKey(false)
+    setMode('preset')
   }, [draft?.id])
   if (!draft) return null
   const disabled = Boolean(busy)
   const locked = disabled || Boolean(draft.external)
   const canConnect = Boolean(draft.baseUrl && (draft.apiKey.trim() || draft.hasApiKey)) && !draft.external
-  const canSave = draft.external
+  const presets = controller.presets
+  const presetRows = presetOptions(presets)
+  const selectedPreset = presets.find(preset => preset.api === draft.api && sameBaseUrl(preset.baseUrl, draft.baseUrl))
+  const presetMode = !draft.id && presets.length > 0 && mode === 'preset'
+  // In preset mode the name, format and address belong to the preset; until one
+  // is chosen there is nothing to connect to, so only the picker is on screen.
+  const connected = !presetMode || Boolean(selectedPreset)
+  const pickPreset = (value: string) => {
+    const preset = presetRows.find(row => row.key === value)?.preset
+    if (!preset) return
+    void applyPreset(preset)
+    // The key is the only thing left to type, so the field it goes in takes the
+    // keyboard once the preset has filled the rest.
+    requestAnimationFrame(() => keyInput.current?.focus())
+  }
+  const canSave = (draft.external
     ? Boolean(draft.selectedModel.trim())
-    : draft.models.some(model => model.enabled !== false && model.id.trim())
+    : draft.models.some(model => model.enabled !== false && model.id.trim())) && connected
+  // A preset's models are already chosen; the footer only has to say when they
+  // take effect. The form has more to explain when the reader built it by hand.
+  const footerHint = presetMode
+    ? 'After saving, new conversations can choose these models.'
+    : 'Saves the provider. Only enabled models appear in the picker, and the default model is used for new conversations.'
+  const defaultModel = draft.models.find(model => model.id === draft.selectedModel)
+  const defaultModelName = defaultModel?.name?.trim() || defaultModel?.id
+  const modelList = (
+    <ModelList
+      models={draft.models}
+      selectedId={draft.selectedModel}
+      external={Boolean(draft.external)}
+      locked={locked}
+      busy={disabled}
+      fetching={busy === 'models'}
+      canFetch={canConnect}
+      headless={presetMode}
+      onFetch={fetchModels}
+      onAdd={addModel}
+      onToggle={toggleModel}
+      onMakeDefault={makeDefault}
+      onRemove={removeModel}
+      onPatch={patchModel}
+    />
+  )
   return (
     <form className="provider-editor" onSubmit={event => { event.preventDefault(); save() }}>
       <div className="provider-editor__body">
         {draft.external ? <p className="provider-notice">{t('This provider uses Pi-managed authentication. Choose a model here, or add an API-key provider for another endpoint.')}</p> : null}
-        <section className="provider-connection" aria-label={t('Provider connection')}>
-          <div className="provider-section-head"><h4>{t('Provider connection')}</h4></div>
-          <div className="provider-form-grid">
-            <label className="field"><span className="field__label">{t('Provider name')}</span>
-              <input className="input" required value={draft.name} disabled={locked} placeholder={t('e.g. My API provider')}
-                onChange={event => change({ name: event.target.value })} />
-            </label>
-            <label className="field"><span className="field__label">{t('API format')}</span>
-              <select className="input settings-select" value={draft.api} disabled={locked}
-                onChange={event => change({ api: event.target.value as ProviderApi })}>
-                <option value="openai-completions">OpenAI Chat Completions</option>
-                <option value="openai-responses">OpenAI Responses</option>
-                <option value="anthropic-messages">Anthropic Messages</option>
-                <option value="google-generative-ai">Google Gemini</option>
-                {draft.external && !['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(draft.api) ? <option value={draft.api}>{draft.api}</option> : null}
-              </select>
-            </label>
+        {!draft.id && presets.length ? (
+          <div className="provider-setup">
+            <div className="segmented provider-setup__tabs" role="group" aria-label={t('Provider setup')}>
+              <button type="button" data-active={mode === 'preset'} aria-pressed={mode === 'preset'} disabled={disabled}
+                onClick={() => setMode('preset')}>{t('Model provider')}</button>
+              <button type="button" data-active={mode === 'custom'} aria-pressed={mode === 'custom'} disabled={disabled}
+                onClick={() => { setMode('custom'); clearPreset() }}>{t('Custom model API')}</button>
+            </div>
+            {presetMode ? (
+              <p className="provider-setup__lead">{t('Choose a provider from Pi’s built-in catalog, enter its API key, and it is ready to use.')}</p>
+            ) : null}
           </div>
-          <label className="field"><span className="field__label">Base URL</span>
-            <input className="input" type="url" required={!draft.external} value={draft.baseUrl} disabled={locked}
-              placeholder="https://api.example.com/v1" spellCheck={false}
-              onChange={event => change({ baseUrl: event.target.value })} />
-          </label>
-          <label className="field"><span className="provider-field-label">API Key{draft.hasApiKey ? <span className="provider-source">{t('Saved in Pi configuration')}</span> : null}</span>
+        ) : null}
+        <section className="provider-connection" aria-label={t('Provider connection')}>
+          {presetMode ? (
+            // A native select opens the OS's own list, which carries none of the
+            // app's menu surface. The settings picker is the app's listbox: one
+            // quiet row when closed, a checked list of the catalog when open.
+            <div className="field provider-preset__picker">
+              <span className="field__label">{t('Provider')}</span>
+              <SettingsSelect
+                label={t('Provider')}
+                value={selectedPreset ? presetKey(selectedPreset) : ''}
+                placeholder={t('Choose a provider…')}
+                options={presetRows.map(row => ({ value: row.key, label: row.label }))}
+                className="provider-preset__select"
+                menuWidth={300}
+                disabled={disabled}
+                onChange={pickPreset}
+              />
+            </div>
+          ) : (
+            <>
+              <div className="provider-section-head"><h4>{t('Provider connection')}</h4></div>
+              <div className="provider-form-grid">
+                <label className="field"><span className="field__label">{t('Provider name')}</span>
+                  <input className="input" required value={draft.name} disabled={locked} placeholder={t('e.g. My API provider')}
+                    onChange={event => change({ name: event.target.value })} />
+                </label>
+                <label className="field"><span className="field__label">{t('API format')}</span>
+                  <select className="input settings-select" value={draft.api} disabled={locked}
+                    onChange={event => change({ api: event.target.value as ProviderApi })}>
+                    <option value="openai-completions">OpenAI Chat Completions</option>
+                    <option value="openai-responses">OpenAI Responses</option>
+                    <option value="anthropic-messages">Anthropic Messages</option>
+                    <option value="google-generative-ai">Google Gemini</option>
+                    {draft.external && !['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(draft.api) ? <option value={draft.api}>{draft.api}</option> : null}
+                  </select>
+                </label>
+              </div>
+              <label className="field"><span className="field__label">Base URL</span>
+                <input className="input" type="url" required={!draft.external} value={draft.baseUrl} disabled={locked}
+                  placeholder="https://api.example.com/v1" spellCheck={false}
+                  onChange={event => change({ baseUrl: event.target.value })} />
+              </label>
+            </>
+          )}
+          <label className="field"><span className="provider-field-label">{t('API Key')}{draft.hasApiKey ? <span className="provider-source">{t('Saved in Pi configuration')}</span> : null}</span>
             <span className="provider-key">
-              <input className="input" type="text" data-masked={showKey ? 'false' : 'true'} required={!draft.hasApiKey && !draft.external} value={draft.apiKey} disabled={locked}
+              <input ref={keyInput} className="input" type="text" data-masked={showKey ? 'false' : 'true'} required={!draft.hasApiKey && !draft.external} value={draft.apiKey} disabled={locked}
                 autoComplete="off" spellCheck={false} placeholder={draft.hasApiKey && !draft.apiKey.trim() ? t('Leave blank to keep the saved key') : 'sk-…'}
                 onChange={event => change({ apiKey: event.target.value })} />
               <button className="icon-btn provider-key__toggle" type="button" disabled={locked}
@@ -81,25 +163,24 @@ export function ProviderEditor({ controller, onCancel }: {
             <span>{probe.ok ? `${t(probe.stage === 'inference' ? 'Model request succeeded' : 'Model endpoint reachable')} · ${probe.latencyMs} ms` : t(probe.error ?? '')}</span>
           </div> : null}
         </section>
-        <ModelList
-          models={draft.models}
-          selectedId={draft.selectedModel}
-          external={Boolean(draft.external)}
-          locked={locked}
-          busy={disabled}
-          fetching={busy === 'models'}
-          canFetch={canConnect}
-          onFetch={fetchModels}
-          onAdd={addModel}
-          onToggle={toggleModel}
-          onMakeDefault={makeDefault}
-          onRemove={removeModel}
-          onPatch={patchModel}
-        />
+        {connected ? (
+          presetMode ? (
+            <details className="provider-models-fold">
+              <summary>
+                <span className="provider-models-fold__title">{t('Model configuration')} ({draft.models.length})</span>
+                {defaultModelName ? <span className="provider-models-fold__meta">{defaultModelName}</span> : null}
+                <ChevronRight size={14} className="provider-models-fold__chevron" aria-hidden="true" />
+              </summary>
+              <div className="provider-models-fold__body">
+                {modelList}
+              </div>
+            </details>
+          ) : modelList
+        ) : null}
         {error ? <div className="provider-error" role="alert">{t(error)}</div> : null}
       </div>
       <div className="provider-editor__footer">
-        <span className="field__hint">{t('Saves the provider. Only enabled models appear in the picker, and the default model is used for new conversations.')}</span>
+        <span className="field__hint">{t(footerHint)}</span>
         <div className="provider-editor__actions">
           <button className="btn" type="button" disabled={busy === 'save'} onClick={onCancel}>
             {t('Cancel')}

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, ChevronDown, Folder } from 'lucide-react'
 import type { AuthStatus } from '@shared/types'
 import { useT } from '../../lib/i18n'
-import { errorText } from '../../lib/ipc-error'
+import { errorText, errorTextOr } from '../../lib/ipc-error'
 import { formatPlatformShortcut } from '../../lib/shortcuts'
 import { useAppStore } from '../../store/useAppStore'
 import { handleListboxTriggerKeyDown, Popover } from '../Popover'
@@ -101,13 +101,6 @@ interface GeneralSettingsProps {
   onResetPiPath?: () => void
 }
 
-function stripIpcError(raw: string): string {
-  return raw
-    .replace(/^Error invoking remote method '[^']*':\s*/i, '')
-    .replace(/^Error:\s*/i, '')
-    .trim()
-}
-
 export function GeneralSettings(_props: GeneralSettingsProps = {}) {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
@@ -179,8 +172,10 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
         showToast(t('Settings saved'))
       }
     } catch (error) {
-      const message = error instanceof Error ? stripIpcError(error.message) : ''
-      showToast(t(message || 'Could not pick directory'), 'error')
+      // A rejection that is not an Error still reaches the screen: the picker's
+      // promise can reject with a plain string, and the old hand conversion
+      // answered those with '' and swapped in the generic fallback.
+      showToast(t(errorTextOr(error, 'Could not pick directory')), 'error')
     }
   }
 
@@ -261,28 +256,6 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
               {t('In-app browser')}
             </button>
           </div>
-        </div>
-
-        {/* 3. 智能体环境 */}
-        <div className="settings-item-row">
-          <div className="settings-item-row__info">
-            <span className="settings-item-row__title">{t('Agent environment')}</span>
-            <span className="settings-item-row__desc">
-              {savingKey === 'environment' ? t('Updating…') : t('Choose where the agent runs on Windows')}
-            </span>
-          </div>
-          <SettingsIconSelect
-            label={savingKey === 'environment' ? `${t('Agent environment')} · ${t('Updating…')}` : t('Agent environment')}
-            value={settings.agentEnvironment ?? 'windows'}
-            icons={nativeIcons}
-            busy={savingKey === 'environment'}
-            disabled={savingKey !== null}
-            onChange={(value) => saveToggle('environment', { agentEnvironment: value })}
-            options={[
-              { value: 'windows', label: t('Windows Native'), icon: 'windows' },
-              { value: 'wsl', label: 'WSL', icon: 'wsl' }
-            ]}
-          />
         </div>
 
         {/* 4. 集成终端 Shell */}
@@ -367,42 +340,6 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
               </button>
             ) : null}
           </div>
-        </div>
-
-        {/* 6. 压缩本地保存的聊天历史记录 */}
-        <div className="settings-item-row">
-          <div className="settings-item-row__info">
-            <span className="settings-item-row__title">{t('Compact locally saved chat history')}</span>
-            <span className="settings-item-row__desc">
-              {savingKey === 'compact'
-                ? t('Updating…')
-                : t('Compact older local chat history to save disk space. Changes take effect after restarting.')}
-            </span>
-          </div>
-          <Switch
-            checked={settings.compactChatHistory !== false}
-            onChange={(checked) => saveToggle('compact', { compactChatHistory: checked })}
-            busy={savingKey === 'compact'}
-            disabled={savingKey !== null}
-            label={savingKey === 'compact' ? `${t('Compact locally saved chat history')} · ${t('Updating…')}` : t('Compact locally saved chat history')}
-          />
-        </div>
-
-        {/* 7. 插件 */}
-        <div className="settings-item-row">
-          <div className="settings-item-row__info">
-            <span className="settings-item-row__title">{t('Plugins')}</span>
-            <span className="settings-item-row__desc">
-              {savingKey === 'plugins' ? t('Updating…') : t('Allow using installed plugins')}
-            </span>
-          </div>
-          <Switch
-            checked={settings.pluginsEnabled !== false}
-            onChange={(checked) => saveToggle('plugins', { pluginsEnabled: checked })}
-            busy={savingKey === 'plugins'}
-            disabled={savingKey !== null}
-            label={savingKey === 'plugins' ? `${t('Plugins')} · ${t('Updating…')}` : t('Plugins')}
-          />
         </div>
 
         {/* The tray icon is always shown; this decides whether closing hides or quits. */}

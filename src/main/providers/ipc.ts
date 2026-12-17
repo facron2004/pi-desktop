@@ -7,16 +7,20 @@ import type { IpcContext } from '../ipc'
 import { invalidateModelThinkingLevels } from '../pi/model-catalog'
 import { loadModelCatalog } from './catalog'
 import { fetchProviderModels, probeProvider, safeError } from './network'
+import { loadPresetModels, loadProviderPresets } from './presets'
 import { ProviderStore } from './store'
 
 export function registerProviderIpc({ supervisor, settings }: IpcContext): void {
   const store = new ProviderStore(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent'))
   const catalogDirectory = path.join(app.getAppPath(), 'node_modules', '@earendil-works', 'pi-ai', 'dist', 'providers', 'data')
-  ipcMain.handle('providers:list', () => store.list())
-  ipcMain.handle('providers:savedKey', (_event, id: unknown) => store.savedKey(typeof id === 'string' ? id : ''))
+  ipcMain.handle('providers:list', () => store.listAsync())
+  ipcMain.handle('providers:presets', () => loadProviderPresets(catalogDirectory))
+  ipcMain.handle('providers:presetModels', (_event, preset: unknown) => loadPresetModels(catalogDirectory, preset))
+  ipcMain.handle('providers:savedKey', (_event, id: unknown) => store.savedKeyAsync(typeof id === 'string' ? id : ''))
   ipcMain.handle('providers:models', async (_event, connection: ProviderConnection) => {
-    const key = store.key(connection)
+    let key = typeof connection?.apiKey === 'string' ? connection.apiKey : ''
     try {
+      key = await store.keyAsync(connection, { requireMatchingOrigin: true })
       return await fetchProviderModels(connection, key, await loadModelCatalog(catalogDirectory))
     } catch (error) {
       // `safeError` takes the API key out of the message; a `cause` would carry
@@ -26,12 +30,23 @@ export function registerProviderIpc({ supervisor, settings }: IpcContext): void 
     }
   })
   ipcMain.handle('providers:probe', async (_event, connection: ProviderConnection, modelId?: string) => {
-    try { return await probeProvider(connection, store.key(connection), modelId) }
-    catch (error) { return { ok: false, latencyMs: 0, stage: modelId ? 'inference' : 'models', error: safeError(error, connection.apiKey) } }
+    let key = typeof connection?.apiKey === 'string' ? connection.apiKey : ''
+    try {
+      key = await store.keyAsync(connection, { requireMatchingOrigin: true })
+      return await probeProvider(connection, key, modelId)
+    } catch (error) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        stage: modelId ? 'inference' : 'models',
+        error: safeError(error, key)
+      }
+    }
   })
   ipcMain.handle('providers:save', async (_event, input: SaveProviderInput, sessionKey?: string) => {
-    input = { ...input, selectedModel: input.selectedModel.trim() }
-    const { provider, settings: updated } = store.withMutation(() => {
+    input = { ...input, selectedModel: typeof input?.selectedModel === 'string' ? input.selectedModel.trim() : '' }
+    await settings.waitForLock?.()
+    const { provider, settings: updated } = await store.withMutationAsync(() => {
       const provider = store.save(input)
       const updated = settings.patch({ provider: provider.id, model: `${provider.id}/${input.selectedModel}` })
       return { provider, settings: updated }
@@ -67,9 +82,10 @@ export function registerProviderIpc({ supervisor, settings }: IpcContext): void 
     }
     return { provider, settings: updated, applied, applyError }
   })
-  ipcMain.handle('providers:remove', (_event, id: string) => {
+  ipcMain.handle('providers:remove', async (_event, id: string) => {
     if (typeof id !== 'string') throw new Error('Invalid provider ID')
-    const result = store.withMutation(() => {
+    await settings.waitForLock?.()
+    const result = await store.withMutationAsync(() => {
       store.remove(id)
       const current = settings.get()
       const selected = current.provider === id || Boolean(current.model?.startsWith(`${id}/`))

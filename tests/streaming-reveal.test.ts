@@ -7,7 +7,9 @@ import {
   clearAllRevealedOffsets,
   clearRevealedOffset,
   readInitialRevealOffset,
-  rememberRevealedOffset
+  rememberRevealedOffset,
+  safeRevealCut,
+  safeRevealSlice
 } from '../src/renderer/src/components/conversation/StreamingText'
 
 test('a large incoming chunk is revealed over many frames, not in one', () => {
@@ -136,4 +138,35 @@ test('StreamingText reveal cache starts fresh blocks at 0, resumes remounted liv
   } finally {
     clearAllRevealedOffsets()
   }
+})
+
+test('safeRevealCut and safeRevealSlice never split UTF-16 surrogate pairs and StreamingText watches reduced-motion reactively', () => {
+  const sample = 'hi 🚀 ok 🎉 你好 👩‍💻!'
+  // '🚀' sits at UTF-16 code units 3 (0xd83d) and 4 (0xde80).
+  assert.equal(safeRevealCut(sample, 3), 3)
+  assert.equal(safeRevealCut(sample, 4), 5)
+  assert.equal(safeRevealSlice(sample, 4), 'hi 🚀')
+  assert.equal(safeRevealCut(sample, 0), 0)
+  assert.equal(safeRevealCut(sample, -5), 0)
+  assert.equal(safeRevealCut(sample, sample.length + 10), sample.length)
+  // A lone high surrogate at end of text cannot be paired further.
+  assert.equal(safeRevealCut('a\ud83d', 2), 2)
+
+  // Every possible cut offset produces a well-formed prefix (no trailing lone high surrogate).
+  for (let i = 0; i <= sample.length; i += 1) {
+    const sliced = safeRevealSlice(sample, i)
+    if (sliced.length > 0) {
+      const last = sliced.charCodeAt(sliced.length - 1)
+      assert.equal(last >= 0xd800 && last <= 0xdbff, false, `cut ${i} left lone high surrogate`)
+    }
+  }
+
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/conversation/StreamingText.tsx'),
+    'utf8'
+  )
+  assert.match(source, /function useReducedMotion\(\): boolean/)
+  assert.match(source, /new MutationObserver\(/)
+  assert.match(source, /attributeFilter: \['data-reduce-motion'\]/)
+  assert.match(source, /safeRevealSlice\(text, shown\)/)
 })

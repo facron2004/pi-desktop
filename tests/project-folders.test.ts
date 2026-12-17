@@ -7,6 +7,7 @@ import {
   promoteProjectFolder,
   removeProjectFolder
 } from '../src/renderer/src/lib/project-folders'
+import { initialProjectFolders } from '../src/renderer/src/components/EditProjectDialog'
 
 const root = path.resolve(process.cwd())
 const dialog = readFileSync(
@@ -51,6 +52,51 @@ test('promoting a folder moves it to the front and keeps the rest in order', () 
     promoteProjectFolder(['E:\\Work\\Amazon'], 'E:\\Work\\Other'),
     ['E:\\Work\\Amazon'],
     'an unknown folder cannot become primary'
+  )
+})
+
+test('the save refuses any folder another project already claims, primary or secondary', () => {
+  // A folder belongs to one project. The main process resolves a folder that
+  // two projects name to its primary owner, so the form refuses to create the
+  // second claim in the first place — for every folder in the form, not only
+  // the primary row: a secondary claim on another project's primary folder
+  // would never be reached by trust or session resolution.
+  const save = dialog.slice(dialog.indexOf('const folderCollision'))
+  assert.ok(save.length > 0, 'the folder-claim check moved; update this test')
+  assert.match(save, /\[w\.path, \.\.\.\(w\.folders \?\? \[\]\)\]\.some\(/)
+  assert.match(save, /folders\.some\(\(folder\) => samePath\(claim, folder\)\)/)
+  assert.match(save, /setError\('Another project already uses this folder\.'\)/)
+})
+
+test('the edit form opens with the primary folder, not only the extra ones', () => {
+  // Settings keep the primary folder in `path` and only the extra folders in
+  // `folders` (the main process normalizes the list on every read and write),
+  // so seeding the form from `project.folders` alone left the primary out: its
+  // first secondary row wore the Primary chip and a Save rewrote `path` to it.
+  assert.deepEqual(
+    initialProjectFolders({ path: 'C:/work', folders: ['C:/work/docs'] }),
+    ['C:/work', 'C:/work/docs'],
+    'the primary folder is missing from the form'
+  )
+  // `collectProjects` hands a project with no extra folders `[path]`, and a
+  // settings file written before the normalization repeated the primary.
+  assert.deepEqual(initialProjectFolders({ path: 'C:/work', folders: ['C:/work'] }), ['C:/work'])
+  assert.deepEqual(initialProjectFolders({ path: 'C:/work' }), ['C:/work'])
+  assert.deepEqual(initialProjectFolders(null), [])
+  // One folder is one row, whatever its spelling; the primary stays first.
+  assert.deepEqual(
+    initialProjectFolders({
+      path: 'C:/work',
+      folders: ['c:/work/', 'C:/work/docs', 'C:\\work\\docs']
+    }),
+    ['C:/work', 'C:/work/docs']
+  )
+  // The form's state is the helper's answer, so the rows above are the rows it
+  // saves.
+  assert.match(
+    dialog,
+    /useState<string\[\]>\(\(\) => initialProjectFolders\(project\)\)/,
+    'the folder state is seeded by something other than initialProjectFolders'
   )
 })
 

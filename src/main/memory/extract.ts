@@ -20,6 +20,7 @@ export interface ExtractionRunArgs {
   prompt: string
   cwd: string
   model?: string
+  customPiPath?: string
   timeoutMs: number
   signal?: AbortSignal
 }
@@ -73,6 +74,7 @@ async function defaultRunner(args: ExtractionRunArgs): Promise<{
   if (args.model) cliArgs.push('--model', args.model)
   return runPiCli(cliArgs, {
     cwd: args.cwd,
+    customPiPath: args.customPiPath,
     input: args.prompt,
     timeoutMs: args.timeoutMs,
     signal: args.signal
@@ -166,6 +168,7 @@ export async function extractFromSession(
     prompt,
     cwd: deps.userDataDir ?? app.getPath('userData'),
     model: settings?.memoryModel?.trim() || settings?.model || meta?.model,
+    customPiPath: settings?.piPath,
     timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     signal: options.signal
   })

@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useState } from 'react'
 import {
   AlertTriangle,
-  ArrowDown,
   Check,
   Clock,
   Hand,
@@ -377,27 +376,6 @@ function Elapsed({ since, monotonic }: { since: number; monotonic: boolean }) {
     </span>
   )
 }
-
-/**
- * The "there is new content below" affordance.
- *
- * The thread hides it while the reader is at the bottom and shows it as
- * soon as they scroll away from a growing conversation.
- */
-export const NewContentHint = memo(function NewContentHint({
-  label,
-  onClick
-}: {
-  label: string
-  onClick: () => void
-}) {
-  return (
-    <button className="new-content" onClick={onClick} type="button">
-      <ArrowDown size={13} />
-      <span>{label}</span>
-    </button>
-  )
-})
 
 /** The one-line record of how a run ended lives in the conversation leaf set. */
 export { RunSummary as RunOutcome } from './conversation/RunSummary'

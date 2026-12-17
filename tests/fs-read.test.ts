@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { app, ipcMain } from 'electron'
 import { languageForFilePath } from '../src/shared/file-languages'
 import { decodeBoundedTextBuffer } from '../src/main/text-decode'
 import {
@@ -14,10 +18,39 @@ import {
   readBoundedFile,
   readFileForViewer,
   readImageDataUrl,
+  registerIpc,
   resolveWorkspacePath
 } from '../src/main/ipc'
 import type { IpcContext } from '../src/main/ipc'
+import { isBlockedWindowsExternalPath, normalizeAgentDirectory } from '../src/main/workspace-files'
 import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } from '../src/main/file-search'
+
+/**
+ * Register the IPC handlers over the test Electron mock.
+ *
+ * `fs:searchText` and `settings:patch` are handlers, not exported functions,
+ * so the only door to them in a unit test is the same `ipcMain` the app uses.
+ */
+function registerTestIpc(context: Partial<IpcContext>): (channel: string, event: unknown, ...args: unknown[]) => Promise<any> {
+  const harness = ipcMain as unknown as {
+    _reset: () => void
+    _invoke: (channel: string, event: unknown, ...args: unknown[]) => Promise<any>
+  }
+  harness._reset()
+  registerIpc(context as IpcContext)
+  return harness._invoke
+}
+
+function viewerContext(workspacePath: string): IpcContext {
+  return {
+    settings: {
+      get: () => ({
+        activeWorkspaceId: 'project',
+        workspaces: [{ id: 'project', path: workspacePath }]
+      })
+    }
+  } as unknown as IpcContext
+}
 
 test('search skips binary UTF-8 before decoding but preserves viewer content and UTF-16', () => {
   const bytes = Buffer.from('needle' + 'x'.repeat(64 * 1024) + '\0')
@@ -482,7 +515,7 @@ test('readFileForViewer opens a .mjs file outside every registered project', asy
   }
 })
 
-test('readFileForViewer keeps a hard-linked workspace file refused', async (t) => {
+test('readFileForViewer keeps a hard-linked workspace file refused and still reads its own external name', async (t) => {
   const temp = realpathSync(os.tmpdir())
   const parent = mkdtempSync(path.join(temp, 'pi-desktop-viewer-hardlink-'))
   const project = path.join(parent, 'project')
@@ -491,6 +524,13 @@ test('readFileForViewer keeps a hard-linked workspace file refused', async (t) =
   const alias = path.join(project, 'alias.mjs')
   writeFileSync(outside, 'export const privateFile = true\n')
   try {
+    const context = viewerContext(project)
+
+    // A file outside every project reads by its own name while it has one.
+    const direct = await readFileForViewer(context, outside)
+    assert.ok(direct)
+    assert.equal(direct.content, 'export const privateFile = true\n')
+
     try {
       linkSync(outside, alias)
     } catch (error) {
@@ -501,22 +541,22 @@ test('readFileForViewer keeps a hard-linked workspace file refused', async (t) =
       }
       throw error
     }
-    const context = {
-      settings: {
-        get: () => ({
-          activeWorkspaceId: 'project',
-          workspaces: [{ id: 'project', path: project }]
-        })
-      }
-    } as unknown as IpcContext
 
-    // The path is inside the project, so the gate's refusal stands: the
-    // outside-file door is for files that belong to no project. Naming the
-    // real file, which belongs to none, reads it.
+    // The alias is inside the project, so the workspace gate's hard-link
+    // refusal stands: a file with a second name proves nothing about what the
+    // project contains.
     assert.equal(await readFileForViewer(context, alias), null)
-    const direct = await readFileForViewer(context, outside)
-    assert.ok(direct)
-    assert.equal(direct.content, 'export const privateFile = true\n')
+
+    // The path the reader named is outside every project, and the external
+    // door makes no containment claim: its identity re-stat proves the opened
+    // handle is the file that name names, a property a second name cannot
+    // change. It reads, and so does the door itself.
+    const again = await readFileForViewer(context, outside)
+    assert.ok(again)
+    assert.equal(again.content, 'export const privateFile = true\n')
+    const opened = await openExternalFile(outside)
+    assert.ok(opened)
+    await opened.handle.close()
   } finally {
     rmSync(parent, { recursive: true, force: true })
   }
@@ -612,6 +652,332 @@ test('openWorkspaceFile with preResolvedRoot keeps containment and rejects escap
   } finally {
     rmSync(parent, { recursive: true, force: true })
   }
+})
+
+test('the Windows path guard refuses devices, streams and shares', () => {
+  // The shape test is pure, so it is pinned on every platform even though only
+  // a Windows run applies it before a filesystem call.
+  assert.equal(isBlockedWindowsExternalPath('\\\\host\\share\\notes.md'), true)
+  assert.equal(isBlockedWindowsExternalPath('C:\\work:stream'), true)
+  assert.equal(isBlockedWindowsExternalPath('C:\\work\\CON'), true)
+  assert.equal(isBlockedWindowsExternalPath('C:\\work\\LPT1.txt'), true)
+  assert.equal(isBlockedWindowsExternalPath('C:\\work\\notes.md'), false)
+  assert.equal(isBlockedWindowsExternalPath('notes.md'), true)
+})
+
+test('readFileForViewer refuses the agent and app secret stores by file identity', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-secrets-project-'))
+  const agent = mkdtempSync(path.join(temp, 'pi-desktop-secrets-agent-'))
+  const userData = mkdtempSync(path.join(temp, 'pi-desktop-secrets-userdata-'))
+  const outside = mkdtempSync(path.join(temp, 'pi-desktop-secrets-outside-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  const previousUserData = process.env.PI_DESKTOP_USER_DATA
+  process.env.PI_CODING_AGENT_DIR = agent
+  process.env.PI_DESKTOP_USER_DATA = userData
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (previousUserData === undefined) delete process.env.PI_DESKTOP_USER_DATA
+    else process.env.PI_DESKTOP_USER_DATA = previousUserData
+    rmSync(project, { recursive: true, force: true })
+    rmSync(agent, { recursive: true, force: true })
+    rmSync(userData, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  })
+  const context = {
+    settings: {
+      get: () => ({
+        activeWorkspaceId: 'project',
+        workspaces: [{ id: 'project', path: project }]
+      })
+    }
+  } as unknown as IpcContext
+
+  // A link is the same file, not a new one; whichever name the reader asks
+  // by, the bytes are a credential store.
+  const skipLink = (error: unknown): boolean => {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP' || code === 'EXDEV'
+  }
+
+  for (const name of ['auth.json', 'mcp.json', 'models.json', 'models.desktop.json']) {
+    const secret = path.join(agent, name)
+    writeFileSync(secret, `{"secret":"${name}"}`, 'utf8')
+    assert.equal(await readFileForViewer(context, secret), null, `${name} is a secret store`)
+    // A differently-cased spelling names the same file on Windows (elsewhere it
+    // is simply a missing file and the answer is the same).
+    assert.equal(await readFileForViewer(context, path.join(agent, name.toUpperCase())), null)
+
+    const link = path.join(outside, `${name}.link`)
+    try {
+      symlinkSync(secret, link, 'file')
+      assert.equal(await readFileForViewer(context, link), null, `a link to ${name} is refused`)
+    } catch (error) {
+      if (!skipLink(error)) throw error
+    }
+    const hard = path.join(outside, `${name}.hard`)
+    try {
+      linkSync(secret, hard)
+      assert.equal(await readFileForViewer(context, hard), null, `a hard link to ${name} is refused`)
+    } catch (error) {
+      if (!skipLink(error)) throw error
+    }
+  }
+
+  // The app's own stores travel the same door.
+  for (const name of ['im-channels.json', 'remote-access.json']) {
+    const secret = path.join(userData, name)
+    writeFileSync(secret, '{"token":"secret"}', 'utf8')
+    assert.equal(await readFileForViewer(context, secret), null, `${name} is a secret store`)
+  }
+
+  // The refusal is the stores, not the outside-project door: an ordinary file
+  // Pi wrote under the user's home still reads.
+  const note = path.join(outside, 'extension.mjs')
+  writeFileSync(note, 'export const outside = true\n', 'utf8')
+  const content = await readFileForViewer(context, note)
+  assert.ok(content)
+  assert.equal(content.content, 'export const outside = true\n')
+})
+
+test('readFileForViewer refuses a Windows path shape before resolving it', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows path shapes only reach the filesystem probe on Windows')
+    return
+  }
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-blocked-shape-'))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const context = {
+    settings: {
+      get: () => ({
+        activeWorkspaceId: 'project',
+        workspaces: [{ id: 'project', path: project }]
+      })
+    }
+  } as unknown as IpcContext
+
+  // The containment probe realpaths a path outside every project; a share or a
+  // stream must be refused before that call, so the mocked resolver must never
+  // run.
+  const originalRealpath = fsPromises.realpath
+  let realpaths = 0
+  const tracked = t.mock.method(fsPromises, 'realpath', (async (target: string) => {
+    realpaths += 1
+    return originalRealpath(target)
+  }) as typeof fsPromises.realpath)
+  syncBuiltinESMExports()
+  try {
+    assert.equal(await readFileForViewer(context, '\\\\host\\share\\notes.md'), null)
+    assert.equal(await readFileForViewer(context, 'C:\\work:stream'), null)
+    assert.equal(realpaths, 0, 'a blocked shape must not reach realpath')
+  } finally {
+    tracked.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('PI_CODING_AGENT_DIR is normalized the way Pi resolves it', () => {
+  // Pi's getAgentDir runs the value through normalizePath: `~` is the home
+  // folder, a Git Bash/WSL drive path is a Windows path, a file URL is a path.
+  // A static denial list that only calls path.resolve misses all of them.
+  const home = os.homedir()
+  assert.equal(normalizeAgentDirectory(path.join(home, '.pi', 'agent')), path.resolve(home, '.pi', 'agent'))
+  assert.equal(normalizeAgentDirectory('~'), path.resolve(home))
+  assert.equal(normalizeAgentDirectory('~/pi-work/agent'), path.resolve(path.join(home, 'pi-work', 'agent')))
+  assert.equal(
+    normalizeAgentDirectory(pathToFileURL(path.join(home, 'pi-work', 'agent')).href),
+    path.resolve(path.join(home, 'pi-work', 'agent'))
+  )
+  // A relative value is resolved by Pi against each conversation's working
+  // folder — not by this list; it comes back uncovered.
+  assert.equal(normalizeAgentDirectory('relative/agent'), null)
+  assert.equal(normalizeAgentDirectory(''), null)
+  if (process.platform === 'win32') {
+    assert.equal(normalizeAgentDirectory('/c/work/agent'), path.resolve('C:\\work\\agent'))
+    assert.equal(normalizeAgentDirectory('/mnt/d/work/agent'), path.resolve('D:\\work\\agent'))
+    assert.equal(normalizeAgentDirectory('/cygdrive/e/agent'), path.resolve('E:\\agent'))
+    assert.equal(normalizeAgentDirectory('~\\pi-work\\agent'), path.resolve(path.join(home, 'pi-work', 'agent')))
+  }
+})
+
+test('the text search refuses the agent stores a project is rooted in', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const agent = mkdtempSync(path.join(temp, 'pi-desktop-agent-search-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    rmSync(agent, { recursive: true, force: true })
+  })
+  writeFileSync(path.join(agent, 'auth.json'), '{"token":"needle-secret"}\n', 'utf8')
+  writeFileSync(path.join(agent, 'notes.txt'), 'a note about needle-secret\n', 'utf8')
+  const invoke = registerTestIpc({
+    supervisor: {},
+    settings: {
+      get: () => ({ activeWorkspaceId: 'agent', workspaces: [{ id: 'agent', path: agent }] })
+    },
+    getWindow: () => null,
+    terminals: {}
+  })
+
+  // Both the plain folder and the file URL Pi also accepts name the same
+  // store; neither may show the key in a search preview.
+  for (const configured of [agent, pathToFileURL(agent).href]) {
+    process.env.PI_CODING_AGENT_DIR = configured
+    invalidateFileSearchWalk()
+    assert.equal(await readFileForViewer(viewerContext(agent), path.join(agent, 'auth.json')), null)
+    const result = await invoke('fs:searchText', { sender: {} }, 'needle-secret')
+    assert.deepEqual(
+      result.hits.map((hit: { path: string }) => path.basename(hit.path)),
+      ['notes.txt'],
+      `the search opened the store for ${configured}`
+    )
+    // The skipped store is reported, so the list does not read as complete.
+    assert.equal(result.truncated, true)
+  }
+})
+
+test('readFileForViewer refuses the app copies of a secret store, not only the exact names', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const agent = mkdtempSync(path.join(temp, 'pi-desktop-store-copy-agent-'))
+  const userData = mkdtempSync(path.join(temp, 'pi-desktop-store-copy-userdata-'))
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-store-copy-project-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  const previousUserData = process.env.PI_DESKTOP_USER_DATA
+  process.env.PI_CODING_AGENT_DIR = agent
+  process.env.PI_DESKTOP_USER_DATA = userData
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (previousUserData === undefined) delete process.env.PI_DESKTOP_USER_DATA
+    else process.env.PI_DESKTOP_USER_DATA = previousUserData
+    rmSync(agent, { recursive: true, force: true })
+    rmSync(userData, { recursive: true, force: true })
+    rmSync(project, { recursive: true, force: true })
+  })
+  const context = viewerContext(project)
+
+  // The app stages and quarantines its own stores under a copy name: the
+  // provider store's temp file, the im-channel quarantine, a remote-access
+  // staging file. Same bytes, different file — the identity check cannot see
+  // them, so the folder and the name family have to.
+  const copies = [
+    path.join(agent, 'auth.json.6f1c2a4e-0000-4000-8000-000000000000.tmp'),
+    path.join(agent, 'models.desktop.json.corrupt-2026-05-01T00-00-00-000Z'),
+    path.join(userData, 'im-channels.json.corrupt-2026-05-01T00-00-00-000Z'),
+    path.join(userData, 'remote-access.json.9a8b7c6d-0000-4000-8000-000000000000.tmp')
+  ]
+  for (const copy of copies) {
+    writeFileSync(copy, '{"token":"secret-copy"}\n', 'utf8')
+    assert.equal(await readFileForViewer(context, copy), null, `${path.basename(copy)} is a copy of a store`)
+  }
+
+  // The rule is the folder and the family, not the bytes of a name: a file
+  // beside the stores with an ordinary name still reads ...
+  const note = path.join(agent, 'notes.json')
+  writeFileSync(note, '{"note":"readable"}\n', 'utf8')
+  const content = await readFileForViewer(context, note)
+  assert.ok(content)
+  assert.equal(content.content, '{"note":"readable"}\n')
+
+  // ... and a copy-named file in a project that is not a store folder is an
+  // ordinary project file.
+  const projectCopy = path.join(project, 'auth.json.backup')
+  writeFileSync(projectCopy, '{"note":"not the agent store"}\n', 'utf8')
+  const ordinary = await readFileForViewer(context, projectCopy)
+  assert.ok(ordinary)
+  assert.equal(ordinary.content, '{"note":"not the agent store"}\n')
+
+  // A project rooted at the agent folder reaches the copy through the
+  // workspace gate, which must refuse it there too.
+  assert.equal(await readFileForViewer(viewerContext(agent), copies[0]), null)
+})
+
+test('a relative agent directory is matched where Pi resolves it', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-agent-relative-'))
+  const nested = path.join(project, 'nested', 'agent')
+  mkdirSync(nested, { recursive: true })
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = path.join('nested', 'agent')
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    rmSync(project, { recursive: true, force: true })
+  })
+  writeFileSync(path.join(nested, 'auth.json'), '{"token":"needle-secret"}\n', 'utf8')
+  writeFileSync(path.join(nested, 'models.json.0123abcd.tmp'), '{"token":"needle-secret"}\n', 'utf8')
+  writeFileSync(path.join(nested, 'notes.txt'), 'a note about needle-secret\n', 'utf8')
+  invalidateFileSearchWalk()
+  const invoke = registerTestIpc({
+    supervisor: {},
+    settings: {
+      get: () => ({ activeWorkspaceId: 'project', workspaces: [{ id: 'project', path: project }] })
+    },
+    getWindow: () => null,
+    terminals: {}
+  })
+
+  // Pi joins the relative value onto the conversation's folder, which is this
+  // project. The store sits under that suffix wherever the folder is.
+  assert.equal(await readFileForViewer(viewerContext(project), path.join(nested, 'auth.json')), null)
+  assert.equal(await readFileForViewer(viewerContext(project), path.join(nested, 'models.json.0123abcd.tmp')), null)
+  const result = await invoke('fs:searchText', { sender: {} }, 'needle-secret')
+  assert.deepEqual(result.hits.map((hit: { path: string }) => path.basename(hit.path)), ['notes.txt'])
+})
+
+test('the Project dialog cannot register the app data folder through settings:patch', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const userData = mkdtempSync(path.join(temp, 'pi-desktop-reserved-'))
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-reserved-project-'))
+  t.mock.method(app, 'getPath', () => userData)
+  t.after(() => {
+    rmSync(userData, { recursive: true, force: true })
+    rmSync(project, { recursive: true, force: true })
+  })
+  let current: { activeWorkspaceId: string | null; workspaces: Array<Record<string, unknown>> } = {
+    activeWorkspaceId: null,
+    workspaces: []
+  }
+  const settings = {
+    get: () => current,
+    patch: (patch: { workspaces?: unknown; activeWorkspaceId?: unknown }) => {
+      current = { ...current, ...patch }
+      return current
+    },
+    waitForLock: async () => {}
+  }
+  const invoke = registerTestIpc({ supervisor: {}, settings, getWindow: () => null, terminals: {} })
+
+  // The dialog writes the complete list through settings:patch, so the
+  // reserved-root rule must hold there as well as in workspaces:add.
+  await assert.rejects(
+    invoke('settings:patch', {}, { workspaces: [{ id: 'app', path: userData, name: 'app' }] }),
+    /This app folder cannot be opened as a project/
+  )
+  await assert.rejects(
+    invoke('settings:patch', {}, { workspaces: [{ id: 'root', path: path.parse(userData).root, name: 'root' }] }),
+    /A filesystem root cannot be opened as a project/
+  )
+  await assert.rejects(invoke('workspaces:add', {}, userData), /This app folder cannot be opened as a project/)
+
+  // An ordinary new project is still saved.
+  const saved = await invoke('settings:patch', {}, { workspaces: [{ id: 'ok', path: project, name: 'ok' }] })
+  assert.equal(saved.workspaces[0].path, project)
+
+  // A whole-list save that only bumps lastOpenedAt is not re-gated: a profile
+  // that already holds a reserved claim must still be able to save anything
+  // else, or renaming an unrelated project would fail forever.
+  current.workspaces = [
+    { id: 'legacy', path: userData, name: 'legacy', lastOpenedAt: 1 },
+    { id: 'ok', path: project, name: 'ok', lastOpenedAt: 1 }
+  ]
+  const answer = await invoke('settings:patch', {}, {
+    workspaces: current.workspaces.map((workspace) => ({ ...workspace, lastOpenedAt: 2 }))
+  })
+  assert.equal(answer.workspaces.length, 2)
 })
 
 test('listProjectImages takes the walk the file menu already made', async () => {

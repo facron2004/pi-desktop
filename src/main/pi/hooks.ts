@@ -82,6 +82,18 @@ function bounded(value, limit) {
   return text.length > limit ? text.slice(0, limit) + '…' : text
 }
 
+function contentTextOf(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return undefined
+  const parts = []
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue
+    if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+    else if (block.type === 'image') parts.push('[image]')
+  }
+  return parts.join('\\n')
+}
+
 function payloadOf(event, data) {
   const tool = toolOf(data)
   if (event === 'tool_call') {
@@ -93,12 +105,16 @@ function payloadOf(event, data) {
     }
   }
   if (event === 'tool_result') {
+    const contentText = data && data.content !== undefined ? contentTextOf(data.content) : undefined
+    const rawResult = contentText !== undefined
+      ? contentText
+      : data && (data.result !== undefined ? data.result : data.output)
     return {
       event,
       tool,
       toolCallId: bounded(data && data.toolCallId, 128),
       isError: Boolean(data && data.isError === true),
-      result: bounded(data && (data.result !== undefined ? data.result : data.output), 4096)
+      result: bounded(rawResult, 4096)
     }
   }
   return { event }
@@ -108,10 +124,12 @@ function killTree(child) {
   if (!child || !child.pid) return
   if (process.platform === 'win32') {
     try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      const killer = spawn('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], {
         stdio: 'ignore',
         windowsHide: true
       })
+      killer.on('error', () => {})
+      if (typeof killer.unref === 'function') killer.unref()
     } catch {}
     return
   }
@@ -134,7 +152,11 @@ function run(rule, event, data) {
       shell: true,
       cwd: process.cwd(),
       env,
-      detached: true,
+      // On Windows a detached shell child never hands its stdin pipe to the
+      // command, so the hook would receive no payload at all. taskkill /T
+      // walks the tree from the shell's pid; the detached process group is
+      // only what killTree signals on POSIX.
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'ignore', 'ignore'],
       windowsHide: true
     })

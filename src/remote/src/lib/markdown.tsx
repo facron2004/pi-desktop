@@ -112,10 +112,12 @@ export const PHONE_COMPONENTS: Components = {
 }
 
 /** One parsed piece of the answer. */
-const MarkdownBody = memo(function MarkdownBody({ text }: MarkdownProps) {
+const MarkdownBody = memo(function MarkdownBody({ text, streaming = false }: MarkdownProps) {
   // The same door the desktop uses: the parse is kept per answer, so a phone
-  // that reconnects and re-renders its transcript parses nothing again.
-  return renderMarkdown(text, REMARK_PLUGINS, PHONE_COMPONENTS)
+  // that reconnects and re-renders its transcript parses nothing again. A live
+  // tail is the one text that changes every frame, so it is parsed without
+  // being kept — otherwise one answer's stream would evict the settled trees.
+  return renderMarkdown(text, REMARK_PLUGINS, PHONE_COMPONENTS, !streaming)
 })
 
 export const Markdown = memo(function Markdown({ text, streaming = false }: MarkdownProps) {
@@ -131,7 +133,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false }: Mark
   return (
     <div className="m-md" data-md>
       {finished}
-      <PhoneTail path={tail} text={split.tail} />
+      <PhoneTail path={tail} text={split.tail} streaming={streaming} />
     </div>
   )
 })
@@ -147,12 +149,12 @@ export const Markdown = memo(function Markdown({ text, streaming = false }: Mark
  * table's cells would never be parsed as Markdown, and an indented block would
  * keep only its last page.
  */
-function PhoneTail({ path, text }: { path: StreamingTailFastPath; text: string }) {
+function PhoneTail({ path, text, streaming }: { path: StreamingTailFastPath; text: string; streaming: boolean }) {
   if (!text) return null
   if (path.kind === 'fence') return <LiveCode code={path.code} language={path.language} />
   if (path.kind === 'indented') return <LiveCode code={path.code} hiddenLines={path.hiddenLines} />
   if (path.kind === 'table') return <OpenTableBlock table={path.table} />
-  return <MarkdownBody text={text} />
+  return <MarkdownBody text={text} streaming={streaming} />
 }
 
 function LiveCode({ code, language, hiddenLines }: { code: string; language?: string; hiddenLines?: number }) {

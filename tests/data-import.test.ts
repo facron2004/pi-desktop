@@ -474,6 +474,28 @@ test('a source folder that no longer exists makes the import land in the project
   assert.equal(entries[0].cwd, path.resolve(paths.projectlessRoot))
 })
 
+test('a UNC share or a stream-shaped cwd is not trusted to the filesystem', async (t) => {
+  // Both shapes are refused before `isDirectory` could stat across a share or
+  // reach a device; the session lands in the projectless folder like any other
+  // folder this machine does not have.
+  const unc = '\\\\host\\share\\project'
+  const stream = 'C:\\work:stream'
+  const { paths } = await fixture(t, { claudeCwd: unc })
+  const streamId = '44444444-4444-4444-4444-444444444444'
+  await writeFile(
+    path.join(paths.claudeRoot as string, '--project--', `${streamId}.jsonl`),
+    jsonl(claudeRecords(stream, streamId))
+  )
+  await scanImportSources(paths)
+  const result = await runImport({ source: 'claude-code' }, paths)
+  assert.equal(result.imported, 2)
+  assert.equal(result.failed.length, 0)
+  for (const file of result.files) {
+    const entries = await readEntries(file)
+    assert.equal(entries[0].cwd, path.resolve(paths.projectlessRoot))
+  }
+})
+
 test('a failed session carries its title, so the receipt can name it', async (t) => {
   const { paths } = await fixture(t)
   // Metadata with no visible conversation: the scan lists it, the converter

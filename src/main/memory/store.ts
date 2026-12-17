@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import {
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync
 } from 'node:fs'
+import { readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { MemoryEntry, MemoryKind, MemoryScope, MemoryState } from '@shared/types'
 import { canonicalSessionFile } from '../pi/session-file'
@@ -287,12 +287,33 @@ function normalizeText(value: string): string {
     .trim()
 }
 
+const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu
+
 function tokensOf(value: string): Set<string> {
-  return new Set(
-    normalizeText(value)
-      .split(' ')
-      .filter((token) => token.length > 2)
-  )
+  const tokens = new Set<string>()
+  for (const word of normalizeText(value).split(' ')) {
+    if (!word) continue
+    let hasCjk = false
+    for (const match of word.matchAll(CJK_RUN)) {
+      hasCjk = true
+      const run = match[0]
+      if (run.length === 1) {
+        tokens.add(run)
+      } else {
+        for (let index = 0; index < run.length - 1; index += 1) {
+          tokens.add(run.slice(index, index + 2))
+        }
+      }
+    }
+    if (!hasCjk) {
+      if (word.length > 2) tokens.add(word)
+    } else {
+      for (const latin of word.replace(CJK_RUN, ' ').split(' ')) {
+        if (latin.length > 2) tokens.add(latin)
+      }
+    }
+  }
+  return tokens
 }
 
 /** Near-duplicates are common across sessions; exact matches are not enough. */
@@ -593,17 +614,17 @@ export class MemoryStore {
   }
 
   async remove(id: string): Promise<void> {
-    await this.withLock(() => {
+    await this.withLock(async () => {
       const entries = this.readEntries(true)
       const removed = entries.find((entry) => entry.id === id)
       if (!removed) return
       const ledger = this.readLedger(true)
       const remaining = enforceCaps(entries.filter((entry) => entry.id !== id))
-      const rolloutSources = this.rolloutSourcesForRemoval(removed)
+      const rolloutSources = await this.rolloutSourcesForRemoval(removed)
       // Update the projections first so a blocked file leaves the entry
       // available to retry.
       writeTextAtomic(this.summaryFile, renderMemorySummary(remaining))
-      for (const source of rolloutSources) this.updateRolloutAfterRemoval(source, remaining)
+      for (const source of rolloutSources) await this.updateRolloutAfterRemoval(source, remaining)
       // A removal deletes notes behind the counter's back; the next write lists
       // the folder once to re-seed it.
       this.rolloutBytes = -1
@@ -613,7 +634,7 @@ export class MemoryStore {
     })
   }
 
-  private rolloutSourcesForRemoval(removed: MemoryEntry): string[] {
+  private async rolloutSourcesForRemoval(removed: MemoryEntry): Promise<string[]> {
     const sources = removed.source ? [removed.source] : []
     const latestNote = removed.source && canonicalSessionFile(this.rolloutSummaryPath(removed.source))
     const project = memoryPathKey(removed.projectPath)
@@ -622,12 +643,25 @@ export class MemoryStore {
 
     // A merge moves the source to the newest session. Older notes can still
     // carry the same entry or quote its text in the recorded model output.
-    for (const note of readdirSync(this.rolloutDir, { withFileTypes: true })) {
+    let dirEntries
+    try {
+      dirEntries = await readdir(this.rolloutDir, { withFileTypes: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return sources
+      throw error
+    }
+    for (const note of dirEntries) {
       if (!note.isFile() || !note.name.endsWith('.md')) continue
       const file = path.join(this.rolloutDir, note.name)
       const fileKey = canonicalSessionFile(file)
       if (fileKey === latestNote) continue
-      const content = readFileSync(file, 'utf8')
+      let content: string
+      try {
+        content = await readFile(file, 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
       const header = /^# Session memory\n\n- session: ([^\n]+)\n- cwd: ([^\n]*)\n- learned_at: [^\n]+\n\n/.exec(content)
       if (!header) continue
       const [, source, cwd] = header
@@ -648,22 +682,22 @@ export class MemoryStore {
     return sources
   }
 
-  private updateRolloutAfterRemoval(sessionFile: string, remaining: MemoryEntry[]): void {
+  private async updateRolloutAfterRemoval(sessionFile: string, remaining: MemoryEntry[]): Promise<void> {
     const file = this.rolloutSummaryPath(sessionFile)
     const source = canonicalSessionFile(sessionFile)
     const candidates = remaining.filter(entry => entry.source && canonicalSessionFile(entry.source) === source)
     if (!candidates.length) {
-      rmSync(file, { force: true })
+      await rm(file, { force: true })
       return
     }
     try {
-      statSync(file)
+      await stat(file)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
       throw error
     }
     // The old raw model output may also contain the removed entry.
-    this.writeRolloutSummaryUnlocked(sessionFile, {
+    await this.writeRolloutSummaryUnlocked(sessionFile, {
       candidates,
       cwd: candidates.find(entry => entry.projectPath)?.projectPath
     })
@@ -809,10 +843,10 @@ export class MemoryStore {
     return path.join(this.rolloutDir, `${path.basename(sessionFile, path.extname(sessionFile))}.md`)
   }
 
-  private writeRolloutSummaryUnlocked(
+  private async writeRolloutSummaryUnlocked(
     sessionFile: string,
     payload: { cwd?: string; candidates: MemoryCandidate[]; raw?: string }
-  ): void {
+  ): Promise<void> {
     this.ensure()
     const file = this.rolloutSummaryPath(sessionFile)
     const lines = [
@@ -839,9 +873,9 @@ export class MemoryStore {
       lines.push('## Model output', '', '```text', raw, '```', '')
     }
     const text = lines.join('\n')
-    const previousBytes = statSafeSize(file)
+    const previousBytes = await statSafeSizeAsync(file)
     writeTextAtomic(file, text)
-    this.noteRolloutWrite(previousBytes, Buffer.byteLength(text, 'utf8'))
+    await this.noteRolloutWrite(previousBytes, Buffer.byteLength(text, 'utf8'))
   }
 
   /**
@@ -854,18 +888,18 @@ export class MemoryStore {
    * cost after the ledger rewrite. The counters are seeded by one listing per
    * process, so a folder left over the cap by an earlier run is still bounded.
    */
-  private noteRolloutWrite(previousBytes: number | undefined, bytes: number): void {
+  private async noteRolloutWrite(previousBytes: number | undefined, bytes: number): Promise<void> {
     // A note that did not exist is the only write that can add a file, so it is
     // the one that pays for the listing. That is also the write that keeps the
     // count cap honest when another instance wrote notes this one never counted:
     // counting in memory only bounds the bytes, where a rewrite can move the
     // total without adding a file.
     if (previousBytes === undefined || this.rolloutBytes < 0) {
-      this.pruneRolloutSummaries()
+      await this.pruneRolloutSummaries()
       return
     }
     this.rolloutBytes += bytes - previousBytes
-    if (this.rolloutBytes > ROLLOUT_BYTES_RECHECK) this.pruneRolloutSummaries()
+    if (this.rolloutBytes > ROLLOUT_BYTES_RECHECK) await this.pruneRolloutSummaries()
   }
 
   /**
@@ -874,20 +908,22 @@ export class MemoryStore {
    * A prune failure must never fail the extraction that just succeeded, so a
    * broken folder listing only costs the cap.
    */
-  private pruneRolloutSummaries(): void {
+  private async pruneRolloutSummaries(): Promise<void> {
     try {
-      const notes = readdirSync(this.rolloutDir, { withFileTypes: true })
+      const entries = (await readdir(this.rolloutDir, { withFileTypes: true }))
         .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
-        .map((entry) => {
+      const notes = await Promise.all(
+        entries.map(async (entry) => {
           const file = path.join(this.rolloutDir, entry.name)
           try {
-            const stats = statSync(file)
+            const stats = await stat(file)
             return { file, mtimeMs: stats.mtimeMs, size: stats.size }
           } catch {
             // The entry vanished between listing and stat: it is already gone.
             return { file, mtimeMs: 0, size: 0 }
           }
         })
+      )
       const doomed = new Set(selectRolloutNotesToPrune(notes))
       let keptBytes = 0
       let removedAll = true
@@ -897,7 +933,7 @@ export class MemoryStore {
           continue
         }
         try {
-          rmSync(note.file, { force: true })
+          await rm(note.file, { force: true })
         } catch {
           /* a note another reader still has open is pruned next time */
           removedAll = false
@@ -1011,9 +1047,9 @@ function statSafe(file: string): MemorySessionRevision | undefined {
 }
 
 /** The bytes a note already has on disk, or `undefined` when it is new. */
-function statSafeSize(file: string): number | undefined {
+async function statSafeSizeAsync(file: string): Promise<number | undefined> {
   try {
-    const stats = statSync(file)
+    const stats = await stat(file)
     return stats.isFile() ? stats.size : undefined
   } catch {
     return undefined

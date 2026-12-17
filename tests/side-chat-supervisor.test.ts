@@ -304,8 +304,14 @@ test('a side conversation is a working conversation: no tool or command clamp', 
 
   assert.equal(statuses.get(SIDE_CHAT_STATUS_KEY), 'ready')
   assert.deepEqual(activeTools, [], 'the extension must leave the tool loadout alone')
+  // Warming a side chat must not write a session entry before the first turn.
+  assert.equal(appendedEntries.length, 0)
+  await handlers.get('before_agent_start')!({ systemPromptOptions: {} }, {})
   assert.equal(appendedEntries.length, 1)
   assert.equal(appendedEntries[0]?.type, 'pi-desktop-side-chat')
+  // Subsequent turns do not duplicate the metadata entry.
+  await handlers.get('before_agent_start')!({ systemPromptOptions: {} }, {})
+  assert.equal(appendedEntries.length, 1)
   assert.equal(
     handlers.get('tool_call')!({ toolName: 'write', input: { path: 'a.txt' } }),
     undefined,

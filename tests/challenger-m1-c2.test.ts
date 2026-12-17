@@ -286,10 +286,10 @@ test('Windows editor wrapper paths remain separate arguments without shell expan
   }
 })
 
-test('the VS Code setting resolves the standard code launcher', () => {
+test('the VS Code setting resolves the standard code launcher', async () => {
   const target = 'C:\\workspace\\report.html'
   if (process.platform !== 'win32') {
-    assert.equal(editorLaunchSpec('vscode', target)?.executable, 'code')
+    assert.equal((await editorLaunchSpec('vscode', target))?.executable, 'code')
     return
   }
 
@@ -308,7 +308,7 @@ test('the VS Code setting resolves the standard code launcher', () => {
     writeFileSync(wrapper, '"%~dp0..\\Code.exe" "%~dp0..\\resources\\app\\out\\cli.js" %*\r\n')
     process.env.PATH = `${binDir}${path.delimiter}${originalPath ?? ''}`
 
-    const spec = editorLaunchSpec('vscode', target)
+    const spec = await editorLaunchSpec('vscode', target)
     assert.ok(spec)
     assert.equal(spec.executable, executable)
     assert.deepEqual(spec.args, [cli, target])
@@ -319,7 +319,7 @@ test('the VS Code setting resolves the standard code launcher', () => {
   }
 })
 
-test('installed Windows editor wrappers resolve to their real executable and CLI script', () => {
+test('installed Windows editor wrappers resolve to their real executable and CLI script', async () => {
   if (process.platform !== 'win32') return
   for (const opener of ['code', 'cursor', 'windsurf']) {
     try {
@@ -328,7 +328,7 @@ test('installed Windows editor wrappers resolve to their real executable and CLI
       continue
     }
     const target = 'C:\\workspace\\report & notes.html'
-    const spec = editorLaunchSpec(opener, target)
+    const spec = await editorLaunchSpec(opener, target)
     assert.ok(spec, `${opener} is installed but its launcher could not be resolved`)
     assert.equal(spec.args.at(-1), target)
     assert.ok(existsSync(spec.executable))

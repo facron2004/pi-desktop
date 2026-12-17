@@ -111,9 +111,13 @@
   font-size: var(--text-small);
 }
 
-/* The reading sits on the title's line, not halfway down a row whose path
-   happens to wrap: a size is scanned with the name it belongs to. */
+/* The reading and the row's one action live in a column of their own, on the
+   title's line, and they never wrap under the text: a control that fell to the
+   left of a long path's next line read as floating text rather than as this
+   row's action. The text column shrinks instead (`--fixed-control`), so every
+   cleanup control in the group lands on one column. */
 .settings-item-row.storage-area {
+  flex-wrap: nowrap;
   align-items: flex-start;
 }
 
@@ -121,24 +125,44 @@
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   flex: 0 0 auto;
-  padding-top: 1px;
 }
 
-.storage-area__cleanup {
-  margin-left: var(--sp-1);
+.storage-area__reading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
+/* The slot keeps the same width on every row, so the icon — or the quiet word
+   of an empty store — sits on one column and the readings share a right edge. */
+.storage-area__action {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
+  justify-content: flex-end;
+  min-width: var(--ctl-sm);
+  min-height: var(--ctl-sm);
+}
+
+/* One icon, one box: the row's own words are in the tooltip and in the
+   accessible name, because a label on every row repeated the section's own
+   sentence six times. The trash turns to the danger ink under the pointer —
+   the confirmation still asks before anything is removed. */
+.storage-area__cleanup {
+  color: var(--text-faint);
+}
+
+.storage-area__cleanup:hover:not(:disabled) {
+  color: var(--status-danger);
 }
 
 /* An empty store is not a disabled button: a quiet word keeps it out of the
    Tab order and says the row has nothing to offer. */
 .storage-area__nothing {
-  margin-left: var(--sp-1);
   color: var(--text-faint);
   font-size: var(--text-small);
+  white-space: nowrap;
 }
 
 .storage-area__size {

@@ -87,7 +87,7 @@ over its RPC protocol. It does **not** reimplement the agent — it is a protoco
 | `src/renderer/` | React UI |
 | `src/renderer/src/components/Launcher.tsx` | the palette over the app (`Ctrl+Shift+P`) |
 | `src/renderer/src/components/Sidebar.tsx` | the workspace panel: projects and conversations |
-| `src/renderer/src/components/TaskPanel.tsx` | the task rail: environment, commands, subagents, progress, deliverables |
+| `src/renderer/src/components/TaskPanel.tsx` | the task rail: environment, background tasks, subagents, progress, deliverables |
 | `src/renderer/src/lib/task-registry.ts` | one record per shell command: state, lifetime, cross-conversation rows |
 | `src/renderer/src/components/CommandsPanel.tsx` | the Commands page: every command's input, output and honest controls |
 | `src/renderer/src/lib/session-indicator.ts` | the one mark a conversation row carries |
@@ -269,10 +269,12 @@ What that buys, and what it costs:
   applied to a finished answer would be its final rendering.
 - **A tail cache is valid for the string it was built from.** The four shapes
   keep their parse (the fence's opener, the table's finished rows, the indented
-  page) and reuse it only when the new tail is the old one plus an append: head,
-  a middle sample and tail are compared, and an equal-length tail must be the
-  same string. "Same first bytes and same last bytes" once served one table's
-  rows for another table of the same length, and a closed fence for an open one.
+  page) and reuse it only when the new tail is strictly longer and starts with
+  the old one: head, a middle sample and tail are compared, and an equal-length
+  tail is re-parsed rather than trusted. "Same first bytes and same last bytes"
+  once served one table's rows for another table of the same length, and a
+  closed fence for an open one — the fence case is why a longer tail that opens
+  or closes a fence invalidates the kept opener instead of appending to it.
 - **A provider that dumps a paragraph in one delta must not paint it in one
   frame.** `StreamingText` keeps a presentation-only cursor (`useRevealedText`
   + `lib/streaming-reveal.ts`) that advances the visible prefix toward the
@@ -3241,6 +3243,27 @@ The list head keeps its own New chat, which stays project-scoped on purpose.
 projectless chat and `activeWorkspaceId` is persisted as `null`; the welcome
 screen never falls back to a dead "open project folder" state.
 
+**A reload is the same window coming back, so it restores the conversation.**
+A *launch* starts a new chat, but a **reload** — the crash recovery's
+`loadRenderer()`, or a reload the reader asked for — is a window that was
+already reading something. The in-app Browser page and every live run die with
+the renderer; landing on a new chat afterwards hid the run while Pi kept
+writing into it (reported as "opening the browser left the original
+conversation", with the agent's next `browser reload` answering "The in-app
+Browser page is closed."). `lib/reload-place.ts` records the place on screen —
+`workspace`, `sessionFile`, `draftId` — in `sessionStorage`, the one store that
+survives a reload of the same window and dies with the window (which is
+exactly the difference between a reload and a launch). `App` writes it once the
+first start has settled, so the record a reload is meant to restore is never
+overwritten before it is read; `bootstrap` reads it, checks the project with
+`placeForWorkspace` (case- and separator-insensitive, and a projectless place
+matches only a projectless start) and reopens the conversation through
+`openWorkspace(target, file, 'restore-reload', draftId)`. The fourth argument
+names the draft to reopen, so a reload returns to the exact new chat it was
+showing rather than the project's remembered pointer, and the composer's saved
+text comes back with it. `tests/reload-place.test.ts` pins the record, the
+project check and both sides of the wiring.
+
 ### The launch budget
 
 Every millisecond of a launch belongs to one of four owners, and only two of
@@ -3499,10 +3522,11 @@ synchronously.** A synchronous child process blocks the whole process, and
 every IPC the window is waiting for waits with it — a `git status` turned
 synchronous would freeze the conversation the reader is looking at.
 `eslint.config.mjs` refuses `execFileSync`, `execSync` and `spawnSync` in
-`src/main/` and `src/preload/`, with two files exempted for a stated reason:
+`src/main/` and `src/preload/`, with one file exempted for a stated reason:
 `settings.ts` keeps the synchronous folder check because the tests call it
-directly, and `editor-launch.ts` runs `where.exe` on a click, long after the
-window is up. The preload is covered for the same reason from the other side:
+directly. The editor launch used to be the other exemption; it now resolves
+`where.exe` through `execFile` and awaits it, so the exemption is gone. The
+preload is covered for the same reason from the other side:
 it runs before the page's scripts, so a synchronous child process there delays
 the first paint.
 
@@ -3635,6 +3659,44 @@ also "leaving the editor", the `Unsaved changes` question belongs to the page
 door is gone. `tests/ux-dialogs-wave1.test.ts` and
 `tests/ux-flows-wave2.test.ts` hold the guard, the row wiring and the delete
 name.
+
+**A new provider starts on one of two doors: a preset or a custom form.** The
+tab choice leads the pane, above the connection it switches between, and an
+existing provider always gets the full form. *Model provider* lists the
+endpoints in Pi's bundled provider catalog — the `data/*.json` files the model
+picker already reads — with the provider's display name from the wrapper module
+beside them, so the list follows a Pi update instead of a second table in this
+app. Only the four API formats this editor can save are offered, and an address
+with an account placeholder (Cloudflare's `{CLOUDFLARE_ACCOUNT_ID}`, Azure's
+empty resource URL) is not a preset. A row is the provider's name; the address
+is not repeated in the label because choosing a row fills it, and only a name
+Pi lists for several formats (GitHub Copilot's three, OpenCode's four) names
+the format in parentheses. One quiet line says what the door needs, and the
+footer says what saving does. The picker is a short field, not the pane's full
+width, and the API key sits directly under it. It is the settings page's own
+`SettingsSelect`, not a native `<select>`: the OS draws a native select's open
+list itself, and it carries none of the app's menu surface (hover and picked
+washes, the check on the current row, arrows and Escape). The closed control
+keeps the `.input` box the fields around it use — `.settings-picker` alone is a
+25px chip for settings rows — and the open list is the app's portaled menu,
+`menuWidth` 300. Picking a preset fills the name,
+format and Base URL and takes the keyboard to the key — the key is the only
+thing left to type. The model list is filled from the same catalog
+(`providers:presetModels`, which answers only a selection the catalog names),
+so the provider is ready to save without fetching anything first; it folds
+under one summary row that reads the count and the default model, and the list
+inside opens without a second heading. Leaving the preset door through
+*Custom model API* empties what a preset wrote — name, format, address and
+models go together (`clearPreset`, the rule in `hasPresetContent`), and a
+preset read still in flight is dropped first, so its models cannot land on the
+form the reader is now writing by hand. A blank draft is left alone, so
+flipping between the two doors costs no read. *Custom model API* is the form as before
+with the list open: name, API format, Base URL, key, models. The read lives in
+`src/main/providers/presets.ts`, once per directory, because the renderer has no
+filesystem. A draft's preset read is dropped unless the form still points at
+that endpoint, so a slow answer cannot fill models for a provider the reader
+has left. `tests/providers.test.ts` and `tests/provider-presets.test.ts` hold
+the catalog reading, the model lists, the dedupe and the labels.
 
 **A model's detail form is read in two groups, and a field that follows Pi keeps
 quiet.** `ModelParameters` puts *Token limits* (context window, maximum output)
@@ -4530,24 +4592,24 @@ appear in the conversation as the tool's result.
 ## The task rail
 
 The rail beside the conversation takes its task data from the session on screen.
-Its sections appear in this order: 环境信息 / 命令 / 子智能体 / 进度 / 交付物
-(Environment info, Commands, Subagents, Progress, Deliverables).
+Its sections appear in this order: 环境信息 / 后台任务 / 子智能体 / 进度 / 交付物
+(Environment info, Background tasks, Subagents, Progress, Deliverables).
 
 Every part of it is a projection, not state:
 
 - the environment section reads `git` from the store: the branch is the
   subtitle under the title, the line counts sit on the right of the Changes
   row, and the other two rows open the commit dialog and the change graph;
-- commands are the conversation's shell work, read by `taskRecordsOfThread` in
-  [`lib/task-registry.ts`](src/renderer/src/lib/task-registry.ts). A task is one
-  shell call: an agent `bash`/`powershell` call or an inline `!` command. Its key
-  is Pi's `toolCallId` for an agent call (stable across hydration) and the
-  command's moment for an inline one; its lifetime is the command's, not a
-  thirty-second row. The rail shows live work after a two-second grace
-  (`TASK_LIVE_GRACE_MS`), a `Recent` fold of the last three outcomes that ran at
-  least that long (they do not expire), and up to two live commands from other
-  loaded conversations. The full index, with every command and its output,
-  belongs to the Commands page;
+- background tasks are the rail's glance at this conversation's agent shell
+  work, read by `taskRecordsOfThread` in
+  [`lib/task-registry.ts`](src/renderer/src/lib/task-registry.ts) and filtered by
+  `backgroundTasksAt`. Only an agent `bash`/`powershell` call enters the rail: a
+  live one appears after a two-second grace (`TASK_LIVE_GRACE_MS`), and a
+  finished one stays only if it ran at least that long and leaves thirty
+  seconds after it ended (`TASK_LINGER_MS`). The section is hidden when no row
+  is visible — no empty state, no `View all` link, no `Recent` fold, no
+  other-conversation group. Inline `!` commands and every other command belong
+  to the registry and the Commands page;
 - subagents show the thread's recent dispatched children through their outcomes
   (`listSubagentTasks`). A row opens the child's live transcript in the
   conversation area under the title bar's `conversation › child` breadcrumb;
@@ -4571,34 +4633,30 @@ for 2px lanes. The active step is the one chip fully lit (full-strength ring,
 same way its text dims, because colour belongs to work still open.
 `tests/task-panel.test.ts` holds the rank attribute and the declarations.
 
-**A command is an object, not a row that expires.** The section used to be a
-visibility filter: a shell call appeared after two seconds and its row left
-thirty seconds after it ended, so the registry could not answer where a command
-ran, how it ended after a reopen, or what other loaded conversations were doing.
-`taskRecordsOfThread` now gives every shell call one record — source `agent` or
-`you`, state `running` / `completed` / `failed` / `stopped` / `interrupted` /
-`unrecorded`, its start, duration and exit code — and the rail, the Commands
-page and the command notice all read that one projection. A proposed call never
-entered the registry. A run that settles while its tool is still marked running
-reads `No result recorded`, not a failure: the end record is missing, and saying
-so is the honest answer. The two-second grace is only the live row's appearance
-gate; the thirty-second mark is a quiet "just finished" tint, and the row itself
-stays in `Recent`. Six rows still scroll inside 173px (a burst of endings), and
-`TASK_INDEX_LIMIT` bounds the page's index rather than a task's life.
+**A command is an object, not a row that expires.** The registry still holds
+every shell call as one record — source `agent` or `you`, state `running` /
+`completed` / `failed` / `stopped` / `interrupted` / `unrecorded`, its start,
+duration and exit code — and the Commands page and the command notice read that
+projection. The rail borrows those records through `backgroundTasksAt` for the
+original background-task glance: this conversation's agent shell commands, a
+live one after the two-second grace, a finished one for the thirty-second linger.
+A proposed call never entered the registry. A run that settles while its tool is
+still marked running reads `No result recorded`, not a failure: the end record
+is missing, and saying so is the honest answer. `TASK_INDEX_LIMIT` bounds the
+page's index rather than a task's life.
 
-**A row says its state in words, and the lamp is its decoration.** The section
-header carries no running count — a list of finished rows is not a count of
-anything, and a breathing mark alone told a reader nothing readable. A row leads
-with the shell's own glyph in the 20px tile
-(`toolIconOf(toolName, 'command')`), then the command in the mono face, then the
-state word (`Running`, `Completed`, `Failed`, `Stopped`, `Interrupted`,
-`No result recorded`), the shared traffic lamp (`StatusSignal`, `aria-hidden`),
-and the clock. The lamp keeps its four inks (amber running, green completed, red
-failed, grey stopped/interrupted) and its slow breathing while live; the word is
-what a screen reader and a colour-blind reader get. A row from another
-conversation adds that conversation's name under the command. Arrow keys walk
-one group's rows (`lib/row-nav.ts`); the state words are announced once in a
-polite live region, and the ticking clock is not.
+**A background row is the shell glyph, the command, its lamp and its clock.**
+The section header carries no running count and no action. A row leads with the
+shell's own glyph in the 20px tile (`toolIconOf(toolName, 'command')`), then the
+command in the mono face, then the shared traffic lamp (`StatusSignal`,
+`aria-hidden`), and the clock. The lamp keeps its four inks (amber running,
+green completed, red failed, grey stopped/interrupted) and its slow breathing
+while live. The state word (`Running`, `Completed`, `Failed`, `Stopped`,
+`Interrupted`, `No result recorded`) and an exit code stay in the row's tooltip
+and accessible name, not as a second visible word; a finished row's duration is
+in its name, while a live elapsed clock is only in the tooltip so a screen
+reader is not renamed every second. Six rows still scroll inside 173px (a burst
+of endings).
 
 **Clicking a row opens the Commands page, and the page is the record.** The rail
 is a glance; `App` stores a `{ sessionKey, taskKey }` target — switching to that
@@ -4647,15 +4705,15 @@ at `tool_execution_start` (the end event carries no args) and rekeyed with the
 session. Clicking the toast opens the conversation, as every app notice does;
 the phone and the tray stay run-level.
 
-`tests/task-registry.test.ts` holds the states, the stable key, the grace and
-Recent, the inline keys and the cross-conversation scope;
-`tests/task-panel.test.ts` holds the rail's three groups and its words;
+`tests/task-registry.test.ts` holds the states, the stable key, the grace, the
+inline keys and the cross-conversation scope;
+`tests/task-panel.test.ts` holds the rail's background-task glance (grace, linger,
+hidden when empty, agent commands only) and its lamp;
 `tests/commands-page.test.ts` holds the page, its chord and its honest controls;
 `tests/background-notice.test.ts` holds the threshold and the wording.
-`tests/ui-regressions.mjs` measures the painted result (the visible state word,
-the amber-to-green lamp, the live clock, Recent keeping its row, the row's tile →
-command → word → signal → clock columns, and the Commands page's Input and
-Output).
+`tests/ui-regressions.mjs` measures the painted result (the amber-to-green lamp,
+the live clock, the row's tile → command → signal → clock columns, and the
+Commands page's Input and Output).
 
 **The deliverables are a list of files, not a directory tree.** No folder rows,
 no indent, no path on the row: one 20px tile plus one name, so every name starts
@@ -4689,12 +4747,11 @@ reader gets. `tests/task-rail.test.ts` pins the rule, and
 `output/audit/check-task-rail-press.mjs` drives the whole sequence in the real
 app.
 
-The rail keeps no task state of its own: the `Recent` fold is a view preference
-per conversation in `lib/view-state.ts`, like the transcript's own folds, and
-the list follows its newest live row only while the reader has not scrolled back
-up. A section title is plain text with the caret on the right, and the body
-folds on a grid row (180ms) instead of snapping shut. The comparison with the
-reference app is in [The task rail, aligned with MCode](docs/mcode-task-rail-alignment.md).
+The rail keeps no task state of its own: the background list follows its newest
+live row only while the reader has not scrolled back up. A section title is
+plain text with the caret on the right, and the body folds on a grid row (180ms)
+instead of snapping shut. The comparison with the reference app is in
+[The task rail, aligned with MCode](docs/mcode-task-rail-alignment.md).
 
 ## Files in the composer
 
@@ -5324,6 +5381,15 @@ that read, and a failed read shows the error instead of "no channels".
 - **Keep the transport injectable**: `im-channel-service.ts` must not import
   `adapters.ts`; tests pass a fake adapter through the constructor's
   `createAdapter` option, the same seam the app uses with the real one.
+- **Each bot wears the platform's own logo.** `ImChannelLogo` draws the
+  vendors' marks — WeChat's two speech bubbles, Feishu's blue-and-teal bird in
+  its three brand inks, WeCom's bubble with its pinwheel — in the bot list, the
+  detail card, the create menu and the WeChat binding row. A generic chat
+  bubble tinted green read as "some chat app", not as WeChat, and the
+  paper-plane and office-block icons were never Feishu or WeCom. WeChat and
+  WeCom marks are white on their brand-coloured discs (`#07c160`, `#2aa4f5`);
+  Feishu's tricolour bird needs a light ground, so its disc is white behind a
+  hairline. `tests/im-channel-logos.test.ts` holds the marks and the wiring.
 
 ## Memory
 
@@ -5580,8 +5646,16 @@ The delegation contract is part of the generated source, not a renderer concern:
   explicitly supplied schema override the batch; an empty tools list uses the
   batch value. Timeouts and retries are clamped to their supported ranges; an
   invalid working directory or schema fails before a child starts.
-- `timeoutMs` defaults to 30 minutes and also covers time spent waiting for a
-  worker slot; a timeout kills the process tree and reports `timed_out`.
+- A batch takes up to eight tasks. Ordinary calls share four execution slots
+  in the Pi process. A batch can request a wider parallel run with
+  `concurrency` up to eight. Avoid saturating this machine with four heavy
+  agents during development. Use lightweight fixtures to test higher widths.
+- The subagent and Swarm readers skip duplicate `tool_execution_update`,
+  `turn_end` and `agent_end` payloads before parsing. Both still enforce the
+  per-record byte limit, consume final messages and settle on `agent_settled`.
+- `timeoutMs` defaults to 30 minutes and includes time spent waiting for a
+  worker. A queued timeout reports `timed_out` without starting
+  Pi or creating a worktree. A running timeout kills the process tree.
 - `retries` is 0-2 and only retries an attempt that produced no assistant turn
   and no tool event. That is the whole safety argument: nothing was changed, so
   nothing is repeated. A timeout, a user stop and a schema mismatch are never
@@ -5784,14 +5858,22 @@ a hand-picked mention and degrades to attach-only when the folder is removed or 
 
 `autoTitle` is a second listener on the runtime stream, deliberately not part of
 `MemoryService`: a title is wanted for every new conversation while memory skips sessions
-that used MCP or subagents. It runs the throwaway `pi --print` CLI, names through
-`supervisor.rename` (hot → `set_session_name`, cold → one `session_info` line) and never
-writes the JSONL itself, because a second writer of a session file is the bug AGENTS.md
-warns about. The model's reply is data: one line, length-capped, short trailing punctuation
-is removed, and refusal/prose answers are rejected. A new draft can still use its first
-exchange after a quick follow-up; an image-only request uses the first answer to pick the
-title language. If the throwaway model call fails, a secret-redacted prompt title is used.
-Read races get one short retry, and every failure path logs at most one line.
+that used MCP or subagents. **A new conversation is named from its first prompt, not its
+first answer.** `agent_start` (a bound file) and the first `rekey` (a draft gaining its
+file) schedule a title immediately; `buildTitlePrompt` omits the answer when only the
+prompt is known. The title is written while the answer is still streaming — the supervisor's
+`renameIfUnnamed` takes `allowRunning`, so the same `set_session_name` door a manual rename
+uses mid-run is open to it — and a manual `/name` still wins. `agent_settled` remains the
+fallback for an image-only prompt (nothing to name until its answer), for a transcript that
+was not readable yet, and for a setting turned on after the prompt. It runs the throwaway
+`pi --print` CLI, names through `supervisor.rename` (hot → `set_session_name`, cold → one
+`session_info` line) and never writes the JSONL itself, because a second writer of a session
+file is the bug AGENTS.md warns about. The model's reply is data: one line, length-capped,
+short trailing punctuation is removed, and refusal/prose answers are rejected. A new draft
+can still use its first exchange after a quick follow-up; an image-only request uses the
+first answer to pick the title language. If the throwaway model call fails, a
+secret-redacted prompt title is used. A prompt read gets three 250 ms retries before it
+hands the conversation to its settle; every failure path logs at most one line.
 
 ## Settings
 

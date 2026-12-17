@@ -817,12 +817,30 @@ export function ResourceManager({
   // A locally discovered extension or skill is a file on disk, not a settings
   // entry: there is nothing here to toggle or remove, so its row offers the
   // folder it lives in instead.
+  //
+  // The row names itself by id, never by its path. A skill's `path` is a
+  // directory and an extension's is a `.ts` file, and `shell:openPath` may
+  // only hand the OS the documents this app wrote (an image or a Markdown/HTML
+  // export inside a project), so it refused every local row. The marketplace's
+  // folder door is the same one the shop's cards use: the main process
+  // resolves the id through the scan that produced the row and opens that
+  // folder itself.
   const openLocalResource = (item: ManagedPackage) => {
-    const target = item.path ?? item.source
-    void window.pi.shell
-      .openPath(target)
-      .then((failure) => {
-        if (failure) showToast(`${t('Could not open the package folder')}: ${failure}`, 'error')
+    const openFolder = window.pi?.marketplace?.openPackageFolder
+    if (typeof openFolder !== 'function') {
+      showToast(t('Could not open the package folder'), 'error')
+      return
+    }
+    void openFolder(item.id)
+      .then((result) => {
+        if (result.ok) return
+        const reason = shortOutput(result.output)
+        showToast(
+          reason
+            ? `${t('Could not open the package folder')}: ${reason}`
+            : t('Could not open the package folder'),
+          'error'
+        )
       })
       .catch((cause: unknown) => {
         showToast(`${t('Could not open the package folder')}: ${messageOf(cause)}`, 'error')

@@ -1,24 +1,116 @@
 import assert from 'node:assert/strict'
+import type { ChildProcess } from 'node:child_process'
 import http from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import type { WebContents } from 'electron'
 import {
+  abandonAdoptedBrowser,
   BROWSER_ACTION_NAMES,
   BrowserBridgeServer,
   BrowserUseService,
   browserExecutableCandidates,
   browserKeyInput,
   browserSnapshotExpression,
+  CdpConnection,
   formatBrowserSnapshot,
   normalizeBrowserUrl,
   parseDevToolsActivePort,
   resolveBrowserExecutable,
-  type BrowserSnapshot
+  shutdownBrowser,
+  waitForSocketOpen,
+  type BrowserSnapshot,
+  type WebSocketLike
 } from '../src/main/browser-use'
 import { browserUseExtension } from '../src/main/pi/browser-use'
 import { permissionExtension } from '../src/main/pi/permissions'
+
+type SocketListener = (event: { data?: unknown; code?: number; reason?: string }) => void
+
+/**
+ * A WebSocket the tests drive by hand: the browser side is decided by the
+ * case, not by a port.
+ */
+class FakeSocket implements WebSocketLike {
+  readonly sent: string[] = []
+  closed = false
+  /** The browser's answer to a `send`, decided by the test's case. */
+  onSend: ((message: Record<string, unknown>) => void) | undefined
+  private readonly listeners = new Map<string, SocketListener[]>()
+
+  constructor(readonly url: string) {}
+
+  addEventListener(type: 'open' | 'error' | 'close' | 'message', listener: SocketListener): void {
+    const list = this.listeners.get(type) ?? []
+    list.push(listener)
+    this.listeners.set(type, list)
+  }
+
+  send(data: string): void {
+    this.sent.push(data)
+    this.onSend?.(JSON.parse(data) as Record<string, unknown>)
+  }
+
+  close(): void {
+    this.closed = true
+    this.emit('close')
+  }
+
+  emit(type: 'open' | 'error' | 'close' | 'message', event: { data?: unknown } = {}): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event)
+  }
+}
+
+/**
+ * The in-app target's guest as the transport needs it: Electron's debugger
+ * calls, no real web contents.
+ */
+function fakeInAppGuest(): { guest: WebContents; sent: string[]; attached: () => boolean } {
+  const sent: string[] = []
+  let attached = false
+  const guest = {
+    isDestroyed: () => false,
+    getTitle: () => 'In-app',
+    getURL: () => 'about:blank',
+    debugger: {
+      isAttached: () => attached,
+      attach: () => {
+        attached = true
+      },
+      detach: () => {
+        attached = false
+      },
+      on: () => undefined,
+      once: () => undefined,
+      removeListener: () => undefined,
+      sendCommand: async (method: string) => {
+        sent.push(method)
+        return {}
+      }
+    }
+  } as unknown as WebContents
+  return { guest, sent, attached: () => attached }
+}
+
+/**
+ * Point the service at a socket the test drives instead of a real browser.
+ * `CdpConnection.connect` constructs the socket and then attaches its
+ * listeners, so the open event waits a microtask to be in place.
+ */
+function useFakeWebSocket(t: { after(fn: () => void): void }, socket: FakeSocket): void {
+  const globals = globalThis as { WebSocket?: unknown }
+  const original = globals.WebSocket
+  globals.WebSocket = function () {
+    queueMicrotask(() => socket.emit('open'))
+    return socket
+  }
+  t.after(() => {
+    if (original === undefined) delete globals.WebSocket
+    else globals.WebSocket = original
+  })
+}
 
 /**
  * Browser Use is a real Chromium driven over CDP. Most of it cannot run in a
@@ -204,6 +296,222 @@ test('a stopped service reports stopped, and a disabled one refuses to start', a
     assert.deepEqual(await inApp.status(), { state: 'stopped', engine: 'app' })
     inApp.dispose()
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a debugging socket that refused or never answered is closed', async () => {
+  const refused = new FakeSocket('ws://127.0.0.1:1/devtools/browser/x')
+  const refusal = waitForSocketOpen(refused, 1_000)
+  refused.emit('error')
+  await assert.rejects(refusal, /refused its debugging connection/)
+  assert.equal(refused.closed, true, 'a refused socket must not stay open')
+
+  const silent = new FakeSocket('ws://127.0.0.1:1/devtools/browser/x')
+  await assert.rejects(waitForSocketOpen(silent, 5), /did not answer its debugging port/)
+  assert.equal(silent.closed, true, 'a timed-out socket must not open later with nobody reading it')
+
+  const ready = new FakeSocket('ws://127.0.0.1:1/devtools/browser/x')
+  const opened = waitForSocketOpen(ready, 1_000)
+  ready.emit('open')
+  await opened
+  assert.equal(ready.closed, false)
+})
+
+test('a connection whose socket failed refuses later commands', async (t) => {
+  const socket = new FakeSocket('ws://127.0.0.1:1/devtools/browser/x')
+  const global = globalThis as { WebSocket?: unknown }
+  const original = global.WebSocket
+  global.WebSocket = function () {
+    return socket
+  }
+  t.after(() => {
+    if (original === undefined) delete global.WebSocket
+    else global.WebSocket = original
+  })
+  const connection = new CdpConnection()
+  const connecting = connection.connect(socket.url)
+  socket.emit('error')
+  await assert.rejects(connecting, /refused its debugging connection/)
+  assert.equal(socket.closed, true)
+  assert.equal(connection.closed, true)
+  await assert.rejects(connection.send('Target.getTargets'), /closed/)
+})
+
+test('an adopted browser is asked to close itself; a spawned one is killed as a tree', async () => {
+  const events: string[] = []
+  const adopted = {
+    requestBrowserClose: async () => {
+      events.push('Browser.close')
+    },
+    close: async () => {
+      events.push('connection.close')
+    }
+  }
+  await shutdownBrowser(adopted, null)
+  assert.deepEqual(events, ['Browser.close', 'connection.close'])
+
+  events.length = 0
+  const spawned = {
+    requestBrowserClose: async () => {
+      events.push('Browser.close')
+    },
+    close: async () => {
+      events.push('connection.close')
+    }
+  }
+  // `terminateBrowser` is a no-op without a pid, and the exit wait is injected:
+  // the test never launches taskkill against a real process.
+  const child = { pid: undefined, exitCode: 0 } as unknown as ChildProcess
+  await shutdownBrowser(spawned, child)
+  assert.deepEqual(events, ['connection.close'])
+})
+
+test('an abandoned adopted browser is asked to close before its socket goes', async () => {
+  const events: string[] = []
+  const answered: { closed: boolean; requestBrowserClose(): Promise<void>; close(): Promise<void> } = {
+    closed: false,
+    requestBrowserClose: async () => {
+      events.push('Browser.close')
+      // A browser that answers drops the socket before it replies.
+      answered.closed = true
+    },
+    close: async () => {
+      events.push('connection.close')
+    }
+  }
+  assert.equal(await abandonAdoptedBrowser(answered), true)
+  assert.deepEqual(events, ['Browser.close', 'connection.close'])
+
+  // A browser that ignores the request stays alive with its socket open. That
+  // is not proof it is gone, so the caller must keep its endpoint.
+  events.length = 0
+  const ignored = {
+    closed: false,
+    requestBrowserClose: async () => {
+      events.push('Browser.close')
+    },
+    close: async () => {
+      events.push('connection.close')
+    }
+  }
+  assert.equal(await abandonAdoptedBrowser(ignored), false)
+  assert.deepEqual(events, ['Browser.close', 'connection.close'])
+})
+
+test('ensure waits out a stop that is still closing the previous start', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-browser-restart-'))
+  const inApp = fakeInAppGuest()
+  let available: WebContents | null = null
+  const service = new BrowserUseService({
+    getSettings: () => ({ engine: 'app', visible: false }),
+    getEnabled: () => true,
+    userDataDir: dir,
+    findGuest: () => available,
+    openPanel: () => undefined
+  })
+  try {
+    // The first start waits for a page that has not appeared.
+    const first = service.ensure()
+    const firstRejection = assert.rejects(first, /stopped/i)
+    available = inApp.guest
+    const stopping = service.stop()
+    // A start asked for during the stop waits for it instead of joining the
+    // start the stop already cancelled.
+    const second = await service.ensure()
+    await firstRejection
+    await stopping
+    assert.equal(second.browser, 'in-app')
+    // The in-app page is the app's own browser: stopping it detaches the
+    // debugger and never asks Chromium to close the app.
+    await service.stop()
+    assert.equal(inApp.sent.includes('Browser.close'), false)
+    assert.equal(inApp.attached(), false)
+  } finally {
+    service.dispose()
+    await service.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('an adopted browser that ignores its close keeps the endpoint for the next start', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-browser-adopt-'))
+  const profileDir = path.join(dir, 'browser-use', 'edge-profile')
+  const portFile = path.join(profileDir, 'DevToolsActivePort')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(portFile, '43123\n/devtools/browser/stale\n')
+
+  const socket = new FakeSocket('ws://127.0.0.1:43123/devtools/browser/stale')
+  const methods: string[] = []
+  socket.onSend = (message) => {
+    const method = String(message.method)
+    methods.push(method)
+    // The adoption is refused and the close is refused too: the browser stays
+    // alive with its socket open.
+    socket.emit('message', { data: JSON.stringify({ id: message.id, error: { message: `${method} refused` } }) })
+  }
+  useFakeWebSocket(t, socket)
+
+  const service = new BrowserUseService({
+    getSettings: () => ({ engine: 'edge', visible: false }),
+    getEnabled: () => true,
+    userDataDir: dir,
+    findExecutable: () => ({ engine: 'edge', executable: path.join(dir, 'missing-browser.exe') })
+  })
+  try {
+    await assert.rejects(() => service.ensure(), /refused/)
+    assert.ok(methods.includes('Target.setDiscoverTargets'), 'the stale endpoint was never adopted')
+    assert.equal(methods.includes('Browser.close'), true, 'the adopted browser must be asked to exit')
+    assert.ok(
+      methods.indexOf('Browser.close') > methods.indexOf('Target.setDiscoverTargets'),
+      'the close is asked for after the adoption failed, not instead of it'
+    )
+    assert.equal(socket.closed, true, 'the debugging socket is let go either way')
+    assert.equal(
+      existsSync(portFile),
+      true,
+      'a browser that ignored the close keeps the endpoint the next start adopts'
+    )
+  } finally {
+    service.dispose()
+    await service.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('an adopted browser that answers its close lets a fresh start proceed', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-browser-adopt-'))
+  const profileDir = path.join(dir, 'browser-use', 'edge-profile')
+  const portFile = path.join(profileDir, 'DevToolsActivePort')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(portFile, '43124\n/devtools/browser/stale\n')
+
+  const socket = new FakeSocket('ws://127.0.0.1:43124/devtools/browser/stale')
+  socket.onSend = (message) => {
+    const method = String(message.method)
+    if (method === 'Browser.close') {
+      // A browser that exits answers `Browser.close` by dropping the socket.
+      socket.emit('close')
+      return
+    }
+    socket.emit('message', { data: JSON.stringify({ id: message.id, error: { message: `${method} refused` } }) })
+  }
+  useFakeWebSocket(t, socket)
+
+  const service = new BrowserUseService({
+    getSettings: () => ({ engine: 'edge', visible: false }),
+    getEnabled: () => true,
+    userDataDir: dir,
+    // Node stands in for the browser: it refuses the Chromium flags and exits,
+    // which is the fresh-launch failure this path reaches.
+    findExecutable: () => ({ engine: 'edge', executable: process.execPath })
+  })
+  try {
+    await assert.rejects(() => service.ensure(), /exited before it was ready/)
+    assert.equal(existsSync(portFile), false, 'the confirmed-closed endpoint is discarded for the fresh start')
+  } finally {
+    service.dispose()
+    await service.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 })

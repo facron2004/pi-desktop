@@ -10,6 +10,11 @@
  * their stats are read), and the listing after the active conversation grew
  * (the shape every turn pays: the stats, plus one file parsed again).
  *
+ * A turn that wrote a bookkeeping record (a mode status) between its messages
+ * must still extend the metadata instead of re-reading the file, and the
+ * hydration read after that turn must extend the conversation the same way;
+ * both are the shape a real session has and are held as counts.
+ *
  * It then lists a library **larger than the caches' old bounds** twice. The
  * metadata cache used to hold 2 000 entries and the canonical-path cache 5 000,
  * both with plain LRU eviction, and a listing walks every conversation: a walk
@@ -56,10 +61,12 @@ const {
   configureSessionIndexSnapshot,
   encodeWorkspaceDir,
   flushSessionIndexSnapshot,
+  getSessionConversationCacheStats,
   getSessionListStats,
   getSessionMetaCacheStats,
   getSessionPathCacheStats,
-  getSessionVerificationStats
+  getSessionVerificationStats,
+  readSessionConversation
 } = require(bundle)
 
 const COUNT = Number(process.env.PI_DESKTOP_AUDIT_SESSIONS ?? 300)
@@ -164,13 +171,27 @@ const stats = getSessionMetaCacheStats()
 
 // A second turn lands in the active conversation, and the renderer says which
 // file changed. The listing answers from the one it holds: one conversation
-// read, the rest returned as they are.
+// read, the rest returned as they are. The turn writes a bookkeeping status
+// between its records — the shape Pi's extension entries have — and the
+// metadata fast path must advance through it rather than read the file again.
+appendFileSync(
+  active,
+  JSON.stringify({
+    type: 'custom',
+    id: 'appended-status',
+    parentId: 'appended',
+    timestamp: Date.now(),
+    customType: 'pi-desktop-mode',
+    data: { mode: 'default' }
+  }) + '\n',
+  'utf8'
+)
 appendFileSync(
   active,
   JSON.stringify({
     type: 'message',
     id: 'appended-2',
-    parentId: 'appended',
+    parentId: 'appended-status',
     timestamp: Date.now(),
     message: { role: 'user', content: 'and another' }
   }) + '\n',
@@ -199,6 +220,49 @@ const incremental = {
   knownPathCalls: incrementalAfter.paths.knownPathCalls - incrementalBefore.paths.knownPathCalls,
   folderRealpaths:
     incrementalAfter.list.folderRealpaths - incrementalBefore.list.folderRealpaths
+}
+
+/* ------------------- a hydrate after a run extends instead of re-reading */
+
+/**
+ * Opening a conversation a turn appended to is the reader's hydration read.
+ * The appended records carry their own parents, and a bookkeeping status sits
+ * between them exactly as Pi writes it, so the projection is extended from the
+ * delta rather than read whole.
+ */
+const hydrateFile = path.join(library, '--proj-0--', 's-0-1.jsonl')
+const hydrateBefore = getSessionConversationCacheStats()
+await readSessionConversation(hydrateFile)
+const hydrateFirst = getSessionConversationCacheStats()
+appendFileSync(
+  hydrateFile,
+  JSON.stringify({
+    type: 'custom',
+    id: 'hydrate-status',
+    parentId: 'a-1-' + (TURNS - 1),
+    timestamp: Date.now(),
+    customType: 'pi-desktop-mode',
+    data: { mode: 'default' }
+  }) + '\n' +
+    JSON.stringify({
+      type: 'message',
+      id: 'hydrate-message',
+      parentId: 'hydrate-status',
+      timestamp: Date.now(),
+      message: { role: 'user', content: 'after the status' }
+    }) + '\n',
+  'utf8'
+)
+const hydrateStarted = process.hrtime.bigint()
+const hydrateSecond = await readSessionConversation(hydrateFile)
+const hydrateMs = Number(process.hrtime.bigint() - hydrateStarted) / 1e6
+const hydrateAfter = getSessionConversationCacheStats()
+const hydrate = {
+  ms: Math.round(hydrateMs * 10) / 10,
+  reads: hydrateAfter.reads - hydrateFirst.reads,
+  appends: hydrateAfter.appends - hydrateFirst.appends,
+  messages: hydrateSecond.messages.length,
+  cachedBefore: hydrateBefore.entries
 }
 
 // A caller that cannot say what changed (a rename, a project switch) still
@@ -577,6 +641,7 @@ console.log(
     coldFolderRealpaths,
     warmOpens: warmAfter.fileOpens - warmBefore.fileOpens,
     incremental,
+    hydrate,
     fullMetaChecks,
     projectReuse,
     home,
@@ -650,6 +715,17 @@ assert.equal(incremental.reused, incremental.listed - 1, 'every other conversati
 assert.equal(incremental.scans, 0, 'the changed conversation must be extended, not parsed again')
 assert.equal(incremental.changedMessageCount, 2 * ACTIVE_TURNS + 2, 'the changed row carries the new turn')
 assert.equal(fullMetaChecks, COUNT, 'a full walk must check every conversation')
+
+/**
+ * A hydrate after a run extends the projection instead of reading the file.
+ *
+ * The appended status is the record that used to end the fast path: the chain
+ * was only advanced through messages, so the next message hung on an entry the
+ * fast path had skipped and the file was read whole. A count, not a time.
+ */
+assert.equal(hydrate.reads, 0, `a hydrate after a run read the file ${hydrate.reads} more times`)
+assert.equal(hydrate.appends, 1, 'a hydrate after a run did not take the append path')
+assert.equal(hydrate.messages, 2 * TURNS + 1, 'the hydration carries the appended message')
 
 /**
  * The phone's project listing answers from the kept listing.
@@ -781,7 +857,9 @@ assert.equal(
 )
 console.log(
   `[session-list] PASS a listing after a turn extends the metadata instead of reading the file ` +
-    `(${stats.appends} appends, ${stats.scans} scans), a refresh for one changed file reads ` +
+    `(${stats.appends} appends, ${stats.scans} scans), a hydrate after a run ` +
+    `extends the projection instead of reading it (${hydrate.appends} append, ${hydrate.reads} reads, ` +
+    `${hydrate.ms} ms for ${hydrate.messages} messages), a refresh for one changed file reads ` +
     `${incremental.metaChecks} conversation and reuses ${incremental.reused} ` +
     `(${incremental.ms} ms; a full walk still checks all ${fullMetaChecks}), ` +
     `a cold listing opens each conversation once ` +

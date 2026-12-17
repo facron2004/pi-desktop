@@ -213,7 +213,11 @@ test('#125-10: the effort card claims no levels only when a reading said so', ()
 
 test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and accessibility fixes hold', () => {
   const general = read('src/renderer/src/components/settings/GeneralSettings.tsx')
-  assert.match(general, /showToast\(t\(message \|\| 'Could not pick directory'\), 'error'\)/)
+  // A picker that rejects with something that is not an Error must still show
+  // its reason — the old hand conversion answered those with '' and swapped in
+  // the generic fallback.
+  assert.match(general, /showToast\(t\(errorTextOr\(error, 'Could not pick directory'\)\), 'error'\)/)
+  assert.doesNotMatch(general, /instanceof Error/, 'the hand conversion is back')
   assert.match(general, /value=\{settings\.language \?\? 'en'\}/)
   assert.doesNotMatch(general, /value=\{settings\.language \?\? 'zh-CN'\}/)
   assert.match(general, /if \(savingKey\) return/)
@@ -222,7 +226,11 @@ test('#125-9: GeneralSettings, UsageSettings, and AppearanceSettings UX and acce
   const plugins = read('src/renderer/src/components/settings/PluginsSettings.tsx')
   assert.match(plugins, /savingKey === 'computer'\s*\?\s*t\('Updating…'\)/)
   assert.doesNotMatch(general, /savingKey === 'computer'/)
-  assert.match(general, /saveToggle\('plugins', \{ pluginsEnabled: checked \}\)/)
+  // Agent environment, Compact history and Plugins were dead switches: nothing
+  // in the app ever read the fields they wrote, so the rows are gone with them.
+  assert.doesNotMatch(general, /pluginsEnabled/, 'the dead Plugins switch is back')
+  assert.doesNotMatch(general, /compactChatHistory/, 'the dead Compact history switch is back')
+  assert.doesNotMatch(general, /agentEnvironment/, 'the dead Agent environment control is back')
   assert.match(general, /saveToggle\('links', \{ urlOpenTarget: 'internal' \}\)/)
   assert.match(general, /saveToggle\('language', \{ language: value as 'zh-CN' \| 'en' \}\)/)
   assert.match(general, /savingKey === 'links'/)

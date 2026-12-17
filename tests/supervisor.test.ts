@@ -430,6 +430,35 @@ test('auto-title ignores a live state reply that predates a manual name write', 
   ])
 })
 
+test('a prompt-time title may rename while the answer streams, but never a named conversation', async (t) => {
+  const file = 'rename-during-stream.jsonl'
+  const runtime = new FakeRuntime()
+  const supervisor = supervisorOf([runtime])
+  t.after(() => supervisor.stop())
+  await supervisor.ensure({ sessionKey: file, sessionFile: file, cwd: 'C:/demo' })
+  let sessionName: string | undefined
+  const request = runtime.request.bind(runtime)
+  runtime.request = async <T>(command: string, payload: Record<string, unknown> = {}) => {
+    if (command === 'get_state') {
+      return { sessionFile: file, sessionName, isStreaming: true } as T
+    }
+    if (command === 'set_session_name') {
+      sessionName = String(payload.name)
+      return {} as T
+    }
+    return request<T>(command, payload)
+  }
+
+  // The settle-time door still refuses a streaming conversation.
+  assert.equal(await supervisor.renameIfUnnamed(file, 'Early title'), false)
+  // The prompt-time door allows the same hot write a manual rename uses.
+  assert.equal(await supervisor.renameIfUnnamed(file, 'Early title', { allowRunning: true }), true)
+  assert.equal(sessionName, 'Early title')
+  // A name that is already there is never replaced.
+  assert.equal(await supervisor.renameIfUnnamed(file, 'Second title', { allowRunning: true }), false)
+  assert.equal(sessionName, 'Early title')
+})
+
 test('multiple sessions in the same and nested working directories run prompt and bash concurrently', async () => {
   const a = new FakeRuntime()
   const b = new FakeRuntime()

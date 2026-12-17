@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { TurnUndoEdit, TurnUndoPreview } from '@shared/turn-undo'
 import type { HookConfig, HookRule } from '@shared/hooks'
 import type { SessionTimingBatch, SessionTimingReadResult } from '@shared/session-timing'
-import type { ProviderConnection, SaveProviderInput } from '@shared/providers'
+import type { ProviderConnection, ProviderPreset, SaveProviderInput } from '@shared/providers'
 import type {
   CreateResourceInput,
   ManagedPackage,
@@ -109,6 +109,12 @@ function subscribe<T>(channel: string, handler: (payload: T) => void): () => voi
   }
 }
 
+/**
+ * The marketplace's folder door is part of the shared bridge shape
+ * (`PiDesktopBridge['marketplace'].openPackageFolder`): `shell:openPath` may
+ * only hand the OS the documents the app wrote, so a shipped package's folder
+ * takes its own marketplace call.
+ */
 const bridge: PiDesktopBridge = {
   modelCatalog: {
     thinkingLevels: (provider: string, modelId: string): Promise<string[]> =>
@@ -116,6 +122,8 @@ const bridge: PiDesktopBridge = {
   },
   providers: {
     list: () => ipcRenderer.invoke('providers:list'),
+    presets: () => ipcRenderer.invoke('providers:presets'),
+    presetModels: (preset: ProviderPreset) => ipcRenderer.invoke('providers:presetModels', preset),
     savedKey: (id: string) => ipcRenderer.invoke('providers:savedKey', id),
     models: (connection: ProviderConnection) => ipcRenderer.invoke('providers:models', connection),
     probe: (connection: ProviderConnection, modelId?: string) => ipcRenderer.invoke('providers:probe', connection, modelId),
@@ -363,6 +371,8 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('marketplace:piCatalog', query),
     localPackages: (): Promise<MarketplaceEntry[]> =>
       ipcRenderer.invoke('marketplace:localPackages'),
+    openPackageFolder: (id: string): Promise<MarketplaceActionResult> =>
+      ipcRenderer.invoke('marketplace:openPackageFolder', id),
     piPackageDetails: (name: string): Promise<MarketplacePackageDetails | null> =>
       ipcRenderer.invoke('marketplace:piPackageDetails', name),
     setupStatus: (id: string): Promise<MarketplaceSetupStatus> =>

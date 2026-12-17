@@ -21,9 +21,20 @@ export function workspaceForCwd(
 ): Workspace | undefined {
   if (!cwd || !cwd.trim()) return undefined
   const wanted = folderKey(cwd)
+  // A folder is normally claimed once. A settings file that names it twice —
+  // one project's primary folder, another project's secondary one — must answer
+  // with the same project every time, so the primary claim is the owner; array
+  // order would otherwise decide, and `dedupeWorkspaces` keeps a duplicate's
+  // original position.
+  const primary = workspaces.find(
+    (workspace) => Boolean(workspace.path && workspace.path.trim()) && folderKey(workspace.path) === wanted
+  )
+  if (primary) return primary
   return workspaces.find((workspace) => {
-    const folders = [workspace.path, ...(workspace.folders ?? [])]
-    return folders.some((folder) => Boolean(folder && folder.trim()) && folderKey(folder) === wanted)
+    const folders = workspace.folders ?? []
+    return folders.some(
+      (folder) => typeof folder === 'string' && Boolean(folder.trim()) && folderKey(folder) === wanted
+    )
   })
 }
 

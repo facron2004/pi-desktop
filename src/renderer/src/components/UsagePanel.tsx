@@ -46,19 +46,19 @@ export function UsagePanel({
         </div>
         <div className="usage-panel__row">
           <span>{t('Cache hit rate')}</span>
-          <span>{metrics.cacheHitPercent !== null ? `${metrics.cacheHitPercent}%` : '—'}</span>
+          <span>{metrics.cacheHitPercent !== null ? `${metrics.cacheHitPercent}%` : metrics.unknownCacheInput ? t('Unknown') : '—'}</span>
         </div>
         <div className="usage-panel__row">
-          <span>{t('Uncached input')}</span>
+          <span>{metrics.unknownCacheInput ? t('Input tokens') : t('Uncached input')}</span>
           <span>{formatExactTokens(metrics.inputTokens)}</span>
         </div>
         <div className="usage-panel__row">
           <span>{t('Cache read')}</span>
-          <span>{formatExactTokens(metrics.cacheReadTokens)}</span>
+          <span>{metrics.unknownCacheInput && metrics.cacheHitPercent === null ? t('Unknown') : formatExactTokens(metrics.cacheReadTokens)}</span>
         </div>
         <div className="usage-panel__row">
           <span>{t('Cache write')}</span>
-          <span>{formatExactTokens(metrics.cacheWriteTokens)}</span>
+          <span>{metrics.unknownCacheInput && metrics.cacheHitPercent === null ? t('Unknown') : formatExactTokens(metrics.cacheWriteTokens)}</span>
         </div>
         <div className="usage-panel__row">
           <span>{t('Output')}</span>

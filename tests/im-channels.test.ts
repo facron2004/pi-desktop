@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -16,6 +16,8 @@ import { createWecomAdapter, parseWecomFrame } from '../src/main/channels/wecom-
 import {
   createWechatAdapter,
   filterMarkdownForWechat,
+  isAllowedWechatBaseUrl,
+  parseWechatRedirectHost,
   parseWeixinApiJson,
   type WechatHttpCall
 } from '../src/main/channels/wechat-core'
@@ -296,6 +298,92 @@ test('a corrupt IM channel file is set aside and saving works again', async (t) 
   await instance.dispose()
 })
 
+test('an allowlist that cannot be parsed is refused instead of becoming allow-all', async (t) => {
+  const adapter = fakeAdapter()
+  const { instance } = service(t, adapter)
+  const refusal = /This channel has no usable configuration/
+  // A non-string entry, a non-array value and an empty id are all refused:
+  // `?? []` used to turn every one of them into "answer every chat".
+  await assert.rejects(
+    instance.save({ ...FEISHU, feishu: { ...FEISHU.feishu!, allowedChatIds: ['oc_chat', 42] } }),
+    refusal
+  )
+  await assert.rejects(
+    instance.save({ ...WECOM, wecom: { ...WECOM.wecom!, allowedChatIds: 'wr_group' } }),
+    refusal
+  )
+  await assert.rejects(
+    instance.save({
+      id: 'wx-allow',
+      kind: 'wechat',
+      enabled: true,
+      binding: { workspaceId: 'ws-1', sessionId: 's-1' },
+      wechat: { allowedChatIds: ['', 'user-7'] }
+    }),
+    refusal
+  )
+  assert.equal(instance.status().length, 0, 'a refused save writes no channel')
+
+  // Absent and empty lists are the documented allow-all and still parse.
+  const explicit = await instance.save({ ...FEISHU, feishu: { appId: 'cli_app', appSecret: 'very-secret', allowedChatIds: [] } })
+  assert.deepEqual(explicit[0]?.feishu?.allowedChatIds, [])
+  const implicit = await instance.save({
+    id: 'channel-2',
+    kind: 'feishu',
+    enabled: true,
+    binding: { workspaceId: 'ws-1', sessionId: 's-2' },
+    feishu: { appId: 'cli_app', appSecret: 'very-secret' }
+  })
+  assert.deepEqual(implicit.find((item) => item.id === 'channel-2')?.feishu?.allowedChatIds, [])
+  await instance.dispose()
+})
+
+test('a stored channel with an unreadable allowlist is dropped, reported and never started', async (t) => {
+  const adapter = fakeAdapter()
+  const { instance } = service(t, adapter)
+  const stateFile = (instance as unknown as { stateFile: string }).stateFile
+  mkdirSync(path.dirname(stateFile), { recursive: true })
+  writeFileSync(stateFile, JSON.stringify({
+    channels: [
+      {
+        id: 'bad-allow',
+        kind: 'feishu',
+        enabled: true,
+        binding: { workspaceId: 'ws-1', sessionId: 's-1' },
+        feishu: { appId: 'cli_app', appSecret: 'very-secret', allowedChatIds: ['oc_chat', 42] }
+      },
+      {
+        id: 'good-allow',
+        kind: 'wechat',
+        enabled: false,
+        binding: { workspaceId: 'ws-1', sessionId: 's-2' },
+        wechat: { allowedChatIds: ['user-7'] }
+      }
+    ]
+  }))
+
+  await instance.initialize()
+  assert.deepEqual(instance.storedChannels().map((channel) => channel.id), ['good-allow'])
+  assert.equal(adapter.started, false, 'a channel that could not be validated never reaches an adapter')
+
+  // The page still sees the entry — disabled and in error — so the reader can
+  // select it and remove it instead of wondering where the bot went.
+  const broken = instance.status().find((row) => row.id === 'bad-allow')
+  assert.ok(broken)
+  assert.equal(broken.enabled, false)
+  assert.equal(broken.state, 'error')
+  assert.match(broken.error ?? '', /This channel has no usable configuration/)
+  assert.deepEqual(broken.binding, { workspaceId: 'ws-1', sessionId: 's-1' })
+
+  // Any later save writes the validated list, so the broken entry leaves the
+  // file (and with it the error row) in the same write.
+  await instance.save({ ...FEISHU, id: 'channel-1', binding: { workspaceId: 'ws-1', sessionId: 's-3' } })
+  assert.equal(instance.status().some((row) => row.id === 'bad-allow'), false)
+  const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as { channels: Array<{ id: string }> }
+  assert.deepEqual(persisted.channels.map((channel) => channel.id).sort(), ['channel-1', 'good-allow'])
+  await instance.dispose()
+})
+
 test('/stop only claims a stop when the conversation is running', async (t) => {
   const adapter = fakeAdapter()
   const { instance, calls, supervisor } = service(t, adapter)
@@ -437,7 +525,7 @@ test('WeChat adapter logs in by QR, long-polls, routes messages, and replies in 
     status: 'confirmed',
     bot_token: 'tok-1',
     ilink_bot_id: 'bot-1',
-    baseurl: 'https://wx.example',
+    baseurl: 'https://sz.ilinkai.weixin.qq.com',
     ilink_user_id: 'user-9'
   })
   transport.respond('ilink/bot/getupdates', {
@@ -460,7 +548,7 @@ test('WeChat adapter logs in by QR, long-polls, routes messages, and replies in 
   assert.ok(seen.states.includes('connected'))
   assert.deepEqual(seen.routed, [{ channelId: 'wx-1', text: '你好 Pi', from: 'user-7' }])
   // One transport per phase: the fixed login host, then the account's own base.
-  assert.deepEqual(transport.bases, ['https://ilinkai.weixin.qq.com', 'https://wx.example'])
+  assert.deepEqual(transport.bases, ['https://ilinkai.weixin.qq.com', 'https://sz.ilinkai.weixin.qq.com'])
 
   // Replies keep the chat: filtered text, the sender's context token, the bot's session token.
   transport.respond('ilink/bot/sendmessage', { ret: 0 })
@@ -531,7 +619,7 @@ test('WeChat QR login waits for the phone verification code', async () => {
     status: 'confirmed',
     bot_token: 'tok-2',
     ilink_bot_id: 'bot-2',
-    baseurl: 'https://wx.example',
+    baseurl: 'https://sz.ilinkai.weixin.qq.com',
     ilink_user_id: 'user-9'
   })
   await untilWechat(() => seen.logins.some((login) => login.login === 'online'), 'the confirmed login')
@@ -789,7 +877,7 @@ test('WeChat channel saves keep the bot session, and logout drops it', async (t)
 
   // The adapter's QR login persists through the seam the service wired.
   const runtime = adapter.contexts.at(-1)
-  runtime?.persistWechatSession?.({ accountId: 'bot-1', botToken: 'tok-1', baseUrl: 'https://wx.example', userId: 'user-9', savedAt: 1 })
+  runtime?.persistWechatSession?.({ accountId: 'bot-1', botToken: 'tok-1', baseUrl: 'https://sz.ilinkai.weixin.qq.com', userId: 'user-9', savedAt: 1 })
   assert.equal(instance.status().find((item) => item.id === 'wx-1')?.wechat?.userId, 'user-9')
 
   // An allowlist-only save keeps the stored session, like the secret flows.
@@ -1063,4 +1151,248 @@ test('WeCom channel save validates credentials and masks the secret', async (t) 
   assert.deepEqual(updated[0].wecom?.allowedChatIds, ['wr_group'])
   assert.equal(instance.storedChannels()[0].wecom?.botSecret, 'wecom-secret')
   await instance.dispose()
+})
+
+test('WeChat rejects untrusted or non-HTTPS redirect_host and baseurl values', async (t) => {
+  assert.equal(isAllowedWechatBaseUrl('https://ilinkai.weixin.qq.com'), true)
+  assert.equal(isAllowedWechatBaseUrl('https://sz.ilinkai.weixin.qq.com'), true)
+  assert.equal(isAllowedWechatBaseUrl('https://api.wechat.com'), true)
+  assert.equal(isAllowedWechatBaseUrl('http://ilinkai.weixin.qq.com'), false)
+  assert.equal(isAllowedWechatBaseUrl('https://evil.example'), false)
+  assert.equal(isAllowedWechatBaseUrl('https://weixin.qq.com.evil.example'), false)
+  assert.equal(isAllowedWechatBaseUrl('https://user:pass@ilinkai.weixin.qq.com'), false)
+  assert.equal(isAllowedWechatBaseUrl('https://ilinkai.weixin.qq.com:8443'), false)
+
+  assert.equal(parseWechatRedirectHost('sz.ilinkai.weixin.qq.com'), 'https://sz.ilinkai.weixin.qq.com')
+  assert.equal(parseWechatRedirectHost('evil.example'), null)
+  assert.equal(parseWechatRedirectHost('sz.ilinkai.weixin.qq.com/evil'), null)
+  assert.equal(parseWechatRedirectHost('user@sz.ilinkai.weixin.qq.com'), null)
+
+  // Live QR flow ignores an untrusted redirect_host and refuses an untrusted baseurl,
+  // then succeeds when a valid WeChat host is returned.
+  const transport = new ScriptedWechatTransport()
+  const { context, seen } = wechatContext()
+  const channel: ImChannelConfig = {
+    id: 'wx-sec',
+    kind: 'wechat',
+    enabled: true,
+    binding: { workspaceId: 'ws-1', sessionId: 's-1' },
+    wechat: { allowedChatIds: [] }
+  }
+  const adapter = createWechatAdapter(channel, context, {
+    createTransport: (base) => { transport.bases.push(base); return transport },
+    clientVersion: '9.9.9',
+    sleep: async () => {}
+  })
+  transport.respond('ilink/bot/get_bot_qrcode', { qrcode: 'qr-bad' })
+  transport.respond('ilink/bot/get_qrcode_status', { status: 'scaned_but_redirect', redirect_host: 'evil.example' })
+  transport.respond('ilink/bot/get_qrcode_status', {
+    status: 'confirmed',
+    bot_token: 'tok-bad',
+    ilink_bot_id: 'bot-bad',
+    baseurl: 'https://evil.example',
+    ilink_user_id: 'user-bad'
+  })
+  transport.respond('ilink/bot/get_bot_qrcode', { qrcode: 'qr-good' })
+  transport.respond('ilink/bot/get_qrcode_status', { status: 'scaned_but_redirect', redirect_host: 'hk.ilinkai.weixin.qq.com' })
+  transport.respond('ilink/bot/get_qrcode_status', {
+    status: 'confirmed',
+    bot_token: 'tok-good',
+    ilink_bot_id: 'bot-good',
+    baseurl: 'https://hk.ilinkai.weixin.qq.com',
+    ilink_user_id: 'user-good'
+  })
+  transport.respond('ilink/bot/getupdates', { ret: 0, get_updates_buf: 'buf-1', msgs: [] })
+  await adapter.start()
+  await untilWechat(() => seen.states.includes('connected'), 'login after rejecting untrusted URLs')
+  assert.equal(transport.bases.some((base) => base.includes('evil.example')), false)
+  assert.ok(transport.bases.includes('https://hk.ilinkai.weixin.qq.com'))
+  await adapter.stop()
+
+  // Tampered im-channels.json on disk drops the untrusted session on load.
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-im-wechat-tamper-'))
+  t.after(() => rmSync(userData, { recursive: true, force: true }))
+  writeFileSync(path.join(userData, 'im-channels.json'), JSON.stringify({
+    channels: [{
+      id: 'wx-tampered',
+      kind: 'wechat',
+      enabled: false,
+      binding: { workspaceId: 'ws-1', sessionId: 's-1' },
+      wechat: {
+        allowedChatIds: [],
+        session: { accountId: 'b', botToken: 't', baseUrl: 'http://127.0.0.1:9999', userId: 'u', savedAt: 1 }
+      }
+    }]
+  }))
+  const tamperedService = new ImChannelService({
+    userData,
+    settings: { get: () => ({ workspaces: [{ id: 'ws-1', name: 'Project', path: 'C:/p' }] }) } as never,
+    supervisor: Object.assign(new EventEmitter(), {
+      sessionInfo: () => undefined,
+      ensure: async () => ({ ok: true }),
+      request: async () => ({}),
+      stop: async () => {}
+    }) as never,
+    customInstructions: () => undefined,
+    createAdapter: () => fakeAdapter()
+  })
+  await tamperedService.initialize()
+  assert.equal(tamperedService.storedChannels()[0]?.wechat?.session, undefined)
+  await tamperedService.dispose()
+})
+
+test('WeCom consumes each req_id once and falls back to proactive aibot_send_msg', async () => {
+  const transports: FakeWecomTransport[] = []
+  const adapter = createWecomAdapter(
+    WECOM,
+    { router: async () => {}, onState: () => {} },
+    { createTransport: () => { const t = fakeWecomTransport(); transports.push(t); return t } }
+  )
+  await adapter.start()
+  await settle()
+  const socket = transports[0]!
+  socket.fire(JSON.stringify({ cmd: '', errcode: 0, errmsg: 'ok' }))
+  socket.fire(JSON.stringify({
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-once' },
+    body: { msgid: 'wxm-once', msgtype: 'text', chattype: 'single', from: { userid: 'alice' }, text: { content: 'hi' } }
+  }))
+  await settle()
+
+  await adapter.send('first reply', 'req-once')
+  const first = JSON.parse(socket.sent.at(-1)!)
+  assert.equal(first.cmd, 'aibot_respond_msg')
+  assert.equal(first.headers.req_id, 'req-once')
+
+  // Reusing the same req_id must not resend aibot_respond_msg; it uses proactive aibot_send_msg.
+  await adapter.send('second reply', 'req-once')
+  const second = JSON.parse(socket.sent.at(-1)!)
+  assert.equal(second.cmd, 'aibot_send_msg')
+  assert.equal(second.body.chatid, 'alice')
+  assert.equal(second.body.markdown.content, 'second reply')
+
+  await adapter.stop()
+})
+
+test('ImChannelService pushToBound passes target undefined and catches matchesBinding rejections', async (t) => {
+  const adapter = fakeAdapter()
+  const { instance, supervisor } = service(t, adapter)
+  await instance.save(WECOM)
+  await instance.initialize()
+  ;(instance as unknown as { matchesBinding: () => Promise<boolean> }).matchesBinding = async () => true
+  const sessionFile = 'C:/project/s-push.jsonl'
+
+  // Inbound message supplies a one-time req_id; synchronous command reply uses it.
+  await adapter.contexts.at(-1)!.router(WECOM.id, '/help', 'req-123')
+  assert.equal(adapter.targets[0], 'req-123')
+
+  // Later async run settlement pushes with target === undefined so WeCom uses aibot_send_msg.
+  supervisor.emit('event', {
+    ownerId: sessionFile,
+    event: { type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Done!' }] }] }
+  })
+  supervisor.emit('event', { ownerId: sessionFile, event: { type: 'agent_settled', aborted: false } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(adapter.sent.at(-1), 'Done!')
+  assert.equal(adapter.targets.at(-1), undefined)
+
+  // A rejection in matchesBinding is caught and logged instead of becoming an unhandledRejection.
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+  ;(instance as unknown as { matchesBinding: () => Promise<boolean> }).matchesBinding = async () => {
+    throw new Error('simulated listing failure')
+  }
+  supervisor.emit('event', {
+    ownerId: sessionFile,
+    event: { type: 'extension_ui_request', id: 'u1', method: 'confirm', title: 'Proceed?' }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(unhandled.length, 0)
+  await instance.dispose()
+})
+
+test('persistWechatSession and wechatLogout serialize with concurrent saves without clobbering channels', async (t) => {
+  const adapters = new Map<string, FakeAdapter>()
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-im-lock-'))
+  t.after(() => rmSync(userData, { recursive: true, force: true }))
+  const instance = new ImChannelService({
+    userData,
+    settings: { get: () => ({ workspaces: [{ id: 'ws-1', name: 'Project', path: 'C:/p' }] }) } as never,
+    supervisor: Object.assign(new EventEmitter(), {
+      sessionInfo: () => undefined,
+      ensure: async () => ({ ok: true }),
+      request: async () => ({}),
+      stop: async () => {}
+    }) as never,
+    customInstructions: () => undefined,
+    createAdapter: (channel, context) => {
+      const adapter = fakeAdapter()
+      adapter.contexts.push(context)
+      adapters.set(channel.id, adapter)
+      return adapter
+    }
+  })
+
+  await instance.save({
+    id: 'wx-lock',
+    kind: 'wechat',
+    enabled: true,
+    binding: { workspaceId: 'ws-1', sessionId: 's-1' },
+    wechat: { allowedChatIds: [] }
+  })
+
+  // Fire persistWechatSession concurrently with saving a second channel.
+  const wxContext = adapters.get('wx-lock')!.contexts[0]!
+  wxContext.persistWechatSession?.({
+    accountId: 'bot-lock',
+    botToken: 'tok-lock',
+    baseUrl: 'https://ilinkai.weixin.qq.com',
+    userId: 'user-lock',
+    savedAt: 10
+  })
+  await instance.save(FEISHU)
+
+  // Both the WeChat session and the concurrently saved Feishu channel survive.
+  const idsAfterPersist = instance.storedChannels().map((channel) => channel.id).sort()
+  assert.deepEqual(idsAfterPersist, ['channel-1', 'wx-lock'])
+  assert.equal(instance.storedChannels().find((c) => c.id === 'wx-lock')?.wechat?.session?.botToken, 'tok-lock')
+
+  // Fire wechatLogout concurrently with updating the Feishu channel; neither clobbers the other.
+  await Promise.all([
+    instance.wechatLogout('wx-lock'),
+    instance.save({ ...FEISHU, feishu: { ...FEISHU.feishu!, allowedChatIds: ['oc_chat', 'oc_other'] } })
+  ])
+  assert.equal(instance.storedChannels().find((c) => c.id === 'wx-lock')?.wechat?.session, undefined)
+  assert.deepEqual(
+    instance.storedChannels().find((c) => c.id === 'channel-1')?.feishu?.allowedChatIds,
+    ['oc_chat', 'oc_other']
+  )
+  await instance.dispose()
+})
+
+test('WeCom reconnect backoff removes settled waiters instead of leaking stopWaiters', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const transports: FakeWecomTransport[] = []
+  const adapter = createWecomAdapter(
+    WECOM,
+    { router: async () => {}, onState: () => {} },
+    { createTransport: () => { const tr = fakeWecomTransport(); transports.push(tr); return tr } }
+  )
+  await adapter.start()
+  await settle()
+
+  // Simulate multiple consecutive drop/reconnect cycles so waitInterruptible timers settle naturally.
+  for (let i = 0; i < 4; i += 1) {
+    transports[i]!.close()
+    await settle()
+    t.mock.timers.tick(60_000)
+    await settle()
+  }
+  assert.equal(transports.length, 5)
+  await adapter.stop()
+  // Also pin the Set-based waiter cleanup directly so a regression cannot reintroduce array growth.
+  const wecomSource = readFileSync(path.resolve('src/main/channels/wecom-core.ts'), 'utf8')
+  assert.match(wecomSource, /stopWaiters\.delete\(wake\)/)
 })

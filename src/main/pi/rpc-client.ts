@@ -244,6 +244,9 @@ export class PiRpcClient extends EventEmitter {
   private closed = false
   private readonly stderrLines: string[] = []
   private stderrBytes = 0
+  /** Bytes of an unterminated stderr line; a chunk boundary is not a line break. */
+  private stderrPartial = ''
+  private stderrDecoderEnded = false
 
   constructor(private readonly options: PiRpcClientOptions) {
     super()
@@ -251,6 +254,54 @@ export class PiRpcClient extends EventEmitter {
 
   get stderrTail(): string[] {
     return [...this.stderrLines]
+  }
+
+  /**
+   * Assemble stderr into complete lines.
+   *
+   * A pipe chunk ends wherever the writer paused, not at a line break: Pi
+   * writes its diagnostic line and its stack frame separately, so treating a
+   * chunk as a line emitted "Error: " and "boom" as two entries. The trailing
+   * partial waits for the next chunk and is flushed when the stream ends.
+   */
+  private appendStderr(text: string): void {
+    const lines = (this.stderrPartial + text).split(/\r?\n/)
+    this.stderrPartial = lines.pop() ?? ''
+    for (const line of lines) this.pushStderrLine(line)
+    // An unterminated line is still a diagnostic, so the tail budget applies
+    // to it too: a writer that never emits a newline (a one-line JSON dump, a
+    // minified error page) must not grow this partial without bound, and every
+    // chunk must not copy the whole accumulated string.
+    if (Buffer.byteLength(this.stderrPartial, 'utf8') > MAX_RPC_STDERR_TAIL_BYTES) {
+      this.stderrPartial = stderrTail(this.stderrPartial)
+    }
+  }
+
+  private pushStderrLine(line: string): void {
+    if (!line.trim()) return
+    const retained = stderrTail(line)
+    const bytes = Buffer.byteLength(retained, 'utf8')
+    this.stderrLines.push(retained)
+    this.stderrBytes += bytes
+    while (
+      this.stderrLines.length > MAX_STDERR_LINES ||
+      this.stderrBytes > MAX_RPC_STDERR_TAIL_BYTES
+    ) {
+      const removed = this.stderrLines.shift()
+      if (removed !== undefined) this.stderrBytes -= Buffer.byteLength(removed, 'utf8')
+    }
+    this.emit('stderr', retained)
+  }
+
+  /** Emit whatever the decoder and the unterminated line still hold. */
+  private flushStderr(): void {
+    if (!this.stderrDecoderEnded) {
+      this.stderrDecoderEnded = true
+      this.appendStderr(this.decoder.end())
+    }
+    const partial = this.stderrPartial
+    this.stderrPartial = ''
+    this.pushStderrLine(partial)
   }
 
   get running(): boolean {
@@ -303,22 +354,7 @@ export class PiRpcClient extends EventEmitter {
       }
     })
     child.stderr.on('data', (chunk: Buffer) => {
-      const text = this.decoder.write(chunk)
-      for (const line of text.split(/\r?\n/)) {
-        if (!line.trim()) continue
-        const retained = stderrTail(line)
-        const bytes = Buffer.byteLength(retained, 'utf8')
-        this.stderrLines.push(retained)
-        this.stderrBytes += bytes
-        while (
-          this.stderrLines.length > MAX_STDERR_LINES ||
-          this.stderrBytes > MAX_RPC_STDERR_TAIL_BYTES
-        ) {
-          const removed = this.stderrLines.shift()
-          if (removed !== undefined) this.stderrBytes -= Buffer.byteLength(removed, 'utf8')
-        }
-        this.emit('stderr', retained)
-      }
+      this.appendStderr(this.decoder.write(chunk))
     })
 
     child.stdin.on('error', (error: Error) => {
@@ -340,6 +376,9 @@ export class PiRpcClient extends EventEmitter {
     child.once('exit', () => {
       this.closed = true
       this.clearWriteQueue()
+      // The process is gone; an unterminated last line is still a diagnostic.
+      // `close` flushes again in case a final chunk lands after this point.
+      this.flushStderr()
       // The close event follows the last output, but a descendant can keep
       // the inherited pipes open long after Pi itself has gone.
       exitDrainTimer = setTimeout(() => {
@@ -349,6 +388,7 @@ export class PiRpcClient extends EventEmitter {
     })
     child.once('close', (code, signal) => {
       if (exitDrainTimer) clearTimeout(exitDrainTimer)
+      this.flushStderr()
       if (this.stdoutPauseTimer) {
         clearImmediate(this.stdoutPauseTimer)
         this.stdoutPauseTimer = undefined

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelInfo } from '@shared/types'
-import type { ModelParameter, ProviderApi, ProviderModel, ProviderProbeResult, ProviderProfile, SaveProviderInput } from '@shared/providers'
+import type { ModelParameter, ProviderApi, ProviderModel, ProviderPreset, ProviderProbeResult, ProviderProfile, SaveProviderInput } from '@shared/providers'
 import { mergeFetchedModels } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
+import { BLANK_CONNECTION, hasPresetContent, sameBaseUrl } from '../lib/provider-presets'
 
 export interface EditorModel extends ProviderModel {
   clientKey: string
@@ -80,6 +81,7 @@ export function useProviders() {
   const settings = useAppStore(state => state.settings)
   const t = useT()
   const [configured, setConfigured] = useState<ProviderProfile[]>([])
+  const [presets, setPresets] = useState<ProviderPreset[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
@@ -87,6 +89,7 @@ export function useProviders() {
   const [busy, setBusy] = useState<'models' | 'probe' | 'save' | null>(null)
   const [removingId, setRemovingId] = useState<string | null>(null)
   const [probe, setProbe] = useState<ProviderProbeResult | null>(null)
+  const presetRequest = useRef(0)
   const request = useRef(0)
   const listRequest = useRef(0)
   const mounted = useRef(true)
@@ -120,6 +123,20 @@ export function useProviders() {
     }
   }, [reload])
 
+  // Presets come from Pi's own catalog and never change during a run. A failed
+  // read leaves the form as it was: the address can still be typed by hand.
+  // The optional call covers a dev window whose renderer hot-reloaded before
+  // its preload did — no presets is a quieter answer than a crashed page.
+  useEffect(() => {
+    let active = true
+    const request = window.pi.providers.presets?.()
+    if (!request) return
+    void request.then(value => {
+      if (active) setPresets(value)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [])
+
   const providers = useMemo(() => {
     const ids = new Set(configured.map(provider => provider.id))
     const available = fromPi(models)
@@ -131,6 +148,7 @@ export function useProviders() {
 
   const edit = (profile?: ProviderProfile) => {
     const sequence = ++editGeneration.current
+    presetRequest.current++
     loadedKey.current = ''
     setBusy(null); setError(''); setProbe(null)
     if (!profile) {
@@ -161,6 +179,7 @@ export function useProviders() {
   const cancel = () => {
     if (busy === 'save') return
     editGeneration.current++
+    presetRequest.current++
     request.current++
     setDraft(null)
     setBusy(null)
@@ -170,6 +189,46 @@ export function useProviders() {
   const change = (patch: Partial<ProviderDraft>) => {
     setDraft(current => current ? { ...current, ...patch } : current)
     setProbe(null); setError('')
+  }
+  /**
+   * A preset fills the whole connection, then Pi's catalog supplies the model
+   * list — the reader only types the key. The answer is dropped unless the
+   * draft still points at that preset, so a slow read cannot fill models for
+   * an endpoint the reader has already left.
+   */
+  const applyPreset = async (preset: ProviderPreset) => {
+    if (!draft || draft.id || busy) return
+    const sequence = ++presetRequest.current
+    const generation = editGeneration.current
+    change({ name: preset.name, api: preset.api, baseUrl: preset.baseUrl, models: [], selectedModel: '' })
+    try {
+      const models = await window.pi.providers.presetModels(preset)
+      if (presetRequest.current !== sequence || editGeneration.current !== generation) return
+      setDraft(current => {
+        if (!current || current.id) return current
+        if (current.api !== preset.api || !sameBaseUrl(current.baseUrl, preset.baseUrl)) return current
+        if (current.models.length) return current
+        const stamped = stamp(models)
+        return { ...current, models: stamped, selectedModel: stamped[0]?.id ?? '' }
+      })
+    } catch {
+      // The connection still stands; the reader can fetch the models by hand.
+    }
+  }
+  /**
+   * Leaving the preset door empties what a preset wrote. The name, format and
+   * address belong to the chosen endpoint, so a custom form that kept them
+   * would open pre-filled with a provider the reader never typed. A request
+   * still in flight is dropped first, or its models would land on the form
+   * the reader is now writing by hand. A blank draft is left untouched, so
+   * flipping back and forth costs no read.
+   */
+  const clearPreset = () => {
+    if (!draft || draft.id || busy) return
+    presetRequest.current++
+    setDraft(current => current && !current.id && hasPresetContent(current) ? { ...current, ...BLANK_CONNECTION } : current)
+    setProbe(null)
+    setError('')
   }
   const patchModel = (clientKey: string, patch: Partial<ProviderModel>, manual: ModelParameter[] = []) => {
     setDraft(current => {
@@ -330,6 +389,6 @@ export function useProviders() {
         draft.apiKey.trim() !== loadedKey.current.trim())
   )
 
-  return { providers, loading, loadError, removingId, reload, draft, dirty, busy, probe, error, edit, cancel, change, patchModel, toggleModel, makeDefault, addModel, removeModel, remove,
+  return { providers, presets, loading, loadError, removingId, reload, draft, dirty, busy, probe, error, edit, cancel, change, applyPreset, clearPreset, patchModel, toggleModel, makeDefault, addModel, removeModel, remove,
     fetchModels: () => void run('models'), test: () => void run('probe'), save: () => void run('save') }
 }

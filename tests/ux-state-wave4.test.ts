@@ -240,6 +240,132 @@ test('#126-1: cross-project selectSession waits for settings.patch before refres
 })
 
 /* ------------------------------------------------------------------ *
+ * The project painted when a conversation opens is the project the
+ * settings write names, even when two projects claim its folder.
+ * ------------------------------------------------------------------ */
+
+test('opening a conversation in a folder two projects claim paints the owner it persists', async () => {
+  const prev = useAppStore.getState()
+  const origPatch = patchHandler
+  try {
+    // A settings file written before the claim was refused: the open project
+    // names the folder as its secondary, another project owns it as its
+    // primary. `workspaceOfSession` (and trust) resolve that folder to the
+    // primary owner, so the view must move there too.
+    const owner: Workspace = {
+      id: 'owner',
+      path: 'C:/wave4-claimed',
+      name: 'Owner',
+      lastOpenedAt: 3
+    }
+    const claimant: Workspace = {
+      id: 'claimant',
+      path: 'C:/wave4-claimant',
+      name: 'Claimant',
+      lastOpenedAt: 4,
+      folders: ['C:/wave4-claimed']
+    }
+    const settings = {
+      ...BASE_SETTINGS,
+      workspaces: [claimant, owner],
+      projectOrder: [claimant.path, owner.path],
+      activeWorkspaceId: claimant.id
+    } as AppSettings
+    const written: Array<Partial<AppSettings>> = []
+    patchHandler = async (patch) => {
+      written.push(patch)
+      return { ...settings, ...patch }
+    }
+    const inClaimed: SessionMeta = {
+      id: 's-claimed',
+      file: 'C:/wave4-claimed/s.jsonl',
+      cwd: 'C:/wave4-claimed',
+      preview: 'claimed',
+      updatedAt: 1,
+      messageCount: 0
+    }
+    useAppStore.setState({
+      settings,
+      workspace: claimant,
+      git: undefined,
+      gitReadAt: 0,
+      sessions: [inClaimed],
+      threads: {},
+      draftId: 'draft:start-claimed',
+      activeSessionFile: undefined
+    })
+
+    await useAppStore.getState().selectSession(inClaimed)
+
+    // The view used to ask only whether the *open* project's own folder list
+    // matched the conversation, so it stayed on the secondary claimant while
+    // the settings write named the owner — the header and New chat on one
+    // project, Git, file roots and the next launch on another.
+    assert.equal(useAppStore.getState().workspace?.id, owner.id, 'the view stayed on the secondary claimant')
+    assert.deepEqual(written.map((patch) => patch.activeWorkspaceId), [owner.id])
+    assert.equal(useAppStore.getState().settings.activeWorkspaceId, owner.id)
+  } finally {
+    patchHandler = origPatch
+    useAppStore.setState(prev)
+  }
+})
+
+test('a conversation in a folder only the stale open project claims registers and paints the same project', async () => {
+  const prev = useAppStore.getState()
+  const origPatch = patchHandler
+  try {
+    // `settings` (another window's write, or a refresh) no longer says the
+    // open project claims this folder, while the workspace object on screen
+    // still does. The old predicate trusted the stale list, painted nothing,
+    // and let the write register a brand-new project beside it.
+    const open: Workspace = { id: 'open', path: 'C:/wave4-open', name: 'Open', lastOpenedAt: 4 }
+    const stale: Workspace = { ...open, folders: ['C:/wave4-fresh'] }
+    const settings = {
+      ...BASE_SETTINGS,
+      workspaces: [open],
+      projectOrder: [open.path],
+      activeWorkspaceId: open.id
+    } as AppSettings
+    patchHandler = async (patch) => ({ ...settings, ...patch })
+    const inFresh: SessionMeta = {
+      id: 's-fresh',
+      file: 'C:/wave4-fresh/s.jsonl',
+      cwd: 'C:/wave4-fresh',
+      preview: 'fresh',
+      updatedAt: 1,
+      messageCount: 0
+    }
+    useAppStore.setState({
+      settings,
+      workspace: stale,
+      git: undefined,
+      gitReadAt: 0,
+      sessions: [inFresh],
+      threads: {},
+      draftId: 'draft:start-fresh',
+      activeSessionFile: undefined
+    })
+
+    await useAppStore.getState().selectSession(inFresh)
+
+    const state = useAppStore.getState()
+    assert.equal(state.workspace?.path, 'C:/wave4-fresh', 'the conversation folder did not become the project')
+    assert.equal(
+      state.workspace?.id,
+      state.settings.activeWorkspaceId,
+      'the project on screen and the persisted one disagree'
+    )
+    assert.ok(
+      state.settings.workspaces.some((workspace) => workspace.id === state.workspace?.id),
+      'the painted project is not the one that was registered'
+    )
+  } finally {
+    patchHandler = origPatch
+    useAppStore.setState(prev)
+  }
+})
+
+/* ------------------------------------------------------------------ *
  * #126 #2: Prewarmed draft refreshState keeps owner = draftKey and
  * ensureRuntime refreshes commands when adopting a prewarmed draft.
  * ------------------------------------------------------------------ */
@@ -354,7 +480,7 @@ test('#126-3: collectProjects indexes all folders, preserves custom names with s
   )
 
   const editDialog = readSource('src/renderer/src/components/EditProjectDialog.tsx')
-  assert.match(editDialog, /Another project already uses this primary folder\./)
+  assert.match(editDialog, /Another project already uses this folder\./)
   assert.match(editDialog, /withNewProjectFirst\(/)
   assert.match(editDialog, /migrateProjectOrder\(/)
   assert.match(editDialog, /useAppStore\.getState\(\)\.workspace/)

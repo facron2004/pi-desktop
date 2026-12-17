@@ -717,7 +717,7 @@ export default function (pi) {
     } };
     if (mode === 'swarm') return { message: {
       customType: 'desktop-swarm-context', display: false,
-      content: 'Swarm Mode is active. Lead a small team of named workers that stay alive across turns. Create workers with swarm_spawn (one per coherent role), assign work with swarm_task, send follow-ups with swarm_message, gather background reports with swarm_collect, inspect the team with swarm_status and end it with swarm_disband. Give every assignment a complete briefing, keep the team no larger than the work needs, and report each worker result faithfully. Do not delegate Computer Use; the computer tool is main-agent only.'
+      content: 'Swarm Mode is active. Lead a small team of named workers that stay alive across turns. Send independent swarm_task calls together. Include create with a role on the first assignment to start that worker immediately. Reuse names for follow-ups with swarm_message. Use swarm_spawn for advance setup or configuration changes, swarm_collect for background reports, swarm_status to inspect the team and swarm_disband to end it. Give every assignment a complete briefing, keep the team no larger than the work needs, and report each worker result faithfully. Do not delegate Computer Use; the computer tool is main-agent only.'
     } };
     if (mode === 'plugin') return { message: {
       customType: 'desktop-plugin-context', display: false,
@@ -1026,14 +1026,23 @@ export default function (pi) {
     const lastGoalContinue = activeGoal
       ? event.messages.findLastIndex(message => message.customType === goalContinueCustomType)
       : -1;
+    const lastSwarmContext = mode === 'swarm' && !imageRunActive
+      ? event.messages.findLastIndex(message => message.customType === 'desktop-swarm-context')
+      : -1;
+    const lastPluginContext = mode === 'plugin' && !imageRunActive
+      ? event.messages.findLastIndex(message => message.customType === 'desktop-plugin-context')
+      : -1;
+    const lastCapabilityContext = (computerEnabled || browserEnabled) && mode !== 'plan' && !imageRunActive
+      ? event.messages.findLastIndex(message => message.customType === 'desktop-computer-context')
+      : -1;
     const messages = event.messages.filter((message, index) => {
       if (message.customType === planContextType) return index === lastPlanContext;
       if (message.customType === goalContextType) return false;
       if (message.customType === goalContinueCustomType) return index === lastGoalContinue;
       if (message.customType === 'desktop-subagent-context') return false;
-      if (message.customType === 'desktop-swarm-context') return mode === 'swarm';
-      if (message.customType === 'desktop-plugin-context') return mode === 'plugin';
-      if (message.customType === 'desktop-computer-context') return computerEnabled && mode !== 'plan';
+      if (message.customType === 'desktop-swarm-context') return index === lastSwarmContext;
+      if (message.customType === 'desktop-plugin-context') return index === lastPluginContext;
+      if (message.customType === 'desktop-computer-context') return index === lastCapabilityContext;
       return true;
     });
     goalTextForRequest = activeGoal ? goal.text : undefined;

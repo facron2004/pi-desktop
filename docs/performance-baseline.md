@@ -407,6 +407,57 @@ child, then 40 updates of a growing reply, with the row reuse and without it.
 `tests/subagents.test.ts` holds the same outcome through `projectReusableItems`
 and `buildTurns`, including that an edited row is never served from the cache.
 
+### Parallel child output and status updates
+
+Run `node scripts/perf/subagent-output.mjs` to compare the two ways of cutting
+oversized final answers. The limit counts UTF-16 units, so a cut needs to
+inspect only the units on either side of the boundary. If they form a
+surrogate pair, the prefix ends one unit earlier. The script checks exact
+output equality on eight already decoded replies of 307,201 units each,
+including Chinese text and emoji. On this Windows machine the median across
+seven samples was 30.8 ms per batch for the character walk and 1.43 µs for
+the boundary check. This measures extraction alone. The JS engine can defer
+copying the resulting string until serialization.
+
+For a separate end-to-end check, two bundled Pi CLI children ran together
+against a local streaming fixture. Each returned 307,200 UTF-16 units. The
+median of five paired runs was 1,041 ms on both versions, including process
+startup, RPC, progress and final serialization. The fixture used a context
+window of 1,000,000 tokens, a 400,000-token output budget and no artificial
+network delay. This check does not measure a live model's generation speed.
+
+The parent also reuses each retained message's encoded size when publishing
+progress or evicting messages. Swarm builds active tool names when publishing
+a roster and coalesces intermediate activity within the existing progress
+interval. A worker settling flushes the latest state of every worker.
+`tests/subagent.test.ts` checks Unicode boundaries and serialization counts,
+and `tests/swarm.test.ts` checks interleaved activity and settlement.
+
+### Swarm dispatch and tool results
+
+Background submissions have a result promise as soon as they join the worker
+queue. An eight-worker fixture in `tests/swarm.test.ts` checks that all eight
+submissions return while the first four prompts are still running. Each worker
+holds one place in the ready queue. After a turn, a worker with follow-ups
+rejoins behind the others already waiting. Collection follows the selected
+turn across permission startup, capacity waits and handoff. Idle recycling
+also covers unused workers and failed turns, preserving their last report.
+
+Pi sends the same tool output in the execution result and both tool message
+boundaries. Swarm tracks the tool ID and the final assistant message. It can
+scan past these tool bodies while counting every byte against the record
+limit. Ordinary subagents still receive their transcripts. Run
+`node scripts/perf/subagent-rpc.mjs` to replay four streams with eight tool
+calls each, 256 KiB of output per call, five previews and 16 KiB reads.
+Across 72 MiB the shared filter requires 192 JSON parses and Swarm needs 96.
+
+In a separate Windows comparison the generated Swarm extension processed
+the same tool traffic through four simulated children, with one assistant
+report and settlement per worker. From the first data event through
+`swarm_collect`, the median fell from 183.8 ms to 5.6 ms across five alternating
+pairs after one warmup pair. Both versions returned all four reports. The
+measurement excludes process launch, transport and model execution.
+
 ### A pointer move over a tooltip host does not force layout
 
 `HoverTip` answers a native `title` with its own bubble, and its `onPointerMove`

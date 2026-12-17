@@ -37,11 +37,17 @@ const localValues = new Map<string, string>()
   removeEventListener: () => {},
   querySelector: () => null
 }
+// Frames are queued, not run inline: a test that feeds live events needs a
+// queued frame to survive until it can call a store action that drains it.
+const rafQueue: Array<() => void> = []
+function flushFrames(): void {
+  while (rafQueue.length > 0) rafQueue.shift()?.()
+}
 ;(globalThis as unknown as { requestAnimationFrame: unknown }).requestAnimationFrame = (
   callback: () => void
 ) => {
-  callback()
-  return 1
+  rafQueue.push(callback)
+  return rafQueue.length
 }
 ;(globalThis as unknown as { cancelAnimationFrame: unknown }).cancelAnimationFrame = () => {}
 
@@ -65,6 +71,9 @@ let addHandler: (path: string) => Promise<{ workspace: Workspace; settings: AppS
   settings: BASE_SETTINGS
 })
 
+/** The runtime listeners `bootstrap` installs; the live-event test feeds them. */
+let runtimeEventHandlers: Array<(payload: unknown) => void> = []
+
 const bridge = {
   app: {
     info: () => ok({ forcedTheme: undefined }),
@@ -80,15 +89,22 @@ const bridge = {
     start: () => ok({ ok: true }),
     has: () => ok(false),
     stop: () => ok(undefined),
-    onEvent: () => () => {},
+    onEvent: (handler: (payload: unknown) => void) => {
+      runtimeEventHandlers.push(handler)
+      return () => {
+        runtimeEventHandlers = runtimeEventHandlers.filter((existing) => existing !== handler)
+      }
+    },
     onStatus: () => () => {},
     onRekey: () => () => {},
     onQueue: () => () => {},
-    request: () => ok({})
+    request: () => ok({}),
+    respondUi: () => ok(undefined)
   },
   sessions: {
     list: () => listHandler(),
-    hydrate: () => ok({ messages: [], historyTruncated: false })
+    hydrate: () => ok({ messages: [], historyTruncated: false }),
+    read: () => ok({ messages: [], historyTruncated: false })
   },
   workspaces: {
     add: (value: string) => addHandler(value),
@@ -185,6 +201,87 @@ test('the project follows the selected conversation before the settings write re
   await pending
   assert.equal(useAppStore.getState().settings.activeWorkspaceId, P2.id)
   assert.equal(useAppStore.getState().workspace?.id, P2.id)
+})
+
+test('a new chat drains the queued frame before it snapshots the threads it leaves', async () => {
+  patchHandler = async (patch) => ({ ...BASE_SETTINGS, ...patch } as AppSettings)
+  // Bootstrap installs the runtime listener the way the app does; it is the
+  // only door to live events and it is idempotent.
+  await useAppStore.getState().bootstrap()
+  assert.ok(runtimeEventHandlers.length > 0, 'the runtime listener was not installed')
+
+  const settings = settingsWith(P1, [P1])
+  const open = session('C:/one/open.jsonl', P1.path, 'open')
+  reset({
+    settings,
+    workspace: P1,
+    sessions: [open],
+    activeSessionFile: open.file,
+    threads: {}
+  })
+
+  const emit = (event: Record<string, unknown>): void => {
+    for (const handler of runtimeEventHandlers) handler({ ownerId: open.file, event })
+  }
+  emit({
+    type: 'message_start',
+    message: { role: 'assistant', content: [], timestamp: 1 }
+  })
+  emit({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'hello' }
+  })
+
+  await useAppStore.getState().newChat()
+
+  // The frame those two records queued belongs to the conversation being left.
+  // A snapshot taken before the drain rebuilt `threads` from the map that
+  // predates them, so the message vanished with it.
+  const kept = useAppStore.getState().threads[open.file]
+  const assistants = kept?.items.filter((item) => item.kind === 'assistant') ?? []
+  assert.equal(assistants.length, 1, 'the queued message was dropped with the map the snapshot carried')
+
+  // And later records still reach the bubble that was already on screen.
+  emit({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' world' }
+  })
+  flushFrames()
+  const assistant = useAppStore
+    .getState()
+    .threads[open.file]?.items.find((item) => item.kind === 'assistant')
+  assert.ok(assistant && assistant.kind === 'assistant')
+  assert.equal(assistant.blocks[0]?.type === 'text' ? assistant.blocks[0].text : '', 'hello world')
+})
+
+test('a conversation in a secondary folder keeps its project and registers nothing', async () => {
+  const project: Workspace = {
+    id: 'p1',
+    path: 'C:/one',
+    name: 'One',
+    lastOpenedAt: 1,
+    folders: ['C:/one', 'C:/one/docs']
+  }
+  const settings = settingsWith(project, [project])
+  const patches: Record<string, unknown>[] = []
+  patchHandler = (patch) => {
+    patches.push(patch)
+    return Promise.resolve(settings)
+  }
+  const inDocs = session('C:/one/docs/d.jsonl', 'C:/one/docs', 'docs')
+  reset({ settings, workspace: project, sessions: [inDocs], draftId: 'draft:start' })
+
+  await useAppStore.getState().selectSession(inDocs)
+
+  // A secondary folder belongs to the project that lists it. Matching only the
+  // primary `path` synthesized a `session-*` project for the folder, so opening
+  // this conversation registered a second project beside the one it is in.
+  assert.equal(useAppStore.getState().workspace?.id, project.id, 'the folder resolved to another project')
+  assert.deepEqual(patches, [], 'opening the conversation wrote a project registration')
+  assert.deepEqual(
+    useAppStore.getState().settings.workspaces.map((item) => item.id),
+    [project.id]
+  )
 })
 
 test('a newer project change owns the settings answer of an older one', async () => {

@@ -213,33 +213,6 @@ export function sameSideReferenceTarget(a: SideChatReference, b: SideChatReferen
   }
 }
 
-export function describeSideReference(ref: SideChatReference, language = 'en'): string {
-  const zh = language === 'zh-CN'
-  switch (ref.kind) {
-    case 'selection': {
-      const oneLine = ref.snippet.replace(/\s+/g, ' ').trim()
-      const preview = oneLine.length > 42 ? `${oneLine.slice(0, 41)}…` : oneLine
-      return preview ? `“${preview}”` : zh ? '引用片段' : 'Selected text'
-    }
-    case 'turn': {
-      const oneLine = ref.preview.replace(/\s+/g, ' ').trim()
-      const preview = oneLine.length > 36 ? `${oneLine.slice(0, 35)}…` : oneLine
-      const head = zh ? `第 ${ref.turnOrdinal} 轮` : `Turn ${ref.turnOrdinal}`
-      return preview ? `${head} · ${preview}` : head
-    }
-    case 'tool':
-      return ref.summary ? `${ref.toolName} · ${ref.summary}` : ref.toolName
-    case 'error': {
-      const oneLine = (ref.title || ref.message).replace(/\s+/g, ' ').trim()
-      return oneLine.length > 44 ? `${oneLine.slice(0, 43)}…` : oneLine || (zh ? '报错信息' : 'Error')
-    }
-    case 'file-diff':
-      return ref.lineRange
-        ? `${ref.filePath}:${ref.lineRange.start}-${ref.lineRange.end}`
-        : ref.filePath
-  }
-}
-
 const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\r\n]*)$/
 
 /**

@@ -159,6 +159,51 @@ test('RPC drops an oversized record without retaining the rest of its bytes', ()
   assert.equal((client as any).discardingOversizedRecord, false)
 })
 
+test('stderr is assembled across chunks and an unterminated final line is flushed', async () => {
+  // Two writes with a pause between them arrive as separate pipe chunks. The
+  // first ends mid-line, so splitting per chunk used to report "Error: " and
+  // "boom" as two diagnostics; the last line never ends a line at all.
+  const script = String.raw`
+    process.stdin.once('data', () => {
+      process.stderr.write('Error: ', () => {
+        setTimeout(() => {
+          process.stderr.write('boom\nlast line without newline', () => process.exit(0))
+        }, 25)
+      })
+    });`
+  const client = clientFor(script)
+  const lines: string[] = []
+  client.on('stderr', (line: string) => lines.push(line))
+  try {
+    const exited = once(client, 'exit', { signal: AbortSignal.timeout(10_000) })
+    client.notify({ type: 'go' })
+    await exited
+    assert.deepEqual(client.stderrTail, ['Error: boom', 'last line without newline'])
+    assert.deepEqual(lines, ['Error: boom', 'last line without newline'])
+  } finally {
+    await client.stop()
+  }
+})
+
+test('an unterminated stderr line is bounded by the same tail budget', () => {
+  const client = new PiRpcClient({ command: process.execPath, args: [], cwd: process.cwd() })
+  const append = (client as unknown as { appendStderr: (text: string) => void }).appendStderr.bind(client)
+  const partialOf = (): string => (client as unknown as { stderrPartial: string }).stderrPartial
+  // A writer that never emits a newline (a one-line JSON or base64 dump) used
+  // to grow the carried partial without bound: every chunk copied the whole
+  // accumulated string, and the memory bound the retained lines obey was not
+  // applied at all.
+  append('x'.repeat(MAX_RPC_STDERR_TAIL_BYTES))
+  append('y'.repeat(64 * 1024))
+  assert.ok(Buffer.byteLength(partialOf(), 'utf8') <= MAX_RPC_STDERR_TAIL_BYTES)
+  assert.ok(partialOf().endsWith('y'), 'the newest bytes are what a diagnostic tail keeps')
+  // The cut is byte-safe: a multi-byte character split by the bound must not
+  // decode into a replacement character.
+  append('中'.repeat(200_000))
+  assert.ok(Buffer.byteLength(partialOf(), 'utf8') <= MAX_RPC_STDERR_TAIL_BYTES)
+  assert.equal(partialOf().startsWith('�'), false)
+})
+
 test('RPC bounds retained stderr by bytes and keeps the newest diagnostic tail', async () => {
   const noisy = String.raw`
 let buffer = '';
