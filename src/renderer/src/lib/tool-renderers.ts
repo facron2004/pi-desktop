@@ -125,6 +125,12 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
   const tone = toolToneOf(tool.toolName)
   const kind = toolRendererOf(tool.toolName)
 
+  // A scheduled-task creation is named by the task it wrote, not by a list of
+  // its argument keys: it is one row in a conversation, like a question.
+  if (tool.toolName === 'desktop_schedule') {
+    return { label: 'Scheduled task', detail: oneLine(str(args.title)), tone }
+  }
+
   let label: string
   let detail: string
 

@@ -933,7 +933,8 @@ picks the glyph by tool name — `read` a page, `ls` an open folder, `grep` a
 magnifier over text, `find` a magnifier over files, `write` a new page, `edit` a
 pen, `bash` and `powershell` their two prompt glyphs, MCP tools the plug,
 `subagent` the bot, `swarm_*` the team, `desktop_todo` the checklist,
-`desktop_goal_finish` the target, `exit_plan_mode` the clipboard,
+`desktop_goal_finish` the target, `desktop_schedule` the clock,
+`exit_plan_mode` the clipboard,
 `desktop_ask_user` the speech bubble, `generate_image` the picture, a `browser`
 call a globe or the action it performs (pointer for click/scroll, keyboard for
 type/press, camera for screenshot), and a `computer` call the action it performs
@@ -1755,6 +1756,39 @@ opens a modal. Measured with `output/audit/check-scheduled-unsaved.mjs`: *New
 task* while dirty is blocked and *Keep editing* keeps the title, the close
 button shows the same bar with the draft intact, and *Discard changes* closes
 the pane. `tests/scheduled-tasks.test.ts` pins the three guards.
+
+**A task is created in the form or in a conversation.** The page's *New task*
+control is one dropdown with two doors: *Create directly* opens the form, and
+*Create in conversation* opens a new chat in this project and sends a first
+prompt asking Pi to interview the reader and create the task. That chat is
+seeded into Default mode (`newChat({ agentMode: 'default' })`), because the
+scheduling tool is a working-mode tool even when new chats default to Plan Mode. The agent gets a
+`desktop_schedule` tool in every working mode — not Plan Mode, and not in a run
+that a scheduled task started, because a background run's approval card would
+have nobody in front of it. A scheduled run is also seeded into Default mode,
+whatever the saved Plan Mode default says: it has work to do, and Plan Mode
+would leave it the read-only tools. That process keeps the loadout until it retires, so
+a reader who opens the task's conversation in the next ten minutes asks from a
+process without the tool; a new chat (or the retried process) has it. The
+reverse holds too: a scheduled run that joins an already-hot conversation keeps
+that process and its tool, and any approval it asks for lands in the reader's
+window — the exclusion is a start value, not a per-run lock. The tool asks the missing requirements with
+`desktop_ask_user`, then calls with `title`, `prompt`, `kind`/`at`/`time`/
+`weekday`, an optional `project` name (the conversation's own folder is the
+default), and optional `model`/`thinkingLevel`/`sessionMode`. It reaches
+`src/main/scheduled-tasks-bridge.ts`, a token-guarded loopback server (endpoint
+and the conversation's cwd in the child's environment) with one route,
+`POST /v1/schedule`; the bridge resolves the project, validates the schedule and
+calls `ScheduledTaskService.createOne`, so a conversation writes the same file
+and emits the same `changed` event as the form. A projectless conversation is
+answered with the registered project names instead of a guess. The call is not
+exempt from the permission gate — a task that runs later is a write, and the
+approval card is the last look at its prompt and schedule — and
+`desktop_schedule` is a local tool to the memory policy, so it does not mark the
+conversation as external context. The conversation door honors the unsaved-form
+guard (`kind: 'conversation'`): a typed task is never discarded by it.
+`tests/scheduled-create-modes.test.ts`, `tests/scheduled-task-bridge.test.ts` and
+`tests/task-modes.test.ts` hold the wiring, the request reading and the tool.
 
 **A running task must be stoppable from that pane.** The run owns a Pi process
 under a draft session key, and the pane disables pause, more and delete while it
@@ -5838,9 +5872,13 @@ How a default reaches a process is the part to get right:
   saved spec on its **first** slash) and Pi's lowercase level names are accepted; anything
   else degrades to `''` = follow the conversation. Empty settings must leave the child's
   argv byte-identical to before, which `tests/subagent.test.ts` asserts.
-- The renderer seeds a draft's `agentMode` so the chip is honest before Pi boots. Pi's
-  `setStatus('pi-desktop-mode')` stays the only writer afterwards; no second flag, and no
-  process is started just to apply a mode.
+- The renderer seeds a draft's `agentMode` so the chip is honest before Pi boots, and
+  that seed is also the process's start value (`defaultAgentMode` on the ensure options):
+  a draft whose chip says Default must not boot into Plan Mode because the saved default
+  says so. It is a start value, not a second writer — Pi's
+  `setStatus('pi-desktop-mode')` stays the only writer afterwards, and no process is
+  started just to apply a mode. `newChat({ agentMode })` is how an app-driven conversation
+  (creating a scheduled task in conversation) picks a working mode.
 - A model switch on a cold conversation is a settings change, not a process launch:
   `setModel` persists `settings.model`/`settings.provider`, a draft's next process reads
   the saved default, and a resumed session gets `set_model` from `ensureRuntime` before

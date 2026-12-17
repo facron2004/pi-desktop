@@ -5007,8 +5007,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     () => document.querySelectorAll('.scheduled-task').length === 2,
     'The scheduled page did not list both tasks'
   )
-  // The New task form starts at its name field, not on the button that opened it.
+  // The New task control is one dropdown with two doors: the form, and a chat
+  // where Pi fills the task in. Opening it must not open either by itself.
   document.querySelector('.scheduled-tasks__new')?.click()
+  const menuItems = await until(
+    () => {
+      const items = [...document.querySelectorAll('.popover [role="menuitem"]')]
+      return items.length >= 2 ? items : null
+    },
+    'The New task menu did not open'
+  )
+  const conversationDoor = menuItems.find((item) => item.textContent?.includes('Create in conversation'))
+  check(Boolean(conversationDoor), 'The New task menu has no conversation door')
+  const directDoor = menuItems.find((item) => item.textContent?.includes('Create directly'))
+  check(Boolean(directDoor), 'The New task menu has no direct door')
+  check(
+    !document.querySelector('.scheduled-detail'),
+    'Opening the New task menu opened a form before a choice was made'
+  )
+  directDoor.click()
+  // The form starts at its name field, not on the item that opened it.
   const taskTitleInput = await until(
     () => document.querySelector('.scheduled-detail__field input'),
     'The new task form did not open'

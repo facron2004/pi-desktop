@@ -16,6 +16,7 @@ import { MemoryService } from './memory/service'
 import { AutoTitleService } from './auto-title'
 import { MemoryStore } from './memory/store'
 import { ScheduledTaskService } from './scheduled-tasks'
+import { ScheduledTaskBridgeServer } from './scheduled-tasks-bridge'
 import { cleanupStaticExtensionCache, isActiveRuntimeScratchEntry, PiRuntime } from './pi/runtime'
 import { readAgentPresets } from './pi/agents'
 import { fetchNpmCatalog } from './npm-catalog'
@@ -155,6 +156,8 @@ let mainMirror: MainConversationMirror | null = null
 let sideChatBridge: SideChatBridgeServer | null = null
 let browserUseService: BrowserUseService | null = null
 let browserBridge: BrowserBridgeServer | null = null
+let scheduledTaskBridge: ScheduledTaskBridgeServer | null = null
+let scheduledTaskBridgeEndpoint: { url: string; token: string } | undefined
 let startupFinished = false
 /** A second launch that arrived before the first window existed. */
 let revealPending = false
@@ -899,6 +902,10 @@ async function start(): Promise<void> {
     getComputerUse: () => settingsStore.get().computerUse === true,
     getBrowserUse: () => settingsStore.get().browserUse === true,
     getBrowserBridge: () => browserBridgeEndpoint,
+    // The scheduled-task bridge is created once the service exists, which is
+    // after this options object; the closure reads the endpoint when a process
+    // starts, and the window (the only thing that starts one) is created after.
+    getScheduleBridge: () => scheduledTaskBridgeEndpoint,
     getImageOutputDir: () => settingsStore.get().imageOutputDir ?? '',
     // Read when a process is built, and only applied to a session Pi has never
     // written — a conversation already under way keeps the mode it stored.
@@ -982,6 +989,17 @@ async function start(): Promise<void> {
       const memory = memoryService?.promptFor(cwd).trim() ?? ''
       return [user, memory].filter(Boolean).join('\n\n---\n\n') || undefined
     }
+  })
+  // The conversation's `desktop_schedule` tool creates a task through this
+  // loopback door. A bind failure is not a startup failure: the tool reports
+  // the capability as unavailable when it is called.
+  scheduledTaskBridge = new ScheduledTaskBridgeServer({
+    service: scheduledTaskService,
+    settings: settingsStore
+  })
+  scheduledTaskBridgeEndpoint = await scheduledTaskBridge.start().catch((error: unknown) => {
+    console.error('[pi-desktop] scheduled task bridge failed to start:', error)
+    return undefined
   })
 
   imChannelService = new ImChannelService({
@@ -1112,6 +1130,7 @@ app.on('before-quit', (event) => {
     remoteInitialization ||
     imChannelService ||
     browserBridge ||
+    scheduledTaskBridge ||
     sideChatBridge ||
     browserUseService ||
     scheduledTaskService
@@ -1158,6 +1177,7 @@ app.on('before-quit', (event) => {
     disposeRemoteAccessAsync(),
     imChannelService?.dispose(),
     browserBridge?.dispose(),
+    scheduledTaskBridge?.dispose(),
     sideChatBridge?.dispose(),
     browserUseService?.stop()
   ]).then((results) => {

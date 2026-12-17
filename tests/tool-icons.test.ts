@@ -4,6 +4,7 @@ import {
   Bot,
   Camera,
   ClipboardList,
+  Clock,
   FilePen,
   FilePlus,
   FileSearch,
@@ -70,6 +71,7 @@ test('every kind of tool call wears its own glyph', () => {
   assert.equal(toolIconOf('desktop_todo', 'generic'), ListChecks)
   assert.equal(toolIconOf('todoWrite', 'generic'), ListChecks)
   assert.equal(toolIconOf('desktop_goal_finish', 'plan'), Target)
+  assert.equal(toolIconOf('desktop_schedule', 'generic'), Clock)
   assert.equal(toolIconOf('exit_plan_mode', 'plan'), ClipboardList)
   assert.equal(toolIconOf('desktop_ask_user', 'question'), MessageCircleQuestion)
   assert.equal(toolIconOf('generate_image', 'image'), ImagePlus)

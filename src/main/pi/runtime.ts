@@ -92,6 +92,12 @@ export interface RuntimeOptions {
    */
   getBrowserBridge?: () => { url: string; token: string } | undefined
   /**
+   * The app-wide scheduled-task bridge. A conversation's `desktop_schedule`
+   * tool reaches the service through it; a scheduled run itself does not
+   * receive the tool, so a task cannot quietly schedule another one.
+   */
+  getScheduleBridge?: () => { url: string; token: string } | undefined
+  /**
    * Read at process start, and only used for a session Pi has never written:
    * a conversation that exists keeps the mode its own entries recorded.
    */
@@ -241,9 +247,20 @@ export class PiRuntime extends EventEmitter {
         (async () => {
           const writes: [string, string][] = []
           // `sessionFile` is undefined when Pi has nothing to resume; only the
-          // main conversation inherits the "start new chats in Plan Mode" seed.
+          // main conversation inherits a seed. The conversation's own choice
+          // outranks the setting: an app-driven chat (creating a scheduled task
+          // in conversation) needs working tools even when new chats default to
+          // Plan Mode. A task that runs on a schedule is never a planning
+          // conversation either — it has work to do, and Plan Mode would leave
+          // it the read-only tools.
           const defaultMode =
-            !isSide && !sessionFile && this.options.getDefaultPlanMode?.() === true ? 'plan' : 'default'
+            !isSide && !sessionFile
+              ? trace?.sourceAction === 'scheduled-task' || options.defaultAgentMode === 'default'
+                ? 'default'
+                : options.defaultAgentMode === 'plan'
+                  ? 'plan'
+                  : this.options.getDefaultPlanMode?.() === true ? 'plan' : 'default'
+              : 'default'
           if (isSide) {
             const sideOwnerId = trace?.uiSessionId || sessionFile || `draft:side:${scratchId}`
             const bridge = this.options.registerSideChatBridge
@@ -284,7 +301,11 @@ export class PiRuntime extends EventEmitter {
                 this.options.getComputerUse?.() === true,
                 defaultMode,
                 modeFile,
-                this.options.getBrowserUse?.() === true
+                this.options.getBrowserUse?.() === true,
+                // A task that runs on a schedule does not schedule more work:
+                // its approvals would also have to wait for a window nobody
+                // opened for it.
+                trace?.sourceAction !== 'scheduled-task'
               )
             ],
             [
@@ -397,6 +418,7 @@ export class PiRuntime extends EventEmitter {
     // this one inherit it, so a delegated `generate_image` lands in the same
     // folder as the conversation's own.
     const browserBridge = this.options.getBrowserBridge?.()
+    const scheduleBridge = this.options.getScheduleBridge?.()
     const childEnv = {
       ...launch.env,
       PI_DESKTOP_IMAGE_OUTPUT_DIR: normaliseImageOutputDir(this.options.getImageOutputDir?.()),
@@ -410,6 +432,16 @@ export class PiRuntime extends EventEmitter {
         ? {
             PI_DESKTOP_BROWSER_BRIDGE_URL: browserBridge.url,
             PI_DESKTOP_BROWSER_BRIDGE_TOKEN: browserBridge.token
+          }
+        : {}),
+      // `desktop_schedule` reaches the app's scheduled-task service the same
+      // way. The conversation's own folder travels with it, so the task's
+      // project defaults to the chat it was created in.
+      ...(scheduleBridge
+        ? {
+            PI_DESKTOP_SCHEDULE_BRIDGE_URL: scheduleBridge.url,
+            PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN: scheduleBridge.token,
+            PI_DESKTOP_SCHEDULE_BRIDGE_CWD: options.cwd
           }
         : {})
     }

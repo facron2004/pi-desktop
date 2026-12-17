@@ -54,7 +54,8 @@ export function taskModesExtension(
   computerUse = false,
   defaultMode: TaskModeSeed = 'default',
   extensionPath = 'pi-desktop-task-modes',
-  browserUse = false
+  browserUse = false,
+  scheduleEnabled = true
 ): string {
   // Narrowed before it is interpolated, so the literal can only ever be a known mode.
   const seededMode = defaultMode === 'plan' ? 'plan' : 'default'
@@ -71,6 +72,43 @@ export default function (pi) {
   const computerTool = 'computer';
   const browserTool = 'browser';
   const todoTool = 'desktop_todo';
+  const scheduleTool = 'desktop_schedule';
+  const scheduleEnabled = ${scheduleEnabled ? 'true' : 'false'};
+  const scheduleBridgeUrl = process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL || '';
+  const scheduleBridgeToken = process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN || '';
+  const scheduleBridgeCwd = process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD || '';
+  async function createScheduledTask(input, signal) {
+    if (!scheduleBridgeUrl || !scheduleBridgeToken) {
+      throw new Error('Scheduled tasks are not available in this process. Start a new conversation in the desktop app and try again.');
+    }
+    let response;
+    try {
+      response = await fetch(scheduleBridgeUrl + '/v1/schedule', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + scheduleBridgeToken
+        },
+        // The conversation's own folder is the default project; a task created
+        // from a chat belongs to the chat it was created in.
+        body: JSON.stringify({ ...input, cwd: scheduleBridgeCwd }),
+        signal
+      });
+    } catch (error) {
+      // A stop cancels the fetch through this signal; that is the run being
+      // aborted, not the app being unreachable.
+      if (signal && signal.aborted) throw error;
+      throw new Error('Could not reach the scheduled task service. Is Pi Desktop still running?');
+    }
+    let payload;
+    try { payload = await response.json(); } catch { payload = null; }
+    if (!response.ok) {
+      throw new Error((payload && payload.error) || ('The scheduled task service answered HTTP ' + response.status));
+    }
+    if (!payload || typeof payload !== 'object') throw new Error('The scheduled task service answered nothing.');
+    if (payload.error) throw new Error(String(payload.error));
+    return payload;
+  }
   const swarmTools = ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_disband'];
   const progressGuideline = ${JSON.stringify(PROGRESS_COMMENTARY_GUIDELINE)};
   const answerGuideline = ${JSON.stringify(ANSWER_SUMMARY_GUIDELINE)};
@@ -113,7 +151,7 @@ export default function (pi) {
   }
   // Kept out of the restored loadout and added back only while the setting is on.
   // Plan Mode never receives it.
-  const managedTools = new Set([finishTool, exitPlanTool, subagentTool, computerTool, browserTool, todoTool, questionTool, ...swarmTools]);
+  const managedTools = new Set([finishTool, exitPlanTool, subagentTool, computerTool, browserTool, todoTool, scheduleTool, questionTool, ...swarmTools]);
   const modes = ${JSON.stringify(AGENT_MODES)};
   // Bound every automatic continuation, including a request to report the outcome.
   const maxGoalRounds = 40;
@@ -231,6 +269,7 @@ export default function (pi) {
       if (mode === 'goal') tools.push(finishTool);
       else if (mode === 'swarm') tools.push(...swarmTools);
       tools.push(subagentTool, todoTool, questionTool);
+      if (scheduleEnabled) tools.push(scheduleTool);
       if (computerEnabled) tools.push(computerTool);
       if (browserEnabled) tools.push(browserTool);
       pi.setActiveTools([...new Set(tools)].filter(name => registered.has(name) &&
@@ -959,6 +998,49 @@ export default function (pi) {
       return { content: [{ type: 'text', text: 'Todo (' + done + '/' + items.length + '):\\n' + lines.join('\\n') }], details: { items } };
     }
   });
+
+  if (scheduleEnabled) {
+    pi.registerTool({
+      name: scheduleTool, label: 'Create a scheduled task',
+      description: 'Create a scheduled task in Pi Desktop: it runs the given prompt in the chosen project at the chosen local time. Collect every missing requirement from the user first, then create the task once. The result names the task and its next run.',
+      promptSnippet: 'Create a scheduled task that runs later in a project',
+      promptGuidelines: [
+        'Use ' + scheduleTool + ' when the user asks you to create a scheduled task (a reminder, a recurring report, a check that should run every morning, and so on). Ask for what you still need with ' + questionTool + ' before creating anything: what the task should do, when it should run, which project, and whether every run starts a new conversation or continues the same one.',
+        'Write the task prompt as a complete, self-contained instruction in the language of the user. A new run may start with no memory of this conversation: name the project, the goal, the expected result and any constraints the reader gave you.',
+        'For a one-time task pass kind "once" and at as a local ISO date-time (2026-12-20T09:00); for a recurring one pass kind "daily" or "weekly" with time as HH:MM (and for weekly a weekday from 0 for Sunday through 6 for Saturday). Times use the local timezone of the user. Never schedule a moment in the past.',
+        'The project defaults to the project this conversation runs in. Pass project only when the user chooses another one of their registered projects by name. If the app answers with the available names, ask which one the user means.',
+        'Leave model and thinkingLevel unset unless the user explicitly names them; an unset choice follows the default saved in the app. Never invent a model id. Leave sessionMode unset for a fresh conversation per run, or pass reuse when the user wants every run to continue the same conversation.',
+        'After the task is created, state its name, schedule, project and next run in one line, and say it can be paused or edited on the Scheduled tasks page. Do not create a second copy for the same request.'
+      ],
+      parameters: Type.Object({
+        title: Type.String({ minLength: 1, maxLength: 120 }),
+        prompt: Type.String({ minLength: 1, maxLength: 100000 }),
+        kind: Type.Union([Type.Literal('once'), Type.Literal('daily'), Type.Literal('weekly')]),
+        at: Type.Optional(Type.String({ maxLength: 64 })),
+        time: Type.Optional(Type.String({ maxLength: 5 })),
+        weekday: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 6 }), Type.String({ maxLength: 16 })])),
+        project: Type.Optional(Type.String({ maxLength: 1024 })),
+        model: Type.Optional(Type.String({ maxLength: 256 })),
+        thinkingLevel: Type.Optional(Type.String({ maxLength: 16 })),
+        sessionMode: Type.Optional(Type.Union([Type.Literal('new'), Type.Literal('reuse')]))
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      executionMode: 'sequential',
+      async execute(_id, input, signal) {
+        const payload = await createScheduledTask(input, signal);
+        const task = payload && payload.task && typeof payload.task === 'object' ? payload.task : null;
+        const message = payload && typeof payload.message === 'string' && payload.message
+          ? payload.message
+          : 'Scheduled task created.';
+        return {
+          content: [{ type: 'text', text: message }],
+          details: task
+            ? { taskId: task.id, title: task.title, nextRunAt: task.nextRunAt, schedule: task.schedule, workspaceName: payload.workspaceName }
+            : { created: true }
+        };
+      }
+    });
+  }
 
   pi.on('turn_end', (event, ctx) => {
     questionCallId = undefined;
