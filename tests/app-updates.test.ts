@@ -189,7 +189,10 @@ test('reads the installer size from the public download URL, not the REST API', 
 })
 
 test('a hanging installer probe costs one deadline, and the version still answers', async () => {
-  const deadline = AbortSignal.timeout(50)
+  // Wide enough that a loaded CI runner still reaches the probe before the
+  // deadline; the assertion is that the probe rides the one signal, not that
+  // the signal is short.
+  const deadline = AbortSignal.timeout(500)
   let probes = 0
   const status = await checkAppVersion(
     '0.10.7',
@@ -205,6 +208,13 @@ test('a hanging installer probe costs one deadline, and the version still answer
       // is the check that used to hold the update button for ~48 seconds.
       assert.equal(init?.signal, deadline)
       return new Promise<Response>((_resolve, reject) => {
+        // A slow runner can spend the whole 50 ms between creating the signal
+        // and reaching this mock; the abort event has already fired by then,
+        // and a listener attached after it would never reject.
+        if (init?.signal?.aborted) {
+          reject(new DOMException('This operation was aborted', 'AbortError'))
+          return
+        }
         init?.signal?.addEventListener('abort', () => {
           reject(new DOMException('This operation was aborted', 'AbortError'))
         }, { once: true })

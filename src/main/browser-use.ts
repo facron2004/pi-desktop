@@ -187,8 +187,10 @@ export function waitForSocketOpen(
       }
       reject(new Error(message))
     }
+    // The timeout is the only handle that can settle this promise before the
+    // socket answers. Unref'ing it let an idle event loop drain first, and the
+    // await hung forever instead of taking its "did not answer" path.
     const timer = setTimeout(() => refuse('The browser did not answer its debugging port.'), timeoutMs)
-    if (timer.unref) timer.unref()
     socket.addEventListener('open', () => {
       if (settled) return
       settled = true
