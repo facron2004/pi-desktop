@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import {
   ArrowUp,
   Check,
+  ChevronDown,
   CornerDownLeft,
   Image as ImageIcon,
   ListChecks,
@@ -2143,13 +2144,30 @@ export const Composer = memo(function Composer() {
                   <span>{referenceLabel}</span>
                 </button>
               </div>
+              {/* The mode chip is composer state, not typed text: it sits above
+                  the input row with the reference tile so the textarea keeps
+                  the full width (and the same five-line cap) as in a normal
+                  prompt. Inline beside the text it stole a column and pushed a
+                  long prompt into scrolling, clipping its first line. */}
+              <span
+                className="composer__image-badge"
+                data-selected={imageSelected || undefined}
+                role="group"
+                aria-label={t('Image generation')}
+                title={`${t('Image generation')} · ${t('Press Backspace twice to remove')}`}
+                onMouseDown={(event) => {
+                  event.preventDefault()
+                  setImageSelected(false)
+                  textareaRef.current?.focus()
+                }}
+              >
+                <ImageModeGlyph />
+                <span className="composer__image-badge-label">{t('Image generation')}</span>
+              </span>
             </div>
           ) : null}
 
-          <div
-            className="composer__input-row"
-            data-image-mode={image && !command && !composerUse ? 'true' : undefined}
-          >
+          <div className="composer__input-row">
             {command && CommandIcon ? (
               <span
                 className="composer__command"
@@ -2190,31 +2208,13 @@ export const Composer = memo(function Composer() {
                 </span>
                 <span className="composer__command-label">{useLabel}</span>
               </span>
-            ) : image ? (
-              <span
-                className="composer__image-badge"
-                data-selected={imageSelected || undefined}
-                role="group"
-                aria-label={t('Image generation')}
-                title={`${t('Image generation')} · ${t('Press Backspace twice to remove')}`}
-                onMouseDown={(event) => {
-                  event.preventDefault()
-                  setImageSelected(false)
-                  textareaRef.current?.focus()
-                }}
-              >
-                <ImageModeGlyph />
-                <span className="composer__image-badge-label">{t('Image generation')}</span>
-              </span>
             ) : null}
 
             <textarea
             ref={textareaRef}
             className={
-              command || composerUse || image
-                ? image && !command && !composerUse
-                  ? 'composer__input composer__input--command composer__input--image'
-                  : 'composer__input composer__input--command'
+              command || composerUse
+                ? 'composer__input composer__input--command'
                 : 'composer__input'
             }
             rows={1}
@@ -2511,6 +2511,7 @@ function ImageModelPicker({
           <span className="model-chip__name">
             {value ? imageModelName(value) : t('Gateway default')}
           </span>
+          <ChevronDown size={11} className="pill__caret" aria-hidden="true" />
         </button>
       )}
     >
@@ -2583,6 +2584,7 @@ function ImageParamsPicker({
               <span>{image.count}</span>
             </>
           ) : null}
+          <ChevronDown size={11} className="pill__caret" aria-hidden="true" />
         </button>
       )}
     >

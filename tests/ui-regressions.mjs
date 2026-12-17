@@ -4282,6 +4282,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     () => document.querySelector('.composer__input')?.value === 'a lighthouse at dusk',
     'The /image command did not fill the composer prompt'
   )
+  // The mode chip sits above the input row, not beside the text: the textarea
+  // keeps the full row width and the same five-line cap as a normal prompt, so
+  // a long prompt does not start scrolled with its first line clipped.
+  const imageBadgeBox = imageMode.querySelector('.composer__image-badge')?.getBoundingClientRect()
+  const imageInput = document.querySelector('.composer__input')
+  const imageInputBox = imageInput?.getBoundingClientRect()
+  const imageRowBox = document.querySelector('.composer__input-row')?.getBoundingClientRect()
+  check(Boolean(imageBadgeBox && imageInputBox && imageRowBox), 'The image mode chip or input box is missing')
+  check(
+    imageBadgeBox.bottom <= imageInputBox.top + 1,
+    `The image mode chip still sits inside the input row (badge bottom ${Math.round(imageBadgeBox.bottom)} vs input top ${Math.round(imageInputBox.top)})`
+  )
+  check(
+    imageInputBox.width >= imageRowBox.width - 28,
+    `Image mode narrows the prompt column (${Math.round(imageInputBox.width)} of ${Math.round(imageRowBox.width)})`
+  )
+  check(
+    imageChips.every((chip) => chip.querySelector('.pill__caret')),
+    'An image chip is missing its dropdown caret'
+  )
   imageChips[1].click()
   const paramsPanel = await until(
     () => document.querySelector('.image-params'),
@@ -4295,6 +4315,14 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     paramsPanel.querySelectorAll('.image-params__segments').length === 2,
     'The quality and count segments are missing'
   )
+  const paramsPanelBox = document.querySelector('.popover.image-params-popover')?.getBoundingClientRect()
+  check(
+    paramsPanelBox && paramsPanelBox.width >= 460,
+    `The image parameter popover is clipped to ${Math.round(paramsPanelBox?.width ?? 0)}px`
+  )
+  const clippedSegment = [...paramsPanel.querySelectorAll('.image-params__segments button')]
+    .find((button) => button.scrollWidth > button.clientWidth + 1)
+  check(!clippedSegment, `An image parameter segment is clipped: ${clippedSegment?.textContent}`)
   imageChips[1].click()
   passed.push('the /image command loads the image controls in the composer')
 

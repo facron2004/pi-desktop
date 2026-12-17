@@ -4600,8 +4600,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 /* Image generation lives in the composer: a soft borderless reference tile at
-   the top, an inline sky-blue mode chip on the textarea's first line (removed
-   with two Backspaces), and quiet model + ratio/quality chips in the toolbar. */
+   the top, the sky-blue mode chip beneath it (removed with two Backspaces),
+   and quiet model + ratio/quality chips in the toolbar. */
 .composer__image-context {
   display: flex;
   flex-direction: column;
@@ -4703,10 +4703,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   cursor: default;
 }
 
-.composer__input--image {
-  min-height: 54px;
-}
-
 .composer__image-badge {
   --image-tone: var(--image-mode);
   --image-chip-h: calc(26px * var(--font-scale, 1));
@@ -4718,10 +4714,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
   display: inline-flex;
   align-items: center;
+  align-self: flex-start;
   gap: 5px;
   flex: 0 0 auto;
   height: var(--image-chip-h);
-  margin: calc(var(--sp-4) + (var(--leading-composer) - var(--image-chip-h)) / 2) 0 0;
+  margin: 0;
   padding: 0 8px 0 7px;
   border: 1px solid transparent;
   border-radius: var(--r-sm);
@@ -4833,8 +4830,12 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-pure);
 }
 
-.composer__image-chip svg {
+.composer__image-chip svg:not(.pill__caret) {
   color: var(--text-secondary);
+}
+
+.composer__image-chip .pill__caret {
+  color: var(--text-pure);
 }
 
 .composer__image-chip-sep {
@@ -4853,7 +4854,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   overflow-y: auto;
 }
 
-.image-params-popover {
+/* The params panel lays out six ratios and six quality steps side by side; the
+   generic popover cap of 340px clipped the last options, so this one takes
+   its own 480px width (clamped to the window like every other popover). */
+.popover.image-params-popover {
+  max-width: min(480px, calc(100vw - 24px));
   padding: var(--sp-3);
 }
 

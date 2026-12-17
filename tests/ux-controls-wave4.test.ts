@@ -151,6 +151,26 @@ test('#125-6: Composer image-mode picker, budget/non-image toasts, localized alt
   assert.match(composer, /className="image-params-popover"\s*focusPanel/)
   assert.match(composer, /composer__image-chip--params"[\s\S]{0,120}?aria-haspopup="dialog"/)
   assert.match(composer, /className="image-params" role="dialog" aria-label=\{t\('Image size and quality'\)\}/)
+  // The mode chip is composer state, not typed text: it lives in the image
+  // context above the input row, so the textarea keeps its full width and the
+  // five-line cap of a normal prompt instead of scrolling with its first line
+  // clipped. Both image chips also carry a caret, like the main model chip.
+  const contextBlock = /className="composer__image-context"[\s\S]*?<\/div>\s*\) : null\}/.exec(composer)?.[0] ?? ''
+  assert.match(contextBlock, /className="composer__image-badge"/, 'the image mode chip left the context above the input row')
+  const inputRow = /className="composer__input-row"[\s\S]*?<textarea/.exec(composer)?.[0] ?? ''
+  assert.ok(inputRow.length > 0, 'the input row markup is missing')
+  assert.doesNotMatch(inputRow, /composer__image-badge/, 'the image mode chip is back inside the input row')
+  assert.doesNotMatch(composer, /composer__input--image/, 'image mode gave the textarea its own variant again')
+  assert.match(composer, /composer__image-chip--model"[\s\S]{0,500}?<ChevronDown size=\{11\} className="pill__caret"/, 'the image model chip has no caret')
+  assert.match(composer, /composer__image-chip--params"[\s\S]{0,700}?<ChevronDown size=\{11\} className="pill__caret"/, 'the image params chip has no caret')
+  const globalCss = read('src/renderer/src/styles/global.css')
+  // The params panel is wider than the generic 340px popover cap; without its
+  // own max-width the ratio row and the six quality steps were clipped.
+  assert.match(
+    globalCss,
+    /\.popover\.image-params-popover\s*\{[\s\S]*?max-width:\s*min\(480px,\s*calc\(100vw - 24px\)\);/,
+    'the image params popover is back under the generic 340px cap'
+  )
 })
 
 test('#125-6: ToolCard GeneratedImageStrip shows read-failure notice with Try again and localizes error previews', () => {
