@@ -202,9 +202,11 @@ export function waitForSocketOpen(
 }
 
 function delay(ms: number): Promise<void> {
+  // An awaited wait must keep the loop alive. Unref'ing this timer let an idle
+  // event loop drain first, so the in-app guest poll never took its next step
+  // nor reached its own deadline (the await simply hung).
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    if (timer.unref) timer.unref()
+    setTimeout(resolve, ms)
   })
 }
 

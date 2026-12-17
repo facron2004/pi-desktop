@@ -188,11 +188,14 @@ test('reads the installer size from the public download URL, not the REST API', 
   assert.ok(!calls.some((url) => url.startsWith('https://api.github.com/')), 'the size read touched the REST API')
 })
 
-test('a hanging installer probe costs one deadline, and the version still answers', async () => {
-  // Wide enough that a loaded CI runner still reaches the probe before the
-  // deadline; the assertion is that the probe rides the one signal, not that
-  // the signal is short.
-  const deadline = AbortSignal.timeout(500)
+test('a hanging installer probe costs one deadline, and the version still answers', async (t) => {
+  // `AbortSignal.timeout` arms an unref'd timer, so a probe that waits only
+  // for the abort lets the event loop drain before the deadline fires. This is
+  // the same one deadline, carried by a timer that can always fire.
+  const controller = new AbortController()
+  const deadline = controller.signal
+  const timer = setTimeout(() => controller.abort(), 500)
+  t.after(() => clearTimeout(timer))
   let probes = 0
   const status = await checkAppVersion(
     '0.10.7',
