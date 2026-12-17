@@ -4,6 +4,7 @@ import { Check } from 'lucide-react'
 import type { ToolItem } from '../../lib/thread'
 import { askQuestionDetail } from '../../lib/ask-question'
 import { diffableEdits, writtenContent } from '../../lib/tool-renderers'
+import { readLineRangeOf } from '@shared/read-range'
 import { buildDiff, type DiffBlock } from '../../lib/diff-fold'
 import { languageOf } from '../../lib/files'
 import { basename } from '../../lib/path'
@@ -134,6 +135,15 @@ export const ToolResultPanel = memo(function ToolResultPanel({
 
   const fileName = basename(String(item.args?.path ?? ''))
   const language = languageOf(fileName)
+  // A read that began mid-file keeps the file's own line numbers in the
+  // snippet's gutter, so a line can be matched to the file without arithmetic.
+  const readStartLine = item.toolName === 'read'
+    ? readLineRangeOf(item.args ?? {}, result, {
+        error: item.status === 'error',
+        preview: item.resultTruncated === true,
+        details: item.details
+      })?.start ?? 1
+    : 1
   // A submitted plan is prose, not a JSON argument. Render the document the
   // agent wrote; the approval result still appears below it as ordinary text.
   const plan = item.toolName === 'exit_plan_mode' && typeof item.args?.plan === 'string'
@@ -273,7 +283,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
 
       {visibleResult && item.status !== 'error' && !suppressResult ? (
         item.toolName === 'read' && visibleResultLines <= LOG_PAGE_LINES ? (
-          <CodeSnippet code={visibleResult} language={language} wrap />
+          <CodeSnippet code={visibleResult} language={language} wrap startLine={readStartLine} />
         ) : item.toolName === 'subagent' ? (
           <div className="tool__plan">
             <Markdown>{visibleResult}</Markdown>

@@ -1,4 +1,5 @@
 import { ASK_USER_TOOL_NAME } from '@shared/types'
+import { formatReadLineRange, readLineRangeOf } from '@shared/read-range'
 import type { ToolItem } from './thread'
 import { imageModelName, imageRatioLabel } from './image-options'
 
@@ -65,6 +66,8 @@ export interface ToolSummary {
   label: string
   /** The object of the verb: a path, a command, a pattern. */
   detail: string
+  /** The line range a read covered (`12–34`), when the call has one. */
+  range?: string
   /** The tone that decides the icon. */
   tone: ToolSummaryTone
 }
@@ -133,12 +136,22 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
 
   let label: string
   let detail: string
+  let range: string | undefined
 
   switch (kind) {
-    case 'file-read':
+    case 'file-read': {
       label = tool.toolName === 'read' ? 'Read' : 'List'
       detail = oneLine(str(args.path) || '.')
+      if (tool.toolName === 'read') {
+        const lines = readLineRangeOf(args, tool.result, {
+          error: tool.status === 'error',
+          preview: tool.resultTruncated === true,
+          details: tool.details
+        })
+        if (lines) range = formatReadLineRange(lines)
+      }
       break
+    }
     case 'file-edit':
       label = tool.toolName === 'write' ? 'Write' : 'Edit'
       detail = oneLine(str(args.path))
@@ -262,7 +275,7 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
       break
   }
 
-  return { label, detail, tone }
+  return { label, detail, tone, ...(range ? { range } : {}) }
 }
 
 /**
