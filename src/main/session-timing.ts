@@ -1,5 +1,6 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   SESSION_TIMING_FIELDS,
@@ -39,6 +40,8 @@ interface SharedSession {
 
 interface TimingFileShape {
   version?: unknown
+  /** The `MODEL_TIMING_VERSION` whose boundary every record was measured under. */
+  timingVersion?: unknown
   fileOriginSeeded?: unknown
   sessions?: unknown
 }
@@ -99,7 +102,7 @@ function mergeMissingSamples(target: SessionTimingRecord, source: SessionTimingR
   for (const field of SESSION_TIMING_FIELDS) {
     const bucket = target[field]
     for (const [id, duration] of Object.entries(source[field])) {
-      if (!id || bucket[id] !== undefined) continue
+      if (!id || Object.hasOwn(bucket, id)) continue
       bucket[id] = duration
       changed = true
     }
@@ -127,10 +130,19 @@ function isValidSample(value: unknown): value is SessionTimingSample {
 export class SessionTimingStore {
   private readonly sessions = new Map<string, SharedSession>()
   private fileOriginSeeded = false
+  /** The renderer's `MODEL_TIMING_VERSION` this union was written under. */
+  private timingVersion: number | null = null
   private loaded = false
   private loading: Promise<void> | null = null
   private dirty = false
   private saveTimer: ReturnType<typeof setTimeout> | null = null
+  /**
+   * Bumped whenever a writer starts. A save whose generation moved on must not
+   * rename its (now older) payload over the newer one.
+   */
+  private saveGeneration = 0
+  /** Saves whose write is still in flight; the quit flush must cover them. */
+  private activeSaves = 0
 
   constructor(private readonly file: string) {}
 
@@ -141,6 +153,9 @@ export class SessionTimingStore {
     this.loading = this.readFromDisk().finally(() => {
       this.loading = null
     })
+    // A process killed between write and rename leaves a complete temp copy
+    // behind; sweep the old ones (the folder is created on the first save).
+    void this.sweepStaleTemps()
     return this.loading
   }
 
@@ -151,6 +166,12 @@ export class SessionTimingStore {
       if (isPlainObject(parsed)) {
         const file = parsed as TimingFileShape
         this.fileOriginSeeded = file.fileOriginSeeded === true
+        this.timingVersion =
+          typeof file.timingVersion === 'number' &&
+          Number.isSafeInteger(file.timingVersion) &&
+          file.timingVersion > 0
+            ? file.timingVersion
+            : null
         if (isPlainObject(file.sessions)) {
           for (const [sessionKey, raw] of Object.entries(file.sessions)) {
             if (!sessionKey || sessionKey.length > MAX_SESSION_KEY_LENGTH) continue
@@ -179,8 +200,30 @@ export class SessionTimingStore {
     this.scheduleSave()
   }
 
+  /**
+   * Declare the measurement boundary this union is written under.
+   *
+   * The renderer's journal drops the samples a `MODEL_TIMING_VERSION` bump
+   * invalidated; a union that predates the bump cannot be judged by the new
+   * rules, so it is started over. Each origin then re-backfills from its own
+   * migrated journal, and the `file://` hand-off is offered again so the built
+   * app's raw entries are folded under the new rules too.
+   */
+  alignTimingVersion(version: unknown): void {
+    if (typeof version !== 'number' || !Number.isSafeInteger(version) || version <= 0) return
+    if (this.timingVersion === version) return
+    if (this.timingVersion !== null || this.sessions.size > 0) {
+      this.sessions.clear()
+      this.fileOriginSeeded = false
+    }
+    this.timingVersion = version
+    this.scheduleSave()
+  }
+
   snapshot(): Record<string, SessionTimingRecord> {
-    const snapshot: Record<string, SessionTimingRecord> = {}
+    // A null prototype keeps a session key like `__proto__` an own property
+    // instead of hitting the setter and disappearing from the reply.
+    const snapshot = Object.create(null) as Record<string, SessionTimingRecord>
     for (const [sessionKey, entry] of this.sessions) {
       snapshot[sessionKey] = cloneRecord(entry.record)
     }
@@ -217,7 +260,7 @@ export class SessionTimingStore {
     if (!isValidSample(sample)) return false
     const current = this.sessions.get(sample.sessionKey)
     const entry = current ?? { record: emptyRecord(), updatedAt: 0 }
-    if (entry.record[sample.field][sample.id] !== undefined) return false
+    if (Object.hasOwn(entry.record[sample.field], sample.id)) return false
     entry.record[sample.field][sample.id] = sample.duration
     entry.updatedAt = Date.now()
     this.sessions.set(sample.sessionKey, entry)
@@ -255,6 +298,11 @@ export class SessionTimingStore {
   applyBatch(batch: unknown): void {
     if (!isPlainObject(batch)) return
     const value = batch as SessionTimingBatch
+    // A batch from another measurement boundary must not merge into this one;
+    // the store starts over before the batch's (current-version) samples land.
+    if (typeof value.modelTimingVersion === 'number') {
+      this.alignTimingVersion(value.modelTimingVersion)
+    }
     let changed = this.mergeRecords(value.merge)
     if (Array.isArray(value.samples)) {
       for (const sample of value.samples.slice(0, MAX_BATCH_ENTRIES)) {
@@ -274,6 +322,9 @@ export class SessionTimingStore {
         if (typeof key === 'string' && this.forget(key)) changed = true
       }
     }
+    // The renderer has folded the one-shot `file://` hand-off, so it must not
+    // be offered again; a reply that never came back leaves the flag unset.
+    if (value.confirmOriginImport === true) this.markFileOriginSeeded()
     if (changed) this.scheduleSave()
   }
 
@@ -286,7 +337,7 @@ export class SessionTimingStore {
   }
 
   private payload(): string {
-    const sessions: Record<string, StoredTimingRecord> = {}
+    const sessions = Object.create(null) as Record<string, StoredTimingRecord>
     for (const [sessionKey, entry] of this.sessions) {
       sessions[sessionKey] = {
         modelDurationsMs: entry.record.modelDurationsMs,
@@ -297,7 +348,12 @@ export class SessionTimingStore {
         updatedAt: entry.updatedAt
       }
     }
-    return JSON.stringify({ version: TIMING_FILE_VERSION, fileOriginSeeded: this.fileOriginSeeded, sessions })
+    return JSON.stringify({
+      version: TIMING_FILE_VERSION,
+      timingVersion: this.timingVersion,
+      fileOriginSeeded: this.fileOriginSeeded,
+      sessions
+    })
   }
 
   private scheduleSave(): void {
@@ -315,15 +371,28 @@ export class SessionTimingStore {
   async save(): Promise<void> {
     if (!this.dirty) return
     this.dirty = false
+    this.activeSaves += 1
+    const generation = ++this.saveGeneration
     const payload = this.payload()
+    // Each write gets its own temp path: a debounced save can still be in
+    // flight when the quit path flushes, and two writers sharing one temp file
+    // can rename a half-written payload into place.
+    const temp = `${this.file}.${process.pid}.${randomUUID()}.tmp`
     try {
       await mkdir(path.dirname(this.file), { recursive: true })
-      const temp = `${this.file}.${process.pid}.tmp`
       await writeFile(temp, payload, 'utf8')
+      if (generation !== this.saveGeneration) {
+        // A newer writer owns the file now; this payload is older than it.
+        await rm(temp, { force: true })
+        return
+      }
       await rename(temp, this.file)
     } catch {
       // A cache that cannot be written is rebuilt from the origins' journals.
       this.dirty = true
+      await rm(temp, { force: true }).catch(() => {})
+    } finally {
+      this.activeSaves -= 1
     }
   }
 
@@ -333,15 +402,50 @@ export class SessionTimingStore {
       clearTimeout(this.saveTimer)
       this.saveTimer = null
     }
-    if (!this.dirty) return
+    // A save that cleared `dirty` and is still writing holds the current
+    // state; quitting must not wait for its write or the file can miss it.
+    if (!this.dirty && this.activeSaves === 0) return
     this.dirty = false
+    // An in-flight async save must not rename its older payload over this one.
+    this.saveGeneration += 1
+    const temp = `${this.file}.${process.pid}.${randomUUID()}.tmp`
     try {
       mkdirSync(path.dirname(this.file), { recursive: true })
-      const temp = `${this.file}.${process.pid}.tmp`
       writeFileSync(temp, this.payload(), 'utf8')
       renameSync(temp, this.file)
     } catch {
       this.dirty = true
+      try {
+        rmSync(temp, { force: true })
+      } catch {
+        // The temp file is a cache too; a failed cleanup is not fatal.
+      }
+    }
+  }
+
+  /**
+   * Remove temp copies a killed process left between write and rename.
+   *
+   * The age guard keeps it away from a write another instance started a moment
+   * ago; a cache file that cannot be swept is not worth a log line.
+   */
+  private async sweepStaleTemps(): Promise<void> {
+    const maxAgeMs = 60 * 60 * 1000
+    try {
+      const dir = path.dirname(this.file)
+      const prefix = `${path.basename(this.file)}.`
+      for (const name of await readdir(dir)) {
+        if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue
+        const full = path.join(dir, name)
+        try {
+          const info = await stat(full)
+          if (Date.now() - info.mtimeMs > maxAgeMs) await rm(full, { force: true })
+        } catch {
+          // It moved under us (another instance); leave it alone.
+        }
+      }
+    } catch {
+      // The folder may not exist yet.
     }
   }
 }

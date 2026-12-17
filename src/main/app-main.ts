@@ -1049,7 +1049,9 @@ async function start(): Promise<void> {
       revealNow()
       return
     }
-    if (BrowserWindow.getAllWindows().length === 0) {
+    // The timing store's hidden `file://` reader is a window too: a dock
+    // activation while it exists must still bring the main window back.
+    if (BrowserWindow.getAllWindows().every((window) => !window.isVisible())) {
       mainWindow = createWindow()
       applyTray()
     }
@@ -1075,6 +1077,22 @@ if (primaryInstance) {
 app.on('window-all-closed', () => {
   // The keep-alive flag is a development aid for the window-close test.
   if (!isMac && process.env.PI_DESKTOP_KEEP_ALIVE !== '1') app.quit()
+})
+
+let quitAfterTimingFlush = false
+app.on('will-quit', (event) => {
+  // The renderer hands its last mirrored batch over on `pagehide`, which fires
+  // while the windows close — after `before-quit` has already flushed. Whether
+  // that IPC is dispatched before this event is not guaranteed, so give it one
+  // short turn, flush again, then leave.
+  flushSessionTimingStoreSync()
+  if (quitAfterTimingFlush) return
+  quitAfterTimingFlush = true
+  event.preventDefault()
+  setTimeout(() => {
+    flushSessionTimingStoreSync()
+    app.quit()
+  }, 50)
 })
 
 let shutdownComplete = false

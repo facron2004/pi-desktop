@@ -2114,8 +2114,11 @@ export interface PiDesktopBridge {
      * built app cannot see each other's client-observed samples; this store is
      * their union. On the first dev-server launch it also carries the raw
      * records the built app saved under `file://`, for the renderer to fold.
+     *
+     * The version is the caller's `MODEL_TIMING_VERSION`: a union written under
+     * another measurement boundary is started over rather than merged.
      */
-    read(): Promise<SessionTimingReadResult>
+    read(modelTimingVersion?: number): Promise<SessionTimingReadResult>
     /** Merge samples or a backfill, and move/forget whole conversations. */
     apply(batch: SessionTimingBatch): Promise<void>
   }

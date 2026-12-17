@@ -2824,21 +2824,32 @@ export function registerIpc(context: IpcContext): void {
   // on the first dev-server launch after this shipped, also hands over the raw
   // records the built app saved under `file://` so they can be folded with the
   // renderer's own journal and version rules.
-  ipcMain.handle('session-timing:read', async (): Promise<SessionTimingReadResult> => {
-    await sessionTiming.load()
-    let foreignEntries: [string, string][] | undefined
-    if (rendererRunsFromDevOrigin() && !sessionTiming.seededFromFileOrigin) {
-      const entries = await readFileOriginTimingEntries(SESSION_TIMING_STORAGE_PREFIX)
-      if (entries) {
-        if (entries.length > 0) foreignEntries = entries
-        sessionTiming.markFileOriginSeeded()
+  ipcMain.handle(
+    'session-timing:read',
+    async (_event, timingVersion?: unknown): Promise<SessionTimingReadResult> => {
+      await sessionTiming.load()
+      sessionTiming.alignTimingVersion(timingVersion)
+      let foreignEntries: [string, string][] | undefined
+      if (rendererRunsFromDevOrigin() && !sessionTiming.seededFromFileOrigin) {
+        const entries = await readFileOriginTimingEntries(SESSION_TIMING_STORAGE_PREFIX)
+        if (entries) {
+          // An empty origin has nothing to hand over, so it is done; entries
+          // that were handed over are marked only once the renderer confirms
+          // it folded them (`confirmOriginImport`), because a reply lost to a
+          // reload must not consume the one-shot import.
+          if (entries.length > 0) foreignEntries = entries
+          else sessionTiming.markFileOriginSeeded()
+        }
       }
+      return { sessions: sessionTiming.snapshot(), ...(foreignEntries ? { foreignEntries } : {}) }
     }
-    return { sessions: sessionTiming.snapshot(), ...(foreignEntries ? { foreignEntries } : {}) }
-  })
+  )
   // Samples arrive in batches; `merge` carries a startup backfill, and the rare
   // migrate/forget operations ride the same door so their order is preserved.
-  ipcMain.handle('session-timing:apply', (_event, batch: unknown) => {
+  // The load is awaited so a batch that lands during the first read cannot be
+  // replaced by the records that read is about to populate.
+  ipcMain.handle('session-timing:apply', async (_event, batch: unknown) => {
+    await sessionTiming.load()
     sessionTiming.applyBatch(batch)
   })
 

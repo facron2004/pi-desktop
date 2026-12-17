@@ -2566,13 +2566,18 @@ under the other, and TTFT — the one reading with no transcript fallback — re
 "Not measured yet" after the next launch. The main process therefore keeps the
 union in `<userData>/session-timing.json` (`src/main/session-timing.ts`): the
 renderer merges it in during bootstrap, mirrors every new sample back in a small
-batch, and backfills its own journal, so both launch modes read one set. On the
-first dev-server launch the main process also reads the `file://` origin's raw
-timer entries through a hidden local page
+batch, and backfills the shared file from its own journal, so both launch modes
+read one set. The file names the `MODEL_TIMING_VERSION` it was written under,
+and a launch at another boundary starts the union over — each origin then
+re-backfills its migrated journal — so a version bump cannot carry forward the
+samples the journal rules drop. On the first dev-server launch the main process
+also reads the `file://` origin's raw timer entries through a hidden local page
 ([`src/main/session-timing-origin.ts`](src/main/session-timing-origin.ts)),
 which is how records written before the shared store existed reach dev; the
 renderer folds them with the same journal and version rules
-(`hydrateSessionTiming` / `importForeignSessionTiming`); the store, the import,
+(`hydrateSessionTiming` / `importForeignSessionTiming`) and confirms the
+hand-off on its backfill, so a reply lost to a reload is offered again on the
+next launch; the store, the import,
 hydration, mirroring and the startup sync are held by
 `tests/session-timing-shared.test.ts`. A reopened transcript
 with no client samples is approximated from each assistant message's

@@ -294,7 +294,8 @@ const bridge: PiDesktopBridge = {
     // Client-observed timing samples are stored per renderer origin in
     // `localStorage`; the main process keeps the union so a dev-server launch
     // still sees the TTFT a built (`file://`) run measured.
-    read: (): Promise<SessionTimingReadResult> => ipcRenderer.invoke('session-timing:read'),
+    read: (modelTimingVersion?: number): Promise<SessionTimingReadResult> =>
+      ipcRenderer.invoke('session-timing:read', modelTimingVersion),
     apply: (batch: SessionTimingBatch): Promise<void> =>
       ipcRenderer.invoke('session-timing:apply', batch)
   },
