@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [开发文档](development.md) · [更新日志](../CHANGELOG.md)
 
-界面示例截图取自 v0.11.2：[浅色工作台](screenshots/workbench-light.png)、[深色工作台](screenshots/workbench-dark.png)、[扩展市场](screenshots/extensions-marketplace.png) 与 [外观设置](screenshots/appearance-settings.png)。功能说明对应当前版本。
+界面示例截图取自 v0.17.0：[浅色工作台](screenshots/workbench-light.png)、[深色工作台](screenshots/workbench-dark.png)、[扩展市场](screenshots/extensions-marketplace.png) 与 [外观设置](screenshots/appearance-settings.png)。功能说明对应当前版本。
 
 ## 安装与启动
 
