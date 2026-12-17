@@ -220,6 +220,8 @@ const bridge: PiDesktopBridge = {
       ipcRenderer.invoke('imChannels:wechatLoginCode', id, code),
     wechatLogout: (id: string): Promise<ImChannelStatus[]> =>
       ipcRenderer.invoke('imChannels:wechatLogout', id),
+    feishuRefreshQr: (id: string): Promise<ImChannelStatus[]> =>
+      ipcRenderer.invoke('imChannels:feishuRefreshQr', id),
     onChanged: (handler: (channels: ImChannelStatus[]) => void) =>
       subscribe<ImChannelStatus[]>('imChannels:changed', handler)
   },

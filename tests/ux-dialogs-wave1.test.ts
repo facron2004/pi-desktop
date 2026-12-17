@@ -72,6 +72,12 @@ test('IM bot settings are a two-pane binding page: bot list, WeChat QR card, pro
   assert.match(tsx, /className="im-bot-bind__qr"[\s\S]{0,160}?alt=\{t\('WeChat login QR code'\)\}/)
   assert.match(tsx, /data-login="verify"[\s\S]{0,400}?placeholder=\{t\('Verification code'\)\}/)
   assert.match(tsx, /loggingOut \? t\('Logging out…'\) : t\('Log out'\)/)
+  // Feishu is bound by scan-to-create too; manual credentials stay as the fallback fold.
+  assert.match(tsx, /QRCode\.toDataURL\(payload/)
+  assert.match(tsx, /alt=\{t\('Feishu registration QR code'\)\}/)
+  assert.match(tsx, /feishuRefreshQr/)
+  assert.match(tsx, /<summary>\{t\('Use an existing Feishu app'\)\}<\/summary>[\s\S]{0,200}?<ConnectionDetails/)
+  assert.match(tsx, /feishu: \{ appId: '', appSecret: '', allowedChatIds: \[\] \}/)
 
   // The project and conversation rows are the binding, not a separate form.
   assert.match(tsx, /t\('Working directory'\)/)

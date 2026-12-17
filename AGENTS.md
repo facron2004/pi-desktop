@@ -5364,21 +5364,38 @@ that read, and a failed read shows the error instead of "no channels".
   deliberately carries the receive token because that URL is what the user
   must paste into the bridge's `RECVD_MSG_API`. An empty secret on save means
   "keep the stored one", which is why the settings form never reads one back.
-- **Feishu** is a 自建应用 in long-connection mode (`@larksuiteoapi/node-sdk`
+- **Feishu** is a bot app in long-connection mode (`@larksuiteoapi/node-sdk`
   `WSClient`): no public URL, no decryption — the SDK owns the socket and the
-  reconnect. Feishu re-pushes an event whose handler exceeds three seconds, so
-  the handler routes and returns immediately; dedupe on `message_id`; strip
-  `@_user_N` mention placeholders before dispatch; only `text` messages
-  arrive, and an `allowedChatIds` allowlist gates which chats are routed.
-  Replies go through `im.message.create` to the last inbound `chat_id`
-  (falling back to the first allowed chat). A reply carrying Markdown goes
-  out as an **interactive card** instead of a text message
-  (`feishu-static-card.ts`): `containsMarkdown` is the branch — headings,
-  lists, quotes, fenced or inline code, links, bold or a GFM table all route
-  to `buildMarkdownCard`, which wraps the text in one Card 2.0 `markdown`
-  element; plain text stays a `text` message, so a "yes" never pays for a
-  card. `test()` reports the connection
-  state only — it never sends into a chat.
+  reconnect. **Creating the bot is a QR scan, not a form:** a Feishu channel
+  starts with empty `appId`/`appSecret`, and `feishu-core.ts` calls the SDK's
+  `registerApp` (OAuth 2.0 device flow, `createOnly: true`, the
+  `FEISHU_APP_ADDONS` bot scopes and `im.message.receive_v1` event). The QR
+  URL is published as `FeishuLoginStatus` on the status and drawn by the
+  settings page; when the scan confirms, the returned `client_id` /
+  `client_secret` and the tenant brand (`feishu` / `lark` → `domain`) are
+  persisted through `persistFeishuCredentials` — only onto a still-unbound
+  channel, so a manual save that landed first wins — and the adapter then
+  connects `WSClient` with that domain. `expired_token` mints a fresh QR in
+  the same loop; `access_denied` leaves the error on the channel and Refresh
+  QR (`feishuRefreshQr`) rebuilds the adapter. Pasting an existing 自建应用's
+  App ID + App Secret stays as the fallback under "Use an existing Feishu
+  app"; validation rejects half a manual pair but accepts the empty
+  scan-pending state, and an allowlist-only save preserves the stored secret
+  and domain. Apps created by the scan may still need a version published in
+  the developer console before they answer in chats; the card carries a hint
+  and a console link after binding. Feishu re-pushes an event whose handler
+  exceeds three seconds, so the handler routes and returns immediately;
+  dedupe on `message_id`; strip `@_user_N` mention placeholders before
+  dispatch; only `text` messages arrive, and an `allowedChatIds` allowlist
+  gates which chats are routed. Replies go through `im.message.create` to the
+  last inbound `chat_id` (falling back to the first allowed chat). A reply
+  carrying Markdown goes out as an **interactive card** instead of a text
+  message (`feishu-static-card.ts`): `containsMarkdown` is the branch —
+  headings, lists, quotes, fenced or inline code, links, bold or a GFM table
+  all route to `buildMarkdownCard`, which wraps the text in one Card 2.0
+  `markdown` element; plain text stays a `text` message, so a "yes" never pays
+  for a card. `test()` reports the connection state only — it never sends
+  into a chat.
 - **WeChat is the 微信智能机器人 (iLink) protocol, in-process.** `wechat-core.ts`
   owns the state machine — QR login (`scan` → `verify` → bound), the
   `getUpdates` long poll with its cursor, backoff and `-14` relogin semantics,

@@ -10,7 +10,7 @@ import {
   type ChannelAdapter,
   type ChannelAdapterContext
 } from '../src/main/channels/im-channel-service'
-import { createFeishuAdapter } from '../src/main/channels/feishu-core'
+import { createFeishuAdapter, type FeishuRegistrationOptions, type FeishuRegistrationResult } from '../src/main/channels/feishu-core'
 import { createChannelAdapter } from '../src/main/channels/adapters'
 import { createWecomAdapter, parseWecomFrame } from '../src/main/channels/wecom-core'
 import {
@@ -1395,4 +1395,259 @@ test('WeCom reconnect backoff removes settled waiters instead of leaking stopWai
   // Also pin the Set-based waiter cleanup directly so a regression cannot reintroduce array growth.
   const wecomSource = readFileSync(path.resolve('src/main/channels/wecom-core.ts'), 'utf8')
   assert.match(wecomSource, /stopWaiters\.delete\(wake\)/)
+})
+test('Feishu QR scan creates an app, persists its credentials, and connects with the returned domain', async (t) => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-im-feishu-qr-'))
+  t.after(() => rmSync(userData, { recursive: true, force: true }))
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => ({ running: false, waitingForInput: false, cwd: 'C:/project', externalContext: false }),
+    ensure: async () => ({ ok: true }),
+    request: async () => ({}),
+    stop: async () => {},
+    respondUi: () => {}
+  })
+  const workspaces = [{ id: 'ws-1', name: 'Project', path: 'C:/project' }]
+  let releaseRegistration!: (value: FeishuRegistrationResult) => void
+  let registrationOptions: FeishuRegistrationOptions | undefined
+  const wsConfigs: Array<{ appId: string; appSecret: string; domain?: string }> = []
+  const instance = new ImChannelService({
+    userData,
+    settings: { get: () => ({ workspaces }), getRegisteredWorkspaces: () => workspaces } as never,
+    supervisor: supervisor as never,
+    customInstructions: () => undefined,
+    createAdapter: (channel, context) => createFeishuAdapter(channel, context, {
+      registerApp: (options) => {
+        registrationOptions = options
+        options.onQRCodeReady({ url: 'https://accounts.feishu.cn/oauth/v1/app/registration?qr=1', expireIn: 300 })
+        return new Promise((resolve) => { releaseRegistration = resolve })
+      },
+      createClient: () => ({ sendText: async () => {}, sendCard: async () => {} }),
+      createWsClient: (config) => {
+        wsConfigs.push(config)
+        return {
+          async start(_onMessage, handlers) { handlers?.onReady() },
+          close() {}
+        }
+      }
+    })
+  })
+
+  const pending = await instance.save({
+    id: '',
+    kind: 'feishu',
+    enabled: true,
+    binding: { workspaceId: 'ws-1', sessionId: '' },
+    feishu: { appId: '', appSecret: '', allowedChatIds: [] }
+  })
+  const id = pending[0]!.id
+  await untilWechat(
+    () => instance.status()[0]?.feishu?.qrDataUrl === 'https://accounts.feishu.cn/oauth/v1/app/registration?qr=1',
+    'the Feishu QR code'
+  )
+  let status = instance.status()[0]!
+  assert.equal(status.state, 'connecting')
+  assert.equal(status.feishu?.login, 'scanning')
+  assert.equal(status.feishu?.appId, '')
+  assert.equal(status.feishu?.appSecretSet, false)
+  assert.equal(registrationOptions?.createOnly, true)
+  assert.deepEqual(registrationOptions?.addons?.events?.items?.tenant, ['im.message.receive_v1'])
+  assert.ok(registrationOptions?.addons?.scopes?.tenant?.includes('im:message:send_as_bot'))
+  assert.equal(JSON.stringify(status).includes('scan-secret'), false)
+
+  releaseRegistration({
+    client_id: 'cli_scan',
+    client_secret: 'scan-secret',
+    user_info: { tenant_brand: 'lark' }
+  })
+  await untilWechat(() => instance.status()[0]?.state === 'connected', 'the Feishu connection after the scan')
+  status = instance.status()[0]!
+  assert.equal(status.feishu?.login, 'online')
+  assert.equal(status.feishu?.appId, 'cli_scan')
+  assert.equal(status.feishu?.appSecretSet, true)
+  assert.equal(status.feishu?.domain, 'lark')
+  assert.equal(status.feishu?.qrDataUrl, undefined)
+  assert.equal(JSON.stringify(instance.status()).includes('scan-secret'), false)
+  const stored = instance.storedChannels()[0]!
+  assert.equal(stored.feishu?.appSecret, 'scan-secret')
+  assert.equal(stored.feishu?.domain, 'lark')
+  assert.deepEqual(wsConfigs, [{ appId: 'cli_scan', appSecret: 'scan-secret', domain: 'lark' }])
+  assert.equal((await instance.test(id)).ok, true)
+  await instance.dispose()
+})
+
+test('Feishu QR creation replaces an expired code, reports a declined scan, and aborts on stop', async () => {
+  const scanChannel: ImChannelConfig = {
+    id: 'feishu-scan',
+    kind: 'feishu',
+    enabled: true,
+    binding: { workspaceId: '', sessionId: '' },
+    feishu: { appId: '', appSecret: '', allowedChatIds: [] }
+  }
+  const pending: Array<{
+    resolve: (value: FeishuRegistrationResult) => void
+    reject: (error: unknown) => void
+  }> = []
+  const logins: Array<{ login: string; qrDataUrl?: string }> = []
+  const persisted: Array<{ appId: string; appSecret: string; domain?: string }> = []
+  const adapter = createFeishuAdapter(
+    scanChannel,
+    {
+      router: async () => {},
+      onState: () => {},
+      onFeishuLogin: (info) => logins.push(info),
+      persistFeishuCredentials: (credentials) => { persisted.push(credentials); return true }
+    },
+    {
+      createClient: () => ({ sendText: async () => {}, sendCard: async () => {} }),
+      registerApp: (options) => new Promise((resolve, reject) => {
+        pending.push({ resolve, reject })
+        options.onQRCodeReady({ url: `qr-${pending.length}`, expireIn: 300 })
+      }),
+      createWsClient: () => ({
+        async start(_onMessage, handlers) { handlers?.onReady() },
+        close() {}
+      })
+    }
+  )
+  const running = adapter.start()
+  await settle()
+  assert.equal(pending.length, 1)
+  pending[0]!.reject({ code: 'expired_token', description: 'Polling timed out' })
+  await settle()
+  assert.equal(pending.length, 2, 'an expired QR must mint a fresh code')
+  assert.deepEqual(
+    logins.flatMap((entry) => (entry.qrDataUrl ? [entry.qrDataUrl] : [])),
+    ['qr-1', 'qr-2']
+  )
+  pending[1]!.resolve({ client_id: 'cli_two', client_secret: 'sec_two' })
+  await running
+  assert.equal(adapter.state().state, 'connected')
+  assert.deepEqual(persisted, [{ appId: 'cli_two', appSecret: 'sec_two' }])
+  assert.equal(logins.at(-1)?.login, 'online')
+  assert.equal((await adapter.test()).ok, true)
+
+  const declinedLogins: string[] = []
+  const declined = createFeishuAdapter(
+    scanChannel,
+    {
+      router: async () => {},
+      onState: () => {},
+      onFeishuLogin: (info) => declinedLogins.push(info.login)
+    },
+    {
+      createClient: () => ({ sendText: async () => {}, sendCard: async () => {} }),
+      createWsClient: () => ({ async start() {}, close() {} }),
+      registerApp: () => Promise.reject({ code: 'access_denied', description: 'denied' })
+    }
+  )
+  await assert.rejects(declined.start(), /cancelled on the phone/)
+  assert.equal(declined.state().state, 'error')
+  assert.equal(declinedLogins.at(-1), 'offline')
+  assert.equal((await declined.test()).ok, false)
+
+  let abortSignal: AbortSignal | undefined
+  const stopped = createFeishuAdapter(
+    scanChannel,
+    { router: async () => {}, onState: () => {} },
+    {
+      createClient: () => ({ sendText: async () => {}, sendCard: async () => {} }),
+      createWsClient: () => ({ async start() {}, close() {} }),
+      registerApp: (options) => {
+        abortSignal = options.signal
+        options.onQRCodeReady({ url: 'qr-stop', expireIn: 300 })
+        return new Promise((_resolve, reject) => {
+          options.signal?.addEventListener('abort', () => reject({ code: 'abort', description: 'aborted' }))
+        })
+      }
+    }
+  )
+  const waiting = stopped.start()
+  await settle()
+  await stopped.stop()
+  await waiting
+  assert.equal(abortSignal?.aborted, true)
+  assert.equal(stopped.state().state, 'disabled')
+})
+
+test('Feishu channels without an app accept the scan-pending state and refresh by rebuilding the adapter', async (t) => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-im-feishu-refresh-'))
+  t.after(() => rmSync(userData, { recursive: true, force: true }))
+  const adapters: FakeAdapter[] = []
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => ({ running: false, waitingForInput: false, cwd: 'C:/project', externalContext: false }),
+    ensure: async () => ({ ok: true }),
+    request: async () => ({}),
+    stop: async () => {},
+    respondUi: () => {}
+  })
+  const workspaces = [{ id: 'ws-1', name: 'Project', path: 'C:/project' }]
+  const instance = new ImChannelService({
+    userData,
+    settings: { get: () => ({ workspaces }), getRegisteredWorkspaces: () => workspaces } as never,
+    supervisor: supervisor as never,
+    customInstructions: () => undefined,
+    createAdapter: (channel, context) => {
+      const adapter = fakeAdapter()
+      adapter.contexts.push(context)
+      adapter.reconfigure = (next) => Boolean(next.feishu)
+      adapters.push(adapter)
+      return adapter
+    }
+  })
+  const scanBase: ImChannelConfig = {
+    id: '',
+    kind: 'feishu',
+    enabled: true,
+    binding: { workspaceId: 'ws-1', sessionId: '' },
+    feishu: { appId: '', appSecret: '', allowedChatIds: [] }
+  }
+  await assert.rejects(
+    instance.save({ ...scanBase, feishu: { appId: 'cli_only', appSecret: '', allowedChatIds: [] } }),
+    /App Secret/
+  )
+  await assert.rejects(
+    instance.save({ ...scanBase, feishu: { appId: '', appSecret: 'secret_only', allowedChatIds: [] } }),
+    /App ID/
+  )
+  const saved = await instance.save(scanBase)
+  const id = saved[0]!.id
+  assert.equal(saved[0]!.feishu?.login, 'scanning')
+  assert.equal(saved[0]!.feishu?.appId, '')
+  assert.equal(saved[0]!.feishu?.appSecretSet, false)
+  await settle()
+  assert.equal(adapters.length, 1)
+  assert.equal(adapters[0]!.started, true)
+
+  const refreshed = await instance.feishuRefreshQr(id)
+  assert.equal(adapters[0]!.stopped, true)
+  assert.equal(adapters.length, 2)
+  assert.equal(adapters[1]!.started, true)
+  assert.equal(refreshed[0]!.feishu?.login, 'scanning')
+
+  const persist = adapters[1]!.contexts[0]!.persistFeishuCredentials!
+  assert.equal(await persist({ appId: 'cli_scanned', appSecret: 'scan-secret', domain: 'lark' }), true)
+  let status = instance.status()[0]!
+  assert.equal(status.feishu?.login, 'online')
+  assert.equal(status.feishu?.appId, 'cli_scanned')
+  assert.equal(status.feishu?.domain, 'lark')
+  assert.equal(await persist({ appId: 'cli_other', appSecret: 'other' }), false, 'a bound channel is not overwritten')
+  assert.equal(instance.storedChannels()[0]!.feishu?.appId, 'cli_scanned')
+
+  const stored = instance.storedChannels()[0]!
+  const updated = await instance.save({
+    id,
+    kind: 'feishu',
+    enabled: true,
+    binding: stored.binding,
+    feishu: { appId: 'cli_scanned', appSecret: '', allowedChatIds: ['oc_1'] }
+  })
+  assert.equal(updated[0]!.feishu?.domain, 'lark', 'an allowlist save keeps the platform brand')
+  assert.equal(instance.storedChannels()[0]!.feishu?.appSecret, 'scan-secret')
+
+  await instance.feishuRefreshQr(id)
+  assert.equal(adapters[1]!.stopped, false, 'a bound channel is not restarted by refresh')
+  assert.equal(adapters.length, 2)
+  status = instance.status()[0]!
+  assert.equal(status.feishu?.login, 'online')
+  await instance.dispose()
 })
