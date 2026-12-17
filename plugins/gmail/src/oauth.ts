@@ -135,6 +135,9 @@ export async function startLoopbackFlow(options: StartFlowOptions): Promise<Runn
   })
 
   let settled = false
+  // `settle` reads this from a closure that can run before the timeout is
+  // armed, so the declaration stays apart from its single assignment.
+  // eslint-disable-next-line prefer-const
   let timer: NodeJS.Timeout | undefined
   let server: ReturnType<typeof createServer> | undefined
   const settle = (outcome: AuthorizationOutcome): void => {
@@ -271,7 +274,7 @@ async function postForm(url: string, form: Record<string, string>, signal?: Abor
   }
 
   const text = await response.text()
-  let body: TokenResponse = {}
+  let body: TokenResponse
   try {
     body = text ? (JSON.parse(text) as TokenResponse) : {}
   } catch {

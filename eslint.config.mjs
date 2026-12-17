@@ -36,6 +36,9 @@ const node = [
   'tests/**/*.{ts,mjs,cjs}',
   'scripts/**/*.{mjs,cjs,js}',
   'plugins/**/*.ts',
+  // A plugin's load-check and smoke scripts run in Node too; they are not
+  // part of a tsconfig, but they are programs, not page code.
+  'plugins/**/*.{mjs,cjs,js}',
   '*.config.{ts,mjs}'
 ]
 
