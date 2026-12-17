@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { codeLineLimit } from '../lib/code-window'
 import { highlightCode, readHighlightedCodeSync } from '../lib/highlight'
 import { useT } from '../lib/i18n'
@@ -20,7 +20,8 @@ export const CodeSnippet = memo(function CodeSnippet({
   wrap = false,
   onHost,
   onReady,
-  revealLine = 0
+  revealLine = 0,
+  startLine = 1
 }: {
   code: string
   /** Reuse the file viewer's count, which includes a final empty line. */
@@ -42,6 +43,12 @@ export const CodeSnippet = memo(function CodeSnippet({
   onReady?: () => void
   /** A line the reader asked to see. The window grows to include it. */
   revealLine?: number
+  /**
+   * The file line the first row is, 1-indexed. A read that started at an
+   * offset keeps the file's own numbers in its gutter instead of counting
+   * from 1.
+   */
+  startLine?: number
 }) {
   const isDark = useIsDark()
   const t = useT()
@@ -105,11 +112,18 @@ export const CodeSnippet = memo(function CodeSnippet({
     onReady?.()
   }, [code, html, limit, onReady])
 
+  // A read that began mid-file counts the gutter from that line, not from 1.
+  const lineStart = Number.isFinite(startLine) && startLine > 1 ? Math.floor(startLine) : 1
+  const counterStyle = lineStart > 1
+    ? ({ '--snippet-line-start': String(lineStart - 1) } as CSSProperties)
+    : undefined
+
   if (html && !windowed) {
     return (
       <div
         className={`snippet shiki-host${wrap ? ' snippet--wrap' : ''} ${className}`.trim()}
         ref={onHost}
+        style={counterStyle}
         dangerouslySetInnerHTML={{ __html: html }}
       />
     )
@@ -120,6 +134,7 @@ export const CodeSnippet = memo(function CodeSnippet({
       <pre
         className={`snippet snippet--plain${wrap ? ' snippet--wrap' : ''} ${className}`.trim()}
         ref={onHost}
+        style={counterStyle}
       >
         {plainLines.map((text, index) => (
           // The same element is reused for the next block of code, so the line

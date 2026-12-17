@@ -11,6 +11,7 @@ import {
   type SideChatStagePromptInput
 } from '@shared/types'
 import { readGoalState } from '@shared/task-mode-state'
+import { formatReadLineRange, readLineRangeOf } from '@shared/read-range'
 import { openSessionFile, readSessionConversation, resolveSessionRoots } from '../sessions'
 import { canonicalSessionFile } from './session-file'
 import type { SessionSupervisor } from './supervisor'
@@ -202,7 +203,14 @@ function extractEditedFilePath(toolName: string, args: Record<string, unknown>):
 
 function summarizeToolArgs(toolName: string, args: Record<string, unknown>): string {
   const filePath = args.path ?? args.file_path ?? args.filePath
-  if (typeof filePath === 'string' && filePath.trim()) return filePath.trim()
+  if (typeof filePath === 'string' && filePath.trim()) {
+    const trimmed = filePath.trim()
+    if (toolName !== 'read') return trimmed
+    // A ranged read names the lines it asked for, so the digest says which
+    // slice of a large file the main conversation actually looked at.
+    const range = readLineRangeOf(args)
+    return range ? `${trimmed}:${formatReadLineRange(range)}` : trimmed
+  }
   if ((toolName === 'bash' || toolName === 'powershell') && typeof args.command === 'string') {
     return clipText(collapseSpaces(args.command), 80)
   }

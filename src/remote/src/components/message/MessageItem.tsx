@@ -26,6 +26,7 @@ import {
   X
 } from 'lucide-react'
 import type { AssistantItem, ThreadItem, ToolItem } from '@renderer/lib/thread'
+import { formatReadLineRange, readLineRangeOf } from '@shared/read-range'
 import { Markdown } from '../../lib/markdown'
 import { formatDuration, formatClock, remoteToolStatusLabel, toolLabel, toolStatusKind } from '../../lib/format'
 
@@ -58,7 +59,15 @@ function toolObject(tool: ToolItem): string {
   }
   const object = pick('path', 'file_path', 'filePath', 'command', 'pattern', 'query', 'url', 'description')
   if (!object) return ''
-  return object.length > 80 ? `${object.slice(0, 79)}…` : object
+  const clipped = object.length > 80 ? `${object.slice(0, 79)}…` : object
+  if (tool.toolName !== 'read') return clipped
+  const range = readLineRangeOf(args, tool.result, {
+    error: tool.status === 'error',
+    preview: tool.resultTruncated === true,
+    details: tool.details
+  })
+  if (!range) return clipped
+  return `${clipped} (第 ${formatReadLineRange(range)} 行)`
 }
 
 function PagedText({ text, empty }: { text: string; empty: string }) {

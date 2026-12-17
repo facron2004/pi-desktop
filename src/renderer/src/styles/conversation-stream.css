@@ -905,6 +905,19 @@
   font-family: var(--font-ui);
 }
 
+/* The lines a read covered sit beside the path like the path's own locator,
+   in the UI face so they read as a reading rather than as part of the name. */
+.tool-link__range {
+  align-self: baseline;
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-family: var(--font-ui);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .tool__command-actions {
   display: flex;
   justify-content: flex-end;

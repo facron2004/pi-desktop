@@ -40,13 +40,14 @@ export function activityOf(tool: ToolItem | undefined): ToolActivity {
   if (!tool) return { label: 'Waiting', detail: '', tone: 'generic' }
 
   const summary = summarizeTool(tool)
+  const detail = summary.range ? `${summary.detail} ${summary.range}` : summary.detail
   if (tool.status === 'proposed') {
-    return { label: 'Waiting', detail: summary.detail, tone: summary.tone }
+    return { label: 'Waiting', detail, tone: summary.tone }
   }
 
   return {
     label: LABELS[summary.tone],
-    detail: summary.detail,
+    detail,
     tone: summary.tone
   }
 }

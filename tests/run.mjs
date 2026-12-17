@@ -75,6 +75,7 @@ const suites = [
   'diff-fold.test.ts',
   'session-rail.test.ts',
   'tool-icons.test.ts',
+  'read-range.test.ts',
   'task-status-door.test.ts',
   'command-palette.test.ts',
   'command-label.test.ts',

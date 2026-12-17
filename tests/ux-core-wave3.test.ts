@@ -246,7 +246,7 @@ test('#79-8: a tool card\'s code wraps, and the gutter never covers the code', (
 
   const panel = read('src/renderer/src/components/conversation/ToolResultPanel.tsx')
   assert.match(panel, /<CodeSnippet[\s\S]{0,80}?code=\{shellCommand\}[\s\S]{0,160}?wrap/)
-  assert.match(panel, /<CodeSnippet code=\{visibleResult\} language=\{language\} wrap \/>/)
+  assert.match(panel, /<CodeSnippet code=\{visibleResult\} language=\{language\} wrap startLine=\{readStartLine\} \/>/)
 
   const inspector = read('src/renderer/src/components/InspectorPanel.tsx')
   assert.match(

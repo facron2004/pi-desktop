@@ -3084,6 +3084,16 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-secondary);
 }
 
+.tool__range {
+  flex: 0 0 auto;
+  margin-left: var(--sp-1);
+  white-space: nowrap;
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
 .tool__status {
   font-size: var(--text-2xs);
   color: var(--text-secondary);
@@ -9449,7 +9459,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .snippet pre.shiki code,
 .snippet--plain {
-  counter-reset: snippet-line;
+  counter-reset: snippet-line var(--snippet-line-start, 0);
 }
 
 .snippet .line::before {

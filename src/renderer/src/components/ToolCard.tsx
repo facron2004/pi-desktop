@@ -285,6 +285,9 @@ export const ToolCard = memo(function ToolCard({
   // — every choice, which one was advised and which one was taken.
   const asked = askQuestionDetail(item)
   const answerChip = asked?.answered && asked.answer ? asked.answer.trim() : ''
+  const rangeLabel = summary.range
+    ? t(summary.range.includes('–') ? 'lines {range}' : 'line {range}').replace('{range}', summary.range)
+    : ''
 
   const details = (
     <ToolResultPanel
@@ -348,6 +351,11 @@ export const ToolCard = memo(function ToolCard({
                 {linkText}
               </button>
             ) : null}
+            {rangeLabel ? (
+              <span className="tool-link__range" title={rangeLabel}>
+                {rangeLabel}
+              </span>
+            ) : null}
             {answerChip ? (
               <span className="tool-link__answer" title={answerChip}>
                 <span className="tool-link__answer-mark" aria-hidden="true">{'\u2192'}</span>
@@ -385,6 +393,11 @@ export const ToolCard = memo(function ToolCard({
             <span className="tool__summary" title={summary.detail}>
               {summary.detail}
             </span>
+            {rangeLabel ? (
+              <span className="tool__range" title={rangeLabel}>
+                {rangeLabel}
+              </span>
+            ) : null}
             {StateIcon ? (
               <StateIcon size={13} aria-hidden="true" color={item.status === 'error' ? 'var(--status-danger)' : undefined} />
             ) : null}
