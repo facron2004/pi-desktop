@@ -52,6 +52,23 @@ export interface SessionTimingBatch {
   migrate?: { from: string; to: string }[]
   /** A conversation was deleted: drop its samples. */
   forget?: string[]
+  /**
+   * The sender's `MODEL_TIMING_VERSION`.
+   *
+   * Both renderer origins are the same build, but the file on disk may have
+   * been written by an older one (the user updated the app). A measurement
+   * boundary cannot be carried across a version bump — the journal's own
+   * version rules drop the samples that boundary invalidated — so the shared
+   * store starts over instead of merging samples it cannot judge.
+   */
+  modelTimingVersion?: number
+  /**
+   * The renderer folded the foreign `file://` entries it was handed.
+   *
+   * Only this confirmation consumes the one-shot origin import: a reply lost
+   * to a reload must not leave the built app's records unimported forever.
+   */
+  confirmOriginImport?: boolean
 }
 
 export interface SessionTimingReadResult {

@@ -115,6 +115,9 @@ const STATE_FILES = [
   'window-state.json',
   'update-state.json',
   'data-imports.json',
+  // The cross-origin timing union: losing it cannot be re-measured for a
+  // conversation that already ran, so it is user data, not a cache.
+  'session-timing.json',
   'windows-hide-child-processes.cjs'
 ] as const
 

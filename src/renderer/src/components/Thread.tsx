@@ -274,9 +274,14 @@ export const Thread = memo(function Thread() {
   const sessionKeyRef = useRef(sessionKey)
   sessionKeyRef.current = sessionKey
   const settledDurationKey = run.settled ? run.durationMs : undefined
+  // The startup sync can merge records after this transcript was drawn (the
+  // shared store holds samples from the other renderer origin); the revision
+  // is what makes the turn rows read them again. UsageBar subscribes to the
+  // same counter, so every timing reader refreshes together.
+  const timingRevision = useAppStore((state) => state.timingRevision)
   const runDurationsMs = useMemo(
     () => readSessionTiming(sessionKey).runDurationsMs,
-    [sessionKey, run.settled, settledDurationKey, items]
+    [sessionKey, run.settled, settledDurationKey, items, timingRevision]
   )
   /**
    * Stop the run of the conversation this transcript shows.

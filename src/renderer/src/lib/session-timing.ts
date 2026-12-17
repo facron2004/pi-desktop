@@ -82,7 +82,7 @@ interface TimingMirrorBatch {
 }
 
 interface TimingBridge {
-  read(): Promise<SessionTimingReadResult>
+  read(modelTimingVersion?: number): Promise<SessionTimingReadResult>
   apply(batch: SessionTimingBatch): Promise<void>
 }
 
@@ -99,7 +99,7 @@ function mergeMissingSamples(target: SessionTimingRecord, source: SessionTimingR
   for (const field of TIMING_FIELDS) {
     const bucket = target[field]
     for (const [id, duration] of Object.entries(source[field])) {
-      if (!id || bucket[id] !== undefined) continue
+      if (!id || Object.hasOwn(bucket, id)) continue
       if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) continue
       bucket[id] = duration
       changed = true
@@ -129,7 +129,9 @@ function applySharedRecord(sessionKey: string, incoming: SessionTimingRecord): b
  * Fold the shared store's records into this origin's view.
  *
  * Existing samples win: both sides describe the same measurement boundary, so
- * a conflicting id can only be the same reading written twice.
+ * a conflicting id can only be the same reading written twice. The store is
+ * aligned to this module's `MODEL_TIMING_VERSION` when it is read, so a record
+ * from another boundary is never handed over to be stamped as current.
  */
 export function hydrateSessionTiming(snapshot: unknown): boolean {
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false
@@ -151,20 +153,29 @@ function importedStorage(entries: ReadonlyArray<readonly [string, string]>): Sto
     const [key, value] = entry
     if (typeof key === 'string' && typeof value === 'string') values.set(key, value)
   }
+  // `key(index)` is called once per entry by the journal reader; rebuilding the
+  // whole key list per call made a large origin import quadratic. The cache is
+  // dropped on every mutation so the view stays a faithful `Storage`.
+  let keys: string[] | null = null
   return {
     get length() {
       return values.size
     },
-    key: (index: number) => [...values.keys()][index] ?? null,
+    key: (index: number) => {
+      keys ??= [...values.keys()]
+      return keys[index] ?? null
+    },
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => {
       values.set(key, value)
+      keys = null
     },
     removeItem: (key: string) => {
-      values.delete(key)
+      if (values.delete(key)) keys = null
     },
     clear: () => {
       values.clear()
+      keys = null
     }
   }
 }
@@ -205,7 +216,8 @@ export function importForeignSessionTiming(
 
 /** Every record this origin knows, for the shared store's backfill. */
 export function exportSessionTimingSnapshot(): Record<string, SessionTimingRecord> {
-  const snapshot: Record<string, SessionTimingRecord> = {}
+  // A null prototype keeps a session key like `__proto__` an own property.
+  const snapshot = Object.create(null) as Record<string, SessionTimingRecord>
   const store = storage()
   if (store) {
     for (let index = 0; index < store.length; index += 1) {
@@ -273,7 +285,9 @@ export function flushTimingMirror(): void {
   const bridge = timingBridge()
   if (!bridge) return
   try {
-    void Promise.resolve(bridge.apply(batch)).catch(() => {})
+    // Every batch carries the boundary it was measured under, so the store can
+    // start over after a version bump instead of merging untrustworthy ids.
+    void Promise.resolve(bridge.apply({ ...batch, modelTimingVersion: MODEL_TIMING_VERSION })).catch(() => {})
   } catch {
     // Mirroring is best effort; the origin's own journal is the record.
   }
@@ -291,15 +305,28 @@ export async function syncSharedSessionTiming(): Promise<boolean> {
   const bridge = timingBridge()
   if (!bridge || typeof bridge.read !== 'function' || typeof bridge.apply !== 'function') return false
   try {
-    const result = await bridge.read()
+    const result = await bridge.read(MODEL_TIMING_VERSION)
     if (!result || typeof result !== 'object') return false
     let changed = false
-    if (Array.isArray(result.foreignEntries)) {
+    const handedOver = Array.isArray(result.foreignEntries)
+    if (handedOver) {
       if (importForeignSessionTiming(result.foreignEntries as [string, string][])) changed = true
     }
     if (hydrateSessionTiming(result.sessions)) changed = true
     const snapshot = exportSessionTimingSnapshot()
-    if (Object.keys(snapshot).length > 0) await bridge.apply({ merge: snapshot })
+    const batch: SessionTimingBatch = { modelTimingVersion: MODEL_TIMING_VERSION }
+    if (Object.keys(snapshot).length > 0) batch.merge = snapshot
+    // The one-shot import is consumed only once its records were handed back;
+    // a push that never landed leaves it for the next launch.
+    if (handedOver) batch.confirmOriginImport = true
+    if (batch.merge || batch.confirmOriginImport) {
+      try {
+        await bridge.apply(batch)
+      } catch {
+        // The pull already landed, so the merge is real even when the push is
+        // not; `changed` must survive it or the usage line keeps stale text.
+      }
+    }
     return changed
   } catch {
     return false
@@ -438,7 +465,7 @@ function applySample(record: SessionTimingRecord, value: string | null): void {
     !Number.isFinite(duration) || duration < 0
   ) return
   const timingField = field as TimingField
-  if (record[timingField][id] === undefined) record[timingField][id] = duration
+  if (!Object.hasOwn(record[timingField], id)) record[timingField][id] = duration
 }
 
 function readJournalSamples(store: Storage, key: string, record: SessionTimingRecord): number {
@@ -684,10 +711,26 @@ function readTimingEntry(store: Storage, sessionKey: string): MemoryTimingEntry 
   return entry
 }
 
+function cloneTimingRecord(record: SessionTimingRecord): SessionTimingRecord {
+  return {
+    modelDurationsMs: { ...record.modelDurationsMs },
+    ttftDurationsMs: { ...record.ttftDurationsMs },
+    toolDurationsMs: { ...record.toolDurationsMs },
+    runDurationsMs: { ...record.runDurationsMs },
+    generationWindowMs: { ...record.generationWindowMs }
+  }
+}
+
 export function readSessionTiming(sessionKey: string | undefined): SessionTimingRecord {
   if (!sessionKey) return recordOf(undefined)
   const store = storage()
-  if (!store) return recordOf(undefined)
+  if (!store) {
+    // This origin's journal is unavailable, but the shared union may still
+    // hold the reading; the usage line must not read "Not measured yet" just
+    // because the journal could not be opened.
+    const shared = sharedRecords.get(sessionKey)
+    return shared ? cloneTimingRecord(shared) : recordOf(undefined)
+  }
   return readTimingEntry(store, sessionKey).record
 }
 
@@ -699,23 +742,24 @@ function recordDuration(
 ): void {
   if (!sessionKey || !id || !Number.isFinite(durationMs) || durationMs < 0) return
   const store = storage()
-  if (!store) return
-  const entry = readTimingEntry(store, sessionKey)
+  const entry = store ? readTimingEntry(store, sessionKey) : undefined
+  if (entry && Object.hasOwn(entry.record[field], id)) return
+  // Mirror the sample to the shared store: the journal below is the crash-safe
+  // copy for this origin, the shared file is what another launch mode reads.
+  // The mirror needs only the bridge, so an unavailable `localStorage` does
+  // not take the shared copy down with it.
+  const sample: SessionTimingSample = { sessionKey, field, id, duration: durationMs }
+  queueTimingMirror((batch) => {
+    batch.samples.push(sample)
+  })
+  if (!store || !entry) return
   const record = entry.record
-  if (record[field][id] !== undefined) return
   record[field][id] = durationMs
   bumpFieldRevision(record[field])
   if (field === 'runDurationsMs' || field === 'generationWindowMs') {
     userTimingIndexes.delete(record[field])
     roundTimingIndexes.delete(record[field])
   }
-  // Mirror the sample to the shared store: `localStorage` below is the
-  // crash-safe copy for this origin, the shared file is what another launch
-  // mode reads.
-  const sample: SessionTimingSample = { sessionKey, field, id, duration: durationMs }
-  queueTimingMirror((batch) => {
-    batch.samples.push(sample)
-  })
   try {
     const key = storageKey(sessionKey)
     if (entry.version < MODEL_TIMING_VERSION) {
@@ -921,21 +965,22 @@ function prefixTimingIndex(
 /** Drop the samples of a conversation the user deleted. */
 export function forgetSessionTiming(sessionKey: string | undefined): void {
   if (!sessionKey) return
+  // The shared copy needs only the bridge; forgetting it must not depend on
+  // this origin's `localStorage` being readable.
+  sharedRecords.delete(sessionKey)
+  queueTimingMirror((batch) => {
+    batch.forget.push(sessionKey)
+  })
   const store = storage()
+  if (!store) return
   let key: string
   try {
     key = storageKey(sessionKey)
   } catch {
     return
   }
-  if (!store) return
-  const forgotten = sessionKey
   entriesForStorage(store).delete(sessionKey)
-  sharedRecords.delete(sessionKey)
   cancelIdleCompaction(store, key)
-  queueTimingMirror((batch) => {
-    batch.forget.push(forgotten)
-  })
   try {
     store.removeItem(key)
     removeSampleRecords(store, key)
@@ -957,10 +1002,10 @@ function hasTimingSamples(record: SessionTimingRecord | undefined): boolean {
 
 export function migrateSessionTiming(from: string, to: string): void {
   if (!from || !to || from === to) return
-  const store = storage()
-  if (!store) return
   // The shared store may hold the draft's samples from another launch; move
   // them to the file's key there too, whether or not this origin copied any.
+  // Only the bridge is needed, so an unavailable `localStorage` does not skip
+  // the move where it matters most (the draft was measured by the other mode).
   queueTimingMirror((batch) => {
     batch.migrate.push({ from, to })
   })
@@ -971,6 +1016,12 @@ export function migrateSessionTiming(from: string, to: string): void {
     sharedRecords.set(to, sharedTarget)
     sharedRecords.delete(from)
   }
+  const store = storage()
+  if (!store) return
+  migrateLocalSessionTiming(store, from, to)
+}
+
+function migrateLocalSessionTiming(store: Storage, from: string, to: string): void {
   const entries = entriesForStorage(store)
   try {
     const sourceKey = storageKey(from)

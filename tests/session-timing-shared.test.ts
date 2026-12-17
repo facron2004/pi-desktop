@@ -68,7 +68,7 @@ test('the shared store merges, moves, forgets and reloads across launches', asyn
   try {
     const store = new SessionTimingStore(file)
     await store.load()
-    assert.deepEqual(store.snapshot(), {})
+    assert.deepEqual({ ...store.snapshot() }, {})
 
     // A sample is written once; a repeated id does not overwrite it.
     store.applySample({ sessionKey: 'C:/sessions/a.jsonl', field: 'ttftDurationsMs', id: 'run-1', duration: 250 })
@@ -116,7 +116,7 @@ test('an unreadable shared file starts empty instead of failing', async () => {
     writeFileSync(file, '{"version":1,"sessions":{"broken":', 'utf8')
     const store = new SessionTimingStore(file)
     await store.load()
-    assert.deepEqual(store.snapshot(), {})
+    assert.deepEqual({ ...store.snapshot() }, {})
   } finally {
     cleanup()
   }
@@ -143,6 +143,9 @@ test('the shared store stays bounded and validates its batches', async () => {
     store.applyBatch({ migrate: [{ from: '', to: '' }] })
     store.applyBatch(null)
     assert.equal(store.snapshot()['C:/sessions/204.jsonl'].ttftDurationsMs.run2, undefined)
+    // A dead store must not fire its debounce into a folder the fixture has
+    // already removed.
+    store.flushSync()
   } finally {
     cleanup()
   }
@@ -290,8 +293,73 @@ test('the startup sync reads the shared store and backfills it', async () => {
     const backfill = applied.at(-1)?.merge ?? {}
     assert.ok(backfill['C:/sessions/shared.jsonl'])
     assert.ok(backfill[foreignKey])
+    // The batch names its boundary and confirms the one-shot import, so the
+    // store can align and stop offering the file-origin entries.
+    const batch = applied.at(-1) as { modelTimingVersion?: number; confirmOriginImport?: boolean }
+    assert.equal(batch.modelTimingVersion, 10)
+    assert.equal(batch.confirmOriginImport, true)
   } finally {
     restore()
+  }
+})
+
+test('a failed backfill does not turn a landed merge into a failure', async () => {
+  const restore = installBrowser({
+    read: async () => ({
+      sessions: { 'C:/sessions/merged.jsonl': { ttftDurationsMs: { 'run-1': 380 } } }
+    }),
+    apply: async () => {
+      throw new Error('the push failed')
+    }
+  })
+  try {
+    const changed = await syncSharedSessionTiming()
+    assert.equal(changed, true)
+    assert.deepEqual(readSessionTiming('C:/sessions/merged.jsonl').ttftDurationsMs, { 'run-1': 380 })
+  } finally {
+    restore()
+  }
+})
+
+test('a model timing version change starts the shared union over', async () => {
+  const { file, cleanup } = freshTimingFile()
+  try {
+    const store = new SessionTimingStore(file)
+    await store.load()
+    store.alignTimingVersion(10)
+    store.applySample({ sessionKey: 'C:/sessions/a.jsonl', field: 'ttftDurationsMs', id: 'run-1', duration: 250 })
+    store.markFileOriginSeeded()
+    store.flushSync()
+
+    const reloaded = new SessionTimingStore(file)
+    await reloaded.load()
+    assert.equal(reloaded.seededFromFileOrigin, true)
+    assert.ok(reloaded.snapshot()['C:/sessions/a.jsonl'], 'the file carries the union and its version')
+
+    // The same boundary keeps everything.
+    reloaded.alignTimingVersion(10)
+    assert.ok(reloaded.snapshot()['C:/sessions/a.jsonl'])
+
+    // A batch from a new boundary drops the old union before its own records
+    // and samples land — the ordering every real mirror batch takes.
+    reloaded.applyBatch({
+      modelTimingVersion: 11,
+      merge: { 'C:/sessions/m.jsonl': { modelDurationsMs: { 'turn-1': 500 } } },
+      samples: [{ sessionKey: 'C:/sessions/b.jsonl', field: 'ttftDurationsMs', id: 'run-2', duration: 90 }]
+    })
+    assert.equal(reloaded.seededFromFileOrigin, false)
+    assert.equal(reloaded.snapshot()['C:/sessions/a.jsonl'], undefined)
+    assert.ok(reloaded.snapshot()['C:/sessions/b.jsonl'])
+    assert.ok(reloaded.snapshot()['C:/sessions/m.jsonl'])
+
+    // A confirmation consumes the one-shot import; the flag is persisted.
+    reloaded.applyBatch({ modelTimingVersion: 11, confirmOriginImport: true })
+    reloaded.flushSync()
+    const persisted = new SessionTimingStore(file)
+    await persisted.load()
+    assert.equal(persisted.seededFromFileOrigin, true)
+  } finally {
+    cleanup()
   }
 })
 
