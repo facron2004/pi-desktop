@@ -107,6 +107,7 @@ import { beginStream, finishStream, rekeyStreamState, resetStreamState } from '.
 import { estimateContextBreakdown, parseRequestContextBreakdown } from '../lib/context-reading'
 import { recordModelUse } from '../lib/model-recency'
 import { clearViewState, migrateViewState } from '../lib/view-state'
+import { rememberRestoreReveal } from '../lib/sidebar-reveal'
 import {
   forgetSessionTiming,
   migrateSessionTiming,
@@ -3438,7 +3439,6 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   async openWorkspace(workspace, sessionFile, sourceAction = 'project-open', restoreDraftId) {
-    void sourceAction
     if (sessionFile) sessionFile = threadKey(sessionFile)
     flushPendingDraftWrite()
     const currentKey = viewKeyOf(get())
@@ -3544,6 +3544,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const nextHydratingSessions = shouldHydrate && effectiveSessionFile
       ? { ...get().hydratingSessions, [effectiveSessionFile]: true as const }
       : get().hydratingSessions
+    // A launch or reload restore is not a reveal: the sidebar must paint the
+    // folds the reader left behind instead of expanding the restored project.
+    if (sourceAction.startsWith('restore-')) {
+      rememberRestoreReveal(activeKey, thread.clientKey)
+    }
     set({
       workspace,
       threads,

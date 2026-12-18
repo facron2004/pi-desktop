@@ -130,6 +130,7 @@ const suites = [
   'sidebar-view.test.ts',
   'code-window.test.ts',
   'sidebar-fold.test.ts',
+  'sidebar-project-fold.test.ts',
   'navigation-policy.test.ts',
   'webview-policy.test.ts',
   'session-concurrency.test.ts',

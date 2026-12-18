@@ -48,6 +48,18 @@ import {
   toggleCollapsedSidebarSection,
   writeCollapsedSidebarSections
 } from '../lib/sidebar-fold'
+import {
+  projectExpanded,
+  readCollapsedProjects,
+  toggleCollapsedProject,
+  writeCollapsedProjects
+} from '../lib/sidebar-project-fold'
+import {
+  rememberSeenReveal,
+  revealAction,
+  seenReveal,
+  takeRestoreReveal
+} from '../lib/sidebar-reveal'
 import { liveConversationRows, toDiskConversationRow, type ConversationRow } from '../lib/live-sessions'
 import { neighbourConversation, type ConversationStep } from '../lib/conversation-nav'
 import { basename } from '../lib/path'
@@ -287,6 +299,12 @@ export const Sidebar = memo(function Sidebar({
   const workspace = useAppStore((state) => state.workspace)
   const activeSessionFile = useAppStore((state) => state.activeSessionFile)
   const draftId = useAppStore((state) => state.draftId)
+  // The thread's stable identity rides along when Pi writes a draft to disk,
+  // so a draft→file rename is the same conversation to the reveal.
+  const activeThreadClientKey = useAppStore((state) => {
+    const key = state.activeSessionFile ?? state.draftId
+    return key ? state.threads[key]?.clientKey : undefined
+  })
   const statusPhase = useAppStore((state) => state.status.phase)
   const threadsMetaVersion = useAppStore((state) => state.threadsMetaVersion)
   const sessionNotices = useAppStore((state) => state.sessionNotices)
@@ -383,7 +401,12 @@ export const Sidebar = memo(function Sidebar({
     query: '',
     count: INITIAL_CONVERSATION_SEARCH_RESULTS
   })
-  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set())
+  // The project folds are what the reader left behind: the column comes back
+  // folded where it was, not always open. `lib/sidebar-project-fold.ts` keeps
+  // them in localStorage, like the section heads.
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() =>
+    readCollapsedProjects()
+  )
   // Archived groups fold the same way a project row does, one fold per folder.
   const [collapsedArchiveGroups, setCollapsedArchiveGroups] = useState<Set<string>>(() => new Set())
   // The section head folds its own list. The key follows the view, so folding
@@ -722,47 +745,12 @@ export const Sidebar = memo(function Sidebar({
       ?.scrollIntoView({ block: 'nearest' })
   }, [recentIndex, recentsVisible])
 
-  // Opening a conversation from the search dialog or a shortcut must reveal
-  // its row, not just paint it: a folded project opens and the column follows
-  // the selection. The guard keeps background session refreshes from moving
-  // the list while the reader is somewhere else.
-  const revealedActive = useRef<string | null>(null)
+  // Both writers of the fold — the project row's toggle and the reveal below —
+  // land here, so the next launch paints the column as the reader left it. A
+  // launch restore is not a reveal and never reaches this effect.
   useEffect(() => {
-    const key = activeSessionFile ?? draftId
-    if (!key || revealedActive.current === key) return
-    const projectPath =
-      sessions.find((session) => session.file === key)?.cwd ?? workspace?.path ?? null
-    if (projectPath) {
-      setCollapsedProjects((current) => {
-        const folded = [...current].find(
-          (path) => normalisePathKey(path) === normalisePathKey(projectPath)
-        )
-        if (!folded) return current
-        const next = new Set(current)
-        next.delete(folded)
-        return next
-      })
-    }
-    // A draft has no row of its own: the project fold above is the whole
-    // reveal, and waiting for a row would schedule a frame on every refresh.
-    if (key.startsWith('draft:')) {
-      revealedActive.current = key
-      return
-    }
-    const frame = requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>(
-        `.session-item[data-session-file="${CSS.escape(key)}"]`
-      )
-      // The row may not be rendered yet — the conversation list lands after the
-      // selection — and marking the reveal done before the scroll happened made
-      // it a one-shot that any refresh could cancel. Leaving the mark unset
-      // means the next data change tries again.
-      if (!row) return
-      row.scrollIntoView({ block: 'nearest' })
-      revealedActive.current = key
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [activeSessionFile, draftId, sessions, workspace?.path])
+    writeCollapsedProjects(collapsedProjects)
+  }, [collapsedProjects])
 
   const focusSearch = () => {
     if (blurTimer.current) window.clearTimeout(blurTimer.current)
@@ -837,6 +825,59 @@ export const Sidebar = memo(function Sidebar({
     () => sortByMode(sortProjects(projects), sidebarSortBy),
     [projects, sidebarSortBy]
   )
+  // Opening a conversation from the search dialog or a shortcut must reveal
+  // its row, not just paint it: a folded project opens and the column follows
+  // the selection. What the app itself puts on screen — the launch restore,
+  // the return from Settings, a draft Pi writes to disk — is not a selection
+  // and leaves the saved folds alone (`lib/sidebar-reveal.ts`).
+  useEffect(() => {
+    const key = activeSessionFile ?? draftId
+    if (!key) return
+    const identity = activeThreadClientKey ?? key
+    const restoredIdentity = takeRestoreReveal(key)
+    const action = revealAction(key, identity, seenReveal(), restoredIdentity !== null)
+    if (action === 'skip') return
+    if (action === 'remember') {
+      rememberSeenReveal(key, restoredIdentity ?? identity)
+      return
+    }
+    // The fold is keyed by the project's primary path; a conversation running
+    // in a secondary folder of a multi-folder project still belongs to that
+    // row, so resolve the owning project before falling back to the session.
+    const projectPath =
+      ordered.find((project) => project.sessions.some((session) => session.file === key))?.path ??
+      sessions.find((session) => session.file === key)?.cwd ??
+      workspace?.path ??
+      null
+    if (projectPath) {
+      setCollapsedProjects((current) => {
+        const folded = normalisePathKey(projectPath)
+        if (!current.has(folded)) return current
+        const next = new Set(current)
+        next.delete(folded)
+        return next
+      })
+    }
+    // A draft has no row of its own: the project fold above is the whole
+    // reveal, and waiting for a row would schedule a frame on every refresh.
+    if (key.startsWith('draft:')) {
+      rememberSeenReveal(key, identity)
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      const row = document.querySelector<HTMLElement>(
+        `.session-item[data-session-file="${CSS.escape(key)}"]`
+      )
+      // The row may not be rendered yet — the conversation list lands after the
+      // selection — and marking the reveal done before the scroll happened made
+      // it a one-shot that any refresh could cancel. Leaving the mark unset
+      // means the next data change tries again.
+      if (!row) return
+      row.scrollIntoView({ block: 'nearest' })
+      rememberSeenReveal(key, identity)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeSessionFile, draftId, activeThreadClientKey, ordered, sessions, workspace?.path])
   // Tree grouping indents a project by the number of workspace folders that
   // contain it; the flat list has no project rows at all.
   const projectDepthsById = useMemo(
@@ -1237,13 +1278,10 @@ export const Sidebar = memo(function Sidebar({
   const openProject = async (project: Project<ConversationRow>) => {
     // A project row is a folder: it opens and closes the list of its
     // conversations. It never changes what Pi is running, so a conversation
-    // in another project cannot be interrupted by looking at this one.
-    setCollapsedProjects((current) => {
-      const next = new Set(current)
-      if (next.has(project.path)) next.delete(project.path)
-      else next.add(project.path)
-      return next
-    })
+    // in another project cannot be interrupted by looking at this one. The
+    // key is the folder's normalised path, the same one `lib/sidebar-project-fold.ts`
+    // saves, so the fold survives a launch.
+    setCollapsedProjects((current) => toggleCollapsedProject(current, project.path))
   }
 
   // An archived group's head is the same control one level down: it folds the
@@ -1927,7 +1965,7 @@ export const Sidebar = memo(function Sidebar({
                 const pendingSwitch =
                   pendingProject?.path != null && samePath(pendingProject.path, project.path)
                 const active = Boolean(workspace && samePath(workspace.path, project.path))
-                const expanded = Boolean(needle) || !collapsedProjects.has(project.path)
+                const expanded = projectExpanded(collapsedProjects, project.path, Boolean(needle))
                 const expandedLimit = expandedLimits[project.path] ?? SESSION_PREVIEW_LIMIT
                 const allVisible = expandedLimit >= projectSessions.length
                 const activeKey = activeSessionFile ?? draftId

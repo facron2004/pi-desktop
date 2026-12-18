@@ -1357,6 +1357,22 @@ dialog, a shortcut or the launcher expands the project that holds it — the
 is rendered. The reveal is keyed by the active conversation, so a background
 session refresh does not move the column while the reader is somewhere else.
 
+**Project folds survive a relaunch, and what the app restores is not a reveal.**
+The open/closed state of every project row is a view preference in
+`src/renderer/src/lib/sidebar-project-fold.ts` (localStorage, keyed by the
+folder's normalised path), so the column comes back as the reader left it
+instead of opening every project. What the app itself puts on screen is not a
+selection: a launch or reload restore (recorded by the store under the
+conversation's stable `clientKey`), the return from Settings, and Pi writing
+the reader's draft to disk all leave the saved folds alone.
+`src/renderer/src/lib/sidebar-reveal.ts` holds that reading and the window's
+memory of the conversation the column is standing on, because the sidebar
+unmounts while Settings is open. Only a selection the reader makes expands a
+folded project, and that expansion — like a row's own toggle — is what the next
+launch remembers. A sidebar filter still opens every project for display only
+and never rewrites the saved folds. `tests/sidebar-project-fold.test.ts` holds
+both modules and the wiring.
+
 **The search dialog is keyboard-complete.** Enter in the field opens the top
 result — projects first, then conversations, then message hits, in the order
 they are drawn — and ArrowDown moves into the results. Inside them the arrows
