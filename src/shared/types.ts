@@ -1262,6 +1262,12 @@ export interface AppSettings {
    * the switch existed.
    */
   trayPersistent?: boolean
+  /**
+   * Hold the display awake while Pi Desktop runs (`prevent-display-sleep`):
+   * the screen never turns off and the system does not go to sleep with it.
+   * Off leaves the machine to its own power plan.
+   */
+  keepAwake?: boolean
   /** Image generation model; empty follows the gateway default. */
   imageModel?: string
   imageSize?: string

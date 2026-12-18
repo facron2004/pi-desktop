@@ -33,6 +33,7 @@ import { applyTaskbarIcon, registerNotificationIdentity, windowIconImage } from 
 import { effectiveTrust } from './project-trust'
 import { emulateHarnessMedia, scheduleCapture, scheduleWindowClose } from './screenshot'
 import { didUserDataAclChange, scheduleUserDataAclSweep, secureUserDataDirectoryAsync, SettingsStore } from './settings'
+import { applyKeepAwake } from './keep-awake'
 import { configureExternalSessionRoots, encodeWorkspaceDir, resolveSessionRoot, resolveSessionRoots } from './sessions'
 import { TerminalManager } from './terminal'
 import {
@@ -819,6 +820,9 @@ async function start(): Promise<void> {
   }
   const settingsStore = new SettingsStore()
   settings = settingsStore
+  // The switch is a preference of the running app, so a launch restores it
+  // before the window is up; the IPC handler applies later changes.
+  applyKeepAwake(settingsStore.get().keepAwake === true)
   configureExternalSessionRoots(() => {
     const current = settingsStore.get()
     return [current.externalChatFolder ?? '', ...(current.externalChatFolderHistory ?? [])]

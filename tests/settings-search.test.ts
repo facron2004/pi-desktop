@@ -45,6 +45,24 @@ test('a query with no hit returns nothing', () => {
   assert.deepEqual(searchSettings(pages, 'quantum flux capacitor', en), [])
 })
 
+test('the screen-awake switch is found by the words a reader types', () => {
+  const match = 'Keep the screen awake'
+  for (const query of ['keep awake', 'stay awake', 'screen awake']) {
+    assert.equal(
+      searchSettings(pages, query, en).some((result) => result.page === 'general' && result.match === match),
+      true,
+      query
+    )
+  }
+  for (const query of ['息屏', '显示器', '不休眠']) {
+    assert.equal(
+      searchSettings(pages, query, zh).some((result) => result.page === 'general' && result.match === zh(match)),
+      true,
+      query
+    )
+  }
+})
+
 test('every indexed row points at a real page and has a Chinese label', () => {
   const known = new Set<string>(SETTINGS_PAGE_IDS)
   for (const entry of SETTINGS_SEARCH_ENTRIES) {

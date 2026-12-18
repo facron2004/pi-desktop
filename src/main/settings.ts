@@ -420,6 +420,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoTitle: false,
   automaticUpdates: false,
   trayPersistent: false,
+  keepAwake: false,
   memoriesEnabled: true,
   memoryGeneration: true,
   memorySkipExternalContext: true,
@@ -1003,6 +1004,9 @@ export class SettingsStore {
       subagentProvider: optionalString(saved.subagentProvider),
       subagentThinking: optionalString(saved.subagentThinking),
       trustProject: this.projectTrustReviewed && saved.trustProject === true,
+      // A hand-edited file can only say yes or no; anything else leaves the
+      // display to the power plan.
+      keepAwake: saved.keepAwake === true,
       fontScale: normalizeFontScale(saved.fontScale),
       fontFamily: normalizeFontFamily(saved.fontFamily),
       accentColor: themed.accentColor,

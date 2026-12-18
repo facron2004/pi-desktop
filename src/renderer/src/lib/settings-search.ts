@@ -27,6 +27,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'general', label: 'Where links open', keywords: ['link', 'links', 'url', 'browser', 'external', 'in-app', '链接', '浏览器', '网址'] },
   { page: 'general', label: 'Out-of-project chat folder', keywords: ['chat folder', 'storage', '数据', '文件夹', '聊天目录'] },
   { page: 'general', label: 'Keep running when closed', keywords: ['tray', 'close', 'quit', '托盘', '关闭', '后台'] },
+  { page: 'general', label: 'Keep the screen awake', keywords: ['sleep', 'awake', 'stay awake', 'keep awake', 'screen awake', 'screen', 'display', 'power', '休眠', '睡眠', '屏幕', '息屏', '显示器', '不休眠', '常亮', '唤醒', '电源'] },
   { page: 'general', label: 'Trust project-local extensions and settings', keywords: ['trust', 'safety', 'security', 'project', 'extension', 'local', 'mcp', '信任', '安全', '项目安全', '本地扩展'] },
   { page: 'general', label: 'Plain text editor', keywords: ['plain text', 'markdown', 'editor', '纯文本', '编辑器'] },
   { page: 'general', label: 'Show context window usage', keywords: ['context', 'usage', 'ring', '上下文', '用量'] },
