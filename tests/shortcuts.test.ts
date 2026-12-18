@@ -225,11 +225,14 @@ test('the app-wide chord guard keeps fields and exempts the composer', () => {
   assert.match(app, /shortcutsOpen && matches\('shortcut-list'\)/)
   assert.match(app, /sessionTreeOpen && matches\('session-tree'\)/)
   // Settings is a page of the shell now, not a modal, so it does not need that
-  // branch: the chord toggles the page like the other desk pages do.
+  // branch: the chord toggles the page like the other desk pages do. Closing
+  // asks the mounted screen for its exit beat instead of unmounting the page
+  // under the animation (`setDeskPage(null)` is still the door when no screen
+  // has mounted yet).
   assert.match(
     app,
-    /const toggleSettings = useCallback\(\s*\(\) => setDeskPage\(useAppStore\.getState\(\)\.deskPage === 'settings' \? null : 'settings'\)/,
-    'the settings chord no longer toggles the page'
+    /const toggleSettings = useCallback\(\(\) => \{[\s\S]{0,520}?if \(useAppStore\.getState\(\)\.deskPage === 'settings'\) \{[\s\S]{0,320}?setSettingsCloseSignal\(\(value\) => value \+ 1\)[\s\S]{0,520}?setDeskPage\('settings'\)/,
+    'the settings chord no longer toggles the page through its exit beat'
   )
   assert.match(
     app,

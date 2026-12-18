@@ -7052,6 +7052,12 @@ animation: fade var(--dur-fast) var(--ease);
   height: 100%;
   min-height: 0;
   background: var(--surface-canvas);
+  /* The reading column enters with a 6px lift (see "Settings — the arrival"
+     below). A full-height column translated down would add 6px of scrollable
+     overflow to the desk page and flash its scrollbar, so the screen clips its
+     own children. `clip`, never `hidden`: a hidden box is still a scroll
+     container that the screen's initial programmatic focus could scroll. */
+  overflow: clip;
 }
 
 /* The screen receives initial focus so Escape and the settings search work
@@ -7170,6 +7176,87 @@ animation: fade var(--dur-fast) var(--ease);
   font-weight: var(--weight-medium);
   line-height: var(--leading-xl, var(--leading-large));
   color: var(--text);
+}
+
+/* ------------------------------------------------------------------ *
+ * Settings — the arrival and the way home
+ *
+ * Opening Settings replaces the conversation, so it is a change of place,
+ * not a drawer sliding in: the screen's canvas is opaque from the first
+ * frame and only its two columns enter. The index pane is the page's frame,
+ * so it arrives in place on the base beat; the reading column borrows the
+ * app's content entrance — `rise`, the same 6px lift a turn uses. The house
+ * --ease is strongly front-loaded; these beats use ease-out so the page
+ * settles instead of snapping. Nothing scales and no width changes, so the
+ * measured width and the 224px / minmax(0, 1fr) grid are final from the
+ * first frame; the pane never moves, so Back, the search and the section
+ * rows keep their pixels for a click that lands while the page is still
+ * arriving.
+ * ------------------------------------------------------------------ */
+.settings-pane {
+  animation: fade var(--dur-base) ease-out;
+}
+
+.settings-main {
+  animation: rise var(--dur-slow) ease-out;
+}
+
+/* Going home is a dissolve, not a gesture away: both columns simply fade on
+   the base beat with an ease-in-out that starts and ends gently. There is no
+   travel at all — the earlier 6px drop read as the page being pulled down
+   before the app appeared. SettingsScreen holds the screen for one beat, then
+   hands the window back; pointer events are off so a second press cannot land
+   on a page that is already leaving. */
+.settings-screen[data-closing='true'] {
+  pointer-events: none;
+}
+
+.settings-screen[data-closing='true'] .settings-pane,
+.settings-screen[data-closing='true'] .settings-main {
+  animation: fade-out var(--dur-fast) ease-in-out forwards;
+}
+
+/* The app comes back on the other half of the dissolve. `onClose` restores the
+   shell, which used to appear from nothing; it now starts already faintly
+   present (12%) and eases the rest of the way in, so there is no empty beat and
+   no hard cut. Only the content row moves — the menu bar is the window's chrome
+   and stays put. */
+.app[data-settings-return] > .main,
+.app[data-sidebar='open'][data-settings-return] > .sidebar {
+  animation: settings-return var(--dur-fast) ease-in-out;
+}
+
+/* The tool panel is omitted on purpose: it is hidden while settings owns the
+   window, so unhiding it already starts its own `tool-panel-in` slide. A
+   return animation here would replace that name and make the slide restart
+   when the attribute is removed. */
+
+@keyframes settings-return {
+  from {
+    opacity: 0.12;
+  }
+}
+
+/* Both reduced-motion doors stop the entrance, the exit and the return
+   outright. The house blankets zero animation-duration but never
+   animation-delay; these beats have neither a delay nor a fill, and these rules
+   keep it that way if either is added. SettingsScreen also closes at once under
+   reduce motion, rather than holding the window for an animation that is not
+   there. */
+@media (prefers-reduced-motion: reduce) {
+  .settings-pane,
+  .settings-main,
+  .app[data-settings-return] > .main,
+  .app[data-sidebar='open'][data-settings-return] > .sidebar {
+    animation: none !important;
+  }
+}
+
+html[data-reduce-motion='true'] .settings-pane,
+html[data-reduce-motion='true'] .settings-main,
+html[data-reduce-motion='true'] .app[data-settings-return] > .main,
+html[data-reduce-motion='true'] .app[data-sidebar='open'][data-settings-return] > .sidebar {
+  animation: none !important;
 }
 
 .settings-nav button {

@@ -151,6 +151,8 @@ import { findSubagentTask, type SubagentSelection } from './lib/subagents'
 
 /** Matches the closing animation in global.css; the panel stays mounted that long. */
 const INSPECTOR_EXIT_MS = 200
+/** Matches the shell's return fade in global.css, a frame past `--dur-fast`. */
+const SETTINGS_RETURN_MS = 140
 const AUTOMATIC_UPDATE_INTERVAL_MS = 12 * 60 * 60 * 1000
 /**
  * How long a launch waits before its first update check.
@@ -258,6 +260,20 @@ export default function App() {
   // the app menu can each ask for a section — so the section it should open on
   // is shell state, not a prop the caller forgets.
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('general')
+  // The chord that opened settings closes it through the screen's own exit beat
+  // (`closeSignal`), so the page can animate out before the shell returns.
+  const [settingsCloseSignal, setSettingsCloseSignal] = useState(0)
+  // Once settings is gone the shell fades up over the canvas instead of
+  // appearing in one frame; this attribute lives for that one beat.
+  const [settingsReturning, setSettingsReturning] = useState(false)
+  const settingsReturnTimer = useRef<number | null>(null)
+  const cancelSettingsReturn = useCallback(() => {
+    if (settingsReturnTimer.current !== null) {
+      window.clearTimeout(settingsReturnTimer.current)
+      settingsReturnTimer.current = null
+    }
+    setSettingsReturning(false)
+  }, [])
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarSearchSignal, setSidebarSearchSignal] = useState(0)
@@ -785,9 +801,11 @@ export default function App() {
   const handleCompact = useCallback(() => void compact(), [compact])
   const handleOpenLauncher = useCallback(() => setLauncherOpen(true), [])
   const openSettings = useCallback((page: SettingsPage = 'general') => {
+    cancelSettingsReturn()
+    setSettingsCloseSignal(0)
     setSettingsPage(page)
     setDeskPage('settings')
-  }, [setDeskPage])
+  }, [cancelSettingsReturn, setDeskPage])
   const openShortcuts = useCallback(() => setShortcutsOpen(true), [])
   const openAbout = useCallback(() => openSettings('about'), [openSettings])
   /**
@@ -945,26 +963,73 @@ export default function App() {
     setChangesOpen(true)
   }, [changesOpen, closeChanges, panelView, setDeskPage])
   const openGeneralSettings = useCallback(() => openSettings(), [openSettings])
-  const toggleMarketplace = useCallback(
-    () => setDeskPage(useAppStore.getState().deskPage === 'marketplace' ? null : 'marketplace'),
-    [setDeskPage]
-  )
-  const toggleScheduledTasks = useCallback(
-    () => setDeskPage(useAppStore.getState().deskPage === 'scheduled' ? null : 'scheduled'),
-    [setDeskPage]
-  )
+  const toggleMarketplace = useCallback(() => {
+    if (useAppStore.getState().deskPage === 'marketplace') {
+      setDeskPage(null)
+      return
+    }
+    cancelSettingsReturn()
+    setDeskPage('marketplace')
+  }, [cancelSettingsReturn, setDeskPage])
+  const toggleScheduledTasks = useCallback(() => {
+    if (useAppStore.getState().deskPage === 'scheduled') {
+      setDeskPage(null)
+      return
+    }
+    cancelSettingsReturn()
+    setDeskPage('scheduled')
+  }, [cancelSettingsReturn, setDeskPage])
   // `Ctrl+,` toggles: a chord that could only open would leave no way back.
-  const toggleSettings = useCallback(
-    () => setDeskPage(useAppStore.getState().deskPage === 'settings' ? null : 'settings'),
-    [setDeskPage]
-  )
-  const openMarketplace = useCallback(() => setDeskPage('marketplace'), [setDeskPage])
-  const openScheduledTasks = useCallback(() => setDeskPage('scheduled'), [setDeskPage])
+  // Closing asks the mounted screen for its exit beat; if its chunk is still
+  // loading there is nothing to animate, so the window comes back at once.
+  const toggleSettings = useCallback(() => {
+    if (useAppStore.getState().deskPage === 'settings') {
+      if (document.querySelector('.settings-screen')) setSettingsCloseSignal((value) => value + 1)
+      else setDeskPage(null)
+      return
+    }
+    cancelSettingsReturn()
+    setSettingsCloseSignal(0)
+    setDeskPage('settings')
+  }, [cancelSettingsReturn, setDeskPage])
+  const openMarketplace = useCallback(() => {
+    cancelSettingsReturn()
+    setDeskPage('marketplace')
+  }, [cancelSettingsReturn, setDeskPage])
+  const openScheduledTasks = useCallback(() => {
+    cancelSettingsReturn()
+    setDeskPage('scheduled')
+  }, [cancelSettingsReturn, setDeskPage])
   const closeLauncher = useCallback(() => setLauncherOpen(false), [])
-  const closeSettings = useCallback(() => setDeskPage(null), [setDeskPage])
+  // SettingsScreen calls this once its own exit beat has landed; the restored
+  // shell then fades up instead of cutting in.
+  const closeSettings = useCallback(() => {
+    setDeskPage(null)
+    setSettingsReturning(true)
+    if (settingsReturnTimer.current !== null) window.clearTimeout(settingsReturnTimer.current)
+    settingsReturnTimer.current = window.setTimeout(() => {
+      settingsReturnTimer.current = null
+      setSettingsReturning(false)
+    }, SETTINGS_RETURN_MS)
+  }, [setDeskPage])
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), [])
   const closeSessionTree = useCallback(() => setSessionTreeOpen(false), [])
   const closeMcp = useCallback(() => setMcpOpen(false), [])
+
+  // Opening any page during the return fade takes the shell's attention, and
+  // the fade must not run on the page that just arrived.
+  useEffect(() => {
+    if (deskPage !== null) cancelSettingsReturn()
+  }, [deskPage, cancelSettingsReturn])
+  useEffect(
+    () => () => {
+      if (settingsReturnTimer.current !== null) {
+        window.clearTimeout(settingsReturnTimer.current)
+        settingsReturnTimer.current = null
+      }
+    },
+    []
+  )
 
   // A different project is a different Files page: an old preview is not a
   // place the reader can return to.
@@ -1816,6 +1881,7 @@ export default function App() {
       data-inspector={inspectorOverlay ? 'overlay' : 'docked'}
       data-empty={showThread ? 'false' : 'true'}
       data-desk={deskPage ?? undefined}
+      data-settings-return={settingsReturning || undefined}
       style={
         {
           '--drawer-w': `${drawerWidth}px`,
@@ -2066,7 +2132,7 @@ export default function App() {
                 ) : deskPage === 'scheduled' ? (
                   <ScheduledTasksDialog />
                 ) : (
-                  <SettingsScreen initialPage={settingsPage} onClose={closeSettings} />
+                  <SettingsScreen initialPage={settingsPage} onClose={closeSettings} closeSignal={settingsCloseSignal} />
                 )}
               </Suspense>
             </div>

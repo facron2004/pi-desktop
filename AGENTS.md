@@ -3670,6 +3670,42 @@ measures it (no `.sidebar` while the page is up, the screen at the window's
 width, the six group headings, the section title, the group cards, and the
 sidebar back after closing).
 
+**Opening Settings is an arrival, not a flash.** The screen's canvas is painted
+from the first frame; only its columns enter. `.settings-pane` fades in place
+over `--dur-base` — it is the page's frame, so Back, the search and the section
+rows keep their pixels for a click that lands while the page is still
+arriving — and `.settings-main` uses the turn's `rise` (opacity plus a 6px
+lift) over `--dur-slow`. Both use **ease-out**, not the house `--ease`: that
+curve is so front-loaded that a whole-window page snapped to its end, and a
+page-level beat needs a curve that is still moving when it lands.
+`.settings-screen` never animates or transforms, which is why its width and the
+224px / minmax(0, 1fr) grid are final from frame one (the UI suite reads its
+width the moment the nav appears). Its `overflow: clip` is what keeps the
+column's 6px lift from adding scrollable overflow to `.desk-page` and flashing
+a scrollbar; `hidden` was refused because the screen receives initial focus and
+a hidden box is still a scrollport. **Going home is a dissolve, not a gesture
+away:** the screen marks itself `data-closing`, both columns play `fade-out`
+on `--dur-fast` with an ease-in-out that starts and ends gently, and pointer
+events are off for that beat. There is deliberately **no travel** — the 6px
+drop the first version used read as the page being pulled down before the app
+appeared. The screen owns the beat (`SETTINGS_EXIT_MS`) and only then calls
+`onClose`; the `Ctrl+,` chord reaches it through `closeSignal` rather than
+unmounting the page under its own animation (with no mounted screen to ask,
+the chord closes at once). **The shell returns on the other half of the
+dissolve** rather than cutting in: `closeSettings` writes
+`data-settings-return` on `.app`, and `.main` and the open `.sidebar` play
+`settings-return` (`--dur-fast`, ease-in-out) from opacity **0.12**, so the
+main page is already faintly present at the swap and there is no empty beat;
+opening any page during that beat cancels it, because the fade must not run on
+the page that just arrived. The tool panel is deliberately not in that rule:
+it is hidden while settings owns the window, so unhiding it already starts its
+own `tool-panel-in` slide, and a return animation there would make the slide
+restart when the attribute is removed. Both reduced-motion doors stop all
+three beats, and reduce motion calls `onClose` immediately instead of holding
+the window for an animation that is not there.
+`tests/ux-dialogs-wave1.test.ts` holds the animations, the clip, the exit, the
+return and the reduced-motion rules.
+
 **Personalization is the one settings page with a draft field.** Every other
 control on the screen saves on change; the instructions textarea keeps its draft
 in the shell and ends in a primary *Save* with a quiet `Saved` / `Unsaved
