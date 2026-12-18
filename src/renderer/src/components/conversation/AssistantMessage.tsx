@@ -22,7 +22,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   liveTail,
   processOpen = true,
   notices = [],
-  renderSteer
+  renderSteer,
+  head
 }: {
   turn: Turn
   toolMap: Map<string, ToolItem>
@@ -45,6 +46,13 @@ export const AssistantMessage = memo(function AssistantMessage({
    * the bubble keeps its place and the turn keeps one clock and one usage.
    */
   renderSteer?: (item: UserItem) => ReactNode
+  /**
+   * The turn's run head (summary, failure reason, folded caption), drawn as
+   * one of the answer's rows: after every reader message that arrived before
+   * the response and before the agent's first visible row, so the head never
+   * splits the reader's own messages from one another.
+   */
+  head?: ReactNode
 }) {
   const segments: TurnSegment[] = []
   // A generated picture is the answer, and it reads best under the words that
@@ -70,11 +78,22 @@ export const AssistantMessage = memo(function AssistantMessage({
   // "read · thought · read · thought" down the column, while prose still gets
   // its thought at the place it was written.
   let thinking: { key: string; parts: string[]; streaming: boolean } | null = null
+  // The head waits behind the interjections that arrived before the response:
+  // an interjection is the reader's own message, and the run summary must not
+  // be printed between two of them. Once the agent has produced a visible row,
+  // the head goes in front of it and stays there for the rest of the turn.
+  let headEmitted = !head
+  const emitHead = () => {
+    if (headEmitted) return
+    headEmitted = true
+    segments.push({ kind: 'node', node: head })
+  }
 
   const flushThinking = () => {
     if (!thinking) return
     const run = thinking
     thinking = null
+    emitHead()
     segments.push({
       kind: 'node',
       node: (
@@ -90,6 +109,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   const flushTools = () => {
     if (!group.length) return
+    emitHead()
     segments.push({ kind: 'process', tools: group })
     group = []
   }
@@ -124,6 +144,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     for (const item of slot) {
       if (!item.text.trim()) continue
       flushProcess()
+      emitHead()
       segments.push({ kind: 'node', node: <NoticeMessage key={item.id} item={item} /> })
     }
   }
@@ -143,6 +164,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         if (!text.trim()) return
         flushProcess()
         if (beforeReply && replyStart && !processOpen) return
+        emitHead()
         segments.push({
           kind: 'node',
           node: (
@@ -178,6 +200,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       if (block.type === 'image') {
         flushProcess()
         if (beforeReply && replyStart && !processOpen) return
+        emitHead()
         segments.push({
           kind: 'node',
           node: (
@@ -197,6 +220,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       // without opening anything. The card is appended after the text below.
       if (tool.toolName === 'generate_image') {
         flushProcess()
+        emitHead()
         imageCards.push(
           <ToolCard key={tool.id} item={tool} presentation="card" />
         )
@@ -208,6 +232,9 @@ export const AssistantMessage = memo(function AssistantMessage({
   flushProcess()
   emitSteersBefore(undefined)
   if (slots) emitNotices(slots[slots.length - 1])
+  // A body of only interjections (or none at all) still carries its head,
+  // after those reader messages and before nothing else.
+  emitHead()
 
   return (
     <>

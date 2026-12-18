@@ -558,9 +558,9 @@ export const Thread = memo(function Thread() {
     [canFork, visibleTurns]
   )
   // Any rendered last turn — including a synthetic leading turn with no user
-  // message — mounts the live RunSummary at its top. Keying off visibleTurns
+  // message — mounts the live RunSummary in its head. Keying off visibleTurns
   // keeps RunStatusRow from repeating a second elapsed timer at the bottom.
-  const liveRunSummaryAtTop = isLiveRunSummary(run) && visibleTurns.length > 0
+  const liveRunSummaryInTurn = isLiveRunSummary(run) && visibleTurns.length > 0
   const revealOlderHistory = useCallback(() => {
     if (firstVisibleTurn === 0) return
     writeHistoryFirstVisibleTurn(sessionKey, Math.max(0, firstVisibleTurn - HISTORY_PAGE_TURNS))
@@ -1489,8 +1489,8 @@ export const Thread = memo(function Thread() {
                         onStopRetry={stop}
                         activity={activity}
                         cwdWait={cwdWait}
-                        showElapsed={!liveRunSummaryAtTop}
-                        hideRoutineStatus={liveRunSummaryAtTop}
+                        showElapsed={!liveRunSummaryInTurn}
+                        hideRoutineStatus={liveRunSummaryInTurn}
                       />
                     ) : undefined
                   }
@@ -1509,8 +1509,8 @@ export const Thread = memo(function Thread() {
             onStopRetry={stop}
             activity={activity}
             cwdWait={cwdWait}
-            showElapsed={!liveRunSummaryAtTop}
-            hideRoutineStatus={liveRunSummaryAtTop}
+            showElapsed={!liveRunSummaryInTurn}
+            hideRoutineStatus={liveRunSummaryInTurn}
           />
         ) : null}
 
@@ -1825,6 +1825,32 @@ const ThreadTurnView = memo(function ThreadTurnView({
   ) : failed ? (
     <ErrorNotice message={genericFailureMessage} />
   ) : null
+  /**
+   * The turn's run head: summary, failure reason and folded caption.
+   *
+   * It is a row of the answer, not a sibling of the prompt, so it lands after
+   * the reader's messages that arrived before the response (the prompt and any
+   * leading interjection) and before the agent's first visible row: the reader
+   * reads their own words first, then how long the run took and what it did.
+   * The elapsed reading still describes the whole run — the prompt, every
+   * interjection and the answer. The failure reason and the caption keep their
+   * place directly under the summary; the caption's JSX is written to stay one
+   * expression (ux-visual-wave2) and the summary's chevron owns the fold.
+   */
+  const turnHead = outcome ? (
+    <div className="turn__head" key="turn-head">
+      <RunSummary
+        run={outcome}
+        showWaitStatus={showWaitStatus && !turnHasOutput}
+        foldable={hasProcess}
+        open={processOpen}
+        onToggle={toggleProcess}
+        goalRound={effectiveGoalRound}
+      />
+      {failed ? failureDetails : null}
+      {turn.tools.length > 0 && !processVisible ? <TurnActivity tools={turn.tools} /> : null}
+    </div>
+  ) : null
 
   return (
     <section
@@ -1833,27 +1859,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
       data-session-turn={turn.user ? '' : undefined}
       data-live={liveTail ? 'true' : undefined}
     >
-      {/* The turn's head leads the turn, above even its first prompt: the
-          elapsed reading describes the whole run — the prompt, every
-          interjection and the answer — so it must not sit between the reader's
-          messages. The failure reason and the folded caption keep their place
-          directly under it; the caption's JSX is written to stay one expression
-          (ux-visual-wave2) and the summary's chevron owns the fold. */}
-      {outcome ? (
-        <div className="turn__head">
-          <RunSummary
-            run={outcome}
-            showWaitStatus={showWaitStatus && !turnHasOutput}
-            foldable={hasProcess}
-            open={processOpen}
-            onToggle={toggleProcess}
-            goalRound={effectiveGoalRound}
-          />
-          {failed ? failureDetails : null}
-          {turn.tools.length > 0 && !processVisible ? <TurnActivity tools={turn.tools} /> : null}
-        </div>
-      ) : null}
-
       {turn.user ? (
         <UserMessage
           item={turn.user}
@@ -1872,6 +1877,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
       turn.notices.length > 0 ||
       turn.bash.length > 0 ||
       liveOutcome ||
+      Boolean(outcome) ||
       Boolean(statusRow) ? (
         <div className="assistant">
           <div className="assistant__body">
@@ -1881,6 +1887,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
               liveTail={liveTail}
               processOpen={processVisible}
               notices={processNotices}
+              head={turnHead}
               // An interjection is the reader's own row inside this turn: Pi
               // delivers it to the running agent, so the turn keeps the run's
               // one clock and one usage reading and the bubble sits where it

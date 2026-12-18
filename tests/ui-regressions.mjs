@@ -1793,8 +1793,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   showStream('draft:stream-a')
   await until(() => document.querySelector('.run-outcome[data-foldable="true"]'), 'The stream has no process fold')
   const streamBody = () => document.querySelector('.assistant__body')
-  // The turn's head (elapsed summary, failure reason, folded caption) leads the
-  // turn, above its prompt, so it lives outside `.assistant__body`.
+  // The turn's head (elapsed summary, failure reason, folded caption) is a row
+  // of the answer body, emitted after the reader's leading messages.
   const streamTurn = () => document.querySelector('.turn')
   const foldedActivity = () => streamTurn().querySelector('.turn-activity')
   // A settled turn is folded: the reader sees the answer and the run summary,
@@ -1803,6 +1803,68 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(!streamBody().querySelector('.process__head'), 'A settled turn left its tool summary open')
   check(!streamBody().querySelector('.tool-link'), 'A settled turn left its tool row open')
   check(!streamBody().textContent.includes('STREAM_PROGRESS'), 'A settled turn kept its progress commentary visible')
+  // The reader reads their own words first: the elapsed summary and the folded
+  // caption sit under the prompt and head the answer.
+  const promptRow = streamTurn().querySelector('.user-msg')
+  const summaryRow = streamTurn().querySelector('.run-outcome')
+  const finalAnswer = Array.from(streamTurn().querySelectorAll('.assistant__text'))
+    .find((node) => node.textContent?.includes('STREAM_FINAL'))
+  check(Boolean(promptRow && summaryRow && finalAnswer), 'The turn lost its prompt, summary or answer')
+  check(
+    promptRow.getBoundingClientRect().bottom <= summaryRow.getBoundingClientRect().top,
+    'The run summary still sits above the prompt'
+  )
+  check(
+    summaryRow.getBoundingClientRect().bottom <= finalAnswer.getBoundingClientRect().top,
+    'The run summary does not head the answer'
+  )
+  const captionRow = foldedActivity()?.getBoundingClientRect()
+  check(Boolean(captionRow), 'The folded caption did not render under the summary')
+  check(
+    captionRow.top >= summaryRow.getBoundingClientRect().bottom - 1 &&
+      captionRow.bottom <= finalAnswer.getBoundingClientRect().top,
+    'The folded caption is not between the summary and the answer'
+  )
+  // The prompt's hover actions hang below its bubble. The head must keep more
+  // clearance than that row is tall, or its buttons cover the summary's
+  // duration and chevron at a narrow reading width.
+  const promptActions = streamTurn().querySelector('.user-msg__actions')
+  check(
+    Boolean(promptActions) &&
+      summaryRow.getBoundingClientRect().top - promptRow.getBoundingClientRect().bottom >=
+        promptActions.getBoundingClientRect().height - 1,
+    'The prompt action row can reach the run summary'
+  )
+  // An interjection is the reader's own row inside the turn, and the head
+  // waits behind it: the summary must never split the reader's messages.
+  showStream('draft:stream-steer', [
+    { id: 'steer-user', kind: 'user', text: 'STEER_PROMPT', images: [], timestamp: 1, order: 1 },
+    { id: 'steer-midway', kind: 'user', text: 'STEER_MIDWAY', images: [], timestamp: 2, order: 2, steering: true },
+    { id: 'steer-reply', kind: 'assistant', streaming: false, stopReason: 'stop', timestamp: 3, order: 3,
+      blocks: [{ type: 'text', text: 'STEER_ANSWER' }] }
+  ], { ...streamRun, durationMs: 500 })
+  await until(() => streamBody()?.textContent.includes('STEER_ANSWER'), 'The steering fixture did not render')
+  const steerBubbles = streamTurn().querySelectorAll('.user-msg')
+  const steerSummary = streamTurn().querySelector('.run-outcome')
+  const steerAnswer = Array.from(streamTurn().querySelectorAll('.assistant__text'))
+    .find((node) => node.textContent?.includes('STEER_ANSWER'))
+  check(steerBubbles.length === 2, `The steering fixture rendered ${steerBubbles.length} reader rows`)
+  check(Boolean(steerSummary && steerAnswer), 'The steering fixture lost its summary or answer')
+  check(
+    steerBubbles[0].getBoundingClientRect().bottom <= steerBubbles[1].getBoundingClientRect().top,
+    'The reader messages are out of order'
+  )
+  check(
+    steerBubbles[1].getBoundingClientRect().bottom <= steerSummary.getBoundingClientRect().top,
+    'The run summary still sits between the reader messages'
+  )
+  check(
+    steerSummary.getBoundingClientRect().bottom <= steerAnswer.getBoundingClientRect().top,
+    'The run summary does not head the answer after an interjection'
+  )
+  showStream('draft:stream-a')
+  await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not come back after the steering check')
+  passed.push('the run summary sits under the reader messages and heads the answer')
   document.querySelector('.run-outcome').click()
   const readGroup = await until(() => streamBody().querySelector('.process__head'), 'The finished tool summary is missing')
   check(readGroup.getAttribute('aria-expanded') === 'false', 'The finished tool group opened by default')
@@ -5723,10 +5785,10 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 94 : 88)) {
+  if (passed.length !== (process.platform === 'win32' ? 95 : 89)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 94 on Windows / 88 elsewhere: the Subagents page retired from the side panel
+  // 95 on Windows / 89 elsewhere: the Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
   // is gone and the remaining rail checks above are the same ones. The composer
   // adds one platform-neutral check: the round button is the only stop control.
@@ -5735,9 +5797,11 @@ try {
   // nor its title-bar door, while a conversation with an item draws both.
   // The conversation search adds two more: it walks repeated matches and an
   // interjection in a folded history.
+  // The turn head adds one: the run summary sits under the prompt and heads the
+  // answer.
   // Windows adds the seven terminal checks, which the ConPTY-only block below
   // runs (`process.platform` is not available in the renderer).
-  assert.equal(passed.length, process.platform === 'win32' ? 94 : 88)
+  assert.equal(passed.length, process.platform === 'win32' ? 95 : 89)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })
@@ -5753,5 +5817,13 @@ try {
   fixture.closeAllConnections()
   await new Promise((resolve) => fixture.close(resolve))
   assert.equal(path.dirname(profile), output)
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch (error) {
+    // Windows holds a few profile files open after the app closes (the
+    // session JSONLs can sit in a pending-delete state for minutes). The
+    // profile lives under the gitignored output folder either way, and a
+    // cleanup failure must not replace the suite's own verdict.
+    console.log(`profile cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }

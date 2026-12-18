@@ -2489,8 +2489,17 @@ transition: background var(--dur-fast) var(--ease);
   gap: 2px;
 }
 
+/* The prompt's hover actions hang from the bubble's bottom edge, so the block
+   that follows a prompt keeps clearance for them. The transcript's older gap
+   lets the row graze the answer's first line; when the answer body opens with
+   the run head, the body instead takes the row's full 24px, so the buttons can
+   never cover the summary's duration or chevron at a narrow reading width. */
 .user-msg + .assistant {
   margin-top: var(--sp-3);
+}
+
+.user-msg + .assistant:has(.turn__head) {
+  margin-top: var(--sp-5);
 }
 
 .user-msg__bubble {

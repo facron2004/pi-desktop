@@ -210,11 +210,13 @@
   color: var(--status-danger);
 }
 
-/* The turn's head leads the turn, above the prompt it answered: the elapsed
-   reading describes the whole run — the prompt, every interjection and the
-   answer — so it heads the turn rather than splitting it between two of the
-   reader's messages. The failure reason and the folded caption sit under it in
-   the same rhythm the assistant body used. */
+/* The run's head sits under the turn's reader messages — the prompt and any
+   interjection that arrived before the response — and heads the answer: the
+   reader reads their own words first, then how long the run took and what it
+   did. `AssistantMessage` emits the row after those messages and before the
+   agent's first visible row, so it never splits the reader's messages. The
+   failure reason and the folded caption sit under it in the same rhythm the
+   assistant body used. */
 .turn__head {
   display: flex;
   flex-direction: column;

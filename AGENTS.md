@@ -502,10 +502,15 @@ document, `ToolResultPanel`/`CommandOutput`/`LogOutput` own expandable output,
 `FileChangeRow`/`RunSummary`/`ErrorNotice` own their rows. Long output is
 paged by lines (200 per page) — never render a whole build log at once.
 
-`RunSummary` is the completed turn's top row (label, duration, chevron), not a
-divider at the end. It leads the turn from `.turn__head`, above even the first
-prompt: the reading describes the whole run — the prompt, every interjection
-and the answer — so it must not sit between the reader's messages. Its chevron
+`RunSummary` is the completed turn's summary row (label, duration, chevron),
+not a divider at the end. It sits under the turn's reader messages — the prompt
+and every interjection that arrived before the response — from `.turn__head`,
+heading the answer: the reader reads their own words first, then how long the
+run took and what it did. `AssistantMessage` takes it as a `head` row and emits
+it after the leading interjections and before the agent's first visible row, so
+it never splits the reader's messages; a promptless Goal Mode round leads with
+it. The reading still describes the whole run — the prompt, every interjection
+and the answer. Its chevron
 folds the tool/thinking process; the answer stays visible. `AssistantMessage` receives `processOpen` so hiding the process
 never hides the reply. Retry and compaction notices fold with the tools, and a
 notice is drawn where it arrived: `noticeSlots` in `lib/turns.ts` puts it in
@@ -526,7 +531,8 @@ process is folded (`processVisible` false) — an open or live turn shows the re
 rows instead. A failure reason keeps its place directly under the summary, so
 the caption follows the reason rather than pushing it down. Both stay in the
 turn's head with the summary, because the head is where the turn's outcome is
-read; `tests/ux-visual-wave2.test.ts` pins the head above the prompt. Only the reader's
+read; `tests/ux-visual-wave2.test.ts` pins the head under the reader's messages
+and above the answer. Only the reader's
 own toggle outranks the default, and a live turn is always open. `tests/ux-visual-wave2.test.ts` holds the caption's stylesheet
 and its non-disclosure shape; `tests/ui-regressions.mjs` measures the painted
 result (the caption is present and folded, gone when the process opens, and back
