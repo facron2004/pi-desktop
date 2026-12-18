@@ -389,6 +389,18 @@ stopping twice per row. The same audit now reads one tabbable gutter,
 `arrowMoved: true`, and a split step that lands on the next row (`arrowSameRow:
 false`).
 
+**A diff fits its column; a sideways scrollbar is not how a long line is read.**
+The block used to size to its widest line (`width: max-content`), so one long
+line made the whole diff that wide — and the diff's own horizontal scrollbar
+sat at the bottom of the file, thousands of rows below where the reader was, so
+reaching the start of a line meant scrolling to the end of the diff first. The
+number column stays where it is and the code column wraps instead (`pre-wrap` +
+`break-word`, with `min-width: 0` on the row and the code so an unbreakable
+token cannot hold the row open). Split mode shares the width the same way
+(`minmax(0, 1fr)` per side, each side's code wrapping) instead of keeping two
+280px columns behind a sideways scroll. `tests/ux-core-wave3.test.ts` holds both
+modes.
+
 **A hunk's floating actions belong to the hunk, not to the whole block.**
 `.diff__hunk-actions` rests at opacity 0 and is revealed by hovering the block
 or by focusing one of its own buttons (`:focus-within` on the actions). It

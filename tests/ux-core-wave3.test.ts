@@ -228,7 +228,19 @@ test('#79-6: DiffView single-row unified nav, unique blockKey, InspectorPanel ke
   assert.match(inspector, /<DiffView\s+key=\{selectedChange\.path\}/)
 
   const globalCss = read('src/renderer/src/styles/global.css')
-  assert.match(globalCss, /\.diff:not\(\.diff--split\) \.diff__block \{\s*width: max-content;\s*min-width: 100%;/)
+  // A diff fits its column: the block no longer sizes to its widest line (its
+  // horizontal scrollbar used to sit at the bottom of the whole file), and the
+  // code column wraps so no line is hidden behind a sideways scroll.
+  assert.match(globalCss, /\.diff__row \{\s*display: flex;\s*white-space: pre;\s*min-width: 0;/)
+  assert.match(
+    globalCss,
+    /\.diff__code \{\s*flex: 1 1 auto;\s*min-width: 0;[\s\S]{0,80}?white-space: pre-wrap;[\s\S]{0,40}?word-break: break-word;/
+  )
+  assert.doesNotMatch(
+    globalCss,
+    /\.diff__block \{\s*width: max-content;/,
+    'the diff block sizes to its widest line again'
+  )
   assert.match(globalCss, /\.diff__gutter \{[\s\S]{0,120}?min-width: calc\(4\.5ch \+ var\(--sp-3\)\);/)
   assert.match(globalCss, /\.snippet \.line::before \{[\s\S]{0,200}?width: 4\.2em;/)
 
@@ -345,7 +357,7 @@ test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteR
   assert.match(contextPanel, /className="ctx" role="dialog" aria-label=\{t\('Context window'\)\} tabIndex=\{-1\}/)
 })
 
-test('#80-1..5: --accent-text token, split diff scroll, overlay dialog focus, translucent light borders, GitHub Shiki themes, and MCP badge', async () => {
+test('#80-1..5: --accent-text token, split diff fit, overlay dialog focus, translucent light borders, GitHub Shiki themes, and MCP badge', async () => {
   const tokensCss = read('src/renderer/src/styles/tokens.css')
   assert.ok((tokensCss.match(/--accent-text:\s*var\(--accent\);/g) ?? []).length >= 2)
   assert.match(tokensCss, /--border-subtle:\s*rgba\(15, 23, 42, 0\.07\);/)
@@ -356,8 +368,13 @@ test('#80-1..5: --accent-text token, split diff scroll, overlay dialog focus, tr
   assert.match(globalCss, /\.md a \{\s*color: inherit;/)
   assert.match(globalCss, /\.md a:hover,\s*\.md a:focus-visible,\s*\.md a:active \{\s*color: var\(--accent-text\);/)
   assert.match(globalCss, /\.md-file-link \{[\s\S]{0,160}?color: var\(--accent-text\);/)
-  assert.match(globalCss, /\.diff__split \{\s*display: grid;\s*grid-template-columns: minmax\(280px, 1fr\) minmax\(280px, 1fr\);/)
-  assert.match(globalCss, /\.diff__side \.diff__code \{[\s\S]{0,140}?padding: 0 var\(--sp-2\);[\s\S]{0,60}?white-space: pre;[\s\S]{0,60}?word-break: normal;/)
+  // Both modes fit the pane: the split halves share the width and each side's
+  // code wraps, so neither mode hides a line behind the diff's bottom edge.
+  assert.match(globalCss, /\.diff__split \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\);/)
+  assert.match(
+    globalCss,
+    /\.diff__side \.diff__code \{[\s\S]{0,140}?padding: 0 var\(--sp-2\);[\s\S]{0,60}?white-space: pre-wrap;[\s\S]{0,60}?word-break: break-word;/
+  )
   // The changed-files column sits beside the diff at every panel width: it
   // used to stack under it below 560px, which put the list out of sight below
   // the fold. A narrow panel shrinks the column instead.
