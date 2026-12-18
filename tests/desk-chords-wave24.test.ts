@@ -52,6 +52,17 @@ test('the launcher lists both desk pages with their chords', () => {
   assert.match(launcher, /title: 'Plugin and skill marketplace'[\s\S]{0,120}hint: chordOf\('open-marketplace'\)/)
 
   const app = read('src/renderer/src/App.tsx')
-  assert.match(app, /const openScheduledTasks = useCallback\(\(\) => setDeskPage\('scheduled'\), \[setDeskPage\]\)/)
+  // The opener is an idempotent door, not the toggle, and it takes the shell's
+  // attention away from the settings return beat before it opens (the beat is
+  // cancelled by opening any page). Pin what it does — open the scheduled page
+  // — not the exact one-line shape it had before that beat existed.
+  assert.match(
+    app,
+    /const openScheduledTasks = useCallback\(\(\) => \{[\s\S]{0,200}?setDeskPage\('scheduled'\)[\s\S]{0,200}?\}, \[[^\]]*setDeskPage[^\]]*\]\)/
+  )
+  assert.match(
+    app,
+    /const openMarketplace = useCallback\(\(\) => \{[\s\S]{0,200}?setDeskPage\('marketplace'\)[\s\S]{0,200}?\}, \[[^\]]*setDeskPage[^\]]*\]\)/
+  )
   assert.match(app, /openMarketplace,\n\s+openScheduledTasks,/)
 })
