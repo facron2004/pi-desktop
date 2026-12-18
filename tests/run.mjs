@@ -125,11 +125,13 @@ const suites = [
   'runtime-session-path.test.ts',
   'window-controls.test.ts',
   'window-state.test.ts',
+  'keep-awake.test.ts',
   'notification-identity.test.ts',
   'project-trust.test.ts',
   'sidebar-view.test.ts',
   'code-window.test.ts',
   'sidebar-fold.test.ts',
+  'sidebar-project-fold.test.ts',
   'navigation-policy.test.ts',
   'webview-policy.test.ts',
   'session-concurrency.test.ts',
@@ -365,6 +367,18 @@ export const ipcMain = {
 export const shell = { showItemInFolder: () => {}, openPath: async () => "", trashItem: async () => {} };
 export const Notification = class { show() {} };
 export const nativeTheme = { shouldUseDarkColors: false };
+const powerSaveBlockerState = { nextId: 1, started: new Map() };
+export const powerSaveBlocker = {
+  start: (kind) => {
+    const id = powerSaveBlockerState.nextId++;
+    powerSaveBlockerState.started.set(id, kind);
+    return id;
+  },
+  stop: (id) => { powerSaveBlockerState.started.delete(id); },
+  isStarted: (id) => powerSaveBlockerState.started.has(id),
+  _started: () => [...powerSaveBlockerState.started.entries()],
+  _clear: () => { powerSaveBlockerState.started.clear(); powerSaveBlockerState.nextId = 1; }
+};
 const fakeImage = { isEmpty: () => false, resize: () => fakeImage, setTemplateImage: () => {} };
 export const nativeImage = { createFromPath: () => fakeImage, createFromBuffer: () => fakeImage };
 const display = { id: 1, workArea: { x: 0, y: 0, width: 1280, height: 720 } };

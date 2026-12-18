@@ -388,13 +388,13 @@ test('the sidebar reveal retries until the row exists', () => {
   // a session refresh could cancel.
   assert.match(
     source,
-    /if \(!row\) return[\s\S]{0,120}revealedActive\.current = key/,
+    /if \(!row\) return[\s\S]{0,160}rememberSeenReveal\(key, identity\)/,
     'the reveal must mark itself done only after the row was scrolled into view'
   )
-  assert.doesNotMatch(
+  assert.match(
     source,
-    /revealedActive\.current = key\n\s+const projectPath/,
-    'the reveal still marks itself done before scheduling the scroll'
+    /row\.scrollIntoView\(\{ block: 'nearest' \}\)\s*\n\s*rememberSeenReveal\(key, identity\)/,
+    'the reveal marked itself done before it scrolled'
   )
 })
 

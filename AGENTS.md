@@ -389,6 +389,18 @@ stopping twice per row. The same audit now reads one tabbable gutter,
 `arrowMoved: true`, and a split step that lands on the next row (`arrowSameRow:
 false`).
 
+**A diff fits its column; a sideways scrollbar is not how a long line is read.**
+The block used to size to its widest line (`width: max-content`), so one long
+line made the whole diff that wide — and the diff's own horizontal scrollbar
+sat at the bottom of the file, thousands of rows below where the reader was, so
+reaching the start of a line meant scrolling to the end of the diff first. The
+number column stays where it is and the code column wraps instead (`pre-wrap` +
+`break-word`, with `min-width: 0` on the row and the code so an unbreakable
+token cannot hold the row open). Split mode shares the width the same way
+(`minmax(0, 1fr)` per side, each side's code wrapping) instead of keeping two
+280px columns behind a sideways scroll. `tests/ux-core-wave3.test.ts` holds both
+modes.
+
 **A hunk's floating actions belong to the hunk, not to the whole block.**
 `.diff__hunk-actions` rests at opacity 0 and is revealed by hovering the block
 or by focusing one of its own buttons (`:focus-within` on the actions). It
@@ -1362,6 +1374,22 @@ dialog, a shortcut or the launcher expands the project that holds it — the
 `collapsedProjects` set loses that path — and scrolls the row into view once it
 is rendered. The reveal is keyed by the active conversation, so a background
 session refresh does not move the column while the reader is somewhere else.
+
+**Project folds survive a relaunch, and what the app restores is not a reveal.**
+The open/closed state of every project row is a view preference in
+`src/renderer/src/lib/sidebar-project-fold.ts` (localStorage, keyed by the
+folder's normalised path), so the column comes back as the reader left it
+instead of opening every project. What the app itself puts on screen is not a
+selection: a launch or reload restore (recorded by the store under the
+conversation's stable `clientKey`), the return from Settings, and Pi writing
+the reader's draft to disk all leave the saved folds alone.
+`src/renderer/src/lib/sidebar-reveal.ts` holds that reading and the window's
+memory of the conversation the column is standing on, because the sidebar
+unmounts while Settings is open. Only a selection the reader makes expands a
+folded project, and that expansion — like a row's own toggle — is what the next
+launch remembers. A sidebar filter still opens every project for display only
+and never rewrites the saved folds. `tests/sidebar-project-fold.test.ts` holds
+both modules and the wiring.
 
 **The search dialog is keyboard-complete.** Enter in the field opens the top
 result — projects first, then conversations, then message hits, in the order
@@ -3036,6 +3064,20 @@ the refusal, and an `https://` URI changes nothing.
 `tests/ux-drop-folder-wave14.test.ts` holds the parser, the window wiring and the
 main-process check.
 
+**A switch can hold the display awake.** Settings → General → Application's
+`keepAwake` switch is applied by the main process, not the renderer: one
+`powerSaveBlocker` (`prevent-display-sleep`) runs while the setting is on and is
+stopped when it goes off — or when the process exits, which Electron handles —
+so the screen, and the system with it, stays awake without touching the power
+plan. `src/main/keep-awake.ts` keeps one blocker id for the whole process and
+treats an id the OS no longer reports as started as gone, so applying the same
+state twice cannot stack blockers. A launch restores the switch before the
+window is up (`app-main.ts`), and a save applies it in the same request that
+writes the setting (`settings:patch`), because the blocker lives in main and a
+renderer reload must not be needed for the switch to mean something.
+`tests/keep-awake.test.ts` pins the blocker calls, the persistence round trip
+and both wirings.
+
 ## Updates
 
 The update control is **one round button in the sidebar foot, beside Settings**,
@@ -3675,6 +3717,42 @@ shape and refuses a `background` on `.settings-back`; `tests/ui-regressions.mjs`
 measures it (no `.sidebar` while the page is up, the screen at the window's
 width, the six group headings, the section title, the group cards, and the
 sidebar back after closing).
+
+**Opening Settings is an arrival, not a flash.** The screen's canvas is painted
+from the first frame; only its columns enter. `.settings-pane` fades in place
+over `--dur-base` — it is the page's frame, so Back, the search and the section
+rows keep their pixels for a click that lands while the page is still
+arriving — and `.settings-main` uses the turn's `rise` (opacity plus a 6px
+lift) over `--dur-slow`. Both use **ease-out**, not the house `--ease`: that
+curve is so front-loaded that a whole-window page snapped to its end, and a
+page-level beat needs a curve that is still moving when it lands.
+`.settings-screen` never animates or transforms, which is why its width and the
+224px / minmax(0, 1fr) grid are final from frame one (the UI suite reads its
+width the moment the nav appears). Its `overflow: clip` is what keeps the
+column's 6px lift from adding scrollable overflow to `.desk-page` and flashing
+a scrollbar; `hidden` was refused because the screen receives initial focus and
+a hidden box is still a scrollport. **Going home is a dissolve, not a gesture
+away:** the screen marks itself `data-closing`, both columns play `fade-out`
+on `--dur-fast` with an ease-in-out that starts and ends gently, and pointer
+events are off for that beat. There is deliberately **no travel** — the 6px
+drop the first version used read as the page being pulled down before the app
+appeared. The screen owns the beat (`SETTINGS_EXIT_MS`) and only then calls
+`onClose`; the `Ctrl+,` chord reaches it through `closeSignal` rather than
+unmounting the page under its own animation (with no mounted screen to ask,
+the chord closes at once). **The shell returns on the other half of the
+dissolve** rather than cutting in: `closeSettings` writes
+`data-settings-return` on `.app`, and `.main` and the open `.sidebar` play
+`settings-return` (`--dur-fast`, ease-in-out) from opacity **0.12**, so the
+main page is already faintly present at the swap and there is no empty beat;
+opening any page during that beat cancels it, because the fade must not run on
+the page that just arrived. The tool panel is deliberately not in that rule:
+it is hidden while settings owns the window, so unhiding it already starts its
+own `tool-panel-in` slide, and a return animation there would make the slide
+restart when the attribute is removed. Both reduced-motion doors stop all
+three beats, and reduce motion calls `onClose` immediately instead of holding
+the window for an animation that is not there.
+`tests/ux-dialogs-wave1.test.ts` holds the animations, the clip, the exit, the
+return and the reduced-motion rules.
 
 **Personalization is the one settings page with a draft field.** Every other
 control on the screen saves on change; the instructions textarea keeps its draft
