@@ -3496,6 +3496,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 /* diff view */
 
+/* A diff fits its column. The block used to size to its widest line, which
+   made the whole diff max-content wide; its horizontal scrollbar then sat at
+   the bottom of the file, so a long diff made the reader scroll thousands of
+   rows just to reach the start of a line. The code column wraps instead
+   (`pre-wrap` + `break-word`), and the number column never moves. */
 .diff {
   font-family: var(--font-mono);
   font-size: var(--text-code);
@@ -3504,15 +3509,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   overflow-x: auto;
 }
 
-.diff:not(.diff--split) .diff__block {
-  width: max-content;
-  min-width: 100%;
-}
-
 .diff__row {
   display: flex;
   white-space: pre;
-  min-width: max-content;
+  min-width: 0;
 }
 
 .diff__gutter {
@@ -3544,6 +3544,7 @@ transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--
 
 .diff__code {
   flex: 1 1 auto;
+  min-width: 0;
   padding: 0 var(--sp-4) 0 var(--sp-4);
   white-space: pre-wrap;
   word-break: break-word;
@@ -3629,15 +3630,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   overflow-x: auto;
 }
 
-.diff--split .diff__block {
-  width: max-content;
-  min-width: 100%;
-}
-
 .diff__split {
   display: grid;
-  grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr);
-  min-width: 560px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-width: 0;
 }
 
 .diff__split[data-gap='true'] .diff__gap {
@@ -3685,9 +3681,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .diff__side .diff__code {
   flex: 1 1 auto;
+  min-width: 0;
   padding: 0 var(--sp-2);
-  white-space: pre;
-  word-break: normal;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .drawer .diff__gutter {

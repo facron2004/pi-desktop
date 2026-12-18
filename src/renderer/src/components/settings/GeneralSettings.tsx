@@ -361,6 +361,25 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           />
         </div>
 
+        {/* The display blocker is held by the main process while this is on. */}
+        <div className="settings-item-row">
+          <div className="settings-item-row__info">
+            <span className="settings-item-row__title">{t('Keep the screen awake')}</span>
+            <span className="settings-item-row__desc">
+              {savingKey === 'awake'
+                ? t('Updating…')
+                : t('While Pi Desktop is running, the screen stays on and the system does not go to sleep.')}
+            </span>
+          </div>
+          <Switch
+            checked={settings.keepAwake === true}
+            onChange={(checked) => saveToggle('awake', { keepAwake: checked })}
+            busy={savingKey === 'awake'}
+            disabled={savingKey !== null}
+            label={savingKey === 'awake' ? `${t('Keep the screen awake')} · ${t('Updating…')}` : t('Keep the screen awake')}
+          />
+        </div>
+
       </SettingsGroup>
 
       <ProjectSafetySettings />

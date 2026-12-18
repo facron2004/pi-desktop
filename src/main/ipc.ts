@@ -203,6 +203,7 @@ import {
 import { querySystemFonts } from './fonts'
 import { invalidateFileSearchWalk, searchWorkspaceFiles, walkProjectFiles } from './file-search'
 import { launchEditor } from './editor-launch'
+import { applyKeepAwake } from './keep-awake'
 import { registerProviderIpc } from './providers/ipc'
 import { cleanupStorage, readStorageUsage } from './storage-usage'
 import { importSourceRoot, runImport, scanImportSources, type DataImportPaths } from './data-import'
@@ -2250,6 +2251,9 @@ export function registerIpc(context: IpcContext): void {
       await assertAddedProjectFolders(settings.get().workspaces ?? [], patch.workspaces)
     }
     const next = settings.patch(patch, baseline)
+    // The display blocker lives in the main process, so the switch takes
+    // effect here rather than waiting for a renderer reload.
+    if ('keepAwake' in patch) applyKeepAwake(next.keepAwake === true)
     // A new conversation can start immediately after the preference is saved.
     if ('thinkingLevel' in patch) await settings.waitForPiDefaults()
     if (patch.memoryGeneration === false) context.memory.cancelAutomaticGeneration()

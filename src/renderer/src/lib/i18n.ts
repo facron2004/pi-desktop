@@ -215,6 +215,9 @@ const zhCN: Record<string, string> = {
   'Keep running when closed': '关闭窗口后继续运行',
   'The tray icon is always shown. With this on, closing the window keeps Pi Desktop running in the background; with it off, closing the window quits.':
     '托盘图标始终显示。开启后，关闭窗口会留在后台继续运行；关闭后直接退出。',
+  'Keep the screen awake': '保持屏幕常亮',
+  'While Pi Desktop is running, the screen stays on and the system does not go to sleep.':
+    'Pi Desktop 运行期间，屏幕保持常亮，系统不会进入睡眠。',
   Editor: '编辑器',
   'Plain text editor': '纯文本编辑器',
   'When composing messages, keep code, Markdown, and tables as plain text only':

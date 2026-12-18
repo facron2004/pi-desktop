@@ -385,6 +385,7 @@ test('valid JSON with malformed workspace and path settings falls back without c
       imageOutputDir: '../escape',
       terminalFontSize: 40,
       reduceMotion: 'yes',
+      keepAwake: 'yes',
       progressAnimation: 'rainbow'
     }), 'utf8')
 
@@ -404,6 +405,9 @@ test('valid JSON with malformed workspace and path settings falls back without c
     // switch is a boolean; anything else follows the app defaults.
     assert.equal(settings.terminalFontSize, undefined)
     assert.equal(settings.reduceMotion, false)
+    // The display hold is a boolean too: a string ("false" included) must not
+    // read as a request to keep the screen on.
+    assert.equal(settings.keepAwake, false)
     // A live animation is one of the two the renderer can draw; anything else
     // falls back to the dots the app has always shown.
     assert.equal(settings.progressAnimation, 'dots')

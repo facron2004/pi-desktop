@@ -239,10 +239,6 @@
   background: var(--surface-canvas);
 }
 
-.review__body .diff__row {
-  min-width: 0;
-}
-
 .review__note {
   padding: var(--sp-2) var(--sp-4);
   border-bottom: 1px solid var(--border-soft);

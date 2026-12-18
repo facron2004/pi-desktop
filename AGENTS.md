@@ -389,6 +389,18 @@ stopping twice per row. The same audit now reads one tabbable gutter,
 `arrowMoved: true`, and a split step that lands on the next row (`arrowSameRow:
 false`).
 
+**A diff fits its column; a sideways scrollbar is not how a long line is read.**
+The block used to size to its widest line (`width: max-content`), so one long
+line made the whole diff that wide — and the diff's own horizontal scrollbar
+sat at the bottom of the file, thousands of rows below where the reader was, so
+reaching the start of a line meant scrolling to the end of the diff first. The
+number column stays where it is and the code column wraps instead (`pre-wrap` +
+`break-word`, with `min-width: 0` on the row and the code so an unbreakable
+token cannot hold the row open). Split mode shares the width the same way
+(`minmax(0, 1fr)` per side, each side's code wrapping) instead of keeping two
+280px columns behind a sideways scroll. `tests/ux-core-wave3.test.ts` holds both
+modes.
+
 **A hunk's floating actions belong to the hunk, not to the whole block.**
 `.diff__hunk-actions` rests at opacity 0 and is revealed by hovering the block
 or by focusing one of its own buttons (`:focus-within` on the actions). It
@@ -3045,6 +3057,20 @@ with its text, a composer drag keeps its own target, the dropped folder opens in
 the refusal, and an `https://` URI changes nothing.
 `tests/ux-drop-folder-wave14.test.ts` holds the parser, the window wiring and the
 main-process check.
+
+**A switch can hold the display awake.** Settings → General → Application's
+`keepAwake` switch is applied by the main process, not the renderer: one
+`powerSaveBlocker` (`prevent-display-sleep`) runs while the setting is on and is
+stopped when it goes off — or when the process exits, which Electron handles —
+so the screen, and the system with it, stays awake without touching the power
+plan. `src/main/keep-awake.ts` keeps one blocker id for the whole process and
+treats an id the OS no longer reports as started as gone, so applying the same
+state twice cannot stack blockers. A launch restores the switch before the
+window is up (`app-main.ts`), and a save applies it in the same request that
+writes the setting (`settings:patch`), because the blocker lives in main and a
+renderer reload must not be needed for the switch to mean something.
+`tests/keep-awake.test.ts` pins the blocker calls, the persistence round trip
+and both wirings.
 
 ## Updates
 
