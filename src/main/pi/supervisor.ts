@@ -13,6 +13,7 @@ import {
   type PiState,
   type RpcTraceHint,
   type RuntimeEnsureOptions,
+  type RuntimePromptEvent,
   type RuntimeQueueEvent,
   type RuntimeStartOptions,
   type RuntimeStatus,
@@ -141,6 +142,10 @@ interface RuntimeActivity {
   running: boolean
   settlements: number
   nameWrites: number
+  /** This process started a conversation that had no session file (a new chat). */
+  fresh: boolean
+  /** Prompts that started a run on this process; the first one names a fresh conversation. */
+  promptStarts: number
   /** The conversation used MCP, computer use, subagents or another outside tool. */
   externalContext: boolean
   /** True while this runtime has only been speculatively prewarmed for viewing. */
@@ -660,6 +665,12 @@ export class SessionSupervisor extends EventEmitter {
           activity.running = true
         }
       }
+      // The title starts on the acceptance itself: Pi answers a prompt before
+      // it begins the run, and the state read below (a round trip) must not
+      // hold the naming up. A still-unbound draft names itself at its rekey.
+      if (command === 'prompt') {
+        this.emitPromptAccepted(runtime, activity, payload, result, settlements)
+      }
       if (command === 'prompt' || changesSession) {
         const file = await this.rebindFromState(this.ownerOf(runtime) ?? id)
         if (file && command !== 'prompt') return { ...result, sessionFile: file } as T
@@ -688,6 +699,36 @@ export class SessionSupervisor extends EventEmitter {
         await this.release(this.ownerOf(runtime) ?? id, writeCwd)
       }
     }
+  }
+
+  /**
+   * Name a fresh conversation from its first prompt, at the moment Pi takes it.
+   *
+   * Pi persists a user message only at its `message_end`, so a reader who
+   * reads the session file at `agent_start` is racing the write; that is why
+   * the title used to wait for the settle. The prompt text is already here,
+   * so the title service gets it directly. Only a conversation this process
+   * started without a session file (a draft) is fresh: a resumed one keeps
+   * its own history and is never named after its next prompt. A slash command
+   * is skipped — Pi expands it into other words (a skill's own text, a mode
+   * command), and `/desktop-…` is app plumbing — so those keep the file read.
+   */
+  private emitPromptAccepted(
+    runtime: ManagedSessionRuntime,
+    activity: RuntimeActivity,
+    payload: Record<string, unknown>,
+    result: unknown,
+    settlements: number
+  ): void {
+    const disposition = (result as { disposition?: string } | undefined)?.disposition
+    if (disposition !== 'started' || activity.settlements !== settlements) return
+    activity.promptStarts += 1
+    if (!activity.fresh || activity.promptStarts !== 1) return
+    const message = typeof payload.message === 'string' ? payload.message : ''
+    if (!message.trim() || message.startsWith('/')) return
+    const ownerId = this.ownerOf(runtime)
+    if (!ownerId) return
+    this.emit('prompt', { ownerId, message } satisfies RuntimePromptEvent)
   }
 
   private async clearPromptQueue(id: string, timeoutMs: number, trace?: RpcTraceHint): Promise<ClearedRuntimeQueue> {
@@ -1042,6 +1083,8 @@ export class SessionSupervisor extends EventEmitter {
         running: false,
         settlements: 0,
         nameWrites: 0,
+        fresh: !options.sessionFile && id.startsWith('draft:'),
+        promptStarts: 0,
         externalContext: false,
         prewarmOnly: options.prewarm === true,
         lastAccessed: 0

@@ -6,7 +6,15 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from '
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { AppSettings, ExtensionUiResponse, PiEvent, RuntimeQueueEvent, RuntimeStartOptions, RuntimeStatus } from '@shared/types'
+import type {
+  AppSettings,
+  ExtensionUiResponse,
+  PiEvent,
+  RuntimePromptEvent,
+  RuntimeQueueEvent,
+  RuntimeStartOptions,
+  RuntimeStatus
+} from '@shared/types'
 import { AutoTitleService } from '../src/main/auto-title'
 import { SessionSupervisor, MAX_IDLE_RUNTIMES, type ManagedSessionRuntime } from '../src/main/pi/supervisor'
 import { PiRpcClient, PiRpcCommandError } from '../src/main/pi/rpc-client'
@@ -263,6 +271,57 @@ test('a draft binds to the session file its own process reports', async () => {
   await supervisor.request('draft:1', 'get_state')
   assert.deepEqual(forbidden(a), [])
   assert.equal(supervisor.runningKeys().length, 1)
+})
+
+test('a fresh conversation hands its first accepted prompt to the title service', async () => {
+  const runtime = new FakeRuntime()
+  runtime.boundFile = 'C:/proj/first.jsonl'
+  const supervisor = supervisorOf([runtime])
+  const prompts: RuntimePromptEvent[] = []
+  supervisor.on('prompt', (payload: RuntimePromptEvent) => prompts.push(payload))
+  try {
+    await supervisor.ensure({ sessionKey: 'draft:first', cwd: 'C:/proj' })
+    assert.deepEqual(await supervisor.request('draft:first', 'prompt', { message: 'Refactor the release pipeline' }), {
+      disposition: 'started'
+    })
+    assert.equal(prompts.length, 1)
+    assert.equal(prompts[0]!.message, 'Refactor the release pipeline')
+    // The draft has bound to its file by the time the prompt is accepted, so
+    // the title can be written through the hot door.
+    assert.equal(prompts[0]!.ownerId, 'C:/proj/first.jsonl')
+
+    // Only the first prompt of a conversation names it.
+    await supervisor.request('draft:first', 'prompt', { message: 'And the tests?' })
+    assert.equal(prompts.length, 1)
+  } finally {
+    await supervisor.stop()
+  }
+})
+
+test('a resumed conversation and app plumbing prompts are never titled', async () => {
+  const prompts: RuntimePromptEvent[] = []
+  const resumed = new FakeRuntime()
+  const first = supervisorOf([resumed])
+  first.on('prompt', (payload: RuntimePromptEvent) => prompts.push(payload))
+  try {
+    await first.ensure({ sessionKey: 'C:/proj/a.jsonl', cwd: 'C:/proj', sessionFile: 'C:/proj/a.jsonl' })
+    await first.request('C:/proj/a.jsonl', 'prompt', { message: 'And now?' })
+    assert.deepEqual(prompts, [])
+  } finally {
+    await first.stop()
+  }
+
+  const draft = new FakeRuntime()
+  draft.boundFile = 'C:/proj/image.jsonl'
+  const second = supervisorOf([draft])
+  second.on('prompt', (payload: RuntimePromptEvent) => prompts.push(payload))
+  try {
+    await second.ensure({ sessionKey: 'draft:image', cwd: 'C:/proj' })
+    await second.request('draft:image', 'prompt', { message: '/desktop-image {"prompt":"a cat"}' })
+    assert.deepEqual(prompts, [])
+  } finally {
+    await second.stop()
+  }
 })
 
 test('restarting an unpersisted session keeps pending commands on its replacement', async () => {

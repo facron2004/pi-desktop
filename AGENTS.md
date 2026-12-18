@@ -6003,9 +6003,15 @@ a hand-picked mention and degrades to attach-only when the folder is removed or 
 `autoTitle` is a second listener on the runtime stream, deliberately not part of
 `MemoryService`: a title is wanted for every new conversation while memory skips sessions
 that used MCP or subagents. **A new conversation is named from its first prompt, not its
-first answer.** `agent_start` (a bound file) and the first `rekey` (a draft gaining its
-file) schedule a title immediately; `buildTitlePrompt` omits the answer when only the
-prompt is known. The title is written while the answer is still streaming — the supervisor's
+first answer.** The supervisor hands the title service the first prompt a fresh
+conversation accepted for a run (`emitPromptAccepted` → the `prompt` event), and the
+title starts from that text at once — before the answer exists, and without reading the
+session file. That read cannot be the trigger: Pi persists a user message only at its
+`message_end`, which arrives after `agent_start`, so whoever reads the file there races
+the write and ends up waiting for the settle (the bug this door exists to fix).
+`agent_start` (a bound file) and the first `rekey` (a draft gaining its file) still
+schedule a title as the fallback when no prompt text arrived; `buildTitlePrompt` omits
+the answer when only the prompt is known. The title is written while the answer is still streaming — the supervisor's
 `renameIfUnnamed` takes `allowRunning`, so the same `set_session_name` door a manual rename
 uses mid-run is open to it — and a manual `/name` still wins. `agent_settled` remains the
 fallback for an image-only prompt (nothing to name until its answer), for a transcript that
