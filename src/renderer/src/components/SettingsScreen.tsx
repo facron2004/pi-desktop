@@ -24,6 +24,7 @@ import {
   X
 } from 'lucide-react'
 import { useT } from '../lib/i18n'
+import { prefersReducedMotion } from '../lib/motion'
 import { errorText } from '../lib/ipc-error'
 import { useAppStore } from '../store/useAppStore'
 import { searchSettings, type SettingsSearchResult } from '../lib/settings-search'
@@ -151,6 +152,9 @@ const NAV_GROUPS: { id: string; label: string; pages: SettingsPage[] }[] = [
   { id: 'other', label: 'Other', pages: ['about'] }
 ]
 
+/** The exit beat, a frame past the stylesheet's `--dur-fast` (120ms). */
+const SETTINGS_EXIT_MS = 140
+
 /**
  * Settings as a page of the app, not a card over it.
  *
@@ -162,10 +166,13 @@ const NAV_GROUPS: { id: string; label: string; pages: SettingsPage[] }[] = [
  */
 export function SettingsScreen({
   onClose,
-  initialPage = 'general'
+  initialPage = 'general',
+  closeSignal = 0
 }: {
   onClose: () => void
   initialPage?: SettingsPage
+  /** A shell request to leave (the `Ctrl+,` toggle); each new value asks once. */
+  closeSignal?: number
 }) {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
@@ -173,12 +180,52 @@ export function SettingsScreen({
   const showToast = useAppStore((state) => state.showToast)
   const t = useT()
   const pageRef = useRef<HTMLElement>(null)
+  const [closing, setClosing] = useState(false)
+  const closingRef = useRef(false)
+  const closeTimerRef = useRef<number | null>(null)
   // The page replaces the conversation, so the keyboard moves with the view:
   // Escape and Ctrl+F work without a click into it first. A ring on the
   // container itself would read as a control, so the stylesheet removes it.
   useEffect(() => {
     pageRef.current?.focus()
   }, [])
+
+  /**
+   * Leave the way the page arrived: the two columns retire on the fast beat,
+   * then the shell gets the window back. A second press cannot restart it, and
+   * reduce motion skips the beat entirely rather than waiting on an animation
+   * the reader asked not to see.
+   */
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return
+    closingRef.current = true
+    if (prefersReducedMotion()) {
+      onClose()
+      return
+    }
+    setClosing(true)
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      onClose()
+    }, SETTINGS_EXIT_MS)
+  }, [onClose])
+  // A close requested while the page mounts (a chord during a lazy chunk load)
+  // arrives as a newer signal; the first value only seeds the comparison.
+  const lastCloseSignal = useRef(closeSignal)
+  useEffect(() => {
+    if (closeSignal === lastCloseSignal.current) return
+    lastCloseSignal.current = closeSignal
+    requestClose()
+  }, [closeSignal, requestClose])
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current)
+        closeTimerRef.current = null
+      }
+    },
+    []
+  )
 
   // If a portaled Popover inside settings closes and drops focus onto <body>,
   // a second Escape still closes Settings instead of leaking or doing nothing.
@@ -193,11 +240,11 @@ export function SettingsScreen({
         return
       }
       event.preventDefault()
-      onClose()
+      requestClose()
     }
     window.addEventListener('keydown', onWindowKeyDown)
     return () => window.removeEventListener('keydown', onWindowKeyDown)
-  }, [onClose])
+  }, [requestClose])
 
   const [page, setPage] = useState<SettingsPage>(initialPage)
   const [pageQuery, setPageQuery] = useState('')
@@ -398,6 +445,7 @@ export function SettingsScreen({
     <section
       ref={pageRef}
       className="settings-screen"
+      data-closing={closing || undefined}
       aria-labelledby="settings-title"
       tabIndex={-1}
       onKeyDown={(event) => {
@@ -426,7 +474,7 @@ export function SettingsScreen({
             return
           }
           event.preventDefault()
-          onClose()
+          requestClose()
         }
       }}
     >
@@ -437,7 +485,7 @@ export function SettingsScreen({
           <button
             type="button"
             className="settings-back"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label={t('Back to app')}
             title={t('Back to app')}
           >

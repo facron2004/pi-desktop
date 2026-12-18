@@ -168,6 +168,38 @@ test('settings is a page of the shell, not a dialog over it', () => {
     /\.settings-screen \{[^}]*grid-template-columns: 224px minmax\(0, 1fr\);/,
     'the settings pane widened back into a reading column'
   )
+  // Opening Settings is an arrival, not a flash: the index pane fades in place
+  // and the reading column rises on a soft ease-out. The house --ease is so
+  // front-loaded that a whole-window page read stiff on it, so these beats use
+  // ease-out and a longer duration instead. The screen itself never animates —
+  // the UI suite reads its width the moment the nav appears — and its clip is
+  // what keeps the column's 6px lift from flashing the desk page's scrollbar.
+  assert.match(css, /\.settings-screen \{[^}]*overflow: clip;/, 'the settings screen does not clip its columns entrance')
+  assert.match(css, /\.settings-pane \{\s*animation: fade var\(--dur-base\) ease-out;/, 'the settings pane does not fade in place on the soft beat')
+  assert.match(css, /\.settings-main \{\s*animation: rise var\(--dur-slow\) ease-out;/, 'the settings page does not rise on the soft beat')
+  assert.match(css, /\.settings-pane,\s*\.settings-main,[\s\S]{0,320}?animation: none !important;/, 'the platform preference does not stop the settings beats')
+  assert.match(css, /html\[data-reduce-motion='true'\] \.settings-pane,[\s\S]{0,420}?animation: none !important;/, 'the app reduce-motion switch does not stop the settings beats')
+  assert.doesNotMatch(css, /\.settings-screen \{[^}]*animation:/, 'the settings screen itself must not animate')
+  // Going home is a pure dissolve, with pointer events off while the page is on
+  // its way out: both columns fade on the fast beat with ease-in-out and no
+  // travel (the old 6px drop read as the page being pulled down). The screen
+  // owns that beat and only then calls `onClose`; the `Ctrl+,` chord asks it
+  // through `closeSignal` instead of unmounting the page mid-animation. The
+  // restored shell starts already faintly present (12%) and eases the rest of
+  // the way in, so there is no empty beat and no hard cut.
+  assert.match(css, /\.settings-screen\[data-closing='true'\] \{[^}]*pointer-events: none;/, 'the leaving settings page still takes pointer events')
+  assert.match(css, /\.settings-screen\[data-closing='true'\] \.settings-pane,\s*\.settings-screen\[data-closing='true'\] \.settings-main \{\s*animation: fade-out var\(--dur-fast\) ease-in-out forwards;/, 'the settings columns do not dissolve on the fast beat')
+  assert.doesNotMatch(css, /@keyframes settings-main-out/, 'the settings page still travels on its way out')
+  assert.match(css, /\.app\[data-settings-return\] > \.main,[\s\S]{0,180}?animation: settings-return var\(--dur-fast\) ease-in-out;/, 'the restored shell does not ease back in')
+  assert.match(css, /@keyframes settings-return \{[\s\S]{0,80}?opacity: 0\.12;/, 'the shell return starts from nothing instead of a faint presence')
+  assert.match(app, /data-settings-return=\{settingsReturning \|\| undefined\}/, 'the app never marks the shell as returning')
+  assert.match(app, /setSettingsReturning\(true\)/, 'closing settings does not start the shell return')
+  assert.match(screen, /const requestClose = useCallback\(/, 'the settings screen has no single close door')
+  assert.match(screen, /prefersReducedMotion\(\)/, 'reduce motion still waits for the exit beat')
+  assert.match(screen, /data-closing=\{closing \|\| undefined\}/, 'the screen never marks itself as leaving')
+  assert.match(screen, /if \(closeSignal === lastCloseSignal\.current\) return/, 'a shell close request is ignored')
+  assert.match(app, /setSettingsCloseSignal\(\(value\) => value \+ 1\)/, 'the settings chord does not ask the screen to leave')
+  assert.match(app, /closeSignal=\{settingsCloseSignal\}/, 'the close signal never reaches the settings screen')
   // A provider row is chrome, not content: its name and URL take no selection.
   const providersCss = read('src/renderer/src/styles/providers.css')
   assert.match(
