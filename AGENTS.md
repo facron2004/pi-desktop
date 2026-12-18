@@ -3030,6 +3030,20 @@ the refusal, and an `https://` URI changes nothing.
 `tests/ux-drop-folder-wave14.test.ts` holds the parser, the window wiring and the
 main-process check.
 
+**A switch can hold the display awake.** Settings → General → Application's
+`keepAwake` switch is applied by the main process, not the renderer: one
+`powerSaveBlocker` (`prevent-display-sleep`) runs while the setting is on and is
+stopped when it goes off — or when the process exits, which Electron handles —
+so the screen, and the system with it, stays awake without touching the power
+plan. `src/main/keep-awake.ts` keeps one blocker id for the whole process and
+treats an id the OS no longer reports as started as gone, so applying the same
+state twice cannot stack blockers. A launch restores the switch before the
+window is up (`app-main.ts`), and a save applies it in the same request that
+writes the setting (`settings:patch`), because the blocker lives in main and a
+renderer reload must not be needed for the switch to mean something.
+`tests/keep-awake.test.ts` pins the blocker calls, the persistence round trip
+and both wirings.
+
 ## Updates
 
 The update control is **one round button in the sidebar foot, beside Settings**,
