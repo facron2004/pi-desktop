@@ -131,6 +131,7 @@ const suites = [
   'project-trust.test.ts',
   'sidebar-view.test.ts',
   'code-window.test.ts',
+  'code-block-fold.test.ts',
   'sidebar-fold.test.ts',
   'sidebar-project-fold.test.ts',
   'navigation-policy.test.ts',

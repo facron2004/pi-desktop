@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, isValidElement, memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, isValidElement, memo, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -20,6 +20,10 @@ import { ErrorBoundary } from './ErrorBoundary'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { SideChatActionCard } from './side-chat/SideChatTurnActions'
 import { remarkSoftBreaks } from '../lib/remark-soft-breaks'
+import {
+  CODE_BLOCK_FOLD_LINES,
+  codeBlockLineCount
+} from '../lib/code-block-fold'
 
 const MermaidDiagram = lazyDoor(() =>
   import('./MermaidDiagram').then((m) => ({ default: m.MermaidDiagram }))
@@ -182,6 +186,16 @@ interface CodeBlockProps {
 }
 
 const StreamingContext = createContext<boolean>(false)
+/**
+ * True while the answer this block belongs to is still being written.
+ *
+ * `StreamingContext` describes one Markdown segment — a finished chunk is
+ * parsed and never changes again, so it is false there even mid-answer. A long
+ * closed fence that has already left the live tail is still part of an answer
+ * the reader is watching, and it must not fold under them; the fold waits for
+ * the whole answer to settle.
+ */
+const LiveAnswerContext = createContext<boolean>(false)
 
 function Marked({ children }: { children?: ReactNode }) {
   return <Highlight query={useSearchQuery()}>{children}</Highlight>
@@ -419,6 +433,7 @@ function MarkdownImage({ src, alt, title }: { src: string; alt?: string; title?:
 
 const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
   const isStreaming = useContext(StreamingContext)
+  const isLiveAnswer = useContext(LiveAnswerContext)
   const [rendered, setRendered] = useState<{
     code: string
     language: string
@@ -427,6 +442,12 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
   } | null>(null)
   const [copied, setCopied] = useState(false)
   const [preview, setPreview] = useState(false)
+  // The fold is a display default, not the reader's place: a reopened
+  // conversation shows a long fence folded again, the way a long tool output
+  // opens on its first page. Tool/file/process expansion is the reader's place
+  // and lives in `lib/view-state.ts`; this is content the reader can reopen
+  // with one press.
+  const [expanded, setExpanded] = useState(false)
   const isDark = useIsDark()
   const t = useT()
 
@@ -434,6 +455,16 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
   const isSvg = lang === 'svg' || (lang === 'xml' && code.trimStart().startsWith('<svg'))
   const isHtml = lang === 'html'
   const canPreview = isSvg || isHtml
+  // A fence that is still being written — or whose answer is — is never
+  // folded: the reader is watching the text arrive, and the fold would hide
+  // the tail under them. The preview shows the rendered page instead of the
+  // code, so there is nothing to fold there either. The count is taken only
+  // once those are gone: a growing fence re-renders on every reveal frame, and
+  // counting its lines there was O(n) per frame for a number nothing displayed.
+  const settled = !isStreaming && !isLiveAnswer && !preview
+  const lineCount = settled ? codeBlockLineCount(code) : 0
+  const fold = lineCount > CODE_BLOCK_FOLD_LINES
+  const folded = fold && !expanded
   const previewDoc = isSvg
     ? `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:transparent;font-family:system-ui,sans-serif;}svg{max-width:100%;max-height:280px;height:auto;}</style></head><body>${code}</body></html>`
     : code
@@ -477,7 +508,15 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
   }
 
   return (
-    <div className="code-block">
+    <div
+      className="code-block"
+      data-folded={folded ? 'true' : undefined}
+      style={
+        fold
+          ? ({ '--code-block-fold-lines': String(CODE_BLOCK_FOLD_LINES) } as CSSProperties)
+          : undefined
+      }
+    >
       <div className="code-block__bar">
         <span className="code-block__lang">{language ?? 'text'}</span>
         <span className="code-block__tools">
@@ -518,6 +557,18 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
           <code>{code}</code>
         </pre>
       )}
+      {fold ? (
+        <button
+          type="button"
+          className="code-block__more"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded
+            ? t('Show less')
+            : t('Show all {count} lines').replace('{count}', String(lineCount))}
+        </button>
+      ) : null}
     </div>
   )
 })
@@ -550,6 +601,11 @@ export const OpenFenceBlock = memo(function OpenFenceBlock({
 export interface MarkdownProps {
   children: string
   streaming?: boolean
+  /**
+   * True while the answer is still being written, including its finished
+   * chunks. A code block folds only once this is false.
+   */
+  live?: boolean
   /**
    * Render the Markdown tree without its own `.md` wrapper.
    *
@@ -640,6 +696,7 @@ const MarkdownDocument = memo(function MarkdownDocument({
 export const Markdown = memo(function Markdown({
   children,
   streaming = false,
+  live = false,
   bare = false,
   resolveImage,
   stripHtml = false,
@@ -669,7 +726,9 @@ export const Markdown = memo(function Markdown({
   return (
     <ErrorBoundary inline scope="Markdown" resetKey={children}>
       <StreamingContext.Provider value={streaming}>
-        {bare ? body : <div className="md">{body}</div>}
+        <LiveAnswerContext.Provider value={live}>
+          {bare ? body : <div className="md">{body}</div>}
+        </LiveAnswerContext.Provider>
       </StreamingContext.Provider>
     </ErrorBoundary>
   )
