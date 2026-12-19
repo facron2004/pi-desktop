@@ -4454,11 +4454,53 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
    [icon command] argument — a soft tonal capsule aligned to the first
    line's optical centre, removed with two Backspaces. */
 .composer__input-row {
+  /* The ghost suggestion is positioned against this row: it has to start
+     exactly where the textarea's own padding starts, on the first line. */
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: var(--sp-3);
   min-width: 0;
   padding: 0 var(--sp-4);
+}
+
+/* Ghost text: the model's guess at the reader's next prompt, drawn over the
+   empty first line instead of the placeholder. The box's value is untouched;
+   Tab fills the guess in, and every other key reaches the textarea. */
+.composer__ghost {
+  position: absolute;
+  inset-block-start: var(--sp-4);
+  inset-inline-start: calc(var(--sp-4) * 2);
+  inset-inline-end: calc(var(--sp-4) * 2);
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  min-width: 0;
+  pointer-events: none;
+  color: var(--text-faint);
+  font-family: var(--font-reading);
+  font-size: var(--text-composer-placeholder);
+  line-height: var(--leading-composer-placeholder);
+}
+
+.composer__ghost-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__ghost-key {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  line-height: 1.5;
 }
 
 .composer__input-row .composer__input {

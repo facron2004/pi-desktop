@@ -295,6 +295,9 @@ const bridge: PiDesktopBridge = {
     onChanged: (handler: (change: SessionNameChange) => void) =>
       subscribe<SessionNameChange>('sessions:changed', handler)
   },
+  predictions: {
+    suggest: (file: string): Promise<string | null> => ipcRenderer.invoke('predictions:suggest', file)
+  },
   sessionTiming: {
     // Client-observed timing samples are stored per renderer origin in
     // `localStorage`; the main process keeps the union so a dev-server launch

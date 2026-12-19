@@ -51,6 +51,10 @@ import type { SessionNotice } from '../lib/session-indicator'
 import { withTimeout } from '../lib/with-timeout'
 import { loadSessionNotices, saveSessionNotices } from '../lib/session-notices'
 import {
+  composerDraftAcceptsPrediction,
+  type PromptPrediction
+} from '../lib/prompt-prediction'
+import {
   applyEventBatch,
   applyEvent,
   changedThreadItemsFrom,
@@ -1023,6 +1027,15 @@ export interface AppStore {
     updater: Partial<ComposerDraft> | ((prev: ComposerDraft) => ComposerDraft)
   ) => void
   clearDraft: (sessionKey: string) => void
+  /**
+   * The next-prompt guess for the conversation on screen, drawn as ghost text
+   * behind an empty composer. One suggestion at a time, keyed by its session.
+   */
+  promptPrediction?: PromptPrediction
+  /** Ask for a guess after a turn settled. Silent when the setting is off. */
+  requestPromptPrediction: (sessionKey: string) => Promise<void>
+  /** Drop the suggestion (and any guess still in flight) for one key, or all. */
+  clearPromptPrediction: (sessionKey?: string) => void
   /** Conversation that has not been given a file yet. */
   draftId?: string
   queue: { steering: string[]; followUp: string[] }
@@ -1602,6 +1615,11 @@ let gitLineCountsRequest = 0
 let gitLineCountsInFlight: { epoch: number; mutation: number; promise: Promise<void> } | null = null
 /** A pull-request reading younger than this answers a mount without a probe. */
 export const PULL_REQUEST_FRESH_MS = 30_000
+// The composer's ghost-text guess. `pending` names the one conversation whose
+// model call is in flight, so an edit or a switch there invalidates its answer
+// instead of letting it land on a box the reader has already moved on from.
+let promptPredictionRequestSequence = 0
+let promptPredictionPendingKey = ''
 let pullRequestRequest = 0
 let pullRequestInFlight: {
   epoch: number
@@ -2730,10 +2748,23 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     set({ sessionNotices })
   },
   drafts: {},
+  promptPrediction: undefined,
   updateDraft: (sessionKey, updater) => {
     const key = threadKey(sessionKey.trim())
     if (!key) return
     set((state) => {
+      // The reader touching this conversation's draft — typing, attaching a
+      // file, recalling an edit — ends the suggestion for it, including a guess
+      // the model is still producing. A suggestion describes an untouched box.
+      const cancelsPrediction =
+        state.promptPrediction?.key === key || promptPredictionPendingKey === key
+      if (cancelsPrediction) {
+        promptPredictionRequestSequence += 1
+        if (promptPredictionPendingKey === key) promptPredictionPendingKey = ''
+      }
+      const cleared = cancelsPrediction && state.promptPrediction
+        ? { promptPrediction: undefined }
+        : {}
       const previous = state.drafts[key] ?? { text: '', images: [] }
       const nextDraft = typeof updater === 'function'
         ? updater(previous)
@@ -2748,11 +2779,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         (!nextDraft.pastedRefs || Object.keys(nextDraft.pastedRefs).length === 0) &&
         (!nextDraft.history || nextDraft.history.length === 0)
       if (empty) {
-        if (!(key in state.drafts)) return state
+        if (!(key in state.drafts)) return Object.keys(cleared).length ? cleared : state
         const drafts = dropPromotedDraft(state, key, { ...state.drafts } as Record<string, ComposerDraft>)
         delete drafts[key]
         persistDraftSnapshot(state, drafts, undefined, { debounce: true })
-        return { drafts }
+        return { ...cleared, drafts }
       }
       const { [key]: _previous, ...rest } = state.drafts
       const pruned = pruneComposerDrafts({
@@ -2763,7 +2794,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         ? mirrorPromotedDraft(key, nextDraft, pruned)
         : dropPromotedDraft(state, key, pruned)
       persistDraftSnapshot(state, drafts, undefined, { debounce: true })
-      return { drafts }
+      return { ...cleared, drafts }
     })
   },
   clearDraft: (sessionKey) => {
@@ -2779,6 +2810,42 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       persistDraftSnapshot(state, drafts)
       return { drafts }
     })
+  },
+  async requestPromptPrediction(sessionKey) {
+    const key = threadKey(sessionKey.trim())
+    if (!key || key.startsWith('draft:')) return
+    if (get().settings.promptPrediction !== true) return
+    // The reader already has something to send; a guess would be spent on a
+    // box that is not empty and then dropped.
+    if (!composerDraftAcceptsPrediction(get().drafts[key])) return
+    if (get().submittingDrafts[key]) return
+    const sequence = ++promptPredictionRequestSequence
+    promptPredictionPendingKey = key
+    if (get().promptPrediction) set({ promptPrediction: undefined })
+    try {
+      const text = await window.pi.predictions.suggest(key)
+      if (promptPredictionPendingKey === key) promptPredictionPendingKey = ''
+      if (!text || sequence !== promptPredictionRequestSequence) return
+      const state = get()
+      if (threadKey(viewKeyOf(state)) !== key) return
+      if (!composerDraftAcceptsPrediction(state.drafts[key])) return
+      if (state.submittingDrafts[key]) return
+      set({ promptPrediction: { key, text } })
+    } catch {
+      if (promptPredictionPendingKey === key) promptPredictionPendingKey = ''
+    }
+  },
+  clearPromptPrediction(sessionKey) {
+    const key = sessionKey ? threadKey(sessionKey.trim()) : ''
+    const current = get().promptPrediction
+    const matchesCurrent = Boolean(current && (!key || current.key === key))
+    const matchesPending = !key || promptPredictionPendingKey === key
+    if (!matchesCurrent && !matchesPending) return
+    if (matchesPending) {
+      promptPredictionRequestSequence += 1
+      promptPredictionPendingKey = ''
+    }
+    if (matchesCurrent) set({ promptPrediction: undefined })
   },
   queue: { steering: [], followUp: [] },
   clientKey: '',
@@ -3446,6 +3513,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   async openWorkspace(workspace, sessionFile, sourceAction = 'project-open', restoreDraftId) {
+    // A suggestion describes the box the reader was typing in; leaving it must
+    // not carry the guess into the conversation opened next.
+    get().clearPromptPrediction()
     if (sessionFile) sessionFile = threadKey(sessionFile)
     flushPendingDraftWrite()
     const currentKey = viewKeyOf(get())
@@ -3742,6 +3812,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
 
   async selectSession(session, sourceAction = 'sidebar-select') {
     void sourceAction
+    get().clearPromptPrediction()
     flushPendingDraftWrite()
     const targetFile = threadKey(session.file)
     const currentKey = viewKeyOf(get())
@@ -4409,6 +4480,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   async newChat(options) {
+    get().clearPromptPrediction()
     const current = get()
     const currentKey = viewKeyOf(current)
     const currentSideKey = current.sideSessionKey
@@ -7100,6 +7172,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const settings = await window.pi.settings.patch(patch, baseline)
     set({ settings })
     applyAppearance(settings, get().info?.forcedTheme)
+    if (settings.promptPrediction !== true) get().clearPromptPrediction()
   },
 
   async saveProvider(input) {
@@ -10083,6 +10156,21 @@ function handleEvent(
         // well as on `message_start` covers the case where Pi had not recorded
         // the message yet when the event arrived.
         if (!event.runtimeStopped && !crashed) void get().refreshForkTargets(key)
+        // The turn is over and its conversation is the one on screen, so the
+        // box below is about to be typed into. The guess is a throwaway model
+        // call reading the session it just settled; the store shows it only on
+        // an untouched box (see `visiblePromptPrediction`).
+        if (
+          viewed &&
+          settledKey &&
+          !settledKey.startsWith('draft:') &&
+          !aborted &&
+          !crashed &&
+          !event.runtimeStopped &&
+          (realGet ?? get)().settings.promptPrediction === true
+        ) {
+          void (realGet ?? get)().requestPromptPrediction(settledKey)
+        }
         // A project the user asked for while the agent was working is opened
         // now that nothing is running in the current one.
         const view = realGet ? viewKeyOf(realGet()) : owner

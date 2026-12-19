@@ -368,6 +368,9 @@ const zhCN: Record<string, string> = {
     '在消息中引用粘贴的图片，而不仅仅是添加附件。',
   'Message folding': '消息折叠',
   'Auto-fold the working process': '自动折叠工作过程',
+  'Predict the next prompt': '预测下一条提示',
+  'After a turn finishes, suggest your likely next message as ghost text in the composer. Tab accepts it. Each turn spends one extra model call.':
+    '一轮对话结束后，以灰色幽灵文本在输入框中建议你接下来最可能输入的内容，按 Tab 接受。每轮会额外消耗一次模型调用。',
   'Keep completed tool groups folded under a summary. Click the summary to see commands, results, and edits.':
     '已完成的工具调用收在一条摘要下。点击摘要可查看命令、结果和文件修改。',
   'Tool call summary': '工具调用汇总',

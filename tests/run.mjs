@@ -222,6 +222,7 @@ const suites = [
   'memory-fold.test.ts',
   'archive-fold.test.ts',
   'auto-title.test.ts',
+  'prompt-prediction.test.ts',
   'branch-menu-worktree.test.ts',
   'title-sync.test.ts',
   'agents.test.ts',

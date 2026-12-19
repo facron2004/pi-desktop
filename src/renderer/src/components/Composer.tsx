@@ -65,6 +65,10 @@ import {
 } from '../lib/image-options'
 import { filterCommands } from '../lib/commands'
 import { listPageSize, listSelectionAfter } from '../lib/list-keys'
+import {
+  acceptPromptPrediction,
+  visiblePromptPrediction
+} from '../lib/prompt-prediction'
 import { relativePath } from '../lib/path'
 import { useT } from '../lib/i18n'
 import { CommandPalette } from './CommandPalette'
@@ -410,6 +414,9 @@ export const Composer = memo(function Composer() {
   const sendShortcut = useAppStore((state) => state.settings.sendShortcut ?? 'enter')
   const plainTextEditor = useAppStore((state) => state.settings.plainTextEditor === true)
   const pasteMentions = useAppStore((state) => state.settings.pasteMentions === true)
+  const predictionEnabled = useAppStore((state) => state.settings.promptPrediction === true)
+  const prediction = useAppStore((state) => state.promptPrediction)
+  const clearPromptPrediction = useAppStore((state) => state.clearPromptPrediction)
   const hasDialogue = slice.hasDialogue
   const t = useT()
 
@@ -780,6 +787,35 @@ export const Composer = memo(function Composer() {
           : !workspace
             ? t('Open a project folder to start')
             : t('Pi stopped')
+  // Ghost text belongs to an untouched box only: the reader typing, attaching
+  // something, opening a list or leaving the conversation ends it. Tab is the
+  // one key that takes it, and only while no list is up to claim that key.
+  const ghostSuggestion = visiblePromptPrediction({
+    enabled: predictionEnabled,
+    prediction,
+    key: draftKey,
+    emptyDraft: !hasContent,
+    canCompose,
+    runActive: isStreaming,
+    listOpen: Boolean(slash || mention)
+  })
+
+  const acceptSuggestion = useCallback(() => {
+    const suggestion = ghostSuggestion
+    if (!suggestion) return
+    const targetKey = draftKeyRef.current
+    // The ghost is drawn only over an empty box, but text can land between the
+    // paint and the press; the helper keeps the reader's words in that case.
+    setText((current) => acceptPromptPrediction(current, suggestion), targetKey)
+    clearPromptPrediction()
+    requestAnimationFrame(() => {
+      const node = textareaRef.current
+      if (!node) return
+      node.focus()
+      const end = node.value.length
+      node.setSelectionRange(end, end)
+    })
+  }, [ghostSuggestion, setText, clearPromptPrediction])
 
   useEffect(() => {
     setSlash(null)
@@ -1473,6 +1509,22 @@ export const Composer = memo(function Composer() {
           return
         }
       }
+    }
+
+    // Tab takes the ghost text. The lists above have already claimed their own
+    // Tab (to insert the highlighted row), and Shift+Tab still leaves the box,
+    // so the prediction never stands in for either of those gestures.
+    if (
+      ghostSuggestion &&
+      event.key === 'Tab' &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      event.preventDefault()
+      acceptSuggestion()
+      return
     }
 
     if (
@@ -2210,6 +2262,16 @@ export const Composer = memo(function Composer() {
               </span>
             ) : null}
 
+            {/* Ghost text: the model's guess at the next prompt, drawn over
+                the empty first line in place of the placeholder. It is not the
+                box's value — a click or a key press goes to the textarea. */}
+            {ghostSuggestion ? (
+              <div className="composer__ghost" aria-hidden="true">
+                <span className="composer__ghost-text">{ghostSuggestion}</span>
+                <span className="composer__ghost-key">Tab</span>
+              </div>
+            ) : null}
+
             <textarea
             ref={textareaRef}
             className={
@@ -2227,7 +2289,7 @@ export const Composer = memo(function Composer() {
             aria-controls={activeListId}
             aria-activedescendant={activeOptionId}
             aria-label={inputPrompt}
-            placeholder={inputPrompt}
+            placeholder={ghostSuggestion ? '' : inputPrompt}
             onFocus={() => {
               if (blurTimerRef.current !== null) {
                 window.clearTimeout(blurTimerRef.current)
