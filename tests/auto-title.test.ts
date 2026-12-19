@@ -1,7 +1,14 @@
 import { test, type TestContext } from 'node:test'
 import { EventEmitter } from 'node:events'
 import assert from 'node:assert/strict'
-import type { AgentMessage, AppSettings, PiEvent, RuntimeEvent, SessionMeta } from '../src/shared/types'
+import type {
+  AgentMessage,
+  AppSettings,
+  PiEvent,
+  RuntimeEvent,
+  RuntimePromptEvent,
+  SessionMeta
+} from '../src/shared/types'
 import {
   AutoTitleService,
   buildTitlePrompt,
@@ -73,6 +80,10 @@ class FakeHost extends EventEmitter {
 
   start(ownerId: string): void {
     this.emit('event', { ownerId, event: { type: 'agent_start' } } satisfies RuntimeEvent)
+  }
+
+  prompt(ownerId: string, message: string): void {
+    this.emit('prompt', { ownerId, message } satisfies RuntimePromptEvent)
   }
 }
 
@@ -468,6 +479,68 @@ test('the first prompt names the conversation while its answer is still running'
   assert.deepEqual(h.renamed, [{ file: SESSION, name: 'Fix the stale lockfile' }])
   // The title is written through the hot path while the run owns the file.
   assert.deepEqual(h.allowRunningRenames, [{ file: SESSION, name: 'Fix the stale lockfile' }])
+})
+
+test('the accepted first prompt names the conversation before its file has anything in it', async (t) => {
+  // Pi writes the user message to the session file only at its `message_end`,
+  // so the prompt the supervisor accepted is the only thing that exists when
+  // the title is asked for. The transcript stays empty here on purpose.
+  const h = harness(t, { running: true, messages: [] })
+  h.host.prompt(SESSION, 'Refactor the release pipeline')
+  await h.drain()
+
+  assert.equal(h.runs.length, 1)
+  assert.match(h.runs[0]!.prompt, /Question: Refactor the release pipeline/)
+  assert.doesNotMatch(h.runs[0]!.prompt, /Answer:/)
+  assert.deepEqual(h.renamed, [{ file: SESSION, name: 'Fix the stale lockfile' }])
+  // Written through the run's own door, because Pi owns the file.
+  assert.deepEqual(h.allowRunningRenames, [{ file: SESSION, name: 'Fix the stale lockfile' }])
+
+  // The settle that follows does not title it a second time.
+  h.host.settle(SESSION)
+  await h.drain()
+  assert.equal(h.runs.length, 1)
+  assert.equal(h.renamed.length, 1)
+})
+
+test('a first prompt sent before the draft has a file keeps its text for the rekey', async (t) => {
+  const h = harness(t, { running: true, messages: [] })
+  h.host.start('draft:abc')
+  h.host.prompt('draft:abc', 'Refactor the release pipeline')
+  await h.drain()
+  // A draft has no JSONL to rename yet; nothing is written and nothing is lost.
+  assert.deepEqual(h.runs, [])
+  assert.deepEqual(h.renamed, [])
+
+  h.host.emit('rekey', { from: 'draft:abc', to: SESSION })
+  await h.drain()
+  assert.equal(h.runs.length, 1)
+  assert.match(h.runs[0]!.prompt, /Question: Refactor the release pipeline/)
+  assert.doesNotMatch(h.runs[0]!.prompt, /Answer:/)
+  assert.deepEqual(h.renamed, [{ file: SESSION, name: 'Fix the stale lockfile' }])
+})
+
+test('a prompt does not title a named chat, a side chat, an empty prompt or with autoTitle off', async (t) => {
+  const named = harness(t, { name: 'My own name' })
+  named.host.prompt(SESSION, 'Refactor the release pipeline')
+  await named.drain()
+  assert.deepEqual(named.runs, [])
+  assert.deepEqual(named.renamed, [])
+
+  const off = harness(t, { autoTitle: false })
+  off.host.prompt(SESSION, 'Refactor the release pipeline')
+  await off.drain()
+  assert.deepEqual(off.runs, [])
+
+  const side = harness(t, { messages: [] })
+  side.host.prompt('draft:side:abc', 'Refactor the release pipeline')
+  await side.drain()
+  assert.deepEqual(side.runs, [])
+
+  const empty = harness(t, { messages: [] })
+  empty.host.prompt(SESSION, '   ')
+  await empty.drain()
+  assert.deepEqual(empty.runs, [])
 })
 
 test('a resumed conversation is not named by its next prompt', async (t) => {

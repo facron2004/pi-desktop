@@ -6,6 +6,7 @@ import {
   type AppSettings,
   type ContentBlock,
   type RuntimeEvent,
+  type RuntimePromptEvent,
   type RuntimeRekey,
   type SessionMeta,
   type SessionRuntimeRole
@@ -86,6 +87,8 @@ export interface AutoTitleHost {
   off(channel: 'event', listener: (payload: RuntimeEvent) => void): unknown
   on(channel: 'rekey', listener: (payload: RuntimeRekey) => void): unknown
   off(channel: 'rekey', listener: (payload: RuntimeRekey) => void): unknown
+  on(channel: 'prompt', listener: (payload: RuntimePromptEvent) => void): unknown
+  off(channel: 'prompt', listener: (payload: RuntimePromptEvent) => void): unknown
   sessionInfo?(key: string): { running: boolean; role?: SessionRuntimeRole } | undefined
   renameIfUnnamed?(
     file: string,
@@ -335,12 +338,19 @@ function positive(value: number | undefined, fallback: number): number {
 }
 
 /**
- * Names a brand-new conversation from its first exchange.
+ * Names a brand-new conversation from its first prompt.
  *
- * It only ever acts on `agent_settled`, never on a run that is still going or
- * one the user stopped, and it fires at most once per conversation per app
- * process. If the model is unavailable, a sanitized prompt title keeps the
- * conversation named; unrecoverable failures leave the preview intact.
+ * The prompt the supervisor accepted for a run is the first and best trigger:
+ * Pi writes the user message to its JSONL only at `message_end`, and a reader
+ * that waits for the file is racing that write. The title is therefore built
+ * from the prompt text as soon as it is accepted, and written while the answer
+ * is still streaming. A settle is the fallback for an image-only prompt (there
+ * is nothing to name until the answer describes it) and for a transcript that
+ * could not be read.
+ *
+ * It fires at most once per conversation per app process. If the model is
+ * unavailable, a sanitized prompt title keeps the conversation named;
+ * unrecoverable failures leave the preview intact.
  */
 export class AutoTitleService {
   private readonly getSettings: () => AppSettings
@@ -358,6 +368,8 @@ export class AutoTitleService {
   private readonly newDrafts = new Set<string>()
   /** Titles being generated from the first prompt, while its answer is still streaming. */
   private readonly promptMode = new Set<string>()
+  /** The first prompt's own text, handed over by the supervisor before Pi writes it. */
+  private readonly promptTexts = new Map<string, string>()
   /** Avoid overlapping reads/runs for a conversation. */
   private readonly inFlight = new Set<string>()
   private readonly readRetries = new Map<string, number>()
@@ -380,6 +392,7 @@ export class AutoTitleService {
     this.host = host
     host.on('event', this.handleRuntimeEvent)
     host.on('rekey', this.handleRekey)
+    host.on('prompt', this.handlePrompt)
   }
 
   dispose(): void {
@@ -391,11 +404,13 @@ export class AutoTitleService {
     this.waiting.clear()
     this.newDrafts.clear()
     this.promptMode.clear()
+    this.promptTexts.clear()
     this.inFlight.clear()
     this.readRetries.clear()
     this.attempted.clear()
     this.host?.off('event', this.handleRuntimeEvent)
     this.host?.off('rekey', this.handleRekey)
+    this.host?.off('prompt', this.handlePrompt)
     this.host = undefined
   }
 
@@ -450,6 +465,13 @@ export class AutoTitleService {
     if (isNewDraft) {
       this.newDrafts.delete(from)
       this.rememberNewDraft(to)
+      // The first prompt may have arrived before the draft had a file (the
+      // supervisor names it at send). Its text is still the title's source.
+      const text = this.promptTexts.get(from)
+      if (text !== undefined) {
+        this.promptTexts.delete(from)
+        this.rememberPromptText(to, text)
+      }
     }
     if (retries !== undefined) {
       this.readRetries.delete(from)
@@ -463,6 +485,36 @@ export class AutoTitleService {
     if (!wasWaiting || this.getSettings().autoTitle !== true) return
     this.markWaiting(to)
     this.schedule(to)
+  }
+
+  /**
+   * A brand-new conversation's first prompt was accepted for a run. The title
+   * starts now — before the answer, and before Pi has written the user message
+   * to its JSONL — from the text the supervisor was handed.
+   */
+  private handlePrompt = (payload: RuntimePromptEvent): void => {
+    if (this.disposed) return
+    const ownerId = payload?.ownerId
+    if (typeof ownerId !== 'string' || !ownerId) return
+    if (isSideSessionKey(ownerId) || this.host?.sessionInfo?.(ownerId)?.role === 'side') return
+    if (this.getSettings().autoTitle !== true) return
+    if (this.attempted.has(ownerId)) return
+    const message = typeof payload.message === 'string' ? oneLine(payload.message) : ''
+    if (!message) return
+    this.rememberPromptText(ownerId, message)
+    // A draft that has not bound to its file cannot be renamed yet; its rekey
+    // picks the text up as soon as Pi has written the session.
+    if (!ownerId.startsWith('draft:')) this.schedulePrompt(ownerId)
+  }
+
+  private rememberPromptText(key: string, text: string): void {
+    this.promptTexts.delete(key)
+    this.promptTexts.set(key, text)
+    while (this.promptTexts.size > MAX_WAITING_DRAFTS) {
+      const oldest = this.promptTexts.keys().next().value
+      if (oldest === undefined || oldest === key) break
+      this.promptTexts.delete(oldest)
+    }
   }
 
   private markWaiting(key: string): void {
@@ -502,6 +554,7 @@ export class AutoTitleService {
     this.waiting.delete(key)
     this.newDrafts.delete(key)
     this.readRetries.delete(key)
+    this.promptTexts.delete(key)
   }
 
   private finish(file: string): void {
@@ -517,11 +570,13 @@ export class AutoTitleService {
   /**
    * Name a conversation from its first prompt, not its first answer.
    *
-   * The prompt is on disk almost as soon as the run starts, and the title is
-   * written while the answer is still streaming, so the sidebar and the title
-   * bar stop saying "New chat" while the reader is reading the first words.
-   * The settle path remains the fallback for image-only prompts and for a
-   * transcript that was not readable yet.
+   * With the prompt text in `promptTexts` the title never waits for the
+   * session file at all; without it (an `agent_start` for a conversation that
+   * was already bound) the read is still attempted while the run is live. The
+   * title is written while the answer is still streaming, so the sidebar and
+   * the title bar stop saying "New chat" while the reader is reading the first
+   * words. The settle path remains the fallback for image-only prompts and for
+   * a transcript that was not readable yet.
    */
   private schedulePrompt(key: string): void {
     if (this.attempted.has(key) || this.getSettings().autoTitle !== true) return
@@ -573,8 +628,9 @@ export class AutoTitleService {
   }
 
   private async run(file: string): Promise<void> {
-    if (this.disposed || !this.waiting.has(file) || this.inFlight.has(file)) return
-    const prompt = this.promptMode.has(file)
+    const direct = this.promptTexts.get(file)
+    if (this.disposed || (direct === undefined && !this.waiting.has(file)) || this.inFlight.has(file)) return
+    const prompt = this.promptMode.has(file) || direct !== undefined
     if (this.attempted.has(file)) {
       this.clearPending(file)
       this.promptMode.delete(file)
@@ -594,6 +650,23 @@ export class AutoTitleService {
     this.waiting.delete(file)
     let retryScheduled = false
     try {
+      if (direct !== undefined) {
+        // The supervisor handed over the first prompt itself, so this title
+        // does not depend on Pi having written the user message yet. Only a
+        // name the reader set in the meantime can still cancel it.
+        const getMeta = this.deps.getMeta ?? getSessionMeta
+        let named = false
+        try {
+          named = Boolean((await getMeta(file))?.name)
+        } catch {
+          /* applyTitle rechecks the name before writing */
+        }
+        this.finish(file)
+        if (!named && !this.disposed) {
+          await this.applyTitle(file, { question: direct, answer: '', askedAt: this.now() }, true)
+        }
+        return
+      }
       const result = await this.readExchange(file, this.newDrafts.has(file), prompt)
       if (result.kind === 'retry') {
         const retries = this.readRetries.get(file) ?? 0

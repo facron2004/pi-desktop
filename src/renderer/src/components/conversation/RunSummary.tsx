@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react'
-import { ChevronDown, CircleAlert, X } from 'lucide-react'
+import { ChevronRight, CircleAlert, X } from 'lucide-react'
 import { LabelWithEllipsis } from '../AnimatedEllipsis'
 import type { RunState } from '../../store/useAppStore'
 import { useThreadEnv } from './ThreadEnvContext'
@@ -137,7 +137,7 @@ export const RunSummary = memo(function RunSummary({
         </span>
         {duration !== undefined ? <span className="run-outcome__meta">{duration}</span> : null}
       </span>
-      {canFold ? <ChevronDown size={14} className="run-outcome__chevron" aria-hidden="true" /> : null}
+      {canFold ? <ChevronRight size={14} className="run-outcome__chevron" aria-hidden="true" /> : null}
     </button>
   )
 })

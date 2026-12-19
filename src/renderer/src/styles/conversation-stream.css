@@ -297,8 +297,11 @@
   color: currentColor;
 }
 
+/* Collapsed points right (the row opens to reveal process); expanded turns the
+   same mark down. The arrow is the row's direction of travel, not an up/down
+   flip: a horizontal caret reads as "there is more to its right". */
 .run-outcome[data-open='true'] .run-outcome__chevron {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
 
 .run-outcome[data-outcome='aborted'] {
