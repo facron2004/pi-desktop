@@ -1373,7 +1373,9 @@
 .marketplace-card__trigger {
   display: block;
   max-width: 100%;
-  padding: 0;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  padding: max(0px, calc((var(--ctl-xs) - var(--leading-body)) / 2)) 0;
   border: 0;
   overflow: hidden;
   background: none;

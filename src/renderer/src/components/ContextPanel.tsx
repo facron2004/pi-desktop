@@ -258,7 +258,7 @@ export function ContextPanel({
             <span className="ctx__breakdown-share">{shareLabels.messages}</span>
           </div>
         </div>
-        <p className="ctx__hint" id={breakdownNoteId}>{breakdownHint}</p>
+        <p className="ctx__note" id={breakdownNoteId}>{breakdownHint}</p>
         {embedded && current.contextWindow !== null && current.tokens !== null ? (
           <div className="ctx__remaining">
             <span>
@@ -268,7 +268,7 @@ export function ContextPanel({
             <span>{sourceLabel}</span>
           </div>
         ) : !embedded && current.tokens !== null ? (
-          <p className="ctx__hint" id={sourceNoteId}>{sourceLabel}</p>
+          <p className="ctx__note" id={sourceNoteId}>{sourceLabel}</p>
         ) : null}
         {reading ? (
           <p className="ctx__hint" role="status">{t('Reading Pi statistics…')}</p>

@@ -117,7 +117,8 @@
   font-weight: var(--weight-normal);
 }
 
-.session-context .ctx__hint {
+.session-context .ctx__hint,
+.session-context .ctx__note {
   margin: var(--sp-2) 0 0;
   color: var(--text-tertiary);
   font-size: var(--text-assist);
@@ -548,9 +549,9 @@
 }
 
 /* The preview is the row's second line: the entry's own words, one step
-   quieter than its name. */
+   quieter than its name, while still clearing 4.5:1 over row hover. */
 .context-row__label > span {
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: var(--text-2xs);
 }
 
@@ -559,7 +560,7 @@
   gap: 1px;
   flex: none;
   min-width: 6.5em;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: var(--text-2xs);
   text-align: right;
   font-variant-numeric: tabular-nums;

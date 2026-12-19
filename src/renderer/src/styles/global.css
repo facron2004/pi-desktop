@@ -1988,9 +1988,12 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text);
 }
 
-.ctx__hint {
+.ctx__hint,
+.ctx__note {
   display: block;
+  margin: var(--sp-2) 0 0;
   font-size: var(--text-assist);
+  line-height: var(--leading-assist);
   color: var(--text-faint);
 }
 

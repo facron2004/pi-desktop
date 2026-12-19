@@ -920,6 +920,15 @@
   font-family: var(--font-ui);
 }
 
+/* Standalone file-target buttons match the sibling toggle's 24px floor and
+   symmetric block padding so both share one baseline without altering the
+   inner span inside CommandOutput or non-file ToolCard toggles. */
+button.tool-link__target {
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  padding-block: max(0px, calc((var(--ctl-xs) - var(--leading-small)) / 2));
+}
+
 /* The lines a read covered sit beside the path like the path's own locator,
    in the UI face so they read as a reading rather than as part of the name. */
 .tool-link__range {
