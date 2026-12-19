@@ -1,12 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, FileDiff, GitFork, Loader2, Plus, Search, Trash2, X } from 'lucide-react'
-import type { GitBranches, GitWorktree } from '@shared/types'
+import { Check, FileDiff, Loader2, Plus, Search, X } from 'lucide-react'
+import type { GitBranches } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
-import { basename } from '../lib/path'
 import { useT } from '../lib/i18n'
 import { summariseDiff } from '../lib/task-panel'
 import { Popover } from './Popover'
-import { ConfirmDialog } from './ConfirmDialog'
 import { BranchMark } from './BranchMark'
 import '../styles/branch-menu.css'
 
@@ -16,10 +14,13 @@ import '../styles/branch-menu.css'
  * Structure:
  * - Top: Instant search box with clear button
  * - Middle: Branch list with changed files count badge on the SAME line as the branch
- * - Worktrees: the other checkouts of the repository, each one a switch target
  * - Bottom: "Create and checkout branch", and a worktree checkbox beside it.
  *   Checking the box only arms the next session. The worktree is created when
  *   that empty conversation sends its first prompt, not when the box is ticked.
+ *
+ * Other checkouts are not listed here. A branch that is checked out in another
+ * worktree still routes to that worktree when it is chosen, and the folder
+ * itself opens like any other project.
  */
 export const BranchMenu = memo(function BranchMenu({
   onOpenChanges,
@@ -37,7 +38,6 @@ export const BranchMenu = memo(function BranchMenu({
   const expectedRoot = workspace?.path ?? ''
   const refreshGit = useAppStore((state) => state.refreshGit)
   const switchProject = useAppStore((state) => state.switchProject)
-  const removeWorkspace = useAppStore((state) => state.removeWorkspace)
   const showToast = useAppStore((state) => state.showToast)
   const pendingWorktree = useAppStore((state) => state.pendingWorktree)
   const setPendingWorktree = useAppStore((state) => state.setPendingWorktree)
@@ -55,7 +55,6 @@ export const BranchMenu = memo(function BranchMenu({
   const branchListRef = useRef<HTMLDivElement | null>(null)
   const [showNew, setShowNew] = useState(false)
   const [newBranch, setNewBranch] = useState('')
-  const [worktreeToRemove, setWorktreeToRemove] = useState<{ worktree: GitWorktree; root: string }>()
 
   useEffect(() => {
     setHighlighted(0)
@@ -66,8 +65,6 @@ export const BranchMenu = memo(function BranchMenu({
       ?.querySelector('[data-highlighted="true"]')
       ?.scrollIntoView({ block: 'nearest' })
   }, [highlighted])
-
-  const restoreFocus = () => requestAnimationFrame(() => gitChipRef.current?.focus())
 
   const load = useCallback(async () => {
     const request = ++loadRequest.current
@@ -98,17 +95,6 @@ export const BranchMenu = memo(function BranchMenu({
       filteredBranches.length ? Math.min(current, filteredBranches.length - 1) : 0
     )
   }, [filteredBranches.length])
-
-  const filteredWorktrees = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    if (!data?.worktrees) return []
-    if (!q) return data.worktrees
-    return data.worktrees.filter(
-      (w) =>
-        basename(w.path).toLowerCase().includes(q) ||
-        (w.branch && w.branch.toLowerCase().includes(q))
-    )
-  }, [data?.worktrees, searchQuery])
 
   // An unread status is not "there is no repository". The chip stays so the
   // row does not jump, and it is not a button until a branch exists.
@@ -182,55 +168,10 @@ export const BranchMenu = memo(function BranchMenu({
     }
   }
 
-  const openWorktree = async (target: string, close: () => void) => {
-    if (busy) return
-    if (workspace && target === workspace.path) {
-      close()
-      return
-    }
-    setBusy(target)
-    try {
-      await switchProject(target, { allowWhileRunning: true })
-      close()
-    } finally {
-      setBusy(undefined)
-    }
-  }
+  /** 'create' has its own button word; a branch switch is the other wait. */
+  const busyLabel = busy && busy !== 'create' ? 'Switching…' : null
 
-  const removeWorktree = async () => {
-    const pending = worktreeToRemove
-    if (!pending || busy) return
-    const { worktree: target, root } = pending
-    setBusy('remove-worktree')
-    try {
-      const result = await window.pi.git.removeWorktree(target.path, root)
-      if (!result.ok) {
-        showToast(result.error ?? t('Could not remove the worktree'), 'error')
-        void load()
-        return
-      }
-      setWorktreeToRemove(undefined)
-      restoreFocus()
-      if (result.settings) {
-        await removeWorkspace({ path: target.path }, result.settings)
-        showToast(`${t('Worktree removed')}: ${basename(target.path)}`)
-      } else {
-        showToast(t('The worktree was removed, but its project settings could not be saved.'), 'warning')
-      }
-      await Promise.allSettled([refreshGit(), load()])
-    } catch {
-      showToast(t('Could not remove the worktree'), 'error')
-    } finally {
-      setBusy(undefined)
-    }
-  }
-
-  // 'create' has its own button word. Everything else is a checkout or a
-  // removal, and the menu should say which, not a generic "Working…".
-  const switching = Boolean(busy) && busy !== 'create' && busy !== 'remove-worktree'
-  const busyLabel = busy === 'remove-worktree' ? 'Removing…' : switching ? 'Switching…' : null
-
-  return [
+  return (
     <Popover
       key="branch-menu"
       placement={placement}
@@ -401,71 +342,6 @@ export const BranchMenu = memo(function BranchMenu({
             ) : null}
           </div>
 
-          {/* Other checkouts of this repository. With only the current one the
-              section says nothing, so it waits for a second worktree. */}
-          {data?.worktrees && data.worktrees.length > 1 && filteredWorktrees.length > 0 ? (
-            <>
-              <div className="branch-menu__divider" />
-              <div className="branch-menu__section-title">{t('Worktrees')}</div>
-              <div className="branch-menu__list">
-                {filteredWorktrees.map((worktree) => {
-                  const name = basename(worktree.path)
-                  const branch = worktree.branch ?? t('detached')
-                  const dirty = typeof worktree.dirty === 'number' && worktree.dirty > 0
-                  const dirtyLabel = dirty ? `${worktree.dirty} ${t('Uncommitted files')}` : ''
-                  return (
-                    <div className="branch-menu__worktree" key={worktree.path}>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="branch-menu__row"
-                        data-current={worktree.current || undefined}
-                        disabled={Boolean(busy)}
-                        aria-busy={busy === worktree.path || undefined}
-                        aria-label={`${name}, ${branch}${dirtyLabel ? `, ${dirtyLabel}` : ''}`}
-                        title={dirtyLabel ? `${worktree.path} · ${dirtyLabel}` : worktree.path}
-                        onClick={() => (worktree.current ? close() : void openWorktree(worktree.path, close))}
-                      >
-                        <GitFork size={12} className="branch-menu__icon" />
-                        <span className="branch-menu__name">{name}</span>
-                        <span className="branch-menu__meta">{branch}</span>
-                        {dirty ? (
-                          <span className="branch-menu__changes-badge" aria-hidden="true">
-                            {worktree.dirty}
-                          </span>
-                        ) : null}
-                        {worktree.current ? <Check size={12} className="branch-menu__check" /> : null}
-                      </button>
-                      {!worktree.current ? (
-                        <button
-                          type="button"
-                          className="branch-menu__worktree-remove"
-                          data-dirty={dirty || undefined}
-                          aria-disabled={Boolean(busy) || dirty}
-                          aria-label={`${t('Remove worktree')}: ${name}${
-                            dirty ? `, ${t('Commit or discard changes before removing')}` : ''
-                          }`}
-                          title={
-                            dirty
-                              ? t('Commit or discard changes before removing')
-                              : busyLabel
-                                ? t(busyLabel)
-                                : `${t('Remove worktree')}: ${worktree.path}`
-                          }
-                          onClick={() => {
-                            if (!busy && !dirty) setWorktreeToRemove({ worktree, root: expectedRoot })
-                          }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      ) : null}
-                    </div>
-                  )
-                })}
-              </div>
-            </>
-          ) : null}
-
           <div className="branch-menu__divider" />
 
           {/* Bottom actions. The worktree row is a checkbox: checking it is the
@@ -567,23 +443,6 @@ export const BranchMenu = memo(function BranchMenu({
           ) : null}
         </div>
       )}
-    </Popover>,
-    worktreeToRemove ? (
-      <ConfirmDialog
-        key="remove-worktree"
-        title={`${t('Remove worktree')}: ${basename(worktreeToRemove.worktree.path)}`}
-        body={t('The worktree folder will be removed from disk. Its branch will remain.')}
-        confirmLabel={busy === 'remove-worktree' ? 'Removing…' : 'Remove worktree'}
-        confirmBusy={busy === 'remove-worktree'}
-        tone="danger"
-        onCancel={() => {
-          if (!busy) {
-            setWorktreeToRemove(undefined)
-            restoreFocus()
-          }
-        }}
-        onConfirm={() => void removeWorktree()}
-      />
-    ) : null
-  ]
+    </Popover>
+  )
 })

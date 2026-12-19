@@ -5277,9 +5277,11 @@ successful switch passes its own conversation key to the sender.
 A conversation that already has a prompt does not gain a worktree on a later
 send. There is no branch or path form. Do **not** fold this row into the
 branch-creation form: it was hidden there twice (v0.3.0 and the "refine the
-branch menu" commit). A "Worktrees" section lists the other checkouts, and
-each non-current row can be removed after a confirmation.
-`tests/branch-menu-worktree.test.ts` guards the checkbox.
+branch menu" commit). The menu does **not** list the repository's other
+checkouts: a branch that is checked out elsewhere is still reachable through
+the branch list, which opens that worktree when it is chosen, and the folder
+opens like any other project. `tests/branch-menu-worktree.test.ts` guards the
+checkbox and refuses the list.
 
 **A branch's pull request follows the branch, read through `gh`.** In a
 conversation it is a row of the task rail's Environment info list
