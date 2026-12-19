@@ -99,7 +99,7 @@ export const ProjectSelector = memo(function ProjectSelector({
             data-active={open}
             aria-expanded={open}
             aria-haspopup="menu"
-            aria-label={t('Projects')}
+            aria-label={`${displayName} · ${t('Projects')}`}
             onClick={(e) => {
               if (!open) {
                 setSearchQuery('')
@@ -169,7 +169,35 @@ export const ProjectSelector = memo(function ProjectSelector({
       }
     >
       {(close) => (
-        <div className="project-menu" role="menu">
+        <div
+          className="project-menu"
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+            const active = document.activeElement
+            if (!(active instanceof HTMLElement) || active === searchInputRef.current) return
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                '[role="menu"] [role="menuitem"]:not(:disabled), [role="menu"] [role="menuitemradio"]:not(:disabled)'
+              )
+            )
+            if (items.length === 0) return
+            event.preventDefault()
+            event.stopPropagation()
+            const index = items.indexOf(active)
+            const next =
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? items.length - 1
+                  : event.key === 'ArrowDown'
+                    ? (index + 1) % items.length
+                    : index <= 0
+                      ? items.length - 1
+                      : index - 1
+            items[next]?.focus()
+          }}
+        >
           {/* Top Search Bar */}
           <div className="project-menu__search">
             <Search size={13} className="project-menu__search-icon" />
@@ -192,6 +220,12 @@ export const ProjectSelector = memo(function ProjectSelector({
                     const next = event.key === 'ArrowDown' ? current + 1 : current - 1
                     return (next + count) % count
                   })
+                  return
+                }
+                if (event.key === 'Home' || event.key === 'End') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setHighlighted(event.key === 'Home' ? 0 : count - 1)
                   return
                 }
                 if (event.key !== 'Enter') return
@@ -223,69 +257,73 @@ export const ProjectSelector = memo(function ProjectSelector({
 
           <div className="project-menu__divider" />
 
-          {/* Project List */}
-          <div className="project-menu__list" ref={listRef}>
-            {filteredProjects.map((p, index) => {
-              const isCurrent = Boolean(workspace && samePath(workspace.path, p.path))
-              return (
-                <button
-                  key={p.path}
-                  className="project-menu__row"
-                  data-active={isCurrent || undefined}
-                  data-highlighted={index === highlighted || undefined}
-                  role="menuitem"
-                  title={p.path}
-                  onMouseEnter={() => setHighlighted(index)}
-                  onClick={async () => {
-                    close()
-                    if (!isCurrent) {
-                      await switchProject(p.path, { allowWhileRunning: true })
-                    }
-                  }}
-                >
-                  <Folder size={13} strokeWidth={1.5} className="project-menu__icon" />
-                  <span className="project-menu__name">{p.name}</span>
-                  {isCurrent ? (
-                    <Check size={13} strokeWidth={1.8} className="project-menu__check" />
-                  ) : null}
-                </button>
-              )
-            })}
-            {filteredProjects.length === 0 ? (
-              <div className="project-menu__empty">{t('No matching projects')}</div>
-            ) : null}
-          </div>
+          <div className="project-menu__items" role="menu" aria-label={t('Projects')}>
+            {/* Project List */}
+            <div className="project-menu__list" ref={listRef}>
+              {filteredProjects.map((p, index) => {
+                const isCurrent = Boolean(workspace && samePath(workspace.path, p.path))
+                return (
+                  <button
+                    key={p.path}
+                    type="button"
+                    className="project-menu__row"
+                    data-active={isCurrent || undefined}
+                    data-highlighted={index === highlighted || undefined}
+                    role="menuitem"
+                    title={p.path}
+                    onMouseEnter={() => setHighlighted(index)}
+                    onClick={async () => {
+                      close()
+                      if (!isCurrent) {
+                        await switchProject(p.path, { allowWhileRunning: true })
+                      }
+                    }}
+                  >
+                    <Folder size={13} strokeWidth={1.5} className="project-menu__icon" />
+                    <span className="project-menu__name">{p.name}</span>
+                    {isCurrent ? (
+                      <Check size={13} strokeWidth={1.8} className="project-menu__check" />
+                    ) : null}
+                  </button>
+                )
+              })}
+              {filteredProjects.length === 0 ? (
+                <div className="project-menu__empty">{t('No matching projects')}</div>
+              ) : null}
+            </div>
 
-          <div className="project-menu__divider" />
+            <div className="project-menu__divider" role="separator" />
 
-          {/* Bottom Actions */}
-          <div className="project-menu__actions">
-            <button
-              className="project-menu__action-btn project-menu__action-btn--primary"
-              type="button"
-              onClick={() => {
-                close()
-                openProjectDialog({ mode: 'create' })
-              }}
-            >
-              <Plus size={13} strokeWidth={1.8} />
-              <span>{t('New project')}</span>
-            </button>
-            <button
-              type="button"
-              className="project-menu__row"
-              data-active={noProject || undefined}
-              role="menuitemradio"
-              aria-checked={noProject}
-              onClick={() => {
-                close()
-                if (!noProject) void switchProject(null, { allowWhileRunning: true })
-              }}
-            >
-              <MessageSquare size={13} strokeWidth={1.5} className="project-menu__icon" />
-              <span className="project-menu__name">{t('Work without a project')}</span>
-              {noProject ? <Check size={13} strokeWidth={1.8} className="project-menu__check" /> : null}
-            </button>
+            {/* Bottom Actions */}
+            <div className="project-menu__actions">
+              <button
+                className="project-menu__action-btn project-menu__action-btn--primary"
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  close()
+                  openProjectDialog({ mode: 'create' })
+                }}
+              >
+                <Plus size={13} strokeWidth={1.8} />
+                <span>{t('New project')}</span>
+              </button>
+              <button
+                type="button"
+                className="project-menu__row"
+                data-active={noProject || undefined}
+                role="menuitemradio"
+                aria-checked={noProject}
+                onClick={() => {
+                  close()
+                  if (!noProject) void switchProject(null, { allowWhileRunning: true })
+                }}
+              >
+                <MessageSquare size={13} strokeWidth={1.5} className="project-menu__icon" />
+                <span className="project-menu__name">{t('Work without a project')}</span>
+                {noProject ? <Check size={13} strokeWidth={1.8} className="project-menu__check" /> : null}
+              </button>
+            </div>
           </div>
         </div>
       )}

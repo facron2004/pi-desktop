@@ -6,6 +6,7 @@
 .usage-bar,
 .usage-placeholder {
   --usage-control-height: calc(18px * var(--font-scale, 1));
+  --usage-target-height: max(24px, var(--usage-control-height));
 }
 
 /* The line a conversation's first answer will fill. A turn waiting for its
@@ -17,6 +18,7 @@
 .usage-placeholder {
   width: 0;
   min-height: var(--usage-control-height);
+  height: var(--usage-target-height);
   margin: var(--sp-2) auto;
 }
 
@@ -34,7 +36,7 @@
      clipping the last one, and it only happens below the composer's own
      minimum width. */
   flex-wrap: wrap;
-  min-height: var(--usage-control-height);
+  min-height: var(--usage-target-height);
   padding: 0;
   color: var(--text-muted);
   font-size: var(--text-assist);
@@ -57,8 +59,9 @@
 .usage-bar__control {
   display: inline-flex;
   align-items: center;
-  height: var(--usage-control-height);
-  min-width: 0;
+  justify-content: center;
+  height: var(--usage-target-height);
+  min-width: 24px;
   gap: var(--sp-1);
   padding: 0 var(--sp-1);
   border-radius: var(--r-sm);
@@ -121,8 +124,8 @@
 /* Match the readings' height and padding, so the arc and its percentage
    sit on the same centre line as the digits instead of hanging above them. */
 .usage-bar .context-ring {
-  min-width: calc(14px * var(--font-scale, 1));
-  height: var(--usage-control-height);
+  min-width: 24px;
+  height: var(--usage-target-height);
   gap: var(--sp-1);
   padding: 0 var(--sp-1);
   font-size: var(--text-assist);

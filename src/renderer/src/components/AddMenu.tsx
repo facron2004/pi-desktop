@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, ListChecks, Network, Paperclip, Plus, Sparkles, WandSparkles, Workflow, Wrench } from 'lucide-react'
 import type { AgentMode, PiCommand } from '@shared/types'
 import { commandIcon } from '../lib/command-source'
@@ -65,6 +65,7 @@ export const AddMenu = memo(function AddMenu({
   const [diagramTemplates, setDiagramTemplates] = useState<DiagramTemplateItem[]>([])
   const [page, setPage] = useState<AddMenuPage>('actions')
   const returnPage = useRef<AddMenuPage>('actions')
+  const busyReasonId = useId()
   const commands = page === 'skills' ? skillCommands : pluginCommands
   const pageLabel = page === 'skills' ? 'Skills' : page === 'plugins' ? 'Plugins' : 'Diagrams'
 
@@ -173,15 +174,18 @@ export const AddMenu = memo(function AddMenu({
                 {ACTIONS.map((entry) => {
                   const Icon = entry.icon
                   const taskMode = entry.key === 'goal' || entry.key === 'plan' || entry.key === 'swarm' || entry.key === 'plugin'
+                  const isImageToggle = entry.key === 'image'
                   return (
                     <button
                       key={entry.key}
                       type="button"
                       className="popover__item composer__add-action"
-                      role="menuitem"
+                      role={isImageToggle ? 'menuitemcheckbox' : 'menuitem'}
+                      aria-checked={isImageToggle ? Boolean(imageMode) : undefined}
                       data-page={entry.key}
                       disabled={busy && taskMode}
                       title={busy && taskMode ? t('Stop the current run before changing modes') : undefined}
+                      aria-describedby={busy && taskMode ? busyReasonId : undefined}
                       onClick={() => {
                         if (entry.key === 'diagrams' || entry.key === 'skills') {
                           navigate(entry.key)
@@ -204,6 +208,11 @@ export const AddMenu = memo(function AddMenu({
                   )
                 })}
               </div>
+              {busy ? (
+                <div id={busyReasonId} className="sr-only">
+                  {t('Stop the current run before changing modes')}
+                </div>
+              ) : null}
 
               {pluginCommands.length ? (
                 <>

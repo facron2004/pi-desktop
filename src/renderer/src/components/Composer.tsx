@@ -787,10 +787,12 @@ export const Composer = memo(function Composer() {
           : !workspace
             ? t('Open a project folder to start')
             : t('Pi stopped')
+  const ghostDescId = useId()
+  const [ghostDismissed, setGhostDismissed] = useState(false)
   // Ghost text belongs to an untouched box only: the reader typing, attaching
   // something, opening a list or leaving the conversation ends it. Tab is the
   // one key that takes it, and only while no list is up to claim that key.
-  const ghostSuggestion = visiblePromptPrediction({
+  const rawGhostSuggestion = visiblePromptPrediction({
     enabled: predictionEnabled,
     prediction,
     key: draftKey,
@@ -799,6 +801,11 @@ export const Composer = memo(function Composer() {
     runActive: isStreaming,
     listOpen: Boolean(slash || mention)
   })
+  const ghostSuggestion = cwdWait || ghostDismissed ? '' : rawGhostSuggestion
+
+  useEffect(() => {
+    setGhostDismissed(false)
+  }, [draftKey, prediction?.key, prediction?.text])
 
   const acceptSuggestion = useCallback(() => {
     const suggestion = ghostSuggestion
@@ -1516,6 +1523,20 @@ export const Composer = memo(function Composer() {
     // so the prediction never stands in for either of those gestures.
     if (
       ghostSuggestion &&
+      event.key === 'Escape' &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      setGhostDismissed(true)
+      clearPromptPrediction()
+      return
+    }
+    if (
+      ghostSuggestion &&
       event.key === 'Tab' &&
       !event.shiftKey &&
       !event.altKey &&
@@ -1868,6 +1889,7 @@ export const Composer = memo(function Composer() {
         patchDraft(targetKey, (prev) => ({
           ...prev,
           command: { name: command.name, source: command.source },
+          use: undefined,
           text: ''
         }))
         setCommandSelected(false)
@@ -2215,6 +2237,20 @@ export const Composer = memo(function Composer() {
               >
                 <ImageModeGlyph />
                 <span className="composer__image-badge-label">{t('Image generation')}</span>
+                <button
+                  type="button"
+                  className="composer__chip-remove"
+                  aria-label={t('Remove image generation mode')}
+                  title={t('Remove')}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={() => {
+                    exitImageMode()
+                    setImageSelected(false)
+                    focusComposer()
+                  }}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
               </span>
             </div>
           ) : null}
@@ -2239,6 +2275,21 @@ export const Composer = memo(function Composer() {
                   <CommandIcon size={13} strokeWidth={2} />
                 </span>
                 <span className="composer__command-label">{commandLabel}</span>
+                <button
+                  type="button"
+                  className="composer__chip-remove"
+                  aria-label={t('Remove {name}').replace('{name}', commandName)}
+                  title={t('Remove')}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={() => {
+                    patchDraft(draftKeyRef.current, (prev) => ({ ...prev, command: undefined }))
+                    setCommandSelected(false)
+                    setSlash(null)
+                    focusComposer()
+                  }}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
               </span>
             ) : composerUse && UseIcon ? (
               <span
@@ -2259,6 +2310,21 @@ export const Composer = memo(function Composer() {
                   <UseIcon size={13} strokeWidth={2} />
                 </span>
                 <span className="composer__command-label">{useLabel}</span>
+                <button
+                  type="button"
+                  className="composer__chip-remove"
+                  aria-label={t('Remove {name}').replace('{name}', useLabel)}
+                  title={t('Remove')}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={() => {
+                    patchDraft(draftKeyRef.current, (prev) => ({ ...prev, use: undefined }))
+                    setCommandSelected(false)
+                    setSlash(null)
+                    focusComposer()
+                  }}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
               </span>
             ) : null}
 
@@ -2266,10 +2332,15 @@ export const Composer = memo(function Composer() {
                 the empty first line in place of the placeholder. It is not the
                 box's value — a click or a key press goes to the textarea. */}
             {ghostSuggestion ? (
-              <div className="composer__ghost" aria-hidden="true">
-                <span className="composer__ghost-text">{ghostSuggestion}</span>
-                <span className="composer__ghost-key">Tab</span>
-              </div>
+              <>
+                <span id={ghostDescId} className="sr-only">
+                  {t('Suggested prompt: {text}. Press Tab to insert or Escape to dismiss.').replace('{text}', ghostSuggestion)}
+                </span>
+                <div className="composer__ghost" aria-hidden="true">
+                  <span className="composer__ghost-text">{ghostSuggestion}</span>
+                  <span className="composer__ghost-key">Tab</span>
+                </div>
+              </>
             ) : null}
 
             <textarea
@@ -2288,6 +2359,7 @@ export const Composer = memo(function Composer() {
             aria-expanded={commandListOpen || mentionListOpen}
             aria-controls={activeListId}
             aria-activedescendant={activeOptionId}
+            aria-describedby={ghostSuggestion ? ghostDescId : undefined}
             aria-label={inputPrompt}
             placeholder={ghostSuggestion ? '' : inputPrompt}
             onFocus={() => {

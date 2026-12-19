@@ -54,11 +54,15 @@
   margin: var(--sp-1) 0;
 }
 
+.hooks-settings:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .hooks-empty__events code {
   padding: 1px var(--sp-2);
   border-radius: var(--r-full);
   background: var(--bg-active);
-  color: var(--text-faint);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-assist);
   line-height: var(--leading-assist);
@@ -132,6 +136,35 @@
 
 .hooks-form__field .input {
   width: 100%;
+}
+
+.hooks-form__field .popover-wrap {
+  width: 100%;
+  max-width: 320px;
+  min-width: 0;
+}
+
+.hooks-form__field .settings-picker.hooks-form__select {
+  width: 100%;
+  max-width: none;
+  height: var(--ctl-lg);
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-sm);
+  border-color: var(--border);
+  background: var(--bg-elevated);
+  font-size: var(--text-button);
+  line-height: var(--leading-button);
+  font-family: var(--font-ui);
+}
+
+.hooks-form__field .settings-picker.hooks-form__select:hover,
+.hooks-form__field .settings-picker.hooks-form__select[aria-expanded='true'] {
+  background: var(--bg-elevated);
+}
+
+.hooks-form__field .settings-picker.hooks-form__select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 .hooks-form__command {

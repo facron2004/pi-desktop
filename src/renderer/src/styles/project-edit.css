@@ -3,7 +3,7 @@
   max-height: min(620px, calc(100vh - 64px));
   background: var(--surface-overlay);
   border: 1px solid var(--border-strong);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   box-shadow: var(--shadow-lg);
 }
 
@@ -211,7 +211,7 @@
   width: min(480px, calc(100vw - 32px));
   background: var(--surface-overlay);
   border: 1px solid var(--border-strong);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   box-shadow: var(--shadow-lg);
 }
 

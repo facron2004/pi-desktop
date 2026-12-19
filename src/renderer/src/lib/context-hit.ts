@@ -13,5 +13,7 @@ export function contextHit(target: Element) {
   if (!message || !key) return
   if (message.classList.contains('user-msg')) return { host: message, id: key }
   // StreamingText identifies a block as <assistant item id>-<block index>.
-  if (message.classList.contains('assistant__text')) return { host: message, id: key.replace(/-\d+$/, '') }
+  if (message.classList.contains('assistant__text') || message.classList.contains('assistant__image')) {
+    return { host: message, id: key.replace(/-\d+$/, '') }
+  }
 }

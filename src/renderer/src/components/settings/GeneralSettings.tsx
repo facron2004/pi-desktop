@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Folder } from 'lucide-react'
 import type { AuthStatus } from '@shared/types'
 import { useT } from '../../lib/i18n'
@@ -113,6 +113,9 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
   // The native picker is modal, so the row has no control to press meanwhile;
   // the trigger still says it is choosing so a slow dialog is not silent.
   const [pickingPiPath, setPickingPiPath] = useState(false)
+  const [savingPiPath, setSavingPiPath] = useState(false)
+  const [pickingChatFolder, setPickingChatFolder] = useState(false)
+  const piCliTriggerRef = useRef<HTMLButtonElement>(null)
 
   const currentChatFolder = settings.externalChatFolder || info?.sessionRoot || ''
 
@@ -129,17 +132,22 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
   }
 
   const savePiPath = async (next: string | undefined) => {
+    setSavingPiPath(true)
     try {
       await updateSettings({ piPath: next })
       showToast(t('Settings saved'))
       void refreshInfo()
+      return true
     } catch (error) {
       showToast(t(errorText(error)), 'error')
+      return false
+    } finally {
+      setSavingPiPath(false)
     }
   }
 
   const pickPiCli = async () => {
-    if (pickingPiPath) return
+    if (pickingPiPath || savingPiPath) return
     setPickingPiPath(true)
     try {
       // The dialog opens where the current executable lives, so a replacement
@@ -165,6 +173,8 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
   }, [])
 
   const handlePickChatFolder = async () => {
+    if (pickingChatFolder) return
+    setPickingChatFolder(true)
     try {
       const selected = await window.pi.dialog.pickDirectory(currentChatFolder)
       if (selected) {
@@ -176,6 +186,8 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
       // promise can reject with a plain string, and the old hand conversion
       // answered those with '' and swapped in the generic fallback.
       showToast(t(errorTextOr(error, 'Could not pick directory')), 'error')
+    } finally {
+      setPickingChatFolder(false)
     }
   }
 
@@ -194,8 +206,14 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
             <span className="settings-folder-path" title={currentChatFolder}>
               {currentChatFolder}
             </span>
-            <button type="button" className="btn btn--sm" onClick={handlePickChatFolder}>
-              {t('Change')}
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={pickingChatFolder}
+              aria-busy={pickingChatFolder || undefined}
+              onClick={handlePickChatFolder}
+            >
+              {t(pickingChatFolder ? 'Choosing…' : 'Change')}
             </button>
           </div>
         </div>
@@ -315,11 +333,12 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
           </div>
           <div className="settings-path-select">
             <button
+              ref={piCliTriggerRef}
               type="button"
               className="settings-path-select__trigger"
               aria-label={`${t('Pi CLI path')} · ${t(pickingPiPath ? 'Choosing…' : 'Browse…')}`}
-              aria-busy={pickingPiPath || undefined}
-              disabled={pickingPiPath}
+              aria-busy={pickingPiPath || savingPiPath || undefined}
+              disabled={pickingPiPath || savingPiPath}
               title={settings.piPath?.trim() || t('Leave empty to use the bundled Pi')}
               onClick={() => void pickPiCli()}
             >
@@ -335,8 +354,18 @@ export function GeneralSettings(_props: GeneralSettingsProps = {}) {
               </span>
             </button>
             {settings.piPath ? (
-              <button type="button" className="btn btn--sm" onClick={() => void savePiPath(undefined)}>
-                {t('Reset')}
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={pickingPiPath || savingPiPath}
+                aria-busy={savingPiPath || undefined}
+                onClick={() => {
+                  void savePiPath(undefined).then((ok) => {
+                    if (ok) requestAnimationFrame(() => piCliTriggerRef.current?.focus())
+                  })
+                }}
+              >
+                {t(savingPiPath ? 'Resetting…' : 'Reset')}
               </button>
             ) : null}
           </div>

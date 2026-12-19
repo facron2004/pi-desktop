@@ -262,6 +262,10 @@
   color: var(--danger, #d14343);
 }
 
+.archived-page:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .archived-page .settings-empty {
   display: flex;
   flex-wrap: wrap;

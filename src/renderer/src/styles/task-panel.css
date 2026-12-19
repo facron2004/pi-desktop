@@ -62,6 +62,12 @@
   color: var(--text-primary);
 }
 
+.task-panel__section-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--r-sm);
+}
+
 .task-panel__section-title {
   min-width: 0;
   overflow: hidden;
@@ -81,7 +87,7 @@
   overflow: hidden;
   color: var(--text-tertiary);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: var(--leading-assist);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -175,6 +181,11 @@
 
 .task-panel__row:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.task-panel__row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .task-panel__row:disabled {
@@ -485,6 +496,11 @@
 
 .task-panel__file:hover {
   background: var(--bg-hover);
+}
+
+.task-panel__file:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 /* The tile a file's mark sits in. Every row has one, so every name starts on

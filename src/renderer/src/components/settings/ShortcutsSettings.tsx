@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { RotateCcw } from 'lucide-react'
 import { useT } from '../../lib/i18n'
 import { errorText } from '../../lib/ipc-error'
@@ -17,10 +17,11 @@ export function ShortcutsSettings() {
   const hasCustom = hasAnyCustomShortcut(bindings)
   const [resetting, setResetting] = useState(false)
   const [rowSaving, setRowSaving] = useState(false)
+  const pageRef = useRef<HTMLDivElement>(null)
   const busy = resetting || rowSaving
 
   return (
-    <div className="settings-page shortcuts-page">
+    <div className="settings-page shortcuts-page" ref={pageRef}>
       <header className="shortcuts-page__head">
         <div>
           <p>{t('Keyboard shortcuts for quick navigation and control.')}</p>
@@ -35,6 +36,16 @@ export function ShortcutsSettings() {
               if (busy) return
               setResetting(true)
               void updateSettings({ shortcutBindings: {} }, { shortcutBindings: bindings })
+                .then(() => {
+                  // Resetting removes the custom bindings and unmounts this button,
+                  // so move keyboard focus onto the list instead of dropping it to body.
+                  requestAnimationFrame(() => {
+                    const target = pageRef.current?.querySelector<HTMLButtonElement>(
+                      '.shortcut-pill--editable, .shortcut-pill--add-empty, .shortcut-icon-btn--add'
+                    )
+                    target?.focus()
+                  })
+                })
                 .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
                 .finally(() => setResetting(false))
             }}
@@ -44,7 +55,7 @@ export function ShortcutsSettings() {
           </button>
         ) : null}
       </header>
-      <ShortcutsList editable locked={resetting} onSavingChange={setRowSaving} />
+      <ShortcutsList editable searchable={false} locked={resetting} onSavingChange={setRowSaving} />
     </div>
   )
 }

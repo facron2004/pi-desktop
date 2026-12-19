@@ -1,9 +1,9 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { PanelLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import type { AppEditCommand } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
-import { formatPlatformShortcut, keysFor, type ShortcutId } from '../lib/shortcuts'
+import { formatPlatformShortcut, keysFor, withChordHint, type ShortcutId } from '../lib/shortcuts'
 import { Popover } from './Popover'
 import { checkForAppUpdates } from '../lib/app-update'
 
@@ -19,12 +19,20 @@ type MenuItem =
       danger?: boolean
     }
 
+interface MenuBarEntry {
+  trigger: HTMLButtonElement | null
+  open: boolean
+  close: () => void
+}
+
 interface MenuGroupProps {
   label: string
   items: MenuItem[]
   width?: number
   /** Keep focus and selection on the underlying field when opening or clicking items. */
   preserveFocus?: boolean
+  index: number
+  entriesRef: MutableRefObject<MenuBarEntry[]>
 }
 
 /**
@@ -32,23 +40,45 @@ interface MenuGroupProps {
  * popovers use; a chord sits on the right edge so the list reads like a
  * desktop menu rather than a list of buttons.
  */
-function MenuGroup({ label, items, width = 260, preserveFocus = false }: MenuGroupProps) {
+function MenuGroup({
+  label,
+  items,
+  width = 260,
+  preserveFocus = false,
+  index,
+  entriesRef
+}: MenuGroupProps) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const latestRef = useRef({ open: false, close: () => {} })
+
+  useEffect(() => {
+    entriesRef.current[index] = {
+      trigger: triggerRef.current,
+      open: latestRef.current.open,
+      close: latestRef.current.close
+    }
+  })
+
   return (
     <Popover
       width={width}
       className="app-menu__popover"
-      renderTrigger={({ open, toggle }) => (
-        <button
-          className="app-menu__trigger no-drag"
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onMouseDown={preserveFocus ? (event) => event.preventDefault() : undefined}
-          onClick={toggle}
-        >
-          {label}
-        </button>
-      )}
+      renderTrigger={({ open, toggle, close }) => {
+        latestRef.current = { open, close }
+        return (
+          <button
+            ref={triggerRef}
+            className="app-menu__trigger no-drag"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onMouseDown={preserveFocus ? (event) => event.preventDefault() : undefined}
+            onClick={toggle}
+          >
+            {label}
+          </button>
+        )
+      }}
     >
       {(close) => (
         <div role="menu" aria-label={label}>
@@ -151,6 +181,8 @@ export const AppMenuBar = memo(function AppMenuBar({
   // pop back up until the pointer leaves and returns.
   const [toggleHoverMuted, setToggleHoverMuted] = useState(false)
   const lastEditTargetRef = useRef<HTMLElement | null>(null)
+  const groupsRef = useRef<HTMLElement | null>(null)
+  const menuEntriesRef = useRef<MenuBarEntry[]>([])
 
   useEffect(() => {
     const onFocusIn = (event: FocusEvent) => {
@@ -161,6 +193,55 @@ export const AppMenuBar = memo(function AppMenuBar({
     }
     document.addEventListener('focusin', onFocusIn, true)
     return () => document.removeEventListener('focusin', onFocusIn, true)
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'ArrowDown') {
+        return
+      }
+      const active = document.activeElement
+      if (!(active instanceof HTMLElement)) return
+      const inBar = Boolean(groupsRef.current?.contains(active))
+      const inPopover = Boolean(active.closest('.app-menu__popover'))
+      if (!inBar && !inPopover) return
+
+      const entries = menuEntriesRef.current
+      if (!entries.length) return
+      const openIndex = entries.findIndex((entry) => entry?.open)
+
+      if (event.key === 'ArrowDown') {
+        if (openIndex >= 0 || !inBar) return
+        if (!active.classList.contains('app-menu__trigger')) return
+        event.preventDefault()
+        active.click()
+        return
+      }
+
+      const delta = event.key === 'ArrowRight' ? 1 : -1
+      const currentIndex =
+        openIndex >= 0
+          ? openIndex
+          : entries.findIndex((entry) => entry?.trigger === active)
+      if (currentIndex < 0) return
+
+      const nextIndex = (currentIndex + delta + entries.length) % entries.length
+      const nextTrigger = entries[nextIndex]?.trigger
+      if (!nextTrigger) return
+
+      event.preventDefault()
+      if (openIndex >= 0) {
+        entries[openIndex]?.close()
+        nextTrigger.focus()
+        nextTrigger.click()
+        return
+      }
+      nextTrigger.focus()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
 
   /** A menu chord, using the reader's own bindings and platform glyphs. */
@@ -210,7 +291,7 @@ export const AppMenuBar = memo(function AppMenuBar({
           type="button"
           disabled={settingsOpen}
           aria-label={sidebarOpen ? t('Hide sidebar') : t('Show sidebar')}
-          title={sidebarOpen ? t('Hide sidebar') : t('Show sidebar')}
+          title={withChordHint(sidebarOpen ? t('Hide sidebar') : t('Show sidebar'), 'toggle-sidebar', shortcutBindings)}
           aria-expanded={sidebarOpen}
           data-active={sidebarOpen}
           data-hover-muted={toggleHoverMuted || undefined}
@@ -239,8 +320,10 @@ export const AppMenuBar = memo(function AppMenuBar({
         </button>
       </div>
 
-      <nav className="app-menu__groups no-drag" aria-label={t('Application menus')}>
+      <nav ref={groupsRef} className="app-menu__groups no-drag" aria-label={t('Application menus')}>
         <MenuGroup
+          index={0}
+          entriesRef={menuEntriesRef}
           label={t('File')}
           items={[
             { label: t('New chat'), onSelect: onNewChat, shortcut: chord('new-chat') },
@@ -259,6 +342,8 @@ export const AppMenuBar = memo(function AppMenuBar({
           ]}
         />
         <MenuGroup
+          index={1}
+          entriesRef={menuEntriesRef}
           label={t('Edit')}
           preserveFocus
           items={[
@@ -284,6 +369,8 @@ export const AppMenuBar = memo(function AppMenuBar({
           ]}
         />
         <MenuGroup
+          index={2}
+          entriesRef={menuEntriesRef}
           label={t('View')}
           width={280}
           items={[
@@ -309,30 +396,34 @@ export const AppMenuBar = memo(function AppMenuBar({
             {
               label: t('Side chat'),
               onSelect: onToggleSideChat,
-              shortcut: chord('toggle-side-chat')
+              shortcut: chord('toggle-side-chat'),
+              disabled: settingsOpen
             },
-            { label: t('Review changes'), onSelect: onOpenChanges, shortcut: chord('open-changes') },
-            { label: t('Review'), onSelect: onOpenReview, shortcut: chord('open-review') },
-            { label: t('Commands'), onSelect: onOpenCommands, shortcut: chord('open-commands') },
-            { label: t('Project files'), onSelect: onOpenFiles, shortcut: chord('open-files') },
-            { label: t('Browser'), onSelect: onOpenBrowser, shortcut: chord('open-browser') },
-            { label: t('Images'), onSelect: onOpenImages, shortcut: chord('open-images') },
-            { label: t('Swarm'), onSelect: onOpenSwarm, shortcut: chord('open-swarm') },
+            { label: t('Review changes'), onSelect: onOpenChanges, shortcut: chord('open-changes'), disabled: settingsOpen },
+            { label: t('Review'), onSelect: onOpenReview, shortcut: chord('open-review'), disabled: settingsOpen },
+            { label: t('Commands'), onSelect: onOpenCommands, shortcut: chord('open-commands'), disabled: settingsOpen },
+            { label: t('Project files'), onSelect: onOpenFiles, shortcut: chord('open-files'), disabled: settingsOpen },
+            { label: t('Browser'), onSelect: onOpenBrowser, shortcut: chord('open-browser'), disabled: settingsOpen },
+            { label: t('Images'), onSelect: onOpenImages, shortcut: chord('open-images'), disabled: settingsOpen },
+            { label: t('Swarm'), onSelect: onOpenSwarm, shortcut: chord('open-swarm'), disabled: settingsOpen },
             {
               label: t('Terminal'),
               onSelect: onToggleTerminal,
-              shortcut: chord('toggle-terminal')
+              shortcut: chord('toggle-terminal'),
+              disabled: settingsOpen
             },
             { separator: true },
             {
               label: t('Scheduled tasks'),
               onSelect: onOpenScheduledTasks,
-              shortcut: chord('open-scheduled')
+              shortcut: chord('open-scheduled'),
+              disabled: settingsOpen
             },
             {
               label: t('Plugin and skill marketplace'),
               onSelect: onOpenMarketplace,
-              shortcut: chord('open-marketplace')
+              shortcut: chord('open-marketplace'),
+              disabled: settingsOpen
             },
             { separator: true },
             {
@@ -351,6 +442,8 @@ export const AppMenuBar = memo(function AppMenuBar({
           ]}
         />
         <MenuGroup
+          index={3}
+          entriesRef={menuEntriesRef}
           label={t('Help')}
           items={[
             {

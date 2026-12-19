@@ -89,14 +89,15 @@ export function ConfirmDialog({
 
         <div className="modal__foot">
           {cancelLabel === null ? null : (
-            <button className="btn" onClick={dismiss} disabled={confirmBusy || undefined}>
+            <button type="button" className="btn" onClick={dismiss} disabled={confirmBusy || undefined}>
               {t(cancelLabel)}
             </button>
           )}
           {confirmLabel === null ? null : (
             <button
+              type="button"
               className={tone === 'danger' ? 'btn btn--danger' : 'btn btn--primary'}
-              disabled={confirmDisabled}
+              disabled={Boolean(confirmDisabled || confirmBusy)}
               aria-busy={confirmBusy || undefined}
               onClick={onConfirm}
             >

@@ -42,13 +42,13 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   font-weight: 500;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-faint);
-  padding: 4px 8px 2px;
+  padding: var(--sp-1) var(--sp-3) var(--sp-hair);
 }
 
 .model-picker__empty {
-  padding: 16px 8px;
+  padding: var(--sp-5) var(--sp-3);
   font-size: var(--text-xs);
   color: var(--text-faint);
   text-align: center;
@@ -56,8 +56,8 @@
 
 .model-picker .model-picker__row {
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-sm);
   min-height: 32px;
 }
@@ -75,9 +75,9 @@
 .model-picker__other {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 6px 8px;
+  padding: var(--sp-2) var(--sp-3);
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
@@ -145,7 +145,7 @@
   display: grid;
   place-items: center;
   width: 28px;
-  height: 16px;
+  height: var(--ctl-xs);
   margin: 0;
   padding: 0;
   border: none;
@@ -252,7 +252,7 @@ button.effort-card__point:disabled {
 }
 
 :root[data-theme='light'] .effort-card__track {
-  background: #e2e4e8;
+  background: var(--bg-active);
 }
 
 .effort-card__fill {
@@ -379,6 +379,11 @@ button.effort-card__point:disabled {
   .effort-card__meteors {
     display: none;
   }
+
+  .effort-card__fill,
+  .effort-card__thumb {
+    transition: none;
+  }
 }
 
 .effort-card__dot {
@@ -415,7 +420,7 @@ button.effort-card__point:disabled {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--switch-thumb);
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.18), 0 1px 2px rgba(0, 0, 0, 0.08);
   transform: translate(-50%, -50%);
   pointer-events: none;
@@ -429,8 +434,8 @@ button.effort-card__point:disabled {
 }
 
 .effort-card__empty-hint {
-  margin-top: 6px;
-  font-size: var(--text-2xs);
+  margin-top: var(--sp-2);
+  font-size: var(--text-assist);
   color: var(--text-tertiary);
   text-align: center;
 }
@@ -439,7 +444,7 @@ button.effort-card__point:disabled {
 
 .model-chip__sep {
   opacity: 1;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: 1;
   color: var(--text-pure);
   user-select: none;
@@ -467,7 +472,7 @@ button.effort-card__point:disabled {
 /* The model search is the widest field in the popover; give its focus ring a
    softer, roomier corner than the compact project-menu default. */
 .model-picker__search .project-menu__search:focus-within {
-  border-radius: 8px;
+  border-radius: var(--r-sm);
 }
 
 .model-picker__back {
@@ -534,7 +539,7 @@ button.effort-card__point:disabled {
 }
 
 .model-picker__reasoning-hint {
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-faint);
   line-height: 1.5;
   overflow-wrap: anywhere;

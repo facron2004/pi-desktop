@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, ArchiveRestore, ChevronDown, Folder, Loader2, Search, Trash2, X } from 'lucide-react'
 import {
   readCollapsedArchiveGroups,
@@ -44,10 +44,13 @@ const TIME_FILTER_MS: Record<TimeFilter, number> = {
 export function ArchivedSessionsSettings() {
   const settings = useAppStore((state) => state.settings)
   const sessions = useAppStore((state) => state.sessions)
-  const restoreSession = useAppStore((state) => state.restoreSession)
+  const restoreSessionFromStore = useAppStore((state) => state.restoreSession)
   const deleteSession = useAppStore((state) => state.deleteSession)
   const t = useT()
   const now = useNow()
+  const pageRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const pendingFocusRef = useRef<{ file: string; nextFile: string | null } | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsedArchiveGroups())
   const [query, setQuery] = useState('')
   const [time, setTime] = useState<TimeFilter>('all')
@@ -55,11 +58,14 @@ export function ArchivedSessionsSettings() {
   const [pendingDelete, setPendingDelete] = useState<{ file: string; name: string } | null>(null)
   // Same wait as the sidebar: the confirm closes before the runtime has stopped.
   const [deletingFiles, setDeletingFiles] = useState<ReadonlySet<string>>(() => new Set())
+  const [restoringFiles, setRestoringFiles] = useState<ReadonlySet<string>>(() => new Set())
 
   const rows = useMemo(() => {
     const archived = new Set((settings.archivedSessions ?? []).map(archiveSessionKey))
     return sessions.filter((session) => archived.has(archiveSessionKey(session.file)))
   }, [settings.archivedSessions, sessions])
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
 
   const projectName = useCallback(
     (path: string): string | undefined => {
@@ -116,6 +122,88 @@ export function ArchivedSessionsSettings() {
     setQuery('')
     setTime('all')
     setProject('all')
+    requestAnimationFrame(() => searchRef.current?.focus())
+  }
+
+  const findNextVisibleFile = useCallback(
+    (targetFile: string): string | null => {
+      const targetKey = archiveSessionKey(targetFile)
+      const ordered = groups.flatMap((group) => group.sessions)
+      const index = ordered.findIndex((session) => archiveSessionKey(session.file) === targetKey)
+      if (index < 0) return null
+      return ordered[index + 1]?.file ?? ordered[index - 1]?.file ?? null
+    },
+    [groups]
+  )
+
+  const focusArchiveTarget = useCallback((preferredFile: string | null) => {
+    requestAnimationFrame(() => {
+      const root = pageRef.current
+      if (!root) return
+      const nextBtn = preferredFile
+        ? root.querySelector<HTMLButtonElement>(
+            `[data-archived-file="${CSS.escape(preferredFile)}"] .archived-session__restore`
+          )
+        : null
+      if (nextBtn && !nextBtn.disabled) {
+        nextBtn.focus()
+        return
+      }
+      if (searchRef.current) {
+        searchRef.current.focus()
+        return
+      }
+      root.focus()
+    })
+  }, [])
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current
+    if (!pending) return
+    const pendingKey = archiveSessionKey(pending.file)
+    const stillExists = rows.some((session) => archiveSessionKey(session.file) === pendingKey)
+    if (stillExists) {
+      if (deletingFiles.has(pending.file) && document.activeElement === document.body) {
+        focusArchiveTarget(pending.nextFile)
+      }
+      return
+    }
+    pendingFocusRef.current = null
+    focusArchiveTarget(pending.nextFile)
+  }, [rows, deletingFiles, focusArchiveTarget])
+
+  const restoreSession = async (file: string) => {
+    if (restoringFiles.has(file) || deletingFiles.has(file)) return
+    pendingFocusRef.current = { file, nextFile: findNextVisibleFile(file) }
+    setRestoringFiles((current) => {
+      if (current.has(file)) return current
+      const next = new Set(current)
+      next.add(file)
+      return next
+    })
+    try {
+      await restoreSessionFromStore(file)
+    } finally {
+      setRestoringFiles((current) => {
+        if (!current.has(file)) return current
+        const next = new Set(current)
+        next.delete(file)
+        return next
+      })
+      if (pendingFocusRef.current?.file === file) {
+        requestAnimationFrame(() => {
+          if (pendingFocusRef.current?.file !== file) return
+          const stillExists = rowsRef.current.some(
+            (session) => archiveSessionKey(session.file) === archiveSessionKey(file)
+          )
+          if (!stillExists) return
+          pendingFocusRef.current = null
+          if (document.activeElement === document.body) {
+            focusArchiveTarget(file)
+          }
+        })
+      }
+    }
   }
 
   const toggle = (key: string) => {
@@ -130,7 +218,7 @@ export function ArchivedSessionsSettings() {
   const shownCount = groups.reduce((total, group) => total + group.sessions.length, 0)
 
   return (
-    <div className="settings-page archived-page">
+    <div className="settings-page archived-page" ref={pageRef} tabIndex={-1}>
       <header className="settings-page-head">
         <p>{t('Archived conversations leave the sidebar and stay on disk. Restore one to bring it back.')}</p>
       </header>
@@ -146,7 +234,9 @@ export function ArchivedSessionsSettings() {
             <div className="archive-search">
               <Search size={14} aria-hidden="true" />
               <input
+                ref={searchRef}
                 type="search"
+                data-escape-clears=""
                 value={query}
                 placeholder={t('Search archived conversations')}
                 aria-label={t('Search archived conversations')}
@@ -167,7 +257,10 @@ export function ArchivedSessionsSettings() {
                   className="icon-btn archive-search__clear"
                   aria-label={t('Clear search')}
                   title={t('Clear search')}
-                  onClick={() => setQuery('')}
+                  onClick={() => {
+                    setQuery('')
+                    searchRef.current?.focus()
+                  }}
                 >
                   <X size={14} aria-hidden="true" />
                 </button>
@@ -252,8 +345,14 @@ export function ArchivedSessionsSettings() {
                         {group.sessions.map((session) => {
                           const title = session.name || session.preview || t('Untitled session')
                           const deleting = deletingFiles.has(session.file)
+                          const restoring = restoringFiles.has(session.file)
                           return (
-                            <div className="archived-session" key={session.file} aria-busy={deleting || undefined}>
+                            <div
+                              className="archived-session"
+                              key={session.file}
+                              data-archived-file={session.file}
+                              aria-busy={deleting || restoring || undefined}
+                            >
                               <div className="archived-session__main">
                                 <span className="archived-session__title" title={title}>
                                   {title}
@@ -278,17 +377,24 @@ export function ArchivedSessionsSettings() {
                                       className="icon-btn archived-session__delete"
                                       aria-label={t('Delete this conversation')}
                                       title={t('Delete this conversation')}
+                                      disabled={restoring}
                                       onClick={() => setPendingDelete({ file: session.file, name: title })}
                                     >
                                       <Trash2 size={14} aria-hidden="true" />
                                     </button>
                                     <button
                                       type="button"
-                                      className="btn btn--sm"
+                                      className="btn btn--sm archived-session__restore"
+                                      disabled={restoring}
+                                      aria-busy={restoring || undefined}
                                       onClick={() => void restoreSession(session.file)}
                                     >
-                                      <ArchiveRestore size={13} aria-hidden="true" />
-                                      {t('Unarchive')}
+                                      {restoring ? (
+                                        <Loader2 size={13} className="spin" aria-hidden="true" />
+                                      ) : (
+                                        <ArchiveRestore size={13} aria-hidden="true" />
+                                      )}
+                                      {t(restoring ? 'Updating…' : 'Unarchive')}
                                     </button>
                                   </>
                                 )}
@@ -315,6 +421,7 @@ export function ArchivedSessionsSettings() {
           tone="danger"
           onConfirm={() => {
             const target = pendingDelete
+            pendingFocusRef.current = { file: target.file, nextFile: findNextVisibleFile(target.file) }
             setPendingDelete(null)
             setDeletingFiles((current) => {
               if (current.has(target.file)) return current

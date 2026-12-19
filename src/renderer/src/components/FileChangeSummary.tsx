@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, FileDiff, Undo2 } from 'lucide-react'
 import type { TurnUndoEdit, TurnUndoPreview } from '@shared/turn-undo'
@@ -39,9 +39,12 @@ export const FileChangeSummary = memo(function FileChangeSummary({
   const [loadingUndo, setLoadingUndo] = useState(false)
   const [applyingUndo, setApplyingUndo] = useState(false)
   const [hovered, setHovered] = useState<FileChange | null>(null)
+  const [pinned, setPinned] = useState(false)
   const [anchor, setAnchor] = useState<ReturnType<typeof previewAnchor> | null>(null)
+  const previewId = useId()
   const containerRef = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  const previewTriggerRef = useRef<HTMLButtonElement | null>(null)
   const closeTimerRef = useRef<number | null>(null)
   const visibleChanges = expanded ? changes : changes.slice(0, 3)
   const hiddenCount = changes.length - visibleChanges.length
@@ -64,18 +67,32 @@ export const FileChangeSummary = memo(function FileChangeSummary({
   }, [])
 
   const scheduleClose = useCallback(() => {
+    if (pinned) return
     cancelClose()
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null
       setHovered(null)
     }, PREVIEW_CLOSE_DELAY_MS)
+  }, [cancelClose, pinned])
+
+  const closePreview = useCallback((restoreFocus = false) => {
+    cancelClose()
+    setPinned(false)
+    setHovered(null)
+    if (restoreFocus) {
+      const trigger = previewTriggerRef.current
+      previewTriggerRef.current = null
+      requestAnimationFrame(() => trigger?.focus())
+    } else {
+      previewTriggerRef.current = null
+    }
   }, [cancelClose])
 
   useEffect(() => cancelClose, [cancelClose])
 
   const previewUndo = async () => {
     if (!workspace || loadingUndo) return
-    setHovered(null)
+    closePreview(false)
     setLoadingUndo(true)
     const edits: TurnUndoEdit[] = []
     const missing = new Set<string>()
@@ -139,24 +156,30 @@ export const FileChangeSummary = memo(function FileChangeSummary({
     const dismiss = (event: Event) => {
       const target = event.target
       if (target instanceof Node && previewRef.current?.contains(target)) return
-      cancelClose()
-      setHovered(null)
+      closePreview(false)
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (!pinned) return
+      const target = event.target
+      if (target instanceof Node && (previewRef.current?.contains(target) || previewTriggerRef.current?.contains(target))) return
+      closePreview(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
-      cancelClose()
-      setHovered(null)
+      closePreview(pinned)
     }
     window.addEventListener('scroll', dismiss, { capture: true, passive: true })
     window.addEventListener('resize', dismiss)
+    document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown, true)
     return () => {
       window.removeEventListener('scroll', dismiss, { capture: true })
       window.removeEventListener('resize', dismiss)
+      document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [hovered, cancelClose])
+  }, [hovered, pinned, closePreview])
 
   return (
     <div
@@ -210,10 +233,25 @@ export const FileChangeSummary = memo(function FileChangeSummary({
           <FileChangeRow
             key={change.path}
             change={change}
+            previewOpen={hovered?.path === change.path}
+            previewId={hovered?.path === change.path ? previewId : undefined}
             onHover={(next, row) => {
+              if (pinned) return
               cancelClose()
               setHovered(next)
               setAnchor(previewAnchor(row))
+            }}
+            onTogglePreview={(next, row, trigger) => {
+              if (pinned && hovered?.path === next.path) {
+                closePreview(false)
+                return
+              }
+              cancelClose()
+              previewTriggerRef.current = trigger
+              setPinned(true)
+              setHovered(next)
+              setAnchor(previewAnchor(row))
+              requestAnimationFrame(() => previewRef.current?.focus())
             }}
           />
         ))}
@@ -238,8 +276,11 @@ export const FileChangeSummary = memo(function FileChangeSummary({
         ? createPortal(
             <div
               ref={previewRef}
+              id={previewId}
               className="file-change__preview"
-              role="tooltip"
+              role="region"
+              aria-label={`${t('Diff preview')}: ${hovered.path}`}
+              tabIndex={-1}
               style={{
                 left: anchor.left,
                 ...(anchor.top !== undefined ? { top: anchor.top } : { bottom: anchor.bottom }),
@@ -256,7 +297,7 @@ export const FileChangeSummary = memo(function FileChangeSummary({
                 scheduleClose()
               }}
             >
-              <FileChangePreview key={hovered.path} change={hovered} />
+              <FileChangePreview key={hovered.path} change={hovered} onClose={() => closePreview(true)} />
             </div>,
             // A turn carries `content-visibility: auto`, which makes it the
             // containing block for fixed descendants: inside the turn the

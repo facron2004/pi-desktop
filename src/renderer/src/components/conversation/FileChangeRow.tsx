@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Eye, X } from 'lucide-react'
 import { relativePath, resolveAgainst } from '../../lib/path'
 import type { InspectorRequest } from '@shared/types'
 import type { FileChange } from '../../lib/changes'
@@ -83,18 +83,27 @@ function pushRow(row: DiffRow, out: PreviewLine[]) {
  */
 export function FileChangeRow({
   change,
-  onHover
+  previewOpen,
+  previewId,
+  onHover,
+  onTogglePreview
 }: {
   change: FileChange
+  previewOpen?: boolean
+  previewId?: string
   onHover: (change: FileChange, row: HTMLDivElement) => void
+  onTogglePreview?: (change: FileChange, row: HTMLDivElement, trigger: HTMLButtonElement) => void
 }) {
+  const t = useT()
   const workspace = useAppStore((state) => state.workspace?.path)
+  const rowRef = useRef<HTMLDivElement>(null)
   const cancelPendingPreview = useRef<(() => void) | null>(null)
   const shownPath = useMemo(
     () => relativePath(workspace ?? '', change.path).replace(/\\/g, '/'),
     [workspace, change.path]
   )
   const stats = useMemo(() => changeStats(change), [change])
+  const hasPreview = useMemo(() => previewRows(change).length > 0, [change])
 
   useEffect(() => () => cancelPendingPreview.current?.(), [])
 
@@ -127,6 +136,7 @@ export function FileChangeRow({
 
   return (
     <div
+      ref={rowRef}
       className="file-change"
       data-kind={change.kind}
       onMouseEnter={(event) => schedulePreview(event.currentTarget)}
@@ -138,6 +148,22 @@ export function FileChangeRow({
             {shownPath}
           </span>
         </button>
+        {hasPreview && onTogglePreview ? (
+          <button
+            type="button"
+            className="file-change__preview-toggle"
+            aria-expanded={Boolean(previewOpen)}
+            aria-controls={previewOpen ? previewId : undefined}
+            aria-label={previewOpen ? t('Hide diff preview') : t('Preview diff')}
+            title={previewOpen ? t('Hide diff preview') : t('Preview diff')}
+            onClick={(event) => {
+              cancelPendingPreview.current?.()
+              if (rowRef.current) onTogglePreview(change, rowRef.current, event.currentTarget)
+            }}
+          >
+            <Eye size={13} aria-hidden="true" />
+          </button>
+        ) : null}
         {stats.added > 0 || stats.removed > 0 ? (
           <span className="file-change__stats">
             {stats.added > 0 ? <span className="file-changes__add">+{stats.added}</span> : null}
@@ -150,7 +176,7 @@ export function FileChangeRow({
 }
 
 /** One preview for the whole list. Swapping files replaces its contents. */
-export function FileChangePreview({ change }: { change: FileChange }) {
+export function FileChangePreview({ change, onClose }: { change: FileChange; onClose?: () => void }) {
   const t = useT()
   const [page, setPage] = useState(0)
   const workspace = useAppStore((state) => state.workspace?.path)
@@ -182,6 +208,17 @@ export function FileChangePreview({ change }: { change: FileChange }) {
           {stats.added > 0 ? <span className="file-changes__add">+{stats.added}</span> : null}
           {stats.removed > 0 ? <span className="file-changes__del">-{stats.removed}</span> : null}
         </span>
+        {onClose ? (
+          <button
+            type="button"
+            className="icon-btn file-change__preview-close"
+            aria-label={t('Close')}
+            title={t('Close')}
+            onClick={onClose}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
       <div key={`${change.path}:${currentPage}`} className="file-change__preview-code" onWheel={(event) => event.stopPropagation()}>
         {visibleRows.map((line, index) => (

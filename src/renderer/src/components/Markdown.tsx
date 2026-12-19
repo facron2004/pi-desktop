@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, isValidElement, memo, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, isValidElement, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -431,9 +431,84 @@ function MarkdownImage({ src, alt, title }: { src: string; alt?: string; title?:
   return <ImageButton src={resolved ?? src} alt={alt} title={title} />
 }
 
+function countTextMatches(text: string, query: string): number {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return 0
+  const haystack = text.toLowerCase()
+  let count = 0
+  let from = 0
+  while (from <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, from)
+    if (idx < 0) break
+    count++
+    from = idx + needle.length
+    if (count >= 999) break
+  }
+  return count
+}
+
+function highlightDomMatches(root: HTMLElement, query: string): void {
+  const existing = root.querySelectorAll('mark[data-code-search]')
+  for (const mark of existing) {
+    mark.replaceWith(document.createTextNode(mark.textContent ?? ''))
+  }
+  if (existing.length > 0) root.normalize()
+  const needle = query.trim().toLowerCase()
+  if (!needle) return
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const segments: { node: Text; start: number; end: number }[] = []
+  let offset = 0
+  let node: Node | null
+  while ((node = walker.nextNode())) {
+    const textNode = node as Text
+    const len = textNode.nodeValue?.length ?? 0
+    if (len === 0) continue
+    segments.push({ node: textNode, start: offset, end: offset + len })
+    offset += len
+  }
+  if (segments.length === 0) return
+
+  const fullText = segments.map((seg) => seg.node.nodeValue ?? '').join('').toLowerCase()
+  const ranges: [number, number][] = []
+  let from = 0
+  while (from <= fullText.length - needle.length) {
+    const idx = fullText.indexOf(needle, from)
+    if (idx < 0) break
+    ranges.push([idx, idx + needle.length])
+    from = idx + needle.length
+    if (ranges.length >= 500) break
+  }
+  if (ranges.length === 0) return
+
+  // Slice nodes from back to front so splitting never shifts earlier offsets.
+  for (let s = segments.length - 1; s >= 0; s--) {
+    const seg = segments[s]
+    const nodeSlices: [number, number][] = []
+    for (const [mStart, mEnd] of ranges) {
+      if (mEnd <= seg.start || mStart >= seg.end) continue
+      nodeSlices.push([Math.max(0, mStart - seg.start), Math.min(seg.end - seg.start, mEnd - seg.start)])
+    }
+    for (let k = nodeSlices.length - 1; k >= 0; k--) {
+      const [localStart, localEnd] = nodeSlices[k]
+      const target = localStart > 0 ? seg.node.splitText(localStart) : seg.node
+      if (localEnd - localStart < target.length) {
+        target.splitText(localEnd - localStart)
+      }
+      const mark = document.createElement('mark')
+      mark.dataset.codeSearch = 'true'
+      target.parentNode?.insertBefore(mark, target)
+      mark.appendChild(target)
+    }
+  }
+}
+
 const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
   const isStreaming = useContext(StreamingContext)
   const isLiveAnswer = useContext(LiveAnswerContext)
+  const searchQuery = useSearchQuery()
+  const showToast = useAppStore((state) => state.showToast)
+  const shikiHostRef = useRef<HTMLDivElement>(null)
   const [rendered, setRendered] = useState<{
     code: string
     language: string
@@ -497,13 +572,24 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
       ? rendered.html
       : null)
 
+  useLayoutEffect(() => {
+    const host = shikiHostRef.current
+    if (!host || !html || (preview && canPreview)) return
+    highlightDomMatches(host, searchQuery)
+  }, [html, searchQuery, preview, canPreview])
+
+  const matchCount = useMemo(
+    () => (fold && !expanded && searchQuery.trim() ? countTextMatches(code, searchQuery) : 0),
+    [fold, expanded, code, searchQuery]
+  )
+
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(code)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
     } catch {
-      /* clipboard may be unavailable */
+      showToast(t('The clipboard is not available'), 'error')
     }
   }
 
@@ -522,6 +608,7 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
         <span className="code-block__tools">
           {canPreview ? (
             <button
+              type="button"
               className="code-block__tool"
               data-active={preview ? 'true' : undefined}
               onClick={() => setPreview((value) => !value)}
@@ -532,6 +619,7 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
             </button>
           ) : null}
           <button
+            type="button"
             className="code-block__tool"
             onClick={() => void copy()}
             title={copied ? t('Copied') : t('Copy code')}
@@ -551,10 +639,12 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
           />
         </div>
       ) : html ? (
-        <div className="shiki-host" dangerouslySetInnerHTML={{ __html: html }} />
+        <div ref={shikiHostRef} className="shiki-host" dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
         <pre>
-          <code>{code}</code>
+          <code>
+            <Highlight query={searchQuery}>{code}</Highlight>
+          </code>
         </pre>
       )}
       {fold ? (
@@ -564,9 +654,16 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
         >
-          {expanded
-            ? t('Show less')
-            : t('Show all {count} lines').replace('{count}', String(lineCount))}
+          <span>
+            {expanded
+              ? t('Show less')
+              : t('Show all {count} lines').replace('{count}', String(lineCount))}
+          </span>
+          {matchCount > 0 ? (
+            <span className="code-block__match-cue">
+              {t(matchCount === 1 ? '1 match' : '{count} matches').replace('{count}', String(matchCount))}
+            </span>
+          ) : null}
         </button>
       ) : null}
     </div>

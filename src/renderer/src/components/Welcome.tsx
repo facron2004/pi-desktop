@@ -104,21 +104,6 @@ export function Welcome({ children }: { children?: ReactNode }) {
           <div
             className="welcome__onboarding"
             role="status"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 'var(--sp-3)',
-              width: '100%',
-              maxWidth: 'var(--composer-max, 768px)',
-              padding: 'var(--sp-2) var(--sp-4)',
-              marginBottom: 'var(--sp-3)',
-              borderRadius: 'var(--r-md)',
-              border: '1px solid var(--border-subtle)',
-              background: 'var(--surface-raised)',
-              color: 'var(--text-secondary)',
-              fontSize: 'var(--text-xs)'
-            }}
           >
             <span>{t('Set up a model provider in Settings to start chatting.')}</span>
             <button

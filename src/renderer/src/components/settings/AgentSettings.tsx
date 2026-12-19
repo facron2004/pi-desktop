@@ -119,35 +119,46 @@ export function AgentSettings() {
   // overwrite each other.
   const [savingKey, setSavingKey] = useState<string | null>(null)
   const choiceLocked = savingPermission !== null || savingKey !== null
+  const [imageDirBusy, setImageDirBusy] = useState<'save' | 'reset' | null>(null)
   // The output folder is a text field, so it commits on blur or Enter; the
   // main process refuses a path that would leave the project.
   const [imageOutputDirDraft, setImageOutputDirDraft] = useState(
     settings.imageOutputDir ?? DEFAULT_IMAGE_OUTPUT_DIR
   )
   const pendingImageOutputDir = useRef<string | undefined | null>(null)
+  const cancelImageOutputDirRef = useRef(false)
 
   useEffect(() => {
     setImageOutputDirDraft(settings.imageOutputDir ?? DEFAULT_IMAGE_OUTPUT_DIR)
   }, [settings.imageOutputDir])
 
-  const saveImageOutputDir = async (next: string | undefined) => {
+  const saveImageOutputDir = async (next: string | undefined, reason: 'save' | 'reset' = 'save') => {
+    setImageDirBusy(reason)
     try {
       await updateSettings({ imageOutputDir: next })
       showToast(t('Settings saved'))
+      return true
     } catch (error) {
       showToast(t(errorText(error)), 'error')
+      return false
+    } finally {
+      setImageDirBusy((current) => (current === reason ? null : current))
     }
   }
 
   const commitImageOutputDir = () => {
+    if (imageDirBusy !== null) return
     const next = imageOutputDirDraft.trim() || undefined
     const saved = settings.imageOutputDir?.trim() || undefined
     if (next === saved || next === pendingImageOutputDir.current) return
     pendingImageOutputDir.current = next
-    void saveImageOutputDir(next).finally(() => {
+    void saveImageOutputDir(next, 'save').finally(() => {
       pendingImageOutputDir.current = null
     })
   }
+
+  const isImageOutputDirDefault =
+    !settings.imageOutputDir?.trim() && imageOutputDirDraft.trim() === DEFAULT_IMAGE_OUTPUT_DIR
 
   // A provider saved in the Model page is not in this store until the catalog is
   // re-read, and this page has to work with no Pi process to tell it otherwise.
@@ -434,9 +445,20 @@ export function AgentSettings() {
               value={imageOutputDirDraft}
               placeholder={DEFAULT_IMAGE_OUTPUT_DIR}
               aria-label={t('Image output folder')}
+              aria-busy={imageDirBusy !== null || undefined}
+              disabled={imageDirBusy !== null}
               spellCheck={false}
+              onFocus={() => {
+                cancelImageOutputDirRef.current = false
+              }}
               onChange={(event) => setImageOutputDirDraft(event.target.value)}
-              onBlur={commitImageOutputDir}
+              onBlur={() => {
+                if (cancelImageOutputDirRef.current) {
+                  cancelImageOutputDirRef.current = false
+                  return
+                }
+                commitImageOutputDir()
+              }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return
                 if (event.key === 'Enter') {
@@ -447,6 +469,7 @@ export function AgentSettings() {
                 if (event.key === 'Escape') {
                   event.preventDefault()
                   event.stopPropagation()
+                  cancelImageOutputDirRef.current = true
                   setImageOutputDirDraft(settings.imageOutputDir ?? DEFAULT_IMAGE_OUTPUT_DIR)
                   event.currentTarget.blur()
                 }
@@ -455,13 +478,21 @@ export function AgentSettings() {
             <button
               type="button"
               className="btn btn--sm"
+              disabled={imageDirBusy !== null || isImageOutputDirDefault}
+              aria-busy={imageDirBusy === 'reset' || undefined}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
+                if (imageDirBusy !== null || isImageOutputDirDefault) return
+                const previousDraft = imageOutputDirDraft
                 setImageOutputDirDraft(DEFAULT_IMAGE_OUTPUT_DIR)
-                if (settings.imageOutputDir) void saveImageOutputDir(undefined)
+                if (settings.imageOutputDir) {
+                  void saveImageOutputDir(undefined, 'reset').then((ok) => {
+                    if (!ok) setImageOutputDirDraft(previousDraft)
+                  })
+                }
               }}
             >
-              {t('Reset')}
+              {t(imageDirBusy === 'reset' ? 'Resetting…' : 'Reset')}
             </button>
           </div>
         </SettingsItemRow>

@@ -2963,8 +2963,29 @@ const SessionRow = memo(function SessionRow({
 }: SessionRowProps) {
   const t = useT()
   const mainRef = useRef<HTMLButtonElement>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const restoreFocusRef = useRef(false)
+  const wasRenamingRef = useRef(renaming)
+  const wasBusyRef = useRef(renamingBusy)
   const moreButtonRef = useRef<HTMLButtonElement>(null)
   const tip = useHoverTip<SidebarTipRow[]>()
+
+  useEffect(() => {
+    const endedRename = wasRenamingRef.current && !renaming
+    const failedRename = wasBusyRef.current && !renamingBusy && renaming
+    wasRenamingRef.current = renaming
+    wasBusyRef.current = renamingBusy
+
+    if (endedRename && restoreFocusRef.current) {
+      restoreFocusRef.current = false
+      mainRef.current?.focus()
+      return
+    }
+    if (failedRename && restoreFocusRef.current) {
+      restoreFocusRef.current = false
+      renameInputRef.current?.focus()
+    }
+  }, [renaming, renamingBusy])
   const focusMenuItem = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return
     requestAnimationFrame(() => {
@@ -3028,6 +3049,7 @@ const SessionRow = memo(function SessionRow({
       ) : null}
       {renaming ? (
         <input
+          ref={renameInputRef}
           className="session-item__input"
           value={draft}
           aria-label={t(renamingBusy ? 'Renaming…' : 'Rename conversation')}
@@ -3035,19 +3057,22 @@ const SessionRow = memo(function SessionRow({
           readOnly={renamingBusy}
           autoFocus
           onChange={(event) => onRenameDraft(event.target.value)}
-          onBlur={() => onCommitRename(session.file)}
+          onBlur={() => {
+            restoreFocusRef.current = false
+            onCommitRename(session.file)
+          }}
           onKeyDown={(event) => {
             if (renamingBusy) return
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
             if (event.key === 'Enter') {
               event.preventDefault()
+              restoreFocusRef.current = true
               onCommitRename(session.file)
-              requestAnimationFrame(() => mainRef.current?.focus())
             }
             if (event.key === 'Escape') {
               event.preventDefault()
+              restoreFocusRef.current = true
               onCancelRename()
-              requestAnimationFrame(() => mainRef.current?.focus())
             }
           }}
         />

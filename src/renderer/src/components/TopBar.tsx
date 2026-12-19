@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent } from 'react'
 import type { ModelInfo } from '@shared/types'
 import { isSideSessionKey } from '@shared/side-chat'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search, X } from 'lucide-react'
@@ -76,6 +76,22 @@ function acceptsImages(model: ModelInfo): boolean {
   return Array.isArray(model.input) && model.input.includes('image')
 }
 
+function modelTipPayload(model: ModelInfo, t: (text: string) => string) {
+  const modelContext = formatContextWindow(model.contextWindow)
+  const price = modelPrice(model, t)
+  const images = acceptsImages(model)
+  return {
+    title: model.name || model.id,
+    rows: [
+      { label: t('Provider'), value: model.provider },
+      modelContext ? { label: t('Context'), value: `${modelContext} ${t('ctx')}` } : null,
+      price ? { label: t('Price'), value: price.text } : null,
+      model.reasoning ? { label: t('Reasoning'), value: t('Supported') } : null,
+      images ? { label: t('Image input'), value: t('Supported') } : null
+    ].filter((row): row is SidebarTipRow => row !== null)
+  }
+}
+
 /** The model and its reasoning effort share one composer control. */
 export const ModelPicker = memo(function ModelPicker({
   sessionKey,
@@ -86,6 +102,8 @@ export const ModelPicker = memo(function ModelPicker({
 } = {}) {
   const pickerA11yId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const modelListId = `${pickerA11yId}-model-list`
+  const recentListId = `${pickerA11yId}-recent-list`
+  const keyboardTipRef = useRef(false)
   const slice = useSessionMetaSlice(sessionKey)
   const isSide = Boolean(sessionKey && isSideSessionKey(sessionKey))
   const mainModels = useAppStore((state) => state.models)
@@ -110,6 +128,7 @@ export const ModelPicker = memo(function ModelPicker({
   // title-tip is suppressed inside an open popover, so a native title cannot
   // carry them — a card owned by this picker is the only place they show.
   const modelTip = useHoverTip<{ title: string; rows: SidebarTipRow[] }>()
+  const enterModelTip = modelTip.enter
   const setModel = useAppStore((state) => state.setModel)
   const starting = slice.status.phase === 'starting' && !slice.cwdWait
   const models = useMemo(
@@ -336,6 +355,7 @@ export const ModelPicker = memo(function ModelPicker({
 
   const safeHighlighted =
     displayModels.length === 0 ? -1 : Math.min(highlighted, displayModels.length - 1)
+  const highlightedModel = safeHighlighted >= 0 ? displayModels[safeHighlighted] : undefined
 
   useEffect(() => {
     if (!showModels) return
@@ -346,7 +366,14 @@ export const ModelPicker = memo(function ModelPicker({
     const rowRect = row.getBoundingClientRect()
     if (rowRect.top < listRect.top) list.scrollTop += rowRect.top - listRect.top
     else if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom
-  }, [safeHighlighted, showModels, displayModels.length])
+    if (keyboardTipRef.current && highlightedModel) {
+      keyboardTipRef.current = false
+      enterModelTip(modelTipPayload(highlightedModel, t))({
+        type: 'focus',
+        currentTarget: row
+      } as unknown as ReactFocusEvent<HTMLElement>)
+    }
+  }, [safeHighlighted, showModels, displayModels.length, highlightedModel, enterModelTip, t])
 
   const pickModel = async (model: ModelInfo, close: () => void): Promise<void> => {
     modelTip.dismiss()
@@ -370,27 +397,15 @@ export const ModelPicker = memo(function ModelPicker({
   }
 
   const renderModelRow = (model: ModelInfo, close: () => void) => {
-    const modelContext = formatContextWindow(model.contextWindow)
-    const price = modelPrice(model, t)
-    const images = acceptsImages(model)
     const selected = currentModel?.id === model.id && currentModel.provider === model.provider
     const key = modelRecencyKey(model)
     const modelIndex = displayIndexByKey.get(key) ?? 0
-    const tipPayload = {
-      title: model.name || model.id,
-      rows: [
-        { label: t('Provider'), value: model.provider },
-        modelContext ? { label: t('Context'), value: `${modelContext} ${t('ctx')}` } : null,
-        price ? { label: t('Price'), value: price.text } : null,
-        model.reasoning ? { label: t('Reasoning'), value: t('Supported') } : null,
-        images ? { label: t('Image input'), value: t('Supported') } : null
-      ].filter((row): row is SidebarTipRow => row !== null)
-    }
-    const enter = modelTip.enter(tipPayload)
+    const enter = modelTip.enter(modelTipPayload(model, t))
 
     return (
       <button
         key={key}
+        type="button"
         id={`${modelListId}-option-${modelIndex}`}
         role="option"
         className="popover__item model-picker__row"
@@ -445,6 +460,7 @@ export const ModelPicker = memo(function ModelPicker({
       focusPanel
       renderTrigger={({ open, toggle }) => (
         <button
+          type="button"
           className="model-chip"
           data-active={open}
           aria-expanded={open}
@@ -519,8 +535,12 @@ export const ModelPicker = memo(function ModelPicker({
                     role="combobox"
                     aria-autocomplete="list"
                     aria-haspopup="listbox"
-                    aria-expanded={showModels}
-                    aria-controls={modelListId}
+                    aria-expanded={showModels && displayModels.length > 0}
+                    aria-controls={
+                      [showRecents ? recentListId : null, modelGroups.length > 0 ? modelListId : null]
+                        .filter(Boolean)
+                        .join(' ') || undefined
+                    }
                     aria-activedescendant={
                       safeHighlighted >= 0 && displayModels[safeHighlighted]
                         ? `${modelListId}-option-${safeHighlighted}`
@@ -535,6 +555,7 @@ export const ModelPicker = memo(function ModelPicker({
                       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                         event.preventDefault()
                         if (displayModels.length === 0) return
+                        keyboardTipRef.current = true
                         const direction = event.key === 'ArrowDown' ? 1 : -1
                         setHighlighted((index) => {
                           const base = Math.min(index, displayModels.length - 1)
@@ -545,6 +566,7 @@ export const ModelPicker = memo(function ModelPicker({
                       if (event.key === 'Home' || event.key === 'End') {
                         if (displayModels.length === 0) return
                         event.preventDefault()
+                        keyboardTipRef.current = true
                         setHighlighted(event.key === 'Home' ? 0 : displayModels.length - 1)
                         return
                       }
@@ -562,6 +584,7 @@ export const ModelPicker = memo(function ModelPicker({
                       onClick={() => {
                         setModelQuery('')
                         setHighlighted(0)
+                        modelTip.dismiss()
                         searchInputRef.current?.focus()
                       }}
                       aria-label={t('Clear')}
@@ -576,13 +599,10 @@ export const ModelPicker = memo(function ModelPicker({
 
               <div
                 className="model-picker__list"
-                id={modelListId}
-                role="listbox"
-                aria-label={t('Models')}
                 ref={attachList}
               >
                 {displayModels.length === 0 ? (
-                  <div className="model-picker__empty">
+                  <div className="model-picker__empty" role="status">
                     {models.length === 0 && !modelQuery.trim() ? (
                       <>
                         <div>{t('No models configured yet')}</div>
@@ -608,8 +628,8 @@ export const ModelPicker = memo(function ModelPicker({
                   </div>
                 ) : null}
                 {showRecents ? (
-                  <div className="model-picker__group" role="group" aria-label={t('Recent models')}>
-                    <div className="popover__label model-picker__group-label" title={t('Recent models')}>
+                  <div className="model-picker__group" id={recentListId} role="listbox" aria-label={t('Recent models')}>
+                    <div className="popover__label model-picker__group-label" aria-hidden="true" title={t('Recent models')}>
                       {t('Recent models')}
                     </div>
                     {recentModels.map((model) => renderModelRow(model, close))}
@@ -626,14 +646,18 @@ export const ModelPicker = memo(function ModelPicker({
                     <span>{t('Other models')}</span>
                   </button>
                 ) : null}
-                {modelGroups.map(([provider, group]) => (
-                  <div className="model-picker__group" key={provider} role="group" aria-label={provider}>
-                    <div className="popover__label model-picker__group-label" title={provider}>
-                      {provider}
-                    </div>
-                    {group.map((model) => renderModelRow(model, close))}
+                {modelGroups.length > 0 ? (
+                  <div id={modelListId} role="listbox" aria-label={t('Models')}>
+                    {modelGroups.map(([provider, group]) => (
+                      <div className="model-picker__group" key={provider} role="group" aria-label={provider}>
+                        <div className="popover__label model-picker__group-label" aria-hidden="true" title={provider}>
+                          {provider}
+                        </div>
+                        {group.map((model) => renderModelRow(model, close))}
+                      </div>
+                    ))}
                   </div>
-                ))}
+                ) : null}
               </div>
               {modelTip.tip ? (
                 <SidebarTip

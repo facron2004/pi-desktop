@@ -14,7 +14,7 @@ import { errorText } from '../../lib/ipc-error'
 import { useT } from '../../lib/i18n'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { Switch } from '../Switch'
-import { PageIntro, SettingsGroup } from './SettingsShared'
+import { PageIntro, SettingsGroup, SettingsSelect, type SettingsSelectOption } from './SettingsShared'
 import '../../styles/hooks-settings.css'
 
 /**
@@ -35,6 +35,7 @@ const EVENT_LABELS: Record<HookEvent, string> = {
 
 const DEFAULT_EVENT: HookEvent = 'agent_settled'
 const DEFAULT_TIMEOUT_SECONDS = HOOK_TIMEOUT_DEFAULT_MS / 1000
+const HOOK_EVENT_OPTIONS: ReadonlyArray<HookEvent> = HOOK_EVENTS
 
 interface HookDraft {
   id?: string
@@ -64,6 +65,10 @@ export function HooksSettings() {
   const [removeTarget, setRemoveTarget] = useState<HookRule | null>(null)
   const requestSeq = useRef(0)
   const alive = useRef(true)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const formRef = useRef<HTMLDivElement>(null)
+  const lastOpenerRef = useRef<HTMLElement | null>(null)
+  const [draftSeq, setDraftSeq] = useState(0)
 
   const load = useCallback(async () => {
     const seq = ++requestSeq.current
@@ -120,6 +125,8 @@ export function HooksSettings() {
   )
 
   const openNew = () => {
+    lastOpenerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
     setDraft({
       event: DEFAULT_EVENT,
       tool: '',
@@ -129,9 +136,12 @@ export function HooksSettings() {
     })
     setFormError('')
     setSaveError('')
+    setDraftSeq((seq) => seq + 1)
   }
 
   const openEdit = (rule: HookRule) => {
+    lastOpenerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
     setDraft({
       id: rule.id,
       event: rule.event,
@@ -142,7 +152,40 @@ export function HooksSettings() {
     })
     setFormError('')
     setSaveError('')
+    setDraftSeq((seq) => seq + 1)
   }
+
+  useEffect(() => {
+    if (!draftSeq) return
+    requestAnimationFrame(() => {
+      const form = formRef.current
+      if (!form) return
+      form.scrollIntoView({ block: 'nearest' })
+      const firstControl = form.querySelector<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled])'
+      )
+      firstControl?.focus()
+    })
+  }, [draftSeq])
+
+  const cancelDraft = useCallback(() => {
+    if (saving) return
+    setDraft(null)
+    setFormError('')
+    const opener = lastOpenerRef.current
+    requestAnimationFrame(() => {
+      if (opener?.isConnected && !(opener instanceof HTMLButtonElement && opener.disabled)) {
+        opener.focus()
+        return
+      }
+      const addBtn = pageRef.current?.querySelector<HTMLButtonElement>('[data-hook-add="true"]')
+      if (addBtn && !addBtn.disabled) {
+        addBtn.focus()
+        return
+      }
+      pageRef.current?.focus()
+    })
+  }, [saving])
 
   const saveDraft = async () => {
     if (!draft) return
@@ -168,8 +211,25 @@ export function HooksSettings() {
       ? hooks.map((candidate) => (candidate.id === draft.id ? rule : candidate))
       : [...hooks, rule]
     if (await persist(next)) {
+      const savedId = rule.id
       setDraft(null)
       setFormError('')
+      requestAnimationFrame(() => {
+        const root = pageRef.current
+        const rowEdit = root?.querySelector<HTMLButtonElement>(
+          `[data-hook-id="${CSS.escape(savedId)}"] .hooks-settings__edit`
+        )
+        if (rowEdit && !rowEdit.disabled) {
+          rowEdit.focus()
+          return
+        }
+        const addBtn = root?.querySelector<HTMLButtonElement>('[data-hook-add="true"]')
+        if (addBtn && !addBtn.disabled) {
+          addBtn.focus()
+          return
+        }
+        root?.focus()
+      })
     }
   }
 
@@ -193,10 +253,32 @@ export function HooksSettings() {
   const confirmRemove = async () => {
     const target = removeTarget
     if (!target || saving) return
+    const index = hooks.findIndex((candidate) => candidate.id === target.id)
+    const nextHookId = hooks[index + 1]?.id ?? hooks[index - 1]?.id ?? null
     // The question stays up until the file write finishes. Closing it first
     // left the list disabled with nothing saying why.
-    await persist(hooks.filter((candidate) => candidate.id !== target.id))
+    const ok = await persist(hooks.filter((candidate) => candidate.id !== target.id))
     setRemoveTarget(null)
+    if (ok) {
+      requestAnimationFrame(() => {
+        const root = pageRef.current
+        const nextDelete = nextHookId
+          ? root?.querySelector<HTMLButtonElement>(
+              `[data-hook-id="${CSS.escape(nextHookId)}"] .hooks-settings__delete`
+            )
+          : null
+        if (nextDelete && !nextDelete.disabled) {
+          nextDelete.focus()
+          return
+        }
+        const addBtn = root?.querySelector<HTMLButtonElement>('[data-hook-add="true"]')
+        if (addBtn && !addBtn.disabled) {
+          addBtn.focus()
+          return
+        }
+        root?.focus()
+      })
+    }
   }
 
   const resetFile = () => {
@@ -205,12 +287,17 @@ export function HooksSettings() {
     void persist([]).finally(() => setResetting(false))
   }
 
+  const eventOptions: SettingsSelectOption[] = HOOK_EVENT_OPTIONS.map((event) => ({
+    value: event,
+    label: t(EVENT_LABELS[event])
+  }))
+
   // The empty state owns the call to action; a second Add button in the group
   // head beside it would be the same door twice.
   const showHeaderAdd = loading || Boolean(loadError) || hooks.length > 0
 
   return (
-    <div className="settings-page settings-page--wide hooks-settings">
+    <div className="settings-page settings-page--wide hooks-settings" ref={pageRef} tabIndex={-1}>
       <PageIntro
         description={t(
           'Run a command when a Pi event fires. Hooks run with your user permissions, so only add commands you trust.'
@@ -224,6 +311,7 @@ export function HooksSettings() {
             <button
               type="button"
               className="btn btn--sm btn--primary"
+              data-hook-add="true"
               onClick={openNew}
               disabled={loading || saving || hooks.length >= MAX_HOOKS}
             >
@@ -270,6 +358,7 @@ export function HooksSettings() {
             <button
               type="button"
               className="btn btn--sm btn--primary"
+              data-hook-add="true"
               onClick={openNew}
               disabled={saving}
             >
@@ -281,7 +370,7 @@ export function HooksSettings() {
 
         {!loading
           ? hooks.map((rule) => (
-              <div className="settings-item-row hooks-settings__row" key={rule.id}>
+              <div className="settings-item-row hooks-settings__row" key={rule.id} data-hook-id={rule.id}>
                 <div className="settings-item-row__info">
                   <span className="settings-item-row__title">
                     <Webhook size={13} aria-hidden="true" />
@@ -305,7 +394,7 @@ export function HooksSettings() {
                   />
                   <button
                     type="button"
-                    className="icon-btn"
+                    className="icon-btn hooks-settings__edit"
                     aria-label={t('Edit hook')}
                     title={t('Edit hook')}
                     disabled={saving}
@@ -337,15 +426,28 @@ export function HooksSettings() {
 
       {draft ? (
         <SettingsGroup title={draft.id ? t('Edit hook') : t('New hook')}>
-          <div className="hooks-form">
-            <label className="hooks-form__field">
+          <div
+            className="hooks-form"
+            ref={formRef}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.key !== 'Escape' || saving) return
+              if (event.currentTarget.querySelector('[aria-expanded="true"]')) return
+              event.preventDefault()
+              event.stopPropagation()
+              cancelDraft()
+            }}
+          >
+            <div className="hooks-form__field">
               <span>{t('Event')}</span>
-              <select
-                className="input settings-select"
+              <SettingsSelect
+                label={t('Event')}
                 value={draft.event}
+                options={eventOptions}
+                className="hooks-form__select"
+                menuWidth={260}
                 disabled={saving}
-                onChange={(event) => {
-                  const next = event.target.value as HookEvent
+                onChange={(value) => {
+                  const next = value as HookEvent
                   setDraft((current) =>
                     current
                       ? {
@@ -356,14 +458,8 @@ export function HooksSettings() {
                       : current
                   )
                 }}
-              >
-                {HOOK_EVENTS.map((event) => (
-                  <option key={event} value={event}>
-                    {t(EVENT_LABELS[event])}
-                  </option>
-                ))}
-              </select>
-            </label>
+              />
+            </div>
 
             <label className="hooks-form__field">
               <span>{t('Tool (optional)')}</span>
@@ -428,10 +524,7 @@ export function HooksSettings() {
                 type="button"
                 className="btn"
                 disabled={saving}
-                onClick={() => {
-                  setDraft(null)
-                  setFormError('')
-                }}
+                onClick={cancelDraft}
               >
                 {t('Cancel')}
               </button>
@@ -449,6 +542,7 @@ export function HooksSettings() {
           body={t('This removes the hook from hooks.json. It cannot be undone.')}
           confirmLabel={saving ? 'Removing…' : 'Remove'}
           confirmBusy={saving}
+          confirmDisabled={saving}
           tone="danger"
           onConfirm={() => void confirmRemove()}
           onCancel={() => {

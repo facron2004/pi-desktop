@@ -84,7 +84,7 @@ export function EffortSlider({
       ? resolveThinkingLevel(levels, liveLevel, fallbackLevel)
       : undefined
   const setThinkingLevel = useAppStore((state) => state.setThinkingLevel)
-  const ready = slice.status.phase === 'ready' || isSide
+  const ready = slice.status.phase === 'ready' || isSide || availableLevels.length > 0
   const t = useT()
 
   const trackRef = useRef<HTMLDivElement>(null)
@@ -297,7 +297,7 @@ export function EffortSlider({
       <div className="effort-card">
         <div className="effort-card__header">
           <div className="effort-card__title" data-off={coldOff ? 'true' : undefined}>
-            {coldTitle}
+            {levelsLoading ? coldTitle : t('Unavailable')}
           </div>
           <button
             type="button"

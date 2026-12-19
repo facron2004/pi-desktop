@@ -187,7 +187,7 @@ export const UsageBar = memo(function UsageBar({
   const countLabel =
     t('turns') === '轮'
       ? `${metrics.turnCount}轮 ${metrics.stepCount}步`
-      : `${metrics.turnCount} ${metrics.turnCount === 1 ? t('turn') : t('turns')} · ${metrics.stepCount} ${t('steps')}`
+      : `${metrics.turnCount} ${metrics.turnCount === 1 ? t('turn') : t('turns')} · ${metrics.stepCount} ${metrics.stepCount === 1 ? t('step') : t('steps')}`
 
   return (
     <div className="usage-bar" role="group" aria-label={t('Usage')}>
@@ -206,12 +206,12 @@ export const UsageBar = memo(function UsageBar({
             title={t('Session statistics')}
             onClick={toggle}
           >
-            <span className="usage-bar__item" title={t('Session statistics')}>
+            <span className="usage-bar__item">
               <Activity className="usage-bar__icon" size={12} aria-hidden="true" />
               {countLabel}
             </span>
             <span className="usage-bar__dot" aria-hidden="true">·</span>
-            <span className="usage-bar__item" title={t('Output tokens per second')}>
+            <span className="usage-bar__item">
               <Zap className="usage-bar__icon" size={12} aria-hidden="true" />
               {metrics.tps !== null ? (
                 <>
@@ -246,13 +246,13 @@ export const UsageBar = memo(function UsageBar({
             title={t('Usage details')}
             onClick={toggle}
           >
-            <span className="usage-bar__item" title={t('Tokens used in this conversation')}>
+            <span className="usage-bar__item">
               <Sigma className="usage-bar__icon" size={12} aria-hidden="true" />
               <span className="usage-bar__label">{t('Tokens')}</span>
               <strong>{formatTokens(metrics.totalTokens)}</strong>
             </span>
             <span className="usage-bar__dot" aria-hidden="true">·</span>
-            <span className="usage-bar__item" title={t('Cache hit rate')}>
+            <span className="usage-bar__item">
               <span className="usage-bar__label">{t('Cache')}</span>
               <strong>
                 {metrics.cacheHitPercent !== null ? `${metrics.cacheHitPercent}%` : metrics.unknownCacheInput ? t('Unknown') : '—'}

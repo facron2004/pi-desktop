@@ -8,6 +8,7 @@ import {
   FileSearch,
   FolderOpen,
   ImagePlus,
+  Layers,
   Play
 } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
@@ -63,7 +64,7 @@ export const ToolCard = memo(function ToolCard({
   /** The reply already quotes the image prompt, so the fold must not repeat it. */
   hidePrompt?: boolean
 }) {
-  const { threadKey, insertIntoComposer, workspacePath, language, surface } = useThreadEnv()
+  const { threadKey, insertIntoComposer, onInspectContext, workspacePath, language, surface } = useThreadEnv()
   const [manualOpen, setManualOpen] = useConversationValue(
     `${threadKey}\0${item.id}`,
     () => readToolOpen(threadKey, item.id)
@@ -377,6 +378,17 @@ export const ToolCard = memo(function ToolCard({
             {item.durationMs !== undefined && item.status !== 'running' ? (
               <span className="tool-link__time">{formatDuration(item.durationMs)}</span>
             ) : null}
+            {onInspectContext && item.toolCallId ? (
+              <button
+                type="button"
+                className="tool-link__inspect"
+                title={t('Inspect in context')}
+                aria-label={t('Inspect in context')}
+                onClick={() => onInspectContext(item.id)}
+              >
+                <Layers size={12} aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
           {details}
           {item.toolName === 'generate_image' ? <GeneratedImageStrip item={item} target={imageTarget} /> : null}
@@ -389,7 +401,7 @@ export const ToolCard = memo(function ToolCard({
     <ErrorBoundary inline scope="tool card">
       <div className="tool" data-tool-id={item.id} data-tone={summary.tone} data-status={state}>
         <div className="tool__head">
-          <button className="tool__head-main" aria-expanded={open} onClick={toggleOpen}>
+          <button type="button" className="tool__head-main" aria-expanded={open} onClick={toggleOpen}>
             <span className="tool__icon">
               <Icon size={12} strokeWidth={2.2} />
             </span>
@@ -408,13 +420,14 @@ export const ToolCard = memo(function ToolCard({
             {item.durationMs !== undefined ? (
               <span className="tool__status">{formatDuration(item.durationMs)}</span>
             ) : null}
-            <span className="tool__state" data-state={state}>
+            <span className="tool__state" data-state={state} aria-hidden={state === 'ok' || undefined}>
               {t(stateLabel(item.status))}
             </span>
           </button>
 
           {viewedFile ? (
             <button
+              type="button"
               className="tool__reuse-icon"
               title={t('Open this file')}
               aria-label={t('Open this file')}
@@ -426,6 +439,7 @@ export const ToolCard = memo(function ToolCard({
 
           {imagePrompt ? (
             <button
+              type="button"
               className="tool__reuse-icon"
               title={t('Reuse in image generator')}
               aria-label={t('Reuse in image generator')}
@@ -437,6 +451,7 @@ export const ToolCard = memo(function ToolCard({
 
           {reuse ? (
             <button
+              type="button"
               className="tool__reuse-icon"
               title={t(reuse.label)}
               aria-label={t(reuse.label)}
@@ -448,6 +463,7 @@ export const ToolCard = memo(function ToolCard({
 
           {terminalCommand ? (
             <button
+              type="button"
               className="tool__reuse-icon"
               title={t('Run in terminal')}
               aria-label={t('Run in terminal')}
@@ -457,13 +473,26 @@ export const ToolCard = memo(function ToolCard({
             </button>
           ) : null}
 
+          {onInspectContext && item.toolCallId ? (
+            <button
+              type="button"
+              className="tool__reuse-icon tool__inspect"
+              title={t('Inspect in context')}
+              aria-label={t('Inspect in context')}
+              onClick={() => onInspectContext(item.id)}
+            >
+              <Layers size={12} />
+            </button>
+          ) : null}
+
           <CopyButton text={copyable.text} label={t(copyable.label)} />
 
           <button
+            type="button"
             className="tool__caret"
+            tabIndex={-1}
+            aria-hidden="true"
             onClick={toggleOpen}
-            aria-label={open ? t('Collapse') : t('Expand')}
-            aria-expanded={open}
           >
             <ChevronRight size={13} className="caret" data-open={open} />
           </button>

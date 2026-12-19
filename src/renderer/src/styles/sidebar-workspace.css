@@ -236,13 +236,30 @@
   align-items: center;
   flex: 0 0 auto;
   height: 18px;
-  padding: 0 var(--sp-2);
+  padding: 0 6px;
   border-radius: var(--r-full);
   background: var(--status-warning-soft);
   color: var(--status-warning);
   font-size: var(--text-2xs);
   line-height: 1;
   white-space: nowrap;
+}
+
+/* Reclaim the hidden action-button width at rest when a row wears the Needs
+   input badge so short conversation titles keep readable room at 240px; on
+   hover or focus the row swaps the badge cleanly for the action buttons. */
+.session-item[data-indicator='needs-input'] .session-item__actions {
+  position: absolute;
+  right: var(--sp-2);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.session-item[data-indicator='needs-input']:hover .session-item__badge,
+.session-item[data-indicator='needs-input']:focus-within .session-item__badge,
+.session-item[data-indicator='needs-input']:has(.session-item__more[aria-expanded='true']) .session-item__badge {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------ *

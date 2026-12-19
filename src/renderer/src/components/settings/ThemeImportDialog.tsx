@@ -28,7 +28,10 @@ export function ThemeImportDialog({
   const [text, setText] = useState('')
   const [error, setError] = useState('')
   const [applying, setApplying] = useState(false)
-  useDialogFocus(dialogRef, onCancel)
+  const dismiss = () => {
+    if (!applying) onCancel()
+  }
+  useDialogFocus(dialogRef, dismiss)
 
   const apply = async () => {
     if (applying) return
@@ -62,7 +65,7 @@ export function ThemeImportDialog({
   }
 
   return createPortal(
-    <div className="modal-layer" onMouseDown={onCancel}>
+    <div className="modal-layer" onMouseDown={dismiss}>
       <div
         ref={dialogRef}
         className="modal modal--narrow theme-import"
@@ -79,7 +82,8 @@ export function ThemeImportDialog({
           <button
             className="icon-btn"
             type="button"
-            onClick={onCancel}
+            onClick={dismiss}
+            disabled={applying}
             aria-label={t('Close')}
             title={t('Close')}
           >
@@ -94,6 +98,7 @@ export function ThemeImportDialog({
           <textarea
             className="input theme-import__text"
             value={text}
+            disabled={applying}
             placeholder={t('Paste a theme JSON here…')}
             aria-label={t('Theme JSON')}
             spellCheck={false}
@@ -104,7 +109,12 @@ export function ThemeImportDialog({
             }}
           />
           <div className="theme-import__actions">
-            <button type="button" className="btn btn--sm" onClick={() => fileRef.current?.click()}>
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={applying}
+              onClick={() => fileRef.current?.click()}
+            >
               {t('Choose a file…')}
             </button>
             <input
@@ -126,13 +136,14 @@ export function ThemeImportDialog({
         </div>
 
         <div className="modal__foot">
-          <button type="button" className="btn" onClick={onCancel}>
+          <button type="button" className="btn" disabled={applying} onClick={dismiss}>
             {t('Cancel')}
           </button>
           <button
             type="button"
             className="btn btn--primary"
             disabled={applying || !text.trim()}
+            aria-busy={applying || undefined}
             onClick={() => void apply()}
           >
             {applying ? t('Applying…') : t('Apply')}
