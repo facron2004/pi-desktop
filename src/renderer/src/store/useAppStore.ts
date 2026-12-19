@@ -6941,6 +6941,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
               command.name !== 'desktop-mode' &&
               command.name !== 'desktop-goal' &&
               command.name !== 'desktop-computer' &&
+              command.name !== 'desktop-browser' &&
+              command.name !== 'desktop-skills' &&
               command.name !== 'desktop-image' &&
               command.name !== 'desktop-rewind'
           )

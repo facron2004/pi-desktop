@@ -693,7 +693,7 @@ export class SessionSupervisor extends EventEmitter {
   private async clearPromptQueue(id: string, timeoutMs: number, trace?: RpcTraceHint): Promise<ClearedRuntimeQueue> {
     const removed = this.dropQueued(id, 'prompt')
     // Internal commands can wait at the same gate but do not belong in a user draft.
-    const internalActions = ['image-params', 'image-params-cancel', 'message-edit', 'message-undo']
+    const internalActions = ['image-params', 'image-params-cancel', 'message-edit', 'message-undo', 'skill-context']
     const cleared: ClearedRuntimeQueue = { steering: [], followUp: [] }
     for (const { payload, trace } of removed) {
       if (internalActions.includes(trace?.sourceAction ?? '')) continue

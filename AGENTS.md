@@ -4085,6 +4085,28 @@ page, indexed in `settings-search.ts`, and their intros have Chinese readings.
 `tests/plugins-settings.test.ts` holds the category, the per-page embedding,
 the portal and the search rows.
 
+**An unused skill costs nothing.** Skills are installed globally, and Pi
+advertises every installed skill's name, description and path in the system
+prompt of every conversation; only the full instructions wait. A shelf of forty
+skills is still thousands of tokens before the reader types anything, so the
+Skills page carries one switch, **Advertise installed skills**, and the app's
+default is off. `skillContext: 'on-demand'` makes `before_agent_start` in the
+generated task-mode extension set `event.systemPromptOptions.skills = []` — the
+options are a per-run clone, so nothing else is touched — and keeps the
+discovered list in a closure for `desktop_skill`, a read-only tool that
+`search`es names and descriptions and `load`s one skill's instructions (front
+matter stripped, bounded) from Pi's own catalog by name, never from a path the
+model names. The tool is in the working and Plan loadouts only while the
+section is filtered; the permission extension exempts it by the task-mode
+extension's source path, and `memory/policy.ts` counts it as local. `/skill:name`
+works either way because Pi expands that command before the run starts.
+`skillContext: 'all'` is Pi's own behaviour and removes the tool. A live
+conversation hears a Settings change as `/desktop-skills all|on-demand`, the
+same pattern as `/desktop-computer`; the value is seeded at process start.
+`tests/task-modes.test.ts` holds the filter, the catalog, the tool, the command
+and both loadouts; the reasoning is in
+[docs/marketplace.md](docs/marketplace.md#skills-and-context).
+
 **A managed resource is read before it is touched.** The Extensions rows are
 summaries: a package's own description with its version and declared
 skills/extensions counts, or an MCP server's description with the tool count Pi

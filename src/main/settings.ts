@@ -398,6 +398,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   terminalShell: 'powershell',
   plainTextEditor: false,
   showContextUsage: true,
+  // Skills are installed globally, and Pi advertises every one of them in
+  // every conversation's system prompt. A shelf of 40 skills is thousands of
+  // tokens per conversation before the reader types anything, so the app's
+  // default keeps them out of the prompt and loads one only when the agent
+  // searches for one (desktop_skill) or the reader invokes it (/skill:name).
+  skillContext: 'on-demand',
   sendShortcut: 'enter',
   // Kept only so an older settings file still parses; nothing reads it since
   // the composer began steering every prompt into the run already on screen.

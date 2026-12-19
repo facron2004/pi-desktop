@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { Type } from 'typebox'
-import { AGENT_MODES } from '@shared/types'
+import { AGENT_MODES, SKILL_TOOL_NAME as SKILL_TOOL, type SkillContextMode } from '@shared/types'
 import {
   ANSWER_SUMMARY_GUIDELINE,
   PROGRESS_COMMENTARY_GUIDELINE,
@@ -70,7 +73,8 @@ function fixture(
   defaultMode: TaskModeSeed = 'default',
   toolSettings: { active?: string[]; defaultTools?: string[] } = {},
   browserUse = false,
-  scheduleEnabled = true
+  scheduleEnabled = true,
+  skillContext: SkillContextMode = 'on-demand'
 ) {
   const handlers = new Map<string, Handler>()
   const commands = new Map<string, Command>()
@@ -169,10 +173,11 @@ function fixture(
       sentMessages.push({ message, options })
     }
   }
-  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse, scheduleEnabled)
+  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse, scheduleEnabled, skillContext)
     .replace("import { Type } from 'typebox';", '')
+    .replace("import { readFileSync } from 'node:fs';", '')
     .replace('export default function', 'return function')
-  const install = new Function('Type', source)(Type) as (extensionApi: typeof api) => void
+  const install = new Function('Type', 'readFileSync', source)(Type, readFileSync) as (extensionApi: typeof api) => void
   install(api)
   const parseGoal = (): GoalStatus | undefined => {
     const raw = statuses.get('pi-desktop-goal')
@@ -214,6 +219,8 @@ function fixture(
       tools.get('desktop_todo')!.execute('todo', { items }, undefined, undefined, ctx),
     schedule: (input: Record<string, unknown>, signal?: AbortSignal) =>
       tools.get('desktop_schedule')!.execute('schedule', input, signal, undefined, ctx),
+    skill: (input: { action: string; query: string }, signal?: AbortSignal) =>
+      tools.get(SKILL_TOOL)!.execute('skill', input, signal, undefined, ctx),
     hasTool: (name: string) => tools.has(name),
     toolGuidelines: (name: string) => tools.get(name)?.promptGuidelines ?? []
   }
@@ -221,8 +228,8 @@ function fixture(
 
 // A completed assistant response needs the new custom message before Pi can continue.
 const boundary = { outcome: 'completed', continue: false, context: { canContinue: false } }
-const PLAN_TOOLS = ['read', 'grep', 'find', 'ls', 'exit_plan_mode', 'desktop_ask_user']
-const DESKTOP_TOOLS = ['subagent', 'desktop_todo', 'desktop_ask_user', 'desktop_schedule']
+const PLAN_TOOLS = ['read', 'grep', 'find', 'ls', 'desktop_skill', 'exit_plan_mode', 'desktop_ask_user']
+const DESKTOP_TOOLS = ['subagent', 'desktop_todo', 'desktop_ask_user', 'desktop_skill', 'desktop_schedule']
 
 test('the user question is available in every desktop task mode and returns the exact selected option', async () => {
   const f = fixture()
@@ -541,7 +548,7 @@ test('Plan Mode hides and blocks tools that shadow its read, question and review
   f.toolSource('desktop_ask_user', 'project')
   await f.modeCommand('plan')
 
-  assert.deepEqual(f.active(), ['grep', 'find', 'ls'])
+  assert.deepEqual(f.active(), ['grep', 'find', 'ls', 'desktop_skill'])
   for (const toolName of ['read', 'exit_plan_mode', 'desktop_ask_user']) {
     assert.deepEqual(f.emit('tool_call', { toolName }), {
       block: true,
@@ -1804,3 +1811,80 @@ test('Browser Use context survives context filtering when Computer Use is off an
 
 
 
+
+/** Real SKILL.md files, because the tool reads the file it is pointed at. */
+function skillShelf() {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-desktop-skill-catalog-'))
+  const write = (name: string, description: string, body: string) => {
+    const dir = path.join(root, name)
+    mkdirSync(dir, { recursive: true })
+    const filePath = path.join(dir, 'SKILL.md')
+    writeFileSync(filePath, `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`)
+    return { name, description, filePath, baseDir: dir }
+  }
+  return {
+    root,
+    skills: [
+      write('office-sheets', 'Build and edit spreadsheets with openpyxl. Use when a task touches a workbook or CSV.', '# Sheets\n\nUse openpyxl and verify the workbook after writing.'),
+      write('meeting-notes', 'Turn a transcript into decisions and action items.', '# Notes\n\nName owners and dates.'),
+      { ...write('private-helper', 'A skill only its explicit command may load.', '# Private\n\nInternal.'), disableModelInvocation: true }
+    ]
+  }
+}
+
+test('skills stay out of the prompt on demand, and the skill tool is their index', async () => {
+  const shelf = skillShelf()
+  const f = fixture()
+  f.emit('session_start')
+  const options: Record<string, unknown> = { skills: [...shelf.skills], promptGuidelines: [] }
+  f.emit('before_agent_start', { messageType: 'user', prompt: 'make a spreadsheet', systemPromptOptions: options })
+  // Pi no longer advertises the shelf: an unused skill costs nothing.
+  assert.deepEqual(options.skills, [])
+  assert.ok(f.active().includes('desktop_skill'), 'the search door is missing from the loadout')
+
+  const found = await f.skill({ action: 'search', query: 'spreadsheet' })
+  assert.match(found.content[0].text, /office-sheets/, 'the matching skill is not in the search result')
+  assert.doesNotMatch(found.content[0].text, /private-helper/, 'a skill that hides from model selection appeared in search')
+
+  const loaded = await f.skill({ action: 'load', query: 'office-sheets' })
+  assert.match(loaded.content[0].text, /^<skill name="office-sheets"/)
+  assert.match(loaded.content[0].text, /Use openpyxl and verify the workbook/)
+  assert.doesNotMatch(loaded.content[0].text, /^---/, 'the frontmatter reached the model')
+  assert.match(loaded.content[0].text, /References are relative to /)
+
+  const missing = await f.skill({ action: 'load', query: 'nope' })
+  assert.equal(missing.isError, true)
+  assert.match(missing.content[0].text, /No skill named "nope"/)
+
+  const listing = await f.skill({ action: 'search', query: '' })
+  assert.match(listing.content[0].text, /office-sheets/)
+  assert.match(listing.content[0].text, /meeting-notes/)
+  assert.doesNotMatch(listing.content[0].text, /private-helper/)
+
+  // Installed skills can change between turns: the next run's catalog is what
+  // the tool searches, not the one this process happened to start with.
+  f.emit('before_agent_start', {
+    messageType: 'user',
+    prompt: 'second turn',
+    systemPromptOptions: { skills: [shelf.skills[0]] }
+  })
+  const refreshed = await f.skill({ action: 'search', query: 'notes' })
+  assert.match(refreshed.content[0].text, /No installed skill matches/)
+})
+
+test('advertising skills restores Pi’s prompt section and removes the search tool', async () => {
+  const shelf = skillShelf()
+  const f = fixture([], false, 'default', {}, false, true, 'all')
+  f.emit('session_start')
+  assert.equal(f.active().includes('desktop_skill'), false, 'the search tool costs context while the prompt is the index')
+  const options: Record<string, unknown> = { skills: [...shelf.skills] }
+  f.emit('before_agent_start', { messageType: 'user', prompt: 'make a spreadsheet', systemPromptOptions: options })
+  assert.equal((options.skills as unknown[]).length, shelf.skills.length, 'the advertised shelf was filtered')
+
+  await f.command('desktop-skills', 'on-demand')
+  assert.ok(f.active().includes('desktop_skill'), 'a live toggle did not put the search tool in the loadout')
+  const next: Record<string, unknown> = { skills: [...shelf.skills] }
+  f.emit('before_agent_start', { messageType: 'user', prompt: 'next turn', systemPromptOptions: next })
+  assert.deepEqual(next.skills, [])
+  await assert.rejects(f.command('desktop-skills', 'sometimes'), /Usage: \/desktop-skills/)
+})

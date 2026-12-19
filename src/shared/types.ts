@@ -359,6 +359,7 @@ export const SUBAGENT_EDITOR_CANCEL_STATUS_KEY = 'pi-desktop-subagent-editor-can
 export const TASK_MODE_STATUS_KEY = 'pi-desktop-mode'
 export const PLAN_REVIEW_TITLE = 'Plan ready to review'
 export const ASK_USER_TOOL_NAME = 'desktop_ask_user'
+export const SKILL_TOOL_NAME = 'desktop_skill'
 export const GOAL_STATUS_KEY = 'pi-desktop-goal'
 export const GOAL_CONTINUE_CUSTOM_TYPE = 'desktop-goal-continue'
 
@@ -1107,6 +1108,11 @@ export const SIDEBAR_ARCHIVE_FILTERS: readonly SidebarArchiveFilter[] = ['hidden
 export type ProgressAnimation = 'dots' | 'matrix'
 export const PROGRESS_ANIMATIONS: readonly ProgressAnimation[] = ['dots', 'matrix']
 
+/**
+ * How installed skills reach the model's context. See `AppSettings.skillContext`.
+ */
+export type SkillContextMode = 'all' | 'on-demand'
+
 export interface AppSettings {
   workspaces: Workspace[]
   /**
@@ -1189,6 +1195,14 @@ export interface AppSettings {
   plainTextEditor?: boolean
   /** Show context window usage ring/indicator. */
   showContextUsage?: boolean
+  /**
+   * How installed skills reach the model. `all` is Pi's own behaviour: every
+   * skill's name, description and path rides in the system prompt of every
+   * conversation. `on-demand` (the default) keeps them out of the prompt and
+   * gives the agent a search/load tool instead, so an unused skill costs
+   * nothing. `/skill:name` works either way.
+   */
+  skillContext?: SkillContextMode
   /** Send shortcut key: 'enter' (Enter to send) or 'ctrlEnter' (Ctrl+Enter to send). */
   sendShortcut?: 'enter' | 'ctrlEnter'
   /**

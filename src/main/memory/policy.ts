@@ -1,4 +1,4 @@
-import { ASK_USER_TOOL_NAME } from '@shared/types'
+import { ASK_USER_TOOL_NAME, SKILL_TOOL_NAME } from '@shared/types'
 
 /**
  * Tools known to stay inside the local Pi session and Pi Desktop bookkeeping.
@@ -30,6 +30,8 @@ export const LOCAL_TOOL_NAMES = [
   // Creating a scheduled task is Pi Desktop bookkeeping, like the todo list:
   // it reads and writes the app's own task file, not outside context.
   'desktop_schedule',
+  // Loading a skill reads a local instruction file; it is not outside context.
+  SKILL_TOOL_NAME,
   ASK_USER_TOOL_NAME,
   'exit_plan_mode'
 ] as const
