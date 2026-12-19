@@ -40,6 +40,22 @@ resource manager: installed packages can be enabled, disabled, or removed by
 rewriting the matching Pi settings entry, and MCP servers can be toggled or
 removed in their user/project `mcp.json` files.
 
+## Skills and context
+
+Skills are installed globally, and Pi advertises every installed skill's name,
+description and path in the system prompt of every conversation; full
+instructions load only when one is used. A shelf of forty skills is still a few
+thousand tokens before the reader types anything. Settings → Extensions →
+Skills therefore owns one switch, **向模型列出已安装技能 / Advertise installed
+skills**. It is off by default: `before_agent_start` in the desktop's task-mode
+extension (`src/main/pi/task-modes.ts`) filters the skill section out of each
+run's system prompt, and a small `desktop_skill` tool takes its place —
+`search` matches names and descriptions, `load` returns a skill's instructions
+without its frontmatter. `/skill:name` keeps working either way, because Pi
+expands that command before the run starts. Turning the switch on restores Pi's
+own behaviour and removes the tool; a live conversation hears the change on its
+next turn through `/desktop-skills all|on-demand`.
+
 ## Where the data comes from
 
 The gallery's eligibility rule is npm's `pi-package` keyword. `pi.dev/packages`

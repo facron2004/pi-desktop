@@ -2272,6 +2272,18 @@ export function registerIpc(context: IpcContext): void {
         })
       }
     }
+    if ('skillContext' in patch) {
+      // The prompt section is filtered at each run start, but a live process
+      // also has to change its tool loadout: on demand it carries the search
+      // tool, and with every skill advertised it does not.
+      const message = `/desktop-skills ${patch.skillContext === 'all' ? 'all' : 'on-demand'}`
+      for (const key of supervisor.runningKeys()) {
+        // Extension commands are handled immediately, even mid-run.
+        void supervisor.request(key, 'prompt', { message }, 15_000, { sourceAction: 'skill-context' }).catch(() => {
+          /* a process that is exiting can miss the command; the next start reads settings */
+        })
+      }
+    }
     if ('browserUse' in patch) {
       const message = `/desktop-browser ${patch.browserUse ? 'on' : 'off'}`
       for (const key of supervisor.runningKeys()) {

@@ -20,7 +20,8 @@ import type {
   RpcTraceHint,
   RuntimeStartOptions,
   RuntimeStatus,
-  SessionRuntimeRole
+  SessionRuntimeRole,
+  SkillContextMode
 } from '@shared/types'
 import { resolvePiLaunch } from './locate'
 import { formatProcessExit, PiRpcClient, PiRpcTimeoutError } from './rpc-client'
@@ -85,6 +86,11 @@ export interface RuntimeOptions {
   getComputerUse?: () => boolean
   /** Browser Use follows the same rule: start-time seed, then `/desktop-browser`. */
   getBrowserUse?: () => boolean
+  /**
+   * Whether installed skills are advertised in the system prompt. Seeded at
+   * process start; a later Settings change arrives as `/desktop-skills`.
+   */
+  getSkillContext?: () => SkillContextMode
   /**
    * The app-wide browser bridge. Handed to every Pi process through its
    * environment; the static extension reads it when the tool is called, so a
@@ -305,7 +311,8 @@ export class PiRuntime extends EventEmitter {
                 // A task that runs on a schedule does not schedule more work:
                 // its approvals would also have to wait for a window nobody
                 // opened for it.
-                trace?.sourceAction !== 'scheduled-task'
+                trace?.sourceAction !== 'scheduled-task',
+                this.options.getSkillContext?.() ?? 'on-demand'
               )
             ],
             [

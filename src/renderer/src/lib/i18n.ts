@@ -2513,6 +2513,14 @@ Unarchive: '取消归档',
     '启用、停用或移除已安装的插件。新的插件可从市场安装。',
   'Enable, disable or remove installed skills. New skills are installed from the marketplace.':
     '启用、停用或移除已安装的技能。新的技能可从市场安装。',
+  'Skill context': '技能上下文',
+  'Advertise installed skills': '向模型列出已安装技能',
+  'Every installed skill is described in the system prompt of every conversation, so the model can pick one on its own. This spends context even when no skill is used.':
+    '每个已安装技能的名称和说明都会写进每段对话的系统提示，模型可以自行挑选。即使一次都没用上，也会占用上下文。',
+  'Skills are not sent with the conversation. The agent searches them when a task needs one, and /skill:name still loads one directly.':
+    '技能不会随对话发送。智能体在任务需要时搜索技能，/skill:name 仍然可以直接加载。',
+  'Find skill': '查找技能',
+  'Load skill': '加载技能',
   'Enable, disable or remove the MCP servers configured for Pi, and check whether they connect.':
     '启用、停用或移除为 Pi 配置的 MCP 服务器，并检查它们是否能连接。',
   'Create or install': '创建或安装',
@@ -2972,6 +2980,8 @@ Unarchive: '取消归档',
   'Image request must be valid JSON': '图片请求必须是合法的 JSON',
   'Usage: /desktop-computer on|off': '用法：/desktop-computer on|off',
   'Usage: /desktop-browser on|off': '用法：/desktop-browser on|off',
+  'Usage: /desktop-skills all|on-demand': '用法：/desktop-skills all|on-demand',
+  'Pass the exact skill name': '请给出确切的技能名称',
   'Usage: /desktop-rewind <entryId>': '用法：/desktop-rewind <entryId>',
   'Wait for the current turn to finish before editing': '请等待当前回合结束后再编辑',
   'Editing was cancelled': '已取消编辑',

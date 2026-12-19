@@ -59,6 +59,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'plugins', label: 'Browse the marketplace', keywords: ['marketplace', 'install', 'browse', '应用市场', '插件市场', '安装', '浏览'] },
   // Skills
   { page: 'skills', label: 'Installed skills', keywords: ['skill', 'skills', 'installed', 'enable', 'disable', 'remove', '技能', '已安装', '启用', '停用', '移除'] },
+  { page: 'skills', label: 'Advertise installed skills', keywords: ['skill', 'skills', 'context', 'prompt', 'tokens', 'advertise', 'on demand', '技能', '上下文', '提示词', '按需', '注入'] },
   { page: 'skills', label: 'Create or install', keywords: ['create', 'install', 'npm', 'github', 'skill', '创建', '安装', '技能'] },
   // MCP
   { page: 'mcp', label: 'MCP servers', keywords: ['mcp', 'server', 'servers', 'tools', 'MCP 服务器', '服务器', '工具'] },
