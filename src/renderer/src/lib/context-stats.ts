@@ -1,5 +1,10 @@
 import type { ContextBreakdown, ContextCategory, ContextEntry, ContextMeasure, ContextTurn, SessionContextSnapshot } from '@shared/types'
 import { CONTEXT_IMAGE_CHARS } from '@shared/context-turns'
+import { formatNumber } from './intl'
+
+export function contextTokenLabel({ tokens, estimate }: { tokens: number; estimate: number }) {
+  return !tokens && estimate > 0 ? '<1' : '~' + formatNumber(tokens)
+}
 
 export function contextShareLabel(tokens: number, total: number) {
   if (!total) return '—'
@@ -128,7 +133,7 @@ export function contextStats(snapshot: SessionContextSnapshot, breakdown?: Conte
 
 // Use the conversation budget, never the cumulative usage of every request.
 // Largest remainders keep children additive without inverting their rank.
-function apportion<T extends { weight: number }>(items: T[], tokens: number, weight: number) {
+function apportion<T extends { weight: number }>(items: T[], tokens: number, weight: number, estimate = tokens) {
   const values = items.map(item => weight ? item.weight * tokens / weight : 0)
   const amounts = values.map(Math.floor)
   const left = Math.round(values.reduce((sum, value) => sum + value, 0)) -
@@ -138,15 +143,19 @@ function apportion<T extends { weight: number }>(items: T[], tokens: number, wei
     order.sort((a, b) => b.fraction - a.fraction)
     for (const { i } of order.slice(0, left)) amounts[i] = amounts[i]! + 1
   }
-  return items.map((item, i) => ({ ...item, tokens: amounts[i]! }))
+  // Shares use the unrounded budget. Even when the integer allocation is
+  // zero, a short prompt still has a share of its turn and the context.
+  return items.map((item, i) => ({
+    ...item, tokens: amounts[i]!, estimate: weight ? item.weight * estimate / weight : 0
+  }))
 }
 
 export function contextTurnStats(turns: ContextTurn[], messageTokens: number) {
   return apportion(turns, messageTokens, turns.reduce((sum, turn) => sum + turn.weight, 0))
 }
 
-export function rankedTurnMessages(turn: ContextTurn & { tokens: number }) {
-  return apportion(turn.messages, turn.tokens, turn.weight)
+export function rankedTurnMessages(turn: ContextTurn & { tokens: number; estimate?: number }) {
+  return apportion(turn.messages, turn.tokens, turn.weight, turn.estimate)
     .map((message, i) => ({ ...message, number: turn.count - turn.messages.length + i + 1 }))
     .sort((a, b) => b.weight - a.weight)
 }

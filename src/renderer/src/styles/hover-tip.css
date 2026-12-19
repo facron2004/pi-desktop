@@ -33,6 +33,15 @@
   overflow-wrap: break-word;
 }
 
+.hover-tip[data-usage] {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+
+.hover-tip[data-usage]::first-line {
+  font-weight: var(--weight-semibold);
+}
+
 /* A path answers "where", so it wraps at separators instead of being clipped
    to one OS-tooltip line. */
 .hover-tip[data-mono='true'] {

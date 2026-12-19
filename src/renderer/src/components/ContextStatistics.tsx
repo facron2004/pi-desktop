@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import type { ContextSelection } from '../lib/context-jump'
 import { ChevronRight } from 'lucide-react'
 import type { ContextBreakdown, SessionContextSnapshot } from '@shared/types'
 import { categoryLabels, contextShareLabel as share, contextStats, type ContextFilter } from '../lib/context-stats'
@@ -13,14 +14,18 @@ function ratio(tokens: number, total: number) {
 
 const initialRows = 5
 
-export function ContextStatistics({ snapshot, breakdown, used, onFilter }: {
+export function ContextStatistics({ snapshot, breakdown, used, onFilter, selection }: {
   snapshot: SessionContextSnapshot
   breakdown?: ContextBreakdown
   used: number | null
   onFilter: (filter: ContextFilter) => void
+  selection?: ContextSelection
 }) {
   const t = useT()
-  const [view, setView] = useState<'category' | 'tool' | 'turn'>('category')
+  const [view, setView] = useState<'category' | 'tool' | 'turn'>(selection ? 'turn' : 'category')
+  useLayoutEffect(() => {
+    if (selection) setView('turn')
+  }, [selection])
   const byTool = view === 'tool'
   const [limit, setLimit] = useState(initialRows)
   const stats = useMemo(() => contextStats(snapshot, breakdown, used), [snapshot, breakdown, used])
@@ -64,7 +69,7 @@ export function ContextStatistics({ snapshot, breakdown, used, onFilter }: {
         </button>
       </div>
       {view === 'turn' ? (
-        <ContextTurnRows snapshot={snapshot} messageTokens={stats.messageTokens} denominator={stats.denominator} />
+        <ContextTurnRows snapshot={snapshot} messageTokens={stats.messageTokens} denominator={stats.denominator} selection={selection} />
       ) : (
         <>
           <div className="context-stats__head">

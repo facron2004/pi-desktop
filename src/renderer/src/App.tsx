@@ -346,6 +346,12 @@ export default function App() {
   // The panel opens on its home page; its pages are a choice made per visit,
   // not a mode that follows the conversation around.
   const [panelView, setPanelView] = useState<ToolPanelView>('start')
+  const [contextTarget, setContextTarget] = useState<InspectorRequest['contextTarget']>()
+  useEffect(() => {
+    if (!changesOpen || panelView !== 'context' || contextTarget?.sessionKey !== (activeSessionFile ?? draftId)) {
+      setContextTarget(undefined)
+    }
+  }, [changesOpen, panelView, contextTarget, activeSessionFile, draftId])
   /** The command the Commands page is reading; `null` is its index. */
   const [runTaskTarget, setRunTaskTarget] = useState<TaskTarget | null>(null)
   /**
@@ -1609,6 +1615,7 @@ export default function App() {
       // leave it first, or the panel would be drawn over an unrelated page.
       setDeskPage(null)
       if (request?.tab === 'context') {
+        setContextTarget(request.contextTarget)
         handlePanelViewChange('context')
         setChangesOpen(true)
         return
@@ -2265,6 +2272,7 @@ export default function App() {
                 changesOpen && !panelConcealed && !deskPage ? (
                   <SessionContextPanel
                     key={activeSessionFile ?? draftId}
+                    target={contextTarget}
                     onNavigate={() => {
                       if (inspectorOverlay || panelMaximized) closeChanges()
                       if (floatingRail) {

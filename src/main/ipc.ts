@@ -2707,13 +2707,13 @@ export function registerIpc(context: IpcContext): void {
     }
   )
 
-  ipcMain.handle('sessions:context', async (_event, key: string): Promise<SessionContextSnapshot> => {
+  ipcMain.handle('sessions:context', async (_event, key: string, mode?: 'usage'): Promise<SessionContextSnapshot> => {
     if (typeof key !== 'string' || !key) return contextSnapshot([], 'empty')
     if (supervisor.has(key)) {
       const live = await supervisor.request<{ messages: AgentMessage[] }>(
         key, 'get_messages', {}, 20_000, { sourceAction: 'inspect-context' }
       ).catch(() => undefined)
-      if (Array.isArray(live?.messages)) return contextSnapshot(live.messages, 'live')
+      if (Array.isArray(live?.messages)) return contextSnapshot(live.messages, 'live', false, mode)
       if (supervisor.has(key)) throw new Error('Could not read session context')
     }
     if (key.startsWith('draft:')) return contextSnapshot([], 'empty')
@@ -2721,7 +2721,7 @@ export function registerIpc(context: IpcContext): void {
     if (!opened) throw new Error('Could not read session context')
     try {
       const saved = await readSavedContext(opened.target, opened.handle)
-      return contextSnapshot(saved.messages, 'saved', saved.partial)
+      return contextSnapshot(saved.messages, 'saved', saved.partial, mode)
     } finally {
       await opened.handle.close()
     }

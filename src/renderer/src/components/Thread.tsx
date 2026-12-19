@@ -19,6 +19,7 @@ import { applyScroll, readScrollMemory, rememberScrollMemory, rememberScrollPosi
 import { readSessionTiming, roundTimingDuration, userTimingDuration } from '../lib/session-timing'
 import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleTurn, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
+import { useContextInspection } from '../hooks/useContextInspection'
 import { matchesAnyShortcut } from '../lib/shortcuts'
 import { SearchContext } from '../lib/search-context'
 import { CONTEXT_JUMP_EVENT, contextDestination, type ContextDestination, type ContextJumpRequest } from '../lib/context-jump'
@@ -273,6 +274,7 @@ export const Thread = memo(function Thread() {
   // Main transcript's scroll memory.
   const scopeKey = slice.sessionKey
   const sessionKey = scrollKeyOf(scopeKey || undefined, isSideSurface ? 'draft:side' : 'draft')
+  const inspectContext = useContextInspection(sessionKey, items)
   const sessionKeyRef = useRef(sessionKey)
   sessionKeyRef.current = sessionKey
   const settledDurationKey = run.settled ? run.durationMs : undefined
@@ -1451,6 +1453,8 @@ export const Thread = memo(function Thread() {
       <ThreadRevealContext.Provider value={revealController}>
       <div
         className="thread__inner"
+        data-context-inspection={isMainSurface || undefined}
+        onClick={isMainSurface ? inspectContext : undefined}
         data-history-collapsed={historyCollapsed}
         data-history-loading={historyLoading && items.length === 0 ? 'true' : undefined}
       >
