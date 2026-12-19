@@ -2,8 +2,10 @@
  * Adding a worktree is its own checkbox under the branch list. Checking it
  * only arms the next session; the folder is created when that session starts.
  * It must not go back to a name/path form, and it must not be folded into the
- * create-branch form, where it was hidden twice. The renderer has no DOM in
- * this suite, so the guard reads the source.
+ * create-branch form, where it was hidden twice. The menu does not list the
+ * repository's other checkouts: a branch that is checked out elsewhere still
+ * routes to that worktree when it is chosen. The renderer has no DOM in this
+ * suite, so the guard reads the source.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -40,16 +42,16 @@ test('checking the worktree box waits for the session to start', () => {
   )
 })
 
-test('the branch menu lists and can remove worktrees', () => {
-  assert.match(source, /t\('Worktrees'\)/, 'existing worktrees must be listed')
-  assert.match(
-    source,
-  /data\?\.worktrees && data\.worktrees\.length > 1 && filteredWorktrees\.length > 0/,
-    'a search with one worktree match must keep that row visible'
-  )
-  assert.match(source, /window\.pi\.git\.removeWorktree/, 'a worktree row must be removable')
-  assert.match(source, /await removeWorkspace\(\{ path: target\.path \}, result\.settings\)/, 'the menu must use the saved project settings from worktree removal')
-  assert.match(source, /ConfirmDialog/, 'removal must ask for confirmation')
+test('the branch menu does not list other checkouts', () => {
+  assert.doesNotMatch(source, /t\('Worktrees'\)/, 'worktrees must not be listed in the branch menu')
+  assert.doesNotMatch(source, /filteredWorktrees/, 'the worktree list must not come back')
+  assert.doesNotMatch(source, /window\.pi\.git\.removeWorktree/, 'the menu must not remove worktrees')
+  assert.doesNotMatch(source, /ConfirmDialog/, 'a worktree removal question must not come back here')
+  assert.doesNotMatch(source, /branch-menu__worktree/, 'the worktree row styles must not come back')
+  // A branch that is checked out elsewhere is still reachable through the
+  // branch list: choosing it opens that checkout instead of switching here.
+  assert.match(source, /data\?\.worktrees\.find/, 'the branch routing still reads the checkouts')
+  assert.match(source, /switchProject\(existingWorktree\.path/, 'that branch still opens its worktree')
 })
 
 test('the worktree checkbox is not folded into the branch form', () => {
