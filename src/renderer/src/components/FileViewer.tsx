@@ -13,7 +13,7 @@ import {
   WrapText,
   X
 } from 'lucide-react'
-import type { FileContent } from '@shared/types'
+import type { FileContent, FileReadFailure } from '@shared/types'
 import { formatBytes } from '../lib/format'
 import { relativePath, splitPathForDisplay } from '../lib/path'
 import { readFileScroll, rememberFileScroll } from '../lib/panel-memory'
@@ -146,6 +146,27 @@ function formatLineRangeSuffix(range: { start: number; end: number }): string {
   return range.start === range.end ? `#L${range.start}` : `#L${range.start}-L${range.end}`
 }
 
+/**
+ * The line a failed read shows.
+ *
+ * A file that is gone is the common case — a tree row, a change list entry or
+ * a link in the conversation can outlive the file it names — so it says that
+ * instead of the same generic line every cause used to share. The keys are
+ * translated here, with literals, so the i18n scan sees them.
+ */
+function readFailureMessage(reason: FileReadFailure, t: (text: string) => string): string {
+  switch (reason) {
+    case 'missing':
+      return t('This file no longer exists.')
+    case 'folder':
+      return t('This is a folder, not a file.')
+    case 'blocked':
+      return t('This file cannot be opened here.')
+    default:
+      return t('That file could not be read.')
+  }
+}
+
 /** Read the wrap preference without letting a locked profile break the viewer. */
 function readWrap(): boolean {
   try {
@@ -168,7 +189,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const source = content?.content ?? ''
   const lineCount = useMemo(() => viewerLineCount(source), [source])
   const [copied, setCopied] = useState<'file' | 'path' | null>(null)
-  const [error, setError] = useState(false)
+  // Why the file could not be read, not merely that it could not: a file
+  // that is gone and one the gates refuse are different readings, and the
+  // generic line made every one of them look like a broken viewer.
+  const [error, setError] = useState<FileReadFailure | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
   // How far down the source the mounted page reaches, and which file it
   // belongs to — see the adjustment where the code is rendered.
@@ -227,19 +251,19 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   useEffect(() => {
     let cancelled = false
     setContent(null)
-    setError(false)
+    setError(null)
     window.pi.fs
       .read(file)
       .then((result) => {
         if (cancelled) return
-        if (!result) {
-          setError(true)
+        if (!result.ok) {
+          setError(result.reason)
           return
         }
-        setContent(result)
+        setContent(result.file)
       })
       .catch(() => {
-        if (!cancelled) setError(true)
+        if (!cancelled) setError('unreadable')
       })
     return () => {
       cancelled = true
@@ -612,7 +636,13 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   if (error) {
     return (
       <div className="drawer__empty">
-        <div>{t('That file could not be read.')}</div>
+        <div>{readFailureMessage(error, t)}</div>
+        {/* The path is the reading: a deleted row, a change list entry or a
+            link can outlive the file it names, and the place is what says
+            which one went. */}
+        <div className="drawer__empty-path" title={file}>
+          {file}
+        </div>
         <button
           type="button"
           className="btn btn--sm drawer__empty-action"

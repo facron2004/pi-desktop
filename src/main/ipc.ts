@@ -11,8 +11,8 @@ import {
 import { decodeBoundedTextBuffer } from './text-decode'
 import { contextSnapshot } from './session-context'
 import { randomUUID } from 'node:crypto'
-import { constants, existsSync, mkdirSync, type Dirent } from 'node:fs'
-import { lstat, mkdtemp, open, opendir, realpath, rename, rmdir, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
+import { constants, existsSync, mkdirSync, type Dirent, type Stats } from 'node:fs'
+import { lstat, mkdtemp, open, opendir, readlink, realpath, rename, rmdir, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AgentMessage,
@@ -30,6 +30,8 @@ import type {
   FileContent,
   FileEntry,
   FileListResult,
+  FileReadFailure,
+  FileReadResult,
   FileSearchResult,
   FileSearchScope,
   GitCommitResult,
@@ -174,10 +176,12 @@ import {
   isBlockedWindowsExternalPath,
   isDeniedExternalFile,
   isPathWithin,
+  normalizeViewerPath,
   openExternalFile,
   openWorkspaceFile,
   resolveWorkspaceLocation,
-  resolveWorkspacePath
+  resolveWorkspacePath,
+  withoutWindowsNamespacePrefix
 } from './workspace-files'
 
 export { openExternalFile, openWorkspaceFile, resolveWorkspacePath }
@@ -459,6 +463,83 @@ const TREE_SKIP_DIRS = new Set([
   '.nuxt',
   'target'
 ])
+
+/** The kind and size of a `lstat` reading, or `null` for anything not shown. */
+function linkedKindOf(info: Stats): { kind: 'file' | 'directory'; size?: number } | null {
+  if (info.isDirectory()) return { kind: 'directory' }
+  return info.isFile() ? { kind: 'file', size: info.size } : null
+}
+
+/**
+ * What a link row points at, or `null` when the link must not be followed.
+ *
+ * `stat` resolves a link, and a link can name a UNC share or a device: the
+ * redirector then negotiates with the remote host (or reaches the device)
+ * before any guard has seen the path, so a passive listing could stall on a
+ * share that never answers. Here the target is `readlink`ed — which never
+ * follows — its shape judged, and then its folders are `lstat`ed one at a
+ * time from the drive (or share) root down, so a link anywhere in the chain,
+ * an intermediate folder or the final component (a link to a link), is
+ * refused: its far end is exactly what a passive listing cannot see.
+ */
+async function linkedTargetKind(
+  linkPath: string,
+  workspace: string
+): Promise<{ kind: 'file' | 'directory'; size?: number } | null> {
+  let linked: string
+  try {
+    linked = await readlink(linkPath)
+  } catch {
+    return null
+  }
+  let target = path.isAbsolute(linked) ? linked : path.resolve(path.dirname(linkPath), linked)
+  if (process.platform === 'win32') {
+    // `readlink` spells a junction's target in the `\\?\` namespace; the shape
+    // guard wants the path itself.
+    target = withoutWindowsNamespacePrefix(target)
+    // A share or a device is not followed at all. The one exception is the
+    // workspace's own share: a project opened from `\\nas\…` is already being
+    // read there, so a link inside it is that same read.
+    if (isBlockedWindowsExternalPath(target) && !isPathWithin(workspace, target)) return null
+  }
+  target = path.resolve(target)
+  const root = path.parse(target).root
+  if (!root) return null
+  const relative = path.relative(root, target)
+  const parts = relative ? relative.split(path.sep) : []
+  let info
+  try {
+    info = await lstat(root)
+  } catch {
+    return null
+  }
+  if (info.isSymbolicLink()) return null
+  let current = root
+  for (const part of parts) {
+    current = path.join(current, part)
+    try {
+      info = await lstat(current)
+    } catch {
+      return null
+    }
+    if (info.isSymbolicLink()) return null
+  }
+  return linkedKindOf(info)
+}
+
+/** Does an unlistable target name a folder that exists but lies outside the project? */
+async function isRefusedExistingFolder(root: string, dir: string): Promise<boolean> {
+  if (!root) return false
+  try {
+    const lexical = path.resolve(root, typeof dir === 'string' ? dir : '')
+    const real = await realpath(lexical)
+    if (!(await stat(real)).isDirectory()) return false
+    const realRoot = await realpath(root).catch(() => root)
+    return !isPathWithin(realRoot, real)
+  } catch {
+    return false
+  }
+}
 
 function projectlessPath(): string {
   return path.join(app.getPath('userData'), 'chats')
@@ -757,6 +838,23 @@ export async function readImageDataUrl(
 }
 
 /**
+ * Why a viewer read found nothing, read from the candidate path it tried.
+ *
+ * The gates answer `null`, not a reason, so the reason is read from the path
+ * afterwards — one `stat`, only on the failure path. A regular file that the
+ * gates refused exists and is not missing: the door is what refused it.
+ */
+async function viewerReadFailure(candidate: string): Promise<FileReadFailure> {
+  try {
+    const info = await stat(candidate)
+    return info.isDirectory() ? 'folder' : 'blocked'
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable'
+  }
+}
+
+/**
  * The file the Files page shows, read from the handle it was opened with.
  *
  * The workspace is the normal answer. A path that belongs to another
@@ -764,23 +862,35 @@ export async function readImageDataUrl(
  * (`readImageDataUrl`), so a conversation opened from a nested project still
  * shows the files it names. A path outside every registered project is still a
  * file the reader asked to see — Pi writes extensions under the user's home and
- * helper files under the app's data folder — so it is read bounded from its own
+ * helper files under a temp folder — so it is read bounded from its own
  * handle. The gate's refusals *inside* a project (a hard link, a link that
  * escapes it) are never retried through that door: containment is what those
  * paths were judged under.
+ *
+ * The path is first normalized the way Pi itself resolved it
+ * (`normalizeViewerPath`): a Git Bash spelling names its drive path, and a
+ * rooted path with no drive belongs to the project's drive — not to whichever
+ * folder the app was launched from.
  */
-export async function readFileForViewer(
+export async function readFileForViewerResult(
   context: IpcContext,
   file: string
-): Promise<FileContent | null> {
+): Promise<FileReadResult> {
   const root = workspaceRoot(context)
-  let opened = await openWorkspaceFile(root, file)
-  if (!opened && typeof file === 'string' && path.isAbsolute(file)) {
-    const absolute = path.resolve(file)
+  const named = normalizeViewerPath(file, root)
+  if (!named) return { ok: false, reason: 'blocked' }
+  let opened = await openWorkspaceFile(root, named)
+  // What the workspace door resolved, kept for the failure reading.
+  let candidate = path.resolve(root || process.cwd(), named)
+  if (!opened && path.isAbsolute(named)) {
+    const absolute = path.resolve(named)
+    candidate = absolute
     // A Windows device, an alternate data stream or a UNC share is not a file
     // the viewer can read, and the containment probe below would `realpath`
     // it first — which can stat a share that never answers.
-    if (process.platform === 'win32' && isBlockedWindowsExternalPath(absolute)) return null
+    if (process.platform === 'win32' && isBlockedWindowsExternalPath(absolute)) {
+      return { ok: false, reason: 'blocked' }
+    }
     const projectRoots = registeredWorkspaceFolders(context)
     let belongsToProject = projectRoots.some((folder) => isPathWithin(folder, absolute))
     if (!belongsToProject && projectRoots.length > 0) {
@@ -811,26 +921,40 @@ export async function readFileForViewer(
       opened = await openExternalFile(absolute, appSecretFiles())
     }
   }
-  if (!opened) return null
+  if (!opened) return { ok: false, reason: await viewerReadFailure(candidate) }
   try {
     // The workspace gate proves containment, not what a file is: a project
     // that is itself an agent or app-data folder would otherwise hand
     // `auth.json` (or the app's own `.tmp` copy of a store) to the viewer. The
     // opened handle's identity and its resolved path decide, whichever door
     // opened it.
-    if (await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())) return null
+    if (await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())) {
+      return { ok: false, reason: 'blocked' }
+    }
     const result = await readBoundedHandle(opened.handle, MAX_FILE_BYTES, undefined, opened.stats)
-    if (!result) return null
+    if (!result) return { ok: false, reason: 'unreadable' }
     return {
-      path: opened.target,
-      content: result.content,
-      truncated: result.truncated,
-      size: result.size,
-      language: languageForFilePath(opened.target) || 'text'
+      ok: true,
+      file: {
+        path: opened.target,
+        content: result.content,
+        truncated: result.truncated,
+        size: result.size,
+        language: languageForFilePath(opened.target) || 'text'
+      }
     }
   } finally {
     await opened.handle.close().catch(() => {})
   }
+}
+
+/** The viewer's read as a file-or-nothing answer, for callers that do not need the reason. */
+export async function readFileForViewer(
+  context: IpcContext,
+  file: string
+): Promise<FileContent | null> {
+  const result = await readFileForViewerResult(context, file)
+  return result.ok ? result.file : null
 }
 
 function workspaceName(dir: string): string {
@@ -3070,7 +3194,15 @@ export function registerIpc(context: IpcContext): void {
     // A relative path is taken from the project root, not from wherever the
     // app happens to be started.
     const location = await resolveWorkspaceLocation(root, dir)
-    if (!location) return { entries: [], truncated: false }
+    if (!location) {
+      // A folder the gate refuses (a link leaving the project) is not an
+      // empty folder: the tree shows the refusal instead, because "empty"
+      // would be a false answer about a directory that has contents.
+      if (await isRefusedExistingFolder(root, dir)) {
+        throw new Error('This folder is outside the project.')
+      }
+      return { entries: [], truncated: false }
+    }
     const { target } = location
     const candidates: Dirent[] = []
     let scannedEntries = 0
@@ -3104,6 +3236,7 @@ export function registerIpc(context: IpcContext): void {
       SEARCH_STAT_CONCURRENCY,
       async (entry): Promise<FileEntry> => {
         const full = path.join(target, entry.name)
+        let kind: FileEntry['kind'] = entry.isDirectory() ? 'directory' : 'file'
         let size: number | undefined
         if (entry.isFile()) {
           try {
@@ -3112,20 +3245,37 @@ export function registerIpc(context: IpcContext): void {
           } catch {
             size = undefined
           }
+        } else if (entry.isSymbolicLink()) {
+          // A link is not a file until its target says so. A junction to a
+          // folder is a folder in the tree — clicking it expands instead of
+          // handing a directory to the preview as a file that cannot be read —
+          // a link to a file takes that file's size, and a broken link (or a
+          // target a passive listing must not follow) stays a file row whose
+          // read says what it is. See `linkedTargetKind` for the guard.
+          const linked = await linkedTargetKind(full, location.root)
+          if (linked) {
+            kind = linked.kind
+            size = linked.size
+          }
         }
         return {
           name: entry.name,
           path: full,
-          kind: entry.isDirectory() ? 'directory' : 'file',
+          kind,
           size
         }
       }
     )
+    // The resolved kind decides where a link row lands: a folder among folders.
+    listed.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1
+      return a.name.localeCompare(b.name)
+    })
     return { entries: listed, truncated }
   })
 
-  ipcMain.handle('fs:read', (_event, file: string): Promise<FileContent | null> =>
-    readFileForViewer(context, file)
+  ipcMain.handle('fs:read', (_event, file: string): Promise<FileReadResult> =>
+    readFileForViewerResult(context, file)
   )
 
   ipcMain.handle('fs:search', async (

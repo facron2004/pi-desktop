@@ -180,7 +180,11 @@ test('item 7: search empty state, ArrowDown navigation, FileTree retry/IME, and 
   assert.match(fileTree, /if \(hasQuery && openIndex === null && indexChosen\) setOpenIndex\(mode\)/)
   assert.match(fileTree, /if \(indexChosen \|\| !root \|\| !git\) return/, 'the first index waits until git has answered')
   assert.match(fileTree, /!git[\s\S]{0,80}?t\('Reading Git status'\)/)
-  assert.match(fileTree, /t\('File read failed'\)/)
+  // A failed directory prints the reason the main process gave (a link that
+  // leaves the project says so) and falls back to the generic line; the note
+  // is set only where the failure was, and the retry stays.
+  assert.match(fileTree, /t\(failedNotes\.get\(dir\) \?\? 'File read failed'\)/)
+  assert.match(fileTree, /setFailedNotes\(\(current\) => new Map\(current\)\.set\(dir, errorText\(error\)\)\)/)
   assert.match(fileTree, /className="tree__loading" role="status"[\s\S]{0,160}?t\('Loading…'\)/)
   assert.match(fileTree, /onRetry\(dir\)/)
   assert.match(fileTree, /if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return/)
