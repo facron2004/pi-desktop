@@ -797,6 +797,18 @@ the declarations; `tests/ui-regressions.mjs` measures the painted block (the
 token surface, the absolute resting toolbar, the focus reveal and the code
 gutter); `output/audit/check-codex-prose.mjs` reports it in either theme.
 
+**A fence past twenty lines folds, and a live fence is never folded.** A long
+reply fence shows its first twenty lines and a full-width `Show all N lines` /
+`Show less` control on the sheet's floor (`src/renderer/src/lib/code-block-fold.ts`,
+written to `--code-block-fold-lines`). The cap is on the code itself, not on
+`.code-block`, so the floating toolbar stays anchored to the sheet, and
+`overflow-y: hidden` leaves the code's own sideways scroll alive. The hidden
+lines stay in the DOM, so Copy and the preview still take the whole fence; the
+fold appears once the answer settles, because the line the reader is watching
+be written must never disappear under it. `tests/code-block-fold.test.ts` holds
+the line arithmetic, `tests/ux-visual-wave2.test.ts` the declarations, and
+`tests/ui-regressions.mjs` measures a 30-line fence folded and expanded.
+
 **A tool card's code wraps; its gutter never covers the code.** A `.snippet`
 — the code of a tool card, of a read, of a written file — lives in a narrow
 column, so it wraps its lines instead of scrolling sideways: the gutter is

@@ -305,11 +305,13 @@ export const StreamingText = memo(function StreamingText({
   const split = useStreamingMarkdown(visible, revealing)
   const finishedBlocks = useMemo(
     () => split.blocks.map((block, index) => (
-      <Markdown key={`block-${index}`} bare>
+      // `live` tells a code block its answer is still being written: a fence
+      // that has already closed does not fold until the whole reply settles.
+      <Markdown key={`block-${index}`} bare live={revealing}>
         {block}
       </Markdown>
     )),
-    [split.blocks]
+    [split.blocks, revealing]
   )
   // A long fence that is still open is the one tail Markdown cannot bound: its
   // content is literal, so parse it once as the code block it will be instead of

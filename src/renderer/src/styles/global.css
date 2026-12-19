@@ -6726,6 +6726,45 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   background: none;
 }
 
+/* A fence longer than the fold limit shows its first lines and keeps the rest
+   in the DOM, clipped. The transcript stays one reading column instead of a
+   page of log, and the footer below reveals the whole block on request. The cap
+   belongs to the code, not to `.code-block`: the floating toolbar is absolutely
+   positioned against the sheet and must not scroll away with it. `overflow-y:
+   hidden` leaves the code's own sideways scroll alive, and the line count
+   (`lib/code-block-fold.ts`, written onto the block) keeps the cap right at
+   every code size. */
+.code-block[data-folded='true'] .shiki-host pre.shiki,
+.code-block[data-folded='true'] > pre {
+  max-height: calc(var(--leading-code-block) * var(--code-block-fold-lines, 20) + var(--sp-4) * 2);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.code-block__more {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border-soft);
+  background: transparent;
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  color: var(--accent-text);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.code-block__more:hover,
+.code-block__more:focus-visible {
+  background: var(--bg-hover);
+  color: var(--accent-text);
+}
+
+.code-block__more:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 /* Codex gives a fenced block no header bar: the code owns the surface and a
    small copy control floats in the corner. The toolbar (language, preview,
    copy) still exists, but it rests invisible over the code and is revealed by

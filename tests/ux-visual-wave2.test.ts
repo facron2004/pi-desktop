@@ -589,6 +589,40 @@ test('a reply code block is Codex\'s lifted sheet with a floating toolbar', () =
   const code = extractBlock(globalCss, '.code-block .shiki-host pre.shiki {')
   assert.match(code, /padding:\s*var\(--sp-4\) calc\(var\(--sp-7\) \+ var\(--sp-3\)\) var\(--sp-4\) var\(--sp-5\);/)
   assert.match(code, /background:\s*var\(--code-block-surface\) !important;/)
+
+  // A long fence folds after twenty lines; the cap is on the code so the
+  // floating toolbar stays anchored to the sheet, and the footer is the block's
+  // only new row. A streaming fence is never folded (`Markdown.tsx`).
+  const fold = extractBlock(globalCss, ".code-block[data-folded='true'] .shiki-host pre.shiki,")
+  // The pre is border-box, so the cap carries its own vertical padding; twenty
+  // lines stay whole instead of the twentieth being cut through its glyphs.
+  assert.match(
+    fold,
+    /max-height:\s*calc\(var\(--leading-code-block\) \* var\(--code-block-fold-lines, 20\) \+ var\(--sp-4\) \* 2\);/
+  )
+  assert.match(fold, /overflow-x:\s*auto;/)
+  assert.match(fold, /overflow-y:\s*hidden;/)
+  const more = extractBlock(globalCss, '.code-block__more {')
+  assert.match(more, /display:\s*block;/)
+  assert.match(more, /width:\s*100%;/)
+  assert.match(more, /min-height:\s*32px;/)
+  assert.match(more, /border-top:\s*1px solid var\(--border-soft\);/)
+  const markdownSource = read('src/renderer/src/components/Markdown.tsx')
+  assert.match(markdownSource, /const isLiveAnswer = useContext\(LiveAnswerContext\)/)
+  assert.match(markdownSource, /const settled = !isStreaming && !isLiveAnswer && !preview/)
+  assert.match(markdownSource, /const lineCount = settled \? codeBlockLineCount\(code\) : 0/)
+  assert.match(markdownSource, /const fold = lineCount > CODE_BLOCK_FOLD_LINES/)
+  assert.match(markdownSource, /data-folded=\{folded \? 'true' : undefined\}/)
+  assert.match(markdownSource, /aria-expanded=\{expanded\}/)
+  assert.match(markdownSource, /CODE_BLOCK_FOLD_LINES/)
+  assert.match(
+    markdownSource,
+    /t\('Show all \{count\} lines'\)\.replace\('\{count\}', String\(lineCount\)\)/
+  )
+  // A closed fence in a still-running answer stays open: the finished chunks
+  // are told the answer is live, not only the tail.
+  const streamingText = read('src/renderer/src/components/conversation/StreamingText.tsx')
+  assert.match(streamingText, /bare live=\{revealing\}/)
 })
 
 test('an inline link is sentence ink with a dotted underline, not an icon', () => {
