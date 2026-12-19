@@ -265,9 +265,14 @@
   cursor: default;
 }
 
+/* The row's marks sit on the text's optical centre, not on its line box.
+   A box-centred glyph stays on the flex line's middle; CJK ink draws a little
+   higher than that middle, so the arrow (and the state glyph beside it) read
+   low against 用时. The shift is font-relative, so it follows the text size. */
 .run-outcome > svg:not(.run-outcome__chevron) {
   flex: 0 0 auto;
   margin-right: var(--sp-2);
+  transform: translateY(-0.06em);
 }
 
 .run-outcome__label {
@@ -288,6 +293,9 @@
   height: 14px;
   margin-left: var(--sp-1);
   color: var(--text-faint);
+  /* Same optical shift as the row's state glyph (see above): the chevron's
+     ink centre lands on the text's ink centre instead of the line box's. */
+  transform: translateY(-0.06em);
   transition:
     transform var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -301,7 +309,7 @@
    same mark down. The arrow is the row's direction of travel, not an up/down
    flip: a horizontal caret reads as "there is more to its right". */
 .run-outcome[data-open='true'] .run-outcome__chevron {
-  transform: rotate(90deg);
+  transform: translateY(-0.06em) rotate(90deg);
 }
 
 .run-outcome[data-outcome='aborted'] {

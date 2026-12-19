@@ -574,6 +574,17 @@ request is on its way until a turn owns it.
 `tests/turns.test.ts` holds the ownership rule and `tests/run-state.test.ts`
 the wiring.
 
+**The summary's arrow sits on the text's optical centre.** The row is a flex
+line (`align-items: center`), and an SVG box centred on that line centres on the
+line box's middle; CJK ink draws a little above that middle — measured in the
+real renderer, the chevron's ink centre sat 0.5–1 physical px below 用时's — so
+the arrow read low beside the duration. The chevron and the row's state glyph
+take the same font-relative shift (`translateY(-0.06em)`), and the open state
+composes it with the turn (`translateY(-0.06em) rotate(90deg)`) instead of
+replacing the transform with a bare rotation. `tests/ux-visual-wave2.test.ts`
+holds the three declarations; `output/audit/probe-run-summary-alignment.mjs`
+prints the row's boxes and ink centres.
+
 **An error notice is a margin rule, not a report.** A failure is marked the way
 a failed tool row is marked: a 2px `--status-danger` rule in the margin, the
 message in `--text-secondary`, and the state word in the danger ink. The row

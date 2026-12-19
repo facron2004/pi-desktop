@@ -800,3 +800,30 @@ test('a command row puts its verb, its command and its glyph on one line', () =>
     'the control no longer centres its line, so the glyph sits low against the text'
   )
 })
+
+/**
+ * The run summary's arrow and state glyph against the text it introduces.
+ *
+ * A box-centred SVG aligns to the flex line's middle; CJK ink draws a little
+ * above that middle, so the arrow read low beside 用时. Both marks now take the
+ * same font-relative shift, and the open state turns the shifted arrow instead
+ * of replacing the transform with a bare rotation.
+ */
+test('the run summary puts its arrow on the text’s optical centre', () => {
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  assert.match(
+    extractBlock(streamCss, '.run-outcome__chevron {'),
+    /transform:\s*translateY\(-0\.06em\);/,
+    'the chevron no longer follows the text’s optical centre'
+  )
+  assert.match(
+    extractBlock(streamCss, '.run-outcome > svg:not(.run-outcome__chevron) {'),
+    /transform:\s*translateY\(-0\.06em\);/,
+    'the state glyph and the chevron drifted apart'
+  )
+  assert.match(
+    extractBlock(streamCss, ".run-outcome[data-open='true'] .run-outcome__chevron {"),
+    /transform:\s*translateY\(-0\.06em\)\s*rotate\(90deg\);/,
+    'opening the process reset the optical shift'
+  )
+})
