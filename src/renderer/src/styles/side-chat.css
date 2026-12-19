@@ -184,7 +184,7 @@
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 20px;
+  width: var(--ctl-xs);
   height: 100%;
   border: 0;
   border-left: 1px solid var(--border-subtle);

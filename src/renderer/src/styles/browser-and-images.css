@@ -115,6 +115,29 @@
   font-size: var(--text-xs);
 }
 
+@container tool-panel (max-width: 440px) {
+  .browser-bar {
+    height: auto;
+    min-height: var(--toolpanel-head-h);
+    flex-wrap: wrap;
+    padding: var(--sp-1) var(--sp-2);
+    row-gap: var(--sp-1);
+  }
+
+  .browser-bar__address {
+    flex: 1 1 160px;
+    min-width: 140px;
+  }
+
+  .browser-bar__actions {
+    margin-left: auto;
+  }
+
+  .browser-pane__hint {
+    inset: calc(var(--toolpanel-head-h) * 2) 0 0;
+  }
+}
+
 .browser-pane__view {
   position: relative;
   flex: 1 1 auto;

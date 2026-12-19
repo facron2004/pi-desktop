@@ -32,6 +32,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
+  min-height: var(--ctl-xs);
+  padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
 }
 

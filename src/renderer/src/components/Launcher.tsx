@@ -86,6 +86,21 @@ const MESSAGE_ACTION_IDS = new Set([
   'pin'
 ])
 
+/** Actions bound to the workspace, composer, model, or active conversation
+ *  stay hidden while full-window Settings replaces the stage. */
+const CONVERSATION_ACTION_IDS = new Set([
+  'copy',
+  'next-conversation',
+  'previous-conversation',
+  'model-next',
+  'model-previous',
+  'thinking-next',
+  'thinking-previous',
+  'restart-runtime',
+  'reveal-project',
+  'copy-project-path'
+])
+
 /**
  * The pins a conversation without any reads as.
  *
@@ -646,6 +661,12 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
 
   // Keep the palette focused on actions the open session can currently perform.
   const filtered = actions.filter((action) => {
+    if (
+      shell.conversationAvailable === false &&
+      (action.id.startsWith('mode-') || CONVERSATION_ACTION_IDS.has(action.id))
+    ) {
+      return false
+    }
     if (action.id === 'branch') {
       return hasMessages && hasForkTarget && shell.conversationAvailable !== false
     }

@@ -8,7 +8,8 @@ import {
   GitCommit,
   Info,
   RefreshCw,
-  Upload
+  Upload,
+  X
 } from 'lucide-react'
 import type { GitCommit as GitCommitEntry, GitFileStatus } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
@@ -268,11 +269,13 @@ export function CommitDialog({
   }
 
   const replaceMessage = (next: string) => {
+    if (busy) return
     setUndoMessage(undefined)
     setMessageAtEnd(next)
   }
 
   const applyTemplate = (tag: Template) => {
+    if (busy) return
     const prefix = `${tag}: `
     if (activeTemplate === tag) {
       replaceMessage(message.slice(prefix.length))
@@ -284,6 +287,7 @@ export function CommitDialog({
   }
 
   const pickCommit = (commit: GitCommitEntry) => {
+    if (busy) return
     setUndoMessage(message.trim() ? message : undefined)
     setMessageAtEnd(commit.subject)
   }
@@ -456,12 +460,24 @@ export function CommitDialog({
           <h2 id="commit-title" className="modal__title">
             {t(pendingPush ? 'Push commit' : 'Commit changes')}
           </h2>
-          {(pendingPush?.branch || git?.branch) ? (
-            <span className="commit__branch" title={pendingPush ? undefined : t('The branch the commit lands on')}>
-              <BranchMark size={13} />
-              {pendingPush?.branch || git?.branch}
-            </span>
-          ) : null}
+          <div className="commit__head-actions">
+            {(pendingPush?.branch || git?.branch) ? (
+              <span className="commit__branch" title={pendingPush ? undefined : t('The branch the commit lands on')}>
+                <BranchMark size={13} />
+                {pendingPush?.branch || git?.branch}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={busy}
+              aria-label={t('Close')}
+              title={t('Close')}
+              onClick={requestClose}
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         <div className="modal__body commit">
@@ -498,6 +514,7 @@ export function CommitDialog({
                   <input
                     type="checkbox"
                     checked={includeAll}
+                    disabled={busy}
                     onChange={(event) => setIncludeUnstaged(event.target.checked)}
                   />
                   <span>{t('Include unstaged changes')}</span>
@@ -543,6 +560,7 @@ export function CommitDialog({
                   <button
                     type="button"
                     className="commit__undo"
+                    disabled={busy}
                     onClick={() => replaceMessage(undoMessage)}
                   >
                     {t('Undo')}
@@ -558,6 +576,7 @@ export function CommitDialog({
                     className="commit__template"
                     data-active={activeTemplate === tag ? 'true' : undefined}
                     aria-pressed={activeTemplate === tag}
+                    disabled={busy}
                     onClick={() => applyTemplate(tag)}
                   >
                     {tag}
@@ -571,6 +590,7 @@ export function CommitDialog({
                 className="commit__input"
                 rows={3}
                 autoFocus
+                disabled={busy}
                 value={message}
                 placeholder={t('Leave blank to auto-generate')}
                 onChange={(event) => {
@@ -618,6 +638,7 @@ export function CommitDialog({
                   className="commit__history-toggle"
                   aria-expanded={historyOpen}
                   aria-controls="commit-history"
+                  disabled={busy}
                   onClick={() => {
                     const opening = !historyOpen
                     setHistoryOpen(opening)
@@ -638,7 +659,7 @@ export function CommitDialog({
                 <button
                   type="button"
                   className="icon-btn commit__history-refresh"
-                  disabled={historyLoading}
+                  disabled={busy || historyLoading}
                   aria-busy={historyLoading || undefined}
                   title={t(historyLoading ? 'Refreshing…' : 'Refresh recent commits')}
                   aria-label={t(historyLoading ? 'Refreshing…' : 'Refresh recent commits')}
@@ -688,6 +709,7 @@ export function CommitDialog({
                             type="button"
                             className="commit__history-pick"
                             data-commit-row={commit.hash}
+                            disabled={busy}
                             title={pickLabel}
                             aria-label={pickLabel}
                             onClick={() => {
@@ -712,6 +734,7 @@ export function CommitDialog({
                             <button
                               type="button"
                               className="commit__history-copy"
+                              disabled={busy}
                               title={t('Open this commit')}
                               aria-label={`${t('Open this commit')}: ${commit.subject}`}
                               onClick={() => onOpenCommit(commit.hash)}
@@ -722,6 +745,7 @@ export function CommitDialog({
                           <button
                             type="button"
                             className="commit__history-copy"
+                            disabled={busy}
                             title={copiedHash === commit.hash ? t('Copied') : t('Copy the hash')}
                             aria-label={copiedHash === commit.hash ? t('Copied') : t('Copy the hash')}
                             data-copied={copiedHash === commit.hash ? 'true' : undefined}
@@ -743,17 +767,35 @@ export function CommitDialog({
           <button type="button" className="btn" disabled={busy} onClick={requestClose}>
             {t(pendingPush ? 'Close' : 'Cancel')}
           </button>
-          <button type="button" className={pendingPush ? 'btn btn--primary' : 'btn'} disabled={!canPush} onClick={() => void submit('push')}>
+          <button
+            type="button"
+            className={pendingPush ? 'btn btn--primary' : 'btn'}
+            disabled={!canPush}
+            aria-busy={busyAction === 'push' || undefined}
+            onClick={() => void submit('push')}
+          >
             <Upload size={13} />
             {t(busyAction === 'push' ? 'Pushing…' : pendingPush ? 'Retry push' : 'Push')}
           </button>
           {!pendingPush ? (
             <>
-              <button type="button" className="btn" disabled={!canCommit} onClick={() => void submit('commit-push')}>
+              <button
+                type="button"
+                className="btn"
+                disabled={!canCommit}
+                aria-busy={busyAction === 'commit-push' || undefined}
+                onClick={() => void submit('commit-push')}
+              >
                 <GitCommit size={13} />
                 {busyAction === 'commit-push' ? t('Committing and pushing…') : t('Commit and push')}
               </button>
-              <button type="button" className="btn btn--primary" disabled={!canCommit} onClick={() => void submit('commit')}>
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={!canCommit}
+                aria-busy={busyAction === 'commit' || undefined}
+                onClick={() => void submit('commit')}
+              >
                 <GitCommit size={13} />
                 {busyAction === 'commit' ? t('Committing…') : t('Commit')}
               </button>

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown } from 'lucide-react'
 import type { AppLanguage } from '@shared/types'
 import { draftKeyOf, useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
@@ -18,6 +18,7 @@ import {
   type TaskTarget
 } from '../lib/task-registry'
 import { useNow } from '../hooks/useNow'
+import { Popover, handleListboxTriggerKeyDown } from './Popover'
 import { StatusSignal } from './StatusSignal'
 import { LogOutput } from './conversation/LogOutput'
 import '../styles/commands.css'
@@ -271,24 +272,24 @@ export const CommandsPanel = memo(function CommandsPanel({
   }, [selected, insertIntoComposer])
 
   const stopRun = useCallback(async () => {
-    if (!selected) return
+    if (!selected || stopping !== null) return
     setStopping('run')
     try {
       await stopSession(selected.target.sessionKey)
     } finally {
       setStopping(null)
     }
-  }, [selected, stopSession])
+  }, [selected, stopping, stopSession])
 
   const stopInline = useCallback(async () => {
-    if (!selected) return
+    if (!selected || stopping !== null) return
     setStopping('inline')
     try {
       await stopInlineCommands(selected.target.sessionKey)
     } finally {
       setStopping(null)
     }
-  }, [selected, stopInlineCommands])
+  }, [selected, stopping, stopInlineCommands])
 
   const back = useCallback(() => onSelect(null), [onSelect])
 
@@ -424,6 +425,8 @@ export const CommandsPanel = memo(function CommandsPanel({
               <button
                 type="button"
                 className="commands__action commands__action--danger"
+                disabled={stopping !== null}
+                aria-busy={stopping === 'run' || undefined}
                 data-busy={stopping === 'run' || undefined}
                 title={t('Ends the whole run. The command is not resumed, and queued messages are cleared.')}
                 onClick={() => void stopRun()}
@@ -435,6 +438,8 @@ export const CommandsPanel = memo(function CommandsPanel({
               <button
                 type="button"
                 className="commands__action commands__action--danger"
+                disabled={stopping !== null}
+                aria-busy={stopping === 'inline' || undefined}
                 data-busy={stopping === 'inline' || undefined}
                 title={t('Stops every inline command you started in this conversation. The run keeps going.')}
                 onClick={() => void stopInline()}
@@ -498,20 +503,58 @@ export const CommandsPanel = memo(function CommandsPanel({
             {t('Loaded conversations')}
           </button>
         </div>
-        <label className="commands__filter">
-          <span className="sr-only">{t('Filter commands')}</span>
-          <select
-            className="commands__select"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value as 'all' | TaskState)}
+        <div className="commands__filter">
+          <Popover
+            align="right"
+            width={200}
+            className="commands__filter-popover"
+            renderTrigger={({ open, toggle }) => {
+              const currentFilter = FILTERS.find((entry) => entry.value === filter) ?? FILTERS[0]
+              return (
+                <button
+                  type="button"
+                  className="commands__filter-btn"
+                  aria-haspopup="listbox"
+                  aria-expanded={open}
+                  aria-label={`${t('Filter commands')}: ${t(currentFilter.label)}`}
+                  onClick={toggle}
+                  onKeyDown={(event) => handleListboxTriggerKeyDown(event, open, toggle)}
+                >
+                  <span className="commands__filter-label">{t(currentFilter.label)}</span>
+                  <ChevronDown
+                    size={13}
+                    className="commands__filter-chevron"
+                    data-open={open || undefined}
+                    aria-hidden="true"
+                  />
+                </button>
+              )
+            }}
           >
-            {FILTERS.map((entry) => (
-              <option key={entry.value} value={entry.value}>
-                {t(entry.label)}
-              </option>
-            ))}
-          </select>
-        </label>
+            {(close) => (
+              <div className="commands__filter-menu" role="listbox" aria-label={t('Filter commands')}>
+                {FILTERS.map((entry) => (
+                  <button
+                    key={entry.value}
+                    type="button"
+                    role="option"
+                    aria-selected={entry.value === filter}
+                    className="commands__filter-option"
+                    onClick={() => {
+                      setFilter(entry.value)
+                      close()
+                    }}
+                  >
+                    <span className="commands__filter-option-label">{t(entry.label)}</span>
+                    {entry.value === filter ? (
+                      <Check size={13} className="commands__filter-check" aria-hidden="true" />
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+            )}
+          </Popover>
+        </div>
       </div>
       {scope === 'conversation' && activeHistoryTruncated ? (
         <p className="commands__note commands__note--history">
@@ -543,6 +586,13 @@ export const CommandsPanel = memo(function CommandsPanel({
           ) : null}
           <p className="commands__note">{t('A command that ran for at least two seconds stays on this list.')}</p>
         </>
+      ) : filter !== 'all' && allRecords.length > 0 ? (
+        <p className="commands__empty">
+          {t('No commands match the filter.')}{' '}
+          <button type="button" className="commands__link" onClick={() => setFilter('all')}>
+            {t('Clear the filter')}
+          </button>
+        </p>
       ) : (
         <p className="commands__empty">
           {t(

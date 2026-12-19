@@ -1,8 +1,8 @@
 .session-rail {
   position: relative;
   z-index: var(--z-popover);
-  flex: 0 0 22px;
-  width: 22px;
+  flex: 0 0 24px;
+  width: 24px;
   align-self: center;
   min-height: 0;
   overflow: visible;
@@ -23,7 +23,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-hair);
+  gap: 0;
   width: 100%;
   height: 100%;
   overflow: visible;
@@ -33,21 +33,21 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 12px;
-  flex: 0 0 12px;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
+  flex: 0 0 auto;
   padding: 0;
   border: 0;
   background: transparent;
   cursor: pointer;
 }
 
-/* The tick is 2px tall, so the row itself is the target: this keeps the
-   visible mark quiet while the pointer can still land on it without aiming. */
+/* The tick is 2px tall, so the 24px row keeps the visible mark quiet while
+   giving pointer and touch inputs the full WCAG target without aiming. */
 .session-rail__marker::before {
   content: '';
   position: absolute;
-  inset: -1px -8px;
+  inset: 0 -8px;
 }
 
 .session-rail__marker:focus-visible {

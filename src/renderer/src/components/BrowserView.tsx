@@ -540,7 +540,7 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
           ) : null}
           <button
             type="button"
-            className="btn btn--ghost"
+            className="btn btn--sm"
             onClick={retryLoad}
           >
             {t('Try again')}

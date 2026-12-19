@@ -737,12 +737,8 @@ export default function App() {
     windowWidth - (sidebarOpen ? sidebarWidth : 0) - (changesOpen && !inspectorOverlay ? drawerWidth : 0)
   // A floating status card can cover the exact message the inspector just
   // revealed. Fold it for this narrow view without changing the wide preference.
-  const [readingContextJump, setReadingContextJump] = useState(false)
   const floatingRail = mainAvailableWidth <= 760 || windowWidth <= 900
-  useEffect(() => setReadingContextJump(false), [activeSessionFile, draftId, floatingRail])
-  const narrowMainStage = Boolean(
-    !deskPage && ((changesOpen && !inspectorOverlay && mainAvailableWidth < 760) || (readingContextJump && floatingRail))
-  )
+  const narrowMainStage = Boolean(!deskPage && floatingRail)
   const effectiveTaskRailOpen = narrowMainStage ? (narrowTaskOverride ?? false) : taskRailOpen
 
   useEffect(() => {
@@ -1411,6 +1407,7 @@ export default function App() {
       // `Ctrl+Tab` walks the tool panel's open pages, the browser convention;
       // the panel owns the strip, so it answers the request.
       if (matches('previous-page') || matches('next-page')) {
+        if (useAppStore.getState().deskPage === 'settings') return
         event.preventDefault()
         window.dispatchEvent(
           new CustomEvent('pi:step-page', {
@@ -1423,6 +1420,7 @@ export default function App() {
       // sidebar owns the row order (project folds, pins, the archived filter),
       // so it answers the request rather than the shell guessing at a list.
       if (matches('previous-chat') || matches('next-chat')) {
+        if (useAppStore.getState().deskPage === 'settings') return
         event.preventDefault()
         window.dispatchEvent(
           new CustomEvent('pi:step-conversation', {
@@ -1432,6 +1430,7 @@ export default function App() {
         return
       }
       if (matches('new-chat')) {
+        if (useAppStore.getState().deskPage === 'settings') return
         event.preventDefault()
         void newChat()
         return
@@ -1513,6 +1512,7 @@ export default function App() {
         return
       }
       if (matches('focus-composer')) {
+        if (useAppStore.getState().deskPage === 'settings') return
         event.preventDefault()
         window.dispatchEvent(new CustomEvent('pi:focus-composer'))
         return
@@ -1551,6 +1551,8 @@ export default function App() {
       }
       // `Ctrl+Shift+T` shows the branches of the conversation.
       if (matches('session-tree')) {
+        const { deskPage: currentDeskPage, items: currentItems } = useAppStore.getState()
+        if (currentDeskPage === 'settings' || !currentItems.length) return
         event.preventDefault()
         setSessionTreeOpen((value) => !value)
         return
@@ -1558,6 +1560,7 @@ export default function App() {
       // `Ctrl+P` and `Ctrl+T` walk through the models and the reasoning
       // levels, scoped to Side Chat when focus is inside the side surface.
       if (matches('next-model')) {
+        if (useAppStore.getState().deskPage === 'settings') return
         event.preventDefault()
         const inSide = Boolean(
           document.activeElement?.closest('[data-conversation-surface="side"]')
@@ -1566,6 +1569,7 @@ export default function App() {
         return
       }
       if (matches('next-thinking')) {
+        if (useAppStore.getState().deskPage === 'settings') return
         event.preventDefault()
         const inSide = Boolean(
           document.activeElement?.closest('[data-conversation-surface="side"]')
@@ -1575,8 +1579,9 @@ export default function App() {
       }
       // `Ctrl+1` … `Ctrl+9` jump to the n-th project of the sidebar.
       if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
+        const { deskPage: currentDeskPage, sessions, settings: storeSettings } = useAppStore.getState()
+        if (currentDeskPage === 'settings') return
         const index = Number(event.key) - 1
-        const { sessions, settings: storeSettings } = useAppStore.getState()
         const projects = sortProjects(
           collectProjects(
             storeSettings.workspaces,
@@ -1692,7 +1697,11 @@ export default function App() {
     }
     window.addEventListener('pi:terminal-run', onTerminalRun)
     // The launcher and the `/tree` command ask for the branch dialog.
-    const onOpenSessionTree = () => setSessionTreeOpen(true)
+    const onOpenSessionTree = () => {
+      const { deskPage: currentDeskPage, items: currentItems } = useAppStore.getState()
+      if (currentDeskPage === 'settings' || !currentItems.length) return
+      setSessionTreeOpen(true)
+    }
     window.addEventListener('pi:open-session-tree', onOpenSessionTree)
     const onOpenLauncher = () => setLauncherOpen(true)
     window.addEventListener('pi:open-launcher', onOpenLauncher)
@@ -2275,10 +2284,7 @@ export default function App() {
                     target={contextTarget}
                     onNavigate={() => {
                       if (inspectorOverlay || panelMaximized) closeChanges()
-                      if (floatingRail) {
-                        setReadingContextJump(true)
-                        setNarrowTaskOverride(false)
-                      }
+                      if (floatingRail) setNarrowTaskOverride(false)
                     }}
                   />
                 ) : null

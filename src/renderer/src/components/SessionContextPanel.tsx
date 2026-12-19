@@ -102,6 +102,7 @@ function ContextList({ snapshot, breakdown, used, selection }: {
           type="button"
           className="context-list__filter"
           title={t('Clear filters')}
+          aria-label={`${t('Clear filters')}: ${'tool' in filter ? filter.tool : t(categoryLabels[filter.category])}`}
           onClick={() => selectFilter()}
         >
           <span>{'tool' in filter ? filter.tool : t(categoryLabels[filter.category])}</span>
@@ -120,6 +121,7 @@ function ContextList({ snapshot, breakdown, used, selection }: {
             onChange={(event) => { setQuery(event.target.value); setLimit(pageSize) }}
             onKeyDown={(event) => {
               if (event.key === 'Escape' && query) {
+                event.preventDefault()
                 event.stopPropagation()
                 setQuery('')
               }
@@ -214,7 +216,6 @@ export function SessionContextPanel({ onNavigate, target }: {
       } catch {
         if (!cancelled) {
           setFailed(true)
-          setSnapshot(undefined)
         }
       } finally {
         if (!cancelled) setReading(false)

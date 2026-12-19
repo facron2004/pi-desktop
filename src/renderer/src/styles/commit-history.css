@@ -5,6 +5,12 @@
  * are here, and every colour comes from tokens.css.
  */
 
+.commit__head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 .commit__label-row {
   display: flex;
   align-items: baseline;
@@ -327,7 +333,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
      empty table, and one with fifty scrolls the rows under a fixed header. */
   height: auto;
   max-height: min(760px, calc(100vh - 96px));
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   box-shadow: var(--shadow-card);
 }
 
@@ -385,7 +391,12 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .change-graph__head,
 .change-graph__row {
   display: grid;
-  grid-template-columns: var(--change-graph-lanes, 96px) minmax(0, 1fr) 76px 116px 76px;
+  grid-template-columns:
+    minmax(0, var(--change-graph-lanes, 96px))
+    minmax(0, 1fr)
+    clamp(56px, 9vw, 76px)
+    clamp(80px, 14vw, 116px)
+    clamp(60px, 9vw, 76px);
   align-items: center;
   column-gap: var(--sp-4);
   padding: 0 var(--sp-4) 0 var(--sp-2);
@@ -625,8 +636,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
   border-radius: var(--r-xs);
   color: var(--text-faint);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
@@ -642,9 +653,32 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 @media (max-width: 720px) {
+  .change-graph__head,
+  .change-graph__row {
+    grid-template-columns: minmax(0, var(--change-graph-lanes, 72px)) minmax(0, 1fr) 68px 68px;
+    column-gap: var(--sp-2);
+  }
+
+  .change-graph__head > :nth-child(4),
+  .change-graph__row > :nth-child(4) {
+    display: none;
+  }
+
   /* Two columns of fields need a dialog wide enough for both; a phone-shaped
      window reads one after the other instead of truncating each value. */
   .change-graph__fields {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 540px) {
+  .change-graph__head,
+  .change-graph__row {
+    grid-template-columns: minmax(0, var(--change-graph-lanes, 64px)) minmax(0, 1fr) 64px;
+  }
+
+  .change-graph__head > :nth-child(3),
+  .change-graph__row > :nth-child(3) {
+    display: none;
   }
 }

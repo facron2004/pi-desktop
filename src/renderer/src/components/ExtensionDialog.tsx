@@ -718,6 +718,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
       ref={dialogRef}
       className={planReview ? 'modal modal--prompt modal--plan-review' : 'modal modal--prompt'}
       role="dialog"
+      tabIndex={-1}
       // A docked question is part of the page, not a modal: the conversation
       // and the box around it stay reachable, and assistive technology must not
       // be told to ignore them. Approvals and reviews keep the modal contract.

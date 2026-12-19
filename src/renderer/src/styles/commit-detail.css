@@ -134,8 +134,9 @@
 
 .commit-detail__summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-4);
+  gap: var(--sp-2) var(--sp-4);
   padding: 0 var(--sp-hair) var(--sp-3);
   color: var(--text-faint);
   font-size: var(--text-2xs);

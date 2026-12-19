@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PanelRightOpen } from 'lucide-react'
 import type { ContextBreakdown, InspectorRequest } from '@shared/types'
 import { resolveSavedModel } from '@shared/provider-models'
@@ -189,6 +189,9 @@ export function ContextPanel({
   // width can hold.
   const breakdownTokens = (value: number | null | undefined) =>
     embedded ? (value == null ? '—' : `~${formatNumber(value)}`) : formatBreakdownTokens(value)
+  const sourceNoteId = useId()
+  const breakdownNoteId = useId()
+  const sourceLabel = t(current.source === 'pi' ? 'From the live session' : 'Estimated from the transcript')
 
   const overview = (
       <div className="ctx__overview">
@@ -196,13 +199,17 @@ export function ContextPanel({
           <div className="ctx__headline" role="group" aria-label={t('Context window')}>
             <span className="ctx__title">
               <span className="ctx__label">{t('Context used')}</span>
-              <strong className="ctx__percent">
+              <strong
+                className="ctx__percent"
+                data-empty={current.percent === null ? 'true' : undefined}
+              >
                 {percent}
               </strong>
             </span>
             <span
               className="ctx__total"
-              title={t(current.source === 'pi' ? 'From the live session' : 'Estimated from the transcript')}
+              title={sourceLabel}
+              aria-describedby={!embedded && current.tokens !== null ? sourceNoteId : undefined}
             >
               {current.tokens === null ? '—' : `~${displayTokens(current.tokens)}`}
               {' / '}{displayTokens(current.contextWindow)}
@@ -227,6 +234,7 @@ export function ContextPanel({
           className="ctx__breakdown"
           role="group"
           aria-label={t('Context breakdown')}
+          aria-describedby={breakdownNoteId}
           title={breakdownHint}
         >
           <div className="ctx__breakdown-row">
@@ -250,14 +258,17 @@ export function ContextPanel({
             <span className="ctx__breakdown-share">{shareLabels.messages}</span>
           </div>
         </div>
+        <p className="ctx__hint" id={breakdownNoteId}>{breakdownHint}</p>
         {embedded && current.contextWindow !== null && current.tokens !== null ? (
           <div className="ctx__remaining">
             <span>
               {t('Remaining tokens')} ·{' '}
               <strong>{formatNumber(Math.max(0, current.contextWindow - current.tokens))}</strong>
             </span>
-            <span>{t(current.source === 'pi' ? 'From the live session' : 'Estimated from the transcript')}</span>
+            <span>{sourceLabel}</span>
           </div>
+        ) : !embedded && current.tokens !== null ? (
+          <p className="ctx__hint" id={sourceNoteId}>{sourceLabel}</p>
         ) : null}
         {reading ? (
           <p className="ctx__hint" role="status">{t('Reading Pi statistics…')}</p>
