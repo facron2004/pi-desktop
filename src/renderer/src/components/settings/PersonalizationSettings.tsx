@@ -32,6 +32,7 @@ export function PersonalizationSettings({
             id="custom-instructions"
             className="input settings-textarea"
             value={value}
+            readOnly={saving}
             placeholder={t('For example, describe your preferred language, style, or workflow.')}
             onChange={(event) => onChange(event.target.value)}
           />

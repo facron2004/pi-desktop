@@ -66,6 +66,15 @@ function rememberReport(report: StorageReport): void {
  * app's conversations is its own page (`DataMigrationSettings`) — measuring a
  * disk and copying a conversation are two jobs, and the old page did both.
  */
+type StorageFocusIntent =
+  | { kind: 'load' }
+  | {
+      kind: 'cleanup'
+      targetId: StorageAreaId
+      afterIds: StorageAreaId[]
+      beforeIds: StorageAreaId[]
+    }
+
 export function StorageSettings() {
   const t = useT()
   const language = useAppStore((state) => state.settings.language)
@@ -82,6 +91,11 @@ export function StorageSettings() {
 
   const alive = useRef(true)
   const requestSeq = useRef(0)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const retryBtnRef = useRef<HTMLButtonElement>(null)
+  const refreshBtnRef = useRef<HTMLButtonElement>(null)
+  const openDataBtnRef = useRef<HTMLButtonElement>(null)
+  const pendingFocusRef = useRef<StorageFocusIntent | null>(null)
 
   const load = useCallback(
     async (mode: 'initial' | 'refresh' = 'initial') => {
@@ -126,13 +140,82 @@ export function StorageSettings() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load])
 
+  useEffect(() => {
+    if (loading || refreshing || cleanupBusy !== null || cleanupTarget !== null) return
+    const pending = pendingFocusRef.current
+    if (!pending) return
+    pendingFocusRef.current = null
+
+    const frame = window.requestAnimationFrame(() => {
+      const active = document.activeElement
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        active !== pageRef.current
+      ) {
+        return
+      }
+      const page = pageRef.current
+      if (!page) return
+
+      let target: HTMLElement | null = null
+      if (pending.kind === 'load') {
+        if (retryBtnRef.current && !retryBtnRef.current.disabled) {
+          target = retryBtnRef.current
+        } else if (refreshBtnRef.current && !refreshBtnRef.current.disabled) {
+          target = refreshBtnRef.current
+        } else if (openDataBtnRef.current && !openDataBtnRef.current.disabled) {
+          target = openDataBtnRef.current
+        }
+      } else {
+        const rows = Array.from(page.querySelectorAll<HTMLElement>('[data-storage-area]'))
+        const findCleanupBtn = (areaId: StorageAreaId): HTMLButtonElement | null => {
+          const row = rows.find((el) => el.getAttribute('data-storage-area') === areaId)
+          const btn = row?.querySelector<HTMLButtonElement>('.storage-area__cleanup')
+          return btn && !btn.disabled ? btn : null
+        }
+        for (const areaId of [pending.targetId, ...pending.afterIds, ...pending.beforeIds]) {
+          target = findCleanupBtn(areaId)
+          if (target) break
+        }
+        if (!target) {
+          target = page.querySelector<HTMLButtonElement>('.storage-area__cleanup:not(:disabled)')
+        }
+        if (!target) {
+          if (refreshBtnRef.current && !refreshBtnRef.current.disabled) {
+            target = refreshBtnRef.current
+          } else if (openDataBtnRef.current && !openDataBtnRef.current.disabled) {
+            target = openDataBtnRef.current
+          }
+        }
+      }
+      ;(target ?? page).focus()
+    })
+
+    return () => window.cancelAnimationFrame(frame)
+  }, [cleanupBusy, cleanupTarget, loadError, loading, refreshing, report])
+
   const areaById = (id: StorageAreaId): StorageAreaReport | undefined =>
     report?.areas.find((area) => area.id === id)
 
   const runCleanup = async () => {
     const spec = cleanupTarget ? storageAreaSpec(cleanupTarget) : undefined
     const id = spec?.cleanup?.id
-    if (!id || cleanupBusy) return
+    if (!id || cleanupBusy || !cleanupTarget) return
+    const order = Array.from(
+      pageRef.current?.querySelectorAll<HTMLElement>('[data-storage-area]') ?? []
+    )
+      .filter((row) => row.querySelector('.storage-area__cleanup'))
+      .map((row) => row.getAttribute('data-storage-area'))
+      .filter((areaId): areaId is StorageAreaId => Boolean(areaId))
+    const idx = order.indexOf(cleanupTarget)
+    pendingFocusRef.current = {
+      kind: 'cleanup',
+      targetId: cleanupTarget,
+      afterIds: idx >= 0 ? order.slice(idx + 1) : [],
+      beforeIds: idx > 0 ? order.slice(0, idx).reverse() : []
+    }
     setCleanupBusy(id)
     setCleanupError('')
     setCleanupSkipped(false)
@@ -178,7 +261,7 @@ export function StorageSettings() {
     const location = areaLocation(area)
     const empty = area.bytes === 0 && area.files === 0
     return (
-      <div className="settings-item-row settings-item-row--fixed-control storage-area" key={spec.id}>
+      <div className="settings-item-row settings-item-row--fixed-control storage-area" key={spec.id} data-storage-area={spec.id}>
         <div className="settings-item-row__info">
           <span className="settings-item-row__title">{t(spec.label)}</span>
           <span className="settings-item-row__desc">{t(spec.description)}</span>
@@ -245,7 +328,7 @@ export function StorageSettings() {
   }
 
   return (
-    <div className="settings-page storage-page">
+    <div className="settings-page storage-page" ref={pageRef} tabIndex={-1}>
       <PageIntro
         description={t('See what Pi Desktop keeps on this computer, and what is safe to clean up.')}
       />
@@ -253,7 +336,15 @@ export function StorageSettings() {
       {loadError ? (
         <div className="usage-status" data-tone="error" role="alert">
           <span>{t(loadError)}</span>
-          <button type="button" className="btn btn--sm" onClick={() => void load('initial')}>
+          <button
+            type="button"
+            className="btn btn--sm"
+            ref={retryBtnRef}
+            onClick={() => {
+              pendingFocusRef.current = { kind: 'load' }
+              void load('initial')
+            }}
+          >
             {t('Try again')}
           </button>
         </div>
@@ -271,9 +362,13 @@ export function StorageSettings() {
             <button
               type="button"
               className="btn btn--sm"
+              ref={refreshBtnRef}
               disabled={refreshing || cleanupBusy !== null}
               aria-busy={refreshing || undefined}
-              onClick={() => void load('refresh')}
+              onClick={() => {
+                pendingFocusRef.current = { kind: 'load' }
+                void load('refresh')
+              }}
             >
               <RefreshCw size={13} aria-hidden="true" className={refreshing ? 'storage-spin' : undefined} />
               {refreshing ? t('Refreshing…') : t('Refresh')}
@@ -348,7 +443,7 @@ export function StorageSettings() {
         <SettingsGroup
           title={t('Your data')}
           action={
-            <button type="button" className="btn btn--sm" onClick={() => reveal('userData')}>
+            <button type="button" className="btn btn--sm" ref={openDataBtnRef} onClick={() => reveal('userData')}>
               <FolderOpen size={13} aria-hidden="true" />
               {t('Open data folder')}
             </button>
@@ -377,6 +472,7 @@ export function StorageSettings() {
           onConfirm={() => void runCleanup()}
           onCancel={() => {
             if (cleanupBusy) return
+            pendingFocusRef.current = null
             setCleanupTarget(null)
             setCleanupError('')
           }}

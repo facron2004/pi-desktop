@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronRight, Copy, Download, Search, Upload, X } from 'lucide-react'
 import {
   ACCENT_PRESETS,
@@ -21,7 +21,7 @@ import { useIsDark } from '../../lib/theme'
 import type { ThemeImportPatch } from '../../lib/theme-import'
 import { useAppStore } from '../../store/useAppStore'
 import { ColorField } from '../ColorPicker'
-import { Popover } from '../Popover'
+import { handleListboxTriggerKeyDown, Popover } from '../Popover'
 import { Switch } from '../Switch'
 import { SettingsSelect, type SettingsSelectOption } from './SettingsShared'
 import { ThemeBrandMark } from './ThemeBrandMark'
@@ -189,6 +189,7 @@ export function AppearanceSettings({
   const [systemFonts, setSystemFonts] = useState<string[]>([])
   const [fontsLoading, setFontsLoading] = useState(true)
   const [fontQuery, setFontQuery] = useState('')
+  const fontSearchRef = useRef<HTMLInputElement>(null)
   const [defaultColors, setDefaultColors] = useState(() => ({
     accent: isDark ? '#4C9AFF' : '#292929',
     bg: isDark ? '#16181D' : '#FFFFFF',
@@ -652,6 +653,11 @@ export function AppearanceSettings({
                   aria-busy={pendingMode !== null || savingKey === 'theme' || undefined}
                   disabled={pendingMode !== null || resetting || savingKey !== null}
                   onClick={() => { if (!pendingMode && !resetting && !savingKey) toggle() }}
+                  onKeyDown={(event) => {
+                    if (!pendingMode && !resetting && !savingKey) {
+                      handleListboxTriggerKeyDown(event, open, toggle)
+                    }
+                  }}
                 >
                   <ThemeBrandMark theme={themeMenuValue} color={themeMenuAccent} />
                   <span className="appearance-select-pill__label">{themeLabel}</span>
@@ -704,6 +710,11 @@ export function AppearanceSettings({
                   disabled={pendingMode !== null || resetting || savingKey !== null}
                   onClick={() => {
                     if (!pendingMode && !resetting && !savingKey) toggle()
+                  }}
+                  onKeyDown={(event) => {
+                    if (!pendingMode && !resetting && !savingKey) {
+                      handleListboxTriggerKeyDown(event, open, toggle)
+                    }
                   }}
                 >
                   <AccentSwatch color={effectiveAccent} />
@@ -801,6 +812,11 @@ export function AppearanceSettings({
                   onClick={() => {
                     if (!pendingMode && !resetting && !savingKey) toggle()
                   }}
+                  onKeyDown={(event) => {
+                    if (!pendingMode && !resetting && !savingKey) {
+                      handleListboxTriggerKeyDown(event, open, toggle)
+                    }
+                  }}
                 >
                   <span>{t(matchedTone?.label ?? 'Default')}</span>
                   <ChevronDown size={13} className="appearance-select-pill__chevron" />
@@ -848,6 +864,13 @@ export function AppearanceSettings({
                     if (!open) setFontQuery('')
                     toggle(event)
                   }}
+                  onKeyDown={(event) => {
+                    if (pendingMode || resetting || savingKey) return
+                    if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.altKey && !event.ctrlKey && !event.metaKey) {
+                      setFontQuery('')
+                    }
+                    handleListboxTriggerKeyDown(event, open, toggle)
+                  }}
                 >
                   <span>{currentFontLabel}</span>
                   <ChevronDown size={13} className="appearance-select-pill__chevron" />
@@ -872,6 +895,7 @@ export function AppearanceSettings({
                     <div className="font-menu__search">
                       <Search size={13} />
                       <input
+                        ref={fontSearchRef}
                         autoFocus
                         data-escape-clears=""
                         value={fontQuery}
@@ -908,7 +932,11 @@ export function AppearanceSettings({
                           type="button"
                           className="font-menu__clear"
                           aria-label={t('Clear the filter')}
-                          onClick={() => setFontQuery('')}
+                          title={t('Clear the filter')}
+                          onClick={() => {
+                            setFontQuery('')
+                            fontSearchRef.current?.focus()
+                          }}
                         >
                           <X size={12} />
                         </button>
@@ -1070,6 +1098,7 @@ export function AppearanceSettings({
               </div>
               <div className="segmented" role="group" aria-label={t('Diff layout')}>
                 <button
+                  type="button"
                   aria-pressed={!settings.diffSplit}
                   data-active={!settings.diffSplit}
                   aria-busy={savingKey === 'diff:unified' || undefined}
@@ -1079,6 +1108,7 @@ export function AppearanceSettings({
                   {savingKey === 'diff:unified' ? `${t('Unified')} · ${t('Updating…')}` : t('Unified')}
                 </button>
                 <button
+                  type="button"
                   aria-pressed={settings.diffSplit === true}
                   data-active={settings.diffSplit === true}
                   aria-busy={savingKey === 'diff:split' || undefined}
@@ -1147,6 +1177,7 @@ export function AppearanceSettings({
               </div>
               <div className="segmented" role="group" aria-label={t('In-progress animation')}>
                 <button
+                  type="button"
                   aria-pressed={progressAnimation === 'dots'}
                   data-active={progressAnimation === 'dots'}
                   aria-busy={savingKey === 'progress:dots' || undefined}
@@ -1158,6 +1189,7 @@ export function AppearanceSettings({
                     : t('Dots')}
                 </button>
                 <button
+                  type="button"
                   aria-pressed={progressAnimation === 'matrix'}
                   data-active={progressAnimation === 'matrix'}
                   aria-busy={savingKey === 'progress:matrix' || undefined}

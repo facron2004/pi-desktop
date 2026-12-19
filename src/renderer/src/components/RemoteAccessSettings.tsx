@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { Copy, RefreshCw, ShieldOff, Smartphone, Wifi } from 'lucide-react'
 import type { RemoteAccessStatus } from '@shared/types'
@@ -11,6 +11,11 @@ import { SettingsGroup } from './settings/SettingsShared'
 import { Switch } from './Switch'
 import '../styles/remote-access-settings.css'
 
+type RemoteFocusIntent =
+  | { kind: 'switch' }
+  | { kind: 'pairing' }
+  | { kind: 'revoke'; deletedId: string; afterIds: string[]; beforeIds: string[] }
+
 export function RemoteAccessSettings() {
   const t = useT()
   const language = useAppStore((state) => state.settings.language)
@@ -22,6 +27,11 @@ export function RemoteAccessSettings() {
   const [pollError, setPollError] = useState('')
   const [actionError, setActionError] = useState('')
   const [pendingRevoke, setPendingRevoke] = useState<{ id: string; name: string } | null>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const switchRowRef = useRef<HTMLDivElement>(null)
+  const copyUrlBtnRef = useRef<HTMLButtonElement>(null)
+  const createPairingBtnRef = useRef<HTMLButtonElement>(null)
+  const pendingFocusRef = useRef<RemoteFocusIntent | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -56,7 +66,73 @@ export function RemoteAccessSettings() {
     return () => { cancelled = true }
   }, [status?.pairingUrl])
 
+  useEffect(() => {
+    if (busy || pendingRevoke || !status) return
+    const pending = pendingFocusRef.current
+    if (!pending) return
+    pendingFocusRef.current = null
+
+    const frame = window.requestAnimationFrame(() => {
+      const active = document.activeElement
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        active !== pageRef.current
+      ) {
+        return
+      }
+      const page = pageRef.current
+      if (!page) return
+
+      const switchTarget = (): HTMLElement | null => {
+        const el = switchRowRef.current?.querySelector<HTMLButtonElement>('[role="switch"]')
+        return el && !el.disabled ? el : null
+      }
+
+      let target: HTMLElement | null = null
+      if (pending.kind === 'switch') {
+        target = switchTarget()
+      } else if (pending.kind === 'pairing') {
+        if (createPairingBtnRef.current && !createPairingBtnRef.current.disabled) {
+          target = createPairingBtnRef.current
+        } else if (copyUrlBtnRef.current && !copyUrlBtnRef.current.disabled) {
+          target = copyUrlBtnRef.current
+        } else {
+          target = switchTarget()
+        }
+      } else {
+        const rows = Array.from(page.querySelectorAll<HTMLElement>('[data-device-id]'))
+        const findRevokeBtn = (id: string): HTMLButtonElement | null => {
+          const row = rows.find((el) => el.getAttribute('data-device-id') === id)
+          const btn = row?.querySelector<HTMLButtonElement>('.remote-access-revoke')
+          return btn && !btn.disabled ? btn : null
+        }
+        for (const id of [pending.deletedId, ...pending.afterIds, ...pending.beforeIds]) {
+          target = findRevokeBtn(id)
+          if (target) break
+        }
+        if (!target) {
+          target = page.querySelector<HTMLButtonElement>('.remote-access-revoke:not(:disabled)')
+        }
+        if (!target) {
+          if (copyUrlBtnRef.current && !copyUrlBtnRef.current.disabled) {
+            target = copyUrlBtnRef.current
+          } else if (createPairingBtnRef.current && !createPairingBtnRef.current.disabled) {
+            target = createPairingBtnRef.current
+          } else {
+            target = switchTarget()
+          }
+        }
+      }
+      ;(target ?? page).focus()
+    })
+
+    return () => window.cancelAnimationFrame(frame)
+  }, [busy, pendingRevoke, status])
+
   const setEnabled = async (enabled: boolean) => {
+    pendingFocusRef.current = { kind: 'switch' }
     setBusy(true)
     setActionError('')
     try {
@@ -71,6 +147,7 @@ export function RemoteAccessSettings() {
   }
 
   const createPairing = async () => {
+    pendingFocusRef.current = { kind: 'pairing' }
     setBusy(true)
     setAction('pairing')
     setActionError('')
@@ -89,6 +166,14 @@ export function RemoteAccessSettings() {
   const confirmRevoke = async () => {
     const target = pendingRevoke
     if (!target || action === 'revoke') return
+    const ids = (status?.devices ?? []).map((device) => device.id)
+    const index = ids.indexOf(target.id)
+    pendingFocusRef.current = {
+      kind: 'revoke',
+      deletedId: target.id,
+      afterIds: index >= 0 ? ids.slice(index + 1) : [],
+      beforeIds: index > 0 ? ids.slice(0, index).reverse() : []
+    }
     // The question stays up until the phone is actually removed. Closing it
     // first left every row disabled, with nothing saying which write was running.
     setBusy(true)
@@ -124,13 +209,13 @@ export function RemoteAccessSettings() {
   const enabling = busy && action === null
 
   return (
-    <div className="settings-page settings-page--compact remote-access-settings">
+    <div className="settings-page settings-page--compact remote-access-settings" ref={pageRef} tabIndex={-1}>
       <header className="settings-page-head">
         <p>{t('Connect a phone on the same Wi-Fi network to view conversations and send messages.')}</p>
       </header>
 
       <SettingsGroup title={t('Connection')}>
-        <div className="settings-item-row settings-item-row--agent">
+        <div className="settings-item-row settings-item-row--agent" ref={switchRowRef}>
           <div className="settings-item-row__info">
             <span className="settings-item-row__title">{t('Enable remote access')}</span>
             <span className="settings-item-row__desc">
@@ -171,7 +256,7 @@ export function RemoteAccessSettings() {
                   <span>{t('Open the link in a mobile browser, then tap Connect.')}</span>
                   <div className="remote-access-address">
                     <code>{status.urls[0]}</code>
-                    <button type="button" className="btn btn--sm" onClick={() => void copyUrl()}>
+                    <button type="button" className="btn btn--sm" ref={copyUrlBtnRef} onClick={() => void copyUrl()}>
                       <Copy size={13} /> {t('Copy address')}
                     </button>
                   </div>
@@ -184,6 +269,7 @@ export function RemoteAccessSettings() {
                 <button
                   type="button"
                   className="btn btn--sm"
+                  ref={createPairingBtnRef}
                   disabled={busy}
                   aria-busy={action === 'pairing' || undefined}
                   onClick={() => void createPairing()}
@@ -197,7 +283,7 @@ export function RemoteAccessSettings() {
 
           <SettingsGroup title={t('Paired phones')}>
             {status.devices.map((device) => (
-              <div className="settings-item-row settings-item-row--agent" key={device.id}>
+              <div className="settings-item-row settings-item-row--agent" key={device.id} data-device-id={device.id}>
                 <div className="settings-item-row__info remote-access-device">
                   <Smartphone size={16} />
                   <span><strong>{device.name}</strong><small>{formatDefaultDateTime(new Date(device.pairedAt), language)}</small></span>
@@ -205,9 +291,9 @@ export function RemoteAccessSettings() {
                 <button
                   type="button"
                   className="icon-btn remote-access-revoke"
-                  aria-label={t('Remove paired phone')}
+                  aria-label={`${t('Remove paired phone')}: ${device.name}`}
                   aria-haspopup="dialog"
-                  title={t('Remove paired phone')}
+                  title={`${t('Remove paired phone')}: ${device.name}`}
                   disabled={busy}
                   onClick={() => setPendingRevoke({ id: device.id, name: device.name })}
                 ><ShieldOff size={15} /></button>
@@ -233,6 +319,7 @@ export function RemoteAccessSettings() {
           onConfirm={() => void confirmRevoke()}
           onCancel={() => {
             if (action === 'revoke') return
+            pendingFocusRef.current = null
             setPendingRevoke(null)
           }}
         />

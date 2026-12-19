@@ -74,6 +74,19 @@ const SOURCE_REVEAL: Record<ImportSourceId, 'claude' | 'codex'> = {
  * process, and an agent that is not supported yet is said plainly instead of
  * being drawn as an empty card.
  */
+type MigrationFocusIntent =
+  | { kind: 'load' }
+  | { kind: 'dismiss' }
+  | { kind: 'retry'; fallback: MigrationFocusIntent | null }
+  | { kind: 'source'; sourceId: ImportSourceId }
+  | {
+      kind: 'session'
+      sourceId: ImportSourceId
+      sessionId: string
+      afterIds: string[]
+      beforeIds: string[]
+    }
+
 export function DataMigrationSettings() {
   const t = useT()
   const language = useAppStore((state) => state.settings.language)
@@ -90,6 +103,12 @@ export function DataMigrationSettings() {
   const alive = useRef(true)
   const requestSeq = useRef(0)
   const lastCompletedSeq = useRef(importState.completedSeq)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const retryLoadBtnRef = useRef<HTMLButtonElement>(null)
+  const retryImportBtnRef = useRef<HTMLButtonElement>(null)
+  const refreshBtnRef = useRef<HTMLButtonElement>(null)
+  const pendingFocusRef = useRef<MigrationFocusIntent | null>(null)
+  const lastImportIntentRef = useRef<MigrationFocusIntent | null>(null)
 
   const load = useCallback(
     async (mode: 'initial' | 'refresh' = 'initial') => {
@@ -139,6 +158,111 @@ export function DataMigrationSettings() {
 
   useEffect(() => subscribeStorageImport(() => setImportState(getStorageImportState())), [])
 
+  // Restore focus only after both the active import and its post-import scan
+  // refresh finish so targets resolve against the updated DOM.
+  useEffect(() => {
+    if (
+      loading ||
+      refreshing ||
+      importState.running ||
+      importState.completedSeq !== lastCompletedSeq.current
+    ) {
+      return
+    }
+    const pending = pendingFocusRef.current
+    if (!pending) return
+    pendingFocusRef.current = null
+
+    const frame = window.requestAnimationFrame(() => {
+      const active = document.activeElement
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        active !== pageRef.current
+      ) {
+        return
+      }
+      const page = pageRef.current
+      if (!page) return
+
+      const sourceCardFor = (sourceId: ImportSourceId): HTMLElement | null => {
+        const cards = Array.from(page.querySelectorAll<HTMLElement>('[data-migration-source]'))
+        return cards.find((el) => el.getAttribute('data-migration-source') === sourceId) ?? null
+      }
+
+      const fallbackGlobal = (): HTMLElement | null => {
+        if (loadError && retryLoadBtnRef.current && !retryLoadBtnRef.current.disabled) {
+          return retryLoadBtnRef.current
+        }
+        if (importState.error && retryImportBtnRef.current && !retryImportBtnRef.current.disabled) {
+          return retryImportBtnRef.current
+        }
+        if (refreshBtnRef.current && !refreshBtnRef.current.disabled) {
+          return refreshBtnRef.current
+        }
+        return (
+          page.querySelector<HTMLButtonElement>('[data-migration-source-import]:not(:disabled)') ??
+          page.querySelector<HTMLButtonElement>('.storage-source__toggle:not(:disabled)') ??
+          null
+        )
+      }
+
+      const resolveIntent = (intent: MigrationFocusIntent): HTMLElement | null => {
+        if (intent.kind === 'load' || intent.kind === 'dismiss') {
+          return fallbackGlobal()
+        }
+        if (intent.kind === 'retry') {
+          if (importState.error && retryImportBtnRef.current && !retryImportBtnRef.current.disabled) {
+            return retryImportBtnRef.current
+          }
+          return intent.fallback ? resolveIntent(intent.fallback) : fallbackGlobal()
+        }
+        if (intent.kind === 'source') {
+          const card = sourceCardFor(intent.sourceId)
+          return (
+            card?.querySelector<HTMLButtonElement>('[data-migration-source-import]:not(:disabled)') ??
+            card?.querySelector<HTMLButtonElement>('.storage-source__toggle:not(:disabled)') ??
+            card?.querySelector<HTMLButtonElement>('[data-migration-open-folder]:not(:disabled)') ??
+            fallbackGlobal()
+          )
+        }
+        const card = sourceCardFor(intent.sourceId)
+        if (card) {
+          const rows = Array.from(card.querySelectorAll<HTMLElement>('[data-migration-session]'))
+          const findSessionBtn = (id: string): HTMLButtonElement | null => {
+            const row = rows.find((el) => el.getAttribute('data-migration-session') === id)
+            const btn = row?.querySelector<HTMLButtonElement>('button')
+            return btn && !btn.disabled ? btn : null
+          }
+          for (const id of [intent.sessionId, ...intent.afterIds, ...intent.beforeIds]) {
+            const found = findSessionBtn(id)
+            if (found) return found
+          }
+          return (
+            card.querySelector<HTMLButtonElement>('.storage-session button:not(:disabled)') ??
+            card.querySelector<HTMLButtonElement>('.storage-source__toggle:not(:disabled)') ??
+            card.querySelector<HTMLButtonElement>('[data-migration-source-import]:not(:disabled)') ??
+            fallbackGlobal()
+          )
+        }
+        return fallbackGlobal()
+      }
+
+      ;(resolveIntent(pending) ?? page).focus()
+    })
+
+    return () => window.cancelAnimationFrame(frame)
+  }, [
+    importState.completedSeq,
+    importState.error,
+    importState.running,
+    loadError,
+    loading,
+    refreshing,
+    scan
+  ])
+
   // An import that finished while another settings page was on screen still
   // has to refresh the list this page draws.
   useEffect(() => {
@@ -160,7 +284,7 @@ export function DataMigrationSettings() {
   const anyImportRunning = importState.running
 
   return (
-    <div className="settings-page storage-page migration-page">
+    <div className="settings-page storage-page migration-page" ref={pageRef} tabIndex={-1}>
       <PageIntro
         description={t(
           "Copy conversations from other AI coding agents into Pi Desktop. Imports are copies; the other app's data is not changed."
@@ -170,7 +294,15 @@ export function DataMigrationSettings() {
       {loadError ? (
         <div className="usage-status" data-tone="error" role="alert">
           <span>{t(loadError)}</span>
-          <button type="button" className="btn btn--sm" onClick={() => void load('initial')}>
+          <button
+            type="button"
+            className="btn btn--sm"
+            ref={retryLoadBtnRef}
+            onClick={() => {
+              pendingFocusRef.current = { kind: 'load' }
+              void load('initial')
+            }}
+          >
             {t('Try again')}
           </button>
         </div>
@@ -185,12 +317,23 @@ export function DataMigrationSettings() {
           <button
             type="button"
             className="btn btn--sm"
+            ref={retryImportBtnRef}
             disabled={anyImportRunning}
-            onClick={() => void retryStorageImport()}
+            onClick={() => {
+              pendingFocusRef.current = { kind: 'retry', fallback: lastImportIntentRef.current }
+              void retryStorageImport()
+            }}
           >
             {t('Try again')}
           </button>
-          <button type="button" className="btn btn--sm" onClick={() => dismissStorageImportError()}>
+          <button
+            type="button"
+            className="btn btn--sm"
+            onClick={() => {
+              pendingFocusRef.current = { kind: 'dismiss' }
+              dismissStorageImportError()
+            }}
+          >
             {t('Dismiss')}
           </button>
         </div>
@@ -203,9 +346,13 @@ export function DataMigrationSettings() {
             <button
               type="button"
               className="btn btn--sm"
+              ref={refreshBtnRef}
               disabled={loading || refreshing || anyImportRunning}
               aria-busy={refreshing || undefined}
-              onClick={() => void load('refresh')}
+              onClick={() => {
+                pendingFocusRef.current = { kind: 'load' }
+                void load('refresh')
+              }}
             >
               <RefreshCw size={13} aria-hidden="true" className={refreshing ? 'storage-spin' : undefined} />
               {refreshing ? t('Refreshing…') : t('Refresh')}
@@ -275,7 +422,7 @@ export function DataMigrationSettings() {
                 ? t('Import remaining ({count})').replace('{count}', String(remaining))
                 : t('Import all')
           return (
-            <div className="storage-source" key={source.id}>
+            <div className="storage-source" key={source.id} data-migration-source={source.id}>
               <div className="storage-source__head">
                 <span className="storage-source__name">
                   {name}
@@ -291,8 +438,9 @@ export function DataMigrationSettings() {
                     <button
                       type="button"
                       className="icon-btn"
-                      title={t('Open the source folder')}
-                      aria-label={t('Open the source folder')}
+                      data-migration-open-folder=""
+                      title={`${t('Open the source folder')}: ${name}`}
+                      aria-label={`${t('Open the source folder')}: ${name}`}
                       onClick={() => reveal(source.id)}
                     >
                       <FolderOpen size={14} />
@@ -304,6 +452,7 @@ export function DataMigrationSettings() {
                     <button
                       type="button"
                       className="btn btn--sm"
+                      data-migration-source-import=""
                       disabled={
                         !source.exists ||
                         source.sessions === 0 ||
@@ -313,7 +462,12 @@ export function DataMigrationSettings() {
                       title={t('Importing again skips conversations that were already imported.')}
                       aria-label={`${importLabel} — ${name}`}
                       aria-busy={(running && !importState.sessionId) || undefined}
-                      onClick={() => void startStorageImport(source.id)}
+                      onClick={() => {
+                        const intent: MigrationFocusIntent = { kind: 'source', sourceId: source.id }
+                        pendingFocusRef.current = intent
+                        lastImportIntentRef.current = intent
+                        void startStorageImport(source.id)
+                      }}
                     >
                       {importLabel}
                     </button>
@@ -370,6 +524,7 @@ export function DataMigrationSettings() {
                   type="button"
                   className="storage-source__toggle"
                   aria-expanded={expanded}
+                  aria-label={`${expanded ? t('Hide sessions') : t('Show sessions')}: ${name}`}
                   onClick={() => setExpandedSource(expanded ? null : source.id)}
                 >
                   {expanded ? t('Hide sessions') : t('Show sessions')}
@@ -384,8 +539,11 @@ export function DataMigrationSettings() {
                       importState.running &&
                       importState.source === source.id &&
                       importState.sessionId === session.id
+                    const sessionActionLabel = sessionBusy ? t('Importing…') : t('Import')
+                    const sessionLabelName =
+                      session.title || session.id.slice(0, 12) || t('Untitled session')
                     return (
-                      <div className="storage-session" key={session.id}>
+                      <div className="storage-session" key={session.id} data-migration-session={session.id}>
                         <span className="storage-session__info">
                           <span className="storage-session__title" title={session.title}>
                             {session.title}
@@ -401,10 +559,26 @@ export function DataMigrationSettings() {
                             type="button"
                             className="btn btn--sm"
                             disabled={anyImportRunning || refreshing}
+                            aria-label={`${sessionActionLabel}: ${sessionLabelName}`}
                             aria-busy={sessionBusy || undefined}
-                            onClick={() => void startStorageImport(source.id, session.id)}
+                            onClick={() => {
+                              const unimportedIds = sessions
+                                .filter((s) => !s.imported)
+                                .map((s) => s.id)
+                              const idx = unimportedIds.indexOf(session.id)
+                              const intent: MigrationFocusIntent = {
+                                kind: 'session',
+                                sourceId: source.id,
+                                sessionId: session.id,
+                                afterIds: idx >= 0 ? unimportedIds.slice(idx + 1) : [],
+                                beforeIds: idx > 0 ? unimportedIds.slice(0, idx).reverse() : []
+                              }
+                              pendingFocusRef.current = intent
+                              lastImportIntentRef.current = intent
+                              void startStorageImport(source.id, session.id)
+                            }}
                           >
-                            {sessionBusy ? t('Importing…') : t('Import')}
+                            {sessionActionLabel}
                           </button>
                         )}
                       </div>

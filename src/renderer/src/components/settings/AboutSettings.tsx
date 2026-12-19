@@ -39,6 +39,7 @@ export function AboutSettings({
   const showToast = useAppStore((state) => state.showToast)
   const t = useT()
   const infoRequested = useRef(false)
+  const autoUpdatesRowRef = useRef<HTMLDivElement>(null)
   const [appUpdate, setAppUpdate] = useState(() => availableAppUpdate())
   const [appInstall, setAppInstall] = useState(() => appUpdateInstall())
   const [appResultNotice, setAppResultNotice] = useState(() => appUpdateResultNotice())
@@ -79,10 +80,20 @@ export function AboutSettings({
   // The switch stays on the old side until the settings file answers.
   const saveAutomaticUpdates = (value: boolean) => {
     if (savingUpdates) return
+    const wasFocused = Boolean(autoUpdatesRowRef.current?.contains(document.activeElement))
     setSavingUpdates(true)
     void updateSettings({ automaticUpdates: value })
       .catch((error: unknown) => showToast(t(errorText(error)), 'error'))
-      .finally(() => setSavingUpdates(false))
+      .finally(() => {
+        setSavingUpdates(false)
+        if (!wasFocused) return
+        requestAnimationFrame(() => {
+          if (document.activeElement && document.activeElement !== document.body) return
+          autoUpdatesRowRef.current
+            ?.querySelector<HTMLButtonElement>('[role="switch"]:not(:disabled)')
+            ?.focus()
+        })
+      })
   }
 
   const handleAppUpdate = async () => {
@@ -142,7 +153,7 @@ export function AboutSettings({
             </div>
           </div>
           {appUpdateError ? (
-            <div className="settings-about-error" role="status" title={appUpdateError}>
+            <div className="settings-about-error" role="alert" title={appUpdateError}>
               {t(updateFailed ? 'Update failed' : 'Update check failed')}: {t(appUpdateError)}
             </div>
           ) : null}
@@ -188,7 +199,7 @@ export function AboutSettings({
             </div>
           </div>
           {piCliError ? (
-            <div className="settings-about-error" role="status" title={piCliError}>
+            <div className="settings-about-error" role="alert" title={piCliError}>
               {t('Update check failed')}: {t(piCliError)}
             </div>
           ) : null}
@@ -222,7 +233,7 @@ export function AboutSettings({
             </button>
           </div>
 
-          <div className="settings-item-row settings-about-row">
+          <div className="settings-item-row settings-about-row" ref={autoUpdatesRowRef}>
             <div className="settings-item-row__info">
               <span className="settings-item-row__title">{t('Automatically check for updates')}</span>
               <span className="settings-item-row__desc">
@@ -234,6 +245,7 @@ export function AboutSettings({
             <Switch
               checked={settings.automaticUpdates === true}
               onChange={saveAutomaticUpdates}
+              disabled={savingUpdates}
               label={savingUpdates ? `${t('Automatically check for updates')} · ${t('Updating…')}` : t('Automatically check for updates')}
               busy={savingUpdates}
             />
