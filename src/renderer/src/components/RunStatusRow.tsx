@@ -353,7 +353,11 @@ function RetryProgress({ retry }: { retry: RetryState }) {
         />
       </span>
       <span className="run-status__attempt">
-        {t('attempt')} {retry.attempt}{retry.maxAttempts > 0 ? ` / ${retry.maxAttempts}` : ''}
+        {retry.maxAttempts > 0
+          ? t('Attempt {current} of {max}')
+              .replace('{current}', String(retry.attempt))
+              .replace('{max}', String(retry.maxAttempts))
+          : t('Attempt {current}').replace('{current}', String(retry.attempt))}
       </span>
     </span>
   )

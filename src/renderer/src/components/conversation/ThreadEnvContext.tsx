@@ -14,6 +14,7 @@ export interface ThreadEnvValue {
   diffSplit: boolean
   language: AppLanguage
   insertIntoComposer: (text: string, mode?: 'append' | 'replace') => void
+  onInspectContext?: (id: string) => void
 }
 
 const ThreadEnvContext = createContext<ThreadEnvValue | null>(null)
@@ -22,11 +23,13 @@ export function ThreadEnvStoreProvider({
   threadKey: providedThreadKey,
   workspacePath: providedWorkspacePath,
   surface: providedSurface,
+  onInspectContext,
   children
 }: {
   threadKey?: string
   workspacePath?: string
   surface?: ThreadSurface
+  onInspectContext?: (id: string) => void
   children: ReactNode
 }) {
   const storeThreadKey = useAppStore((state) => state.activeSessionFile ?? state.draftId ?? 'draft')
@@ -63,7 +66,8 @@ export function ThreadEnvStoreProvider({
       toolCallSummary,
       diffSplit,
       language,
-      insertIntoComposer
+      insertIntoComposer,
+      onInspectContext
     }),
     [
       threadKey,
@@ -73,7 +77,8 @@ export function ThreadEnvStoreProvider({
       toolCallSummary,
       diffSplit,
       language,
-      insertIntoComposer
+      insertIntoComposer,
+      onInspectContext
     ]
   )
 

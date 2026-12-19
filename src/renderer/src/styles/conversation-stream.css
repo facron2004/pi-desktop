@@ -88,7 +88,7 @@
 
 .run-status__elapsed {
   flex: 0 0 auto;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
@@ -109,8 +109,13 @@
 }
 
 .run-status__stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
-  padding: 0;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  padding: 0 var(--sp-1);
   border: 0;
   border-radius: var(--r-sm);
   background: none;
@@ -131,12 +136,17 @@
 }
 
 .run-status__jump {
+  color: var(--accent-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
-  padding: 0;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  padding: 0 var(--sp-1);
   border: 0;
   border-radius: var(--r-sm);
   background: none;
-  color: var(--accent-text);
   font: inherit;
   cursor: pointer;
 }
@@ -1079,14 +1089,15 @@
    every turn would be a wall of repeated icons. A keyboard focus still
    reveals them. */
 .assistant__copy,
-.assistant__fork {
+.assistant__fork,
+.assistant__inspect {
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
   padding: 0;
-  margin-left: var(--sp-2);
+  margin-left: var(--sp-1);
   border: 0;
   border-radius: var(--r-xs);
   background: transparent;
@@ -1098,22 +1109,28 @@
 
 .turn:hover .assistant__copy,
 .turn:hover .assistant__fork,
+.turn:hover .assistant__inspect,
 .turn:focus-within .assistant__copy,
 .turn:focus-within .assistant__fork,
+.turn:focus-within .assistant__inspect,
 .assistant__copy:focus-visible,
-.assistant__fork:focus-visible {
+.assistant__fork:focus-visible,
+.assistant__inspect:focus-visible {
   opacity: 1;
 }
 
 .assistant__copy:hover,
 .assistant__copy:focus-visible,
 .assistant__fork:hover,
-.assistant__fork:focus-visible {
+.assistant__fork:focus-visible,
+.assistant__inspect:hover,
+.assistant__inspect:focus-visible {
   color: var(--text-primary);
 }
 
 .assistant__copy:focus-visible,
-.assistant__fork:focus-visible {
+.assistant__fork:focus-visible,
+.assistant__inspect:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -1220,7 +1237,7 @@
 
 .retry__note {
   flex: 0 0 auto;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-tertiary);
 }
 
@@ -1295,10 +1312,12 @@
   color: var(--text);
   font-size: var(--text-xs);
   white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .file-changes__undo:hover {
-  color: var(--text);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .file-changes__undo[aria-busy='true'] {
@@ -1326,7 +1345,7 @@
   display: flex;
   gap: var(--sp-2);
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1361,7 +1380,8 @@
 }
 
 .file-changes__more:hover {
-  color: var(--text);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .file-changes__more-caret {
@@ -1427,13 +1447,39 @@
   font-size: var(--text-sm);
 }
 
+.file-change__preview-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.file-change__preview-toggle:hover,
+.file-change__preview-toggle:focus-visible,
+.file-change__preview-toggle[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.file-change__preview-toggle[aria-expanded='true'] {
+  color: var(--accent-text);
+}
+
 .file-change__preview {
   position: fixed;
   z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-default);
-  border-radius: 12px;
+  border-radius: var(--r-md);
   background: var(--surface-canvas);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -1442,14 +1488,24 @@
   animation: none;
 }
 
+.file-change__preview:focus {
+  outline: none;
+}
+
 .file-change__preview-head {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
   flex: 0 0 auto;
-  padding: 8px 12px;
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-canvas);
+}
+
+.file-change__preview-close {
+  flex: 0 0 auto;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
 }
 
 .file-change__preview-id {
@@ -1494,12 +1550,12 @@
   min-height: 0;
   /* Eight lines. The rest of a long diff scrolls inside this, it does not
      stretch the card. */
-  max-height: calc(22px * 8);
+  max-height: calc(var(--leading-code-diff) * 8);
   overflow: auto;
   overscroll-behavior: contain;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  line-height: 22px;
+  line-height: var(--leading-code-diff);
   color: var(--text);
   background: var(--surface-canvas);
 }
@@ -1515,11 +1571,16 @@
   font-size: var(--text-xs);
 }
 
+.file-change__preview-pages .icon-btn {
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
+}
+
 .file-change__preview-line {
   display: grid;
   grid-template-columns: 46px 3px minmax(0, 1fr);
   min-width: max-content;
-  height: 22px;
+  height: var(--leading-code-diff);
   align-items: stretch;
 }
 
@@ -1532,7 +1593,7 @@
 }
 
 .file-change__preview-num {
-  padding: 0 8px 0 10px;
+  padding: 0 var(--sp-3) 0 var(--sp-3);
   text-align: right;
   color: var(--text-tertiary);
   user-select: none;
@@ -1555,7 +1616,7 @@
 }
 
 .file-change__preview-text {
-  padding: 0 16px 0 10px;
+  padding: 0 var(--sp-5) 0 var(--sp-3);
   white-space: pre;
 }
 
@@ -1574,8 +1635,8 @@
 .file-change__caret {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
   border-radius: var(--r-sm);
   color: var(--text-faint);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
@@ -1597,7 +1658,7 @@
 .file-change__edits,
 .file-change__stats {
   flex: 0 0 auto;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1613,8 +1674,8 @@
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
   color: var(--text-faint);
 }
 
@@ -1638,7 +1699,7 @@
   flex: 1 1 auto;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: 1.6;
   color: var(--text-faint);
   white-space: normal;
@@ -1654,9 +1715,9 @@
 
 .file-change__open {
   padding: 0 var(--sp-2);
-  height: 22px;
+  height: var(--ctl-xs);
   border-radius: var(--r-sm);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-muted);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -1673,7 +1734,7 @@
 
 .file-change__content .snippet,
 .file-change__content .tool__pre {
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1711,7 +1772,7 @@
 .log-output__range {
   flex: 1 1 auto;
   padding: var(--sp-3) var(--sp-4);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -1944,16 +2005,32 @@ html[data-reduce-motion='true'] .process__icon {
 
 .turn-undo__file,
 .turn-undo__paths {
-  margin-block: 12px 0;
+  margin-block: var(--sp-4) 0;
   overflow-wrap: anywhere;
 }
 
 .turn-undo__file > summary {
-  padding-block: 6px;
+  padding-block: var(--sp-2);
   cursor: pointer;
 }
 
 .turn-undo__file > summary > span {
-  margin-inline-start: 8px;
+  margin-inline-start: var(--sp-3);
   color: var(--text-secondary);
+}
+
+@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+  .assistant__copy,
+  .assistant__fork,
+  .assistant__inspect {
+    opacity: 1;
+    pointer-events: auto;
+    width: 30px;
+    height: 30px;
+  }
+
+  .file-change__preview-toggle {
+    width: 30px;
+    height: 30px;
+  }
 }

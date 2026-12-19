@@ -28,9 +28,9 @@
 .branch-menu__search {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 1px 4px 3px;
-  height: 24px;
+  gap: var(--sp-2);
+  padding: var(--sp-hair) var(--sp-1);
+  min-height: 28px;
   box-sizing: border-box;
 }
 
@@ -68,12 +68,15 @@
   border: none;
   background: transparent;
   color: var(--text-faint);
-  padding: 2px;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
+  padding: 0;
   cursor: pointer;
   border-radius: var(--r-xs);
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
 }
 
 .branch-menu__search-clear:hover {
@@ -149,11 +152,11 @@
 .branch-menu__row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   width: 100%;
   height: 26px;
   min-height: 26px;
-  padding: 0 8px;
+  padding: 0 var(--sp-3);
   border-radius: var(--r-xs);
   border: none;
   background: transparent;
@@ -199,20 +202,23 @@
 .branch-menu__changes-badge {
   display: inline-flex;
   align-items: center;
-  gap: 2.5px;
-  height: 16px;
-  padding: 0 4.5px;
+  justify-content: center;
+  gap: var(--sp-hair);
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  height: var(--ctl-xs);
+  padding: 0 var(--sp-1);
   border: none;
   border-radius: var(--r-xs);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   flex: 0 0 auto;
   cursor: pointer;
   transition: opacity var(--dur-fast) var(--ease);
-  margin-left: 2px;
+  margin-left: var(--sp-hair);
 }
 
 /* The two numbers read as a diff: added and removed, not one count. */
@@ -236,20 +242,20 @@
 .branch-menu__meta {
   flex: 0 0 auto;
   color: var(--text-faint);
-  font-size: var(--text-2xs);
-  margin-left: 4px;
+  font-size: var(--text-assist);
+  margin-left: var(--sp-1);
 }
 
 .branch-menu__check {
   color: var(--text);
   opacity: 0.9;
-  margin-left: 3px;
+  margin-left: var(--sp-hair);
   flex: 0 0 auto;
 }
 
 .branch-menu__section-title {
-  padding: 2px 6px 1px;
-  font-size: var(--text-2xs);
+  padding: var(--sp-hair) var(--sp-2) var(--sp-hair);
+  font-size: var(--text-assist);
   font-weight: 500;
   color: var(--text-faint);
   text-transform: uppercase;
@@ -257,7 +263,7 @@
 }
 
 .branch-menu__empty {
-  padding: 8px 6px;
+  padding: var(--sp-3) var(--sp-2);
   font-size: var(--text-xs);
   color: var(--text-faint);
   text-align: center;
@@ -266,10 +272,10 @@
 .branch-menu__note {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
   color: var(--text-faint);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: 1.4;
 }
 
@@ -280,12 +286,13 @@
 
 .branch-menu__retry {
   flex: 0 0 auto;
-  padding: 2px 6px;
+  min-height: var(--ctl-xs);
+  padding: var(--sp-hair) var(--sp-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-xs);
   background: transparent;
   color: var(--text);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   cursor: pointer;
 }
 
@@ -310,16 +317,15 @@
   display: flex;
   align-items: stretch;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-1);
 }
 
 .branch-menu__action-btn {
   display: flex;
   align-items: center;
-  gap: var(--sp-1);
-  height: 22px;
-  min-height: 22px;
-  padding: 0 var(--sp-2);
+  gap: var(--sp-2);
+  min-height: var(--ctl-xs);
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-xs);
   border: none;
   text-align: left;
@@ -356,7 +362,7 @@
   width: 14px;
   height: 14px;
   border: 1px solid var(--border-strong);
-  border-radius: 3px;
+  border-radius: var(--r-xs);
   background: var(--surface-raised);
   color: var(--text);
 }
@@ -377,9 +383,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  width: 22px;
-  height: 22px;
+  gap: var(--sp-hair);
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
   border-radius: var(--r-xs);
   border: none;
   background: transparent;
@@ -399,7 +405,7 @@
 }
 
 .branch-menu__count-sub {
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-weight: 600;
 }
 
@@ -473,6 +479,9 @@
 
 /* The dirty count on a worktree row is a reading, not a button. */
 .branch-menu__list span.branch-menu__changes-badge:not([role]) {
+  min-width: 0;
+  min-height: 0;
+  height: 18px;
   cursor: default;
 }
 
@@ -536,8 +545,8 @@
 .branch-menu__busy {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 6px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
   color: var(--text-muted);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }

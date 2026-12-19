@@ -7,6 +7,7 @@ import {
   CircleCheck,
   Download,
   GitFork,
+  Layers,
   Pencil,
   Info,
   TriangleAlert
@@ -30,6 +31,7 @@ export const UserMessage = memo(function UserMessage({
   copied,
   onEdit,
   onFork,
+  onInspect,
   onCancelEdit,
   onSubmitEdit,
   editing
@@ -40,6 +42,8 @@ export const UserMessage = memo(function UserMessage({
   onEdit?: (item: UserItem) => void
   /** Start a new conversation before this prompt, with it back in the box. */
   onFork?: (item: UserItem) => void
+  /** Open the context inspector anchored on this message. */
+  onInspect?: (id: string) => void
   /** Leave the in-place editor without touching the conversation. */
   onCancelEdit?: () => void
   /** Send the edited prompt again, on the session it belongs to. */
@@ -220,6 +224,16 @@ export const UserMessage = memo(function UserMessage({
                     <GitFork size={12} />
                   </button>
                 ) : null}
+                {onInspect ? (
+                  <button
+                    type="button"
+                    className="ghost-btn ghost-btn--inspect"
+                    onClick={() => onInspect(item.id)}
+                    aria-label={t('Inspect in context')}
+                  >
+                    <Layers size={12} />
+                  </button>
+                ) : null}
                 {onEdit ? (
                   <button
                     type="button"
@@ -283,6 +297,7 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType, blo
       />
       <figcaption>
         <button
+          type="button"
           className="ghost-btn"
           onClick={() => void save()}
           disabled={saving}
@@ -349,7 +364,7 @@ export const ThinkingBlock = memo(
           <span className="thinking__title">{t('Thinking content')}</span>
         </button>
         {open ? (
-          <div className="thinking__body" id={bodyId} tabIndex={0}>
+          <div className="thinking__body" id={bodyId} role="region" aria-label={t('Thinking content')} tabIndex={0}>
             {paragraphs.map((paragraph, index) => (
               <p key={index} className="thinking__text">{paragraph}</p>
             ))}

@@ -1,8 +1,10 @@
-import { memo, useContext, useState } from 'react'
+import { memo, useContext } from 'react'
 import { ContextReveal, useRevealDisclosure } from './ContextReveal'
-import { ChevronRight, CircleAlert, CornerDownLeft, Play, SquareTerminal } from 'lucide-react'
+import { CircleAlert, CornerDownLeft, Layers, Play, SquareTerminal } from 'lucide-react'
 import type { BashItem } from '../../lib/thread'
 import { commandSummary } from '../../lib/tools'
+import { readToolOpen, writeToolOpen } from '../../lib/view-state'
+import { useConversationValue } from '../../hooks/useConversationValue'
 import { useT } from '../../lib/i18n'
 import { CopyButton } from './CopyButton'
 import { LogOutput } from './LogOutput'
@@ -17,8 +19,11 @@ import { runInTerminal } from './tool-actions'
  * be thousands of lines, and the transcript must not carry them all at once.
  */
 export const CommandOutput = memo(function CommandOutput({ item }: { item: BashItem }) {
-  const [manualOpen, setManualOpen] = useState<boolean>()
-  const { insertIntoComposer, threadKey } = useThreadEnv()
+  const { insertIntoComposer, onInspectContext, threadKey } = useThreadEnv()
+  const [manualOpen, setManualOpen] = useConversationValue(
+    `${threadKey}\0bash:${item.id}`,
+    () => readToolOpen(threadKey, item.id)
+  )
   const t = useT()
   const running = item.exitCode === undefined
   const failed = item.exitCode !== undefined && item.exitCode !== 0
@@ -27,7 +32,11 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
   const reveal = jump?.kind === 'bash' && jump.key === item.id
   useRevealDisclosure(reveal, setManualOpen, threadKey, item.id, 'bash')
   const open = reveal || (manualOpen ?? failed)
-  const toggleOpen = () => setManualOpen(!open)
+  const toggleOpen = () => {
+    const next = !open
+    setManualOpen(next)
+    writeToolOpen(threadKey, item.id, next)
+  }
   const Icon = failed ? CircleAlert : SquareTerminal
 
   return (
@@ -37,26 +46,21 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
           type="button"
           className="tool-link__toggle"
           aria-expanded={open}
+          title={item.command || undefined}
           onClick={toggleOpen}
         >
-          <ChevronRight size={13} className="caret" data-open={open} />
           <span className="tool-link__icon">
             <Icon size={12} strokeWidth={2.2} />
           </span>
           <span className="tool-link__verb">
             {t(failed ? 'Command failed' : running ? 'Running command' : 'Ran command')}
           </span>
+          {item.command ? (
+            <span className="tool-link__target">
+              {commandSummary(item.command)}
+            </span>
+          ) : null}
         </button>
-        {item.command ? (
-          <button
-            type="button"
-            className="tool-link__target"
-            title={item.command}
-            onClick={toggleOpen}
-          >
-            {commandSummary(item.command)}
-          </button>
-        ) : null}
         {item.excludeFromContext ? (
           <span className="tool-link__state" title={t('Excluded from model context')}>
             {t('no context')}
@@ -77,6 +81,7 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
               {item.command ? (
                 <>
                   <button
+                    type="button"
                     className="tool__reuse-icon"
                     title={t('Reuse this command')}
                     aria-label={t('Reuse this command')}
@@ -89,6 +94,7 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
                     <CornerDownLeft size={12} />
                   </button>
                   <button
+                    type="button"
                     className="tool__reuse-icon"
                     title={t('Run in terminal')}
                     aria-label={t('Run in terminal')}
@@ -97,6 +103,17 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
                     <Play size={12} />
                   </button>
                 </>
+              ) : null}
+              {onInspectContext && !item.excludeFromContext ? (
+                <button
+                  type="button"
+                  className="tool__reuse-icon"
+                  title={t('Inspect in context')}
+                  aria-label={t('Inspect in context')}
+                  onClick={() => onInspectContext(item.id)}
+                >
+                  <Layers size={12} />
+                </button>
               ) : null}
               <CopyButton text={item.output} label="Copy the output" />
             </div>
