@@ -69,6 +69,7 @@
   align-items: center;
   min-width: 0;
   max-width: 340px;
+  min-height: var(--ctl-xs);
   padding: 2px var(--sp-2);
   border: 0;
   border-radius: var(--r-sm);

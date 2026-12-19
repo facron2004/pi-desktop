@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Pause, Play, Trash2 } from 'lucide-react'
 import { GOAL_STATUS_KEY, type AppLanguage, type GoalState } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
@@ -88,6 +88,8 @@ export function GoalBar() {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState<'pause' | 'resume' | 'clear' | 'edit' | null>(null)
+  const objectiveRef = useRef<HTMLButtonElement>(null)
+  const restoreFocusRef = useRef(false)
 
   const goal = readGoalStatus(rawGoal)
   const goalText = goal?.text
@@ -98,6 +100,13 @@ export function GoalBar() {
     setEditing(false)
     setDraft('')
   }, [goalText])
+
+  useEffect(() => {
+    if (editing || !restoreFocusRef.current) return
+    restoreFocusRef.current = false
+    const frame = requestAnimationFrame(() => objectiveRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [editing])
 
   if (!goal) return null
   // A finished goal is not a bar. The work is over, so the objective belongs at
@@ -159,9 +168,11 @@ export function GoalBar() {
       if (savedGoal?.text === text) {
         cancelEdit()
       } else {
+        restoreFocusRef.current = false
         useAppStore.getState().showToast(t('Could not update that goal'), 'error')
       }
     } catch {
+      restoreFocusRef.current = false
       useAppStore.getState().showToast(t('Could not update that goal'), 'error')
     }
   }
@@ -202,6 +213,7 @@ export function GoalBar() {
               onBlur={() => void saveEdit()}
               onKeyDown={(event) => {
                 if (event.key === 'Escape') {
+                  if (!pending) restoreFocusRef.current = true
                   event.preventDefault()
                   if (!pending) cancelEdit()
                   return
@@ -213,12 +225,14 @@ export function GoalBar() {
                 // the line break for a goal that needs several lines.
                 if (event.shiftKey) return
                 event.preventDefault()
+                restoreFocusRef.current = true
                 void saveEdit()
               }}
             />
           ) : (
             <>
               <button
+                ref={objectiveRef}
                 type="button"
                 className="goal-bar__objective"
                 title={`${goal.text} (${t('Click to edit')})`}

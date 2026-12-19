@@ -22,6 +22,7 @@ import {
   type SwarmWorkerFilter,
   type SwarmWorkerState
 } from '../lib/swarm'
+import { errorText } from '../lib/ipc-error'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { SubagentAvatar } from './SubagentAvatar'
@@ -331,6 +332,7 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
   const trigger = useRef<HTMLElement | null>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement | null>())
   const backRef = useRef<HTMLButtonElement | null>(null)
+  const stopAllRef = useRef<HTMLButtonElement | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const [confirmStopAll, setConfirmStopAll] = useState(false)
   const [stoppingName, setStoppingName] = useState<string | null>(null)
@@ -408,6 +410,8 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
     setStoppingName(name)
     try {
       await stopSwarmWorker(name, sessionKey)
+    } catch (cause) {
+      useAppStore.getState().showToast(t(errorText(cause)), 'warning')
     } finally {
       setStoppingName(null)
     }
@@ -468,6 +472,7 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
     <>
       <div
         ref={rootRef}
+        tabIndex={-1}
         className="swarm"
         data-selected={selectedWorker ? true : undefined}
         data-narrow={narrow || undefined}
@@ -482,6 +487,7 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
             <span className="swarm__spacer" />
             {working ? (
               <button
+                ref={stopAllRef}
                 type="button"
                 className="swarm__stop swarm__stop-all"
                 disabled={stopPending}
@@ -549,16 +555,28 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
             />
           ) : null}
         </div>
-        {confirmStopAll && working ? (
+        {confirmStopAll && (working || stoppingName === '*') ? (
           <ConfirmDialog
             title={t('Stop all active workers?')}
             body={t('Their current and queued tasks will be cancelled. Reports already returned remain available.')}
-            confirmLabel="Stop all"
+            confirmLabel={stoppingName === '*' ? 'Stopping…' : 'Stop all'}
+            confirmBusy={stoppingName === '*'}
             tone="danger"
-            onCancel={() => setConfirmStopAll(false)}
-            onConfirm={() => {
-              setConfirmStopAll(false)
-              void stop('*')
+            onCancel={() => {
+              if (stoppingName !== '*') setConfirmStopAll(false)
+            }}
+            onConfirm={async () => {
+              try {
+                await stop('*')
+              } finally {
+                setConfirmStopAll(false)
+                requestAnimationFrame(() => {
+                  if (!stopAllRef.current?.isConnected) {
+                    const firstRow = rootRef.current?.querySelector<HTMLButtonElement>('.swarm__worker-toggle')
+                    ;(firstRow ?? rootRef.current)?.focus()
+                  }
+                })
+              }
             }}
           />
         ) : null}

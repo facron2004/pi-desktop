@@ -22,7 +22,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
       >
         <div className="modal__head">
           <h2 id="shortcuts-title" className="modal__title">{t('Keyboard shortcuts')}</h2>
-          <button className="icon-btn" onClick={onClose} aria-label={t('Close')} title={t('Close')}>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('Close')} title={t('Close')}>
             <X size={15} />
           </button>
         </div>
@@ -32,7 +32,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="modal__foot">
-          <button className="btn btn--primary" onClick={onClose}>
+          <button type="button" className="btn btn--primary" onClick={onClose}>
             {t('Got it')}
           </button>
         </div>

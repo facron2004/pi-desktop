@@ -411,6 +411,7 @@ const MarketplaceCard = memo(function MarketplaceCard({
         )
       : ''
   const contents = [skillsLabel, extensionsLabel].filter(Boolean).join(' · ')
+  const repoUrl = entry.repo ? `https://github.com/${entry.repo}` : ''
 
   return (
     <article
@@ -449,7 +450,8 @@ const MarketplaceCard = memo(function MarketplaceCard({
             <button
               type="button"
               className="marketplace-card__repo"
-              title={`${t('Open the repository on GitHub')}: ${entry.repo}`}
+              title={`${t('Open the repository on GitHub')}: ${repoUrl}`}
+              aria-label={`${t('Open the repository on GitHub')}: ${repoUrl}`}
               onClick={(event) => {
                 // The card body opens the details; the repository is its own door.
                 event.stopPropagation()
@@ -1006,6 +1008,7 @@ export function Marketplace() {
   // The bottom sentinel scrolls into view; a page that failed once is not
   // retried until the user scrolls away and back.
   const moreRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const failedAppendPage = useRef(0)
 
   const catalog = window.pi?.marketplace?.piCatalog
@@ -1428,6 +1431,7 @@ export function Marketplace() {
   const clearFilters = () => {
     setQuery('')
     setCategory(null)
+    requestAnimationFrame(() => searchInputRef.current?.focus())
   }
 
   // One card for both grids, so the local shelf and the catalog cannot drift.
@@ -1622,6 +1626,7 @@ export function Marketplace() {
             <div className="settings-search marketplace-search">
               <Search size={13} />
               <input
+                ref={searchInputRef}
                 type="search"
                 value={query}
                 aria-label={searchLabel}
@@ -1642,7 +1647,10 @@ export function Marketplace() {
                   type="button"
                   className="icon-btn"
                   aria-label={t('Clear the filter')}
-                  onClick={() => setQuery('')}
+                  onClick={() => {
+                    setQuery('')
+                    requestAnimationFrame(() => searchInputRef.current?.focus())
+                  }}
                 >
                   <X size={12} />
                 </button>

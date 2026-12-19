@@ -6,6 +6,8 @@ import type { ThreadItem, UserItem } from '../lib/thread'
 import { buildTurns, orphanToolsForTurn, type Turn } from '../lib/turns'
 import { formatDuration } from '../lib/format'
 import { useT } from '../lib/i18n'
+import { errorText } from '../lib/ipc-error'
+import { useAppStore } from '../store/useAppStore'
 import { UserMessage } from './MessageItem'
 import { ProcessTrail } from './ProcessTrail'
 import { SubagentAvatar } from './SubagentAvatar'
@@ -188,7 +190,11 @@ export function SubagentConversation({
   const stopTask = () => {
     if (stopping || !onCancel) return
     setStopping(true)
-    void Promise.resolve(onCancel()).finally(() => setStopping(false))
+    void Promise.resolve(onCancel())
+      .catch((cause: unknown) => {
+        useAppStore.getState().showToast(t(errorText(cause)), 'error')
+      })
+      .finally(() => setStopping(false))
   }
 
   useEffect(() => {
@@ -281,7 +287,7 @@ export function SubagentConversation({
               {t('Loading the full output…')}
             </div>
           ) : transcriptLoad?.failed ? (
-            <div className="subagent-conversation__error" role="status">
+            <div className="subagent-conversation__error" role="alert">
               <AlertTriangle size={14} aria-hidden="true" />
               <span>{t('The full output could not be loaded.')}</span>
               {transcriptLoad.onRetry ? (

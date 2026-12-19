@@ -60,6 +60,8 @@ export function EditProjectDialog({
   onClose
 }: EditProjectDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const folderListRef = useRef<HTMLDivElement>(null)
+  const addFolderRef = useRef<HTMLButtonElement>(null)
 
   const t = useT()
   const showToast = useAppStore((state) => state.showToast)
@@ -116,12 +118,33 @@ export function EditProjectDialog({
 
   const handleRemoveFolder = (targetFolder: string) => {
     setError('')
-    setFolders((prev) => removeProjectFolder(prev, targetFolder))
+    const removedIndex = folders.findIndex((folder) => samePath(folder, targetFolder))
+    const remaining = removeProjectFolder(folders, targetFolder)
+    setFolders(remaining)
+    requestAnimationFrame(() => {
+      if (remaining.length === 0) {
+        addFolderRef.current?.focus()
+        return
+      }
+      const nextFolder = remaining[Math.min(Math.max(0, removedIndex), remaining.length - 1)]
+      const buttons = [
+        ...(folderListRef.current?.querySelectorAll<HTMLButtonElement>('.project-edit__remove-btn') ?? [])
+      ]
+      const targetButton = buttons.find((button) => button.dataset.folderPath === nextFolder) ?? buttons[0]
+      ;(targetButton ?? addFolderRef.current)?.focus()
+    })
   }
 
   const handleSetPrimary = (targetFolder: string) => {
     setError('')
     setFolders((prev) => promoteProjectFolder(prev, targetFolder))
+    requestAnimationFrame(() => {
+      const buttons = [
+        ...(folderListRef.current?.querySelectorAll<HTMLButtonElement>('.project-edit__remove-btn') ?? [])
+      ]
+      const targetButton = buttons.find((button) => button.dataset.folderPath === targetFolder)
+      targetButton?.focus()
+    })
   }
 
   /**
@@ -328,6 +351,7 @@ export function EditProjectDialog({
               </span>
 
               <div
+                ref={folderListRef}
                 className="project-edit__folder-list"
                 role="group"
                 aria-labelledby="project-edit-folders-label"
@@ -362,6 +386,7 @@ export function EditProjectDialog({
                       <button
                         type="button"
                         className="project-edit__remove-btn"
+                        data-folder-path={folderPath}
                         title={t('Remove folder')}
                         aria-label={`${t('Remove folder')}: ${folderPath}`}
                         disabled={saving}
@@ -376,6 +401,7 @@ export function EditProjectDialog({
                 {/* This row is always here: the first folder used to replace the
                     empty state with a list that had no add control at all. */}
                 <button
+                  ref={addFolderRef}
                   type="button"
                   className="project-edit__add-row"
                   disabled={saving}

@@ -197,7 +197,6 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   min-height: 56px;
-  max-height: 56px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -214,12 +213,12 @@
 
 .swarm__worker-toggle {
   grid-template-columns: 14px 22px minmax(0, 1fr) auto;
-  grid-template-rows: 20px 16px;
+  grid-template-rows: auto auto;
   align-items: center;
   align-content: center;
   column-gap: var(--sp-2);
-  height: 56px;
-  padding: 0 var(--sp-2) 0 var(--sp-3);
+  min-height: 56px;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
 }
 
 .swarm__worker-toggle:hover,
@@ -325,7 +324,7 @@
   align-items: center;
   gap: var(--sp-1);
   color: var(--text-secondary);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: 1.2;
   white-space: nowrap;
 }
@@ -470,7 +469,7 @@
 .swarm__turn-copy span,
 .swarm__turn-open {
   color: var(--text-secondary);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 .swarm__turn-open {

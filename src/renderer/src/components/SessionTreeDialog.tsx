@@ -25,6 +25,7 @@ import {
   type TreeView
 } from '../lib/session-tree'
 import { treeNavAction, type TreeNavKey } from '../lib/tree-nav'
+import { scrollBehavior } from '../lib/motion'
 import '../styles/session-tree.css'
 
 type LoadState =
@@ -100,6 +101,7 @@ const SessionTreeRow = memo(function SessionTreeRow({
       {row.prompt ? (
         <span className="session-tree__actions">
           <button
+            type="button"
             className="icon-btn"
             title={t(forkingThis ? 'Forking…' : 'Fork from this prompt')}
             aria-label={t(forkingThis ? 'Forking…' : 'Fork from this prompt')}
@@ -110,6 +112,7 @@ const SessionTreeRow = memo(function SessionTreeRow({
             <GitFork size={12} />
           </button>
           <button
+            type="button"
             className="icon-btn"
             title={t('Copy the prompt')}
             aria-label={t('Copy the prompt')}
@@ -304,7 +307,7 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
       return
     }
     const frame = requestAnimationFrame(() => {
-      rowRefs.current.get(flash.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      rowRefs.current.get(flash.id)?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
     })
     const timer = window.setTimeout(() => setFlash(null), 1400)
     return () => {
@@ -363,14 +366,23 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
 
   const fork = useCallback(async (row: TreeRow) => {
     if (forking) return
+    const rowEl = rowRefs.current.get(row.id)
+    const hadFocus = Boolean(rowEl?.contains(document.activeElement))
+    if (hadFocus) rowEl?.focus()
     setForking(row.id)
+    let forked = false
     try {
       // A refused fork (a run is active, another fork is in flight) must not
       // close the tree: the reader would lose their place for nothing.
-      const forked = await forkFrom(row.id)
+      forked = await forkFrom(row.id)
       if (forked) onClose()
     } finally {
       setForking(null)
+      if (!forked && hadFocus) {
+        requestAnimationFrame(() => {
+          rowRefs.current.get(row.id)?.querySelector<HTMLButtonElement>('.session-tree__actions button')?.focus()
+        })
+      }
     }
   }, [forking, forkFrom, onClose])
 
@@ -525,12 +537,12 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
 
         <div className="session-tree__body">
           {state.status === 'loading' ? (
-            <div className="session-tree__state">
+            <div className="session-tree__state" role="status">
               <RefreshCw size={13} className="spin" />
               {t('Reading the session tree…')}
             </div>
           ) : state.status === 'error' ? (
-            <div className="session-tree__state" data-tone="error">
+            <div className="session-tree__state" data-tone="error" role="alert">
               <AlertTriangle size={13} />
               {t('The session tree could not be read.')}
               <button

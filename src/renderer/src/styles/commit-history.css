@@ -21,7 +21,7 @@
 .commit__undo {
   padding: 0 var(--sp-hair);
   color: var(--text-faint);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -38,15 +38,18 @@
 }
 
 .commit__template {
-  padding: 1px var(--sp-3);
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ctl-xs);
+  padding: 0 var(--sp-3);
   border: 1px solid var(--border-soft);
   border-radius: var(--r-full);
   background: var(--bg-deep);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  line-height: 1.7;
-transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .commit__template:hover {
@@ -83,7 +86,7 @@ transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast)
   padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-1);
   border-radius: var(--r-sm);
   color: var(--text-faint);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-weight: 600;
 }
 
@@ -118,7 +121,7 @@ transition: transform var(--dur-fast) var(--ease);
   border-radius: var(--r-md);
   background: var(--bg-deep);
   color: var(--text-faint);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 .commit__history-list {
@@ -154,13 +157,13 @@ transition: background var(--dur-fast) var(--ease);
   border-radius: var(--r-sm);
   text-align: left;
   color: var(--text-muted);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 .commit__history-hash {
   flex: 0 0 auto;
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-faint);
 }
 
@@ -182,7 +185,7 @@ transition: background var(--dur-fast) var(--ease);
   max-width: 46%;
   overflow: hidden;
   color: var(--text-faint);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -242,6 +245,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   display: inline-flex;
   align-items: center;
   gap: var(--sp-3);
+  min-height: var(--ctl-xs);
   font-size: var(--text-xs);
   color: var(--text-muted);
   cursor: pointer;
@@ -256,13 +260,13 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .commit__mode-counts {
   color: var(--text-faint);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-variant-numeric: tabular-nums;
 }
 
 .commit__mode-hint {
   margin: -4px 0 0;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: 1.5;
   color: var(--text-faint);
 }
@@ -273,7 +277,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   border-radius: var(--r-xs);
   background: var(--green-soft);
   color: var(--green);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -294,7 +298,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   display: flex;
   align-items: flex-start;
   gap: var(--sp-2);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: 1.45;
   color: var(--text-muted);
 }
@@ -406,8 +410,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   flex: 0 0 auto;
   height: 34px;
   border-bottom: 1px solid var(--border-soft);
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
   font-weight: 600;
 }
 
@@ -486,7 +490,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   overflow: hidden;
   border-radius: var(--r-xs);
   background: var(--bg-hover);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-weight: 500;
   line-height: 18px;
   text-overflow: ellipsis;
@@ -500,11 +504,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .change-graph__ref[data-kind='head'] {
-  color: var(--graph-lane-0);
+  color: color-mix(in srgb, var(--text-pure) 30%, var(--graph-lane-0));
 }
 
 .change-graph__ref[data-kind='remote'] {
-  color: var(--text-faint);
+  color: var(--text-secondary);
 }
 
 .change-graph__ref[data-kind='tag'] {
@@ -522,7 +526,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .change-graph__author,
 .change-graph__hash {
   overflow: hidden;
-  color: var(--text-faint);
+  color: var(--text-secondary);
   font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -534,7 +538,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .change-graph__hash {
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 /* The selected commit's strip. It is the only fixed part of the dialog: the
@@ -629,7 +633,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .change-graph__value--mono {
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 .change-graph__copy {

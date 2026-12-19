@@ -54,6 +54,9 @@ export const SideChatHeader = memo(function SideChatHeader({
   }
 
   const clearLabel = t('Clear side chat')
+  const clearTitle = canClear
+    ? clearLabel
+    : `${clearLabel} — ${t('This conversation has no messages yet.')}`
 
   return (
     <header className="side-chat__head">
@@ -62,7 +65,7 @@ export const SideChatHeader = memo(function SideChatHeader({
           type="button"
           className="icon-btn side-chat__clear-btn"
           aria-disabled={!canClear || undefined}
-          title={clearLabel}
+          title={clearTitle}
           aria-label={clearLabel}
           onClick={(event) => {
             if (!canClear) {

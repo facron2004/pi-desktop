@@ -582,6 +582,9 @@ export function ResourceManager({
   const activeToolsRevision = useAppStore((state) => state.activeToolsRevision)
   const requestSeqRef = useRef(0)
   const mountedRef = useRef(true)
+  const listRef = useRef<HTMLDivElement>(null)
+  const packageSectionRef = useRef<HTMLElement>(null)
+  const refreshRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -769,32 +772,37 @@ export function ResourceManager({
     }
   }
 
-  const removePackageRow = async (item: ManagedPackage) => {
+  const removePackageRow = async (item: ManagedPackage): Promise<boolean> => {
     const key = `package:${item.id}`
     const removeFn = window.pi?.marketplace?.removePackage
     if (typeof removeFn !== 'function') {
       putRowError(key, t('The marketplace is not available in this build.'))
-      return
+      return false
     }
     setBusy({ key, action: 'remove' })
     clearRowError(key)
     try {
       const result = await removeFn(item.id)
-      if (result.ok) setPackages((prev) => prev.filter((candidate) => candidate.id !== item.id))
-      else putRowError(key, failureText(result, t('Could not remove the package.')))
+      if (result.ok) {
+        setPackages((prev) => prev.filter((candidate) => candidate.id !== item.id))
+        return true
+      }
+      putRowError(key, failureText(result, t('Could not remove the package.')))
+      return false
     } catch (cause) {
       putRowError(key, shortOutput(messageOf(cause)) || t('Could not remove the package.'))
+      return false
     } finally {
       setBusy(null)
     }
   }
 
-  const removeMcpRow = async (name: string) => {
+  const removeMcpRow = async (name: string): Promise<boolean> => {
     const key = `mcp:${name}`
     const removeFn = window.pi?.mcp?.remove
     if (typeof removeFn !== 'function') {
       putRowError(key, t('The MCP configuration is not available in this build.'))
-      return
+      return false
     }
     setBusy({ key, action: 'remove' })
     clearRowError(key)
@@ -804,11 +812,13 @@ export function ResourceManager({
         setMcpConfig((prev) =>
           prev ? { ...prev, servers: prev.servers.filter((server) => server.name !== name) } : prev
         )
-      } else {
-        putRowError(key, failureText(result, t('Could not remove the MCP server.')))
+        return true
       }
+      putRowError(key, failureText(result, t('Could not remove the MCP server.')))
+      return false
     } catch (cause) {
       putRowError(key, shortOutput(messageOf(cause)) || t('Could not remove the MCP server.'))
+      return false
     } finally {
       setBusy(null)
     }
@@ -847,12 +857,35 @@ export function ResourceManager({
       })
   }
 
-  const confirmRemove = () => {
+  const confirmRemove = async () => {
     const target = removeTarget
-    setRemoveTarget(null)
-    if (!target) return
-    if (target.kind === 'package') void removePackageRow(target.item)
-    else void removeMcpRow(target.name)
+    if (!target || busy?.action === 'remove') return
+    const removedIndex =
+      target.kind === 'package'
+        ? packageRows.findIndex((item) => item.id === target.item.id)
+        : servers.findIndex((server) => server.name === target.name)
+    try {
+      const removed =
+        target.kind === 'package'
+          ? await removePackageRow(target.item)
+          : await removeMcpRow(target.name)
+      if (!removed) return
+      requestAnimationFrame(() => {
+        const rows = listRef.current?.querySelectorAll<HTMLElement>('.marketplace-manage__row')
+        if (rows && rows.length > 0) {
+          const nextRow = rows[Math.min(Math.max(removedIndex, 0), rows.length - 1)]
+          const targetControl =
+            nextRow?.querySelector<HTMLButtonElement>('.marketplace-manage__delete') ??
+            nextRow?.querySelector<HTMLButtonElement>('.resource-row__open')
+          targetControl?.focus()
+          return
+        }
+        const emptyAction = packageSectionRef.current?.querySelector<HTMLButtonElement>('.settings-empty button')
+        ;(emptyAction ?? refreshRef.current)?.focus()
+      })
+    } finally {
+      setRemoveTarget(null)
+    }
   }
 
   // A create or an install can add a package; the list is re-read rather than
@@ -912,6 +945,7 @@ export function ResourceManager({
             )}
           </div>
           <button
+            ref={refreshRef}
             type="button"
             className="btn btn--sm"
             disabled={loading || refreshing}
@@ -928,6 +962,7 @@ export function ResourceManager({
             {t('Back to marketplace')}
           </button>
           <button
+            ref={refreshRef}
             type="button"
             className="btn btn--sm"
             disabled={loading || refreshing}
@@ -994,7 +1029,7 @@ export function ResourceManager({
       )}
 
       {loading ? (
-        <div className="marketplace-manage__loading">
+        <div className="marketplace-manage__loading" role="status">
           <Loader2 size={16} className="spin" />
           {t('Loading…')}
         </div>
@@ -1004,14 +1039,20 @@ export function ResourceManager({
             <div className="marketplace-banner" role="alert">
               <AlertTriangle size={14} />
               <span>{shortOutput(t(packagesError), 240)}</span>
-              <button type="button" className="btn btn--sm" onClick={() => void load('refresh')}>
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={loading || refreshing}
+                aria-busy={refreshing || undefined}
+                onClick={() => void load('refresh')}
+              >
                 {t('Retry')}
               </button>
             </div>
           ) : null}
 
           {filter === 'plugin' || filter === 'skill' ? (
-          <section className="marketplace-manage__section">
+          <section ref={packageSectionRef} className="marketplace-manage__section">
             <div className="marketplace-manage__section-head">
               <h3>{filter === 'skill' ? t('Installed skills') : t('Installed plugins')}</h3>
               <span className="settings-badge">{packageRows.length}</span>
@@ -1026,7 +1067,7 @@ export function ResourceManager({
                 </button>
               </div>
             ) : (
-              <div className="settings-card-list">
+              <div ref={listRef} className="settings-card-list">
                 {packageRows.map((item) => {
                   const key = `package:${item.id}`
                   const rowBusy = busy?.key === key
@@ -1094,8 +1135,8 @@ export function ResourceManager({
                             <button
                               type="button"
                               className="icon-btn marketplace-manage__delete"
-                              title={t(removing ? 'Removing…' : 'Remove')}
-                              aria-label={t(removing ? 'Removing…' : 'Remove')}
+                              title={`${t(removing ? 'Removing…' : 'Remove')}: ${item.name}`}
+                              aria-label={`${t(removing ? 'Removing…' : 'Remove')}: ${item.name}`}
                               aria-busy={removing || undefined}
                               disabled={busyKey !== null}
                               onClick={() => setRemoveTarget({ kind: 'package', item })}
@@ -1117,7 +1158,13 @@ export function ResourceManager({
             <div className="marketplace-banner" role="alert">
               <AlertTriangle size={14} />
               <span>{shortOutput(t(mcpError), 240)}</span>
-              <button type="button" className="btn btn--sm" onClick={() => void load('refresh')}>
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={loading || refreshing}
+                aria-busy={refreshing || undefined}
+                onClick={() => void load('refresh')}
+              >
                 {t('Retry')}
               </button>
             </div>
@@ -1185,7 +1232,7 @@ export function ResourceManager({
             {servers.length === 0 ? (
               <div className="settings-empty">{t('No MCP servers are configured.')}</div>
             ) : (
-              <div className="settings-card-list">
+              <div ref={listRef} className="settings-card-list">
                 {servers.map((server) => {
                   const key = `mcp:${server.name}`
                   const rowBusy = busy?.key === key
@@ -1276,8 +1323,8 @@ export function ResourceManager({
                         <button
                           type="button"
                           className="icon-btn marketplace-manage__delete"
-                          title={t(removing ? 'Removing…' : 'Remove')}
-                          aria-label={t(removing ? 'Removing…' : 'Remove')}
+                          title={`${t(removing ? 'Removing…' : 'Remove')}: ${server.name}`}
+                          aria-label={`${t(removing ? 'Removing…' : 'Remove')}: ${server.name}`}
                           aria-busy={removing || undefined}
                           disabled={busyKey !== null}
                           onClick={() => setRemoveTarget({ kind: 'mcp', name: server.name })}
@@ -1373,10 +1420,13 @@ export function ResourceManager({
             removeTarget.kind === 'package' ? removeTarget.item.name : removeTarget.name
           )}
           body={t('This removes it from the Pi configuration. This cannot be undone.')}
-          confirmLabel="Remove"
+          confirmLabel={busy?.action === 'remove' ? 'Removing…' : 'Remove'}
+          confirmBusy={busy?.action === 'remove'}
           tone="danger"
-          onConfirm={confirmRemove}
-          onCancel={() => setRemoveTarget(null)}
+          onConfirm={() => void confirmRemove()}
+          onCancel={() => {
+            if (busy?.action !== 'remove') setRemoveTarget(null)
+          }}
         />
       ) : null}
 

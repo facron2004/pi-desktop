@@ -25,8 +25,9 @@
 
 .goal-bar__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-3);
+  gap: var(--sp-1) var(--sp-3);
   min-width: 0;
   min-height: var(--ctl-lg);
   padding: var(--sp-hair) var(--sp-2) var(--sp-hair) var(--sp-3);
@@ -313,6 +314,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@container tool-panel (max-width: 440px) {
+  .goal-bar__inner {
+    border-radius: var(--composer-radius);
+  }
+
+  .goal-bar__summary {
+    max-width: 100%;
+  }
 }
 
 /* A live bar holds still. It used to breathe on its edge while the round ran,

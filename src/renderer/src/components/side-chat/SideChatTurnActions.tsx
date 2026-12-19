@@ -34,7 +34,7 @@ export const SideChatActionCard = memo(function SideChatActionCard({
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
     } catch {
-      /* clipboard may be unavailable */
+      showToast(t('Could not copy to the clipboard'), 'error')
     }
   }
 
@@ -42,14 +42,21 @@ export const SideChatActionCard = memo(function SideChatActionCard({
     if (!trimmed || busy) return
     setBusy(true)
     try {
-      await handoffSideToMain({
+      const outcome = await handoffSideToMain({
         sideSessionKey: scope.sessionKey,
         text: trimmed,
         mode: 'draft-append'
       })
-      window.dispatchEvent(
-        new CustomEvent('pi:focus-composer', { detail: { target: 'main' } })
-      )
+      if (outcome === 'inserted') {
+        showToast(t('Added to the composer'))
+        window.dispatchEvent(
+          new CustomEvent('pi:focus-composer', { detail: { target: 'main' } })
+        )
+      } else {
+        showToast(t('That did not work. Try again.'), 'error')
+      }
+    } catch {
+      showToast(t('That did not work. Try again.'), 'error')
     } finally {
       setBusy(false)
     }
@@ -66,7 +73,11 @@ export const SideChatActionCard = memo(function SideChatActionCard({
       })
       if (outcome === 'queued') {
         showToast(t('Queued for the next turn in main chat'))
+      } else {
+        showToast(t('That did not work. Try again.'), 'error')
       }
+    } catch {
+      showToast(t('That did not work. Try again.'), 'error')
     } finally {
       setBusy(false)
     }
@@ -90,6 +101,8 @@ export const SideChatActionCard = memo(function SideChatActionCard({
           <button
             type="button"
             className="side-action-card__btn"
+            disabled={busy || !trimmed}
+            aria-busy={busy || undefined}
             title={insertLabel}
             aria-label={insertLabel}
             onClick={() => void insertPrompt()}
@@ -100,18 +113,20 @@ export const SideChatActionCard = memo(function SideChatActionCard({
           <button
             type="button"
             className="side-action-card__btn side-action-card__btn--queue"
+            disabled={busy || !trimmed}
             aria-disabled={!mainRunOpen || undefined}
+            aria-busy={busy || undefined}
             title={queueTitle}
             aria-label={queueTitle}
             onClick={(event) => {
-              if (!mainRunOpen) {
+              if (!mainRunOpen || busy) {
                 event.preventDefault()
                 return
               }
               void queuePrompt()
             }}
             onKeyDown={(event) => {
-              if (!mainRunOpen && (event.key === 'Enter' || event.key === ' ')) {
+              if ((!mainRunOpen || busy) && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault()
               }
             }}

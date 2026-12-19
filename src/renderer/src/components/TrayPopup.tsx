@@ -16,6 +16,7 @@ const EMPTY_STATE: TrayPopupState = {
 export function TrayPopup() {
   const [state, setState] = useState<TrayPopupState>(EMPTY_STATE)
   const rootRef = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let alive = true
@@ -44,6 +45,14 @@ export function TrayPopup() {
   }, [state.theme])
 
   useEffect(() => {
+    const focusMenu = () => {
+      if (!menuRef.current) return
+      if (!menuRef.current.contains(document.activeElement) || document.activeElement === document.body) {
+        menuRef.current.focus()
+      }
+    }
+    focusMenu()
+    window.addEventListener('focus', focusMenu)
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         window.pi.trayPopup.close()
@@ -68,7 +77,10 @@ export function TrayPopup() {
       }
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('focus', focusMenu)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [])
 
   const onConversation = useCallback((key: string) => {
@@ -79,7 +91,7 @@ export function TrayPopup() {
 
   return (
     <div className="tray" ref={rootRef}>
-      <div className="tray__card" role="menu" aria-label="Pi Desktop">
+      <div ref={menuRef} className="tray__card" role="menu" aria-label="Pi Desktop" tabIndex={-1}>
         <button
           type="button"
           role="menuitem"

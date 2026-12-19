@@ -212,6 +212,13 @@ export function ScheduledTasksDialog() {
   >(null)
   const [draftBase, setDraftBase] = useState('')
   const titleRef = useRef<HTMLInputElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const allFilterRef = useRef<HTMLButtonElement>(null)
+  const showAllEmptyRef = useRef<HTMLButtonElement>(null)
+  const restoreAllFilterRef = useRef(false)
+  const listPaneRef = useRef<HTMLElement>(null)
+  const detailRef = useRef<HTMLElement>(null)
+  const moreActionsRef = useRef<HTMLButtonElement>(null)
   const unsavedRef = useRef<HTMLDivElement>(null)
   const deleteConfirmRef = useRef<HTMLDivElement>(null)
   /** One creation flow at a time: a second press while the chat starts would start another. */
@@ -331,6 +338,13 @@ export function ScheduledTasksDialog() {
     })
     return () => cancelAnimationFrame(frame)
   }, [confirmingDelete])
+
+  useEffect(() => {
+    if (statusFilter !== 'all' || !restoreAllFilterRef.current) return
+    restoreAllFilterRef.current = false
+    const frame = requestAnimationFrame(() => allFilterRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [statusFilter])
 
   /**
    * Move the pane without asking. The guarded entry points below are what the
@@ -459,6 +473,8 @@ export function ScheduledTasksDialog() {
   }
 
   const closeDetail = () => {
+    const hadFocus = Boolean(detailRef.current?.contains(document.activeElement))
+    const previouslySelected = selectedTaskId
     setSelectedTaskId(null)
     setManualOpen(false)
     setDraft(null)
@@ -466,6 +482,20 @@ export function ScheduledTasksDialog() {
     setConfirmingDelete(false)
     setError('')
     setBlockedSwitch(null)
+    if (hadFocus) {
+      requestAnimationFrame(() => {
+        const targetRow = previouslySelected
+          ? listPaneRef.current?.querySelector<HTMLElement>(
+              `[data-scheduled-task="${CSS.escape(previouslySelected)}"]`
+            )
+          : null
+        const fallback =
+          targetRow ??
+          listPaneRef.current?.querySelector<HTMLElement>('[data-scheduled-task]') ??
+          searchInputRef.current
+        fallback?.focus()
+      })
+    }
   }
 
   /** Carry out the switch that was waiting on a dirty draft; it replaces the draft. */
@@ -678,6 +708,41 @@ export function ScheduledTasksDialog() {
       ? t('Running')
       : stateLabel(selectedState!, t)
     : ''
+  const taskRunning = selectedTask?.lastStatus === 'running'
+  const pauseLabel = t(
+    selectedTask && togglingId === selectedTask.id && selectedTask.enabled
+      ? 'Pausing…'
+      : selectedTask && togglingId === selectedTask.id
+        ? 'Resuming…'
+        : selectedTask?.enabled
+          ? 'Pause'
+          : 'Resume'
+  )
+  const pauseDisabledReason = saving
+    ? t('Saving…')
+    : taskRunning
+      ? t('This task is already running.')
+      : dirty
+        ? t('You have unsaved changes')
+        : selectedState === 'ended'
+          ? t('This one-time task has already run. Pick a future date to run it again.')
+          : undefined
+  const runNowDisabledReason = saving
+    ? t('Saving…')
+    : taskRunning
+      ? t('This task is already running.')
+      : dirty
+        ? t('You have unsaved changes')
+        : selectedState === 'ended'
+          ? t('This one-time task has already run. Pick a future date to run it again.')
+          : undefined
+  const deleteDisabledReason = saving
+    ? t('Saving…')
+    : taskRunning
+      ? t('This task is already running.')
+      : dirty
+        ? t('You have unsaved changes')
+        : undefined
 
   /**
    * The one creation entry: a menu with the two doors. The header and the
@@ -696,6 +761,13 @@ export function ScheduledTasksDialog() {
           aria-haspopup="menu"
           aria-expanded={open}
           aria-busy={startingConversation || undefined}
+          title={
+            workspaces.length === 0
+              ? t('Add a project before creating a scheduled task.')
+              : startingConversation
+                ? t('Starting…')
+                : undefined
+          }
           onClick={toggle}
         >
           <Plus size={13} />
@@ -737,7 +809,7 @@ export function ScheduledTasksDialog() {
 
   return (
     <div className="scheduled-tasks" data-detail={detailOpen ? 'open' : 'closed'}>
-      <section className="scheduled-tasks__list-pane" aria-label={t('Scheduled tasks')}>
+      <section ref={listPaneRef} className="scheduled-tasks__list-pane" aria-label={t('Scheduled tasks')}>
         <div className="scheduled-tasks__scroll">
           <div className="scheduled-tasks__content">
             <header className="scheduled-tasks__page-head">
@@ -752,6 +824,7 @@ export function ScheduledTasksDialog() {
                 {STATUS_FILTERS.map((value) => (
                   <button
                     key={value}
+                    ref={value === 'all' ? allFilterRef : undefined}
                     type="button"
                     className="scheduled-tasks__filter"
                     data-active={statusFilter === value}
@@ -768,6 +841,7 @@ export function ScheduledTasksDialog() {
               <div className="scheduled-tasks__search-field">
                 <Search size={14} />
                 <input
+                  ref={searchInputRef}
                   type="search"
                   value={search}
                   aria-label={t('Search scheduled tasks')}
@@ -789,7 +863,10 @@ export function ScheduledTasksDialog() {
                     className="icon-btn scheduled-tasks__search-clear"
                     aria-label={t('Clear search')}
                     title={t('Clear search')}
-                    onClick={() => setSearch('')}
+                    onClick={() => {
+                      setSearch('')
+                      requestAnimationFrame(() => searchInputRef.current?.focus())
+                    }}
                   >
                     <X size={14} />
                   </button>
@@ -828,19 +905,31 @@ export function ScheduledTasksDialog() {
                 <h2>{t('Loading scheduled tasks…')}</h2>
               </div>
             ) : error && tasks.length === 0 ? null : visibleTasks.length === 0 ? (
-              <div className="scheduled-tasks__empty" role="status">
+              <div
+                className="scheduled-tasks__empty"
+                role="status"
+                onClickCapture={(event) => {
+                  if (showAllEmptyRef.current?.contains(event.target as Node)) {
+                    restoreAllFilterRef.current = true
+                  }
+                }}
+              >
                 <Clock className="scheduled-tasks__empty-glyph" size={30} />
                 <h2>{emptyMessage}</h2>
                 {search.trim() ? (
                   <button
                     type="button"
                     className="btn scheduled-tasks__empty-action"
-                    onClick={() => setSearch('')}
+                    onClick={() => {
+                      setSearch('')
+                      requestAnimationFrame(() => searchInputRef.current?.focus())
+                    }}
                   >
                     {t('Clear search')}
                   </button>
                 ) : tasks.length > 0 && statusFilter !== 'all' ? (
                   <button
+                    ref={showAllEmptyRef}
                     type="button"
                     className="btn scheduled-tasks__empty-action"
                     onClick={() => setStatusFilter('all')}
@@ -920,9 +1009,11 @@ export function ScheduledTasksDialog() {
 
       {detailOpen && draft ? (
         <aside
+          ref={detailRef}
           className="scheduled-detail"
           aria-label={manualOpen ? t('New scheduled task') : t('Task details')}
           aria-busy={detailBusy || saving}
+          tabIndex={-1}
         >
           <div className="scheduled-detail__bar">
             {manualOpen ? (
@@ -935,6 +1026,7 @@ export function ScheduledTasksDialog() {
                   type="button"
                   aria-pressed={detailTab === 'rule'}
                   className="scheduled-detail__tab"
+                  disabled={saving}
                   onClick={() => setDetailTab('rule')}
                 >
                   {t('Rule')}
@@ -943,6 +1035,7 @@ export function ScheduledTasksDialog() {
                   type="button"
                   aria-pressed={detailTab === 'records'}
                   className="scheduled-detail__tab"
+                  disabled={saving}
                   onClick={() => setDetailTab('records')}
                 >
                   {t('Run history')}
@@ -968,24 +1061,8 @@ export function ScheduledTasksDialog() {
                   <button
                     type="button"
                     className="icon-btn scheduled-detail__icon"
-                    aria-label={t(
-                      togglingId === selectedTask.id && selectedTask.enabled
-                        ? 'Pausing…'
-                        : togglingId === selectedTask.id
-                          ? 'Resuming…'
-                          : selectedTask.enabled
-                            ? 'Pause'
-                            : 'Resume'
-                    )}
-                    title={t(
-                      togglingId === selectedTask.id && selectedTask.enabled
-                        ? 'Pausing…'
-                        : togglingId === selectedTask.id
-                          ? 'Resuming…'
-                          : selectedTask.enabled
-                            ? 'Pause'
-                            : 'Resume'
-                    )}
+                    aria-label={pauseLabel}
+                    title={pauseDisabledReason ?? pauseLabel}
                     aria-busy={togglingId === selectedTask.id || undefined}
                     disabled={detailBusy || dirty || selectedState === 'ended'}
                     onClick={() => {
@@ -1004,10 +1081,17 @@ export function ScheduledTasksDialog() {
                     width={180}
                     renderTrigger={({ open, toggle }) => (
                       <button
+                        ref={moreActionsRef}
                         type="button"
                         className="icon-btn scheduled-detail__icon"
                         aria-label={t('More task actions')}
-                        title={t('More task actions')}
+                        title={
+                          saving
+                            ? t('Saving…')
+                            : taskRunning
+                              ? t('This task is already running.')
+                              : t('More task actions')
+                        }
                         aria-haspopup="menu"
                         aria-expanded={open}
                         disabled={detailBusy}
@@ -1024,6 +1108,7 @@ export function ScheduledTasksDialog() {
                           role="menuitem"
                           className="popover__item"
                           disabled={detailBusy || dirty || selectedState === 'ended'}
+                          title={runNowDisabledReason}
                           onClick={() => {
                             close()
                             void perform(selectedTask.id, () => window.pi.scheduledTasks.runNow(selectedTask.id))
@@ -1037,6 +1122,7 @@ export function ScheduledTasksDialog() {
                           role="menuitem"
                           className="popover__item popover__item--danger"
                           disabled={detailBusy || dirty}
+                          title={deleteDisabledReason}
                           onClick={() => {
                             close()
                             setDetailTab('rule')
@@ -1072,11 +1158,15 @@ export function ScheduledTasksDialog() {
                   <button
                     type="button"
                     className="btn btn--sm btn--ghost"
-                    onClick={() => setBlockedSwitch(null)}
+                    disabled={saving}
+                    onClick={() => {
+                      setBlockedSwitch(null)
+                      requestAnimationFrame(() => (titleRef.current ?? detailRef.current)?.focus())
+                    }}
                   >
                     {t('Keep editing')}
                   </button>
-                  <button type="button" className="btn btn--sm" onClick={runBlockedSwitch}>
+                  <button type="button" className="btn btn--sm" disabled={saving} onClick={runBlockedSwitch}>
                     {t('Discard changes')}
                   </button>
                 </div>
@@ -1140,6 +1230,7 @@ export function ScheduledTasksDialog() {
                       value={draft.title}
                       maxLength={120}
                       autoFocus={manualOpen}
+                      disabled={saving}
                       onChange={(event) => setDraft({ ...draft, title: event.target.value })}
                       placeholder={t('e.g. Review project health')}
                     />
@@ -1149,6 +1240,7 @@ export function ScheduledTasksDialog() {
                     <textarea
                       className="input scheduled-tasks__prompt"
                       value={draft.prompt}
+                      disabled={saving}
                       onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
                       placeholder={t('What should Pi do when this task runs?')}
                       rows={5}
@@ -1163,6 +1255,7 @@ export function ScheduledTasksDialog() {
                         options={workspaceOptions}
                         onChange={(workspaceId) => setDraft({ ...draft, workspaceId })}
                         menuWidth={260}
+                        disabled={saving}
                         className="scheduled-detail__picker"
                       />
                     </div>
@@ -1187,6 +1280,7 @@ export function ScheduledTasksDialog() {
                           })
                         }}
                         menuWidth={160}
+                        disabled={saving}
                         className="scheduled-detail__picker"
                       />
                     </div>
@@ -1196,6 +1290,7 @@ export function ScheduledTasksDialog() {
                         <DateTimeField
                           mode="datetime"
                           value={draft.dateTime}
+                          disabled={saving}
                           onChange={(dateTime) => setDraft({ ...draft, dateTime })}
                         />
                       </div>
@@ -1210,6 +1305,7 @@ export function ScheduledTasksDialog() {
                               options={weekdayOptions}
                               onChange={(value) => setDraft({ ...draft, weekday: Number(value) })}
                               menuWidth={180}
+                              disabled={saving}
                               className="scheduled-detail__picker"
                             />
                           </div>
@@ -1219,6 +1315,7 @@ export function ScheduledTasksDialog() {
                           <DateTimeField
                             mode="time"
                             value={draft.time}
+                            disabled={saving}
                             onChange={(time) => setDraft({ ...draft, time })}
                           />
                         </div>
@@ -1232,6 +1329,7 @@ export function ScheduledTasksDialog() {
                         options={modelOptions}
                         onChange={(model) => setDraft({ ...draft, model, thinkingLevel: '' })}
                         menuWidth={300}
+                        disabled={saving}
                         className="scheduled-detail__picker"
                       />
                     </div>
@@ -1248,6 +1346,7 @@ export function ScheduledTasksDialog() {
                           setDraft({ ...draft, sessionMode: sessionMode === 'reuse' ? 'reuse' : 'new' })
                         }
                         menuWidth={240}
+                        disabled={saving}
                         className="scheduled-detail__picker"
                       />
                     </div>
@@ -1259,6 +1358,7 @@ export function ScheduledTasksDialog() {
                         options={effortOptions}
                         onChange={(thinkingLevel) => setDraft({ ...draft, thinkingLevel })}
                         menuWidth={200}
+                        disabled={saving}
                         className="scheduled-detail__picker"
                       />
                     </div>
@@ -1299,7 +1399,10 @@ export function ScheduledTasksDialog() {
                       type="button"
                       className="btn btn--sm"
                       disabled={Boolean(confirmingDelete && selectedTask && workingId === selectedTask.id)}
-                      onClick={() => setConfirmingDelete(false)}
+                      onClick={() => {
+                        setConfirmingDelete(false)
+                        requestAnimationFrame(() => moreActionsRef.current?.focus())
+                      }}
                     >
                       {t('Cancel')}
                     </button>

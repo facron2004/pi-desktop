@@ -25,7 +25,10 @@ export function MarketplaceSetupDialog({
   const t = useT()
   const setup = entry.setup
   const dialogRef = useRef<HTMLDivElement>(null)
-  useDialogFocus(dialogRef, onClose)
+  const requestClose = () => {
+    if (!busy) onClose()
+  }
+  useDialogFocus(dialogRef, requestClose)
   const [checking, setChecking] = useState(true)
   const [configured, setConfigured] = useState(false)
   const [detail, setDetail] = useState('')
@@ -76,7 +79,7 @@ export function MarketplaceSetupDialog({
         setDone(true)
         onConfigured(entry)
       } else {
-        setError(result.output.trim() || t('That did not work. Try again.'))
+        setError(result.output.trim() || 'That did not work. Try again.')
       }
     } catch (cause) {
       setError(errorText(cause))
@@ -102,7 +105,7 @@ export function MarketplaceSetupDialog({
         : t('Connect')
 
   return (
-    <div className="modal-layer" onMouseDown={onClose}>
+    <div className="modal-layer" onMouseDown={requestClose}>
       <div
         ref={dialogRef}
         className="modal modal--marketplace-setup"
@@ -126,7 +129,7 @@ export function MarketplaceSetupDialog({
               </p>
             </div>
           </div>
-          <button type="button" className="icon-btn modal__close" aria-label={t('Close')} onClick={onClose}>
+          <button type="button" className="icon-btn modal__close" aria-label={t('Close')} disabled={busy} onClick={requestClose}>
             <X size={15} />
           </button>
         </div>
@@ -157,6 +160,7 @@ export function MarketplaceSetupDialog({
                     <button
                       type="button"
                       className="btn btn--sm marketplace-setup__hint-link"
+                      disabled={busy}
                       onClick={() => openHint(setup.hintUrl!)}
                     >
                       {t('Get an API key')}
@@ -173,10 +177,11 @@ export function MarketplaceSetupDialog({
                   autoFocus
                   autoComplete="off"
                   spellCheck={false}
+                  disabled={busy}
                   placeholder={t('Paste the API key')}
                   onChange={(event) => setApiKey(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key !== 'Enter' || !apiKey.trim()) return
+                    if (event.key !== 'Enter' || busy || !apiKey.trim()) return
                     event.preventDefault()
                     void run()
                   }}
@@ -210,7 +215,7 @@ export function MarketplaceSetupDialog({
 
           {error ? (
             <p className="marketplace-setup__error" role="alert">
-              {error}
+              {t(error)}
             </p>
           ) : null}
 
@@ -223,7 +228,7 @@ export function MarketplaceSetupDialog({
         </div>
 
         <div className="modal__foot">
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={busy} onClick={requestClose}>
             {done ? t('Close') : t('Cancel')}
           </button>
           {!done ? (

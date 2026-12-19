@@ -8,8 +8,8 @@
 
 .session-tree__stats {
   margin-left: var(--sp-4);
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
   font-variant-numeric: tabular-nums;
 }
 
@@ -82,7 +82,7 @@
   align-items: center;
   gap: var(--sp-3);
   padding: var(--sp-6) var(--sp-5);
-  color: var(--text-faint);
+  color: var(--text-secondary);
   font-size: var(--text-xs);
 }
 
@@ -129,15 +129,15 @@
 }
 
 .session-tree__row[data-role='meta'] {
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
 }
 
 .session-tree__row[data-role='tool'],
 .session-tree__row[data-role='bash'] {
-  color: var(--text-faint);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 .session-tree__chevron {
@@ -216,8 +216,8 @@ transition: transform var(--dur-fast) var(--ease);
   padding: 0 var(--sp-2);
   border-radius: var(--r-xs);
   background: var(--bg-active);
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
 }
 
 .session-tree__current {
@@ -225,8 +225,8 @@ transition: transform var(--dur-fast) var(--ease);
   padding: 0 var(--sp-2);
   border-radius: var(--r-md);
   background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--text-2xs);
+  color: color-mix(in srgb, var(--text-pure) 35%, var(--accent-text));
+  font-size: var(--text-assist);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -275,8 +275,8 @@ transition: opacity var(--dur-fast) var(--ease);
 }
 
 .session-tree__foot > span {
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
   line-height: 1.4;
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Calendar, ChevronLeft, ChevronRight, Clock } from 'lucide-react'
 import { Popover } from './Popover'
 import { useT } from '../lib/i18n'
@@ -15,11 +15,13 @@ import { dateTimeFormat } from '../lib/intl'
 export function DateTimeField({
   mode,
   value,
-  onChange
+  onChange,
+  disabled = false
 }: {
   mode: 'datetime' | 'time'
   value: string
   onChange: (value: string) => void
+  disabled?: boolean
 }) {
   const t = useT()
   const language = useAppStore((state) => state.settings.language ?? 'en')
@@ -27,6 +29,10 @@ export function DateTimeField({
   const mondayFirst = locale === 'zh-CN'
   const selected = mode === 'datetime' ? parseDateTime(value) : parseTimeOn(value)
   const [cursor, setCursor] = useState(() => new Date(selected.getFullYear(), selected.getMonth(), 1))
+  const [focusedDayKey, setFocusedDayKey] = useState<string | null>(null)
+  const [wheelScrollSeq, setWheelScrollSeq] = useState(0)
+  const gridRef = useRef<HTMLDivElement>(null)
+  const pendingDayFocusRef = useRef<string | null>(null)
   const monthKey = mode === 'datetime' ? value.slice(0, 7) : ''
 
   useEffect(() => {
@@ -39,6 +45,26 @@ export function DateTimeField({
     () => monthDays(cursor.getFullYear(), cursor.getMonth(), mondayFirst),
     [cursor, mondayFirst]
   )
+  const weeks = useMemo(
+    () => Array.from({ length: 6 }, (_, row) => days.slice(row * 7, row * 7 + 7)),
+    [days]
+  )
+  const visibleDayKeys = useMemo(() => new Set(days.map(dateKey)), [days])
+  const tabbableDayKey = useMemo(() => {
+    if (focusedDayKey && visibleDayKeys.has(focusedDayKey)) return focusedDayKey
+    const selectedDay = days.find((day) => sameDay(day, selected))
+    const firstInMonth = days.find((day) => day.getMonth() === cursor.getMonth())
+    return dateKey(selectedDay ?? firstInMonth ?? days[0])
+  }, [cursor, days, focusedDayKey, selected, visibleDayKeys])
+
+  useLayoutEffect(() => {
+    const pending = pendingDayFocusRef.current
+    if (!pending) return
+    const button = gridRef.current?.querySelector<HTMLButtonElement>(`[data-day="${CSS.escape(pending)}"]`)
+    if (!button) return
+    pendingDayFocusRef.current = null
+    button.focus()
+  }, [days])
   const weekdayLabels = useMemo(() => {
     const start = mondayFirst ? new Date(2024, 0, 1) : new Date(2023, 11, 31)
     return Array.from({ length: 7 }, (_, index) => {
@@ -59,6 +85,7 @@ export function DateTimeField({
     const next = new Date(selected)
     next.setFullYear(day.getFullYear(), day.getMonth(), day.getDate())
     commit(next)
+    setFocusedDayKey(dateKey(day))
     setCursor(new Date(day.getFullYear(), day.getMonth(), 1))
   }
   const pickTime = (hours: number, minutes: number) => {
@@ -70,17 +97,19 @@ export function DateTimeField({
     const now = new Date()
     if (mode === 'datetime') {
       commit(now)
+      setFocusedDayKey(dateKey(now))
       setCursor(new Date(now.getFullYear(), now.getMonth(), 1))
     } else {
       pickTime(now.getHours(), now.getMinutes())
     }
+    setWheelScrollSeq((seq) => seq + 1)
   }
 
   return (
     <Popover
       placement="bottom"
       align="left"
-      width={mode === 'datetime' ? 400 : 232}
+      width={mode === 'datetime' ? undefined : 232}
       className="datetime-field__popover"
       focusPanel
       renderTrigger={({ open, toggle }) => (
@@ -90,7 +119,10 @@ export function DateTimeField({
           data-open={open || undefined}
           aria-expanded={open}
           aria-haspopup="dialog"
-          onClick={toggle}
+          disabled={disabled}
+          onClick={() => {
+            if (!disabled) toggle()
+          }}
         >
           <span className="datetime-field__trigger-value">{shown}</span>
           {mode === 'datetime' ? <Calendar size={15} /> : <Clock size={15} />}
@@ -109,36 +141,110 @@ export function DateTimeField({
               <div className="datetime-field__month">
                 <strong>{monthLabel}</strong>
                 <div className="datetime-field__month-nav">
-                  <button type="button" className="icon-btn" aria-label={t('Previous month')} title={t('Previous month')} onClick={() => setCursor(new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1))}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={t('Previous month')}
+                    title={t('Previous month')}
+                    onClick={() => {
+                      setFocusedDayKey(null)
+                      setCursor(new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1))
+                    }}
+                  >
                     <ChevronLeft size={15} />
                   </button>
-                  <button type="button" className="icon-btn" aria-label={t('Next month')} title={t('Next month')} onClick={() => setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1))}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={t('Next month')}
+                    title={t('Next month')}
+                    onClick={() => {
+                      setFocusedDayKey(null)
+                      setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1))
+                    }}
+                  >
                     <ChevronRight size={15} />
                   </button>
                 </div>
               </div>
-              <div className="datetime-field__week">
+              <div className="datetime-field__week" aria-hidden="true">
                 {weekdayLabels.map((label, index) => <span key={index}>{label}</span>)}
               </div>
-              <div className="datetime-field__days">
-                {days.map((day) => {
-                  const outside = day.getMonth() !== cursor.getMonth()
-                  const same = sameDay(day, selected)
-                  const today = sameDay(day, new Date())
-                  return (
-                    <button
-                      key={day.toISOString()}
-                      type="button"
-                      className="datetime-field__day"
-                      data-outside={outside || undefined}
-                      data-selected={same || undefined}
-                      data-today={today || undefined}
-                      onClick={() => pickDay(day)}
-                    >
-                      <span>{day.getDate()}</span>
-                    </button>
-                  )
-                })}
+              <div
+                ref={gridRef}
+                className="datetime-field__days"
+                role="grid"
+                aria-label={monthLabel}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey) return
+                  const target = event.target
+                  if (!(target instanceof HTMLButtonElement) || !target.dataset.day) return
+                  const index = days.findIndex((day) => dateKey(day) === target.dataset.day)
+                  if (index < 0) return
+                  let nextDate: Date | null = null
+                  if (event.key === 'ArrowLeft') nextDate = shiftDays(days[index], -1)
+                  else if (event.key === 'ArrowRight') nextDate = shiftDays(days[index], 1)
+                  else if (event.key === 'ArrowUp') nextDate = shiftDays(days[index], -7)
+                  else if (event.key === 'ArrowDown') nextDate = shiftDays(days[index], 7)
+                  else if (event.key === 'Home') nextDate = days[index - (index % 7)]
+                  else if (event.key === 'End') nextDate = days[index - (index % 7) + 6]
+                  else if (event.key === 'PageUp') nextDate = shiftMonth(days[index], -1)
+                  else if (event.key === 'PageDown') nextDate = shiftMonth(days[index], 1)
+                  if (!nextDate) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const nextKey = dateKey(nextDate)
+                  setFocusedDayKey(nextKey)
+                  if (
+                    visibleDayKeys.has(nextKey) &&
+                    event.key !== 'PageUp' &&
+                    event.key !== 'PageDown'
+                  ) {
+                    gridRef.current
+                      ?.querySelector<HTMLButtonElement>(`[data-day="${CSS.escape(nextKey)}"]`)
+                      ?.focus()
+                  } else {
+                    pendingDayFocusRef.current = nextKey
+                    setCursor(new Date(nextDate.getFullYear(), nextDate.getMonth(), 1))
+                  }
+                }}
+              >
+                {weeks.map((week, rowIndex) => (
+                  <div key={rowIndex} role="row" className="datetime-field__week-row">
+                    {week.map((day) => {
+                      const outside = day.getMonth() !== cursor.getMonth()
+                      const same = sameDay(day, selected)
+                      const today = sameDay(day, new Date())
+                      const key = dateKey(day)
+                      const fullDateLabel = dateTimeFormat(locale, 'day-full', {
+                        weekday: 'long',
+                        year: 'numeric',
+                        month: 'long',
+                        day: 'numeric'
+                      }).format(day)
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          role="gridcell"
+                          className="datetime-field__day"
+                          data-day={key}
+                          data-outside={outside || undefined}
+                          data-selected={same || undefined}
+                          data-today={today || undefined}
+                          aria-label={fullDateLabel}
+                          aria-selected={same}
+                          aria-current={today ? 'date' : undefined}
+                          tabIndex={key === tabbableDayKey ? 0 : -1}
+                          onFocus={() => setFocusedDayKey(key)}
+                          onClick={() => pickDay(day)}
+                        >
+                          <span>{day.getDate()}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))}
               </div>
             </div>
           ) : null}
@@ -153,13 +259,17 @@ export function DateTimeField({
             <div className="datetime-field__wheels">
               <span className="datetime-field__band" aria-hidden="true" />
               <TimeWheel
+                label={t('Hour')}
                 count={24}
                 selected={selected.getHours()}
+                scrollTrigger={wheelScrollSeq}
                 onPick={(hour) => pickTime(hour, selected.getMinutes())}
               />
               <TimeWheel
+                label={t('Minute')}
                 count={60}
                 selected={selected.getMinutes()}
+                scrollTrigger={wheelScrollSeq}
                 onPick={(minute) => pickTime(selected.getHours(), minute)}
               />
             </div>
@@ -179,30 +289,77 @@ export function DateTimeField({
 }
 
 function TimeWheel({
+  label,
   count,
   selected,
+  scrollTrigger,
   onPick
 }: {
+  label: string
   count: number
   selected: number
+  scrollTrigger: number
   onPick: (value: number) => void
 }) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const [roving, setRoving] = useState<number | null>(null)
+
+  useEffect(() => {
+    setRoving(null)
+  }, [selected])
+
+  useLayoutEffect(() => {
+    const node = listRef.current
+    if (!node) return
+    const active = node.querySelector<HTMLElement>('[data-selected="true"]')
+    if (!active) return
+    node.scrollTop = active.offsetTop - node.clientHeight / 2 + active.offsetHeight / 2
+  }, [scrollTrigger])
+
+  const tabbable = roving !== null && roving >= 0 && roving < count ? roving : selected
+
   return (
     <div className="datetime-field__wheel">
       <div
+        ref={listRef}
         className="datetime-field__list"
-        ref={(node) => {
-          if (!node) return
-          const active = node.querySelector<HTMLElement>('[data-selected="true"]')
-          if (!active) return
-          node.scrollTop = active.offsetTop - node.clientHeight / 2 + active.offsetHeight / 2
+        role="listbox"
+        aria-label={label}
+        onKeyDown={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey) return
+          const target = event.target
+          if (!(target instanceof HTMLButtonElement)) return
+          const buttons = [
+            ...(listRef.current?.querySelectorAll<HTMLButtonElement>('button[role="option"]') ?? [])
+          ]
+          const index = buttons.indexOf(target)
+          if (index < 0) return
+          let next: number | undefined
+          if (event.key === 'ArrowDown') next = Math.min(count - 1, index + 1)
+          else if (event.key === 'ArrowUp') next = Math.max(0, index - 1)
+          else if (event.key === 'Home') next = 0
+          else if (event.key === 'End') next = count - 1
+          else if (event.key === 'PageUp') next = Math.max(0, index - 5)
+          else if (event.key === 'PageDown') next = Math.min(count - 1, index + 5)
+          if (next === undefined) return
+          event.preventDefault()
+          event.stopPropagation()
+          setRoving(next)
+          const button = buttons[next]
+          if (!button) return
+          button.focus()
+          button.scrollIntoView({ block: 'nearest' })
         }}
       >
         {Array.from({ length: count }, (_, value) => (
           <button
             key={value}
             type="button"
+            role="option"
+            aria-selected={value === selected}
+            tabIndex={value === tabbable ? 0 : -1}
             data-selected={value === selected || undefined}
+            onFocus={() => setRoving(value)}
             onClick={() => onPick(value)}
           >
             {pad(value)}
@@ -211,6 +368,20 @@ function TimeWheel({
       </div>
     </div>
   )
+}
+
+function dateKey(date: Date): string {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function shiftDays(date: Date, delta: number): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + delta)
+}
+
+function shiftMonth(date: Date, delta: number): Date {
+  const targetMonth = new Date(date.getFullYear(), date.getMonth() + delta, 1)
+  const lastDay = new Date(targetMonth.getFullYear(), targetMonth.getMonth() + 1, 0).getDate()
+  return new Date(targetMonth.getFullYear(), targetMonth.getMonth(), Math.min(date.getDate(), lastDay))
 }
 
 function pad(value: number): string {

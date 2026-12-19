@@ -71,7 +71,7 @@
 .btn.scheduled-tasks__new {
   height: 32px;
   padding: 0 12px;
-  border-radius: 16px;
+  border-radius: var(--r-full);
   font-size: var(--text-small);
   line-height: 20px;
   gap: 6px;
@@ -98,7 +98,7 @@
   align-items: center;
   height: 28px;
   padding: 0 10px;
-  border-radius: 14px;
+  border-radius: var(--r-full);
   color: var(--text-muted);
   font-size: var(--text-body);
   line-height: 22px;
@@ -130,8 +130,8 @@
   align-items: center;
   margin: 0;
   padding: 0 10px;
-  border: 0.5px solid var(--border);
-  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
   color: var(--text-muted);
   transition: border-color 0.15s var(--ease);
 }
@@ -196,7 +196,7 @@
   justify-content: flex-start;
   gap: 12px;
   padding: 8px;
-  border-radius: 12px;
+  border-radius: var(--r-sm);
   text-align: left;
   white-space: normal;
   transition: background var(--dur-fast) var(--ease);
@@ -292,7 +292,7 @@
 .btn.scheduled-tasks__empty-action {
   margin-top: 16px;
   height: 32px;
-  border-radius: 16px;
+  border-radius: var(--r-full);
   font-size: var(--text-small);
 }
 
@@ -305,7 +305,7 @@
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  border-left: 0.5px solid var(--border-subtle);
+  border-left: 1px solid var(--border-subtle);
   background: var(--surface-canvas);
 }
 
@@ -318,7 +318,7 @@
   justify-content: space-between;
   gap: 20px;
   padding: 0 24px;
-  border-bottom: 0.5px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .scheduled-detail__create-title {
@@ -367,7 +367,7 @@
   bottom: -1px;
   left: 0;
   height: 2px;
-  border-radius: 2px;
+  border-radius: var(--r-full);
   background: var(--accent);
   content: '';
 }
@@ -482,7 +482,7 @@
 }
 
 .scheduled-detail__field .input {
-  border-radius: 12px;
+  border-radius: var(--r-sm);
 }
 
 .scheduled-detail__rule-rows {
@@ -490,8 +490,8 @@
   min-width: 0;
   flex-direction: column;
   padding: 0 12px;
-  border: 0.5px solid var(--border-subtle);
-  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
 }
 
 .scheduled-detail__rule-row {
@@ -500,7 +500,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 0.5px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
   font-size: var(--text-body);
 }
 
@@ -564,13 +564,13 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 20px 24px;
-  border-top: 0.5px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
   background: var(--surface-canvas);
 }
 
 .scheduled-detail__footer .btn {
   height: 32px;
-  border-radius: 16px;
+  border-radius: var(--r-full);
   font-size: var(--text-small);
 }
 
@@ -594,8 +594,8 @@
 
 .scheduled-detail__record {
   padding: 14px;
-  border: 0.5px solid var(--border-subtle);
-  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
   background: var(--bg-elevated);
 }
 
@@ -652,7 +652,7 @@
   margin-top: 20px;
   padding: 12px 14px;
   border: 1px solid color-mix(in oklab, var(--red) 35%, transparent);
-  border-radius: 12px;
+  border-radius: var(--r-md);
   background: color-mix(in oklab, var(--red) 8%, transparent);
   color: var(--text-secondary);
   font-size: var(--text-assist);
@@ -691,8 +691,12 @@
 /* main.tsx imports App before global.css, so the component sheet lands first.
    Two classes are needed to beat `.popover`'s own width and padding. */
 .popover.datetime-field__popover {
-  max-width: 420px;
+  max-width: min(420px, calc(100vw - 24px));
   padding: var(--sp-4);
+}
+
+.popover.datetime-field__popover:has(.datetime-field[data-mode='datetime']) {
+  width: min(400px, calc(100vw - 24px));
 }
 
 .datetime-field {
@@ -745,6 +749,10 @@
 .datetime-field__days {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
+}
+
+.datetime-field__week-row {
+  display: contents;
 }
 
 .datetime-field__week span {
@@ -901,7 +909,11 @@
 }
 
 .datetime-field__now {
-  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ctl-xs);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
   color: var(--text-tertiary);
   font-size: var(--text-assist);
 }
@@ -1009,5 +1021,19 @@
   .scheduled-detail__rule-row > .input,
   .scheduled-detail__rule-row > .popover-wrap {
     width: 100%;
+  }
+}
+
+@media (max-width: 440px) {
+  .datetime-field[data-mode='datetime'] {
+    flex-direction: column;
+  }
+
+  .datetime-field[data-mode='datetime'] .datetime-field__time {
+    flex: 0 0 auto;
+    padding-left: 0;
+    padding-top: var(--sp-3);
+    border-left: 0;
+    border-top: 1px solid var(--border-soft);
   }
 }

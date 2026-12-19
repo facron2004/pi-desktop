@@ -57,6 +57,7 @@ export const SideChatPanel = memo(function SideChatPanel({
   const insertIntoComposer = useAppStore((state) => state.insertIntoComposer)
 
   const handledSeqRef = useRef(0)
+  const refsTrayRef = useRef<HTMLDivElement>(null)
 
   // Ensure the bound Side Chat slot is resolved whenever the panel becomes active.
   useEffect(() => {
@@ -123,6 +124,24 @@ export const SideChatPanel = memo(function SideChatPanel({
     })
   }, [clearActiveSideChat])
 
+  const handleRemoveReference = useCallback(
+    (id: string) => {
+      const removedIndex = references.findIndex((ref) => ref.id === id)
+      removeSideReference(id, sideSessionKey ?? undefined)
+      requestAnimationFrame(() => {
+        const removes = [
+          ...(refsTrayRef.current?.querySelectorAll<HTMLButtonElement>('.side-ref-chip__remove') ?? [])
+        ]
+        if (removes.length > 0) {
+          removes[Math.min(Math.max(0, removedIndex), removes.length - 1)]?.focus()
+          return
+        }
+        focusSideComposer()
+      })
+    },
+    [references, removeSideReference, sideSessionKey]
+  )
+
   return (
     <div
       data-conversation-surface="side"
@@ -137,12 +156,12 @@ export const SideChatPanel = memo(function SideChatPanel({
         <SideChatHeader sideSessionKey={sideSessionKey} onClear={handleClear} />
         {showThread ? <Thread /> : <SideChatEmptyState />}
         {references.length > 0 ? (
-          <div className="side-chat__refs side-chat__refs-tray">
+          <div ref={refsTrayRef} className="side-chat__refs side-chat__refs-tray">
             {references.map((reference) => (
               <SideChatRefChip
                 key={reference.id}
                 reference={reference}
-                onRemove={(id) => removeSideReference(id, sideSessionKey ?? undefined)}
+                onRemove={handleRemoveReference}
               />
             ))}
           </div>

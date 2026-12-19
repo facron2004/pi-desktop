@@ -88,7 +88,7 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
 
         <div className="mcp__body">
           {state === 'loading' ? (
-            <div className="mcp__state">
+            <div className="mcp__state" role="status">
               <RefreshCw size={13} className="spin" />
               {t('Reading the MCP configuration…')}
             </div>
@@ -133,7 +133,7 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
               ) : null}
 
               {config.errors.map((error) => (
-                <p className="mcp__error" key={error}>
+                <p className="mcp__error" role="alert" key={error}>
                   <AlertTriangle size={12} />
                   {t(error)}
                 </p>
@@ -162,7 +162,7 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="modal__foot">
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose}>
             {t('Close')}
           </button>
         </div>
