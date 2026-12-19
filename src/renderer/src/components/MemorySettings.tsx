@@ -74,6 +74,8 @@ export function MemorySettings() {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsedMemoryGroups())
   const loadRequestRef = useRef(0)
   const aliveRef = useRef(true)
+  const learnButtonRef = useRef<HTMLButtonElement>(null)
+  const pendingDeleteFocusRef = useRef<{ id: string; nextId: string | null } | null>(null)
 
   const toggleGroup = (key: string): void => {
     const next = toggleCollapsedMemoryGroup(collapsed, key)
@@ -193,14 +195,46 @@ export function MemorySettings() {
     }
   }
 
+  const findNextMemoryId = useCallback(
+    (targetId: string): string | null => {
+      const ordered = groups.flatMap((group) => (collapsed.has(group.key) ? [] : group.entries))
+      const index = ordered.findIndex((entry) => entry.id === targetId)
+      if (index < 0) return null
+      return ordered[index + 1]?.id ?? ordered[index - 1]?.id ?? null
+    },
+    [collapsed, groups]
+  )
+
+  useEffect(() => {
+    const pending = pendingDeleteFocusRef.current
+    if (!pending || deletingId !== null) return
+    const entries = state?.entries ?? []
+    if (entries.some((entry) => entry.id === pending.id)) return
+    pendingDeleteFocusRef.current = null
+    requestAnimationFrame(() => {
+      const nextBtn = pending.nextId
+        ? document.querySelector<HTMLButtonElement>(
+            `[data-memory-id="${CSS.escape(pending.nextId)}"] .memory-row__delete`
+          )
+        : null
+      if (nextBtn && !nextBtn.disabled) {
+        nextBtn.focus()
+        return
+      }
+      learnButtonRef.current?.focus()
+    })
+  }, [deletingId, state])
+
   const removeEntry = async (id: string) => {
     if (clearing || deletingId !== null) return
+    pendingDeleteFocusRef.current = { id, nextId: findNextMemoryId(id) }
     setDeletingId(id)
     setStatus(null)
     try {
       const next = await window.pi.memory.remove(id)
       if (aliveRef.current) setState(next)
     } catch (error) {
+      pendingDeleteFocusRef.current = null
       if (aliveRef.current) {
         setStatus({
           tone: 'error',
@@ -208,24 +242,35 @@ export function MemorySettings() {
         })
       }
     } finally {
-      if (aliveRef.current) setDeletingId(null)
+      if (aliveRef.current) {
+        setDeletingId(null)
+        setPendingDelete(null)
+      }
     }
   }
 
   const clearAll = async () => {
-    setConfirmClear(false)
+    if (clearing || learning || deletingId !== null) return
     setClearing(true)
     setStatus(null)
     try {
-      setState(await window.pi.memory.clear())
-      setStatus({ tone: 'info', text: t('All memories cleared') })
+      const next = await window.pi.memory.clear()
+      if (aliveRef.current) {
+        setState(next)
+        setStatus({ tone: 'info', text: t('All memories cleared') })
+      }
     } catch (error) {
-      setStatus({
-        tone: 'error',
-        text: `${t('Could not clear memories')}: ${errorTextOf(error)}`
-      })
+      if (aliveRef.current) {
+        setStatus({
+          tone: 'error',
+          text: `${t('Could not clear memories')}: ${errorTextOf(error)}`
+        })
+      }
     } finally {
-      setClearing(false)
+      if (aliveRef.current) {
+        setClearing(false)
+        setConfirmClear(false)
+      }
     }
   }
 
@@ -352,6 +397,7 @@ export function MemorySettings() {
       >
         <div className="memory-actions">
             <button
+              ref={learnButtonRef}
               type="button"
               className="btn btn--sm"
               onClick={() => void learnFromRecent()}
@@ -450,7 +496,7 @@ export function MemorySettings() {
                     {!isCollapsed ? (
                       <ul className="memory-rows">
                         {group.entries.map((entry) => (
-                          <li className="memory-row" key={entry.id}>
+                          <li className="memory-row" key={entry.id} data-memory-id={entry.id}>
                             <span className="memory-kind" data-kind={entry.kind}>
                               {t(KIND_LABEL[entry.kind])}
                             </span>
@@ -507,10 +553,15 @@ export function MemorySettings() {
           body={t(
             'This removes every memory entry and the per-session learning record, so earlier conversations can be learned again. This cannot be undone.'
           )}
-          confirmLabel={t('Clear all')}
+          confirmLabel={t(clearing ? 'Clearing…' : 'Clear all')}
+          confirmBusy={clearing}
+          confirmDisabled={clearing}
           tone="danger"
           onConfirm={() => void clearAll()}
-          onCancel={() => setConfirmClear(false)}
+          onCancel={() => {
+            if (clearing) return
+            setConfirmClear(false)
+          }}
         />
       ) : null}
 
@@ -524,14 +575,17 @@ export function MemorySettings() {
           body={t(
             '“{text}” will be removed from this app’s memory and will not be used in new conversations. This cannot be undone.'
           ).replace('{text}', () => memoryPreview(pendingDelete.text))}
-          confirmLabel={t('Delete')}
+          confirmLabel={t(deletingId === pendingDelete.id ? 'Deleting…' : 'Delete')}
+          confirmBusy={deletingId === pendingDelete.id}
+          confirmDisabled={deletingId === pendingDelete.id}
           tone="danger"
           onConfirm={() => {
-            const id = pendingDelete.id
-            setPendingDelete(null)
-            void removeEntry(id)
+            void removeEntry(pendingDelete.id)
           }}
-          onCancel={() => setPendingDelete(null)}
+          onCancel={() => {
+            if (deletingId !== null) return
+            setPendingDelete(null)
+          }}
         />
       ) : null}
     </div>

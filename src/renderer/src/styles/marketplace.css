@@ -1111,7 +1111,7 @@
 /* ---- shop grid ----------------------------------------------------- */
 
 .marketplace-card__category {
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 
 /* ---- finish step --------------------------------------------------- */

@@ -292,8 +292,8 @@
 .font-menu__clear {
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
   border-radius: var(--r-xs);
   color: var(--text-faint);
 }
@@ -390,6 +390,11 @@
 /* `.popover__item svg` dims icons to quiet ink; a brand mark is the row's
    colour, so it keeps its full strength. */
 .appearance-menu .appearance-brand svg {
+  flex-shrink: 0;
+  opacity: 1;
+}
+
+.popover__item .im-bots__menu-glyph svg {
   flex-shrink: 0;
   opacity: 1;
 }
@@ -612,16 +617,26 @@
 }
 
 .color-picker__swatch {
-  width: 18px;
-  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
   flex: 0 0 auto;
   padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.color-picker__swatch-dot {
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   border: 1px solid var(--border-default);
   transition: transform var(--dur-fast) var(--ease);
 }
 
-.color-picker__swatch:hover {
+.color-picker__swatch:hover .color-picker__swatch-dot {
   transform: scale(1.12);
 }
 
@@ -785,6 +800,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: var(--ctl-xs);
   font-size: var(--text-xs);
   color: var(--text-tertiary);
   background: none;
@@ -1128,44 +1144,59 @@
 }
 
 .settings-item-row .segmented {
-  height: 24px;
-  padding: 1.5px;
-  gap: 1.5px;
+  min-height: var(--ctl-sm);
+  height: auto;
+  padding: 2px;
+  gap: 2px;
   border-radius: var(--r-sm, 5px);
 }
 
 .settings-item-row .segmented button {
-  height: 20px;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  height: var(--ctl-xs);
   padding: 0 9px;
   font-size: var(--text-2xs);
   border-radius: var(--r-xs, 3.5px);
-  line-height: 20px;
+  line-height: var(--ctl-xs);
+}
+
+.settings-item-row:has(.settings-folder-picker) .settings-item-row__info {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 
 .settings-folder-picker {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
-  max-width: 60%;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .settings-folder-path {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   font-size: var(--text-2xs);
   color: var(--text-muted);
   font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
   background: var(--bg-hover);
-  padding: 2px 6px;
+  padding: 3px 8px;
   border-radius: var(--r-xs);
   border: 1px solid var(--border-soft);
 }
 
 .settings-folder-picker .btn {
-  height: 22px;
+  flex: 0 0 auto;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  height: var(--ctl-xs);
   padding: 0 8px;
   font-size: var(--text-2xs);
   border-radius: var(--r-xs);
@@ -1196,7 +1227,9 @@
 
 .settings-path-field .btn {
   flex: 0 0 auto;
-  height: 22px;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  height: var(--ctl-xs);
   padding: 0 8px;
   font-size: var(--text-2xs);
   border-radius: var(--r-xs);
@@ -1213,14 +1246,14 @@
   gap: 6px;
   flex: 0 0 auto;
   min-width: 0;
-  max-width: 60%;
+  max-width: 65%;
 }
 
 .settings-path-select__trigger {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  width: 300px;
+  width: 340px;
   min-width: 0;
   max-width: 100%;
   height: 28px;
@@ -1572,6 +1605,7 @@
 .usage-overview__label {
   display: flex;
   min-width: 0;
+  min-height: var(--ctl-xs);
   align-items: center;
   gap: var(--sp-1);
   color: var(--text-tertiary);
@@ -1608,6 +1642,13 @@
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
+  justify-content: center;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
   color: var(--text-faint);
   cursor: help;
 }
@@ -1615,7 +1656,11 @@
 .usage-metric__hint:hover,
 .usage-metric__hint:focus-visible {
   color: var(--text-muted);
-  outline: none;
+}
+
+.usage-metric__hint:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 /* The hint's own bubble, and its two chart siblings, are the app's inverted

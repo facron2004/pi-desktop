@@ -4,7 +4,7 @@ import type { ProviderApi } from '@shared/providers'
 import type { useProviders } from '../../hooks/useProviders'
 import { useT } from '../../lib/i18n'
 import { presetKey, presetOptions, sameBaseUrl } from '../../lib/provider-presets'
-import { SettingsSelect } from '../settings/SettingsShared'
+import { SettingsSelect, type SettingsSelectOption } from '../settings/SettingsShared'
 import { ModelList } from './ModelList'
 
 /** A new provider starts on one of two doors; an existing one is always the full form. */
@@ -119,16 +119,25 @@ export function ProviderEditor({ controller, onCancel }: {
                   <input className="input" required value={draft.name} disabled={locked} placeholder={t('e.g. My API provider')}
                     onChange={event => change({ name: event.target.value })} />
                 </label>
-                <label className="field"><span className="field__label">{t('API format')}</span>
-                  <select className="input settings-select" value={draft.api} disabled={locked}
-                    onChange={event => change({ api: event.target.value as ProviderApi })}>
-                    <option value="openai-completions">OpenAI Chat Completions</option>
-                    <option value="openai-responses">OpenAI Responses</option>
-                    <option value="anthropic-messages">Anthropic Messages</option>
-                    <option value="google-generative-ai">Google Gemini</option>
-                    {draft.external && !['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(draft.api) ? <option value={draft.api}>{draft.api}</option> : null}
-                  </select>
-                </label>
+                <div className="field"><span className="field__label">{t('API format')}</span>
+                  <SettingsSelect
+                    label={t('API format')}
+                    value={draft.api}
+                    options={[
+                      { value: 'openai-completions', label: 'OpenAI Chat Completions' },
+                      { value: 'openai-responses', label: 'OpenAI Responses' },
+                      { value: 'anthropic-messages', label: 'Anthropic Messages' },
+                      { value: 'google-generative-ai', label: 'Google Gemini' },
+                      ...(!['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(draft.api) && draft.external
+                        ? [{ value: draft.api, label: draft.api } satisfies SettingsSelectOption]
+                        : [])
+                    ]}
+                    className="provider-api__select"
+                    menuWidth={260}
+                    disabled={locked}
+                    onChange={value => change({ api: value as ProviderApi })}
+                  />
+                </div>
               </div>
               <label className="field"><span className="field__label">Base URL</span>
                 <input className="input" type="url" required={!draft.external} value={draft.baseUrl} disabled={locked}

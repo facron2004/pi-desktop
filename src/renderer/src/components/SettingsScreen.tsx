@@ -556,7 +556,10 @@ export function SettingsScreen({
               {pageQuery ? (
                 <button
                   type="button"
-                  onClick={() => setPageQuery('')}
+                  onClick={() => {
+                    setPageQuery('')
+                    searchRef.current?.focus()
+                  }}
                   aria-label={t('Clear the search')}
                   title={t('Clear the search')}
                 >

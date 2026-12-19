@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, CircleHelp } from 'lucide-react'
 import type { AggregatedUsageStats, DailyUsageStat, ModelUsageStat } from '@shared/types'
@@ -18,6 +18,7 @@ import { PageIntro, SettingsGroup, SettingsSelect } from './SettingsShared'
  */
 function UsageHint({ text }: { text: string }) {
   const t = useT()
+  const tipId = useId()
   const [tip, setTip] = useState<{ x: number; y: number } | null>(null)
   const show = (target: HTMLElement) => {
     const rect = target.getBoundingClientRect()
@@ -44,21 +45,26 @@ function UsageHint({ text }: { text: string }) {
   }, [tip])
   return (
     <>
-      <span
+      <button
+        type="button"
         className="usage-metric__hint"
-        role="note"
         aria-label={t('Show how this is calculated')}
-        tabIndex={0}
+        aria-describedby={tip ? tipId : undefined}
+        aria-expanded={Boolean(tip)}
+        onClick={(event) => {
+          if (tip) setTip(null)
+          else show(event.currentTarget)
+        }}
         onMouseEnter={(event) => show(event.currentTarget)}
         onMouseLeave={() => setTip(null)}
         onFocus={(event) => show(event.currentTarget)}
         onBlur={() => setTip(null)}
       >
         <CircleHelp size={11} aria-hidden="true" />
-      </span>
+      </button>
       {tip
         ? createPortal(
-            <div className="usage-tip" role="tooltip" style={{ left: tip.x, top: tip.y }}>
+            <div id={tipId} className="usage-tip" role="tooltip" style={{ left: tip.x, top: tip.y }}>
               {text}
             </div>,
             document.body

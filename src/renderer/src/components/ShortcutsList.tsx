@@ -60,25 +60,38 @@ export function ShortcutsList({
   const [error, setError] = useState<{ id: ShortcutId; text: string } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const pendingFocusRef = useRef<{ id: ShortcutId; preferredSlot?: number } | null>(null)
 
-  const focusShortcutRow = useCallback((id: ShortcutId, preferredSlot?: number) => {
-    requestAnimationFrame(() => {
-      const row = listRef.current?.querySelector<HTMLElement>(
-        `[data-shortcut-row="${CSS.escape(id)}"]`
-      )
-      if (!row) return
-      const editableSlots = [
-        ...row.querySelectorAll<HTMLButtonElement>('.shortcut-pill--editable')
-      ]
-      const target =
-        (preferredSlot !== undefined
-          ? editableSlots[Math.min(preferredSlot, Math.max(0, editableSlots.length - 1))]
-          : editableSlots[0]) ??
-        row.querySelector<HTMLButtonElement>('.shortcut-pill--add-empty') ??
-        row.querySelector<HTMLButtonElement>('.shortcut-icon-btn--add')
-      target?.focus()
-    })
+  const focusRowNow = useCallback((id: ShortcutId, preferredSlot?: number) => {
+    const row = listRef.current?.querySelector<HTMLElement>(
+      `[data-shortcut-row="${CSS.escape(id)}"]`
+    )
+    if (!row) return
+    const editableSlots = [
+      ...row.querySelectorAll<HTMLButtonElement>('.shortcut-pill--editable')
+    ]
+    const target =
+      (preferredSlot !== undefined
+        ? editableSlots[Math.min(preferredSlot, Math.max(0, editableSlots.length - 1))]
+        : editableSlots[0]) ??
+      row.querySelector<HTMLButtonElement>('.shortcut-pill--add-empty') ??
+      row.querySelector<HTMLButtonElement>('.shortcut-icon-btn--add')
+    target?.focus()
   }, [])
+
+  // The row's controls unmount while `savingId === id` paints "Updating…", so
+  // defer focus restoration until the save finishes and the row remounts.
+  const focusShortcutRow = useCallback((id: ShortcutId, preferredSlot?: number) => {
+    pendingFocusRef.current = { id, preferredSlot }
+  }, [])
+
+  useEffect(() => {
+    if (savingId !== null || !pendingFocusRef.current) return
+    const pending = pendingFocusRef.current
+    pendingFocusRef.current = null
+    const frame = requestAnimationFrame(() => focusRowNow(pending.id, pending.preferredSlot))
+    return () => cancelAnimationFrame(frame)
+  }, [focusRowNow, savingId])
 
   // Opening the shortcut list is usually a lookup: the field should already be
   // the thing typing goes into, not the row after it. The frame delay lets the
@@ -151,18 +164,19 @@ export function ShortcutsList({
 
   const removeChord = useCallback(
     (entry: ShortcutEntry, slotIndex: number) => {
-      if (!entry.id) return
+      if (!entry.id || savingId || locked) return
       if (recording?.id === entry.id) cancelRecording()
       const current = activeChords(entry, bindings)
       const next = current.filter((_, index) => index !== slotIndex)
       saveChords(entry, next)
       focusShortcutRow(entry.id, slotIndex)
     },
-    [bindings, cancelRecording, focusShortcutRow, recording?.id, saveChords]
+    [bindings, cancelRecording, focusShortcutRow, locked, recording?.id, saveChords, savingId]
   )
 
   const startReplace = (id: ShortcutId, slotIndex: number) => {
     if (savingId || locked) return
+    pendingFocusRef.current = null
     if (
       recording?.id === id &&
       recording.mode === 'replace' &&
@@ -178,6 +192,7 @@ export function ShortcutsList({
 
   const startAdd = (id: ShortcutId) => {
     if (savingId || locked) return
+    pendingFocusRef.current = null
     if (recording?.id === id && recording.mode === 'add') {
       cancelRecording()
       return
@@ -253,6 +268,10 @@ export function ShortcutsList({
           ? [...currentChords, chord]
           : currentChords.map((item, index) => (index === recording.slotIndex ? chord : item))
       saveChords(targetEntry, nextChords)
+      focusShortcutRow(
+        recording.id,
+        recording.mode === 'replace' ? recording.slotIndex : currentChords.length
+      )
       cancelRecording()
     }
 
@@ -278,7 +297,7 @@ export function ShortcutsList({
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('blur', cancelRecording)
     }
-  }, [bindings, cancelRecording, entries, platform, recording, saveChords, t])
+  }, [bindings, cancelRecording, entries, focusShortcutRow, platform, recording, saveChords, t])
 
   const recordingText =
     heldModifiers.length > 0

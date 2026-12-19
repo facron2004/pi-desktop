@@ -13,6 +13,7 @@ import { useT } from '../lib/i18n'
 import { errorTextOr } from '../lib/ipc-error'
 import { SettingsSelect } from './settings/SettingsShared'
 import { ImChannelLogo } from './ImChannelLogo'
+import { handleListboxTriggerKeyDown, Popover } from './Popover'
 import { Switch } from './Switch'
 import '../styles/remote-access-settings.css'
 
@@ -140,8 +141,8 @@ export function ImChannelSettings() {
   const [loggingOut, setLoggingOut] = useState(false)
   const [confirmRebind, setConfirmRebind] = useState(false)
   const [verifyCode, setVerifyCode] = useState('')
+  const [sendingCode, setSendingCode] = useState(false)
   const [qrImages, setQrImages] = useState<Record<string, string>>({})
-  const [menuOpen, setMenuOpen] = useState(false)
   const [createKind, setCreateKind] = useState<'wecom' | null>(null)
   const [createForm, setCreateForm] = useState({ botId: '', botSecret: '' })
   const [sessionsByWorkspace, setSessionsByWorkspace] = useState<Record<string, SessionMeta[]>>({})
@@ -388,13 +389,16 @@ export function ImChannelSettings() {
   }
 
   const submitVerifyCode = async () => {
-    if (!selected || !verifyCode.trim()) return
+    if (!selected || !verifyCode.trim() || sendingCode) return
+    setSendingCode(true)
     setError('')
     try {
       setChannels(await window.pi.imChannels.wechatLoginCode(selected.id, verifyCode.trim()))
       setVerifyCode('')
     } catch (cause) {
       setError(errorTextOr(cause, t('Could not send the code')))
+    } finally {
+      setSendingCode(false)
     }
   }
 
@@ -413,7 +417,6 @@ export function ImChannelSettings() {
   }
 
   const createBot = async (kind: ImChannelKind) => {
-    setMenuOpen(false)
     setError('')
     if (kind === 'wecom') {
       setCreateKind('wecom')
@@ -583,38 +586,75 @@ export function ImChannelSettings() {
           </div>
 
           <div className="im-bots__create">
-            <button
-              type="button"
-              className="im-bots__create-trigger"
-              aria-expanded={menuOpen}
-              aria-haspopup="menu"
-              disabled={busy || channels.length >= 4}
-              onClick={() => setMenuOpen((open) => !open)}
+            <Popover
+              align="left"
+              width={212}
+              renderTrigger={({ open, toggle }) => (
+                <button
+                  type="button"
+                  className="im-bots__create-trigger"
+                  aria-expanded={open}
+                  aria-haspopup="menu"
+                  disabled={busy || channels.length >= 4}
+                  onClick={() => { if (!busy && channels.length < 4) toggle() }}
+                  onKeyDown={(event) => {
+                    if (busy || channels.length >= 4) return
+                    if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                      handleListboxTriggerKeyDown(event, open, toggle)
+                    }
+                  }}
+                >
+                  <Plus size={14} /> {t('Create IM Bot')}
+                </button>
+              )}
             >
-              <Plus size={14} /> {t('Create IM Bot')}
-            </button>
-            {menuOpen ? (
-              <div className="im-bots__menu" role="menu">
-                <button type="button" role="menuitem" onClick={() => void createBot('wechat')}>
-                  <span className="im-bots__menu-glyph" data-kind="wechat" aria-hidden="true">
-                    <ImChannelLogo kind="wechat" size={12} />
-                  </span>
-                  {t('Add WeChat channel')}
-                </button>
-                <button type="button" role="menuitem" onClick={() => void createBot('feishu')}>
-                  <span className="im-bots__menu-glyph" data-kind="feishu" aria-hidden="true">
-                    <ImChannelLogo kind="feishu" size={12} />
-                  </span>
-                  {t('Add Feishu channel')}
-                </button>
-                <button type="button" role="menuitem" onClick={() => void createBot('wecom')}>
-                  <span className="im-bots__menu-glyph" data-kind="wecom" aria-hidden="true">
-                    <ImChannelLogo kind="wecom" size={12} />
-                  </span>
-                  {t('Add WeCom channel')}
-                </button>
-              </div>
-            ) : null}
+              {(close) => (
+                <div role="menu" aria-label={t('Create IM Bot')}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="popover__item"
+                    onClick={() => {
+                      close()
+                      void createBot('wechat')
+                    }}
+                  >
+                    <span className="im-bots__menu-glyph" data-kind="wechat" aria-hidden="true">
+                      <ImChannelLogo kind="wechat" size={12} />
+                    </span>
+                    <span className="popover__item-text">{t('Add WeChat channel')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="popover__item"
+                    onClick={() => {
+                      close()
+                      void createBot('feishu')
+                    }}
+                  >
+                    <span className="im-bots__menu-glyph" data-kind="feishu" aria-hidden="true">
+                      <ImChannelLogo kind="feishu" size={12} />
+                    </span>
+                    <span className="popover__item-text">{t('Add Feishu channel')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="popover__item"
+                    onClick={() => {
+                      close()
+                      void createBot('wecom')
+                    }}
+                  >
+                    <span className="im-bots__menu-glyph" data-kind="wecom" aria-hidden="true">
+                      <ImChannelLogo kind="wecom" size={12} />
+                    </span>
+                    <span className="popover__item-text">{t('Add WeCom channel')}</span>
+                  </button>
+                </div>
+              )}
+            </Popover>
             {channels.length >= 4 ? <small className="im-bots__limit">{t('Up to four bots.')}</small> : null}
           </div>
         </aside>
@@ -692,12 +732,10 @@ export function ImChannelSettings() {
                 </div>
               </header>
               {selected.error ? (
-                <p className="im-bot-test" data-tone="error">{t(selected.error)}</p>
+                <p className="im-bot-test" data-tone="error" role="alert">{t(selected.error)}</p>
               ) : null}
               {testLine ? (
-                <p className="im-bot-test" data-tone={testLine.ok ? 'ok' : 'error'}>{testLine.text}</p>
-              ) : !testLine && selected.state === 'error' && selected.error ? (
-                <p className="im-bot-test" data-tone="error">{t(selected.error)}</p>
+                <p className="im-bot-test" data-tone={testLine.ok ? 'ok' : 'error'} role={testLine.ok ? 'status' : 'alert'}>{testLine.text}</p>
               ) : null}
 
               <section className="im-bot-section im-bot-section--bind">
@@ -786,6 +824,7 @@ export function ImChannelSettings() {
                     status={selected}
                     qrImage={qrImages[selected.id]}
                     verifyCode={verifyCode}
+                    sendingCode={sendingCode}
                     onVerifyCode={setVerifyCode}
                     onSubmitVerify={() => void submitVerifyCode()}
                   />
@@ -947,12 +986,14 @@ function WechatBinding({
   status,
   qrImage,
   verifyCode,
+  sendingCode,
   onVerifyCode,
   onSubmitVerify
 }: {
   status: ImChannelStatus
   qrImage?: string
   verifyCode: string
+  sendingCode: boolean
   onVerifyCode: (value: string) => void
   onSubmitVerify: () => void
 }) {
@@ -981,13 +1022,20 @@ function WechatBinding({
           <input
             className="input"
             value={verifyCode}
+            disabled={sendingCode}
             placeholder={t('Verification code')}
             aria-label={t('Verification code')}
             onChange={(event) => onVerifyCode(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter') onSubmitVerify() }}
+            onKeyDown={(event) => { if (event.key === 'Enter' && !sendingCode) onSubmitVerify() }}
           />
-          <button type="button" className="btn btn--primary btn--sm" disabled={!verifyCode.trim()} onClick={onSubmitVerify}>
-            {t('Send code')}
+          <button
+            type="button"
+            className="btn btn--primary btn--sm"
+            disabled={sendingCode || !verifyCode.trim()}
+            aria-busy={sendingCode || undefined}
+            onClick={onSubmitVerify}
+          >
+            {sendingCode ? t('Sending…') : t('Send code')}
           </button>
         </div>
       </div>

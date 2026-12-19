@@ -32,6 +32,7 @@ export function ModelsSettings() {
   const pageRef = useRef<HTMLDivElement>(null)
   const lastEditedId = useRef<string | null>(null)
   const wasEditing = useRef(false)
+  const pendingDeleteFocusRef = useRef<{ id: string; nextId: string | null } | null>(null)
   /** The initial selection happens once; a reader's own choice always wins. */
   const autoOpened = useRef(false)
 
@@ -109,6 +110,45 @@ export function ModelsSettings() {
 
   const configured = controller.providers.filter((provider) => !provider.external)
   const managed = controller.providers.filter((provider) => provider.external)
+  const cancelRef = useRef(controller.cancel)
+  cancelRef.current = controller.cancel
+
+  const confirmRemoveProvider = async (provider: ProviderProfile) => {
+    if (controller.removingId) return
+    const ordered = [...configured, ...managed]
+    const index = ordered.findIndex((item) => item.id === provider.id)
+    pendingDeleteFocusRef.current = {
+      id: provider.id,
+      nextId: ordered[index + 1]?.id ?? ordered[index - 1]?.id ?? null
+    }
+    try {
+      await controller.remove(provider)
+    } finally {
+      setPendingRemove(null)
+    }
+  }
+
+  useEffect(() => {
+    const pending = pendingDeleteFocusRef.current
+    if (!pending || controller.removingId) return
+    pendingDeleteFocusRef.current = null
+    if (controller.providers.some((provider) => provider.id === pending.id)) return
+    const fallbackId = pending.nextId ?? '__new__'
+    lastEditedId.current = fallbackId
+    if (controller.draft?.id === pending.id) {
+      cancelRef.current()
+      return
+    }
+    requestAnimationFrame(() => {
+      const root = pageRef.current
+      if (!root) return
+      const target =
+        (fallbackId !== '__new__'
+          ? root.querySelector<HTMLButtonElement>(`[data-provider-edit="${CSS.escape(fallbackId)}"]`)
+          : null) ?? root.querySelector<HTMLButtonElement>('[data-add-provider="true"]')
+      target?.focus()
+    })
+  }, [controller.draft?.id, controller.providers, controller.removingId])
   const noProviders = !controller.loading && !controller.loadError && !controller.providers.length
   const draft = controller.draft
   const emptyTitle = noProviders ? t('Connect your first provider') : t('Select a provider')
@@ -245,15 +285,15 @@ export function ModelsSettings() {
           title={t('Delete this provider?')}
           body={t('The saved connection is removed. Pi sign-in is left as Pi stored it.')}
           detail={pendingRemove.name}
-          confirmLabel={t('Delete')}
+          confirmLabel={t(controller.removingId === pendingRemove.id ? 'Deleting…' : 'Delete')}
+          confirmBusy={controller.removingId === pendingRemove.id}
+          confirmDisabled={controller.removingId === pendingRemove.id}
           tone="danger"
-          onCancel={() => setPendingRemove(null)}
-          onConfirm={() => {
-            const provider = pendingRemove
+          onCancel={() => {
+            if (controller.removingId) return
             setPendingRemove(null)
-            if (controller.draft?.id === provider.id) controller.cancel()
-            void controller.remove(provider)
           }}
+          onConfirm={() => void confirmRemoveProvider(pendingRemove)}
         />
       ) : null}
       {pendingSwitch ? (

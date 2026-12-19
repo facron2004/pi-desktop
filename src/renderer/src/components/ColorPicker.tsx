@@ -250,11 +250,12 @@ export function ColorPicker({
             key={swatch}
             type="button"
             className="color-picker__swatch"
-            style={{ backgroundColor: swatch }}
             title={swatch}
             aria-label={swatch}
             onClick={() => pickSwatch(swatch)}
-          />
+          >
+            <span className="color-picker__swatch-dot" style={{ backgroundColor: swatch }} aria-hidden="true" />
+          </button>
         ))}
       </div>
 
