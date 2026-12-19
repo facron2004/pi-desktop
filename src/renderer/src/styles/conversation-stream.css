@@ -1094,8 +1094,10 @@
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: var(--ctl-xs);
-  height: var(--ctl-xs);
+  /* 20px on the reply's 20px meta line (tests/ui-regressions.mjs locks it);
+     the 4px gap between neighbours keeps a 24px target circle each. */
+  width: 20px;
+  height: 20px;
   padding: 0;
   margin-left: var(--sp-1);
   border: 0;
@@ -1141,7 +1143,9 @@
 .assistant__usage {
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
+  height: var(--ctl-xs);
   padding: 0 var(--sp-1);
   margin-left: calc(-1 * var(--sp-1));
   color: inherit;
@@ -1419,7 +1423,7 @@
   gap: var(--sp-2);
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 0;
+  min-height: var(--ctl-xs);
   padding: 0;
   border: 0;
   background: none;

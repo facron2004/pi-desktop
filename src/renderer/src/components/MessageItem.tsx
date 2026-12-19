@@ -272,6 +272,8 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType, blo
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
   const t = useT()
+  const { onInspectContext } = useThreadEnv()
+  const inspectId = blockKey?.replace(/-\d+$/, '')
 
   const save = async () => {
     if (saving) return
@@ -296,6 +298,17 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType, blo
         inline={{ data, mimeType }}
       />
       <figcaption>
+        {onInspectContext && inspectId && (
+          <button
+            type="button"
+            className="ghost-btn ghost-btn--inspect"
+            onClick={() => onInspectContext(inspectId)}
+            aria-label={t('Inspect in context')}
+            title={t('Inspect in context')}
+          >
+            <Layers size={12} aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           className="ghost-btn"

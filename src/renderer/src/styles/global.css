@@ -2499,7 +2499,13 @@ transition: background var(--dur-fast) var(--ease);
 
 .assistant__image figcaption {
   display: flex;
+  align-items: center;
   gap: var(--sp-2);
+}
+
+.assistant__image figcaption .ghost-btn {
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
 }
 
 /* user message */
@@ -2622,11 +2628,10 @@ transition: background var(--dur-fast) var(--ease);
   align-items: center;
   gap: var(--sp-2);
   min-height: 0;
-  /* The two pixels that separate the buttons from the bubble are padding on
-     the action row itself. A gap would break the hover chain: the pointer
-     crossed empty space, the row lost its hover styling and pointer events,
-     and the buttons could not be clicked at all. */
-  padding-top: 2px;
+  /* Flush against the bubble's bottom edge so the row's 24px controls fit
+     within the 24px clearance before the assistant reply without breaking
+     the pointer hover chain. */
+  padding-top: 0;
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease);
@@ -2820,6 +2825,14 @@ transition: background var(--dur-fast) var(--ease);
   max-width: 100%;
   max-height: 220px;
   object-fit: contain;
+}
+
+.user-msg__images .lightbox-trigger,
+.assistant__image .lightbox-trigger,
+.md .lightbox-trigger,
+.tool__images .lightbox-trigger {
+  min-width: var(--ctl-xs);
+  min-height: var(--ctl-xs);
 }
 
 /* assistant message */
@@ -7582,6 +7595,7 @@ html[data-reduce-motion='true'] .app[data-sidebar='open'][data-settings-return] 
 .settings-nav__search input {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: var(--ctl-xs);
   padding: 0;
   border: 0;
   background: transparent;
@@ -11147,13 +11161,15 @@ button:focus-visible,
   flex: 0 0 auto;
 }
 
-/* The queue's own controls meet the 24px target floor with a 4px gap between them. */
+/* The queue's own controls are 20px: they sit on a 20px text row and must not
+   make the queued block taller than the message it describes. The 4px gap
+   between them keeps each one's 24px target circle clear of its neighbour. */
 .composer__queue-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--ctl-xs);
-  height: var(--ctl-xs);
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 0;
   border-radius: var(--r-xs);
