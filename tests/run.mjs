@@ -271,6 +271,7 @@ const suites = [
   'personalization-save.test.ts',
   'ux-chat-wave1.test.ts',
   'ux-chrome-wave1.test.ts',
+  'ux-wave1-polish.test.ts',
   'ux-visual-wave2.test.ts',
   'ux-runtime-wave2.test.ts',
   'ux-flows-wave2.test.ts',
