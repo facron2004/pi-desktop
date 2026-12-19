@@ -206,6 +206,13 @@ export interface RunState {
   compaction?: { reason: string; startedAt: number; startedMonotonicAt: number }
   /** Client-minted id of the run, set on `agent_start`. */
   runId?: string
+  /**
+   * A send that Pi has not echoed yet — the window between the reader
+   * pressing send and the prompt's `message_start` (on a cold start, the whole
+   * boot). No turn owns this run yet, so the transcript must not paint the
+   * previous answer as its live tail. Cleared by the prompt's own start.
+   */
+  awaitingPrompt?: boolean
   /** Client-minted id of the current turn, set on `turn_start`. */
   turnId?: string
   /** Number of turns the current run has gone through. */
@@ -5120,7 +5127,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       error: undefined,
       isStreaming: true,
       submitSeq: (state.submitSeq ?? 0) + 1,
-      run: state.run.settled ? { phase: 'queued', turns: 0, settled: false } : state.run,
+      run: state.run.settled
+        ? { phase: 'queued', turns: 0, settled: false, awaitingPrompt: true }
+        : state.run,
       items:
         showInterjection && !state.items.some((item) => item.id === pendingPrompt.id)
           ? [...state.items, { ...pendingPrompt, steering: true }]
@@ -5512,7 +5521,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       error: undefined,
       isStreaming: true,
       submitSeq: (state.submitSeq ?? 0) + 1,
-      run: state.run.settled ? { phase: 'queued', turns: 0, settled: false } : state.run,
+      run: state.run.settled
+        ? { phase: 'queued', turns: 0, settled: false, awaitingPrompt: true }
+        : state.run,
       items:
         showInterjection && !state.items.some((item) => item.id === pendingPrompt.id)
           ? [...state.items, { ...pendingPrompt, steering: true }]
@@ -10163,6 +10174,9 @@ function handleEvent(
         set((state) => ({
           run: {
             ...state.run,
+            // An answer that starts without a prompt echo is still the run's
+            // own work: the transcript can treat the turn as live now.
+            awaitingPrompt: undefined,
             messageGenerationBaseMs: state.run.generationMs ?? 0,
             messageGenerationStartedAt: undefined
           }
@@ -10212,6 +10226,8 @@ function handleEvent(
                   // the reopened transcript looks up. (A new prompt starts a new
                   // run, handled by the branch above.)
                   ...state.run,
+                  // Pi echoed the prompt: the run now has a turn of its own.
+                  awaitingPrompt: undefined,
                   ...(steerIntoRun
                     ? {}
                     : {

@@ -550,6 +550,30 @@ and its non-disclosure shape; `tests/ui-regressions.mjs` measures the painted
 result (the caption is present and folded, gone when the process opens, and back
 when it folds again).
 
+**A live run belongs to the turn that holds its prompt, not to the last turn.**
+`agent_start` mints the run id before Pi echoes the prompt that opened it, and
+on a cold start (a saved conversation resumed with `--session`, Pi's whole boot
+in front of the first request) that gap lasts seconds. `Thread` used to key the
+live summary and the live tail on "the last turn" alone, so for that whole wait
+the previous answer wore *Preparing request…*, unfolded its process (a long
+turn's tool rows appeared and vanished), lost its model/token footer with the
+copy and fork actions (the `replySettled` half), and a rate-limit failure lost
+its reason to the generic notice — then everything snapped back the moment the
+prompt landed. The footer and the failure reason now use the same ownership
+test (`!liveTail` rather than "not settled", `runIsThisTurns` before
+suppressing a rate-limit sentence). `runWorksInTurn` in `lib/turns.ts` answers for
+one turn: a run with an id belongs to the turn whose prompt, Goal round,
+interjection, answer, tool or notice carries it, while `run.awaitingPrompt`
+(the window between send and Pi's echo — the whole cold boot, and a stop or
+crash in it) belongs to no turn, so the previous answer keeps its own reading.
+Every id-less run outside that window (an inline `!` command, a revived store
+state) keeps the last-turn reading the transcript always had.
+Both `liveOutcome` and `liveTail` require it; the standalone `RunStatusRow`
+below the transcript (the one an empty conversation already shows) says the
+request is on its way until a turn owns it.
+`tests/turns.test.ts` holds the ownership rule and `tests/run-state.test.ts`
+the wiring.
+
 **An error notice is a margin rule, not a report.** A failure is marked the way
 a failed tool row is marked: a 2px `--status-danger` rule in the margin, the
 message in `--text-secondary`, and the state word in the danger ink. The row
@@ -685,6 +709,23 @@ ordinal are taken from the settled transcript, so a reopened turn finds its
 undelivered case; `tests/session-metrics.test.ts` holds the round count (delivered,
 held and a second real prompt); `tests/ux-chat-wave1.test.ts` holds the composer
 and bubble markup.
+
+**A run writes down where it began, because disk alone cannot tell a prompt from
+an interjection.** Hydration reads a user record after a `toolResult` as an
+interjection — that is what a delivered steer looks like in Pi's session. But a
+run that ended on a tool result (Goal Mode's finish tool, a rejected plan, a
+stop before the next answer) makes the reader's *next prompt* look identical,
+and reopening such a conversation folded that prompt into the finished turn:
+two prompts under one summary, one rail tick, and the old answer turned into
+commentary by `replyStartOf` once the new run called a tool. The generated
+task-modes extension therefore appends `pi-desktop-run-start` at `agent_start`,
+before Pi persists the run's prompt. `messagesFromBranch` keeps it in the
+projection (it renders nothing) and `itemsFromMessages`' adjacency check sees a
+custom record instead of a tool result, so the prompt opens its own turn.
+Sessions written before the marker keep the old reading, and the compression of
+that history is unchanged. `tests/task-modes.test.ts` holds the write,
+`tests/session-fixture.test.ts` the projection and `tests/hydration-merge.test.ts`
+both readings.
 
 **A prompt carries its own moment, and only once.** The prompt row prints its
 own clock (`user-msg__time` in `MessageItem.tsx`, `formatClock` with the dated

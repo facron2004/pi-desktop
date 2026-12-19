@@ -10,7 +10,8 @@ import {
   type UserItem
 } from '../src/renderer/src/lib/thread'
 import { normalizePiEvent, resetStreamState } from '../src/renderer/src/lib/stream-events'
-import type { PiEvent } from '@shared/types'
+import { buildTurns } from '../src/renderer/src/lib/turns'
+import { RUN_START_CUSTOM_TYPE, type PiEvent } from '@shared/types'
 
 /**
  * `mergeHydratedItems` is the door a reopened conversation walks through when
@@ -176,4 +177,46 @@ test('a hydrated tool result carries the preview marker, and only that row', () 
   assert.strictEqual(marked[3], items[3], 'other rows keep their identity')
   assert.strictEqual(markTruncatedToolOutputs(items, undefined), items)
   assert.strictEqual(markTruncatedToolOutputs(items, []), items)
+})
+
+/**
+ * A run that ends on a tool result makes its next prompt look exactly like an
+ * interjection on disk. The extension writes a run-start marker at
+ * `agent_start`; it sits between those records, so the prompt that opened the
+ * run stays a turn of its own. Sessions written before the marker keep the old
+ * adjacency reading.
+ */
+test('a run-start marker keeps a prompt after a finished tool result its own turn', () => {
+  const base = [
+    { role: 'user', content: 'goal', timestamp: 1 },
+    {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'call-1', name: 'desktop_goal_finish', arguments: {} }],
+      timestamp: 2
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'call-1',
+      toolName: 'desktop_goal_finish',
+      content: [{ type: 'text', text: 'done' }],
+      isError: false,
+      timestamp: 3
+    },
+    { role: 'user', content: 'next prompt', timestamp: 5 },
+    { role: 'assistant', content: [{ type: 'text', text: 'next answer' }], timestamp: 6 }
+  ]
+  const legacy = itemsFromMessages(base as never)
+  const legacyPrompt = legacy.filter((item): item is UserItem => item.kind === 'user').at(-1)
+  assert.equal(legacyPrompt?.steering, true, 'without a marker the adjacency reading folds it')
+  assert.equal(buildTurns(legacy).length, 1)
+
+  const marked = itemsFromMessages([
+    ...base.slice(0, 3),
+    { role: 'custom', customType: RUN_START_CUSTOM_TYPE, content: '', timestamp: 4 },
+    ...base.slice(3)
+  ] as never)
+  const markedPrompt = marked.filter((item): item is UserItem => item.kind === 'user').at(-1)
+  assert.equal(markedPrompt?.steering, undefined)
+  assert.equal(markedPrompt?.text, 'next prompt')
+  assert.equal(buildTurns(marked).length, 2, 'the prompt opened a turn of its own')
 })

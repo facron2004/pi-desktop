@@ -800,7 +800,11 @@ export function itemsFromMessages(
           Array.isArray(message.sideRefs) && message.sideRefs.length > 0 ? message.sideRefs : undefined
         // A prompt recorded right after a tool result was delivered to the agent
         // while it was working: that is what a steering message looks like on
-        // disk. An idle prompt always follows an assistant message instead.
+        // disk. A run that ended on a tool result (Goal Mode's finish, a
+        // rejected plan, a stop) makes its next prompt look the same, so the
+        // extension writes a run-start marker at `agent_start` — it sits
+        // between those records and keeps that prompt a turn of its own. An
+        // older session without the marker keeps the old reading.
         const steering = messages[index - 1]?.role === 'toolResult'
         items.push({
           id: itemId('user', message.timestamp ?? index),

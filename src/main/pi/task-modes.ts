@@ -1,5 +1,5 @@
 /** The modes Settings can seed into a process: Plan Mode on or off. */
-import { AGENT_MODES, ASK_USER_TOOL_NAME, GOAL_CONTINUE_CUSTOM_TYPE, GOAL_STATUS_KEY, PLAN_REVIEW_TITLE, TASK_MODE_STATUS_KEY } from '@shared/types'
+import { AGENT_MODES, ASK_USER_TOOL_NAME, GOAL_CONTINUE_CUSTOM_TYPE, GOAL_STATUS_KEY, PLAN_REVIEW_TITLE, RUN_START_CUSTOM_TYPE, TASK_MODE_STATUS_KEY } from '@shared/types'
 import { RECOMMENDED_MARKER_SOURCE } from '@shared/ask-choice'
 import {
   EXTERNAL_CONTEXT_ENTRY,
@@ -118,6 +118,7 @@ export default function (pi) {
   const externalContextUnknownEntry = ${JSON.stringify(EXTERNAL_CONTEXT_UNKNOWN_ENTRY)};
   const externalOverrideEntry = ${JSON.stringify(EXTERNAL_TOOL_OVERRIDE_ENTRY)};
   const goalContinueCustomType = ${JSON.stringify(GOAL_CONTINUE_CUSTOM_TYPE)};
+  const runStartCustomType = ${JSON.stringify(RUN_START_CUSTOM_TYPE)};
   const taskModeExtensionPath = ${JSON.stringify(extensionPath)};
   const localBuiltinTools = new Set(${JSON.stringify(LOCAL_BUILTIN_TOOL_NAMES)});
   const localMemoryTools = new Set(${JSON.stringify(LOCAL_TOOL_NAMES)});
@@ -696,6 +697,10 @@ export default function (pi) {
   // is persisted so a restart can still tell how long the run had been going;
   // a continuation's own agent_start must not open a second one.
   pi.on('agent_start', (_event, ctx) => {
+    // Mark where a run begins, before its prompt is persisted. Hydration uses
+    // the marker to tell the prompt that opened this run from an interjection
+    // delivered into the previous one: both follow a tool result on disk.
+    pi.appendEntry(runStartCustomType, { at: Date.now() });
     resetUndoRecording();
     if (!hasActiveGoal() || goal.runStartedAt !== undefined) return;
     goal = { ...goal, runStartedAt: Date.now() };

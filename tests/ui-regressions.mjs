@@ -2554,8 +2554,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const waitDraft = 'draft:stream-model-wait'
   const waitItems = [{ ...streamItems[0], id: 'model-wait-user' }]
   const waitSummary = () => document.querySelector('[data-turn="model-wait-user"] .run-outcome[data-running="true"]')
+  // A queued send has no run id yet, so no turn owns it: the previous answer
+  // keeps its own reading and the preparation line is the conversation's
+  // standalone status, exactly as on a new chat.
   showStream(waitDraft, waitItems, { phase: 'queued', turns: 0, settled: false })
-  await until(() => waitSummary()?.textContent.includes('Preparing request…'), 'The queued request has no preparation status')
+  await until(
+    () => document.querySelector('.run-status')?.textContent.includes('Preparing request…'),
+    'The queued request has no preparation status'
+  )
+  check(!waitSummary(), 'The queued request painted a live summary on a turn it does not own')
 
   const modelStartedAt = performance.now()
   const waitingRun = {
@@ -2563,18 +2570,21 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     startedAt: Date.now() - 13_000, startedMonotonicAt: modelStartedAt - 13_000,
     modelTurnStartedAt: modelStartedAt
   }
-  showStream(waitDraft, waitItems, waitingRun)
+  // The run starts, the prompt record carries its run id, and the live
+  // summary moves into the turn that owns it.
+  const waitRunItems = waitItems.map((item) => ({ ...item, runId: 'model-wait-run' }))
+  showStream(waitDraft, waitRunItems, waitingRun)
   await until(() => waitSummary()?.textContent.startsWith('Waiting for model response…'), 'A fresh model turn inherited the total run wait')
 
   const slowRun = { ...waitingRun, modelTurnStartedAt: performance.now() - 8_000 }
-  showStream(waitDraft, waitItems, slowRun)
+  showStream(waitDraft, waitRunItems, slowRun)
   await until(() => waitSummary()?.textContent.includes('Still waiting for model response…'), 'The waiting status did not update on its own during model silence')
   check(waitSummary()?.querySelector('.run-outcome__meta') && !document.querySelector('.run-status'), 'Model waiting did not share the existing elapsed row')
 
-  showStream(waitDraft, waitItems, { ...slowRun, messageGenerationStartedAt: performance.now() })
+  showStream(waitDraft, waitRunItems, { ...slowRun, messageGenerationStartedAt: performance.now() })
   await until(() => waitSummary()?.textContent.startsWith('Working'), 'The waiting status stayed after the model started streaming a block')
 
-  showStream(waitDraft, waitItems, { ...slowRun, phase: 'retrying' })
+  showStream(waitDraft, waitRunItems, { ...slowRun, phase: 'retrying' })
   store.setState({ retry: { attempt: 1, maxAttempts: 3, delayMs: 60_000, retryAt: Date.now() + 60_000 } })
   await until(() => document.querySelector('.run-status[data-phase="retrying"]'), 'The retry status did not appear')
   // A live status line says its state in words; it carries no icon of its own,
@@ -2595,7 +2605,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // label back on top of an answer the reader can already read.
   store.setState({ retry: undefined })
   const waitWithOutput = () => document.querySelector('.run-outcome[data-running="true"]')
-  showStream(waitDraft, streamItems.slice(0, 2), { ...waitingRun, turns: 2, roundTurns: 2 })
+  showStream(waitDraft, streamItems.slice(0, 2).map((item) => ({ ...item, runId: 'model-wait-run' })), { ...waitingRun, turns: 2, roundTurns: 2 })
   await until(
     () => waitWithOutput() && !waitWithOutput().textContent.toLowerCase().includes('waiting for model response'),
     'The model wait label outlived the turn first output'

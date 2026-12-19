@@ -10,6 +10,7 @@ import path from 'node:path'
 import {
   GOAL_CONTINUE_CUSTOM_TYPE,
   MAX_SEARCH_QUERY_LENGTH,
+  RUN_START_CUSTOM_TYPE,
   MAX_SIDE_CHAT_REFERENCES,
   MAX_SIDE_CHAT_SNIPPET_CHARS,
   SIDE_CHAT_DIR_NAME,
@@ -2618,6 +2619,19 @@ function messagesFromBranch(
     const entry = entries[index]!
     if (entry.type === 'custom') {
       const custom = entry as BaseEntry & { customType?: unknown; data?: unknown }
+      if (custom.customType === RUN_START_CUSTOM_TYPE) {
+        // A run boundary, kept in the projection (not rendered) so hydration
+        // can tell the prompt that opened this run from an interjection into
+        // the previous one: on disk both follow a tool result.
+        const stamp = custom.timestamp
+        messages.push({
+          role: 'custom',
+          customType: RUN_START_CUSTOM_TYPE,
+          content: '',
+          timestamp: typeof stamp === 'number' ? stamp : Date.parse(String(stamp ?? '')) || Date.now()
+        })
+        continue
+      }
       if (
         custom.customType === SIDE_CHAT_TURN_META_ENTRY_TYPE &&
         custom.data &&

@@ -52,6 +52,12 @@ test('the launcher lists both desk pages with their chords', () => {
   assert.match(launcher, /title: 'Plugin and skill marketplace'[\s\S]{0,120}hint: chordOf\('open-marketplace'\)/)
 
   const app = read('src/renderer/src/App.tsx')
-  assert.match(app, /const openScheduledTasks = useCallback\(\(\) => setDeskPage\('scheduled'\), \[setDeskPage\]\)/)
+  // Opening a desk page from the launcher is the same door the sidebar's
+  // footer uses: the settings page's return beat is cancelled first, or the
+  // restored shell would fade in over the page that just opened.
+  assert.match(
+    app,
+    /const openScheduledTasks = useCallback\(\(\) => \{\n\s+cancelSettingsReturn\(\)\n\s+setDeskPage\('scheduled'\)\n\s+\}, \[cancelSettingsReturn, setDeskPage\]\)/
+  )
   assert.match(app, /openMarketplace,\n\s+openScheduledTasks,/)
 })

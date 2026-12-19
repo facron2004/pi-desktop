@@ -361,6 +361,17 @@ export const PLAN_REVIEW_TITLE = 'Plan ready to review'
 export const ASK_USER_TOOL_NAME = 'desktop_ask_user'
 export const GOAL_STATUS_KEY = 'pi-desktop-goal'
 export const GOAL_CONTINUE_CUSTOM_TYPE = 'desktop-goal-continue'
+/**
+ * A session marker written when Pi starts a run.
+ *
+ * A reopened conversation used to infer an interjection from record adjacency
+ * — a user message after a tool result — but a prompt sent after a run that
+ * ended on one (Goal Mode's finish tool, a rejected plan, a stop) looks the
+ * same on disk and was folded into the finished turn. The marker sits between
+ * those records, so hydration can tell the two apart: the next user message is
+ * the prompt that opened this run, not an interjection into the last one.
+ */
+export const RUN_START_CUSTOM_TYPE = 'pi-desktop-run-start'
 
 /* ------------------------------------------------------------------ *
  * Extension UI sub-protocol

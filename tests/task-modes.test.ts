@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { Type } from 'typebox'
-import { AGENT_MODES } from '@shared/types'
+import { AGENT_MODES, RUN_START_CUSTOM_TYPE } from '@shared/types'
 import {
   ANSWER_SUMMARY_GUIDELINE,
   PROGRESS_COMMENTARY_GUIDELINE,
@@ -1804,3 +1804,15 @@ test('Browser Use context survives context filtering when Computer Use is off an
 
 
 
+
+test('every run records where it began, so a reopen can tell a prompt from an interjection', () => {
+  const f = fixture()
+  f.emit('session_start')
+  f.emit('agent_start')
+  // The marker is written before Pi persists the run's prompt; hydration uses
+  // it to keep that prompt a turn of its own even though the run before it
+  // ended on a tool result (Goal Mode's finish tool, a rejected plan, a stop).
+  assert.equal(f.entries.at(-1)?.customType, RUN_START_CUSTOM_TYPE)
+  f.emit('agent_start')
+  assert.equal(f.entries.filter((entry) => entry.customType === RUN_START_CUSTOM_TYPE).length, 2)
+})
