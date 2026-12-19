@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react'
-import { ChevronDown, CircleAlert, X } from 'lucide-react'
+import { ChevronRight, CircleAlert, X } from 'lucide-react'
 import { LabelWithEllipsis } from '../AnimatedEllipsis'
 import type { RunState } from '../../store/useAppStore'
 import { useThreadEnv } from './ThreadEnvContext'
@@ -9,7 +9,7 @@ import { formatElapsed } from '../../lib/elapsed'
 
 const SLOW_MODEL_RESPONSE_MS = 10_000
 
-/** Whether a run currently has a live summary line at the top of its turn. */
+/** Whether a run currently has a live summary line in its turn's head. */
 export function isLiveRunSummary(run: RunState): boolean {
   return Boolean(
     !run.settled &&
@@ -36,9 +36,10 @@ export interface RunSummaryProps {
 }
 
 /**
- * The elapsed-time line at the top of a turn, live until the run settles.
+ * The elapsed-time line under the reader's messages, live until the run settles.
  *
- * It heads the turn — above even the prompt it answered — because the reading
+ * It sits below the turn's reader messages — the prompt and any interjection
+ * that arrived before the response — and heads the answer, because the reading
  * describes the whole run, not one bubble: the prompt, any interjection and
  * the answer all belong to the same clock. The chevron folds tool/thinking
  * process without hiding the answer itself.
@@ -136,7 +137,7 @@ export const RunSummary = memo(function RunSummary({
         </span>
         {duration !== undefined ? <span className="run-outcome__meta">{duration}</span> : null}
       </span>
-      {canFold ? <ChevronDown size={14} className="run-outcome__chevron" aria-hidden="true" /> : null}
+      {canFold ? <ChevronRight size={14} className="run-outcome__chevron" aria-hidden="true" /> : null}
     </button>
   )
 })

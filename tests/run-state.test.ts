@@ -1984,7 +1984,7 @@ test('updateDraft debounces localStorage writes on typing and flushes on clear/s
   }
 })
 
-test('Thread keys liveRunSummaryAtTop on visibleTurns and shares isLiveRunSummary with RunSummary', () => {
+test('Thread keys liveRunSummaryInTurn on visibleTurns and shares isLiveRunSummary with RunSummary', () => {
   const threadSource = readFileSync(
     path.resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'),
     'utf8'
@@ -1994,7 +1994,7 @@ test('Thread keys liveRunSummaryAtTop on visibleTurns and shares isLiveRunSummar
     'utf8'
   )
   assert.match(summarySource, /export function isLiveRunSummary\(/)
-  assert.match(threadSource, /const liveRunSummaryAtTop = isLiveRunSummary\(run\) && visibleTurns\.length > 0/)
+  assert.match(threadSource, /const liveRunSummaryInTurn = isLiveRunSummary\(run\) && visibleTurns\.length > 0/)
   assert.match(threadSource, /const liveOutcome = isLastTurn && isLiveRunSummary\(run\)/)
   assert.equal(threadSource.includes('sessionTurns.length > 0'), false)
 })

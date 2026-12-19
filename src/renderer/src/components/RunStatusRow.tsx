@@ -172,7 +172,7 @@ export const RunStatusRow = memo(function RunStatusRow({
   activity?: ToolActivity
   /** Queue metadata while this session waits behind another in the same folder. */
   cwdWait?: CwdWaitState | null
-  /** Keep the timer here only when no live reply summary shows it above. */
+  /** Keep the timer here only when the turn's live summary does not show it. */
   showElapsed?: boolean
   /** The turn already carries its live summary and tool rows. */
   hideRoutineStatus?: boolean

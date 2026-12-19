@@ -139,6 +139,18 @@ export interface RuntimeRekey {
   replace?: boolean
 }
 
+/**
+ * The first prompt a brand-new conversation accepted for a run.
+ *
+ * Pi persists a user message only at its `message_end`, which arrives after
+ * `agent_start`, so a reader who wants the title before the answer exists must
+ * be handed the prompt itself rather than read it back from the session file.
+ */
+export interface RuntimePromptEvent {
+  ownerId: string
+  message: string
+}
+
 export interface RuntimeStderrPayload {
   ownerId?: string
   line: string

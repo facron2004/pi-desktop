@@ -458,26 +458,42 @@ test('a folded turn keeps one verb-phrase caption instead of its tool rows', () 
   assert.match(thread, /turn\.tools\.length > 0 && !processVisible \? <TurnActivity tools=\{turn\.tools\} \/> : null/)
 })
 
-test('the elapsed head leads the turn, above the prompt it answered', () => {
+test('the elapsed head sits under the reader messages and heads the answer', () => {
   const thread = read('src/renderer/src/components/Thread.tsx')
+  const assistantSource = read('src/renderer/src/components/conversation/AssistantMessage.tsx')
   const streamCss = read('src/renderer/src/styles/conversation-stream.css')
-  // The elapsed reading describes the whole run — the prompt, every
-  // interjection and the answer — so it heads the turn instead of splitting
-  // the reader's messages. The failure reason and the folded caption follow it.
-  const head = thread.indexOf('<div className="turn__head">')
-  const prompt = thread.indexOf('{turn.user ? (')
-  assert.ok(head >= 0, 'the turn has no head')
-  assert.ok(prompt > head, 'the elapsed head sits below the turn prompt')
-  const headSource = thread.slice(head, prompt)
+  const globalCss = read('src/renderer/src/styles/global.css')
+  // The head is a row of the answer, not a sibling of the prompt: the reader
+  // reads their own words first — the prompt and every interjection that
+  // arrived before the response — then how long the run took and what it did,
+  // then the answer. The failure reason and the folded caption follow the
+  // summary.
+  const headStart = thread.indexOf('const turnHead = outcome ? (')
+  assert.ok(headStart >= 0, 'the turn has no head')
+  const headSource = thread.slice(headStart, thread.indexOf(') : null', headStart))
   assert.match(headSource, /<RunSummary/, 'the head lost the elapsed summary')
   assert.match(headSource, /failed \? failureDetails : null/, 'the head lost the failure reason')
   assert.match(headSource, /<TurnActivity tools=\{turn\.tools\} \/>/, 'the head lost the folded caption')
+
+  // The assistant body owns the row order: it emits the head after the room
+  // its leading interjections take and before the agent's first visible row,
+  // and a body that is only interjections still carries it.
+  assert.match(thread, /head=\{turnHead\}/, 'the answer body never receives the run head')
+  assert.match(assistantSource, /head\?: ReactNode/)
+  assert.match(assistantSource, /let headEmitted = !head/)
+  assert.match(assistantSource, /emitSteersBefore\(undefined\)[\s\S]{0,400}emitHead\(\)/)
 
   // The head keeps the assistant body's rhythm for the rows under the summary.
   const headRule = extractBlock(streamCss, '.turn__head {')
   assert.match(headRule, /display:\s*flex;/)
   assert.match(headRule, /flex-direction:\s*column;/)
   assert.match(headRule, /gap:\s*var\(--sp-2\);/)
+
+  // The prompt's hover actions hang 24px below the bubble; the answer body
+  // that carries the head keeps exactly that clearance, so the buttons cannot
+  // cover the summary's duration or chevron at a narrow width.
+  const clearance = extractBlock(globalCss, '.user-msg + .assistant:has(.turn__head) {')
+  assert.match(clearance, /margin-top:\s*var\(--sp-5\);/)
 })
 
 test('an inline file reference wears the shared language badge and reads as a Codex link', () => {
