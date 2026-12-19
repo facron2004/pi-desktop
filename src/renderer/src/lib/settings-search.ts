@@ -45,6 +45,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'agent', label: 'Auto-fold the working process', keywords: ['fold', 'process', 'tools', '折叠', '过程', '工具'] },
   { page: 'agent', label: 'Tool call summary', keywords: ['tool', 'summary', 'group', '工具', '汇总', '合并'] },
   { page: 'agent', label: 'Auto-generate title', keywords: ['title', 'name', 'rename', '标题', '命名'] },
+  { page: 'agent', label: 'Predict the next prompt', keywords: ['predict', 'prediction', 'ghost', 'suggest', 'suggestion', 'next prompt', 'tab', '预测', '补全', '建议', '下一条'] },
   { page: 'agent', label: 'Default image model', keywords: ['image', 'model', 'picture', '图片', '模型'] },
   { page: 'agent', label: 'Default image size', keywords: ['image', 'size', 'ratio', 'shape', '图片', '尺寸', '比例'] },
   { page: 'agent', label: 'Default image quality', keywords: ['image', 'quality', '图片', '质量'] },

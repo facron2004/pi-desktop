@@ -89,6 +89,7 @@ import {
 } from './app-update-installer'
 import { clearUpdateState, readUpdateStateForVersion, writeUpdateState } from './update-state'
 import { beginBundledPiCliMaintenance, checkAuth, killProcessTree, piVersion, runPiCli } from './pi/cli'
+import { suggestNextPrompt } from './prompt-prediction'
 import { forgetPiLaunchCache, resolvePiLaunch } from './pi/locate'
 import {
   CLI_PACKAGE_NAME,
@@ -3613,6 +3614,20 @@ export function registerIpc(context: IpcContext): void {
       sessionFile: validated.ok ? validated.sessionFile : undefined,
       cwd,
       customInstructions: runtimeInstructions(context, cwd)
+    })
+  })
+
+  // The composer's ghost text. The renderer names the conversation it just saw
+  // settle; the guess reads that session through the same verified handle every
+  // other session read uses, and a failure answers `null` rather than UI.
+  ipcMain.handle('predictions:suggest', async (_event, file: unknown): Promise<string | null> => {
+    const current = settings.get()
+    if (current.promptPrediction !== true) return null
+    if (typeof file !== 'string' || !file.trim()) return null
+    return suggestNextPrompt({
+      file,
+      settings: current,
+      sessionRoots: resolveSessionRoots(current.externalChatFolder)
     })
   })
 

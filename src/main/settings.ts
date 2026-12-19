@@ -424,6 +424,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoFoldProcess: true,
   toolCallSummary: true,
   autoTitle: false,
+  promptPrediction: false,
   automaticUpdates: false,
   trayPersistent: false,
   keepAwake: false,

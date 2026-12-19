@@ -1978,6 +1978,27 @@ preset keeps the same number of visible lines; `Composer.tsx` reads the resolved
 `max-height` back once per box measurement instead of keeping a pixel constant of
 its own. `tests/composer-lines.test.ts` pins both halves.
 
+**A settled turn can guess the next prompt, and Tab takes it.** With
+`promptPrediction` on (Agent settings), a turn that settles in the conversation
+on screen asks for one throwaway Pi call — the auto-title process shape
+(`--print --no-session --no-tools --no-extensions --no-skills --no-mcp
+--no-context-files --no-approve`), reading the newest few messages with tool
+output left out, clipped and secret-redacted. The reply is cleaned to one line
+or refused, and any failure is silent. `src/main/prompt-prediction.ts` builds
+and runs the request; `predictions:suggest` reads the session through the same
+verified handle every other session read uses. The renderer keeps one
+suggestion, keyed by the session it belongs to (`promptPrediction` in the
+store): it is drawn as ghost text over an empty composer, in place of the
+placeholder, with a `Tab` key hint. `lib/prompt-prediction.ts` owns the rules —
+the ghost belongs to an untouched box on its own conversation, and no list or
+running turn is up. Tab accepts it only after the `/` and `@` lists have had
+their own Tab; Shift+Tab still leaves the box. Typing, attaching anything,
+sending, switching conversations and turning the setting off all drop the
+suggestion and invalidate a guess still in flight. Failed or refused model
+replies show nothing rather than a second answer;
+`tests/prompt-prediction.test.ts` holds the request, the sanitizer, the
+acceptance and the clearing.
+
 **A prompt keeps the lines it was typed with.** The newlines in the box are the
 reader's own structure, so the user bubble renders Markdown with `breaks`, and
 `lib/remark-soft-breaks.ts` turns each soft line ending into a `<br>` — the

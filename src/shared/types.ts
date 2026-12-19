@@ -1348,6 +1348,12 @@ export interface AppSettings {
   toolCallSummary?: boolean
   /** Name a new conversation from its first exchange with a throwaway model call. */
   autoTitle?: boolean
+  /**
+   * After a turn settles, ask a throwaway model call what the reader is likely
+   * to type next and draw that as ghost text in the composer (Tab accepts it).
+   * Every settled turn spends one extra model call while this is on.
+   */
+  promptPrediction?: boolean
   /** Check for updates in the background and download the installer when one is found. */
   automaticUpdates?: boolean
   /**
@@ -2245,6 +2251,14 @@ export interface PiDesktopBridge {
     usageStats(): Promise<AggregatedUsageStats>
     /** A conversation was renamed in the main process (auto-title, hot or cold). */
     onChanged(handler: (change: SessionNameChange) => void): () => void
+  }
+  predictions: {
+    /**
+     * One throwaway model call guessing the reader's next prompt after a turn
+     * settled. Answers `null` when the setting is off, the file cannot be read
+     * or the model produced nothing usable — a failed guess is never UI.
+     */
+    suggest(sessionFile: string): Promise<string | null>
   }
   sessionTiming: {
     /**

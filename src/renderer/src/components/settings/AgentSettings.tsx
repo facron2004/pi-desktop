@@ -364,6 +364,18 @@ export function AgentSettings() {
             disabled={choiceLocked && savingKey !== 'paste'}
           />
         </SettingsItemRow>
+        <SettingsItemRow
+          title={t('Predict the next prompt')}
+          description={savingKey === 'prediction' ? t('Updating…') : t('After a turn finishes, suggest your likely next message as ghost text in the composer. Tab accepts it. Each turn spends one extra model call.')}
+        >
+          <Switch
+            checked={settings.promptPrediction === true}
+            onChange={(checked) => saveChoice('prediction', { promptPrediction: checked })}
+            label={savingKey === 'prediction' ? `${t('Predict the next prompt')} · ${t('Updating…')}` : t('Predict the next prompt')}
+            busy={savingKey === 'prediction'}
+            disabled={choiceLocked && savingKey !== 'prediction'}
+          />
+        </SettingsItemRow>
       </SettingsGroup>
 
       <SettingsGroup title={t('Image generation')}>
