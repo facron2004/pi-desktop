@@ -33,8 +33,8 @@ import type {
   BrowserUseStatus,
   DownloadedAppUpdate,
   ExtensionUiResponse,
-  FileContent,
   FileListResult,
+  FileReadResult,
   FileSearchResult,
   FileSearchScope,
   GitBranches,
@@ -459,7 +459,7 @@ const bridge: PiDesktopBridge = {
   },
   fs: {
     list: (dir: string): Promise<FileListResult> => ipcRenderer.invoke('fs:list', dir),
-    read: (file: string): Promise<FileContent | null> => ipcRenderer.invoke('fs:read', file),
+    read: (file: string): Promise<FileReadResult> => ipcRenderer.invoke('fs:read', file),
     search: (query: string, limit?: number, scope?: FileSearchScope): Promise<FileSearchResult> =>
       ipcRenderer.invoke('fs:search', query, limit, scope),
     searchText: (query: string, limit?: number): Promise<TextSearchResult> =>

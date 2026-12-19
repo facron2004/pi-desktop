@@ -2369,8 +2369,16 @@ export interface PiDesktopBridge {
   fs: {
     /** List a directory inside the open workspace. */
     list(dir: string): Promise<FileListResult>
-    /** Read a text file inside the open workspace. */
-    read(file: string): Promise<FileContent | null>
+    /**
+     * Read a text file for the viewer, or say why it cannot be read.
+     *
+     * A file the conversation named may live outside the project (a script
+     * Pi wrote under the user's home or a temp folder); the workspace door and
+     * the external door both answer here. The failure is a reason rather than
+     * a bare `null` so the page can say which one it is — a file that is gone
+     * and a file the gates refuse are not the same reading.
+     */
+    read(file: string): Promise<FileReadResult>
     /** Find files inside the open workspace whose name contains the query. */
     search(query: string, limit?: number, scope?: FileSearchScope): Promise<FileSearchResult>
     /** Find text inside the files of the open workspace. */
@@ -2447,6 +2455,21 @@ export interface FileContent {
   size?: number
   language: string
 }
+
+/**
+ * Why the Files viewer could not read a file.
+ *
+ * - `missing`: nothing exists at the path, or it was deleted after it was listed;
+ * - `folder`: the path is a directory (a link to one, or a row that turned out
+ *   not to be a file);
+ * - `blocked`: the path exists but a gate refuses it (a credential store, a
+ *   link that escapes the project, a device or UNC path);
+ * - `unreadable`: opening or reading failed for any other reason.
+ */
+export type FileReadFailure = 'missing' | 'folder' | 'blocked' | 'unreadable'
+
+/** The Files viewer's answer: the file, or the reason there is none. */
+export type FileReadResult = { ok: true; file: FileContent } | { ok: false; reason: FileReadFailure }
 
 /**
  * One match of a text search inside the files of a project.

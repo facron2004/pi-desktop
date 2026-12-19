@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { app, ipcMain } from 'electron'
 import { languageForFilePath } from '../src/shared/file-languages'
+import type { FileEntry } from '../src/shared/types'
 import { decodeBoundedTextBuffer } from '../src/main/text-decode'
 import {
   MAX_FILE_BYTES,
@@ -17,12 +18,18 @@ import {
   readBoundedHandle,
   readBoundedFile,
   readFileForViewer,
+  readFileForViewerResult,
   readImageDataUrl,
   registerIpc,
   resolveWorkspacePath
 } from '../src/main/ipc'
 import type { IpcContext } from '../src/main/ipc'
-import { isBlockedWindowsExternalPath, normalizeAgentDirectory } from '../src/main/workspace-files'
+import {
+  isBlockedWindowsExternalPath,
+  normalizeAgentDirectory,
+  normalizeViewerPath,
+  withoutWindowsNamespacePrefix
+} from '../src/main/workspace-files'
 import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } from '../src/main/file-search'
 
 /**
@@ -590,6 +597,193 @@ test('readFileForViewer reads a file of another registered project', async () =>
   }
 })
 
+test('the viewer resolves the path shapes Pi reports the way Pi resolved them', () => {
+  // Pi's `resolveToCwd` drops the `@` file-reference marker and `normalizePath`
+  // expands `~` and `file://` URLs and rewrites unicode spaces; the viewer
+  // reads the file the tool actually opened, so it must read them the same way.
+  assert.equal(normalizeViewerPath('@src/a.mjs', path.join(os.homedir(), 'x')), 'src/a.mjs')
+  assert.equal(normalizeViewerPath('~', '/tmp/project'), os.homedir())
+  assert.equal(normalizeViewerPath('~/notes.md', '/tmp/project'), path.join(os.homedir(), 'notes.md'))
+  assert.equal(normalizeViewerPath('a\u00A0b.mjs', '/tmp/project'), 'a b.mjs')
+  assert.equal(normalizeViewerPath('', '/tmp/project'), null)
+  if (process.platform !== 'win32') {
+    // On POSIX the shell spellings are ordinary paths, and staying literal is the point.
+    assert.equal(normalizeViewerPath('/e/tmp/x.mjs', '/tmp/project'), '/e/tmp/x.mjs')
+    assert.equal(normalizeViewerPath('/tmp/x.mjs', '/tmp/project'), '/tmp/x.mjs')
+    assert.equal(normalizeViewerPath('scripts/a.mjs', '/tmp/project'), 'scripts/a.mjs')
+    assert.equal(normalizeViewerPath('file:///tmp/x.mjs', '/tmp/project'), '/tmp/x.mjs')
+    return
+  }
+  // A Git Bash / MSYS / Cygwin / WSL spelling names its drive path.
+  assert.equal(normalizeViewerPath('/e/tmp/probe.mjs', 'C:\\project'), 'E:\\tmp\\probe.mjs')
+  assert.equal(normalizeViewerPath('/mnt/e/tmp/probe.mjs', 'C:\\project'), 'E:\\tmp\\probe.mjs')
+  assert.equal(normalizeViewerPath('/cygdrive/e/tmp/probe.mjs', 'C:\\project'), 'E:\\tmp\\probe.mjs')
+  // A rooted path with no drive was resolved by Pi against the conversation's
+  // folder, so it belongs to that folder's drive — not the app's launch folder.
+  assert.equal(normalizeViewerPath('/tmp/probe.mjs', 'E:\\tools\\magpie'), 'E:\\tmp\\probe.mjs')
+  assert.equal(normalizeViewerPath('/tmp/probe.mjs', ''), path.resolve(process.cwd(), '/tmp/probe.mjs'))
+  // A drive path and a relative path are not rewritten, and a share is left
+  // for the external door's own refusal.
+  assert.equal(normalizeViewerPath('E:/tools/magpie/a.mjs', 'C:\\project'), 'E:/tools/magpie/a.mjs')
+  assert.equal(normalizeViewerPath('scripts/a.mjs', 'E:\\project'), 'scripts/a.mjs')
+  assert.equal(normalizeViewerPath('\\\\host\\share\\a.mjs', 'E:\\project'), '\\\\host\\share\\a.mjs')
+  assert.equal(normalizeViewerPath('file:///E:/tmp/x.mjs', 'C:\\project'), 'E:\\tmp\\x.mjs')
+})
+
+test('a failed viewer read says which failure it was', async () => {
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-viewer-reasons-'))
+  const agent = mkdtempSync(path.join(temp, 'pi-desktop-viewer-reasons-agent-'))
+  mkdirSync(path.join(project, 'folder'))
+  writeFileSync(path.join(project, 'note.txt'), 'hello\n', 'utf8')
+  writeFileSync(path.join(agent, 'auth.json'), '{"token":"secret"}\n', 'utf8')
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = agent
+  try {
+    const context = viewerContext(project)
+    const ok = await readFileForViewerResult(context, path.join(project, 'note.txt'))
+    assert.equal(ok.ok, true)
+    if (ok.ok) {
+      assert.equal(ok.file.content, 'hello\n')
+      assert.equal(ok.file.language, 'text')
+    }
+    // A row or a change entry can outlive the file it names.
+    assert.deepEqual(await readFileForViewerResult(context, path.join(project, 'gone.txt')), {
+      ok: false,
+      reason: 'missing'
+    })
+    // A folder read is a folder, not a wrecked file — this is the shape a
+    // junction row used to take.
+    assert.deepEqual(await readFileForViewerResult(context, path.join(project, 'folder')), {
+      ok: false,
+      reason: 'folder'
+    })
+    // The agent's own stores are refused, and the refusal is not "missing".
+    assert.deepEqual(await readFileForViewerResult(context, path.join(agent, 'auth.json')), {
+      ok: false,
+      reason: 'blocked'
+    })
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    rmSync(project, { recursive: true, force: true })
+    rmSync(agent, { recursive: true, force: true })
+  }
+})
+
+test('the file tree lists a link by what its target is', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-tree-links-'))
+  const outside = mkdtempSync(path.join(temp, 'pi-desktop-tree-links-outside-'))
+  mkdirSync(path.join(project, 'real-folder'))
+  writeFileSync(path.join(project, 'real-file.txt'), 'target\n', 'utf8')
+  writeFileSync(path.join(project, 'plain.txt'), 'plain\n', 'utf8')
+  writeFileSync(path.join(outside, 'private.txt'), 'outside\n', 'utf8')
+  const createLink = (target: string, link: string, type: 'junction' | 'dir' | 'file'): (string | null) => {
+    try {
+      symlinkSync(target, link, type)
+      return null
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') return code
+      throw error
+    }
+  }
+  try {
+    // The two kinds of link need different privileges on Windows: a junction
+    // is created unprivileged, a file symlink is not. They are attempted
+    // separately so one refusal cannot skip the other's assertions.
+    const folderLinkError = createLink(
+      path.join(project, 'real-folder'),
+      path.join(project, 'folder-link'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    )
+    const fileLinkError = createLink(
+      path.join(project, 'real-file.txt'),
+      path.join(project, 'file-link.txt'),
+      'file'
+    )
+    const outsideLinkError = createLink(
+      outside,
+      path.join(project, 'outside-link'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    )
+    if (folderLinkError && fileLinkError && outsideLinkError) {
+      t.skip(`links are unavailable (${folderLinkError})`)
+      return
+    }
+    const invoke = registerTestIpc({
+      supervisor: {},
+      settings: {
+        get: () => ({ activeWorkspaceId: 'project', workspaces: [{ id: 'project', path: project }] })
+      },
+      getWindow: () => null,
+      terminals: {}
+    })
+
+    const listing = await invoke('fs:list', {}, project)
+    const entries = listing.entries as FileEntry[]
+    const byName = new Map(entries.map((entry) => [entry.name, entry]))
+    // A junction to a folder is a folder row: clicking it expands, instead of
+    // handing a directory to the preview as a file that cannot be read.
+    if (!folderLinkError) {
+      assert.equal(byName.get('folder-link')?.kind, 'directory')
+      // The read of the folder row agrees with the listing, and the wire
+      // carries the reason rather than a bare null.
+      assert.deepEqual(await invoke('fs:read', {}, path.join(project, 'folder-link')), {
+        ok: false,
+        reason: 'folder'
+      })
+    }
+    if (!fileLinkError) {
+      assert.equal(byName.get('file-link.txt')?.kind, 'file')
+      assert.equal(byName.get('file-link.txt')?.size, Buffer.byteLength('target\n'))
+    }
+    // A linked folder outside the project is a folder row, and expanding it
+    // says why — it must not read as an empty folder.
+    if (!outsideLinkError) {
+      assert.equal(byName.get('outside-link')?.kind, 'directory')
+      await assert.rejects(
+        invoke('fs:list', {}, path.join(project, 'outside-link')),
+        /outside the project/
+      )
+    }
+    // The resolved kind decides the sort: every folder before every file.
+    const kinds = entries.map((entry) => entry.kind)
+    assert.deepEqual(kinds, [...kinds.filter((kind) => kind === 'directory'), ...kinds.filter((kind) => kind === 'file')])
+    assert.deepEqual(await invoke('fs:read', {}, path.join(project, 'gone.txt')), {
+      ok: false,
+      reason: 'missing'
+    })
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('a Git Bash spelling of a real file is read through the viewer', async () => {
+  if (process.platform !== 'win32') return
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-viewer-msys-'))
+  const note = path.join(project, 'note.txt')
+  writeFileSync(note, 'from the shell path\n', 'utf8')
+  try {
+    // Pi's shell reports a drive path as `/c/...`; the same file must come
+    // back when it is named that way, which only holds if the read door
+    // normalizes before it opens anything.
+    const drive = note.slice(0, 2).toLowerCase()
+    const spelled = `/${drive[0]}${note.slice(2).replaceAll('\\', '/')}`
+    const result = await readFileForViewerResult(viewerContext(project), spelled)
+    assert.equal(result.ok, true)
+    if (result.ok) {
+      assert.equal(result.file.content, 'from the shell path\n')
+      assert.equal(result.file.path, realpathSync(note))
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
 test('openExternalFile reads only absolute, non-device paths', async () => {
   const temp = realpathSync(os.tmpdir())
   const dir = mkdtempSync(path.join(temp, 'pi-desktop-external-'))
@@ -663,6 +857,21 @@ test('the Windows path guard refuses devices, streams and shares', () => {
   assert.equal(isBlockedWindowsExternalPath('C:\\work\\LPT1.txt'), true)
   assert.equal(isBlockedWindowsExternalPath('C:\\work\\notes.md'), false)
   assert.equal(isBlockedWindowsExternalPath('notes.md'), true)
+  // `readlink` reports a junction's target in the `\\?\` namespace; the guard
+  // must see the real path behind the prefix, or a UNC target would not look
+  // like the share it is before the listing follows it.
+  assert.equal(withoutWindowsNamespacePrefix('\\\\?\\E:\\work\\notes.md'), 'E:\\work\\notes.md')
+  assert.equal(withoutWindowsNamespacePrefix('\\\\?\\UNC\\host\\share'), '\\\\host\\share')
+  assert.equal(withoutWindowsNamespacePrefix('\\??\\E:\\work\\notes.md'), 'E:\\work\\notes.md')
+  assert.equal(withoutWindowsNamespacePrefix('E:\\work\\notes.md'), 'E:\\work\\notes.md')
+  assert.equal(
+    isBlockedWindowsExternalPath(withoutWindowsNamespacePrefix('\\\\?\\UNC\\host\\share')),
+    true
+  )
+  assert.equal(
+    isBlockedWindowsExternalPath(withoutWindowsNamespacePrefix('\\\\?\\E:\\work\\notes.md')),
+    false
+  )
 })
 
 test('readFileForViewer refuses the agent and app secret stores by file identity', async (t) => {

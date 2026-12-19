@@ -4643,6 +4643,41 @@ it) is not retried, and a file in another registered project still takes the
 verified `openWorkspaceFile` route. `tests/fs-read.test.ts` holds the three
 cases.
 
+**The viewer resolves a path the way Pi did, and a failed read says which
+failure it was.** Pi's tools on Windows report two shapes that are not drive
+paths as written: a Git Bash/MSYS/Cygwin/WSL spelling (`/e/tmp/x`, `/mnt/e/x`,
+`/cygdrive/e/x`) names `E:\tmp\x`, and a rooted path with no drive (`/tmp/x`)
+was resolved by Pi against the session's own folder, so it names
+`<project drive>:\tmp\x`. `normalizeViewerPath` (`workspace-files.ts`) turns
+both into a drive path before the workspace and external doors see them.
+Reading `/tmp/x` through the app's own launch folder only worked while that
+folder happened to sit on the same drive, which is how a file the agent had
+just written could answer “could not be read”. The read also answers a reason
+rather than a bare `null` (`FileReadResult`): `missing` (a tree row, a change
+list entry or a link can outlive the file it names), `folder`, `blocked` (a
+gate refused it) or `unreadable`; the error state prints that reading, carries
+the path beside Retry, and no longer calls every cause the same broken viewer.
+The listing types a **link by its target**: a junction to a folder is a folder
+row — clicking it expands instead of handing a directory to the preview as a
+file — a link to a file carries that file's size, and a broken link stays a
+file row whose read says it is gone. The target is `readlink`ed (which never
+follows) and shape-judged before anything is `lstat`ed: a UNC share, a device
+or a stream is never followed, because the redirector would negotiate with the
+host before any guard saw the path (the `\\?\` prefix `readlink` reports is
+stripped first; a link target on the workspace's own share is the same read
+the project already makes, and only a share outside it is refused). The
+target's folders are then `lstat`ed one at a time from the drive or share root
+down, so no link anywhere in the chain — an intermediate folder or the final
+component (a link to a link) — carries the read somewhere the guard never saw;
+such rows stay plain files and their read answers why. Expanding a folder the
+gate refuses is not drawn as an empty folder: `fs:list` answers with the
+refusal (*This folder is outside the project.*) and the tree's own row prints
+it beside *Try again*.
+`tests/fs-read.test.ts` holds the normalization, the junction listing (each
+link kind created and asserted on its own, because a file symlink needs
+privileges a junction does not), the shell-spelling wiring, the reasons, the
+prefix strip and the wire shape.
+
 **An empty page names the action that fills it.** The Files page, its text
 search, the Images page and the scheduled-task page carry an *Open project*
 button that calls `pickWorkspace()`, because a page that says a project is

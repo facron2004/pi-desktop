@@ -9806,6 +9806,16 @@ body.is-resizing {
   margin-top: var(--sp-3);
 }
 
+/* The file a failed read was about: a deleted row or a stale link is told
+   apart by its place, so the path is shown, wrapping instead of clipping. */
+.drawer__empty-path {
+  margin-top: var(--sp-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
 .drawer__empty-loading {
   display: inline-flex;
   align-items: center;

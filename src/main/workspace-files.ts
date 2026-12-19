@@ -57,6 +57,21 @@ export async function resolveWorkspacePath(root: string, file: string): Promise<
 const WINDOWS_DEVICE_NAME = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9]|LPT[0-9])$/i
 
 /**
+ * The plain path a link's target spells.
+ *
+ * `readlink` reports a junction's target in the `\\?\` namespace
+ * (`\\?\E:\dir`) and a UNC one in `\\?\UNC\server\share` form. The shape
+ * guard compares real paths, so the namespace prefix is dropped first — an
+ * unstripped `\\?\UNC\…` would not even look like a share to it.
+ */
+export function withoutWindowsNamespacePrefix(value: string): string {
+  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
+  if (value.startsWith('\\\\?\\')) return value.slice(4)
+  if (value.startsWith('\\??\\')) return value.slice(4)
+  return value
+}
+
+/**
  * Is this a Windows path shape that must not reach the filesystem at all?
  *
  * A device name, an alternate data stream and a UNC share are not files a
@@ -114,6 +129,57 @@ function normalizeWindowsShellPath(candidate: string): string {
   if (!match) return candidate
   const suffix = match[2]?.replaceAll('/', '\\')
   return `${match[1].toUpperCase()}:\\${suffix ?? ''}`
+}
+
+/** The spaces Pi's `normalizePath` rewrites before a tool opens a path. */
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g
+
+/**
+ * The path the file viewer (and any other read of a path the conversation
+ * named) should use for the string Pi reported.
+ *
+ * Pi's tools normalize a path before resolving it (`normalizePath` /
+ * `resolveToCwd` in the agent), and the app must read what Pi wrote:
+ *
+ * - a leading `@` is the file-reference marker and is dropped;
+ * - `~` and `~/…` name the home folder, and a `file://` URL is its path;
+ * - unicode spaces are read as plain spaces (Pi rewrites them before opening);
+ * - on Windows a Git Bash/MSYS/Cygwin/WSL spelling (`/e/tmp/x`, `/mnt/e/x`)
+ *   names `E:\tmp\x`, and a rooted path with no drive (`/tmp/x`) was resolved
+ *   by Pi against the session's own folder, so it names
+ *   `<project drive>:\tmp\x`. Reading it through the app process's launch
+ *   folder instead only works while the app happens to start on that drive,
+ *   which is how a file the agent just wrote would report "could not be read".
+ *
+ * A relative path is left alone: it is not a file the reader named, and the
+ * workspace door already resolves it against the project.
+ */
+export function normalizeViewerPath(file: string, workspaceRoot: string): string | null {
+  if (typeof file !== 'string') return null
+  let candidate = file.replace(UNICODE_SPACES, ' ')
+  if (candidate.startsWith('@')) candidate = candidate.slice(1)
+  if (candidate.trim() === '') return null
+  const home = os.homedir()
+  if (candidate === '~') {
+    candidate = home
+  } else if (candidate.startsWith('~/') || (process.platform === 'win32' && candidate.startsWith('~\\'))) {
+    candidate = path.join(home, candidate.slice(2))
+  }
+  if (/^file:\/\//.test(candidate)) {
+    try {
+      candidate = fileURLToPath(candidate)
+    } catch {
+      return null
+    }
+  }
+  if (process.platform !== 'win32') return candidate
+  const shellPath = normalizeWindowsShellPath(candidate)
+  // Rooted without a drive (and not a UNC share): resolve against the folder
+  // Pi ran in, the project the conversation belongs to.
+  if (/^[\\/](?![\\/])/.test(shellPath) && !/^[a-zA-Z]:/.test(shellPath)) {
+    return path.resolve(workspaceRoot || process.cwd(), shellPath)
+  }
+  return shellPath
 }
 
 /**

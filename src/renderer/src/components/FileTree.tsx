@@ -19,6 +19,7 @@ import {
   type FileChangeKind
 } from '../lib/file-status'
 import { formatBytes } from '../lib/format'
+import { errorText } from '../lib/ipc-error'
 import { relativePath } from '../lib/path'
 import { readTreeExpanded, writeTreeExpanded } from '../lib/panel-memory'
 import { useT } from '../lib/i18n'
@@ -123,6 +124,10 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   childrenRef.current = children
   const [loading, setLoading] = useState<Set<string>>(new Set())
   const [failedDirs, setFailedDirs] = useState<Set<string>>(new Set())
+  // Why a folder could not be listed. The retry row prints this instead of the
+  // generic line, so a link that leaves the project says what it is rather
+  // than reading as an empty folder.
+  const [failedNotes, setFailedNotes] = useState<Map<string, string>>(new Map())
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState<FileSearchResult | null>(null)
   const [matchLimitState, setMatchLimitState] = useState<{ matches: FileSearchResult | null; limit: number }>({
@@ -169,13 +174,21 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
         next.delete(dir)
         return next
       })
+      setFailedNotes((current) => {
+        if (!current.has(dir)) return current
+        const next = new Map(current)
+        next.delete(dir)
+        return next
+      })
       try {
         const result = await window.pi.fs.list(dir)
         if (activeRoot.current === root) setChildren((current) => new Map(current).set(dir, result))
-      } catch {
-        // The folder may disappear or fail to read; surface a retry row.
+      } catch (error) {
+        // The folder may disappear or fail to read; surface a retry row that
+        // says why (a link leaving the project, for one).
         if (activeRoot.current === root) {
           setFailedDirs((current) => new Set(current).add(dir))
+          setFailedNotes((current) => new Map(current).set(dir, errorText(error)))
         }
       } finally {
         if (activeRoot.current === root) {
@@ -193,6 +206,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   useEffect(() => {
     setChildren(new Map())
     setFailedDirs(new Set())
+    setFailedNotes(new Map())
     // A project switch reads the new root's own record; the page itself may
     // have been unmounted in between, and the reader expects their folders back.
     setExpanded(new Set(readTreeExpanded(root)))
@@ -555,6 +569,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
                 expanded={expanded}
                 loading={loading}
                 failedDirs={failedDirs}
+                failedNotes={failedNotes}
                 onRetry={(dir) => void load(dir, true)}
                 onToggle={toggle}
                 onOpen={onOpen}
@@ -677,6 +692,7 @@ interface TreeLevelProps {
   expanded: Set<string>
   loading: Set<string>
   failedDirs: Set<string>
+  failedNotes: Map<string, string>
   onRetry: (dir: string) => void
   onToggle: (dir: string) => void
   onOpen: (file: string) => void
@@ -695,6 +711,7 @@ const TreeLevel = memo(function TreeLevel({
   expanded,
   loading,
   failedDirs,
+  failedNotes,
   onRetry,
   onToggle,
   onOpen
@@ -718,7 +735,7 @@ const TreeLevel = memo(function TreeLevel({
     if (failedDirs.has(dir)) {
       return (
         <div className="tree__empty" data-kind="error" style={{ paddingLeft: depth * INDENT + 18 }}>
-          <span>{t('File read failed')}</span>{' '}
+          <span>{t(failedNotes.get(dir) ?? 'File read failed')}</span>{' '}
           <button type="button" className="ghost-btn" onClick={() => onRetry(dir)}>
             {t('Try again')}
           </button>
@@ -787,6 +804,7 @@ const TreeLevel = memo(function TreeLevel({
                     expanded={expanded}
                     loading={loading}
                     failedDirs={failedDirs}
+                    failedNotes={failedNotes}
                     onRetry={onRetry}
                     onToggle={onToggle}
                     onOpen={onOpen}
