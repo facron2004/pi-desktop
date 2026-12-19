@@ -1,4 +1,5 @@
-import { memo } from 'react'
+import { memo, useContext } from 'react'
+import { ContextReveal, useRevealDisclosure } from './conversation/ContextReveal'
 import { ToolCard } from './ToolCard'
 import { Ban, ChevronRight, CircleAlert } from 'lucide-react'
 import type { ToolItem } from '../lib/thread'
@@ -29,6 +30,9 @@ export const ProcessTrail = memo(function ProcessTrail({
     () => readProcessOpen(threadKey, processId)
   )
 
+  const jump = useContext(ContextReveal)
+  const reveal = jump?.kind === 'tool' && tools.some(tool => tool.id === jump.key)
+  useRevealDisclosure(reveal, setManualOpen, threadKey, processId, 'process')
   const busy = live && activity.busy
   // Collapsed groups only need the headline. Build the rows on disclosure.
   const rows = () => tools.map(tool => <ToolCard key={tool.id} item={tool} presentation="link" />)
@@ -43,7 +47,7 @@ export const ProcessTrail = memo(function ProcessTrail({
   }
 
   const searchMatch = matchesToolGroup(tools, query, workspacePath, true)
-  const open = searchMatch || (manualOpen ?? (!busy && !autoFold))
+  const open = reveal || searchMatch || (manualOpen ?? (!busy && !autoFold))
   const toggleOpen = () => {
     const next = !open
     setManualOpen(next)

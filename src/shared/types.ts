@@ -288,7 +288,7 @@ export interface ForkTarget {
 
 /** What the app shell is asked to show in the inspector. */
 export interface InspectorRequest {
-  tab?: 'changes' | 'files' | 'review' | 'browser' | 'images' | 'side-chat'
+  tab?: 'changes' | 'files' | 'review' | 'browser' | 'images' | 'side-chat' | 'context'
   /** A file to open, optionally at a line. */
   file?: string
   line?: number
@@ -518,6 +518,71 @@ export interface SessionListDelta {
   removed: string[]
   /** How many rows the listing holds, so a caller can notice a stale count. */
   total: number
+}
+
+export type ContextCategory =
+  | 'system' | 'preamble' | 'rules' | 'docs' | 'addendum' | 'project_context'
+  | 'skills' | 'model' | 'cwd' | 'otherSection' | 'toolGuide' | 'definition' | 'mcpDefinition'
+  | 'user' | 'assistant' | 'thinking' | 'toolCall' | 'toolResult' | 'toolError'
+  | 'bashExecution' | 'bashOutput' | 'custom' | 'compactionSummary' | 'branchSummary' | 'image'
+
+/** A disjoint part of the snapshot, measured before preview limits. */
+export interface ContextMeasure {
+  group: ContextEntry['group']
+  category: ContextCategory
+  tool?: string
+  count: number
+  chars: number
+}
+
+/** Identify the same row in a live stream or a saved replay. Count equal
+ * timestamps backwards because compaction can remove a prefix of the thread. */
+export type ContextAnchor =
+  | { kind: 'user' | 'assistant' | 'bash'; timestamp: number; fromEnd: number }
+  | { kind: 'tool'; toolCallId: string; timestamp?: number }
+
+/** Read-only text for the context inspector. No raw payloads or image bytes. */
+export interface ContextEntry {
+  anchor?: ContextAnchor
+  group: 'system' | 'tools' | 'messages'
+  category: ContextCategory
+  name?: string
+  text: string
+  chars: number
+  images?: number
+}
+
+/** One original Pi message can span several inspector entries (text, calls,
+ * images). Reference those previews rather than copying their bodies again. */
+export interface ContextTurnMessage {
+  anchor?: ContextAnchor
+  category: ContextCategory
+  weight: number
+  entryStart: number
+  entryCount: number
+  name?: string
+  target?: string
+  thinking?: boolean
+  incomplete?: boolean
+}
+
+export interface ContextTurn {
+  /** Number within the retained context. Zero holds the unassigned prefix. */
+  number: number
+  prompt: string
+  goal?: boolean
+  weight: number
+  count: number
+  messages: ContextTurnMessage[]
+}
+
+export interface SessionContextSnapshot {
+  source: 'live' | 'saved' | 'empty'
+  partial: boolean
+  historyPartial: boolean
+  measures: ContextMeasure[]
+  turns: ContextTurn[]
+  entries: ContextEntry[]
 }
 
 export interface SessionHydrationResult {
@@ -2143,6 +2208,7 @@ export interface PiDesktopBridge {
     remove(file: string): Promise<boolean>
     /** Active-branch messages and whether disk history was bounded. Does not start Pi. */
     hydrate(file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult>
+    context(sessionKey: string): Promise<SessionContextSnapshot>
     /**
      * Tool rows' full output, for a hydrated conversation whose bridge copy kept
      * previews.

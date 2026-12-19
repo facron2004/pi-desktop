@@ -8,8 +8,8 @@
  *
  * The extension keeps the worker pool in this process, publishes a compact
  * snapshot through the existing `setStatus` channel (the Swarm panel reads it),
- * and relays each worker's tool approvals to the lead conversation one dialog
- * at a time, the same way the subagent bridge does.
+ * and relays each tool approval to the lead's permission policy. The desktop
+ * queues requests that need a human answer.
  */
 
 import {
@@ -27,6 +27,28 @@ export interface SwarmExtensionOptions {
   /** Fallback CLI when `process.argv[1]` is not a runnable script. */
   fallbackInvocation?: { command: string; prefixArgs: string[] }
   workspaceToolsExtensionPath?: string
+  workerContextPath?: string
+  /** Available RAM below which new workers favor a smaller heap. */
+  memoryPressureBytes?: number
+}
+
+const independentPrefix = 'Independent task: '
+
+// Only shared backlog entries are self-contained. Keep Pi's session intact
+// for named follow-ups, including the original tool calls and their replies.
+export function swarmWorkerContextExtension(): string {
+  return `export default function (pi) {
+    pi.on('context', event => {
+      const messages = event.messages;
+      const index = messages.findLastIndex(message => message.role === 'user');
+      if (index <= 0) return;
+      const content = messages[index].content;
+      const text = typeof content === 'string' ? content : content?.[0]?.text;
+      if (typeof text === 'string' && text.startsWith(${JSON.stringify(independentPrefix)})) {
+        return { messages: messages.slice(index) };
+      }
+    });
+  }`
 }
 
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*\/[A-Za-z0-9][A-Za-z0-9._:/-]*$/
@@ -45,11 +67,8 @@ import { Type } from 'typebox';
 
 const MODEL_PATTERN = new RegExp(${JSON.stringify(MODEL_PATTERN.source)});
 const THINKING_PATTERN = new RegExp(${JSON.stringify(THINKING_PATTERN.source)});
-const MAX_WORKERS = 8;
-const MAX_ACTIVE_TURNS = 4;
 ${childRpcReader}
 ${swarmRpcProjection}
-const MAX_QUEUE_PER_WORKER = 8;
 const MAX_SNAPSHOT_OUTPUT_CHARS = 4000;
 const MAX_PROGRESS_TEXT_CHARS = 2000;
 const MAX_STDERR_CHARS = 32 * 1024;
@@ -63,6 +82,8 @@ const SWARM_EDITOR_PENDING_STATUS_KEY = ${JSON.stringify(SUBAGENT_EDITOR_PENDING
 const SWARM_EDITOR_CANCEL_STATUS_KEY = ${JSON.stringify(SUBAGENT_EDITOR_CANCEL_STATUS_KEY)};
 const APPROVAL_EXTENSION_PATH = ${JSON.stringify(permissionPath)};
 const WORKSPACE_TOOLS_EXTENSION_PATH = ${JSON.stringify(workspaceToolsPath)};
+const WORKER_CONTEXT_PATH = ${JSON.stringify(options.workerContextPath ?? '')};
+const MEMORY_PRESSURE_BYTES = ${JSON.stringify(options.memoryPressureBytes ?? 1536 * 1024 * 1024)};
 const PERMISSION_TITLE = ${JSON.stringify(permissionTitle)};
 const FALLBACK_INVOCATION = ${JSON.stringify(fallbackInvocation)};
 
@@ -72,11 +93,11 @@ const workers = new Map();
 let turnSequence = 0;
 let uiQueue = Promise.resolve();
 let uiRequestSequence = 0;
-let activeTurns = 0;
-// A ready worker occupies one place in FIFO order, regardless of its backlog.
-const readyWorkers = new Set();
+const abortGroups = new WeakMap();
 let lastPublishAt = 0;
 let publishTimer;
+let batchStatusTimer;
+let submittingBatch = false;
 
 function emptyUsage() {
   return { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
@@ -176,10 +197,10 @@ function snapshot(worker) {
     status: worker.status,
     model: worker.model || worker.observedModel || undefined,
     thinking: worker.thinking || undefined,
-    task: worker.pending ? worker.task : worker.queue[0]?.text ?? worker.task,
+    task: worker.pending ? worker.task : worker.queue[0]?.label ?? worker.queue[0]?.text ?? worker.task,
     output: bounded(worker.output, MAX_SNAPSHOT_OUTPUT_CHARS),
     outputTruncated: worker.output.length > MAX_SNAPSHOT_OUTPUT_CHARS,
-    progressText: worker.status === 'working' ? bounded(worker.progressText, MAX_PROGRESS_TEXT_CHARS) : '',
+    progressText: worker.status === 'working' ? worker.progressText.slice(-MAX_PROGRESS_TEXT_CHARS) : '',
     activity: worker.status === 'working' ? worker.activity : undefined,
     toolName: worker.status === 'working' ? [...worker.activeTools.values()].join(', ') : undefined,
     startedAt: worker.startedAt,
@@ -205,7 +226,7 @@ function currentContext() {
 }
 
 function publishStatus(force, ctx = currentContext()) {
-  if (!ctx) return;
+  if (submittingBatch || !ctx) return;
   const at = Date.now();
   if (!force && at - lastPublishAt < PROGRESS_THROTTLE_MS) {
     if (!publishTimer) {
@@ -219,6 +240,8 @@ function publishStatus(force, ctx = currentContext()) {
   // A forced lifecycle update already includes every worker's latest state.
   if (publishTimer) clearTimeout(publishTimer);
   publishTimer = undefined;
+  if (batchStatusTimer) clearTimeout(batchStatusTimer);
+  batchStatusTimer = undefined;
   lastPublishAt = at;
   try {
     ctx.ui.setStatus(STATUS_KEY, JSON.stringify(snapshots()));
@@ -227,13 +250,13 @@ function publishStatus(force, ctx = currentContext()) {
   }
 }
 
-function dispatchReadyWorkers() {
-  while (activeTurns < MAX_ACTIVE_TURNS && readyWorkers.size) {
-    const worker = readyWorkers.values().next().value;
-    readyWorkers.delete(worker);
-    activeTurns++;
-    sendTurn(worker, worker.queue.shift());
-  }
+// Adjacent ready/settled events share one full roster. Prompts and their
+// promises never wait on this timer, and the batch flushes before returning.
+function publishTurnStatus(turn) {
+  if (!turn?.batch) return publishStatus(true);
+  if (submittingBatch || batchStatusTimer) return;
+  batchStatusTimer = setTimeout(() => publishStatus(true), 16);
+  batchStatusTimer.unref?.();
 }
 
 function scheduleWorker(worker) {
@@ -243,14 +266,24 @@ function scheduleWorker(worker) {
     // queue even while the replacement Pi process is booting.
     ensureWorker(worker, worker.ctx);
   } else if (worker.permissionReady) {
-    readyWorkers.add(worker);
-    dispatchReadyWorkers();
+    // Only turns sharing this Pi context need to wait for each other.
+    sendTurn(worker, worker.queue.shift());
   }
+}
+
+// A V8 option is only safe on runtimes we have exercised directly. Never
+// forward it via NODE_OPTIONS to the worker's tools or a custom executable.
+function workerMemoryFlags() {
+  const version = process.versions?.v8 || '';
+  if (!version.startsWith('13.6.') && !version.startsWith('15.2.')) return [];
+  if (process.env?.NODE_OPTIONS?.includes('memory-saver-mode')) return [];
+  const available = process.availableMemory?.();
+  return available > 0 && available < MEMORY_PRESSURE_BYTES ? ['--memory-saver-mode'] : [];
 }
 
 function piInvocation(args) {
   const currentScript = process.argv[1];
-  if (currentScript && existsSync(currentScript)) return { command: process.execPath, args: [currentScript, ...args] };
+  if (currentScript && existsSync(currentScript)) return { command: process.execPath, args: [...workerMemoryFlags(), currentScript, ...args] };
   return { command: FALLBACK_INVOCATION.command, args: [...FALLBACK_INVOCATION.prefixArgs, ...args] };
 }
 
@@ -267,29 +300,45 @@ function ensureWorker(worker, ctx) {
   return spawned;
 }
 
-function killProcessTree(child, sync = false) {
+// taskkill scans the Windows process tree. A bulk stop should not start one
+// competing scan per worker. Keep child handles until dispatch so exited
+// processes are filtered out before their PIDs enter a command.
+const windowsStops = new Set();
+function flushWindowsStops(sync = false) {
+  const live = child => child.exitCode == null && child.signalCode == null;
+  const children = [...windowsStops].filter(live);
+  windowsStops.clear();
+  // Keep the command line within Windows limits even for very large teams.
+  for (let i = 0; i < children.length; i += 256) {
+    const batch = children.slice(i, i + 256).filter(live);
+    if (!batch.length) continue;
+    const args = batch.flatMap(child => ['/PID', String(child.pid)]);
+    args.push('/T', '/F');
+    const fallback = () => {
+      for (const child of batch) {
+        if (live(child)) try { child.kill('SIGKILL'); } catch {}
+      }
+    };
+    try {
+      if (sync) {
+        execFileSync('taskkill.exe', args, { windowsHide: true, timeout: 5000, stdio: 'ignore' });
+      } else {
+        execFile('taskkill.exe', args, { windowsHide: true, timeout: 5000 }, error => {
+          if (error) fallback();
+        });
+      }
+    } catch { fallback(); }
+  }
+}
+
+function killProcessTree(child) {
   if (!child) return;
   try {
     if (process.platform === 'win32') {
       if (child.pid) {
-        if (sync) {
-          if (typeof execFileSync === 'function') {
-            try {
-              execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000, stdio: 'ignore' });
-              return;
-            } catch {}
-          }
-          try { child.kill('SIGKILL'); } catch {}
-          return;
-        }
-        if (typeof execFile === 'function') {
-          execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, error => {
-            if (error && child.exitCode === null && child.signalCode === null) {
-              try { child.kill('SIGKILL'); } catch {}
-            }
-          });
-          return;
-        }
+        if (!windowsStops.size) queueMicrotask(flushWindowsStops);
+        windowsStops.add(child);
+        return;
       }
       child.kill('SIGKILL');
       return;
@@ -311,7 +360,6 @@ function clearIdleTimer(worker) {
 function detachWorkerProcess(worker) {
   clearIdleTimer(worker);
   const child = worker.child;
-  readyWorkers.delete(worker);
   worker.child = null;
   worker.permissionReady = false;
   worker.spawnPromise = undefined;
@@ -326,16 +374,22 @@ function detachWorkerProcess(worker) {
   return child;
 }
 
+function recycleWorker(worker) {
+  if (worker.pending || worker.queue.length || !worker.child) return;
+  // Keep settings and the latest report for status and collection.
+  const child = detachWorkerProcess(worker);
+  worker.recycled = true;
+  worker.stderr = '';
+  worker.progressText = '';
+  killProcessTree(child);
+}
+
 function scheduleIdleRecycle(worker) {
   clearIdleTimer(worker);
   worker.idleTimer = setTimeout(() => {
     worker.idleTimer = undefined;
     if (worker.pending || worker.queue.length || !worker.child) return;
-    // The record and its last output stay; only the context is released, so the
-    // next task starts a fresh process with the same role and model.
-    const child = detachWorkerProcess(worker);
-    worker.recycled = true;
-    killProcessTree(child);
+    recycleWorker(worker);
     publishStatus(true);
   }, IDLE_RECYCLE_MS);
   if (typeof worker.idleTimer.unref === 'function') worker.idleTimer.unref();
@@ -359,15 +413,12 @@ function writeRecord(worker, record) {
 }
 
 function turnResult(worker) {
-  return { status: worker.status, text: workerText(worker) };
+  return { status: worker.status, text: workerText(worker), output: worker.output };
 }
 
 function resolveTurn(turn, result) {
   if (turn.timer) clearTimeout(turn.timer);
   turn.removeAbortListener?.();
-  activeTurns--;
-  // A bulk stop detaches every worker before the next slot is assigned.
-  if (readyWorkers.size) queueMicrotask(dispatchReadyWorkers);
   turn.resolve(result);
 }
 
@@ -381,8 +432,11 @@ function finishTurn(worker, ok, error) {
   worker.activeTools.clear();
   worker.errorMessage = ok ? '' : (error || 'The worker failed.');
   if (ok) worker.progressText = '';
-  if (worker.child && !worker.queue.length) scheduleIdleRecycle(worker);
-  publishStatus(true);
+  if (worker.child && !worker.queue.length) {
+    if (turn.release) recycleWorker(worker);
+    else scheduleIdleRecycle(worker);
+  }
+  publishTurnStatus(turn);
   resolveTurn(turn, turnResult(worker));
   if (worker.queue.length) queueMicrotask(() => scheduleWorker(worker));
 }
@@ -441,6 +495,7 @@ function spawnWorker(worker, ctx) {
 
   const args = ['--mode', 'rpc', '--no-session', ${JSON.stringify(trustProject ? '--approve' : '--no-approve')}];
   if (WORKSPACE_TOOLS_EXTENSION_PATH) args.push('--extension', WORKSPACE_TOOLS_EXTENSION_PATH);
+  if (WORKER_CONTEXT_PATH) args.push('--extension', WORKER_CONTEXT_PATH);
   if (APPROVAL_EXTENSION_PATH) args.push('--extension', APPROVAL_EXTENSION_PATH);
   if (worker.model) args.push('--model', worker.model);
   if (worker.thinking) args.push('--thinking', worker.thinking);
@@ -538,21 +593,50 @@ function workerReady(worker) {
   if (!worker.pending) publishStatus(true);
 }
 
+// A lead may pass the same signal to every assignment. Keep one listener
+// until its last live turn settles, including background dispatches.
+function watchAbort(signal, cancel) {
+  let group = abortGroups.get(signal);
+  if (!group) {
+    const callbacks = new Set();
+    const abort = () => {
+      abortGroups.delete(signal);
+      const outer = submittingBatch;
+      submittingBatch = true;
+      try {
+        for (const callback of callbacks) callback();
+      } finally {
+        callbacks.clear();
+        submittingBatch = outer;
+        publishStatus(true);
+      }
+    };
+    group = { callbacks, abort };
+    abortGroups.set(signal, group);
+    signal.addEventListener('abort', abort, { once: true });
+  }
+  group.callbacks.add(cancel);
+  return () => {
+    group.callbacks.delete(cancel);
+    if (!group.callbacks.size && abortGroups.get(signal) === group) {
+      signal.removeEventListener('abort', group.abort);
+      abortGroups.delete(signal);
+    }
+  };
+}
+
 // Submission is synchronous. The promise follows this exact turn from
-// acceptance through startup, capacity waits, execution and settlement.
-function startTurn(worker, ctx, text, kind, onUpdate, signal) {
+// acceptance through startup, any same-worker queue and settlement.
+function startTurn(worker, ctx, text, kind, onStart, signal, options = {}) {
   if (!ctx) return { ok: false, error: 'The lead session is not available.' };
   if (signal?.aborted) return { ok: false, error: 'The task was cancelled before it started.' };
-  if (worker.queue.length >= MAX_QUEUE_PER_WORKER) {
-    return { ok: false, error: 'Worker "' + worker.name + '" has too many queued tasks.' };
-  }
   // Register a first assignment only after validation and before starting Pi.
   // Concurrent calls to this name join its queue during the permission handshake.
   if (!workers.has(worker.name)) workers.set(worker.name, worker);
   clearIdleTimer(worker);
   worker.ctx = ctx;
   worker.cancelledReport = undefined;
-  const turn = { text, kind, onUpdate };
+  const turn = { text, kind, onStart, label: options.label, batch: options.batch, release: options.release };
   turn.promise = new Promise(resolve => { turn.resolve = resolve; });
   worker.queue.push(turn);
   if (signal) {
@@ -564,17 +648,13 @@ function startTurn(worker, ctx, text, kind, onUpdate, signal) {
       const index = worker.queue.indexOf(turn);
       if (index < 0) return;
       worker.queue.splice(index, 1);
-      if (!worker.queue.length) {
-        readyWorkers.delete(worker);
-        if (!worker.pending && worker.permissionReady) scheduleIdleRecycle(worker);
-      }
+      if (!worker.queue.length && !worker.pending && worker.permissionReady) scheduleIdleRecycle(worker);
       const text = '[' + worker.name + '] The task was cancelled before it started.';
       if (!worker.pending && !worker.queue.length) worker.cancelledReport = text;
       turn.resolve({ status: 'stopped', text });
       publishStatus(true);
     };
-    signal.addEventListener('abort', abort, { once: true });
-    turn.removeAbortListener = () => signal.removeEventListener('abort', abort);
+    turn.removeAbortListener = watchAbort(signal, abort);
   }
   if (worker.queue.length === 1) scheduleWorker(worker);
   // Synchronous spawn and stdin failures are already known at submission.
@@ -586,22 +666,22 @@ function startTurn(worker, ctx, text, kind, onUpdate, signal) {
 }
 
 function sendTurn(worker, turn) {
-  const { text, kind, onUpdate } = turn;
-  turn.onUpdate = undefined;
+  const { text, kind, onStart } = turn;
+  turn.onStart = undefined;
   turn.id = 'swarm-' + worker.name + '-' + (++turnSequence);
   turn.startedAt = Date.now();
   worker.pending = turn;
   worker.status = 'working';
   worker.startedAt = turn.startedAt;
-  worker.task = text;
+  worker.task = turn.label ?? text;
   worker.progressText = '';
   worker.activity = 'Starting';
   worker.finishedAt = undefined;
   worker.output = '';
   worker.errorMessage = '';
   worker.turnFailed = false;
-  publishStatus(true);
-  const prefix = kind === 'message' ? 'Message from the lead: ' : 'Task: ';
+  const prefix = kind === 'message' ? 'Message from the lead: '
+    : kind === 'backlog' && WORKER_CONTEXT_PATH ? ${JSON.stringify(independentPrefix)} : 'Task: ';
   if (!writeRecord(worker, { type: 'prompt', id: turn.id, message: prefix + text })) {
     finishTurn(worker, false, 'The worker process is not accepting input.');
     return;
@@ -614,16 +694,20 @@ function sendTurn(worker, turn) {
     stopWorker(worker, 'failed');
   }, worker.timeoutMs);
   if (typeof turn.timer.unref === 'function') turn.timer.unref();
-  if (onUpdate) {
-    try {
-      onUpdate({
-        content: [{ type: 'text', text: 'Worker "' + worker.name + '" started.' }],
-        details: { workers: snapshots() }
-      });
-    } catch {
-      // Progress reporting must never detach a live worker.
-    }
+  publishTurnStatus(turn);
+  try {
+    onStart?.(worker);
+  } catch {
+    // Progress reporting must never detach a live worker.
   }
+}
+
+function reportStart(input, onUpdate) {
+  if (input.wait === false || !onUpdate) return undefined;
+  return worker => onUpdate({
+    content: [{ type: 'text', text: 'Worker "' + worker.name + '" started.' }],
+    details: { workers: snapshots() }
+  });
 }
 
 function finalAssistantText(message) {
@@ -639,6 +723,7 @@ function forwardDialog(worker, event, ctx) {
   const processAbort = worker.processAbort;
   if (!processAbort) return;
   const signal = processAbort.signal;
+  const toolApproval = event.method === 'confirm' && PERMISSION_TITLE && event.title === PERMISSION_TITLE;
   const respond = record => {
     if (!signal.aborted) writeRecord(worker, record);
   };
@@ -652,7 +737,7 @@ function forwardDialog(worker, event, ctx) {
       let value;
       const options = { signal, ...(event.timeout ? { timeout: event.timeout } : {}) };
       if (event.method === 'confirm') {
-        if (PERMISSION_TITLE && event.title === PERMISSION_TITLE) {
+        if (toolApproval) {
           let approval;
           try { approval = JSON.parse(event.message || ''); } catch {}
           if (!approval || typeof approval !== 'object' || Array.isArray(approval)) {
@@ -696,6 +781,13 @@ function forwardDialog(worker, event, ctx) {
       respond({ type: 'extension_ui_response', id: event.id, confirmed: false, cancelled: true });
     }
   };
+  // The runtime evaluates permissions by request ID. A pending human
+  // decision must not block another worker's automatically allowed read.
+  // Ordinary dialogs still share the editor's single pending token.
+  if (toolApproval) {
+    queueMicrotask(run);
+    return;
+  }
   const queued = uiQueue.then(run, run);
   uiQueue = queued.then(() => {}, () => {});
 }
@@ -738,8 +830,17 @@ function handleEvent(worker, event, ctx) {
       publishStatus(false);
       return;
     }
-    if (update.type === 'text_delta' && typeof update.delta === 'string') {
-      worker.progressText = (worker.progressText + update.delta).slice(-MAX_PROGRESS_TEXT_CHARS);
+    if (update.type === 'text_delta' && typeof update.delta === 'string' && update.delta) {
+      // Keep one extra window between snapshots. Trimming on every token
+      // flattens and copies the whole visible tail for every active worker.
+      if (update.delta.length >= MAX_PROGRESS_TEXT_CHARS) {
+        worker.progressText = update.delta.slice(-MAX_PROGRESS_TEXT_CHARS);
+      } else {
+        worker.progressText += update.delta;
+        if (worker.progressText.length >= 2 * MAX_PROGRESS_TEXT_CHARS) {
+          worker.progressText = worker.progressText.slice(-MAX_PROGRESS_TEXT_CHARS);
+        }
+      }
       publishStatus(false);
     }
     return;
@@ -780,7 +881,10 @@ function handleEvent(worker, event, ctx) {
     publishStatus(false);
     return;
   }
-  if (event.type === 'agent_settled') finishTurn(worker, !worker.turnFailed, worker.errorMessage);
+  if (event.type === 'agent_settled') {
+    const aborted = event.aborted === true;
+    finishTurn(worker, !worker.turnFailed && !aborted, worker.errorMessage || (aborted ? 'The worker turn was aborted.' : ''));
+  }
 }
 
 function outputOf(worker) {
@@ -804,8 +908,222 @@ function requestedSettings(worker, input) {
   };
 }
 
-function teamFull() {
-  return { content: [{ type: 'text', text: 'The swarm already has ' + workers.size + ' workers, the maximum. Disband one before adding another.' }], details: { workers: snapshots() }, isError: true };
+function taskError(text) {
+  return { content: [{ type: 'text', text }], details: { workers: snapshots() }, isError: true };
+}
+
+// Resolve the entire submission before starting any process. An invalid
+// sibling must not cause a partial launch that the lead could retry.
+function prepareTask(input) {
+  const name = cleanName(input?.name);
+  if (!name || typeof input.task !== 'string' || !input.task.trim()) {
+    return { error: 'Provide a valid worker name and task text.' };
+  }
+  let worker = workers.get(name);
+  if (input.create !== undefined) {
+    if (!input.create || typeof input.create !== 'object' || Array.isArray(input.create)) {
+      return { error: 'Provide worker settings in create.' };
+    }
+    const current = worker ?? emptyWorker(name);
+    const requested = requestedSettings(current, input.create);
+    const timeout = input.create.timeoutMs === undefined ? current.timeoutMs : normalizeTimeout(input.create.timeoutMs);
+    if (worker && (!sameSpawnConfig(worker, requested) || worker.timeoutMs !== timeout)) {
+      return { error: 'Worker "' + name + '" already has different settings. Use swarm_spawn to reconfigure it.' };
+    }
+    if (!worker) worker = Object.assign(current, requested, { timeoutMs: timeout });
+  }
+  if (!worker) return { error: 'No worker named "' + name + '". Supply create or use swarm_spawn first. Running workers: ' + ([...workers.keys()].join(', ') || 'none') };
+  return { worker, task: input.task.trim() };
+}
+
+// The lead opts in for short, related jobs whose results fit one reply.
+// Use global job numbers: neither completion order nor a separator in a
+// report can associate an answer with another assignment.
+function groupedBriefing(backlog, offset, first, count) {
+  const jobs = Array.from({ length: count }, (_, i) => ({
+    id: first + i + 1, task: backlog[first + i - offset].trim()
+  }));
+  return 'Complete each independent job below. Issue independent tool calls together when possible. ' +
+    'Return only a JSON array with one object per job, using its exact numeric id and either a non-empty "report" string or an "error" string. ' +
+    'Do not claim a job you did not verify. Jobs: ' + JSON.stringify(jobs);
+}
+
+function splitGroupReports(output, name, first, count) {
+  const prefix = '[' + name + '] idle\\n\\n';
+  const body = output.trim();
+  const fenced = /^\\x60{3}(?:json)?\\s*([\\s\\S]*?)\\s*\\x60{3}$/i.exec(body);
+  let rows;
+  try { rows = JSON.parse(fenced ? fenced[1] : body); } catch {}
+  const byId = new Map();
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const id = row?.id;
+      if (!Number.isSafeInteger(id) || id <= first || id > first + count) continue;
+      byId.set(id, byId.has(id) ? null : row);
+    }
+  }
+  return Array.from({ length: count }, (_, i) => {
+    const id = first + i + 1;
+    const row = byId.get(id);
+    if (typeof row?.report === 'string' && row.report.trim() && row.error === undefined) {
+      return { status: 'completed', text: prefix + row.report };
+    }
+    const error = typeof row?.error === 'string' && row.error.trim() ? row.error
+      : 'Missing, duplicate or invalid report for job ' + id + '. Check the work before retrying.';
+    return { status: 'failed', text: '[' + name + '] failed\\n\\n' + error };
+  });
+}
+
+async function runTaskBatch(input, ctx, signal, onUpdate) {
+  if (!Array.isArray(input.tasks) || !input.tasks.length ||
+      input.name !== undefined || input.task !== undefined || input.create !== undefined) {
+    return taskError('Provide at least one assignment. Put name, create and task inside each entry.');
+  }
+  if (!ctx || signal?.aborted) return taskError('The batch was cancelled before it started.');
+  const backlog = input.backlog ?? [];
+  if (!Array.isArray(backlog) || backlog.some(task => typeof task !== 'string' || !task.trim())) {
+    return taskError('Every backlog entry needs a non-empty independent task.');
+  }
+  if (backlog.length && input.wait === false) {
+    return taskError('Use wait=true for a shared backlog so every task returns its own report. Background collection keeps only the latest report per worker.');
+  }
+  const groupSize = input.groupSize === undefined ? 1 : input.groupSize;
+  if (!Number.isSafeInteger(groupSize) || groupSize < 1 || (groupSize > 1 && !backlog.length)) {
+    return taskError('Use a positive integer groupSize and provide backlog entries to group.');
+  }
+  const names = new Set();
+  const jobs = [];
+  for (const entry of input.tasks) {
+    const job = prepareTask(entry);
+    if (job.error) return taskError(job.error);
+    const name = job.worker.name;
+    if (names.has(name)) return taskError('Use each worker name once per batch: ' + name);
+    names.add(name);
+    jobs.push(job);
+  }
+
+  // Submit every turn synchronously, including cold workers, before waiting
+  // for any one handshake. No roster is sent for a half-submitted group.
+  const background = input.wait === false;
+  const states = Array.from({ length: jobs.length + backlog.length }, () => ({ status: 'queued' }));
+  const reports = new Array(states.length);
+  let next = jobs.length;
+  // Plan enough groups for all workers. Distribute the remainder across
+  // groups so e.g. four checks on three members become 2 + 1 + 1.
+  let groupsLeft = Math.max(Math.min(jobs.length, backlog.length), Math.ceil(backlog.length / groupSize));
+  let claimed;
+  let finishClaiming;
+  let stopWatching;
+  // A named follow-up may already own this worker. Leave unclaimed jobs
+  // available to peers and stop waiting as soon as the last job is taken.
+  function waitForHandoff(turn) {
+    if (!claimed) {
+      claimed = new Promise(resolve => { finishClaiming = resolve; });
+      if (signal) stopWatching = watchAbort(signal, finishClaiming);
+    }
+    return Promise.race([turn.promise, claimed]);
+  }
+  let progressTimer;
+  function progress() {
+    progressTimer = undefined;
+    if (!onUpdate || background || signal?.aborted) return;
+    try {
+      onUpdate({ content: [{ type: 'text', text: 'Swarm workers: ' + [...names].join(', ') }],
+        details: { workers: snapshots(), assignments: states.slice() } });
+    } catch {}
+  }
+  // The roster already carries worker lifecycle events. Collapse bursts of
+  // sibling starts and finishes into one additional tool progress record.
+  function scheduleProgress() {
+    if (submittingBatch || progressTimer || !onUpdate || background || signal?.aborted) return;
+    progressTimer = setTimeout(progress, PROGRESS_THROTTLE_MS);
+    progressTimer.unref?.();
+  }
+  // Only explicitly interchangeable tasks may move between workers. Each
+  // lane claims its next index synchronously, after its own result settles.
+  // Never replay work on another worker after a failure or a stop.
+  async function runLane({ worker, task }, index) {
+    let count = 1;
+    let width = groupSize;
+    while (true) {
+      const end = index + count;
+      const label = count > 1 ? backlog.slice(index - jobs.length, end - jobs.length).join(' · ') : undefined;
+      for (let i = index; i < end; i++) states[i] = { status: 'queued', name: worker.name };
+      const kind = index < jobs.length ? 'task' : 'backlog';
+      const started = startTurn(worker, ctx, task, kind, background ? undefined : () => {
+        for (let i = index; i < end; i++) {
+          states[i] = { ...states[i], status: 'running', startedAt: worker.startedAt };
+        }
+        scheduleProgress();
+      }, signal, { batch: true, label, release: input.keepAlive === false && !backlog.length });
+      const child = worker.child;
+      const result = !started.ok ? { status: 'failed', text: '[' + worker.name + '] ' + started.error }
+        : background ? { status: 'dispatched', text: 'Dispatched to "' + worker.name + '".' }
+          : await started.promise;
+      const status = result.status === 'idle' ? 'completed' : result.status === 'stopped' ? 'aborted' : result.status;
+      const parts = count > 1 && status === 'completed'
+        ? splitGroupReports(result.output, worker.name, index, count) : undefined;
+      const finishedAt = Date.now();
+      for (let i = index; i < end; i++) {
+        const part = parts?.[i - index];
+        states[i] = { ...states[i], status: part?.status ?? status, finishedAt };
+        reports[i] = count > 1 && status === 'aborted'
+          ? '[' + worker.name + '] stopped during job group.' : part?.text ?? result.text;
+        // If a model cannot report groups reliably, only unclaimed jobs
+        // switch to individual turns. Never resubmit an attempted job.
+        if (part?.status === 'failed') width = 1;
+      }
+      scheduleProgress();
+      if (workers.get(worker.name) !== worker || !child || worker.child !== child) return;
+      if (status !== 'completed' || next >= states.length || signal?.aborted) {
+        if (backlog.length && input.keepAlive === false && started.ok) {
+          recycleWorker(worker);
+          publishTurnStatus({ batch: true });
+        }
+        return;
+      }
+      while (worker.pending || worker.queue.length) {
+        await waitForHandoff(worker.queue[worker.queue.length - 1] ?? worker.pending);
+        if (signal?.aborted || next >= states.length || worker.child !== child ||
+            workers.get(worker.name) !== worker || worker.status === 'failed') return;
+      }
+      index = next;
+      count = Math.min(width, Math.ceil((states.length - next) / groupsLeft));
+      if (groupsLeft > 1) groupsLeft--;
+      next += count;
+      if (next === states.length) finishClaiming?.();
+      task = count === 1 ? backlog[index - jobs.length].trim()
+        : groupedBriefing(backlog, jobs.length, index, count);
+    }
+  }
+  let pending;
+  submittingBatch = true;
+  try {
+    pending = jobs.map(runLane);
+  } finally {
+    submittingBatch = false;
+    publishStatus(true, ctx);
+  }
+  progress();
+  await Promise.all(pending);
+  stopWatching?.();
+  if (batchStatusTimer) publishStatus(true, ctx);
+  if (progressTimer) clearTimeout(progressTimer);
+  for (let index = next; index < states.length; index++) {
+    states[index] = { status: 'aborted', finishedAt: Date.now() };
+    reports[index] = 'Backlog task ' + (index - jobs.length + 1) + ' did not start. No worker remained available.';
+  }
+  // Keep each report once in content. Offsets let the child view isolate
+  // reports even if a worker writes the separator in its own answer.
+  let text = '';
+  const assignments = states.map((state, index) => {
+    if (index) text += '\\n\\n---\\n\\n';
+    const start = text.length;
+    text += reports[index];
+    return { ...state, start, end: text.length };
+  });
+  return { content: [{ type: 'text', text }], details: { workers: snapshots(), assignments },
+    isError: states.some(state => state.status === 'failed' || state.status === 'aborted') };
 }
 
 export default function (pi) {
@@ -819,7 +1137,7 @@ export default function (pi) {
   pi.registerTool({
     name: 'swarm_spawn',
     label: 'Spawn swarm worker',
-    description: 'Create or update a named worker that stays alive across tasks. A worker keeps its context between turns, so a later follow-up can build on what it already did. Changing the role, model, thinking level or tools of a live worker restarts it, and the restarted worker starts with an empty context. Up to 8 workers may exist; at most 4 turns run at once.',
+    description: 'Create or update a named worker that stays alive across tasks. Each name owns a separate Pi process. Workers run independently and handle follow-ups in order. Changing the role, model, thinking level or tools of a live worker restarts it with an empty context.',
     promptSnippet: 'Create a named worker that stays alive across tasks',
     promptGuidelines: [
       'Use swarm_spawn for prewarming or explicit reconfiguration. When the assignment is ready, use swarm_task with create to start work directly.',
@@ -838,9 +1156,6 @@ export default function (pi) {
         return { content: [{ type: 'text', text: 'Worker names are short lowercase slugs: letters, digits and dashes only.' }], details: { workers: snapshots() }, isError: true };
       }
       let worker = workers.get(name);
-      if (!worker && workers.size >= MAX_WORKERS) {
-        return teamFull();
-      }
       if (!worker) {
         worker = emptyWorker(name);
         workers.set(name, worker);
@@ -888,43 +1203,44 @@ export default function (pi) {
     }
   });
 
+  const assignment = {
+    name: Type.String({ description: 'A short lowercase worker name.' }),
+    create: Type.Optional(Type.Object(workerSettings, { description: 'Create if absent. Matching settings reuse context.' })),
+    task: Type.String({ description: 'Complete briefing with goal, paths, constraints and definition of done.' })
+  };
   pi.registerTool({
     name: 'swarm_task',
     label: 'Assign swarm task',
-    description: 'Give a named worker one self-contained task. Supply create to start a new worker and assign its first task in one call. By default the call waits for the turn to finish and returns the worker report; wait=false dispatches it in the background for swarm_collect.',
+    description: 'Run independent assignments in parallel using tasks, or name one worker with name and task. Include create for new workers. By default the call waits for the turn to finish and returns the worker report; wait=false dispatches it in the background for swarm_collect.',
     promptSnippet: 'Assign a task to a named worker',
     promptGuidelines: [
-      'Group independent swarm_task calls in one response. Set create with a role for each new worker. Omit create on follow-ups. Wait for reports directly, or use wait=false to overlap your own work and collect once.',
+      'Send independent assignments as one swarm_task with a tasks array. Use distinct worker names and set create with a role for each new worker. Omit create on follow-ups. Wait for reports directly, or use wait=false to overlap your own work and collect once.',
+      'When more independent tasks can be handled by any of these workers, include them in backlog. Each free worker takes the next self-contained task without bringing earlier jobs into its model request. Keep role-specific work in tasks.',
+      'For many short, related read-only checks, use groupSize=4 to handle several backlog items in one model turn with separate reports. Leave it out for large outputs, unrelated contexts or changes.',
+      'Use keepAlive=false for standalone assignments or batches with no planned follow-ups. This releases each idle process after its last assignment and keeps its report. Omit it when you need the worker context later.',
       'Write each assignment as a complete briefing: goal, exact paths or data, constraints and definition of done. A worker keeps its past context but you must still name everything this turn needs.'
     ],
     defaultActive: true,
     parameters: Type.Object({
-      name: Type.String({ description: 'A short lowercase worker name.' }),
-      create: Type.Optional(Type.Object(workerSettings, { description: 'Start this worker if absent. Matching settings reuse its context. Change settings explicitly with swarm_spawn.' })),
-      task: Type.String({ description: 'Complete briefing for this turn: goal, exact paths or data, constraints and definition of done.' }),
+      name: Type.Optional(assignment.name),
+      create: assignment.create,
+      task: Type.Optional(assignment.task),
+      tasks: Type.Optional(Type.Array(Type.Object(assignment), { minItems: 1,
+        description: 'Independent tasks to start together, one per worker. Omit top-level name, create and task when using tasks.' })),
+      backlog: Type.Optional(Type.Array(Type.String(), {
+        description: 'Extra independent briefings suitable for ANY worker in tasks. Use with tasks and wait=true. Reports follow input order.' })),
+      groupSize: Type.Optional(Type.Number({ description: 'Short backlog checks to share a worker turn and context (default 1). Named tasks always run separately.' })),
+      keepAlive: Type.Optional(Type.Boolean({ description: 'Keep worker context for follow-ups (default true). Set false to free idle processes after the last assignment. Reports remain collectable.' })),
       wait: Type.Optional(Type.Boolean({ description: 'Wait for the turn to finish (default true). Set false for background dispatch.' }))
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     async execute(_id, input, signal, onUpdate, ctx) {
-      const name = cleanName(input.name);
-      if (!name || typeof input.task !== 'string' || !input.task.trim()) {
-        return { content: [{ type: 'text', text: 'Provide a valid worker name and task text.' }], details: { workers: snapshots() }, isError: true };
-      }
-      let worker = workers.get(name);
-      if (input.create && typeof input.create === 'object' && !Array.isArray(input.create)) {
-        if (!worker && workers.size >= MAX_WORKERS) return teamFull();
-        const current = worker ?? emptyWorker(name);
-        const requested = requestedSettings(current, input.create);
-        const timeout = input.create.timeoutMs === undefined ? current.timeoutMs : normalizeTimeout(input.create.timeoutMs);
-        if (worker && (!sameSpawnConfig(worker, requested) || worker.timeoutMs !== timeout)) {
-          return { content: [{ type: 'text', text: 'Worker "' + name + '" already has different settings. Use swarm_spawn to reconfigure it.' }], details: { workers: snapshots() }, isError: true };
-        }
-        if (!worker) worker = Object.assign(current, requested, { timeoutMs: timeout });
-      }
-      if (!worker) {
-        return { content: [{ type: 'text', text: 'No worker named "' + name + '". Supply create or use swarm_spawn first. Running workers: ' + ([...workers.keys()].join(', ') || 'none') }], details: { workers: snapshots() }, isError: true };
-      }
-      const started = startTurn(worker, ctx, input.task.trim(), 'task', input.wait === false ? undefined : onUpdate, signal);
+      if (input.tasks !== undefined || input.backlog !== undefined || input.groupSize !== undefined) return runTaskBatch(input, ctx, signal, onUpdate);
+      const prepared = prepareTask(input);
+      if (prepared.error) return taskError(prepared.error);
+      const { worker, task } = prepared;
+      const name = worker.name;
+      const started = startTurn(worker, ctx, task, 'task', reportStart(input, onUpdate), signal, { release: input.keepAlive === false });
       if (!started.ok) {
         return { content: [{ type: 'text', text: started.error }], details: { workers: snapshots() }, isError: true };
       }
@@ -961,23 +1277,19 @@ export default function (pi) {
         const tail = worker.queue.length > 0 ? worker.queue[worker.queue.length - 1].promise : worker.pending?.promise;
         return tail ? tail.then(result => result.text) : worker.cancelledReport ?? workerText(worker);
       }));
-      if (!signal) {
-        const reports = await collectAll;
-        return { content: [{ type: 'text', text: reports.join('\\n\\n---\\n\\n') }], details: { workers: snapshots() } };
-      }
-      let onAbort;
-      const cancelled = new Promise(resolve => {
-        onAbort = () => resolve(null);
-        signal.addEventListener('abort', onAbort, { once: true });
+      let removeAbortListener;
+      const cancelled = signal && new Promise(resolve => {
+        removeAbortListener = watchAbort(signal, () => resolve(null));
       });
       try {
-        const reports = await Promise.race([collectAll, cancelled]);
+        const reports = await (cancelled ? Promise.race([collectAll, cancelled]) : collectAll);
         if (reports === null) {
           return { content: [{ type: 'text', text: 'Swarm collection was cancelled.' }], details: { workers: snapshots() }, isError: true };
         }
+        if (batchStatusTimer) publishStatus(true);
         return { content: [{ type: 'text', text: reports.join('\\n\\n---\\n\\n') }], details: { workers: snapshots() } };
       } finally {
-        if (onAbort) signal.removeEventListener('abort', onAbort);
+        removeAbortListener?.();
       }
     }
   });
@@ -1003,7 +1315,7 @@ export default function (pi) {
       if (typeof input.message !== 'string' || !input.message.trim()) {
         return { content: [{ type: 'text', text: 'Provide the message text.' }], details: { workers: snapshots() }, isError: true };
       }
-      const started = startTurn(worker, ctx, input.message.trim(), 'message', input.wait === false ? undefined : onUpdate, signal);
+      const started = startTurn(worker, ctx, input.message.trim(), 'message', reportStart(input, onUpdate), signal);
       if (!started.ok) {
         return { content: [{ type: 'text', text: started.error }], details: { workers: snapshots() }, isError: true };
       }
@@ -1093,7 +1405,8 @@ export default function (pi) {
   });
 
   const stopOnExit = () => {
-    for (const worker of workers.values()) killProcessTree(worker.child, true);
+    for (const worker of workers.values()) killProcessTree(worker.child);
+    flushWindowsStops(true);
   };
   process.on('exit', stopOnExit);
   pi.on('session_shutdown', () => {
@@ -1104,6 +1417,7 @@ export default function (pi) {
     // workers as running with a duration that only grows.
     const ctx = currentContext();
     for (const worker of workers.values()) stopWorker(worker, 'stopped', false);
+    flushWindowsStops();
     workers.clear();
     publishStatus(true, ctx);
   });

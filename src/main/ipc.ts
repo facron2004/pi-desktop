@@ -9,11 +9,14 @@ import {
   mintSideDraftKey
 } from '@shared/types'
 import { decodeBoundedTextBuffer } from './text-decode'
+import { contextSnapshot } from './session-context'
 import { randomUUID } from 'node:crypto'
 import { constants, existsSync, mkdirSync, type Dirent } from 'node:fs'
 import { lstat, mkdtemp, open, opendir, realpath, rename, rmdir, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type {
+  AgentMessage,
+  SessionContextSnapshot,
   SessionExportResult,
   SessionHydrationResult,
   SessionMeta,
@@ -189,6 +192,7 @@ import {
   normalizeSessionListAnswer,
   openSessionFile,
   pathsEqual,
+  readSavedContext,
   readSessionConversation,
   readToolOutputs,
   resolveSessionRoot,
@@ -2689,6 +2693,26 @@ export function registerIpc(context: IpcContext): void {
       return { cancelled: false, path: target }
     }
   )
+
+  ipcMain.handle('sessions:context', async (_event, key: string): Promise<SessionContextSnapshot> => {
+    if (typeof key !== 'string' || !key) return contextSnapshot([], 'empty')
+    if (supervisor.has(key)) {
+      const live = await supervisor.request<{ messages: AgentMessage[] }>(
+        key, 'get_messages', {}, 20_000, { sourceAction: 'inspect-context' }
+      ).catch(() => undefined)
+      if (Array.isArray(live?.messages)) return contextSnapshot(live.messages, 'live')
+      if (supervisor.has(key)) throw new Error('Could not read session context')
+    }
+    if (key.startsWith('draft:')) return contextSnapshot([], 'empty')
+    const opened = await openSessionFile(key, resolveSessionRoots(settings.get().externalChatFolder))
+    if (!opened) throw new Error('Could not read session context')
+    try {
+      const saved = await readSavedContext(opened.target, opened.handle)
+      return contextSnapshot(saved.messages, 'saved', saved.partial)
+    } finally {
+      await opened.handle.close()
+    }
+  })
 
   ipcMain.handle('sessions:hydrate', async (event, file: string, scope?: unknown): Promise<SessionHydrationResult> => {
     const empty = (): SessionHydrationResult => ({ messages: [], historyTruncated: false })

@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, GitFork, List, Search, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
@@ -21,6 +21,8 @@ import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleT
 import { useConversationValue } from '../hooks/useConversationValue'
 import { matchesAnyShortcut } from '../lib/shortcuts'
 import { SearchContext } from '../lib/search-context'
+import { CONTEXT_JUMP_EVENT, contextDestination, type ContextDestination, type ContextJumpRequest } from '../lib/context-jump'
+import { ContextReveal, useRevealDisclosure } from './conversation/ContextReveal'
 import { JUMP_MAIN_TURN_EVENT, readJumpMainTurnId } from '../lib/side-chat-context'
 import { UserMessage } from './MessageItem'
 import { BashCard } from './ToolCard'
@@ -971,6 +973,20 @@ export const Thread = memo(function Thread() {
     [jumpToTurn]
   )
 
+  const placeReadingTarget = useCallback((container: HTMLElement, destination: HTMLElement, behavior: ScrollBehavior) => {
+    const bounds = destination.getBoundingClientRect()
+    const searchHeight = container.querySelector<HTMLElement>('.thread-search')?.offsetHeight ?? 0
+    const viewportTop = container.getBoundingClientRect().top
+    const readingHeight = container.clientHeight - searchHeight
+    const centerOffset = Math.max(0, (readingHeight - bounds.height) / 2)
+    stickRef.current = false
+    setAtBottom(false)
+    container.scrollTo({
+      top: container.scrollTop + bounds.top - viewportTop - searchHeight - centerOffset,
+      behavior
+    })
+  }, [])
+
   const placeSearchHit = useCallback((target: SearchJumpTarget) => {
     const container = scrollRef.current
     const turn = container?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(target.turnId)}"]`)
@@ -985,20 +1001,10 @@ export const Thread = memo(function Thread() {
     mark?.classList.add('thread-search-current')
 
     const destination = mark ?? chunk ?? turn
-    const bounds = destination.getBoundingClientRect()
-    const searchHeight = container.querySelector<HTMLElement>('.thread-search')?.offsetHeight ?? 0
-    const viewportTop = container.getBoundingClientRect().top
-    const readingHeight = container.clientHeight - searchHeight
-    const centerOffset = Math.max(0, (readingHeight - bounds.height) / 2)
-    stickRef.current = false
-    setAtBottom(false)
-    container.scrollTo({
-      top: container.scrollTop + bounds.top - viewportTop - searchHeight - centerOffset,
-      behavior: scrollBehavior()
-    })
+    placeReadingTarget(container, destination, scrollBehavior())
     if (!mark) flashTurn(destination)
     return true
-  }, [flashTurn])
+  }, [flashTurn, placeReadingTarget])
 
   const jumpToHit = useCallback((hit: SearchHit | undefined) => {
     if (!hit) return
@@ -1134,6 +1140,46 @@ export const Thread = memo(function Thread() {
   const pendingJump = useAppStore((state) => state.pendingJump)
   const consumeJump = useAppStore((state) => state.consumeJump)
   const showToast = useAppStore((state) => state.showToast)
+
+  const [contextJump, setContextJump] = useState<(ContextDestination & { sessionKey: string }) | null>(null)
+  useEffect(() => {
+    if (!isMainSurface) return
+    const navigate = (event: Event) => {
+      const request = (event as CustomEvent<ContextJumpRequest>).detail
+      if (request?.sessionKey !== sessionKey) return
+      const target = contextDestination(turnsRef.current, request.anchor)
+      if (!target) return
+      event.preventDefault()
+      pendingTurnJumpRef.current = null
+      pendingJumpTargetRef.current = null
+      stickRef.current = false
+      const index = turnsRef.current.findIndex(turn => turn.id === target.turnId)
+      if (index < firstVisibleTurnRef.current) writeHistoryFirstVisibleTurn(sessionKey, index)
+      setContextJump({ ...target, sessionKey })
+    }
+    window.addEventListener(CONTEXT_JUMP_EVENT, navigate)
+    return () => window.removeEventListener(CONTEXT_JUMP_EVENT, navigate)
+  }, [isMainSurface, sessionKey])
+
+  // The turn, its process group and its result are now mounted. Clear the
+  // request immediately so the reader can collapse any of them again.
+  useLayoutEffect(() => {
+    if (!contextJump) return
+    setContextJump(null)
+    if (contextJump.sessionKey !== sessionKey) return
+    const container = scrollRef.current
+    const { turnId, kind, key } = contextJump
+    const attribute = kind === 'tool' || kind === 'bash' ? 'data-tool-id' : 'data-search-chunk'
+    const node = container?.querySelector<HTMLElement>(
+      `[data-turn="${CSS.escape(turnId)}"] [${attribute}="${CSS.escape(key)}"]`
+    )
+    if (!node || !container) {
+      showToast('This message is unavailable in the current conversation.')
+      return
+    }
+    placeReadingTarget(container, node, 'instant')
+    flashTurn(node)
+  }, [contextJump, sessionKey, flashTurn, placeReadingTarget, showToast])
 
   useLayoutEffect(() => () => {
     activeSearchMarkRef.current?.classList.remove('thread-search-current')
@@ -1448,6 +1494,7 @@ export const Thread = memo(function Thread() {
             const isLastTurn = turnIndex === turns.length - 1
             return (
               <ErrorBoundary key={`${clientKey}:${turn.id}`} scope="turn">
+                <ContextReveal.Provider value={contextJump?.sessionKey === sessionKey && contextJump.turnId === turn.id ? contextJump : null}>
                 <ThreadTurnView
                   turn={turn}
                   searchMatch={Boolean(foldQuery) && matchesTurn(turn, workspacePath, foldQuery)}
@@ -1500,6 +1547,7 @@ export const Thread = memo(function Thread() {
                     ) : undefined
                   }
                 />
+                </ContextReveal.Provider>
               </ErrorBoundary>
             )
           })}
@@ -1775,7 +1823,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
   const hasThinking = turn.assistants.some((assistant) =>
     assistant.blocks.some((block) => block.type === 'thinking' && !block.redacted && block.text.trim())
   )
-  const processOpen = searchMatch || (manualProcessOpen ?? !autoFoldProcess)
+  const jump = useContext(ContextReveal)
+  const reveal = jump?.kind === 'tool' || jump?.commentary === true
+  useRevealDisclosure(reveal, setManualProcessOpen, threadKey, processId, 'process')
+  const processOpen = reveal || searchMatch || (manualProcessOpen ?? !autoFoldProcess)
   const toggleProcess = () => {
     const next = !processOpen
     setManualProcessOpen(next)

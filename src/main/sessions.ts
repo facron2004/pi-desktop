@@ -1,4 +1,5 @@
 import { unknownCacheInput } from '../shared/cache-usage'
+import { savedContextMessages } from './session-context'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
@@ -2372,6 +2373,20 @@ function activeBranchWithDiagnostics(
     skippedCorruptLines,
     allowUnambiguousRecovery
   })
+}
+
+/** The transcript cache deliberately includes pre-compaction history. Read
+ * the active branch itself for the context inspector, on the verified handle. */
+export async function readSavedContext(file: string, handle: FileHandle) {
+  const { size } = await handle.stat()
+  const start = Math.max(0, size - MAX_SESSION_BYTES)
+  const lines: string[] = []
+  for await (const line of readJsonlLines(file, MAX_SESSION_BYTES, start, start > 0, handle)) {
+    lines.push(line)
+    if (lines.length % 256 === 0) await yieldToEventLoop()
+  }
+  const { branch, historyTruncated } = activeBranchWithDiagnostics(lines, undefined, false)
+  return { messages: savedContextMessages(branch), partial: start > 0 || historyTruncated }
 }
 
 function activeBranch(lines: string[], leafId?: string): TreeEntry[] {

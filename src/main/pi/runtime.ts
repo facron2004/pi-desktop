@@ -31,7 +31,7 @@ import { ensurePatientRetrySettingsAsync } from './retry-policy'
 import { sideChatExtension } from './side-chat'
 import { taskModesExtension } from './task-modes'
 import { subagentExtension } from './subagent'
-import { swarmExtension } from './swarm'
+import { swarmExtension, swarmWorkerContextExtension } from './swarm'
 import type { AgentPreset } from './agents'
 import { computerUseExtension } from './computer-use'
 import { browserUseExtension } from './browser-use'
@@ -326,6 +326,7 @@ export class PiRuntime extends EventEmitter {
             [
               swarmFile,
               swarmExtension({
+                workerContextPath: expectedStaticFiles.swarmWorker,
                 permissionExtensionPath: subagentPermissionFile,
                 permissionTitle,
                 trustProject,
@@ -969,6 +970,7 @@ const LEGACY_RUNTIME_FILES = [
 let legacyRuntimeFilesCleaned = false
 
 interface StaticExtensionSources {
+  swarmWorker: string
   provider: string
   computer: string
   browser: string
@@ -979,6 +981,7 @@ interface StaticExtensionSources {
 }
 
 interface StaticExtensionFilePaths {
+  swarmWorker: string
   dir: string
   provider: string
   computer: string
@@ -1000,6 +1003,7 @@ let staticExtensionSources: StaticExtensionSources | undefined
 function getStaticExtensionSources(): StaticExtensionSources {
   if (!staticExtensionSources) {
     staticExtensionSources = {
+      swarmWorker: swarmWorkerContextExtension(),
       provider: providerControlsExtension(),
       computer: computerUseExtension(),
       browser: browserUseExtension(),
@@ -1016,6 +1020,7 @@ function staticExtensionPaths(userData: string): StaticExtensionFilePaths {
   const dir = path.join(userData, PROCESS_STATIC_DIR_NAME)
   return {
     dir,
+    swarmWorker: path.join(dir, 'pi-desktop-swarm-worker.mjs'),
     provider: path.join(dir, 'pi-desktop-providers.mjs'),
     computer: path.join(dir, 'pi-desktop-computer.mjs'),
     browser: path.join(dir, 'pi-desktop-browser.mjs'),
@@ -1028,6 +1033,7 @@ function staticExtensionPaths(userData: string): StaticExtensionFilePaths {
 
 function allStaticExtensionFilesExist(paths: StaticExtensionFilePaths): boolean {
   return (
+    existsSync(paths.swarmWorker) &&
     existsSync(paths.provider) &&
     existsSync(paths.computer) &&
     existsSync(paths.browser) &&
@@ -1066,6 +1072,7 @@ export async function ensureStaticExtensionFiles(userData: string): Promise<Stat
     await mkdir(dir, { recursive: true })
     staticExtensionDirs.add(dir)
     await Promise.all([
+      writeFileAtomic(paths.swarmWorker, sources.swarmWorker),
       writeFileAtomic(paths.provider, sources.provider),
       writeFileAtomic(paths.computer, sources.computer),
       writeFileAtomic(paths.browser, sources.browser),

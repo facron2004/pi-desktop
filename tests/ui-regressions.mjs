@@ -3404,7 +3404,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const startTools = [...document.querySelectorAll('.tool-start .tool-menu__card')]
     .map((node) => node.dataset.tool)
   check(
-    ['side-chat', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'images']
+    ['side-chat', 'context', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'images']
       .every((tool) => startTools.includes(tool)),
     'The start page does not list every page'
   )

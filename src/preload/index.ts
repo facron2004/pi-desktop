@@ -21,6 +21,7 @@ import type {
 import type {
   AggregatedUsageStats,
   SessionExportResult,
+  SessionContextSnapshot,
   SessionHydrationResult,
   SettingsPatchBaseline,
   AppEditCommand,
@@ -279,6 +280,8 @@ const bridge: PiDesktopBridge = {
     remove: (file: string): Promise<boolean> => ipcRenderer.invoke('sessions:remove', file),
     hydrate: (file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult> =>
       ipcRenderer.invoke('sessions:hydrate', file, scope),
+    context: (sessionKey: string): Promise<SessionContextSnapshot> =>
+      ipcRenderer.invoke('sessions:context', sessionKey),
     toolOutputs: (
       file: string,
       toolCallIds: string[]

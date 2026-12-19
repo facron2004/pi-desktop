@@ -254,7 +254,7 @@ export { StreamingText as AssistantText } from './conversation/StreamingText'
  * Some models answer with an image instead of text. It arrives as base64 in
  * the message, so it can be shown and written to disk without a round trip.
  */
-export const AssistantImage = memo(function AssistantImage({ data, mimeType }: { data: string; mimeType: string }) {
+export const AssistantImage = memo(function AssistantImage({ data, mimeType, blockKey }: { data: string; mimeType: string; blockKey?: string }) {
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
   const t = useT()
@@ -275,7 +275,7 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType }: {
   }
 
   return (
-    <figure className="assistant__image">
+    <figure className="assistant__image" data-search-chunk={blockKey}>
       <ImageButton
         src={`data:${mimeType};base64,${data}`}
         alt={t('The picture the model produced')}

@@ -65,6 +65,7 @@ const suites = [
   'session-timing-shared.test.ts',
   'generation-timing.test.ts',
   'context-reading.test.ts',
+  'session-context.test.ts',
   'context-composition.test.ts',
   'git-status.test.ts',
   'turn-undo.test.ts',

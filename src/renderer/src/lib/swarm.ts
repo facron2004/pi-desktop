@@ -32,9 +32,14 @@ export interface SwarmAssignment {
 /** Every swarm_task / swarm_message in invocation order, newest first. */
 export function swarmAssignments(items: readonly ThreadItem[]): SwarmAssignment[] {
   const assignments: SwarmAssignment[] = []
-  for (const item of items) {
+  // Newest call first. The workers in one call retain their submission order.
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
     if (item.kind !== 'tool' || (item.toolName !== 'swarm_task' && item.toolName !== 'swarm_message')) continue
-    for (const task of subagentCallOf(item).tasks) {
+    const tasks = subagentCallOf(item).tasks
+    // A worker can claim more work later in the same call.
+    const display = Array.isArray(item.args.backlog) ? [...tasks].reverse() : tasks
+    for (const task of display) {
       assignments.push({
         id: task.id,
         worker: (task.label ?? '').trim(),
@@ -47,7 +52,7 @@ export function swarmAssignments(items: readonly ThreadItem[]): SwarmAssignment[
       })
     }
   }
-  return assignments.reverse()
+  return assignments
 }
 
 export function assignmentsByWorker(assignments: readonly SwarmAssignment[]): Map<string, SwarmAssignment[]> {

@@ -13,6 +13,7 @@ import {
   GitCompare,
   Globe,
   Images,
+  Layers,
   List,
   Maximize2,
   MessagesSquare,
@@ -37,7 +38,7 @@ import { Popover } from './Popover'
  * The pages follow MCode's workspace panel: the header is a strip of
  * fixed-width page tabs, and `+` creates a new "start from here" tab.
  */
-export type ToolPanelView = 'side-chat' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'commands' | 'start'
+export type ToolPanelView = 'side-chat' | 'context' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'commands' | 'start'
 
 interface ToolTab {
   id: string
@@ -57,6 +58,12 @@ const TABS: {
     description: 'Ask, break down tasks, or review changes alongside this conversation',
     icon: MessagesSquare,
     shortcut: 'Ctrl+Shift+L'
+  },
+  {
+    view: 'context',
+    label: 'Session context',
+    description: 'Inspect the prompt, tools and messages in this conversation',
+    icon: Layers
   },
   { view: 'files', label: 'Files', description: 'Browse the project files', icon: Files },
   { view: 'browser', label: 'Browser', description: 'Browse a page without leaving the app', icon: Globe },

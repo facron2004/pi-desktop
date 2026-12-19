@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { ContextReveal, useRevealDisclosure } from './conversation/ContextReveal'
 import {
   Ban,
   ChevronRight,
@@ -73,7 +74,10 @@ export const ToolCard = memo(function ToolCard({
   }
   // A link stays one line until it is opened. A card still opens itself on
   // failure, because there the failure is the whole of what the row is for.
-  const open = expanded ?? manualOpen ?? (presentation !== 'link' && item.status === 'error')
+  const jump = useContext(ContextReveal)
+  const reveal = jump?.kind === 'tool' && jump.key === item.id
+  useRevealDisclosure(reveal, setManualOpen, threadKey, item.id, 'tool')
+  const open = reveal || (expanded ?? manualOpen ?? (presentation !== 'link' && item.status === 'error'))
   const toggleOpen = () => {
     if (onExpandedChange) {
       onExpandedChange(!open)

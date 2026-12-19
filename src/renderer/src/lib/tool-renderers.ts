@@ -200,7 +200,9 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
       if (tool.toolName.startsWith('swarm_')) {
         // One card per swarm action. The worker name is the object; a task call
         // adds the first line of its briefing so two dispatches read apart.
-        const name = str(args.name)
+        const name = tool.toolName === 'swarm_task' && Array.isArray(args.tasks)
+          ? args.tasks.map(entry => str(entry?.name)).filter(Boolean).join(', ')
+          : str(args.name)
         label = tool.toolName === 'swarm_spawn' ? 'Spawn worker'
           : tool.toolName === 'swarm_task' ? 'Assign worker'
             : tool.toolName === 'swarm_message' ? 'Message worker'

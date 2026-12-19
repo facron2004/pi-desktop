@@ -8,6 +8,7 @@ import {
   type SideChatTurnMetaPayload,
   type Usage
 } from '@shared/types'
+import { isSteeringPrompt } from '@shared/context-turns'
 import { goalResumeTime, normalizePiEvent, type StreamContext, type StreamEvent, type StreamEventStatus } from './stream-events'
 import { countLines, lineCountAfterAppend } from './log-output'
 
@@ -800,12 +801,8 @@ export function itemsFromMessages(
           Array.isArray(message.sideRefs) && message.sideRefs.length > 0 ? message.sideRefs : undefined
         // A prompt recorded right after a tool result was delivered to the agent
         // while it was working: that is what a steering message looks like on
-        // disk. A run that ended on a tool result (Goal Mode's finish, a
-        // rejected plan, a stop) makes its next prompt look the same, so the
-        // extension writes a run-start marker at `agent_start` — it sits
-        // between those records and keeps that prompt a turn of its own. An
-        // older session without the marker keeps the old reading.
-        const steering = messages[index - 1]?.role === 'toolResult'
+        // disk. An idle prompt always follows an assistant message instead.
+        const steering = isSteeringPrompt(messages, index)
         items.push({
           id: itemId('user', message.timestamp ?? index),
           kind: 'user',

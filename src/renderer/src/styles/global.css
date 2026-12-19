@@ -1822,6 +1822,21 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 /* The heading owns the row above the bar. `.ctx__headline` carries the
    percentage on the left and the token reading on the right. */
+.ctx__details {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-height: 30px;
+  color: var(--accent);
+  font-size: var(--text-xs);
+  border-radius: var(--r-sm);
+}
+
+.ctx__details:hover {
+  background: var(--bg-hover);
+}
+
 .ctx__head {
   display: flex;
   align-items: center;
@@ -1843,6 +1858,9 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .ctx__title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
   min-width: 0;
   color: var(--text-muted);
   white-space: nowrap;
@@ -1941,6 +1959,12 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   margin-left: auto;
   color: var(--text);
   font-variant-numeric: tabular-nums;
+}
+
+/* The popover is narrow enough that a fourth column would squeeze the names;
+   the detail page prints the share beside each row. */
+.ctx__breakdown-share {
+  display: none;
 }
 
 /* Shared with the turn usage popover in Thread.tsx. */
