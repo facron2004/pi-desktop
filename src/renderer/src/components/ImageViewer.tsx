@@ -78,6 +78,8 @@ export function ImageViewer({
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null)
   const [loadingImage, setLoadingImage] = useState(false)
   const [error, setError] = useState(false)
+  const [scanError, setScanError] = useState(false)
+  const [scanToken, setScanToken] = useState(0)
   const [reloadToken, setReloadToken] = useState(0)
   const [limit, setLimit] = useState(60)
   const [savedCopy, setSavedCopy] = useState(false)
@@ -112,6 +114,7 @@ export function ImageViewer({
     let cancelled = false
     setImages(undefined)
     setScanTruncated(false)
+    setScanError(false)
     setActive(null)
     setSource(null)
     setNatural(null)
@@ -134,18 +137,20 @@ export function ImageViewer({
           }))
         setImages(list)
         setScanTruncated(result.truncated)
+        setScanError(false)
         setActive((current) => current ?? list[0]?.path ?? null)
       })
       .catch(() => {
         if (!cancelled) {
           setImages([])
           setScanTruncated(false)
+          setScanError(true)
         }
       })
     return () => {
       cancelled = true
     }
-  }, [workspace?.path])
+  }, [workspace?.path, scanToken])
 
   // A deliverable link asks for one picture by path. This runs after the scan
   // effect above has cleared `active`, so the requested picture survives the
@@ -447,8 +452,8 @@ export function ImageViewer({
             }}
           />
         ) : error ? (
-          <div className="image-viewer__empty">
-            <ImageOff size={20} />
+          <div className="image-viewer__empty" role="alert">
+            <ImageOff size={20} aria-hidden="true" />
             <span>{t('This picture could not be read')}</span>
             <button
               type="button"
@@ -460,13 +465,25 @@ export function ImageViewer({
           </div>
         ) : loadingImage ? (
           <div className="image-viewer__empty" role="status">
-            <span className="spinner" />
+            <span className="spinner" aria-hidden="true" />
             <span>{t('Loading…')}</span>
           </div>
         ) : images === undefined ? (
-          <div className="image-viewer__empty">
-            <span className="spinner" />
+          <div className="image-viewer__empty" role="status">
+            <span className="spinner" aria-hidden="true" />
             <span>{t('Reading the pictures…')}</span>
+          </div>
+        ) : scanError ? (
+          <div className="image-viewer__empty" role="alert">
+            <ImageOff size={20} aria-hidden="true" />
+            <span>{t('That did not work. Try again.')}</span>
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => setScanToken((token) => token + 1)}
+            >
+              {t('Retry')}
+            </button>
           </div>
         ) : images.length === 0 ? (
           <div className="image-viewer__empty">
@@ -554,8 +571,8 @@ export function ImageViewer({
               className="icon-btn"
               onClick={() => openPicture(activeMeta.path)}
               disabled={isSvg}
-              aria-label={t('Open the picture')}
-              title={t('Open the picture')}
+              aria-label={isSvg ? `${t('Open the picture')} · SVG (${t('Unavailable')})` : t('Open the picture')}
+              title={isSvg ? `${t('Open the picture')} · SVG (${t('Unavailable')})` : t('Open the picture')}
             >
               <ExternalLink size={13} />
             </button>
@@ -577,62 +594,66 @@ export function ImageViewer({
       ) : null}
 
       {images && images.length > 0 ? (
-        <div
-          className="image-viewer__strip"
-          role="listbox"
-          aria-label={t('Pictures in this project')}
-          onKeyDown={(event) => {
-            // A listbox is one keyboard stop with arrow navigation: moving the
-            // selection moves the preview and leaves the single Tab stop on
-            // the active picture instead of on every thumbnail.
-            if (event.altKey || event.ctrlKey || event.metaKey) return
-            const keys = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End']
-            if (!keys.includes(event.key)) return
-            const target = event.target
-            if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'option') return
-            const options = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')]
-            const index = options.indexOf(target)
-            if (index < 0) return
-            event.preventDefault()
-            const next =
-              event.key === 'Home'
-                ? 0
-                : event.key === 'End'
-                  ? options.length - 1
-                  : event.key === 'ArrowRight' || event.key === 'ArrowDown'
-                    ? Math.min(options.length - 1, index + 1)
-                    : Math.max(0, index - 1)
-            const option = options[next]
-            const path = option.dataset.imagePath
-            if (path) setActive(path)
-            option.focus()
-          }}
-        >
-          {visible.map((image) => (
-            <button
-              key={image.path}
-              type="button"
-              role="option"
-              aria-selected={image.path === active}
-              className="image-viewer__thumb"
-              data-active={image.path === active}
-              data-image-path={image.path}
-              tabIndex={image.path === tabbable ? 0 : -1}
-              title={relativePath(workspace?.path ?? '', image.path)}
-              onClick={() => setActive(image.path)}
-            >
-              <Thumb
-                path={image.path}
-                active={image.path === active}
-                activeData={image.path === active ? activeSource : null}
-              />
-              <span className="image-viewer__thumb-name">{image.name}</span>
-            </button>
-          ))}
+        <div className="image-viewer__strip-row">
+          <div
+            className="image-viewer__strip"
+            role="listbox"
+            aria-label={t('Pictures in this project')}
+            onKeyDown={(event) => {
+              // A listbox is one keyboard stop with arrow navigation: moving the
+              // selection moves the preview and leaves the single Tab stop on
+              // the active picture instead of on every thumbnail.
+              if (event.altKey || event.ctrlKey || event.metaKey) return
+              const keys = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End']
+              if (!keys.includes(event.key)) return
+              const target = event.target
+              if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'option') return
+              const options = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')]
+              const index = options.indexOf(target)
+              if (index < 0) return
+              event.preventDefault()
+              const next =
+                event.key === 'Home'
+                  ? 0
+                  : event.key === 'End'
+                    ? options.length - 1
+                    : event.key === 'ArrowRight' || event.key === 'ArrowDown'
+                      ? Math.min(options.length - 1, index + 1)
+                      : Math.max(0, index - 1)
+              const option = options[next]
+              const path = option.dataset.imagePath
+              if (path) setActive(path)
+              option.focus()
+            }}
+          >
+            {visible.map((image) => (
+              <button
+                key={image.path}
+                type="button"
+                role="option"
+                aria-selected={image.path === active}
+                className="image-viewer__thumb"
+                data-active={image.path === active}
+                data-image-path={image.path}
+                tabIndex={image.path === tabbable ? 0 : -1}
+                title={relativePath(workspace?.path ?? '', image.path)}
+                onClick={() => setActive(image.path)}
+              >
+                <Thumb
+                  path={image.path}
+                  active={image.path === active}
+                  activeData={image.path === active ? activeSource : null}
+                />
+                <span className="image-viewer__thumb-name">{image.name}</span>
+              </button>
+            ))}
+          </div>
           {images.length > visible.length ? (
             <button
               type="button"
               className="image-viewer__more"
+              title={t('Load more')}
+              aria-label={`${t('Load more')} (+${images.length - visible.length})`}
               onClick={() => setLimit((value) => value + 60)}
             >
               +{images.length - visible.length}

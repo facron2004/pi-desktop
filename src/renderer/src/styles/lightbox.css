@@ -67,10 +67,11 @@ animation: lightbox-fade var(--dur-fast) var(--ease);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-5);
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-5);
   min-height: 26px;
   color: var(--lightbox-fg);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 .lightbox__meta {
@@ -84,8 +85,11 @@ animation: lightbox-fade var(--dur-fast) var(--ease);
 .lightbox__actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--sp-2);
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  margin-left: auto;
 }
 
 .lightbox__btn {
@@ -98,6 +102,7 @@ animation: lightbox-fade var(--dur-fast) var(--ease);
   border-radius: var(--r-sm);
   color: var(--lightbox-fg-strong);
   background: var(--lightbox-control-line);
+  white-space: nowrap;
   -webkit-app-region: no-drag;
 transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }

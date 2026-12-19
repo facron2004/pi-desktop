@@ -1,4 +1,4 @@
-import { memo, useId, useMemo } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Turn } from '../lib/turns'
 import type { UserItem } from '../lib/thread'
 import { useT } from '../lib/i18n'
@@ -6,6 +6,7 @@ import '../styles/session-rail.css'
 
 const MAX_SESSION_RAIL_PREVIEW_CHARS = 240
 const MAX_SESSION_RAIL_PREVIEW_BLOCKS = 128
+const SESSION_RAIL_MARKER_HEIGHT = 24
 
 interface SessionRailProps {
   turns: (Turn & { user: UserItem })[]
@@ -72,6 +73,7 @@ interface MarkerProps {
   active: boolean
   /** The rail is one keyboard stop: only the reader's current tick takes it. */
   tabStop: boolean
+  fixedPopup: boolean
   onSelect: (turnId: string) => void
 }
 
@@ -87,6 +89,7 @@ const SessionRailMarker = memo(function SessionRailMarker({
   index,
   active,
   tabStop,
+  fixedPopup,
   onSelect
 }: MarkerProps) {
   const t = useT()
@@ -99,6 +102,18 @@ const SessionRailMarker = memo(function SessionRailMarker({
   )
   const response = responsePreview(turn)
   const tooltipId = useId()
+  const [popupCoords, setPopupCoords] = useState<{ left: number; top: number } | null>(null)
+  const placePopup = useCallback(
+    (element: HTMLElement) => {
+      if (!fixedPopup) return
+      const rect = element.getBoundingClientRect()
+      setPopupCoords({
+        left: Math.round(rect.right + 8),
+        top: Math.round(Math.min(window.innerHeight - 24, Math.max(24, rect.top + rect.height / 2)))
+      })
+    },
+    [fixedPopup]
+  )
 
   return (
     <button
@@ -110,6 +125,8 @@ const SessionRailMarker = memo(function SessionRailMarker({
       aria-label={`${index + 1}: ${prompt}`}
       aria-current={active ? 'location' : undefined}
       aria-describedby={tooltipId}
+      onMouseEnter={(event) => placePopup(event.currentTarget)}
+      onFocus={(event) => placePopup(event.currentTarget)}
       onClick={() => onSelect(turn.id)}
     >
       <span
@@ -117,7 +134,16 @@ const SessionRailMarker = memo(function SessionRailMarker({
         style={{ animationDelay: `${(index % 8) * 75}ms` }}
         aria-hidden="true"
       />
-      <span className="session-rail__popup" id={tooltipId} role="tooltip">
+      <span
+        className="session-rail__popup"
+        id={tooltipId}
+        role="tooltip"
+        style={
+          fixedPopup && popupCoords
+            ? { position: 'fixed', left: `${popupCoords.left}px`, top: `${popupCoords.top}px` }
+            : undefined
+        }
+      >
         <span className="session-rail__prompt">{prompt}</span>
         {response ? <span className="session-rail__response">{response}</span> : null}
       </span>
@@ -128,13 +154,15 @@ const SessionRailMarker = memo(function SessionRailMarker({
 type SessionRailHistoryProps = Pick<SessionRailProps, 'turns' | 'activeTurnId' | 'onSelect'> & {
   /** Index of the tick that owns the rail's single Tab stop. */
   stopIndex: number
+  fixedPopup: boolean
 }
 
 const SessionRailHistory = memo(function SessionRailHistory({
   turns,
   activeTurnId,
   onSelect,
-  stopIndex
+  stopIndex,
+  fixedPopup
 }: SessionRailHistoryProps) {
   return <>
     {turns.slice(0, -1).map((turn, index) => (
@@ -144,6 +172,7 @@ const SessionRailHistory = memo(function SessionRailHistory({
         index={index}
         active={turn.id === activeTurnId}
         tabStop={index === stopIndex}
+        fixedPopup={fixedPopup}
         onSelect={onSelect}
       />
     ))}
@@ -152,20 +181,59 @@ const SessionRailHistory = memo(function SessionRailHistory({
   previous.turns === next.turns &&
   previous.activeTurnId === next.activeTurnId &&
   previous.stopIndex === next.stopIndex &&
+  previous.fixedPopup === next.fixedPopup &&
   previous.onSelect === next.onSelect
 )
+
+function scrollTrackToMarker(track: HTMLElement | null, marker: HTMLElement | null) {
+  if (!track || !marker) return
+  const top = marker.offsetTop
+  const bottom = top + marker.offsetHeight
+  if (top < track.scrollTop) {
+    track.scrollTop = top
+  } else if (bottom > track.scrollTop + track.clientHeight) {
+    track.scrollTop = bottom - track.clientHeight
+  }
+}
 
 export const SessionRail = memo(
   function SessionRail({ turns, activeTurn, activeTurnId, onSelect }: SessionRailProps) {
     const t = useT()
-    const railHeight = Math.min(96, turns.length * 12 + (turns.length - 1) * 2 + 8)
+    const railRef = useRef<HTMLElement>(null)
+    const trackRef = useRef<HTMLDivElement>(null)
+    const [overflowing, setOverflowing] = useState(false)
+    const railHeight = turns.length * SESSION_RAIL_MARKER_HEIGHT
     // One Tab stop for the whole rail: the reader's current turn, or the first
     // tick when nothing is marked. Arrows move it with the keyboard.
     const stopIndex = Math.max(0, turns.findIndex((turn) => turn.id === activeTurnId))
 
+    useLayoutEffect(() => {
+      const rail = railRef.current
+      const track = trackRef.current
+      if (!rail || !track) return
+      const update = () => {
+        setOverflowing(track.scrollHeight > rail.clientHeight + 1)
+      }
+      update()
+      if (typeof ResizeObserver === 'undefined') return
+      const observer = new ResizeObserver(update)
+      observer.observe(rail)
+      observer.observe(track)
+      return () => observer.disconnect()
+    }, [turns.length])
+
+    useEffect(() => {
+      if (!overflowing) return
+      const track = trackRef.current
+      const activeMarker = track?.querySelector<HTMLElement>('[data-active="true"]') ?? null
+      scrollTrackToMarker(track, activeMarker)
+    }, [overflowing, activeTurnId, turns.length])
+
     return (
       <aside
+        ref={railRef}
         className="session-rail"
+        data-overflowing={overflowing || undefined}
         aria-label={t('Turns')}
         style={{ height: `min(${railHeight}px, 50%)` }}
         onKeyDown={(event) => {
@@ -184,7 +252,8 @@ export const SessionRail = memo(
             if (!next || next === target) return
             target.tabIndex = -1
             next.tabIndex = 0
-            next.focus()
+            if (overflowing) scrollTrackToMarker(trackRef.current, next)
+            next.focus({ preventScroll: true })
           }
           if (event.key === 'Home') {
             move(markers[0])
@@ -197,18 +266,20 @@ export const SessionRail = memo(
           }
         }}
       >
-        <div className="session-rail__track">
+        <div ref={trackRef} className="session-rail__track">
           <SessionRailHistory
             turns={turns}
             activeTurnId={activeTurnId}
             onSelect={onSelect}
             stopIndex={stopIndex}
+            fixedPopup={overflowing}
           />
           <SessionRailMarker
             turn={activeTurn}
             index={turns.length - 1}
             active={activeTurn.id === activeTurnId}
             tabStop={stopIndex === turns.length - 1}
+            fixedPopup={overflowing}
             onSelect={onSelect}
           />
         </div>

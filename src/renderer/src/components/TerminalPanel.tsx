@@ -158,19 +158,29 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
   }, [])
 
   // A context menu owns the keyboard while it is up: Escape hands the keyboard
-  // back to the shell, and a click anywhere else just closes it.
+  // back to the shell, and Tab, outside focus, or a click elsewhere closes it.
   useEffect(() => {
     if (!menu) return
     const onPointerDown = (event: PointerEvent) => {
       if (menuRef.current?.contains(event.target as Node)) return
       closeMenu(false)
     }
+    const onFocusIn = (event: FocusEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return
+      closeMenu(false)
+    }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        closeMenu(true)
+        return
+      }
       if (event.key !== 'Escape') return
       event.preventDefault()
       closeMenu(true)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('focusin', onFocusIn, true)
     document.addEventListener('keydown', onKeyDown)
     const frame = requestAnimationFrame(() => {
       menuRef.current?.querySelector<HTMLElement>('.terminal__menu-item:not([disabled])')?.focus()
@@ -178,6 +188,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     return () => {
       cancelAnimationFrame(frame)
       document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('focusin', onFocusIn, true)
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [menu, closeMenu])
@@ -974,6 +985,7 @@ export function TerminalPanel({
   const actions = (
     <div className="terminal__actions">
       <button
+        type="button"
         className="icon-btn"
         title={t('Copy the output')}
         aria-label={t('Copy the output')}
@@ -982,6 +994,7 @@ export function TerminalPanel({
         <Copy size={13} />
       </button>
       <button
+        type="button"
         className="icon-btn"
         title={t('Clear')}
         aria-label={t('Clear')}
@@ -990,6 +1003,7 @@ export function TerminalPanel({
         <Eraser size={13} />
       </button>
       <button
+        type="button"
         className="icon-btn"
         title={t('Restart the terminal')}
         aria-label={t('Restart the terminal')}
@@ -998,7 +1012,7 @@ export function TerminalPanel({
         <RotateCcw size={13} />
       </button>
       {embedded ? null : (
-        <button className="icon-btn" title={t('Close')} aria-label={t('Close')} onClick={onClose}>
+        <button type="button" className="icon-btn" title={t('Close')} aria-label={t('Close')} onClick={onClose}>
           <X size={14} />
         </button>
       )}

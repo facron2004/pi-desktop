@@ -103,6 +103,7 @@ function Lightbox({
   const t = useT()
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   const [loadError, setLoadError] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const savedTimerRef = useRef<number | null>(null)
@@ -114,6 +115,7 @@ function Lightbox({
   useEffect(() => {
     setLoadError(false)
     setSize(null)
+    setRetryCount(0)
   }, [src])
 
   useEffect(() => {
@@ -239,9 +241,21 @@ function Lightbox({
             <div className="lightbox__error" role="alert">
               <AlertTriangle size={20} aria-hidden="true" />
               <span>{t('This image could not be loaded.')}</span>
+              <button
+                type="button"
+                className="lightbox__btn"
+                onClick={() => {
+                  setLoadError(false)
+                  setSize(null)
+                  setRetryCount((count) => count + 1)
+                }}
+              >
+                {t('Retry')}
+              </button>
             </div>
           ) : (
             <img
+              key={`${src}:${retryCount}`}
               src={src}
               alt={alt ?? ''}
               draggable={false}

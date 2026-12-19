@@ -367,6 +367,7 @@ interface DiagramToolbarProps {
   copied: boolean
   onToggleSource: () => void
   onToggleFullscreen: () => void
+  onCloseFullscreen?: () => void
   onCopy: () => void
   onDownload: () => void
 }
@@ -382,20 +383,59 @@ function DiagramToolbar({
   copied,
   onToggleSource,
   onToggleFullscreen,
+  onCloseFullscreen,
   onCopy,
   onDownload
 }: DiagramToolbarProps) {
   const t = useT()
+  const [focusedIndex, setFocusedIndex] = useState(0)
+  const disabledFlags = [
+    !canZoom || !zoom.canZoomOut,
+    !canZoom || !zoom.canZoomIn,
+    !canZoom,
+    !canExport && !fullscreen,
+    false,
+    false,
+    !canExport
+  ]
+  const tabStopIndex = !disabledFlags[focusedIndex]
+    ? focusedIndex
+    : Math.max(0, disabledFlags.findIndex((disabled) => !disabled))
+
+  const handleToolbarKeyDown = (event: ReactKeyboardEvent<HTMLSpanElement>) => {
+    if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+    )
+    if (buttons.length === 0) return
+    event.preventDefault()
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    let nextButton: HTMLButtonElement | undefined
+    if (event.key === 'Home') nextButton = buttons[0]
+    else if (event.key === 'End') nextButton = buttons[buttons.length - 1]
+    else if (event.key === 'ArrowRight') nextButton = buttons[(index + 1) % buttons.length]
+    else nextButton = buttons[(index - 1 + buttons.length) % buttons.length]
+    nextButton?.focus()
+  }
+
   return (
     <div className="mermaid-diagram__bar" data-busy={busy ? 'true' : undefined}>
       <span className="mermaid-diagram__label" title={label}>
         {busy ? <Loader2 size={11} className="spin" aria-hidden="true" /> : null}
         <span className="mermaid-diagram__type">{label}</span>
       </span>
-      <span className="mermaid-diagram__tools" role="toolbar" aria-label={label}>
+      <span
+        className="mermaid-diagram__tools"
+        role="toolbar"
+        aria-label={label}
+        onKeyDown={handleToolbarKeyDown}
+      >
         <button
           type="button"
           className="mermaid-diagram__tool"
+          tabIndex={tabStopIndex === 0 ? 0 : -1}
+          onFocus={() => setFocusedIndex(0)}
           onClick={zoom.zoomOut}
           disabled={!canZoom || !zoom.canZoomOut}
           title={t('Zoom out')}
@@ -409,6 +449,8 @@ function DiagramToolbar({
         <button
           type="button"
           className="mermaid-diagram__tool"
+          tabIndex={tabStopIndex === 1 ? 0 : -1}
+          onFocus={() => setFocusedIndex(1)}
           onClick={zoom.zoomIn}
           disabled={!canZoom || !zoom.canZoomIn}
           title={t('Zoom in')}
@@ -419,6 +461,8 @@ function DiagramToolbar({
         <button
           type="button"
           className="mermaid-diagram__tool"
+          tabIndex={tabStopIndex === 2 ? 0 : -1}
+          onFocus={() => setFocusedIndex(2)}
           onClick={zoom.fit}
           disabled={!canZoom}
           title={t('Fit diagram to width')}
@@ -429,6 +473,8 @@ function DiagramToolbar({
         <button
           type="button"
           className="mermaid-diagram__tool"
+          tabIndex={tabStopIndex === 3 ? 0 : -1}
+          onFocus={() => setFocusedIndex(3)}
           onClick={onToggleFullscreen}
           disabled={!canExport && !fullscreen}
           title={fullscreen ? t('Exit fullscreen') : t('Enter fullscreen')}
@@ -439,6 +485,8 @@ function DiagramToolbar({
         <button
           type="button"
           className="mermaid-diagram__tool"
+          tabIndex={tabStopIndex === 4 ? 0 : -1}
+          onFocus={() => setFocusedIndex(4)}
           data-active={showSource ? 'true' : undefined}
           onClick={onToggleSource}
           title={showSource ? t('Hide diagram source') : t('Show diagram source')}
@@ -450,6 +498,8 @@ function DiagramToolbar({
         <button
           type="button"
           className="mermaid-diagram__tool"
+          tabIndex={tabStopIndex === 5 ? 0 : -1}
+          onFocus={() => setFocusedIndex(5)}
           onClick={onCopy}
           title={copied ? t('Copied') : t('Copy diagram source')}
           aria-label={copied ? t('Copied') : t('Copy diagram source')}
@@ -459,6 +509,8 @@ function DiagramToolbar({
         <button
           type="button"
           className="mermaid-diagram__tool"
+          tabIndex={tabStopIndex === 6 ? 0 : -1}
+          onFocus={() => setFocusedIndex(6)}
           onClick={onDownload}
           disabled={!canExport}
           title={t('Download SVG')}
@@ -467,6 +519,17 @@ function DiagramToolbar({
           <Download size={13} aria-hidden="true" />
         </button>
       </span>
+      {onCloseFullscreen ? (
+        <button
+          type="button"
+          className="mermaid-diagram__dialog-close"
+          onClick={onCloseFullscreen}
+          title={t('Close')}
+          aria-label={t('Close')}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      ) : null}
     </div>
   )
 }
@@ -520,6 +583,7 @@ interface DiagramSurfaceProps {
   onRetry: () => void
   onToggleSource: () => void
   onToggleFullscreen: () => void
+  onCloseFullscreen?: () => void
   onCopy: () => void
   onDownload: () => void
 }
@@ -538,6 +602,7 @@ function DiagramSurface({
   onRetry,
   onToggleSource,
   onToggleFullscreen,
+  onCloseFullscreen,
   onCopy,
   onDownload
 }: DiagramSurfaceProps) {
@@ -645,6 +710,7 @@ function DiagramSurface({
         copied={copied}
         onToggleSource={onToggleSource}
         onToggleFullscreen={onToggleFullscreen}
+        onCloseFullscreen={onCloseFullscreen}
         onCopy={onCopy}
         onDownload={onDownload}
       />
@@ -837,15 +903,6 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code, streaming = f
                 <span id={titleId} className="mermaid-diagram__dialog-title">
                   {label}
                 </span>
-                <button
-                  type="button"
-                  className="mermaid-diagram__dialog-close"
-                  onClick={closeFullscreen}
-                  title={t('Close')}
-                  aria-label={t('Close')}
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
                 <DiagramSurface
                   {...surfaceProps}
                   svg={activeDiagram?.svg ?? null}
@@ -854,6 +911,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code, streaming = f
                   rendering={rendering}
                   fullscreen
                   onToggleFullscreen={toggleFullscreen}
+                  onCloseFullscreen={closeFullscreen}
                 />
               </div>
             </div>,

@@ -3,6 +3,7 @@
   z-index: var(--z-popover);
   flex: 0 0 24px;
   width: 24px;
+  max-height: 50%;
   align-self: center;
   min-height: 0;
   overflow: visible;
@@ -29,6 +30,18 @@
   overflow: visible;
 }
 
+.session-rail[data-overflowing='true'] .session-rail__track {
+  justify-content: flex-start;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-y: contain;
+}
+
+.session-rail[data-overflowing='true'] .session-rail__track::-webkit-scrollbar {
+  display: none;
+}
+
 .session-rail__marker {
   position: relative;
   display: grid;
@@ -52,7 +65,7 @@
 
 .session-rail__marker:focus-visible {
   outline: 2px solid var(--accent-line);
-  outline-offset: 1px;
+  outline-offset: -2px;
   border-radius: var(--r-sm);
 }
 
@@ -115,7 +128,7 @@
   padding: var(--sp-2) var(--sp-3);
   overflow: hidden;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   background: var(--surface-raised, var(--surface-canvas));
   box-shadow: var(--shadow-card);
   color: var(--text-primary);

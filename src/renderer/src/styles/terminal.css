@@ -82,7 +82,8 @@ body.terminal-resizing .terminal__resizer::after {
 }
 
 .terminal__resizer:focus-visible {
-  outline: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 body.terminal-resizing {
@@ -132,6 +133,7 @@ body.terminal-resizing {
   gap: var(--sp-1);
   flex: 1 1 auto;
   min-width: 0;
+  padding-block: 3px;
   overflow-x: auto;
   scrollbar-width: none;
   /* The `+` is pinned to this strip's right edge; scrollIntoView honours this
@@ -217,6 +219,13 @@ body.terminal-resizing {
   color: var(--text-primary);
 }
 
+.terminal__tab-main:focus-visible,
+.terminal__tab-close:focus-visible,
+.terminal__tabstrip .terminal__new:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .terminal__tabstrip .terminal__new {
   display: grid;
   place-items: center;
@@ -233,9 +242,25 @@ body.terminal-resizing {
   background: var(--surface-chrome);
 }
 
-.terminal__tabstrip .terminal__new:hover {
+.terminal__tabstrip .terminal__new:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.terminal__tabstrip .terminal__new:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+  .terminal__tab {
+    padding-right: calc(var(--ctl-xs) + var(--sp-2));
+  }
+
+  .terminal__tab-close {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .terminal__pane {
@@ -336,7 +361,7 @@ body.terminal-resizing {
   margin-left: 0;
   padding-left: 0;
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-faint);
 }
 
@@ -351,7 +376,7 @@ body.terminal-resizing {
   align-items: center;
   gap: var(--sp-2);
   flex: 0 0 auto;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-muted);
 }
 
@@ -416,7 +441,7 @@ transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast)
   outline: none;
   background: transparent;
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text);
 }
 
@@ -502,6 +527,10 @@ transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast)
   padding: var(--sp-2) 0 var(--sp-2) var(--sp-4);
 }
 
+.terminal__floating + .terminal__body .terminal__xterm {
+  padding-top: calc(var(--ctl-sm) + var(--sp-4));
+}
+
 .terminal__xterm .xterm {
   height: 100%;
   padding: 0;
@@ -570,7 +599,7 @@ transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast)
   flex: 0 0 auto;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 /* ------------------------------------------------------------------ *
@@ -585,6 +614,12 @@ transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast)
 .terminal[data-embedded] .terminal__head-icon,
 .terminal[data-embedded] .terminal__title {
   display: none;
+}
+
+@container terminal-panel (max-width: 440px) {
+  .terminal__tab {
+    min-width: 80px;
+  }
 }
 
 @container terminal-panel (max-width: 640px) {

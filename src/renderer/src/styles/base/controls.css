@@ -81,7 +81,7 @@ transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(
   height: var(--ctl-sm);
   padding: 0 var(--sp-3);
   border-radius: var(--r-sm);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-faint);
 transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -150,6 +150,18 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   border-color: color-mix(in oklab, var(--red) 50%, transparent);
 }
 
+.btn--ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.btn--ghost:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
 .btn--sm {
   height: var(--ctl-sm);
   padding: 0 var(--sp-3);
@@ -171,7 +183,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .field__hint {
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   color: var(--text-faint);
   line-height: var(--leading-assist);
 }

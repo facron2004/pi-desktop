@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { readPageFile, rememberPageFile } from '../lib/panel-memory'
 import {
   ChevronsDownUp,
@@ -132,7 +132,47 @@ export function ReviewView({
   // The changed-files column folds away when the reader wants the diff on the
   // whole page; the toggle in the bar is the way back.
   const [filesOpen, setFilesOpen] = useState(true)
+  const [narrowPanel, setNarrowPanel] = useState(false)
+  const narrowAutoClosedRef = useRef(false)
+  const reviewRef = useRef<HTMLDivElement>(null)
+  const filterToggleRef = useRef<HTMLButtonElement>(null)
+  const filterInputRef = useRef<HTMLInputElement>(null)
+  const wasFilterOpenRef = useRef(false)
   const [expandAll, setExpandAll] = useState<boolean | undefined>(undefined)
+
+  useEffect(() => {
+    if (wasFilterOpenRef.current && !filterOpen && !reviewRef.current?.contains(document.activeElement)) {
+      filterToggleRef.current?.focus()
+    }
+    wasFilterOpenRef.current = filterOpen
+  }, [filterOpen])
+
+  useLayoutEffect(() => {
+    const node = reviewRef.current
+    if (!node) return
+    const check = () => {
+      const narrow = node.clientWidth > 0 && node.clientWidth <= 480
+      setNarrowPanel((previous) => {
+        if (previous !== narrow) {
+          if (narrow) {
+            setFilesOpen((open) => {
+              if (open) narrowAutoClosedRef.current = true
+              return false
+            })
+          } else if (narrowAutoClosedRef.current) {
+            narrowAutoClosedRef.current = false
+            setFilesOpen(true)
+          }
+        }
+        return narrow
+      })
+    }
+    check()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(check)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
   // The layout button stays on the current arrangement until the settings file
   // answers, so a second press cannot flip it twice.
   const [savingDiff, setSavingDiff] = useState(false)
@@ -447,7 +487,7 @@ export function ReviewView({
         : null
 
   return (
-    <div className="review">
+    <div ref={reviewRef} className="review">
       {git?.isRepo ? (
         <>
           <div className="review__bar">
@@ -464,7 +504,10 @@ export function ReviewView({
                 <button
                   className="icon-btn"
                   type="button"
-                  onClick={() => setFilesOpen((open) => !open)}
+                  onClick={() => {
+                    narrowAutoClosedRef.current = false
+                    setFilesOpen((open) => !open)
+                  }}
                   aria-label={t(filesOpen ? 'Hide file tree' : 'Show file tree')}
                   title={t(filesOpen ? 'Hide file tree' : 'Show file tree')}
                   aria-pressed={filesOpen}
@@ -473,12 +516,15 @@ export function ReviewView({
                 </button>
               ) : null}
               <button
+                ref={filterToggleRef}
+                type="button"
                 className="icon-btn"
                 onClick={() => {
                   if (filterOpen) {
                     setFilter('')
                     setFilterOpen(false)
                   } else {
+                    narrowAutoClosedRef.current = false
                     setFilesOpen(true)
                     setFilterOpen(true)
                   }
@@ -491,6 +537,7 @@ export function ReviewView({
                 <Search size={14} />
               </button>
               <button
+                type="button"
                 className="icon-btn"
                 onClick={() => setExpandAll((value) => value === true ? false : true)}
                 disabled={visible.length === 0}
@@ -500,6 +547,7 @@ export function ReviewView({
                 {expandAll === true ? <ChevronsDownUp size={14} /> : <ChevronsUpDown size={14} />}
               </button>
               <button
+                type="button"
                 className="icon-btn"
                 onClick={() => {
                   if (savingDiff) return
@@ -543,25 +591,25 @@ export function ReviewView({
               >
                 {(close) => (
                   <div role="menu" aria-label={t('More actions')}>
-                    <button className="popover__item" role="menuitem" disabled={git.clean} onClick={() => { close(); onCommit() }}>
+                    <button type="button" className="popover__item" role="menuitem" disabled={git.clean} onClick={() => { close(); onCommit() }}>
                       <GitCommit size={13} /> {t('Commit')}
                     </button>
-                    <button className="popover__item" role="menuitem" disabled={stageBusy || git.staged === 0} onClick={() => { close(); void unstageEverything() }}>
+                    <button type="button" className="popover__item" role="menuitem" disabled={stageBusy || git.staged === 0} onClick={() => { close(); void unstageEverything() }}>
                       <Minus size={13} /> {t('Unstage all')}
                     </button>
-                    <button className="popover__item" role="menuitem" disabled={stageBusy || !files.some((file) => file.untracked || (file.worktree !== ' ' && file.worktree !== '?'))} onClick={() => { close(); void stageEverything() }}>
+                    <button type="button" className="popover__item" role="menuitem" disabled={stageBusy || !files.some((file) => file.untracked || (file.worktree !== ' ' && file.worktree !== '?'))} onClick={() => { close(); void stageEverything() }}>
                       <Plus size={13} /> {t('Stage all')}
                     </button>
-                    <button className="popover__item" role="menuitem" disabled={git.clean} onClick={() => { close(); insertIntoComposer(t('Review the uncommitted git changes in this repository, point out any bugs or edge cases, and suggest improvements.')) }}>
+                    <button type="button" className="popover__item" role="menuitem" disabled={git.clean} onClick={() => { close(); insertIntoComposer(t('Review the uncommitted git changes in this repository, point out any bugs or edge cases, and suggest improvements.')) }}>
                       <MessageSquarePlus size={13} /> {t('Ask Pi to review uncommitted changes')}
                     </button>
-                    <button className="popover__item" role="menuitem" disabled={Boolean(copying) || stageBusy} onClick={() => { close(); void copyPatch() }}>
+                    <button type="button" className="popover__item" role="menuitem" disabled={Boolean(copying) || stageBusy} onClick={() => { close(); void copyPatch() }}>
                       <ClipboardCopy size={13} /> {t('Copy the patch of the whole working tree')}
                     </button>
-                    <button className="popover__item" role="menuitem" onClick={() => { close(); void copyPaths() }}>
+                    <button type="button" className="popover__item" role="menuitem" onClick={() => { close(); void copyPaths() }}>
                       <Copy size={13} /> {t('Copy paths')}
                     </button>
-                    <button className="popover__item" role="menuitem" disabled={refreshing} onClick={() => { close(); void refresh() }}>
+                    <button type="button" className="popover__item" role="menuitem" disabled={refreshing} onClick={() => { close(); void refresh() }}>
                       <RefreshCw size={13} /> {t('Refresh the working tree')}
                     </button>
                   </div>
@@ -613,7 +661,7 @@ export function ReviewView({
                 mentionPath={relativePath(expectedRoot, selectedLocation)}
                 state={selectedDiff}
                 expectedRoot={expectedRoot}
-                split={diffSplit}
+                split={diffSplit && !narrowPanel}
                 expandAll={expandAll}
                 onExpandAllChange={setExpandAll}
                 onOpen={() => onOpenFile({ path: selectedLocation })}
@@ -647,6 +695,7 @@ export function ReviewView({
                 <div className="review__filter">
                   <Search size={12} />
                   <input
+                    ref={filterInputRef}
                     autoFocus
                     value={filter}
                     placeholder={t('Filter files')}
@@ -670,7 +719,16 @@ export function ReviewView({
                     }}
                   />
                   {filter ? (
-                    <button className="icon-btn" onClick={() => setFilter('')} title={t('Clear the filter')} aria-label={t('Clear the filter')}>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => {
+                        setFilter('')
+                        filterInputRef.current?.focus()
+                      }}
+                      title={t('Clear the filter')}
+                      aria-label={t('Clear the filter')}
+                    >
                       <X size={11} />
                     </button>
                   ) : null}
@@ -892,24 +950,24 @@ function ReviewFileDetail({
         >
           {(close) => (
             <div role="menu" aria-label={`${t('More actions')}: ${file.path}`}>
-              <button className="popover__item" role="menuitem" disabled={stageBusy} onClick={() => { close(); onToggleStage() }}>
+              <button type="button" className="popover__item" role="menuitem" disabled={stageBusy} onClick={() => { close(); onToggleStage() }}>
                 {file.staged ? <Minus size={13} /> : <Plus size={13} />}
                 {file.staged ? t('Unstage this file') : t('Stage this file')}
               </button>
-              <button className="popover__item" role="menuitem" onClick={() => { close(); insertIntoComposer(t('Review the uncommitted changes in @{file} and check for potential issues.').replace('{file}', mentionPath.replace(/\\/g, '/'))) }}>
+              <button type="button" className="popover__item" role="menuitem" onClick={() => { close(); insertIntoComposer(t('Review the uncommitted changes in @{file} and check for potential issues.').replace('{file}', mentionPath.replace(/\\/g, '/'))) }}>
                 <MessageSquarePlus size={13} /> {t('Ask Pi to review this file')}
               </button>
-              <button className="popover__item" role="menuitem" disabled={actionLabel !== null} onClick={() => { close(); onCopyPatch() }}>
+              <button type="button" className="popover__item" role="menuitem" disabled={actionLabel !== null} onClick={() => { close(); onCopyPatch() }}>
                 <ClipboardCopy size={13} /> {t('Copy this patch')}
               </button>
-              <button className="popover__item" role="menuitem" onClick={() => { close(); onOpen() }}>
+              <button type="button" className="popover__item" role="menuitem" onClick={() => { close(); onOpen() }}>
                 <SquareArrowOutUpRight size={13} /> {t('Open the file')}
               </button>
-              <button className="popover__item" role="menuitem" onClick={() => { close(); onReveal() }}>
+              <button type="button" className="popover__item" role="menuitem" onClick={() => { close(); onReveal() }}>
                 <FolderOpen size={13} /> {t('Reveal in the file manager')}
               </button>
               {file.untracked ? null : (
-                <button className="popover__item" role="menuitem" disabled={reverting} onClick={() => { close(); onRevert() }}>
+                <button type="button" className="popover__item" role="menuitem" disabled={reverting} onClick={() => { close(); onRevert() }}>
                   <RotateCcw size={13} /> {t('Revert this file')}
                 </button>
               )}

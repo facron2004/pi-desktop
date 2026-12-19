@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type KeyboardEvent } from 'react'
+import { memo, useLayoutEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { ClipboardCopy, RotateCcw } from 'lucide-react'
 import {
   CONTEXT_LINES,
@@ -126,6 +126,7 @@ function GapButton({
   const t = useT()
   return (
     <button
+      type="button"
       className="diff__gap"
       data-open={open}
       aria-expanded={open}
@@ -216,8 +217,25 @@ export const DiffView = memo(function DiffView({
   // The hunk patch shown in the confirmation, captured when the reader asked.
   const [pendingRevert, setPendingRevert] = useState<{ patch: string; root: string } | null>(null)
   const [reverting, setReverting] = useState(false)
+  const [diffNode, setDiffNode] = useState<HTMLDivElement | null>(null)
+  const [narrowDiff, setNarrowDiff] = useState(false)
   const showToast = useAppStore((state) => state.showToast)
   const t = useT()
+
+  useLayoutEffect(() => {
+    if (!diffNode) return
+    const check = () => {
+      const width = diffNode.clientWidth
+      if (width > 0) setNarrowDiff(width <= 480)
+    }
+    check()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(check)
+    observer.observe(diffNode)
+    return () => observer.disconnect()
+  }, [diffNode])
+
+  const effectiveMode: DiffMode = mode === 'split' && narrowDiff ? 'unified' : mode
 
   const folded = useMemo(
     () => diffs.map((block, blockIndex) => foldDiff(block.rows, CONTEXT_LINES, String(blockIndex))),
@@ -258,8 +276,8 @@ export const DiffView = memo(function DiffView({
     [folded, effective]
   )
   const splitPage = useMemo(
-    () => mode === 'split' ? splitDiffPage(displayedBlocks, rowLimit) : null,
-    [mode, displayedBlocks, rowLimit]
+    () => effectiveMode === 'split' ? splitDiffPage(displayedBlocks, rowLimit) : null,
+    [effectiveMode, displayedBlocks, rowLimit]
   )
 
   const hasContent = useMemo(() => folded.some((rows) => rows.length > 0), [folded])
@@ -311,6 +329,7 @@ export const DiffView = memo(function DiffView({
     if (stops) stops.first = false
     return (
       <button
+        type="button"
         className="diff__gutter diff__gutter--link"
         data-diff-line={keyboard ? '' : undefined}
         tabIndex={keyboard && first ? 0 : -1}
@@ -435,7 +454,7 @@ export const DiffView = memo(function DiffView({
     return (
       <>
         {degradedNote}
-        <div className="diff diff--split">
+        <div ref={setDiffNode} className="diff diff--split">
           {visible.map((rows, blockIndex) => {
             const sourceRows = folded[blockIndex]
             const stops = { first: true }
@@ -510,7 +529,7 @@ export const DiffView = memo(function DiffView({
   return (
     <>
       {degradedNote}
-      <div className="diff">
+      <div ref={setDiffNode} className="diff">
         {visibleUnified.map(({ rows, blockIndex, sourceRows }) => {
           const stops = { first: true }
           return (

@@ -26,8 +26,17 @@
 
 .viewer__crumb-name {
   flex: 0 0 auto;
+  min-width: 0;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text);
   font-weight: var(--weight-medium);
+}
+
+.viewer__crumb-dir + .viewer__crumb-name {
+  max-width: calc(100% - 26px);
 }
 
 .viewer__crumb-path .tree__icon {
@@ -136,7 +145,7 @@
   gap: var(--sp-1);
   padding: 0 var(--sp-2);
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
 }
 
 .viewer .ghost-btn[data-active='true'] {
@@ -175,7 +184,8 @@
 .fv-find {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
   flex: 0 0 auto;
   padding: var(--sp-2) var(--sp-4);
   border-bottom: 1px solid var(--border-soft);
@@ -192,8 +202,8 @@ animation: fv-find-in var(--dur-fast) var(--ease);
 }
 
 .fv-find__input {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 120px;
+  min-width: min(120px, 100%);
   height: var(--ctl-sm);
   padding: 0 var(--sp-3);
   border: 1px solid var(--border);
@@ -217,7 +227,7 @@ transition: border-color var(--dur-fast) var(--ease);
   flex: 0 0 auto;
   min-width: 56px;
   text-align: right;
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
   white-space: nowrap;

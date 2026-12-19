@@ -215,6 +215,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   } | null>(null)
   const selectedRangeRef = useRef<{ start: number; end: number; anchor: number } | null>(null)
   selectedRangeRef.current = selectedRange
+  const cursorLineRef = useRef<number>(line ?? 1)
   const codeRef = useRef<HTMLElement | null>(null)
   const linesRef = useRef<HTMLElement[] | null>(null)
   const renderedLines = useCallback(() => {
@@ -247,6 +248,15 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const insertIntoComposer = useAppStore((state) => state.insertIntoComposer)
   const showToast = useAppStore((state) => state.showToast)
   lineRef.current = line
+
+  const wantedReveal = Math.max(line ?? 0, jumpedLine ?? 0, findOpen ? lineCount : 0)
+  useEffect(() => {
+    setRevealed((current) => {
+      if (current.file !== file) return { file, through: wantedReveal }
+      if (wantedReveal > current.through) return { file, through: wantedReveal }
+      return current
+    })
+  }, [file, wantedReveal])
 
   useEffect(() => {
     let cancelled = false
@@ -300,6 +310,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     hasJumpedRef.current = false
     setJumpedLine(null)
     setSelectedRange(null)
+    cursorLineRef.current = lineRef.current ?? 1
   }, [file, resetFind])
 
   // Switching a Markdown document back to rendered preview hides the find bar;
@@ -342,6 +353,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const revealLine = useCallback(
     (wanted: number) => {
       if (!wanted || wanted < 1) return
+      cursorLineRef.current = wanted
       const target = renderedLines()?.[wanted - 1]
       if (!target) return
       target.scrollIntoView({ block: 'center' })
@@ -571,6 +583,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     const lineNumber = (renderedLines()?.indexOf(lineNode) ?? -1) + 1
     if (lineNumber < 1) return
     event.preventDefault()
+    cursorLineRef.current = lineNumber
     setSelectedRange((current) => {
       if (event.shiftKey && current) {
         return {
@@ -584,6 +597,34 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       }
       return { start: lineNumber, end: lineNumber, anchor: lineNumber }
     })
+  }, [renderedLines])
+
+  const handleCodeKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+    if (!event.shiftKey || !['ArrowDown', 'ArrowUp', 'Home', 'End', ' '].includes(event.key)) return
+    const lines = renderedLines()
+    if (!lines || lines.length === 0) return
+    event.preventDefault()
+    const current = selectedRangeRef.current
+    const base = Math.max(1, Math.min(lines.length, cursorLineRef.current || 1))
+    let nextCursor = base
+    if (event.key === 'ArrowDown') {
+      nextCursor = current ? Math.min(lines.length, (cursorLineRef.current || current.end) + 1) : base
+    } else if (event.key === 'ArrowUp') {
+      nextCursor = current ? Math.max(1, (cursorLineRef.current || current.start) - 1) : base
+    } else if (event.key === 'Home') {
+      nextCursor = 1
+    } else if (event.key === 'End') {
+      nextCursor = lines.length
+    }
+    cursorLineRef.current = nextCursor
+    const anchor = current ? current.anchor : base
+    setSelectedRange({
+      start: Math.min(anchor, nextCursor),
+      end: Math.max(anchor, nextCursor),
+      anchor
+    })
+    lines[nextCursor - 1]?.scrollIntoView({ block: 'nearest' })
   }, [renderedLines])
   const copy = async (what: 'file' | 'path') => {
     if (!content) return
@@ -630,12 +671,18 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       event.preventDefault()
       event.stopPropagation()
       closeFind()
+      return
+    }
+    if (event.key === 'Escape' && selectedRangeRef.current) {
+      event.preventDefault()
+      event.stopPropagation()
+      setSelectedRange(null)
     }
   }
 
   if (error) {
     return (
-      <div className="drawer__empty">
+      <div className="drawer__empty" role="alert">
         <div>{readFailureMessage(error, t)}</div>
         {/* The path is the reading: a deleted row, a change list entry or a
             link can outlive the file it names, and the place is what says
@@ -672,10 +719,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // whole file (its search walks rendered lines) and closing the bar must not
   // unmount the lines the reader is standing on: that threw away their place
   // and the highlight they had just jumped to. A new file starts over.
-  const wantedReveal = Math.max(line ?? 0, jumpedLine ?? 0, findOpen ? lineCount : 0)
-  if (revealed.file !== file) setRevealed({ file, through: wantedReveal })
-  else if (wantedReveal > revealed.through) setRevealed({ file, through: wantedReveal })
-  const revealThrough = revealed.file === file ? revealed.through : wantedReveal
+  const revealThrough = revealed.file === file ? Math.max(revealed.through, wantedReveal) : wantedReveal
 
   /**
    * The bar names the file, so its own name is the part that must survive a
@@ -704,6 +748,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
         <div className="viewer__actions">
           {isMarkdown ? (
             <button
+              type="button"
               className="ghost-btn"
               data-active={!sourceMode ? 'true' : 'false'}
               onClick={() => {
@@ -720,6 +765,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
           {codeTools ? (
             <>
               <button
+                type="button"
                 className="ghost-btn"
                 data-active={findOpen ? 'true' : 'false'}
                 onClick={openFind}
@@ -746,6 +792,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
                 }}
               />
               <button
+                type="button"
                 className="ghost-btn"
                 data-active={wrap ? 'true' : 'false'}
                 onClick={() => setWrap((value) => !value)}
@@ -758,6 +805,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             </>
           ) : null}
           <button
+            type="button"
             className="ghost-btn"
             onClick={() => void copy('file')}
             title={t('Copy the file')}
@@ -766,6 +814,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             {copied === 'file' ? <Check size={14} /> : <Copy size={14} />}
           </button>
           <button
+            type="button"
             className="ghost-btn"
             onClick={() => void copy('path')}
             title={t('Copy the path of the file')}
@@ -775,6 +824,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
           </button>
           {codeTools && selectedRange ? (
             <button
+              type="button"
               className="ghost-btn fv-range-btn"
               data-active="true"
               title={t('Insert selected lines into composer')}
@@ -793,6 +843,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             </button>
           ) : null}
           <button
+            type="button"
             className="ghost-btn"
             title={t('Ask Pi about this file')}
             aria-label={t('Ask Pi about this file')}
@@ -807,6 +858,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             <MessageSquarePlus size={14} />
           </button>
           <button
+            type="button"
             className="ghost-btn"
             title={t('Reveal in the file manager')}
             aria-label={t('Reveal in the file manager')}
@@ -847,6 +899,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
               : ''}
           </span>
           <button
+            type="button"
             className="icon-btn"
             disabled={!count}
             onMouseDown={(event) => event.preventDefault()}
@@ -857,6 +910,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             <ArrowUp size={12} />
           </button>
           <button
+            type="button"
             className="icon-btn"
             disabled={!count}
             onMouseDown={(event) => event.preventDefault()}
@@ -867,6 +921,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             <ArrowDown size={12} />
           </button>
           <button
+            type="button"
             className="icon-btn"
             onClick={closeFind}
             title={t('Close search')}
@@ -884,7 +939,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
           </Markdown>
         </div>
       ) : (
-        <div className="viewer__code-wrap" onClick={handleCodeClick}>
+        <div className="viewer__code-wrap" onClick={handleCodeClick} onKeyDown={handleCodeKeyDown}>
           <CodeSnippet
             code={content.content}
             sourceLineCount={lineCount}

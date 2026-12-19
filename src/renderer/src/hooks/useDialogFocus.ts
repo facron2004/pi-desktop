@@ -8,10 +8,25 @@ function isVisible(node: HTMLElement): boolean {
   return node.isConnected && node.getClientRects().length > 0 && style.visibility !== 'hidden' && style.display !== 'none'
 }
 
+function modalLayerPriority(dialog: HTMLElement): number {
+  if (dialog.closest('.mermaid-layer, .lightbox-layer')) return 3
+  if (dialog.closest('.modal-layer, .search-dialog-layer')) return 2
+  if (dialog.classList.contains('tool-panel--overlay') || dialog.hasAttribute('data-overlay')) return 0
+  return 1
+}
+
 function topModalDialog(): HTMLElement | undefined {
-  return Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"]'))
-    .filter(isVisible)
-    .at(-1)
+  const visible = Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"]')).filter(isVisible)
+  let top: HTMLElement | undefined
+  let topPriority = -Infinity
+  for (const dialog of visible) {
+    const priority = modalLayerPriority(dialog)
+    if (priority >= topPriority) {
+      top = dialog
+      topPriority = priority
+    }
+  }
+  return top
 }
 
 /** A menu opened from this dialog is portaled to `document.body`, so it is not a child. */
@@ -173,6 +188,7 @@ export function useDialogFocus<T extends HTMLElement>(
       cancelAnimationFrame(focusFrame)
       const top = topModalDialog()
       if (previous?.isConnected && (!top || top.contains(previous))) previous.focus()
+      else if (top && !top.contains(document.activeElement)) top.focus()
     }
   }, [dialogRef, enabled, initialFocus, closeOnEscape])
 }

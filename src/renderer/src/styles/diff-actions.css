@@ -46,7 +46,7 @@ transition: opacity var(--dur-fast) var(--ease);
   background: var(--bg-elevated);
   color: var(--text-muted);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-assist);
   line-height: 1.6;
   white-space: nowrap;
   box-shadow: var(--shadow-sm);

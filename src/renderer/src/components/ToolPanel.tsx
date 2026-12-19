@@ -370,7 +370,7 @@ export const ToolPanel = memo(function ToolPanel({
     if (!maximized || concealed) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
-      if (document.querySelector('.modal-layer, .popover, .tool-tab-menu, .lightbox-layer')) return
+      if (document.querySelector('.modal-layer, .popover, .tool-tab-menu, .lightbox-layer, .mermaid-layer, .search-dialog-layer')) return
       // Leaving the maximized state consumes the key: the composer stops a run
       // on any Escape that nobody marked, and both listeners sit on the window.
       event.preventDefault()
@@ -394,7 +394,7 @@ export const ToolPanel = memo(function ToolPanel({
         target instanceof HTMLElement &&
         (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
       ) return
-      if (document.querySelector('.modal-layer, .popover, .tool-tab-menu, .lightbox-layer')) return
+      if (document.querySelector('.modal-layer, .popover, .tool-tab-menu, .lightbox-layer, .mermaid-layer, .search-dialog-layer')) return
       // Closing the drawer consumes the key too; without this the composer's
       // stop handler would also fire on the same press.
       event.preventDefault()
@@ -631,9 +631,10 @@ export const ToolPanel = memo(function ToolPanel({
   return (
     <aside
       ref={panelRef}
-      className={`tool-panel${maximized ? ' tool-panel--maximized' : ''}${className ? ` ${className}` : ''}`}
+      className={`tool-panel${overlay && !className?.includes('tool-panel--overlay') ? ' tool-panel--overlay' : ''}${maximized ? ' tool-panel--maximized' : ''}${className ? ` ${className}` : ''}`}
       style={{ width }}
       data-width-transition={widthTransition ?? undefined}
+      data-overlay={overlay && !concealed ? 'true' : undefined}
       onTransitionEnd={handleWidthTransitionEnd}
       hidden={concealed}
       inert={concealed || undefined}
