@@ -68,7 +68,8 @@ export function SubagentStage({ selection, onBack }: {
     }
   }, [selection.sessionKey, selection.taskId, activeKey, toolsRevision])
   const parentToolCallId = parentTool?.toolCallId
-  const parentTruncated = parentTool?.detailsTruncated === true
+  const parentTruncated = parentTool?.detailsTruncated === true ||
+    (task?.source === 'swarm' && parentTool?.resultTruncated === true)
   const loadToolOutput = useAppStore((state) => state.loadToolOutput)
   useEffect(() => {
     if (!parentTruncated || !parentToolCallId) return

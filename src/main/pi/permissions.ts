@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { ASK_USER_TOOL_NAME, type ToolApproval } from '@shared/types'
+import { ASK_USER_TOOL_NAME, SKILL_TOOL_NAME, type ToolApproval } from '@shared/types'
 
 /** Use native realpath so Windows 8.3 short names expand to canonical long names. */
 function resolveRealPath(target: string): string {
@@ -116,7 +116,7 @@ export function permissionExtension(
 ): string {
   const ownedTools: Record<string, string> = {}
   if (exemptDesktopTools) {
-    for (const name of ['desktop_goal_finish', 'exit_plan_mode', 'desktop_todo', ASK_USER_TOOL_NAME]) {
+    for (const name of ['desktop_goal_finish', 'exit_plan_mode', 'desktop_todo', ASK_USER_TOOL_NAME, SKILL_TOOL_NAME]) {
       if (taskModeExtensionPath) ownedTools[name] = taskModeExtensionPath
     }
     // The swarm roster tools only move work between this app's own processes;

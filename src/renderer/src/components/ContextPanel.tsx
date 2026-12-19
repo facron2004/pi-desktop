@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { PanelRightOpen } from 'lucide-react'
+import type { ContextBreakdown, InspectorRequest } from '@shared/types'
 import { resolveSavedModel } from '@shared/provider-models'
 import { isSideSessionKey } from '@shared/side-chat'
 import { useAppStore } from '../store/useAppStore'
 import { readSessionViewSlice, useConversationScope, useSessionMetaSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
-import { contextReading, alignBreakdown, contextShares } from '../lib/context-reading'
+import { formatNumber } from '../lib/intl'
+import { contextReading, alignBreakdown, contextShares, type ContextShareKind } from '../lib/context-reading'
 
 /**
  * The session panel behind the context ring.
@@ -31,9 +34,15 @@ export function formatBreakdownTokens(value: number | null | undefined): string 
 }
 
 export function ContextPanel({
-  sessionKey: explicitSessionKey
+  sessionKey: explicitSessionKey,
+  embedded = false,
+  renderDetails,
+  onClose
 }: {
   sessionKey?: string
+  embedded?: boolean
+  renderDetails?: (breakdown: ContextBreakdown | undefined, tokens: number | null) => ReactNode
+  onClose?: () => void
 } = {}) {
   const scope = useConversationScope()
   const slice = useSessionMetaSlice(explicitSessionKey)
@@ -115,12 +124,17 @@ export function ContextPanel({
   }, [readSessionStats, resolvedKey])
 
   useEffect(() => {
-    if (asked.current) return
+    if (embedded || asked.current) return
     asked.current = true
     void refreshReading()
-  }, [refreshReading])
+  }, [embedded, refreshReading])
 
   const clamped = current.percent === null ? 0 : Math.max(0, Math.min(100, current.percent))
+  const displayTokens = (value: number | null) =>
+    embedded && value !== null ? formatNumber(value) : formatContextTokens(value)
+  const percent = current.percent === null ? '—'
+    : embedded && current.percent > 0 && current.percent < 0.01 ? '<0.01%'
+    : `${embedded ? Number(current.percent.toFixed(2)) : Math.round(current.percent)}%`
 
   // The split was taken at one moment and the reading is the newest one. Printed
   // as stored, the three rows added up to a number the header never showed, so
@@ -156,22 +170,42 @@ export function ContextPanel({
   const painted = shares.reduce((sum, share) => sum + share.share, 0)
   const split = painted >= 0.995
 
-  return (
-    <div className="ctx" role="dialog" aria-label={t('Context window')} tabIndex={-1}>
+  // The legend states what each segment of the fill is worth: the share is
+  // that row's part of the fill, the same number the bar draws. A split that
+  // stops short of the reading prints none — its rows do not add up to the
+  // fill, so a percentage beside them would describe a whole they are not.
+  const shareLabels = useMemo(() => {
+    const labels: Partial<Record<ContextShareKind, string>> = {}
+    if (!split) return labels
+    for (const { kind, share } of shares) {
+      const value = (share / painted) * 100
+      labels[kind] = value > 0 && value < 0.1 ? '<0.1%' : `${Number(value.toFixed(1))}%`
+    }
+    return labels
+  }, [shares, painted, split])
+
+  // The detail page prints the rows the way it prints the headline — in full,
+  // with a tilde for the estimate — while the popover keeps the short form its
+  // width can hold.
+  const breakdownTokens = (value: number | null | undefined) =>
+    embedded ? (value == null ? '—' : `~${formatNumber(value)}`) : formatBreakdownTokens(value)
+
+  const overview = (
       <div className="ctx__overview">
         <div className="ctx__head">
           <div className="ctx__headline" role="group" aria-label={t('Context window')}>
             <span className="ctx__title">
-              {t('Context used')} <strong className="ctx__percent">
-                {current.percent === null ? '—' : `${Math.round(current.percent)}%`}
+              <span className="ctx__label">{t('Context used')}</span>
+              <strong className="ctx__percent">
+                {percent}
               </strong>
             </span>
             <span
               className="ctx__total"
               title={t(current.source === 'pi' ? 'From the live session' : 'Estimated from the transcript')}
             >
-              {current.tokens === null ? '—' : `~${formatContextTokens(current.tokens)}`}
-              {' / '}{formatContextTokens(current.contextWindow)}
+              {current.tokens === null ? '—' : `~${displayTokens(current.tokens)}`}
+              {' / '}{displayTokens(current.contextWindow)}
             </span>
           </div>
         </div>
@@ -197,22 +231,34 @@ export function ContextPanel({
         >
           <div className="ctx__breakdown-row">
             <span className="ctx__swatch" data-kind="system" aria-hidden="true" />
-            <span>{t('System prompt')}</span>
-            <span className="ctx__breakdown-value">{formatBreakdownTokens(breakdown?.systemPrompt)}</span>
+            <span className="ctx__breakdown-name">{t('System prompt')}</span>
+            <span className="ctx__breakdown-value">{breakdownTokens(breakdown?.systemPrompt)}</span>
+            <span className="ctx__breakdown-share">{shareLabels.system}</span>
           </div>
           <div className="ctx__breakdown-row">
             <span className="ctx__swatch" data-kind="tools" aria-hidden="true" />
-            <span>{t('Tool definitions')}</span>
-            <span className="ctx__breakdown-value">{formatBreakdownTokens(breakdown?.toolDefinitions)}</span>
+            <span className="ctx__breakdown-name">{t('Tool definitions')}</span>
+            <span className="ctx__breakdown-value">{breakdownTokens(breakdown?.toolDefinitions)}</span>
+            <span className="ctx__breakdown-share">{shareLabels.tools}</span>
           </div>
           <div className="ctx__breakdown-row">
             <span className="ctx__swatch" data-kind="messages" aria-hidden="true" />
-            <span>{t('Conversation messages')}</span>
+            <span className="ctx__breakdown-name">{t('Conversation messages')}</span>
             <span className="ctx__breakdown-value">
-              {formatBreakdownTokens(breakdown?.conversationMessages)}
+              {breakdownTokens(breakdown?.conversationMessages)}
             </span>
+            <span className="ctx__breakdown-share">{shareLabels.messages}</span>
           </div>
         </div>
+        {embedded && current.contextWindow !== null && current.tokens !== null ? (
+          <div className="ctx__remaining">
+            <span>
+              {t('Remaining tokens')} ·{' '}
+              <strong>{formatNumber(Math.max(0, current.contextWindow - current.tokens))}</strong>
+            </span>
+            <span>{t(current.source === 'pi' ? 'From the live session' : 'Estimated from the transcript')}</span>
+          </div>
+        ) : null}
         {reading ? (
           <p className="ctx__hint" role="status">{t('Reading Pi statistics…')}</p>
         ) : current.tokens === null ? (
@@ -221,6 +267,26 @@ export function ContextPanel({
           </p>
         ) : null}
       </div>
+  )
+  if (embedded) return <>{overview}{renderDetails?.(breakdown, current.tokens)}</>
+  return (
+    <div className="ctx" role="dialog" aria-label={t('Context window')} tabIndex={-1}>
+      {overview}
+      {!isSide && scope.surface === 'main' && (
+        <button
+          type="button"
+          className="ctx__details"
+          onClick={() => {
+            onClose?.()
+            window.dispatchEvent(new CustomEvent<InspectorRequest>('pi:open-inspector', {
+              detail: { tab: 'context' }
+            }))
+          }}
+        >
+          <PanelRightOpen size={14} aria-hidden="true" />
+          {t('View context details')}
+        </button>
+      )}
     </div>
   )
 }

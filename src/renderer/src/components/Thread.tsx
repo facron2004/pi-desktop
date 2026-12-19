@@ -1,10 +1,10 @@
-import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, GitFork, List, Search, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import type { AssistantItem, UserItem } from '../lib/thread'
 import type { Turn } from '../lib/turns'
-import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, orphanToolsForTurn, replyMarkdownOf, roundMetadataForTurns, usageForTurn, userMetadataForTurns } from '../lib/turns'
+import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, orphanToolsForTurn, replyMarkdownOf, roundMetadataForTurns, runWorksInTurn, usageForTurn, userMetadataForTurns } from '../lib/turns'
 import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { InspectorRequest, ModelInfo } from '@shared/types'
 import { collectChanges } from '../lib/changes'
@@ -21,6 +21,8 @@ import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleT
 import { useConversationValue } from '../hooks/useConversationValue'
 import { matchesAnyShortcut } from '../lib/shortcuts'
 import { SearchContext } from '../lib/search-context'
+import { CONTEXT_JUMP_EVENT, contextDestination, type ContextDestination, type ContextJumpRequest } from '../lib/context-jump'
+import { ContextReveal, useRevealDisclosure } from './conversation/ContextReveal'
 import { JUMP_MAIN_TURN_EVENT, readJumpMainTurnId } from '../lib/side-chat-context'
 import { UserMessage } from './MessageItem'
 import { BashCard } from './ToolCard'
@@ -557,10 +559,15 @@ export const Thread = memo(function Thread() {
     () => canFork ? forkPrompts(visibleTurns) : undefined,
     [canFork, visibleTurns]
   )
-  // Any rendered last turn — including a synthetic leading turn with no user
-  // message — mounts the live RunSummary in its head. Keying off visibleTurns
-  // keeps RunStatusRow from repeating a second elapsed timer at the bottom.
-  const liveRunSummaryInTurn = isLiveRunSummary(run) && visibleTurns.length > 0
+  // The live RunSummary belongs to the turn that holds the run's prompt, not
+  // to whichever turn is last. A run is minted when `agent_start` arrives,
+  // before Pi echoes that prompt — seconds on a cold start — and keying off
+  // "last turn" made the previous answer wear the live summary, unfold its
+  // process and lose its copy actions until the prompt landed. Until a turn
+  // owns the run, the standalone status row below the transcript is what
+  // says the request is on its way.
+  const liveRunSummaryInTurn =
+    isLiveRunSummary(run) && visibleTurns.length > 0 && runWorksInTurn(run, visibleTurns[visibleTurns.length - 1])
   const revealOlderHistory = useCallback(() => {
     if (firstVisibleTurn === 0) return
     writeHistoryFirstVisibleTurn(sessionKey, Math.max(0, firstVisibleTurn - HISTORY_PAGE_TURNS))
@@ -966,6 +973,20 @@ export const Thread = memo(function Thread() {
     [jumpToTurn]
   )
 
+  const placeReadingTarget = useCallback((container: HTMLElement, destination: HTMLElement, behavior: ScrollBehavior) => {
+    const bounds = destination.getBoundingClientRect()
+    const searchHeight = container.querySelector<HTMLElement>('.thread-search')?.offsetHeight ?? 0
+    const viewportTop = container.getBoundingClientRect().top
+    const readingHeight = container.clientHeight - searchHeight
+    const centerOffset = Math.max(0, (readingHeight - bounds.height) / 2)
+    stickRef.current = false
+    setAtBottom(false)
+    container.scrollTo({
+      top: container.scrollTop + bounds.top - viewportTop - searchHeight - centerOffset,
+      behavior
+    })
+  }, [])
+
   const placeSearchHit = useCallback((target: SearchJumpTarget) => {
     const container = scrollRef.current
     const turn = container?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(target.turnId)}"]`)
@@ -980,20 +1001,10 @@ export const Thread = memo(function Thread() {
     mark?.classList.add('thread-search-current')
 
     const destination = mark ?? chunk ?? turn
-    const bounds = destination.getBoundingClientRect()
-    const searchHeight = container.querySelector<HTMLElement>('.thread-search')?.offsetHeight ?? 0
-    const viewportTop = container.getBoundingClientRect().top
-    const readingHeight = container.clientHeight - searchHeight
-    const centerOffset = Math.max(0, (readingHeight - bounds.height) / 2)
-    stickRef.current = false
-    setAtBottom(false)
-    container.scrollTo({
-      top: container.scrollTop + bounds.top - viewportTop - searchHeight - centerOffset,
-      behavior: scrollBehavior()
-    })
+    placeReadingTarget(container, destination, scrollBehavior())
     if (!mark) flashTurn(destination)
     return true
-  }, [flashTurn])
+  }, [flashTurn, placeReadingTarget])
 
   const jumpToHit = useCallback((hit: SearchHit | undefined) => {
     if (!hit) return
@@ -1129,6 +1140,46 @@ export const Thread = memo(function Thread() {
   const pendingJump = useAppStore((state) => state.pendingJump)
   const consumeJump = useAppStore((state) => state.consumeJump)
   const showToast = useAppStore((state) => state.showToast)
+
+  const [contextJump, setContextJump] = useState<(ContextDestination & { sessionKey: string }) | null>(null)
+  useEffect(() => {
+    if (!isMainSurface) return
+    const navigate = (event: Event) => {
+      const request = (event as CustomEvent<ContextJumpRequest>).detail
+      if (request?.sessionKey !== sessionKey) return
+      const target = contextDestination(turnsRef.current, request.anchor)
+      if (!target) return
+      event.preventDefault()
+      pendingTurnJumpRef.current = null
+      pendingJumpTargetRef.current = null
+      stickRef.current = false
+      const index = turnsRef.current.findIndex(turn => turn.id === target.turnId)
+      if (index < firstVisibleTurnRef.current) writeHistoryFirstVisibleTurn(sessionKey, index)
+      setContextJump({ ...target, sessionKey })
+    }
+    window.addEventListener(CONTEXT_JUMP_EVENT, navigate)
+    return () => window.removeEventListener(CONTEXT_JUMP_EVENT, navigate)
+  }, [isMainSurface, sessionKey])
+
+  // The turn, its process group and its result are now mounted. Clear the
+  // request immediately so the reader can collapse any of them again.
+  useLayoutEffect(() => {
+    if (!contextJump) return
+    setContextJump(null)
+    if (contextJump.sessionKey !== sessionKey) return
+    const container = scrollRef.current
+    const { turnId, kind, key } = contextJump
+    const attribute = kind === 'tool' || kind === 'bash' ? 'data-tool-id' : 'data-search-chunk'
+    const node = container?.querySelector<HTMLElement>(
+      `[data-turn="${CSS.escape(turnId)}"] [${attribute}="${CSS.escape(key)}"]`
+    )
+    if (!node || !container) {
+      showToast('This message is unavailable in the current conversation.')
+      return
+    }
+    placeReadingTarget(container, node, 'instant')
+    flashTurn(node)
+  }, [contextJump, sessionKey, flashTurn, placeReadingTarget, showToast])
 
   useLayoutEffect(() => () => {
     activeSearchMarkRef.current?.classList.remove('thread-search-current')
@@ -1443,6 +1494,7 @@ export const Thread = memo(function Thread() {
             const isLastTurn = turnIndex === turns.length - 1
             return (
               <ErrorBoundary key={`${clientKey}:${turn.id}`} scope="turn">
+                <ContextReveal.Provider value={contextJump?.sessionKey === sessionKey && contextJump.turnId === turn.id ? contextJump : null}>
                 <ThreadTurnView
                   turn={turn}
                   searchMatch={Boolean(foldQuery) && matchesTurn(turn, workspacePath, foldQuery)}
@@ -1481,7 +1533,7 @@ export const Thread = memo(function Thread() {
                   isLastTurn={isLastTurn}
                   showWaitStatus={isLastTurn && transport === 'connected' && !retry && !cwdWait}
                   statusRow={
-                    isLastTurn && runOpen ? (
+                    isLastTurn && runOpen && runWorksInTurn(run, turn) ? (
                       <RunStatusRow
                         run={run}
                         transport={transport}
@@ -1495,13 +1547,14 @@ export const Thread = memo(function Thread() {
                     ) : undefined
                   }
                 />
+                </ContextReveal.Provider>
               </ErrorBoundary>
             )
           })}
         </SearchContext.Provider>
         </ThreadEnvStoreProvider>
 
-        {visibleTurns.length === 0 && runOpen ? (
+        {!liveRunSummaryInTurn && runOpen ? (
           <RunStatusRow
             run={run}
             transport={transport}
@@ -1711,7 +1764,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
   )
   const orphanTools = orphanToolsForTurn(turn)
   const lastAssistant = turn.assistants.at(-1)
-  const liveOutcome = isLastTurn && isLiveRunSummary(run)
+  // The live run is this turn's only when its prompt (or Goal round) is here.
+  // `agent_start` mints the id before Pi echoes that prompt, so a last-test
+  // alone made the previous answer live for the whole cold-start gap.
+  const runIsThisTurns = runWorksInTurn(run, turn)
+  const liveOutcome = isLastTurn && runIsThisTurns && isLiveRunSummary(run)
   const recordedOutcome = lastAssistant?.stopReason === 'stop'
     ? 'completed'
     : lastAssistant?.stopReason === 'error'
@@ -1726,7 +1783,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   const outcome: RunState | undefined =
     liveOutcome
       ? run
-      : isLastTurn && run.settled && run.outcome
+      : isLastTurn && runIsThisTurns && run.settled && run.outcome
         ? { ...run, durationMs: run.durationMs ?? settledDurationMs }
         : settledDurationMs !== undefined || recordedOutcome
           ? {
@@ -1738,10 +1795,15 @@ const ThreadTurnView = memo(function ThreadTurnView({
               durationMs: settledDurationMs
             }
           : undefined
-  const replySettled = lastAssistant && !lastAssistant.streaming && (!isLastTurn || run.settled)
+  // The live tail, decided before the footer: a settled answer keeps its
+  // model/token/copy/fork footer unless *this turn* is the one still being
+  // written. Keying the footer on "last turn and the run is open" hid it from
+  // the previous answer for the whole cold-start gap, because the new prompt
+  // had not opened its turn yet.
+  const liveTail = isLastTurn && runIsThisTurns && !run.settled
+  const replySettled = lastAssistant && !lastAssistant.streaming && (!isLastTurn || !liveTail)
   const showResponseActions = replySettled && lastAssistant.stopReason !== 'error'
   const turnUsage = useMemo(() => showResponseActions ? usageForTurn(turn) : undefined, [showResponseActions, turn])
-  const liveTail = isLastTurn && !run.settled
   // Recomputed, not latched: a turn that was live while the reader briefly
   // switched to Goal Mode must not settle as an "Elapsed" goal round.
   const effectiveGoalRound = isGoalTurn(turn) || (liveTail && goalRound)
@@ -1761,7 +1823,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
   const hasThinking = turn.assistants.some((assistant) =>
     assistant.blocks.some((block) => block.type === 'thinking' && !block.redacted && block.text.trim())
   )
-  const processOpen = searchMatch || (manualProcessOpen ?? !autoFoldProcess)
+  const jump = useContext(ContextReveal)
+  const reveal = jump?.kind === 'tool' || jump?.commentary === true
+  useRevealDisclosure(reveal, setManualProcessOpen, threadKey, processId, 'process')
+  const processOpen = reveal || searchMatch || (manualProcessOpen ?? !autoFoldProcess)
   const toggleProcess = () => {
     const next = !processOpen
     setManualProcessOpen(next)
@@ -1775,7 +1840,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
     [liveTail, turn.tools]
   )
   const assistantErrorText = lastAssistant?.stopReason === 'error' &&
-    !(isLastTurn && (run.outcome === 'aborted' || (!run.settled && isRateLimitError(lastAssistant.error))))
+    !(isLastTurn && runIsThisTurns &&
+      (run.outcome === 'aborted' || (!run.settled && isRateLimitError(lastAssistant.error))))
     ? lastAssistant.error?.trim()
     : undefined
   // A runtime notice may be the only reason recorded for a failed run.

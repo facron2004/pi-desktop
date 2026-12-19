@@ -1,4 +1,5 @@
 import type { AgentMessage, ContextBreakdown, ModelInfo, SessionStats } from '@shared/types'
+import { contextSystem } from '@shared/context-system'
 import type { ThreadItem } from './thread'
 
 /**
@@ -76,12 +77,8 @@ export function estimateContextBreakdown(
   messages: readonly AgentMessage[],
   reportedContextTokens?: number | null
 ): ContextBreakdown {
-  const sections = new Map<string, string>()
-  const tools = new Map<string, unknown>()
-  let hasSystemMessage = false
-  let hasToolData = false
+  const { sections, tools, content, hasSystemMessage, hasToolData } = contextSystem(messages)
   let hasConversationMessage = false
-  let firstSystemMessage: AgentMessage | undefined
   let newestUsageTokens: number | null = null
   const hasReportedTotal = typeof reportedContextTokens === 'number' && reportedContextTokens > 0
 
@@ -91,33 +88,7 @@ export function estimateContextBreakdown(
       if (!hasReportedTotal && message.role === 'assistant' && typeof message.usage?.totalTokens === 'number') {
         newestUsageTokens = message.usage.totalTokens
       }
-      continue
     }
-
-    if (!firstSystemMessage) firstSystemMessage = message
-    hasSystemMessage = true
-    const system = message as AgentMessage & {
-      sections?: Record<string, unknown>
-      toolsAdded?: unknown[]
-      toolsRemoved?: { name?: string }[]
-    }
-    for (const [name, value] of Object.entries(system.sections ?? {})) {
-      if (value === null) sections.delete(name)
-      else if (typeof value === 'string') sections.set(name, value)
-    }
-    for (const tool of system.toolsRemoved ?? []) {
-      if (tool.name) tools.delete(tool.name)
-    }
-    if (Array.isArray(system.toolsAdded)) {
-      hasToolData = true
-      for (const tool of system.toolsAdded) {
-        const name = tool && typeof tool === 'object' && 'name' in tool
-          ? String((tool as { name: unknown }).name)
-          : ''
-        if (name) tools.set(name, tool)
-      }
-    }
-    if (Object.hasOwn(system.sections ?? {}, 'tools')) hasToolData = true
   }
 
   let promptTokens: number | null = null
@@ -127,10 +98,7 @@ export function estimateContextBreakdown(
       .filter(([name]) => name !== 'tools')
       .map(([name, text]) => `${name}\n${text}`)
       .join('\n')
-    const systemContent = sections.size === 0 && firstSystemMessage
-      ? messageText(firstSystemMessage)
-      : ''
-    promptTokens = estimateTextTokens(sectionText || systemContent)
+    promptTokens = estimateTextTokens([content, sectionText].filter(Boolean).join('\n'))
 
     if (hasToolData) {
       const toolSection = sections.get('tools') ?? ''

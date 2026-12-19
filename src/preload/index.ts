@@ -21,6 +21,7 @@ import type {
 import type {
   AggregatedUsageStats,
   SessionExportResult,
+  SessionContextSnapshot,
   SessionHydrationResult,
   SettingsPatchBaseline,
   AppEditCommand,
@@ -279,6 +280,8 @@ const bridge: PiDesktopBridge = {
     remove: (file: string): Promise<boolean> => ipcRenderer.invoke('sessions:remove', file),
     hydrate: (file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult> =>
       ipcRenderer.invoke('sessions:hydrate', file, scope),
+    context: (sessionKey: string): Promise<SessionContextSnapshot> =>
+      ipcRenderer.invoke('sessions:context', sessionKey),
     toolOutputs: (
       file: string,
       toolCallIds: string[]
@@ -291,6 +294,9 @@ const bridge: PiDesktopBridge = {
     usageStats: (): Promise<AggregatedUsageStats> => ipcRenderer.invoke('sessions:usageStats'),
     onChanged: (handler: (change: SessionNameChange) => void) =>
       subscribe<SessionNameChange>('sessions:changed', handler)
+  },
+  predictions: {
+    suggest: (file: string): Promise<string | null> => ipcRenderer.invoke('predictions:suggest', file)
   },
   sessionTiming: {
     // Client-observed timing samples are stored per renderer origin in

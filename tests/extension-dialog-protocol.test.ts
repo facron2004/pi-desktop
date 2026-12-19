@@ -625,6 +625,7 @@ test('PiRuntime tracks overlapping UI dialogs in sets, cancels all on abort, and
   assert.equal(secondPaths.computer, thirdPaths.computer)
   assert.ok(readFileSync(firstPaths.computer, 'utf8').includes('computer'))
   assert.ok(readFileSync(firstPaths.image, 'utf8').includes('generate_image'))
+  assert.ok(readFileSync(firstPaths.swarmWorker, 'utf8').includes("pi.on('context'"))
 
   // Fake Pi script that echoes its launch args through get_state and lets us drive overlapping UI requests.
   const makeFakePiScript = (variant: string) => String.raw`

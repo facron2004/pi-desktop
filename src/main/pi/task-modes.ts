@@ -1,5 +1,5 @@
 /** The modes Settings can seed into a process: Plan Mode on or off. */
-import { AGENT_MODES, ASK_USER_TOOL_NAME, GOAL_CONTINUE_CUSTOM_TYPE, GOAL_STATUS_KEY, PLAN_REVIEW_TITLE, TASK_MODE_STATUS_KEY } from '@shared/types'
+import { AGENT_MODES, ASK_USER_TOOL_NAME, GOAL_CONTINUE_CUSTOM_TYPE, GOAL_STATUS_KEY, PLAN_REVIEW_TITLE, RUN_START_CUSTOM_TYPE, SKILL_TOOL_NAME, TASK_MODE_STATUS_KEY, type SkillContextMode } from '@shared/types'
 import { RECOMMENDED_MARKER_SOURCE } from '@shared/ask-choice'
 import {
   EXTERNAL_CONTEXT_ENTRY,
@@ -45,6 +45,13 @@ export const ANSWER_SUMMARY_GUIDELINE =
  * process starts. A later toggle arrives as `/desktop-computer on|off` or
  * `/desktop-browser on|off` and does not change the mode.
  *
+ * `skillContext` says how installed skills reach the model. `all` is Pi's own
+ * behaviour — every skill's name, description and path is advertised in the
+ * system prompt of every run. `on-demand` keeps that section out of the prompt
+ * and puts a small `desktop_skill` tool in the loadout instead, so a skill the
+ * run never needs costs nothing; `/skill:name` expands either way because Pi
+ * does that before the run starts.
+ *
  * `defaultMode` is the mode a session with nothing recorded starts in, which is how
  * "start new conversations in Plan Mode" reaches the agent. The extension source is
  * regenerated per process, so the seed is baked here and never broadcast to running
@@ -55,11 +62,14 @@ export function taskModesExtension(
   defaultMode: TaskModeSeed = 'default',
   extensionPath = 'pi-desktop-task-modes',
   browserUse = false,
-  scheduleEnabled = true
+  scheduleEnabled = true,
+  skillContext: SkillContextMode = 'on-demand'
 ): string {
   // Narrowed before it is interpolated, so the literal can only ever be a known mode.
   const seededMode = defaultMode === 'plan' ? 'plan' : 'default'
+  const seededSkillContext = skillContext === 'all' ? 'all' : 'on-demand'
   return `import { Type } from 'typebox';
+import { readFileSync } from 'node:fs';
 export default function (pi) {
   const stateType = ${JSON.stringify(TASK_MODE_STATUS_KEY)};
   const goalType = ${JSON.stringify(GOAL_STATUS_KEY)};
@@ -73,6 +83,7 @@ export default function (pi) {
   const browserTool = 'browser';
   const todoTool = 'desktop_todo';
   const scheduleTool = 'desktop_schedule';
+  const skillTool = ${JSON.stringify(SKILL_TOOL_NAME)};
   const scheduleEnabled = ${scheduleEnabled ? 'true' : 'false'};
   const scheduleBridgeUrl = process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL || '';
   const scheduleBridgeToken = process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN || '';
@@ -118,6 +129,7 @@ export default function (pi) {
   const externalContextUnknownEntry = ${JSON.stringify(EXTERNAL_CONTEXT_UNKNOWN_ENTRY)};
   const externalOverrideEntry = ${JSON.stringify(EXTERNAL_TOOL_OVERRIDE_ENTRY)};
   const goalContinueCustomType = ${JSON.stringify(GOAL_CONTINUE_CUSTOM_TYPE)};
+  const runStartCustomType = ${JSON.stringify(RUN_START_CUSTOM_TYPE)};
   const taskModeExtensionPath = ${JSON.stringify(extensionPath)};
   const localBuiltinTools = new Set(${JSON.stringify(LOCAL_BUILTIN_TOOL_NAMES)});
   const localMemoryTools = new Set(${JSON.stringify(LOCAL_TOOL_NAMES)});
@@ -149,9 +161,10 @@ export default function (pi) {
   function askChoiceLabel(option) {
     return askChoice(option).label;
   }
-  // Kept out of the restored loadout and added back only while the setting is on.
-  // Plan Mode never receives it.
-  const managedTools = new Set([finishTool, exitPlanTool, subagentTool, computerTool, browserTool, todoTool, scheduleTool, questionTool, ...swarmTools]);
+  // Kept out of the session's restored baseline and added back per mode and
+  // setting below. Plan Mode receives only the read tools, the skill index and
+  // its own question and review tools.
+  const managedTools = new Set([finishTool, exitPlanTool, subagentTool, computerTool, browserTool, todoTool, scheduleTool, skillTool, questionTool, ...swarmTools]);
   const modes = ${JSON.stringify(AGENT_MODES)};
   // Bound every automatic continuation, including a request to report the outcome.
   const maxGoalRounds = 40;
@@ -167,6 +180,12 @@ export default function (pi) {
   let questionDismissed = false;
   let computerEnabled = ${computerUse ? 'true' : 'false'};
   let browserEnabled = ${browserUse ? 'true' : 'false'};
+  // See the generator's doc comment. The prompt section is filtered on every
+  // run, so a live toggle reaches the next turn without a restart.
+  let skillContext = ${JSON.stringify(seededSkillContext)};
+  // Pi's discovered skills, captured before the prompt is filtered. The tool
+  // reads only this list, so the model can never name a path of its own.
+  let skillCatalog = [];
   let goal;
   let goalTextForRequest;
   let originalTools;
@@ -187,7 +206,34 @@ export default function (pi) {
   }
 
   function isPlanTool(name, tool) {
-    return (readTools.has(name) || name === exitPlanTool || name === questionTool) && isLocalToolImplementation(name, tool);
+    return (readTools.has(name) || name === exitPlanTool || name === questionTool || name === skillTool) && isLocalToolImplementation(name, tool);
+  }
+
+  // A skill file is Markdown with YAML frontmatter. The frontmatter is metadata
+  // Pi already read; the model gets the instructions only, exactly as Pi's own
+  // /skill: expansion does.
+  function stripSkillFrontmatter(text) {
+    // A BOM is legal at the head of a SKILL.md written on Windows; without the
+    // optional match the whole frontmatter block would reach the model.
+    const match = /^\\uFEFF?---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n?/.exec(text);
+    return match ? text.slice(match[0].length) : text;
+  }
+  function clipSkillText(value, max) {
+    const text = String(value || '').replace(/\\s+/g, ' ').trim();
+    return text.length <= max ? text : text.slice(0, max - 1) + '…';
+  }
+  /**
+   * Keep Pi's skill advertisement out of the prompt and keep the catalog for
+   * the tool. Runs on every run start, so a settings change reaches the next
+   * turn of a live conversation. A skill that hides itself from model
+   * selection stays out of the catalog: its only door is /skill:name, which is
+   * Pi's own rule for disable-model-invocation.
+   */
+  function syncSkillContext(event) {
+    const options = event?.systemPromptOptions;
+    if (!options || !Array.isArray(options.skills)) return;
+    skillCatalog = options.skills.filter(skill => skill && skill.disableModelInvocation !== true);
+    if (skillContext !== 'all') options.skills = [];
   }
 
   function pausePlanTurn(text) {
@@ -263,12 +309,17 @@ export default function (pi) {
     if (mode !== 'default' && !originalTools) originalTools = base;
     const registered = new Map(pi.getAllTools().map(tool => [tool.name, tool]));
     if (mode === 'plan') {
-      pi.setActiveTools([...readTools, exitPlanTool, questionTool].filter(name => isPlanTool(name, registered.get(name))));
+      // Searching and reading a skill is reading, so Plan Mode keeps the door.
+      pi.setActiveTools([...readTools, ...(skillContext !== 'all' ? [skillTool] : []), exitPlanTool, questionTool].filter(name => isPlanTool(name, registered.get(name))));
     } else {
       const tools = [...base];
       if (mode === 'goal') tools.push(finishTool);
       else if (mode === 'swarm') tools.push(...swarmTools);
       tools.push(subagentTool, todoTool, questionTool);
+      // With skills advertised, the prompt itself is the index and a search
+      // tool would only repeat it. Without it, this is the only way the model
+      // can discover one.
+      if (skillContext !== 'all') tools.push(skillTool);
       if (scheduleEnabled) tools.push(scheduleTool);
       if (computerEnabled) tools.push(computerTool);
       if (browserEnabled) tools.push(browserTool);
@@ -533,6 +584,18 @@ export default function (pi) {
     }
   });
 
+  pi.registerCommand('desktop-skills', {
+    description: 'Choose whether installed skills are advertised or loaded on demand',
+    handler: async (value) => {
+      const text = (value || '').trim().toLowerCase();
+      if (text !== 'all' && text !== 'on-demand') throw new Error('Usage: /desktop-skills all|on-demand');
+      skillContext = text;
+      // The prompt section is filtered on the next run start; the loadout
+      // changes now so the search tool exists exactly when the prompt needs it.
+      applyTools();
+    }
+  });
+
   pi.registerCommand('desktop-rewind', {
     description: 'Move this conversation back to before a message so it can be edited',
     handler: async (value, ctx) => {
@@ -696,6 +759,10 @@ export default function (pi) {
   // is persisted so a restart can still tell how long the run had been going;
   // a continuation's own agent_start must not open a second one.
   pi.on('agent_start', (_event, ctx) => {
+    // Mark where a run begins, before its prompt is persisted. Hydration uses
+    // the marker to tell the prompt that opened this run from an interjection
+    // delivered into the previous one: both follow a tool result on disk.
+    pi.appendEntry(runStartCustomType, { at: Date.now() });
     resetUndoRecording();
     if (!hasActiveGoal() || goal.runStartedAt !== undefined) return;
     goal = { ...goal, runStartedAt: Date.now() };
@@ -707,6 +774,9 @@ export default function (pi) {
     // rather than at session start keeps a warmed-but-unused new chat from
     // leaving an empty conversation on disk.
     if (seedPending) { seedPending = false; persist(ctx); }
+    // The run's skill catalog, before the prompt is filtered: an unused skill
+    // stays out of the conversation's context, and the tool keeps the index.
+    syncSkillContext(event);
     guideWorkspaceTools(event);
     const guidelines = event?.systemPromptOptions?.promptGuidelines;
     if (Array.isArray(guidelines) && !guidelines.includes(progressGuideline)) {
@@ -756,7 +826,7 @@ export default function (pi) {
     } };
     if (mode === 'swarm') return { message: {
       customType: 'desktop-swarm-context', display: false,
-      content: 'Swarm Mode is active. Lead a small team of named workers that stay alive across turns. Send independent swarm_task calls together. Include create with a role on the first assignment to start that worker immediately. Reuse names for follow-ups with swarm_message. Use swarm_spawn for advance setup or configuration changes, swarm_collect for background reports, swarm_status to inspect the team and swarm_disband to end it. Give every assignment a complete briefing, keep the team no larger than the work needs, and report each worker result faithfully. Do not delegate Computer Use; the computer tool is main-agent only.'
+      content: 'Swarm Mode is active. Lead named workers that stay alive across turns. Each name runs its own Pi process. Choose the team size for the work and available resources. Launch independent work in one swarm_task with a tasks array. Give each entry a distinct name and task. Include create with a role for new workers. If all these workers can handle the remaining independent tasks, put self-contained briefings in backlog. Each backlog request omits prior jobs. For many short related read-only checks use groupSize=4 to share model turns while keeping individual reports. Set keepAlive=false on swarm_task when no follow-up needs the worker context so idle processes exit promptly. Reuse names for follow-ups with swarm_message. Use swarm_spawn for advance setup or configuration changes, swarm_collect for background reports, swarm_status to inspect the team and swarm_disband to end it. Give every assignment a complete briefing and report each worker result faithfully. Do not delegate Computer Use; the computer tool is main-agent only.'
     } };
     if (mode === 'plugin') return { message: {
       customType: 'desktop-plugin-context', display: false,
@@ -996,6 +1066,104 @@ export default function (pi) {
       const done = items.filter(item => item.status === 'completed').length;
       const lines = items.map(item => '- [' + (item.status === 'completed' ? 'x' : ' ') + '] ' + item.text + (item.status === 'in_progress' ? ' (in progress)' : ''));
       return { content: [{ type: 'text', text: 'Todo (' + done + '/' + items.length + '):\\n' + lines.join('\\n') }], details: { items } };
+    }
+  });
+
+  // The index for skills that are not advertised. Pi's own prompt carries every
+  // skill's name, description and path; with that section gone, this tool is
+  // how the model finds one on purpose. It reads only Pi's discovered catalog,
+  // never a path from the model, and the file is read through the same
+  // frontmatter-stripping shape Pi's /skill: expansion uses.
+  pi.registerTool({
+    name: skillTool, label: 'Skill',
+    description: 'Search the skills installed for this machine and load one. Skills are specialized instruction sets the user installed (documents, spreadsheets, slides, finance data, research, diagrams, content operations and more); they are not listed in the system prompt, so this tool is their index. Call with action "search" to find skills that match a task; call with action "load" and a skill name to receive its instructions, then follow them.',
+    promptSnippet: 'Find and load an installed skill',
+    promptGuidelines: [
+      'Before starting work a specialized skill may cover — documents, spreadsheets, slides, finance data, research, diagrams, content operations — call ' + skillTool + ' with action "search" and a short description of the task. The available skills are not listed in the system prompt, so this tool is the only way to discover one.',
+      'When ' + skillTool + ' returns a skill, follow its instructions for that work. Paths inside a skill are relative to its location.'
+    ],
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal('search'), Type.Literal('load')]),
+      query: Type.String({
+        maxLength: 400,
+        description: 'For search: words describing the task; empty lists every installed skill. For load: the exact skill name from a search result.'
+      })
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    async execute(_id, input) {
+      const action = input.action === 'load' ? 'load' : 'search';
+      const query = typeof input.query === 'string' ? input.query.trim() : '';
+      if (action === 'load') {
+        if (!query) throw new Error('Pass the exact skill name');
+        const wanted = query.toLowerCase();
+        const skill = skillCatalog.find(entry => String(entry.name || '').toLowerCase() === wanted);
+        if (!skill) {
+          return {
+            content: [{ type: 'text', text: 'No skill named "' + query + '" is installed. Search first with action "search" to see the available names.' }],
+            details: { action, found: false },
+            isError: true
+          };
+        }
+        let raw;
+        try {
+          raw = readFileSync(skill.filePath, 'utf8');
+        } catch (error) {
+          const reason = error && error.message ? error.message : String(error);
+          return {
+            content: [{ type: 'text', text: 'Could not read the skill file: ' + reason }],
+            details: { action, found: true, read: false },
+            isError: true
+          };
+        }
+        let body = stripSkillFrontmatter(raw).trim();
+        if (body.length > 60000) {
+          body = body.slice(0, 60000) + '\\n\\n[The skill is longer than this; read ' + skill.filePath + ' for the rest.]';
+        }
+        return {
+          content: [{
+            type: 'text',
+            text: '<skill name="' + skill.name + '" location="' + skill.filePath + '">\\nReferences are relative to ' + skill.baseDir + '.\\n\\n' + body + '\\n</skill>'
+          }],
+          details: { action, name: skill.name, path: skill.filePath }
+        };
+      }
+      if (skillCatalog.length === 0) {
+        return {
+          content: [{ type: 'text', text: 'No skills are installed for this machine.' }],
+          details: { action, count: 0 }
+        };
+      }
+      const terms = query.toLowerCase().split(/\\s+/).filter(Boolean);
+      const scored = [];
+      for (const skill of skillCatalog) {
+        const name = String(skill.name || '');
+        const description = String(skill.description || '');
+        const nameText = name.toLowerCase();
+        const descriptionText = description.toLowerCase();
+        let score = 0;
+        for (const term of terms) {
+          if (nameText.includes(term)) score += 3;
+          if (descriptionText.includes(term)) score += 1;
+        }
+        if (terms.length > 0 && score === 0) continue;
+        scored.push({ skill, score });
+      }
+      scored.sort((a, b) => b.score - a.score || String(a.skill.name).localeCompare(String(b.skill.name)));
+      const top = scored.slice(0, 25);
+      if (top.length === 0) {
+        return {
+          content: [{ type: 'text', text: 'No installed skill matches "' + query + '". Try a broader word, or search with an empty query to list every skill.' }],
+          details: { action, count: 0 }
+        };
+      }
+      const lines = top.map(entry => '- ' + entry.skill.name + ' — ' + clipSkillText(entry.skill.description, 240));
+      // Only matches the result cap hid: a skill the query did not match is
+      // not "more results" for this search.
+      const hidden = scored.length - top.length;
+      const text = lines.join('\\n')
+        + (hidden > 0 ? '\\n\\n(' + hidden + ' more matching skill' + (hidden === 1 ? '' : 's') + '; narrow the search to find them.)' : '')
+        + '\\n\\nLoad one with action "load" and its exact name.';
+      return { content: [{ type: 'text', text }], details: { action, count: top.length } };
     }
   });
 

@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Bot,
   Camera,
   ClipboardList,
@@ -24,7 +25,7 @@ import {
   Wrench
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { ASK_USER_TOOL_NAME } from '@shared/types'
+import { ASK_USER_TOOL_NAME, SKILL_TOOL_NAME } from '@shared/types'
 import type { ToolSummaryTone } from './tool-renderers'
 
 /**
@@ -67,6 +68,9 @@ const NAME_ICONS: Record<string, LucideIcon> = {
   desktop_schedule: Clock,
   exit_plan_mode: ClipboardList,
   [ASK_USER_TOOL_NAME]: MessageCircleQuestion,
+  // A skill is an instruction book: the door the agent opens instead of
+  // carrying every book in the prompt.
+  [SKILL_TOOL_NAME]: BookOpen,
   // Drawing pictures.
   generate_image: ImagePlus,
   // A page, opened somewhere else.

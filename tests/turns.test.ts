@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { PiEvent } from '@shared/types'
-import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, noticeSlots, orphanToolsForTurn, replyMarkdownOf, replyStartOf, roundMetadataForTurns, usageForTurn } from '../src/renderer/src/lib/turns'
+import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, noticeSlots, orphanToolsForTurn, replyMarkdownOf, replyStartOf, roundMetadataForTurns, runWorksInTurn, turnOwnsRun, usageForTurn } from '../src/renderer/src/lib/turns'
 import type { RoundBreakItem } from '../src/renderer/src/lib/thread'
 import { applyEvent, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
 
@@ -539,4 +539,45 @@ test('isGoalTurn identifies continuation rounds and desktop_goal_finish turns ac
   assert.match(thread, /previous\.goalRound !== next\.goalRound/)
   assert.match(thread, /isGoalTurn\(turn\) \|\| \(liveTail && goalRound\)/)
   assert.match(thread, /goalRound=\{effectiveGoalRound\}/)
+})
+
+test('a run belongs to the turn holding its prompt, not to the last turn', () => {
+  const settled = buildTurns([user('earlier'), assistant('old answer')])
+  assert.equal(turnOwnsRun(settled[0], 'run-1'), false, 'a run id no item carries belongs to no turn')
+  assert.equal(turnOwnsRun(settled[0], undefined), false)
+  // The prompt is the item that opens the turn a run works in.
+  const withPrompt = buildTurns([user('earlier'), assistant('old answer'), { ...user('prompt'), runId: 'run-1' }])
+  assert.equal(turnOwnsRun(withPrompt[1], 'run-1'), true)
+  // A steering message carries the run it interrupted, and folds into that turn.
+  const steered = buildTurns([
+    { ...user('start'), runId: 'run-2' },
+    { ...assistant('a1', true), runId: 'run-2' },
+    { ...user('steer'), steering: true, runId: 'run-2' }
+  ])
+  assert.equal(turnOwnsRun(steered[0], 'run-2'), true)
+  // A Goal Mode continuation round has no prompt; its round break owns the run.
+  const goal = buildTurns([
+    { ...user('done'), runId: 'run-3' },
+    assistant('a1'),
+    { id: 'rb', kind: 'roundBreak', timestamp: 9, runId: 'run-4' } as RoundBreakItem,
+    { ...assistant('round answer', true), runId: 'run-4' }
+  ])
+  assert.equal(turnOwnsRun(goal[1], 'run-4'), true)
+})
+
+test('a run with no id is live outside the queued window, and never on the wrong turn', () => {
+  const [turn] = buildTurns([{ ...user('prompt'), runId: 'run-1' }, assistant('answer')])
+  // Queued is the window between send and Pi's echo: no item is tied to the
+  // run yet, so the previous answer must not become its live tail.
+  assert.equal(runWorksInTurn({ phase: 'queued' }, turn), false)
+  // A send Pi has not echoed (the whole cold boot) belongs to no turn, even
+  // after `agent_start` minted the id.
+  assert.equal(runWorksInTurn({ phase: 'working', awaitingPrompt: true, runId: 'run-1' }, turn), false)
+  assert.equal(runWorksInTurn({ phase: 'idle', awaitingPrompt: true }, turn), false)
+  // An inline command or a revived store state carries no run id and keeps
+  // the last-turn reading the transcript always had.
+  assert.equal(runWorksInTurn({ phase: 'working' }, turn), true)
+  // With an id, only the turn holding that run is live.
+  assert.equal(runWorksInTurn({ phase: 'working', runId: 'run-1' }, turn), true)
+  assert.equal(runWorksInTurn({ phase: 'working', runId: 'run-2' }, turn), false)
 })

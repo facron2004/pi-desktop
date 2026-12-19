@@ -905,6 +905,7 @@ async function start(): Promise<void> {
     getPermissionMode: () => settingsStore.get().permissionMode ?? 'ask',
     getComputerUse: () => settingsStore.get().computerUse === true,
     getBrowserUse: () => settingsStore.get().browserUse === true,
+    getSkillContext: () => (settingsStore.get().skillContext === 'all' ? 'all' : 'on-demand'),
     getBrowserBridge: () => browserBridgeEndpoint,
     // The scheduled-task bridge is created once the service exists, which is
     // after this options object; the closure reads the endpoint when a process

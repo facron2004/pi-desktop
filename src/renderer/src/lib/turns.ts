@@ -149,6 +149,46 @@ export function replyStartOf(turn: Turn): AssistantBlock | undefined {
   return start
 }
 
+/**
+ * Whether a live run is working in this turn.
+ *
+ * A run id is minted when `agent_start` arrives, before Pi echoes the prompt
+ * that opened it. On a cold start that gap lasts as long as Pi's boot, and
+ * without this check the transcript's last turn — the previous answer — wore
+ * the live summary ("Preparing request…"), unfolded its process and dropped
+ * its copy actions for the whole wait, then folded again the moment the
+ * prompt arrived. The live state belongs to the turn that holds the run's
+ * prompt (or its Goal round), never to whichever turn happened to be last.
+ */
+export function turnOwnsRun(turn: Turn, runId: string | undefined): boolean {
+  if (!runId) return false
+  if (turn.user?.runId === runId || turn.roundBreak?.runId === runId) return true
+  if (turn.steers.some((item) => item.runId === runId)) return true
+  if (turn.assistants.some((item) => item.runId === runId)) return true
+  if (turn.tools.some((item) => item.runId === runId)) return true
+  return turn.notices.some((item) => item.runId === runId)
+}
+
+/**
+ * Whether a run's live reading belongs in this turn.
+ *
+ * A send Pi has not echoed yet belongs to no turn: the transcript's last turn
+ * is still the previous answer (on a cold start, for the whole boot), and a
+ * stop or crash in that window is a verdict about a run that never appeared.
+ * Once the prompt (or an answer) starts, the run is attributed by its id. A
+ * run without an id outside that window — an inline `!` command, a state the
+ * store was revived into — keeps the last-turn reading the transcript always
+ * had, and so does a queued run no turn can own yet.
+ */
+export function runWorksInTurn(
+  run: { runId?: string; phase: string; awaitingPrompt?: boolean },
+  turn: Turn
+): boolean {
+  if (run.awaitingPrompt) return false
+  if (run.runId === undefined) return run.phase !== 'queued'
+  return turnOwnsRun(turn, run.runId)
+}
+
 const emptyNoticeSlot: readonly NoticeItem[] = Object.freeze([])
 
 /**

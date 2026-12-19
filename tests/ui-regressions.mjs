@@ -2248,6 +2248,73 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   await until(() => getComputedStyle(codeToolbar).opacity === '1', 'Focusing the code toolbar did not reveal it')
   codeToolbar.querySelector('button')?.blur()
   check(document.documentElement.scrollWidth <= innerWidth + 1, 'The Markdown fixture overflowed the window')
+
+  // A fence past twenty lines is folded: the reply keeps one reading column,
+  // the footer names the whole fence and opens it on request, and the code's
+  // own sideways scroll survives the cap.
+  const tallCode = Array.from({ length: 30 }, (_, index) => `const line${index + 1} = ${index + 1}`)
+  const tallReply = ['A long fence:', '', '```ts', ...tallCode, '```'].join('\n')
+  showStream('draft:code-fold', [
+    streamItems[0],
+    { ...streamItems[3], id: 'fold-reply', blocks: [{ type: 'text', text: tallReply }] }
+  ])
+  const foldBlock = await until(
+    () => document.querySelector('.code-block[data-folded="true"]'),
+    'A long code block was not folded'
+  )
+  const foldColumn = foldBlock.closest('.assistant__text')?.getBoundingClientRect()
+  check(
+    !foldColumn || foldBlock.getBoundingClientRect().width <= foldColumn.width + 1,
+    'The folded code block widened the reply'
+  )
+  // Highlighting lands after the first paint and replaces the plain fallback
+  // `pre`; wait for it so the measured node is the one that stays on screen.
+  const foldPre = await until(
+    () => foldBlock.querySelector('.shiki-host pre'),
+    'The folded code block did not finish highlighting'
+  )
+  const foldStyle = getComputedStyle(foldPre)
+  check(foldStyle.maxHeight !== 'none', 'The folded code block has no height cap')
+  check(foldPre.scrollHeight > foldPre.clientHeight + 1, 'The folded code block laid out every line')
+  // The pre is border-box: the cap has to include its vertical padding, or the
+  // twentieth line is cut through its glyphs.
+  const capHeight =
+    Number.parseFloat(foldStyle.lineHeight) * 20 +
+    Number.parseFloat(foldStyle.paddingTop) +
+    Number.parseFloat(foldStyle.paddingBottom)
+  check(
+    Math.abs(foldPre.clientHeight - capHeight) <= 1,
+    `The folded code block is ${foldPre.clientHeight}px tall, not ${capHeight}px for twenty lines`
+  )
+  const foldButton = foldBlock.querySelector('.code-block__more')
+  check(
+    foldButton &&
+      foldButton.getAttribute('aria-expanded') === 'false' &&
+      foldButton.textContent?.includes('30'),
+    'The folded code block has no named Show all control'
+  )
+  foldButton?.click()
+  await until(
+    () => !document.querySelector('.code-block[data-folded="true"]'),
+    'Show all did not open the code block'
+  )
+  const expandedPre = await until(
+    () => document.querySelector('.code-block .shiki-host pre'),
+    'The expanded code block lost its code'
+  )
+  check(
+    expandedPre && expandedPre.scrollHeight <= expandedPre.clientHeight + 1,
+    'The expanded code block still clipped its lines'
+  )
+  const collapseButton = document.querySelector('.code-block__more')
+  check(
+    collapseButton?.getAttribute('aria-expanded') === 'true' &&
+      collapseButton.textContent?.trim() === 'Show less',
+    'The expanded code block lost its collapse control'
+  )
+  check(document.documentElement.scrollWidth <= innerWidth + 1, 'The folded fixture overflowed the window')
+  passed.push('a long reply fence folds after twenty lines and opens on request')
+
   showStream('draft:stream-a')
   await until(() => streamBody()?.textContent.includes('STREAM_FINAL'), 'The settled stream did not return after the style audit')
   passed.push('assistant Markdown keeps the Codex rhythm, ruled tables and chip-like inline code')
@@ -2554,8 +2621,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const waitDraft = 'draft:stream-model-wait'
   const waitItems = [{ ...streamItems[0], id: 'model-wait-user' }]
   const waitSummary = () => document.querySelector('[data-turn="model-wait-user"] .run-outcome[data-running="true"]')
+  // A queued send has no run id yet, so no turn owns it: the previous answer
+  // keeps its own reading and the preparation line is the conversation's
+  // standalone status, exactly as on a new chat.
   showStream(waitDraft, waitItems, { phase: 'queued', turns: 0, settled: false })
-  await until(() => waitSummary()?.textContent.includes('Preparing request…'), 'The queued request has no preparation status')
+  await until(
+    () => document.querySelector('.run-status')?.textContent.includes('Preparing request…'),
+    'The queued request has no preparation status'
+  )
+  check(!waitSummary(), 'The queued request painted a live summary on a turn it does not own')
 
   const modelStartedAt = performance.now()
   const waitingRun = {
@@ -2563,18 +2637,21 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     startedAt: Date.now() - 13_000, startedMonotonicAt: modelStartedAt - 13_000,
     modelTurnStartedAt: modelStartedAt
   }
-  showStream(waitDraft, waitItems, waitingRun)
+  // The run starts, the prompt record carries its run id, and the live
+  // summary moves into the turn that owns it.
+  const waitRunItems = waitItems.map((item) => ({ ...item, runId: 'model-wait-run' }))
+  showStream(waitDraft, waitRunItems, waitingRun)
   await until(() => waitSummary()?.textContent.startsWith('Waiting for model response…'), 'A fresh model turn inherited the total run wait')
 
   const slowRun = { ...waitingRun, modelTurnStartedAt: performance.now() - 8_000 }
-  showStream(waitDraft, waitItems, slowRun)
+  showStream(waitDraft, waitRunItems, slowRun)
   await until(() => waitSummary()?.textContent.includes('Still waiting for model response…'), 'The waiting status did not update on its own during model silence')
   check(waitSummary()?.querySelector('.run-outcome__meta') && !document.querySelector('.run-status'), 'Model waiting did not share the existing elapsed row')
 
-  showStream(waitDraft, waitItems, { ...slowRun, messageGenerationStartedAt: performance.now() })
+  showStream(waitDraft, waitRunItems, { ...slowRun, messageGenerationStartedAt: performance.now() })
   await until(() => waitSummary()?.textContent.startsWith('Working'), 'The waiting status stayed after the model started streaming a block')
 
-  showStream(waitDraft, waitItems, { ...slowRun, phase: 'retrying' })
+  showStream(waitDraft, waitRunItems, { ...slowRun, phase: 'retrying' })
   store.setState({ retry: { attempt: 1, maxAttempts: 3, delayMs: 60_000, retryAt: Date.now() + 60_000 } })
   await until(() => document.querySelector('.run-status[data-phase="retrying"]'), 'The retry status did not appear')
   // A live status line says its state in words; it carries no icon of its own,
@@ -2595,7 +2672,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // label back on top of an answer the reader can already read.
   store.setState({ retry: undefined })
   const waitWithOutput = () => document.querySelector('.run-outcome[data-running="true"]')
-  showStream(waitDraft, streamItems.slice(0, 2), { ...waitingRun, turns: 2, roundTurns: 2 })
+  showStream(waitDraft, streamItems.slice(0, 2).map((item) => ({ ...item, runId: 'model-wait-run' })), { ...waitingRun, turns: 2, roundTurns: 2 })
   await until(
     () => waitWithOutput() && !waitWithOutput().textContent.toLowerCase().includes('waiting for model response'),
     'The model wait label outlived the turn first output'
@@ -3394,7 +3471,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const startTools = [...document.querySelectorAll('.tool-start .tool-menu__card')]
     .map((node) => node.dataset.tool)
   check(
-    ['side-chat', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'images']
+    ['side-chat', 'context', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'images']
       .every((tool) => startTools.includes(tool)),
     'The start page does not list every page'
   )
@@ -5785,10 +5862,10 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 95 : 89)) {
+  if (passed.length !== (process.platform === 'win32' ? 96 : 90)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 95 on Windows / 89 elsewhere: the Subagents page retired from the side panel
+  // 96 on Windows / 90 elsewhere: the Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
   // is gone and the remaining rail checks above are the same ones. The composer
   // adds one platform-neutral check: the round button is the only stop control.
@@ -5797,11 +5874,12 @@ try {
   // nor its title-bar door, while a conversation with an item draws both.
   // The conversation search adds two more: it walks repeated matches and an
   // interjection in a folded history.
+  // The long code fence adds one: it folds after twenty lines and opens on request.
   // The turn head adds one: the run summary sits under the prompt and heads the
   // answer.
   // Windows adds the seven terminal checks, which the ConPTY-only block below
   // runs (`process.platform` is not available in the renderer).
-  assert.equal(passed.length, process.platform === 'win32' ? 95 : 89)
+  assert.equal(passed.length, process.platform === 'win32' ? 96 : 90)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })
@@ -5820,10 +5898,8 @@ try {
   try {
     rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   } catch (error) {
-    // Windows holds a few profile files open after the app closes (the
-    // session JSONLs can sit in a pending-delete state for minutes). The
-    // profile lives under the gitignored output folder either way, and a
-    // cleanup failure must not replace the suite's own verdict.
-    console.log(`profile cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+    // A file the app still holds must not replace the result of the run with a
+    // cleanup error: the profile is a throwaway folder under output/.
+    console.warn(`[ui-regressions] could not remove the throwaway profile: ${error.message}`)
   }
 }

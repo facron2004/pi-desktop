@@ -115,6 +115,10 @@ const SwarmPanel = lazyDoor(
   () => import('./components/SwarmPanel').then((m) => ({ default: m.SwarmPanel })),
   <FeatureLoading />
 )
+const SessionContextPanel = lazyDoor(
+  () => import('./components/SessionContextPanel').then((m) => ({ default: m.SessionContextPanel })),
+  <FeatureLoading />
+)
 const CommandsPanel = lazyDoor(
   () => import('./components/CommandsPanel').then((m) => ({ default: m.CommandsPanel })),
   <FeatureLoading />
@@ -725,8 +729,13 @@ export default function App() {
   // restore the user's preference when space returns or the panel closes.
   const mainAvailableWidth =
     windowWidth - (sidebarOpen ? sidebarWidth : 0) - (changesOpen && !inspectorOverlay ? drawerWidth : 0)
+  // A floating status card can cover the exact message the inspector just
+  // revealed. Fold it for this narrow view without changing the wide preference.
+  const [readingContextJump, setReadingContextJump] = useState(false)
+  const floatingRail = mainAvailableWidth <= 760 || windowWidth <= 900
+  useEffect(() => setReadingContextJump(false), [activeSessionFile, draftId, floatingRail])
   const narrowMainStage = Boolean(
-    !deskPage && changesOpen && !inspectorOverlay && mainAvailableWidth < 760
+    !deskPage && ((changesOpen && !inspectorOverlay && mainAvailableWidth < 760) || (readingContextJump && floatingRail))
   )
   const effectiveTaskRailOpen = narrowMainStage ? (narrowTaskOverride ?? false) : taskRailOpen
 
@@ -1599,6 +1608,11 @@ export default function App() {
       // A desk page owns the content row; opening a conversation tool has to
       // leave it first, or the panel would be drawn over an unrelated page.
       setDeskPage(null)
+      if (request?.tab === 'context') {
+        handlePanelViewChange('context')
+        setChangesOpen(true)
+        return
+      }
       if (request?.tab === 'side-chat') {
         openSideChat({ mode: 'open', focus: true })
         return
@@ -2247,6 +2261,19 @@ export default function App() {
             <Suspense fallback={<FeatureLoading />}>
               {panelView === 'side-chat' || panelView === 'terminal' || panelView === 'browser' ? null : panelView === 'commands' ? (
                 <CommandsPanel target={runTaskTarget} onSelect={setRunTaskTarget} />
+              ) : panelView === 'context' ? (
+                changesOpen && !panelConcealed && !deskPage ? (
+                  <SessionContextPanel
+                    key={activeSessionFile ?? draftId}
+                    onNavigate={() => {
+                      if (inspectorOverlay || panelMaximized) closeChanges()
+                      if (floatingRail) {
+                        setReadingContextJump(true)
+                        setNarrowTaskOverride(false)
+                      }
+                    }}
+                  />
+                ) : null
               ) : panelView === 'images' ? (
                 <ImageViewer request={imageRequest} />
               ) : panelView === 'swarm' ? (

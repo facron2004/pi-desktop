@@ -81,21 +81,33 @@ export function isDelegationTool(name: string): boolean {
   return name === 'subagent' || name === 'swarm_task' || name === 'swarm_message'
 }
 
-/** Each Swarm assignment is a tool call. An asynchronous reply only confirms dispatch. */
+/** A batch keeps the submission order even if a later worker finishes first. */
 function swarmAssignment(item: ToolItem, id: string): SubagentCall {
-  const name = text(item.args.name)?.trim().toLowerCase()
-  const task = (text(item.args.task) || text(item.args.message))?.trim()
-  const snapshots = record(item.details).workers
-  const worker = name && task && Array.isArray(snapshots)
-    ? snapshots.map(record).find((entry) => entry.name === name && entry.task === task)
-    : undefined
-  let status = statusOf(item, {})
-  if (item.status === 'running' && worker?.status === 'working') status = 'running'
-  if (item.status === 'ok' && item.args.wait === false) status = 'dispatched'
-  return {
-    id,
-    tasks: [{
-      id: `${id}:0`,
+  const batch = item.toolName === 'swarm_task' && Array.isArray(item.args.tasks) ? item.args.tasks : undefined
+  const requested: Record<string, unknown>[] = batch ? batch.map(record) : [item.args]
+  if (batch && Array.isArray(item.args.backlog)) {
+    for (const task of item.args.backlog) requested.push({ task })
+  }
+  const details = record(item.details)
+  const workers = Array.isArray(details.workers) ? details.workers.map(record) : []
+  const assignments = Array.isArray(details.assignments) ? details.assignments : []
+  const tasks = requested.map((args, index): SubagentTreeTask => {
+    const result = batch ? record(assignments[index]) : {}
+    const name = (text(args.name) ?? text(result.name))?.trim().toLowerCase()
+    const task = (text(args.task) || text(args.message))?.trim()
+    const worker = name && task ? workers.find(entry => entry.name === name && entry.task === task) : undefined
+    let status = statusOf(item, result)
+    if (!batch && item.status === 'running' && worker?.status === 'working') status = 'running'
+    if (result.status === 'dispatched' || (!batch && item.status === 'ok' && item.args.wait === false)) status = 'dispatched'
+    let report = item.result
+    if (batch) {
+      const start = time(result.start)
+      const end = time(result.end)
+      report = start !== undefined && end !== undefined && start >= 0 && end >= start
+        ? item.result?.slice(start, end) : undefined
+    }
+    return {
+      id: id + ':' + index,
       source: 'swarm',
       task: task || name || 'Swarm',
       label: name,
@@ -105,12 +117,13 @@ function swarmAssignment(item: ToolItem, id: string): SubagentCall {
       activity: status === 'running' ? text(worker?.activity) : undefined,
       toolName: status === 'running' ? text(worker?.toolName) : undefined,
       progressText: status === 'running' ? text(worker?.progressText) : undefined,
-      startedAt: item.startedAt,
-      finishedAt: item.finishedAt,
-      output: status === 'completed' || status === 'dispatched' ? item.result : undefined,
-      errorMessage: status === 'failed' ? item.result : undefined
-    }]
-  }
+      startedAt: time(result.startedAt) ?? item.startedAt,
+      finishedAt: time(result.finishedAt) ?? item.finishedAt,
+      output: status === 'completed' || status === 'dispatched' ? report : undefined,
+      errorMessage: status === 'failed' ? report ?? (assignments.length ? undefined : item.result) : undefined
+    }
+  })
+  return { id, tasks }
 }
 
 /** Parse one subagent tool item once; unchanged nodes reuse the cached object. */

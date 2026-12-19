@@ -206,6 +206,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           node: (
             <AssistantImage
               key={`${assistant.id}-${index}`}
+              blockKey={`${assistant.id}-${index}`}
               data={block.data}
               mimeType={block.mimeType}
             />

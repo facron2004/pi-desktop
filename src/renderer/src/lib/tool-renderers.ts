@@ -1,4 +1,4 @@
-import { ASK_USER_TOOL_NAME } from '@shared/types'
+import { ASK_USER_TOOL_NAME, SKILL_TOOL_NAME } from '@shared/types'
 import { formatReadLineRange, readLineRangeOf } from '@shared/read-range'
 import type { ToolItem } from './thread'
 import { imageModelName, imageRatioLabel } from './image-options'
@@ -105,6 +105,8 @@ const TONES: Record<string, ToolSummaryTone> = {
   swarm_disband: 'subagent',
   desktop_goal_finish: 'plan',
   exit_plan_mode: 'plan',
+  // Finding or loading a skill is reading: the card and its batch read that way.
+  [SKILL_TOOL_NAME]: 'read',
   computer: 'computer',
   browser: 'generic',
   generate_image: 'image'
@@ -132,6 +134,16 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
   // its argument keys: it is one row in a conversation, like a question.
   if (tool.toolName === 'desktop_schedule') {
     return { label: 'Scheduled task', detail: oneLine(str(args.title)), tone }
+  }
+
+  // A skill row says which door was used, and the query or the skill's name.
+  if (tool.toolName === SKILL_TOOL_NAME) {
+    const action = str(args.action)
+    return {
+      label: action === 'load' ? 'Load skill' : 'Find skill',
+      detail: oneLine(str(args.query) || (action === 'load' ? '' : 'all skills')),
+      tone
+    }
   }
 
   let label: string
@@ -200,7 +212,9 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
       if (tool.toolName.startsWith('swarm_')) {
         // One card per swarm action. The worker name is the object; a task call
         // adds the first line of its briefing so two dispatches read apart.
-        const name = str(args.name)
+        const name = tool.toolName === 'swarm_task' && Array.isArray(args.tasks)
+          ? args.tasks.map(entry => str(entry?.name)).filter(Boolean).join(', ')
+          : str(args.name)
         label = tool.toolName === 'swarm_spawn' ? 'Spawn worker'
           : tool.toolName === 'swarm_task' ? 'Assign worker'
             : tool.toolName === 'swarm_message' ? 'Message worker'

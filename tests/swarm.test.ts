@@ -5,14 +5,16 @@ import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { Type } from 'typebox'
 import { childRpcReader, swarmRpcProjection } from '../src/main/pi/child-rpc-reader'
-import { swarmExtension } from '../src/main/pi/swarm'
+import { swarmExtension, swarmWorkerContextExtension } from '../src/main/pi/swarm'
 import { SUBAGENT_EDITOR_CANCEL_STATUS_KEY, SUBAGENT_EDITOR_PENDING_STATUS_KEY } from '../src/shared/types'
-import { parseSwarmSnapshots, summarizeSwarm, swarmWorkers } from '../src/renderer/src/lib/swarm'
-import type { ToolItem } from '../src/renderer/src/lib/thread'
+import { parseSwarmSnapshots, summarizeSwarm, swarmAssignments, swarmWorkers } from '../src/renderer/src/lib/swarm'
+import { itemsFromMessages, type ToolItem } from '../src/renderer/src/lib/thread'
+import { findSubagentTask } from '../src/renderer/src/lib/subagents'
+import { summarizeTool } from '../src/renderer/src/lib/tool-renderers'
 
 interface ToolResult {
   content: { text: string }[]
-  details: { workers: { name: string; status: string }[] }
+  details: { workers: { name: string; status: string }[]; assignments?: { status: string }[] }
   isError?: boolean
 }
 
@@ -37,14 +39,14 @@ class WorkerProcess extends EventEmitter {
 
 type ConfirmDialog = (title: string, message: string, options: { signal: AbortSignal }) => Promise<boolean>
 
-function fixture(confirm?: ConfirmDialog, requireReady = false) {
+function fixture(confirm?: ConfirmDialog, requireReady = false, workerContextPath?: string) {
   const children: WorkerProcess[] = []
   const killed: number[] = []
   const handlers = new Map<string, () => void>()
   const commands = new Map<string, { handler: (name: string) => Promise<void> }>()
   const tools = new Map<string, {
     name: string
-    execute: (id: string, params: object, signal: AbortSignal | undefined, update: undefined, ctx: unknown) => Promise<ToolResult>
+    execute: (id: string, params: object, signal: AbortSignal | undefined, update: ((value: ToolResult) => void) | undefined, ctx: unknown) => Promise<ToolResult>
   }>()
   const proc = Object.assign(new EventEmitter(), {
     argv: ['node', 'fake-pi'],
@@ -64,7 +66,7 @@ function fixture(confirm?: ConfirmDialog, requireReady = false) {
     if (key === 'pi-desktop-swarm') rosterWrites++
     statuses.set(key, value)
   } } }
-  const source = swarmExtension(requireReady ? { permissionExtensionPath: '/perm.mjs', permissionTitle: 'perm-ready' } : {})
+  const source = swarmExtension({ workerContextPath, ...(requireReady ? { permissionExtensionPath: '/perm.mjs', permissionTitle: 'perm-ready' } : {}) })
     .replace(/^import .*;$/gm, '')
     .replace('export default function', 'return function')
   const spawnWithArgs = (...args: unknown[]) => {
@@ -86,7 +88,8 @@ function fixture(confirm?: ConfirmDialog, requireReady = false) {
     proc,
     rosterWrites: () => rosterWrites,
     roster: () => JSON.parse(statuses.get('pi-desktop-swarm') ?? 'null'),
-    call: (name: string, params: object, signal?: AbortSignal) => tools.get(`swarm_${name}`)!.execute('call', params, signal, undefined, ctx),
+    call: (name: string, params: object, signal?: AbortSignal, update?: (value: ToolResult) => void) =>
+      tools.get(`swarm_${name}`)!.execute('call', params, signal, update, ctx),
     stop: (name: string) => commands.get('desktop-swarm-stop')!.handler(name)
   }
 }
@@ -94,6 +97,33 @@ function fixture(confirm?: ConfirmDialog, requireReady = false) {
 function workerArgs(f: ReturnType<typeof fixture>, index: number): string[] {
   return (f.invocations[index]?.[1] ?? []) as string[]
 }
+
+test('new processes adapt to memory pressure without delaying any worker or changing the parent environment', async () => {
+  const f = fixture()
+  let available = 1024 ** 3
+  const versions = { v8: '15.2.124.45-electron.0' }
+  const env = { NODE_OPTIONS: '--require=fixture' }
+  Object.assign(f.proc, { availableMemory: () => available, versions, env })
+  const tasks = Array.from({ length: 12 }, (_, i) => ({ name: 'w-' + i, task: 'Review', create: {} }))
+  await f.call('task', { tasks, wait: false })
+  for (const [i, child] of f.children.entries()) {
+    assert.deepEqual(workerArgs(f, i).slice(0, 2), ['--memory-saver-mode', 'fake-pi'])
+    assert.equal(child.requests.length, 1)
+  }
+  assert.equal(f.children.length, tasks.length)
+  assert.equal(env.NODE_OPTIONS, '--require=fixture')
+  available = 4 * 1024 ** 3
+  await f.call('spawn', { name: 'ample' })
+  assert.equal(workerArgs(f, 12)[0], 'fake-pi')
+  available = 512 * 1024 ** 2
+  versions.v8 = '13.6.233.17-node.41'
+  await f.call('spawn', { name: 'node' })
+  assert.equal(workerArgs(f, 13)[0], '--memory-saver-mode')
+  versions.v8 = 'unknown'
+  await f.call('spawn', { name: 'custom' })
+  assert.equal(workerArgs(f, 14)[0], 'fake-pi')
+  await f.call('disband', {})
+})
 
 test('first assignments start independently and share a single boot and context per name', async () => {
   const f = fixture(undefined, true)
@@ -129,7 +159,7 @@ test('first assignments start independently and share a single boot and context 
   await f.call('disband', {})
 })
 
-test('inline creation respects cancellation, validation and the shared worker count', async () => {
+test('inline creation respects cancellation and validation with an existing team', async () => {
   const f = fixture()
   const params = { name: 'new', task: 'Inspect', create: { role: 'Inspect' }, wait: false }
   const abort = new AbortController()
@@ -138,9 +168,456 @@ test('inline creation respects cancellation, validation and the shared worker co
   assert.equal((await f.call('task', { ...params, task: ' ' })).isError, true)
   assert.equal((await f.call('task', { ...params, create: undefined })).isError, true)
   assert.deepEqual((await f.call('status', {})).details.workers, [])
-  for (let i = 0; i < 8; i++) await f.call('spawn', { name: 'named-' + i })
-  assert.equal((await f.call('task', params)).isError, true)
-  assert.equal(f.children.length, 8)
+  for (let i = 0; i < 10; i++) await f.call('spawn', { name: 'named-' + i })
+  assert.equal((await f.call('task', params)).isError, undefined)
+  assert.equal(f.children.length, 11)
+  await f.call('disband', {})
+})
+
+test('one Swarm call starts independent workers, returns in input order and replays individual reports', async () => {
+  const f = fixture(undefined, true)
+  const tasks = ['alpha', 'beta'].map(name => ({ name, task: 'Check ' + name, create: { tools: ['read'] } }))
+  const pending = f.call('task', { tasks })
+  assert.equal(f.children.length, 2)
+  assert.equal(f.rosterWrites(), 1)
+  const ready = { type: 'extension_ui_request', method: 'setStatus', statusKey: 'perm-ready', statusText: 'ready' }
+  f.children[1].emitRecord(ready)
+  assert.equal(f.children[1].requests[0].message, 'Task: Check beta')
+  assert.equal(f.children[0].requests.length, 0)
+  f.children[0].emitRecord(ready)
+  assert.equal(f.children[0].requests[0].message, 'Task: Check alpha')
+  f.children[1].complete('Second worker')
+  const body = '🍵\n\n---\n\n' + '中文'.repeat(9000)
+  f.children[0].complete(body)
+  const report = await pending
+  assert.equal(report.isError, false)
+  assert.deepEqual(report.details.assignments?.map(entry => entry.status), ['completed', 'completed'])
+  const items = itemsFromMessages([
+    { role: 'assistant', timestamp: 1, content: [{ type: 'toolCall', id: 'group:1', name: 'swarm_task', arguments: { tasks } }] },
+    { role: 'toolResult', timestamp: 2, toolCallId: 'group:1', toolName: 'swarm_task', isError: false,
+      content: [{ type: 'text', text: report.content[0].text }], details: report.details }
+  ])
+  const assignments = swarmAssignments(items)
+  assert.deepEqual(assignments.map(row => row.worker), ['alpha', 'beta'])
+  assert.equal(findSubagentTask(items, 'group:1:0')?.output, '[alpha] idle\n\n' + body)
+  assert.equal(findSubagentTask(items, 'group:1:1')?.output, '[beta] idle\n\nSecond worker')
+  assert.equal(summarizeTool(items.find(item => item.kind === 'tool')!).detail, 'alpha, beta')
+  await f.call('disband', {})
+})
+
+test('a batch reports sibling state together and leaves no pending update after the last result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(undefined, true)
+  const tasks = ['first', 'second'].map(name => ({ name, task: 'Read', create: {} }))
+  const updates: ToolResult[] = []
+  const pending = f.call('task', { tasks }, undefined, value => updates.push(value))
+  for (const child of f.children) {
+    child.emitRecord({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'perm-ready', statusText: 'ready' })
+  }
+  f.children[1].emitRecord({ type: 'agent_settled', aborted: true })
+  await setImmediate()
+  assert.equal(updates.length, 1)
+  t.mock.timers.tick(400)
+  assert.deepEqual(updates.map(update => update.details.assignments?.map(a => a.status)), [
+    ['queued', 'queued'], ['running', 'failed']
+  ])
+  f.children[0].complete('Done')
+  const report = await pending
+  assert.equal(report.isError, true)
+  assert.match(report.content[0].text, /turn was aborted/)
+  t.mock.timers.tick(1000)
+  assert.equal(updates.length, 2)
+  await f.call('disband', {})
+})
+
+test('the next free worker takes unassigned work immediately and each report keeps its original index', async () => {
+  const f = fixture()
+  const tasks = ['alpha', 'beta'].map(name => ({ name, task: 'Named ' + name, create: { tools: ['read'] } }))
+  const backlog = ['Three', 'Four', 'Five']
+  const pending = f.call('task', { tasks, backlog })
+  const [alpha, beta] = f.children
+  beta.complete('B')
+  await setImmediate()
+  assert.equal(beta.requests[1].message, 'Task: Three')
+  assert.equal(alpha.requests.length, 1)
+  beta.complete('C')
+  alpha.complete('A')
+  await setImmediate()
+  assert.equal(beta.requests[2].message, 'Task: Four')
+  assert.equal(alpha.requests[1].message, 'Task: Five')
+  alpha.complete('E')
+  beta.complete('D')
+  const report = await pending
+  assert.equal(report.isError, false)
+  assert.equal(f.children.length, 2)
+  assert.equal(alpha.requests.length + beta.requests.length, 5)
+  const items: ToolItem[] = [{
+    id: 'pool', toolCallId: 'pool', kind: 'tool', toolName: 'swarm_task', args: { tasks, backlog },
+    status: 'ok', timestamp: 1, order: 1, details: report.details, result: report.content[0].text
+  }]
+  const expected = ['alpha', 'beta', 'beta', 'beta', 'alpha']
+  for (const [index, name] of expected.entries()) {
+    const task = findSubagentTask(items, 'pool:' + index)
+    assert.equal(task?.label, name)
+    assert.equal(task?.output, '[' + name + '] idle\n\n' + 'ABCDE'[index])
+  }
+  assert.deepEqual(swarmAssignments(items).filter(row => row.worker === 'beta').map(row => row.task),
+    ['Four', 'Three', 'Named beta'])
+  await f.call('disband', {})
+})
+
+test('a named follow-up leaves the shared work for a free peer and does not delay its batch', async () => {
+  const f = fixture()
+  const tasks = ['alpha', 'beta'].map(name => ({ name, task: 'Start', create: {} }))
+  const pending = f.call('task', { tasks, backlog: ['Shared'], keepAlive: false })
+  const follow = f.call('message', { name: 'alpha', message: 'Long follow-up' })
+  const [alpha, beta] = f.children
+  alpha.complete('A')
+  await setImmediate()
+  assert.equal(alpha.requests[1].message, 'Message from the lead: Long follow-up')
+  beta.complete('B')
+  await setImmediate()
+  assert.equal(beta.requests[1].message, 'Task: Shared')
+  beta.complete('Shared done')
+  const report = await pending
+  assert.match(report.content[0].text, /Shared done/)
+  assert.deepEqual(f.killed, [2])
+  alpha.complete('Follow-up done')
+  assert.match((await follow).content[0].text, /Follow-up done/)
+  assert.equal(alpha.requests.length, 2)
+  await f.call('disband', {})
+})
+
+test('a worker rejoins its batch after a named follow-up, unless the batch was cancelled', async () => {
+  for (const cancel of [true, false]) {
+    const f = fixture()
+    const controller = new AbortController()
+    const tasks = [{ name: 'alpha', task: 'Start', create: {} }]
+    const pending = f.call('task', { tasks, backlog: ['Later'] }, controller.signal)
+    const follow = f.call('message', { name: 'alpha', message: 'Follow-up' })
+    const [alpha] = f.children
+    alpha.complete('First')
+    await setImmediate()
+    assert.equal(alpha.requests.length, 2)
+    if (cancel) {
+      controller.abort()
+      assert.deepEqual((await pending).details.assignments?.map(a => a.status), ['completed', 'aborted'])
+      assert.deepEqual(f.killed, [])
+    }
+    alpha.complete('Separate')
+    assert.equal((await follow).isError, false)
+    await setImmediate()
+    if (cancel) assert.equal(alpha.requests.length, 2)
+    else {
+      assert.equal(alpha.requests[2].message, 'Task: Later')
+      alpha.complete('Last')
+      assert.match((await pending).content[0].text, /Last/)
+    }
+    await f.call('disband', {})
+  }
+})
+
+test('grouped reads start on both workers and out-of-order answers retain individual task reports', async () => {
+  const f = fixture(undefined, false, '/context.mjs')
+  const tasks = ['alpha', 'beta'].map(name => ({ name, task: name, create: { tools: ['read'] } }))
+  const backlog = ['A', 'B', 'C', 'D']
+  const args = { tasks, backlog, groupSize: 20, keepAlive: false }
+  const pending = f.call('task', args)
+  const [alpha, beta] = f.children
+  assert.equal(alpha.requests[0].message, 'Task: alpha')
+  assert.equal(beta.requests[0].message, 'Task: beta')
+  beta.complete('Second')
+  alpha.complete('First')
+  await setImmediate()
+  assert.deepEqual(f.children.map(child => child.requests.length), [2, 2])
+  assert.match(String(beta.requests[1].message), /^Independent task: .*"id":3,"task":"A".*"id":4,"task":"B"/)
+  assert.match(String(alpha.requests[1].message), /"id":5,"task":"C".*"id":6,"task":"D"/)
+  const body = '中文🍵\n\n---\n\nMore'
+  alpha.complete(JSON.stringify([{ id: 6, report: 'D' }, { id: 5, report: 'C' }]))
+  beta.complete(JSON.stringify([{ id: 4, report: 'B' }, { id: 3, report: body }]))
+  const result = await pending
+  assert.equal(result.isError, false)
+  const items: ToolItem[] = [{
+    id: 'g', toolCallId: 'g', kind: 'tool', toolName: 'swarm_task', args,
+    status: 'ok', timestamp: 1, order: 1, details: result.details, result: result.content[0].text
+  }]
+  const workers = ['alpha', 'beta', 'beta', 'beta', 'alpha', 'alpha']
+  for (const [i, report] of ['First', 'Second', body, 'B', 'C', 'D'].entries()) {
+    const task = findSubagentTask(items, 'g:' + i)
+    assert.equal(task?.status, 'completed')
+    assert.equal(task?.output, '[' + workers[i] + '] idle\n\n' + report)
+  }
+  assert.equal(f.killed.length, 2)
+  await f.call('disband', {})
+})
+
+test('group report failures preserve good siblings and only unclaimed tasks fall back to single turns', async () => {
+  const f = fixture()
+  const tasks = [{ name: 'alpha', task: 'First', create: {} }]
+  const backlog = ['A', 'B', 'C', 'D', 'E', 'F', 'G']
+  const pending = f.call('task', { tasks, backlog, groupSize: 4 })
+  const [alpha] = f.children
+  alpha.complete('Named')
+  await setImmediate()
+  alpha.complete(JSON.stringify([
+    { id: 2, report: 'Verified A' }, { id: 3, report: 'B' }, { id: 3, report: 'conflicting B' },
+    { id: 4, error: 'Denied' }, { id: 6, report: 'Unclaimed' }
+  ]))
+  await setImmediate()
+  assert.equal(alpha.requests[2].message, 'Task: E')
+  alpha.complete('Verified E')
+  await setImmediate()
+  assert.equal(alpha.requests[3].message, 'Task: F')
+  alpha.complete('Verified F')
+  await setImmediate()
+  assert.equal(alpha.requests[4].message, 'Task: G')
+  alpha.complete('Verified G')
+  const result = await pending
+  assert.equal(result.isError, true)
+  assert.deepEqual(result.details.assignments?.map(row => row.status),
+    ['completed', 'completed', 'failed', 'failed', 'failed', 'completed', 'completed', 'completed'])
+  assert.match(result.content[0].text, /Verified A[\s\S]*invalid report for job 3[\s\S]*Denied[\s\S]*invalid report for job 5[\s\S]*Verified E/)
+  assert.doesNotMatch(result.content[0].text, /Unclaimed|conflicting B/)
+  assert.equal(alpha.requests.length, 5)
+  await f.call('disband', {})
+})
+
+test('uneven groups leave work for all ready members and accept a fenced JSON report', async () => {
+  const f = fixture()
+  const tasks = ['a', 'b', 'c'].map(name => ({ name, task: 'Initial', create: {} }))
+  const pending = f.call('task', { tasks, backlog: ['A', 'B', 'C', 'D'], groupSize: 4 })
+  f.children.forEach(c => c.complete('OK'))
+  await setImmediate()
+  assert.deepEqual(f.children.map(c => c.requests.length), [2, 2, 2])
+  assert.equal((await f.call('status', {})).details.workers.length, 3)
+  assert.equal(f.children[1].requests[1].message, 'Task: C')
+  assert.equal(f.children[2].requests[1].message, 'Task: D')
+  f.children[0].complete('```json\n[{"id":4,"report":"A"},{"id":5,"report":"B"}]\n```')
+  f.children[1].complete('C')
+  f.children[2].complete('D')
+  assert.equal((await pending).isError, false)
+  await f.call('disband', {})
+})
+
+test('an unreadable grouped reply cannot mark work as successful or trigger a replay', async () => {
+  const f = fixture()
+  const tasks = [{ name: 'a', task: 'First', create: {} }]
+  const pending = f.call('task', { tasks, backlog: ['A', 'B'], groupSize: 2 })
+  f.children[0].complete('OK')
+  await setImmediate()
+  f.children[0].complete('Everything should be fine')
+  const result = await pending
+  assert.equal(result.isError, true)
+  assert.deepEqual(result.details.assignments?.map(a => a.status), ['completed', 'failed', 'failed'])
+  assert.equal(f.children[0].requests.length, 2)
+  await f.call('disband', {})
+})
+
+test('invalid group sizes never launch a worker and cancellation settles every claimed and unclaimed job', async () => {
+  const f = fixture()
+  const tasks = [{ name: 'alpha', task: 'First', create: {} }]
+  const backlog = ['A', 'B', 'C']
+  for (const groupSize of [0, -1, 1.5, null, '2', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal((await f.call('task', { tasks, groupSize, backlog })).isError, true)
+  }
+  assert.equal((await f.call('task', { tasks, groupSize: 2 })).isError, true)
+  assert.equal(f.children.length, 0)
+  const controller = new AbortController()
+  const pending = f.call('task', { tasks, groupSize: 2, backlog }, controller.signal)
+  f.children[0].complete('Done')
+  await setImmediate()
+  controller.abort()
+  const result = await pending
+  assert.deepEqual(result.details.assignments?.map(a => a.status), ['completed', 'aborted', 'aborted', 'aborted'])
+  assert.equal(f.children[0].requests.length, 2)
+  assert.deepEqual(f.killed, [1])
+  await f.call('disband', {})
+})
+
+test('standalone batches reuse a process for backlog work then free it without losing reports', async () => {
+  const f = fixture(undefined, false, '/context.mjs')
+  const tasks = ['alpha', 'beta'].map(name => ({ name, task: 'Read', create: {} }))
+  const pending = f.call('task', { tasks, backlog: ['Third'], keepAlive: false })
+  const [alpha, beta] = f.children
+  assert.ok(workerArgs(f, 0).includes('/context.mjs'))
+  beta.complete('Two')
+  await setImmediate()
+  assert.equal(beta.requests[1].message, 'Independent task: Third')
+  assert.deepEqual(f.killed, [])
+  alpha.complete('One')
+  await setImmediate()
+  assert.deepEqual(f.killed, [1])
+  beta.complete('Three')
+  const result = await pending
+  assert.equal(result.isError, false)
+  assert.match(result.content[0].text, /One[\s\S]*Two[\s\S]*Three/)
+  assert.deepEqual(f.killed, [1, 2])
+  assert.deepEqual(f.roster().map((row: { recycled: boolean }) => row.recycled), [true, true])
+  assert.match((await f.call('collect', {})).content[0].text, /One[\s\S]*Three/)
+  await f.call('task', { name: 'alpha', task: 'Restart', wait: false })
+  assert.equal(f.children.length, 3)
+  assert.equal(f.children[2].requests[0].message, 'Task: Restart')
+  await f.call('disband', {})
+})
+
+test('only independent backlog requests omit earlier tool output and the session stays intact', () => {
+  const install = new Function(swarmWorkerContextExtension().replace('export default function', 'return function'))()
+  let filter!: (event: { messages: unknown[] }) => { messages: unknown[] } | undefined
+  install({ on: (name: string, fn: typeof filter) => { assert.equal(name, 'context'); filter = fn } })
+  const earlier = [{ role: 'user', content: 'Task: First' }, { role: 'toolResult', content: 'Old' }]
+  const current = [{ role: 'user', content: [{ type: 'text', text: 'Independent task: Another' }] },
+    { role: 'assistant', content: 'Read' }, { role: 'toolResult', content: 'Fresh' }]
+  const messages = [...earlier, ...current]
+  assert.deepEqual(filter({ messages })?.messages, current)
+  assert.deepEqual(messages, [...earlier, ...current])
+  assert.equal(filter({ messages: [...messages, { role: 'user', content: 'Message from the lead: Compare both' }] }), undefined)
+  assert.equal(filter({ messages: [...messages, { role: 'user', content: 'Task: Independent task: Quoted' }] }), undefined)
+})
+
+test('release does not tear down queued follow-ups or lose background reports', async () => {
+  const f = fixture()
+  const name = 'worker'
+  await f.call('task', { name, task: 'First', create: {}, keepAlive: false, wait: false })
+  const follow = f.call('message', { name, message: 'More' })
+  f.children[0].complete('First')
+  await setImmediate()
+  assert.deepEqual(f.killed, [])
+  f.children[0].complete('More')
+  assert.match((await follow).content[0].text, /More/)
+  const tasks = [{ name, task: 'Last' }]
+  await f.call('task', { tasks, wait: false, keepAlive: false })
+  f.children[0].complete('Last report')
+  assert.deepEqual(f.killed, [1])
+  assert.match((await f.call('collect', {})).content[0].text, /Last report/)
+  await f.call('disband', {})
+  assert.deepEqual(f.killed, [1])
+})
+
+test('lost workers never retry started work and cancellation settles unclaimed jobs', async () => {
+  const f = fixture()
+  const tasks = ['alpha', 'beta'].map(name => ({ name, task: name, create: {} }))
+  const controller = new AbortController()
+  const pending = f.call('task', { tasks, backlog: ['Three', 'Four', 'Five'] }, controller.signal)
+  f.children[0].emit('close')
+  f.children[1].complete('B')
+  await setImmediate()
+  assert.equal(f.children[1].requests[1].message, 'Task: Three')
+  controller.abort()
+  const report = await pending
+  assert.equal(report.isError, true)
+  assert.deepEqual(report.details.assignments?.map(a => a.status), ['failed', 'completed', 'aborted', 'aborted', 'aborted'])
+  assert.equal(f.children.length, 2)
+  assert.equal(f.children[0].requests.length, 1)
+  assert.equal(f.children[1].requests.length, 2)
+  assert.match(report.content[0].text, /Backlog task 3 did not start/)
+  await f.call('disband', {})
+})
+
+test('invalid backlog entries and incompatible dispatches fail before any worker starts', async () => {
+  const f = fixture()
+  const tasks = [{ name: 'alpha', task: 'First', create: {} }]
+  assert.equal((await f.call('task', { tasks, backlog: ['Second', ' '] })).isError, true)
+  assert.equal((await f.call('task', { tasks, backlog: ['Second'], wait: false })).isError, true)
+  assert.equal(f.children.length, 0)
+})
+
+test('a replacement process cannot inherit a pending shared assignment during handoff', async () => {
+  const f = fixture()
+  const tasks = [{ name: 'worker', task: 'First', create: { role: 'Original' } }]
+  const pending = f.call('task', { tasks, backlog: ['Only for the original role'] })
+  f.children[0].complete('Done')
+  const replacement = f.call('spawn', { name: 'worker', role: 'New role' })
+  await replacement
+  const report = await pending
+  assert.deepEqual(report.details.assignments?.map(a => a.status), ['completed', 'aborted'])
+  assert.equal(f.children.length, 2)
+  assert.equal(f.children[1].requests.length, 0)
+  await f.call('disband', {})
+})
+
+test('a malformed batch starts no worker, including otherwise valid siblings', async () => {
+  const f = fixture()
+  const valid = { name: 'alpha', task: 'Read', create: {} }
+  for (const params of [
+    { tasks: [] }, { tasks: [valid, null] }, { tasks: [valid, { ...valid, name: 'ALPHA' }] },
+    { tasks: [valid, { name: 'beta', task: 'Missing worker' }] }, { ...valid, tasks: [valid] },
+    { tasks: [...Array.from({ length: 20 }, (_, i) => ({ ...valid, name: 'w-' + i })), { ...valid, task: ' ' }] }
+  ]) assert.equal((await f.call('task', { ...params, wait: false })).isError, true)
+  assert.equal(f.children.length, 0)
+})
+
+test('every member of a wide background batch runs before the first report is collected', async () => {
+  const f = fixture()
+  const tasks = Array.from({ length: 32 }, (_, i) => ({ name: 'w-' + i, task: 'Check', create: {} }))
+  const controller = new AbortController()
+  const dispatched = await f.call('task', { tasks, wait: false }, controller.signal)
+  assert.equal(dispatched.isError, false)
+  assert.deepEqual(dispatched.details.assignments?.map(entry => entry.status), Array(tasks.length).fill('dispatched'))
+  assert.deepEqual(f.children.map(c => c.requests.length), Array(tasks.length).fill(1))
+  const reports = f.call('collect', {})
+  f.children.slice().reverse().forEach(c => c.complete('Done'))
+  assert.equal((await reports).content[0].text.match(/Done/g)?.length, tasks.length)
+  assert.deepEqual(f.roster().map((row: { status: string }) => row.status), Array(tasks.length).fill('idle'))
+  controller.abort()
+  assert.deepEqual(f.killed, [])
+  await f.call('disband', {})
+})
+
+test('wide starts and completions share roster writes while dispatch stays immediate', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(undefined, true)
+  const tasks = Array.from({ length: 24 }, (_, i) => ({ name: 'w-' + i, task: 'Check', create: {} }))
+  const pending = f.call('task', { tasks })
+  for (const child of f.children) {
+    child.emitRecord({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'perm-ready', statusText: 'ready' })
+    assert.equal(child.requests.length, 1)
+  }
+  assert.equal(f.rosterWrites(), 1)
+  t.mock.timers.tick(16)
+  assert.equal(f.rosterWrites(), 2)
+  assert.deepEqual(f.roster().map((row: { status: string }) => row.status), Array(24).fill('working'))
+  f.children.forEach(c => c.complete('Done'))
+  assert.equal((await pending).isError, false)
+  assert.deepEqual(f.roster().map((row: { status: string }) => row.status), Array(24).fill('idle'))
+  t.mock.timers.tick(1000)
+  assert.equal(f.rosterWrites(), 3)
+  await f.call('disband', {})
+})
+
+test('one shared abort cancels a wide batch with a single final roster and leaves settled workers alone', async t => {
+  const f = fixture()
+  const controller = new AbortController()
+  const listen = t.mock.method(controller.signal, 'addEventListener')
+  const tasks = Array.from({ length: 20 }, (_, i) => ({ name: 'w-' + i, task: 'Check', create: {} }))
+  const pending = f.call('task', { tasks }, controller.signal)
+  assert.equal(listen.mock.callCount(), 1)
+  f.children[0].complete('Done')
+  controller.abort()
+  const result = await pending
+  assert.deepEqual(result.details.assignments?.map(a => a.status), ['completed', ...Array(19).fill('aborted')])
+  assert.equal(f.rosterWrites(), 2)
+  assert.deepEqual(f.killed, Array.from({ length: 19 }, (_, i) => i + 2))
+  await f.call('disband', {})
+})
+
+test('a failed member and a batch abort preserve the other completed reports', async () => {
+  const f = fixture()
+  const tasks = ['done', 'crash', 'running'].map(name => ({ name, task: name, create: {} }))
+  const controller = new AbortController()
+  const pending = f.call('task', { tasks }, controller.signal)
+  f.children[0].complete('Verified')
+  f.children[1].emit('close')
+  controller.abort()
+  const report = await pending
+  assert.equal(report.isError, true)
+  const rows = swarmAssignments([{
+    id: 'batch', toolCallId: 'batch', kind: 'tool', toolName: 'swarm_task', args: { tasks },
+    status: 'error', timestamp: 1, order: 1, details: report.details, result: report.content[0].text
+  }])
+  assert.deepEqual(rows.map(row => row.status), ['completed', 'failed', 'aborted'])
+  assert.equal(rows[0].result.output, '[done] idle\n\nVerified')
+  assert.match(rows[1].result.errorMessage!, /exited/)
+  assert.deepEqual(f.killed, [3])
   await f.call('disband', {})
 })
 
@@ -211,6 +688,31 @@ test('interleaved swarm activity shares a progress interval and each settlement 
   assert.equal(f.rosterWrites(), initial + 3)
   assert.equal(f.roster()[0].output, 'Alpha done')
   assert.equal(f.roster()[0].status, 'idle')
+})
+
+test('Swarm previews keep the latest 2000 units across buffer rollover, sibling updates and large deltas', async () => {
+  const f = fixture()
+  for (const name of ['alpha', 'beta']) await f.call('task', { name, create: {}, task: 'Inspect', wait: false })
+  const emit = (delta: string) => f.children[0].emitRecord({
+    type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta }
+  })
+  let text = ''
+  for (const delta of ['a'.repeat(1999), 'bc', '中'.repeat(1998), '文', '🙂', 'x'.repeat(6000), 'tail']) {
+    text += delta
+    emit(delta)
+    const snapshot = await f.call('status', {})
+    assert.equal(parseSwarmSnapshots(JSON.stringify(snapshot.details.workers))[0].progressText, text.slice(-2000))
+  }
+  f.children[1].complete('Beta')
+  assert.equal(f.roster()[0].progressText, text.slice(-2000))
+  f.children[0].emitRecord({ type: 'message_start', message: { role: 'assistant' } })
+  emit('Fresh')
+  const snapshot = await f.call('status', {})
+  assert.equal(parseSwarmSnapshots(JSON.stringify(snapshot.details.workers))[0].progressText, 'Fresh')
+  f.children[0].complete(text)
+  assert.equal(f.roster()[0].progressText, '')
+  assert.ok((await f.call('collect', { names: ['alpha'] })).content[0].text.endsWith(text))
+  await f.call('disband', {})
 })
 
 test('Swarm projects only canonical tool headers and emits them after a complete bounded record', () => {
@@ -363,6 +865,29 @@ test('idle recycle frees unused and failed workers, leaving queued workers and r
   await f.call('disband', {})
 })
 
+test('an unanswered tool approval does not block a sibling and replies stay with their original children', async () => {
+  const decisions: ((answer: boolean) => void)[] = []
+  const f = fixture(() => new Promise(resolve => decisions.push(resolve)), true)
+  const tasks = ['alpha', 'beta'].map(name => ({ name, task: 'Read', create: {} }))
+  await f.call('task', { tasks, wait: false })
+  for (const child of f.children) {
+    child.emitRecord({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'perm-ready', statusText: 'ready' })
+    // Request IDs need only be unique within one child.
+    child.emitRecord({ type: 'extension_ui_request', method: 'confirm', title: 'perm-ready', id: 'same',
+      message: JSON.stringify({ toolName: 'read', input: { path: 'fixture.txt' } }) })
+  }
+  await setImmediate()
+  assert.equal(decisions.length, 2)
+  decisions[1](true)
+  await setImmediate()
+  assert.equal(f.children[0].requests.length, 1)
+  assert.deepEqual(f.children[1].requests[1], { type: 'extension_ui_response', id: 'same', confirmed: true })
+  decisions[0](false)
+  await setImmediate()
+  assert.deepEqual(f.children[0].requests[1], { type: 'extension_ui_response', id: 'same', confirmed: false })
+  await f.call('disband', {})
+})
+
 test('stopping a worker cancels its approval and keeps the reply away from the next process', async () => {
   let approvalSignal: AbortSignal | undefined
   const f = fixture((_title, _message, { signal }) => {
@@ -381,30 +906,33 @@ test('stopping a worker cancels its approval and keeps the reply away from the n
   assert.deepEqual(f.children[1].requests.map(request => request.type), ['prompt'])
 })
 
-test('a turn cancelled while waiting for a slot never sends a prompt', async () => {
-  const f = fixture()
-  for (let index = 0; index < 5; index += 1) await f.call('spawn', { name: `worker-${index}` })
-  for (let index = 0; index < 4; index += 1) {
-    await f.call('task', { name: `worker-${index}`, task: 'Occupy a slot', wait: false })
-  }
+test('a turn cancelled during permission startup never sends a prompt', async () => {
+  const f = fixture(undefined, true)
   const controller = new AbortController()
-  const pending = f.call('task', { name: 'worker-4', task: 'Cancelled request' }, controller.signal)
+  const pending = f.call('task', { name: 'worker', task: 'Cancelled request', create: {} }, controller.signal)
   await setImmediate()
   controller.abort()
 
   assert.equal((await pending).isError, true)
-  assert.deepEqual(f.children[4].requests, [])
-  assert.match((await f.call('collect', { names: ['worker-4'] })).content[0].text, /cancelled/)
-  f.children[0].complete('Free a slot')
-  assert.equal((await f.call('task', { name: 'worker-4', task: 'New request', wait: false })).isError, undefined)
-  assert.equal(f.children[4].requests.length, 1)
+  f.children[0].emitRecord({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'perm-ready', statusText: 'ready' })
+  assert.deepEqual(f.children[0].requests, [])
+  assert.match((await f.call('collect', { names: ['worker'] })).content[0].text, /cancelled/)
+  assert.equal((await f.call('task', { name: 'worker', task: 'New request', wait: false })).isError, undefined)
+  assert.equal(f.children[0].requests.length, 1)
+  await f.call('disband', {})
 })
 
-test('bulk stop also cancels swarm turns still waiting for capacity', async () => {
-  const f = fixture()
-  for (const name of ['one', 'two', 'three', 'four', 'five', 'idle']) await f.call('spawn', { name })
-  for (const name of ['one', 'two', 'three', 'four']) await f.call('task', { name, task: 'Hold a slot', wait: false })
-  const pending = f.call('task', { name: 'five', task: 'Queued' })
+test('bulk stop also cancels swarm turns still waiting for permission startup', async () => {
+  const f = fixture(undefined, true)
+  const ready = { type: 'extension_ui_request', method: 'setStatus', statusKey: 'perm-ready', statusText: 'ready' }
+  for (const name of ['one', 'two', 'three', 'four']) {
+    await f.call('task', { name, task: 'Run', create: {}, wait: false })
+    f.children.at(-1)!.emitRecord(ready)
+  }
+  const pending = f.call('task', { name: 'five', task: 'Queued', create: {} })
+  const idle = f.call('spawn', { name: 'idle' })
+  f.children[5].emitRecord(ready)
+  await idle
   await setImmediate()
   const status = await f.call('status', {})
   assert.equal(parseSwarmSnapshots(JSON.stringify(status.details.workers))[4].queued, 1)
@@ -414,7 +942,7 @@ test('bulk stop also cancels swarm turns still waiting for capacity', async () =
   assert.deepEqual(f.roster().map((worker: { status: string }) => worker.status), ['stopped', 'stopped', 'stopped', 'stopped', 'stopped', 'idle'])
 })
 
-test('a full swarm accepts background work immediately and collect follows its queue through handoff', async () => {
+test('background work runs independently and collect follows a same-worker queue through handoff', async () => {
   const f = fixture()
   const names = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
   for (const name of names) await f.call('spawn', { name })
@@ -426,7 +954,7 @@ test('a full swarm accepts background work immediately and collect follows its q
   }
   await setImmediate()
   assert.deepEqual(accepted, names)
-  assert.deepEqual(f.children.map(child => child.requests.length), [1, 1, 1, 1, 0, 0, 0, 0])
+  assert.deepEqual(f.children.map(child => child.requests.length), Array(names.length).fill(1))
   await f.call('message', { name: 'five', message: 'Second', wait: false })
   const reports = f.call('collect', { names: ['five', 'six'] })
   f.children[0].complete('One')
@@ -437,7 +965,7 @@ test('a full swarm accepts background work immediately and collect follows its q
   for (let i = 5; i < names.length; i++) {
     await setImmediate()
     assert.equal(f.children[i].requests.length, 1)
-    assert.equal(f.children[4].requests.length, 1)
+    assert.equal(f.children[4].requests.length, 2)
     f.children[i].complete(names[i] + ' report')
   }
   await setImmediate()
@@ -449,6 +977,26 @@ test('a full swarm accepts background work immediately and collect follows its q
   await f.call('disband', {})
   assert.equal(f.rosterWrites(), writes + 1)
   assert.deepEqual(f.roster(), [])
+})
+
+test('long queues preserve context order without delaying an independent worker', async () => {
+  const f = fixture()
+  for (let i = 0; i < 20; i++) {
+    const result = await f.call('task', { name: 'one', task: String(i), create: {}, wait: false })
+    assert.ok(!result.isError)
+  }
+  const other = f.call('task', { name: 'two', task: 'Independent', create: {} })
+  f.children[1].complete('Other done')
+  assert.match((await other).content[0].text, /Other done/)
+  const tail = f.call('collect', { names: ['one'] })
+  for (let i = 0; i < 20; i++) {
+    assert.equal(f.children[0].requests.length, i + 1)
+    assert.equal(f.children[0].requests[i].message, 'Task: ' + i)
+    f.children[0].complete('Report ' + i)
+    await setImmediate()
+  }
+  assert.match((await tail).content[0].text, /Report 19/)
+  await f.call('disband', {})
 })
 
 test('cancelling a queued follow-up releases its caller without disturbing the running task', async () => {
@@ -608,6 +1156,41 @@ test('forwardDialog never promotes an untitled confirm with JSON body to the pri
   assert.ok(
     child.requests.some((r) => r.type === 'extension_ui_response' && r.id === 'bad-1' && r.confirmed === false)
   )
+})
+
+test('Windows bulk release shares taskkill and only falls back for surviving children', async () => {
+  const source = swarmExtension().replace(/^import .*;$/gm, '').replace('export default function', 'return function')
+  const execs: string[][] = []
+  const killed: number[] = []
+  const children: (WorkerProcess & { pid: number; exitCode: number | null })[] = []
+  const spawn = () => {
+    const pid = 400 + children.length
+    const child = Object.assign(new WorkerProcess(), {
+      pid, exitCode: null as number | null, signalCode: null, kill: () => killed.push(pid)
+    })
+    children.push(child)
+    return child
+  }
+  const proc = Object.assign(new EventEmitter(), { argv: ['node', 'fake-pi'], execPath: 'node', platform: 'win32' })
+  const exec = (_command: string, args: string[], _options: object, callback: (error: Error) => void) => {
+    execs.push(args)
+    children[1].exitCode = 0
+    callback(new Error('One process already exited'))
+  }
+  const tools = new Map<string, { name: string; execute: (...args: unknown[]) => Promise<ToolResult> }>()
+  const load = new Function('spawn', 'execFile', 'existsSync', 'StringDecoder', 'Type', 'process', source)
+  load(spawn, exec, () => true, StringDecoder, Type, proc)({
+    on() {}, registerCommand() {},
+    registerTool: (tool: NonNullable<ReturnType<typeof tools.get>>) => tools.set(tool.name, tool)
+  })
+  const ctx = { cwd: process.cwd(), ui: { setStatus() {} } }
+  const tasks = ['a', 'b', 'c'].map(name => ({ name, task: 'Read', create: {} }))
+  await tools.get('swarm_task')!.execute('c', { tasks, wait: false }, undefined, undefined, ctx)
+  const closing = tools.get('swarm_disband')!.execute('d', {}, undefined, undefined, ctx)
+  children[0].exitCode = 0
+  await closing
+  assert.deepEqual(execs, [['/PID', '401', '/PID', '402', '/T', '/F']])
+  assert.deepEqual(killed, [402])
 })
 
 test('Windows stopOnExit uses synchronous taskkill and falls back to SIGKILL on error', async () => {

@@ -550,6 +550,30 @@ and its non-disclosure shape; `tests/ui-regressions.mjs` measures the painted
 result (the caption is present and folded, gone when the process opens, and back
 when it folds again).
 
+**A live run belongs to the turn that holds its prompt, not to the last turn.**
+`agent_start` mints the run id before Pi echoes the prompt that opened it, and
+on a cold start (a saved conversation resumed with `--session`, Pi's whole boot
+in front of the first request) that gap lasts seconds. `Thread` used to key the
+live summary and the live tail on "the last turn" alone, so for that whole wait
+the previous answer wore *Preparing request…*, unfolded its process (a long
+turn's tool rows appeared and vanished), lost its model/token footer with the
+copy and fork actions (the `replySettled` half), and a rate-limit failure lost
+its reason to the generic notice — then everything snapped back the moment the
+prompt landed. The footer and the failure reason now use the same ownership
+test (`!liveTail` rather than "not settled", `runIsThisTurns` before
+suppressing a rate-limit sentence). `runWorksInTurn` in `lib/turns.ts` answers for
+one turn: a run with an id belongs to the turn whose prompt, Goal round,
+interjection, answer, tool or notice carries it, while `run.awaitingPrompt`
+(the window between send and Pi's echo — the whole cold boot, and a stop or
+crash in it) belongs to no turn, so the previous answer keeps its own reading.
+Every id-less run outside that window (an inline `!` command, a revived store
+state) keeps the last-turn reading the transcript always had.
+Both `liveOutcome` and `liveTail` require it; the standalone `RunStatusRow`
+below the transcript (the one an empty conversation already shows) says the
+request is on its way until a turn owns it.
+`tests/turns.test.ts` holds the ownership rule and `tests/run-state.test.ts`
+the wiring.
+
 **An error notice is a margin rule, not a report.** A failure is marked the way
 a failed tool row is marked: a 2px `--status-danger` rule in the margin, the
 message in `--text-secondary`, and the state word in the danger ink. The row
@@ -686,6 +710,23 @@ undelivered case; `tests/session-metrics.test.ts` holds the round count (deliver
 held and a second real prompt); `tests/ux-chat-wave1.test.ts` holds the composer
 and bubble markup.
 
+**A run writes down where it began, because disk alone cannot tell a prompt from
+an interjection.** Hydration reads a user record after a `toolResult` as an
+interjection — that is what a delivered steer looks like in Pi's session. But a
+run that ended on a tool result (Goal Mode's finish tool, a rejected plan, a
+stop before the next answer) makes the reader's *next prompt* look identical,
+and reopening such a conversation folded that prompt into the finished turn:
+two prompts under one summary, one rail tick, and the old answer turned into
+commentary by `replyStartOf` once the new run called a tool. The generated
+task-modes extension therefore appends `pi-desktop-run-start` at `agent_start`,
+before Pi persists the run's prompt. `messagesFromBranch` keeps it in the
+projection (it renders nothing) and `itemsFromMessages`' adjacency check sees a
+custom record instead of a tool result, so the prompt opens its own turn.
+Sessions written before the marker keep the old reading, and the compression of
+that history is unchanged. `tests/task-modes.test.ts` holds the write,
+`tests/session-fixture.test.ts` the projection and `tests/hydration-merge.test.ts`
+both readings.
+
 **A prompt carries its own moment, and only once.** The prompt row prints its
 own clock (`user-msg__time` in `MessageItem.tsx`, `formatClock` with the dated
 form for an older turn), and that row is the transcript's day marker. A
@@ -802,6 +843,18 @@ and the preview wrap take the same sheet. `tests/ux-visual-wave2.test.ts` holds
 the declarations; `tests/ui-regressions.mjs` measures the painted block (the
 token surface, the absolute resting toolbar, the focus reveal and the code
 gutter); `output/audit/check-codex-prose.mjs` reports it in either theme.
+
+**A fence past twenty lines folds, and a live fence is never folded.** A long
+reply fence shows its first twenty lines and a full-width `Show all N lines` /
+`Show less` control on the sheet's floor (`src/renderer/src/lib/code-block-fold.ts`,
+written to `--code-block-fold-lines`). The cap is on the code itself, not on
+`.code-block`, so the floating toolbar stays anchored to the sheet, and
+`overflow-y: hidden` leaves the code's own sideways scroll alive. The hidden
+lines stay in the DOM, so Copy and the preview still take the whole fence; the
+fold appears once the answer settles, because the line the reader is watching
+be written must never disappear under it. `tests/code-block-fold.test.ts` holds
+the line arithmetic, `tests/ux-visual-wave2.test.ts` the declarations, and
+`tests/ui-regressions.mjs` measures a 30-line fence folded and expanded.
 
 **A tool card's code wraps; its gutter never covers the code.** A `.snippet`
 — the code of a tool card, of a read, of a written file — lives in a narrow
@@ -1924,6 +1977,27 @@ the stylesheet's, written as a line count (`--composer-lines: 5`) so a font-scal
 preset keeps the same number of visible lines; `Composer.tsx` reads the resolved
 `max-height` back once per box measurement instead of keeping a pixel constant of
 its own. `tests/composer-lines.test.ts` pins both halves.
+
+**A settled turn can guess the next prompt, and Tab takes it.** With
+`promptPrediction` on (Agent settings), a turn that settles in the conversation
+on screen asks for one throwaway Pi call — the auto-title process shape
+(`--print --no-session --no-tools --no-extensions --no-skills --no-mcp
+--no-context-files --no-approve`), reading the newest few messages with tool
+output left out, clipped and secret-redacted. The reply is cleaned to one line
+or refused, and any failure is silent. `src/main/prompt-prediction.ts` builds
+and runs the request; `predictions:suggest` reads the session through the same
+verified handle every other session read uses. The renderer keeps one
+suggestion, keyed by the session it belongs to (`promptPrediction` in the
+store): it is drawn as ghost text over an empty composer, in place of the
+placeholder, with a `Tab` key hint. `lib/prompt-prediction.ts` owns the rules —
+the ghost belongs to an untouched box on its own conversation, and no list or
+running turn is up. Tab accepts it only after the `/` and `@` lists have had
+their own Tab; Shift+Tab still leaves the box. Typing, attaching anything,
+sending, switching conversations and turning the setting off all drop the
+suggestion and invalidate a guess still in flight. Failed or refused model
+replies show nothing rather than a second answer;
+`tests/prompt-prediction.test.ts` holds the request, the sanitizer, the
+acceptance and the clearing.
 
 **A prompt keeps the lines it was typed with.** The newlines in the box are the
 reader's own structure, so the user bubble renders Markdown with `breaks`, and
@@ -4084,6 +4158,28 @@ alone. The pages are lazily loaded through `lazyDoor` like every other settings
 page, indexed in `settings-search.ts`, and their intros have Chinese readings.
 `tests/plugins-settings.test.ts` holds the category, the per-page embedding,
 the portal and the search rows.
+
+**An unused skill costs nothing.** Skills are installed globally, and Pi
+advertises every installed skill's name, description and path in the system
+prompt of every conversation; only the full instructions wait. A shelf of forty
+skills is still thousands of tokens before the reader types anything, so the
+Skills page carries one switch, **Advertise installed skills**, and the app's
+default is off. `skillContext: 'on-demand'` makes `before_agent_start` in the
+generated task-mode extension set `event.systemPromptOptions.skills = []` — the
+options are a per-run clone, so nothing else is touched — and keeps the
+discovered list in a closure for `desktop_skill`, a read-only tool that
+`search`es names and descriptions and `load`s one skill's instructions (front
+matter stripped, bounded) from Pi's own catalog by name, never from a path the
+model names. The tool is in the working and Plan loadouts only while the
+section is filtered; the permission extension exempts it by the task-mode
+extension's source path, and `memory/policy.ts` counts it as local. `/skill:name`
+works either way because Pi expands that command before the run starts.
+`skillContext: 'all'` is Pi's own behaviour and removes the tool. A live
+conversation hears a Settings change as `/desktop-skills all|on-demand`, the
+same pattern as `/desktop-computer`; the value is seeded at process start.
+`tests/task-modes.test.ts` holds the filter, the catalog, the tool, the command
+and both loadouts; the reasoning is in
+[docs/marketplace.md](docs/marketplace.md#skills-and-context).
 
 **A managed resource is read before it is touched.** The Extensions rows are
 summaries: a package's own description with its version and declared

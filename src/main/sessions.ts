@@ -1,4 +1,5 @@
 import { unknownCacheInput } from '../shared/cache-usage'
+import { savedContextMessages } from './session-context'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
@@ -10,6 +11,7 @@ import path from 'node:path'
 import {
   GOAL_CONTINUE_CUSTOM_TYPE,
   MAX_SEARCH_QUERY_LENGTH,
+  RUN_START_CUSTOM_TYPE,
   MAX_SIDE_CHAT_REFERENCES,
   MAX_SIDE_CHAT_SNIPPET_CHARS,
   SIDE_CHAT_DIR_NAME,
@@ -2373,6 +2375,20 @@ function activeBranchWithDiagnostics(
   })
 }
 
+/** The transcript cache deliberately includes pre-compaction history. Read
+ * the active branch itself for the context inspector, on the verified handle. */
+export async function readSavedContext(file: string, handle: FileHandle) {
+  const { size } = await handle.stat()
+  const start = Math.max(0, size - MAX_SESSION_BYTES)
+  const lines: string[] = []
+  for await (const line of readJsonlLines(file, MAX_SESSION_BYTES, start, start > 0, handle)) {
+    lines.push(line)
+    if (lines.length % 256 === 0) await yieldToEventLoop()
+  }
+  const { branch, historyTruncated } = activeBranchWithDiagnostics(lines, undefined, false)
+  return { messages: savedContextMessages(branch), partial: start > 0 || historyTruncated }
+}
+
 function activeBranch(lines: string[], leafId?: string): TreeEntry[] {
   return activeBranchWithDiagnostics(lines, leafId).branch
 }
@@ -2618,6 +2634,19 @@ function messagesFromBranch(
     const entry = entries[index]!
     if (entry.type === 'custom') {
       const custom = entry as BaseEntry & { customType?: unknown; data?: unknown }
+      if (custom.customType === RUN_START_CUSTOM_TYPE) {
+        // A run boundary, kept in the projection (not rendered) so hydration
+        // can tell the prompt that opened this run from an interjection into
+        // the previous one: on disk both follow a tool result.
+        const stamp = custom.timestamp
+        messages.push({
+          role: 'custom',
+          customType: RUN_START_CUSTOM_TYPE,
+          content: '',
+          timestamp: typeof stamp === 'number' ? stamp : Date.parse(String(stamp ?? '')) || Date.now()
+        })
+        continue
+      }
       if (
         custom.customType === SIDE_CHAT_TURN_META_ENTRY_TYPE &&
         custom.data &&

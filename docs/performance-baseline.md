@@ -435,13 +435,101 @@ and `tests/swarm.test.ts` checks interleaved activity and settlement.
 
 ### Swarm dispatch and tool results
 
-Background submissions have a result promise as soon as they join the worker
-queue. An eight-worker fixture in `tests/swarm.test.ts` checks that all eight
-submissions return while the first four prompts are still running. Each worker
-holds one place in the ready queue. After a turn, a worker with follow-ups
-rejoins behind the others already waiting. Collection follows the selected
-turn across permission startup, capacity waits and handoff. Idle recycling
-also covers unused workers and failed turns, preserving their last report.
+Each named worker sends its first prompt as soon as its own permission
+extension is ready. Swarm imposes no fixed count on workers, simultaneous
+turns across workers, batch size or follow-ups. A single Pi context takes
+one turn at a time in submission order. Each name costs a separate process,
+so a larger team can exhaust memory or hit provider quotas. Independent
+work can share existing processes via `backlog`. Collection follows a
+selected turn across startup and handoff. Idle recycling also covers unused
+workers and failed turns, preserving their last report.
+
+Batch members sharing an abort signal register one listener. Starts and
+finishes within 16 ms can share a roster update. Waiting batches and
+collection flush pending state on completion. Neither dispatch nor report
+delivery waits for a roster timer.
+
+`node scripts/perf/swarm-width.mjs 8` measures the generated extension from
+submission through all 32 ordered reports, with simulated processes, readiness
+signals and 40 ms per job. One warmup precedes five samples. The Windows
+median fell from 361.7 ms to 181.9 ms, peak active turns rose from 4 to 8
+and roster writes in the median sample fell from 69 to 6. With 32 simulated
+workers all 32 were active together and 128 reports arrived in 181.4 ms.
+These timings exclude real process launch, provider and tool costs.
+
+Tool approvals go directly to the lead's permission policy by request ID.
+Manual prompts still queue in the desktop and general extension dialogs
+retain their order. Run `node scripts/perf/swarm-dispatch.mjs --approval-wait`
+to hold the first fixture approval for 2.5 s and answer other fixture reads
+immediately. With two bundled Pi workers, four jobs sharing a backlog and
+500 ms per simulated model response, the other three requests all reached
+the lead during that wait. Previously none did. The median from lead launch
+through settlement fell from 9.292 s to 7.636 s (25.83 to 31.43 jobs/min).
+Each version ran one warmup and three fresh-process samples. The benefit
+depends on which operations the policy can approve independently.
+
+### Swarm worker memory and process lifetime
+
+The lead checks available memory at worker launch. Below 1.5 GiB, new workers
+on the tested V8 lines (13.6 and 15.2) start with `--memory-saver-mode`. This
+trades CPU time for a smaller working set. The switch is local to the worker
+command. It does not change concurrency, impose a heap ceiling, restart a
+running member, or change the environment of tools it launches. Other V8
+versions, missing readings, and fallback executables keep their normal launch.
+
+The worker's Pi `context` hook sends each independent `backlog` briefing
+with its own tool calls and results. Previous jobs stay in the Pi session
+for named follow-ups. Each backlog briefing must therefore contain everything
+needed to start it. System instructions and tool permissions still apply.
+
+Set `keepAlive: false` on `swarm_task` for one-off assignments. A member
+reuses its process across the backlog and releases it once its own work ends,
+even while others are still running. A queued follow-up takes precedence.
+Reports and settings remain available, but a subsequent assignment after
+release starts a new context. The default keeps the existing ten-minute idle
+window for follow-ups.
+
+On Windows a simultaneous bulk stop puts the live worker PIDs in a shared
+`taskkill /T /F` invocation. The dispatcher checks that each process is
+still alive before launch and before fallback. Calls are split only for
+command-line length. Stop requests do not block new worker assignments.
+The benchmark records the 2.5-second idle sample separately from the time
+until both worker processes have exited. A preliminary run under load
+still had one process at that sample. It exited later. The benchmark now
+also verifies exit after the Windows tree cleanup timeout and fallback.
+
+Run `node scripts/perf/swarm-dispatch.mjs --release --pressure --electron`.
+This compares the original full-history requests and retained processes
+with self-contained backlog requests, low-memory launch and explicit release.
+The fixture forces the pressure branch by changing the threshold in the test
+extension. It does not exhaust system RAM. For the context change alone use
+`--memory --electron`. Two real Pi workers running under Electron as Node
+share 24 jobs. Each job reads a 48,000-byte file with approval and uses two
+80 ms loopback model responses. Both runs verify all reports and two
+concurrent requests. A warmup precedes three rotating pairs.
+
+| Windows median | Full history, retained | Independent backlog, pressure and release |
+| --- | ---: | ---: |
+| Launch of the lead through its final settlement | 7.213 s | 7.184 s |
+| Sum of worker RSS at the highest sampled point | 335.2 MiB | 210.3 MiB |
+| Worker RSS 2.5 seconds after settlement | 298.7 MiB | 0 MiB |
+| Worker request bodies sent to the loopback model | 35,874,527 bytes | 23,111,708 bytes |
+| Sum of worker CPU time through the last sample | 3.811 s | 4.655 s |
+
+Each worker samples RSS every 100 ms from extension load. Samples can miss
+short peaks and RSS can count shared pages twice. The measurement excludes
+the lead and desktop. The idle check verifies both worker PIDs have exited
+when release was requested. Timing variation exceeded the 29 ms difference
+in median completion time. This run demonstrates lower worker memory and
+less repeated input, with additional CPU cost. It does not measure a
+production provider or reproduce a four-process memory stall.
+
+The separate `--memory --electron` run kept both workers alive and disabled
+the pressure branch on both paths. With only the backlog context change,
+median launch-to-settlement was 6.039 s versus 6.023 s and peak worker RSS
+was 364.6 versus 334.6 MiB. Idle RSS was higher in this sample (275.1 versus
+307.1 MiB). The reduction in request bytes was consistent across both runs
+at 35.6%. Keeping live sessions still retains their history in memory.
 
 Pi sends the same tool output in the execution result and both tool message
 boundaries. Swarm tracks the tool ID and the final assistant message. It can
@@ -457,6 +545,147 @@ report and settlement per worker. From the first data event through
 `swarm_collect`, the median fell from 183.8 ms to 5.6 ms across five alternating
 pairs after one warmup pair. Both versions returned all four reports. The
 measurement excludes process launch, transport and model execution.
+
+### Starting a Swarm task and following its report
+
+`swarm_task` accepts `create` on the first assignment. Workers start their
+own prompts as soon as their approval extension is ready. Matching settings
+reuse a worker, while a conflicting role, tool set or model requires explicit
+reconfiguration through `swarm_spawn`.
+
+### Whole Swarm batches
+
+One `swarm_task` can submit a `tasks` array. Each entry names its worker and
+may supply its own `create` settings. All names and settings are checked
+before dispatch. A worker starts as soon as its process is ready. Reports
+retain input order, including individual failures. Setting `wait: false`
+returns dispatch acknowledgements for later collection by worker name.
+
+For additional independent work, `backlog` takes briefings that **any** of
+the named workers can perform. After a successful turn that worker takes the
+next unclaimed briefing. A stopped or failed worker leaves the pool. A task
+already sent to a worker is never resubmitted. Shared work uses the default
+`wait: true` so the lead receives each report even when one worker completes
+multiple tasks. Background collection keeps only the latest report per name.
+
+If a named follow-up is already queued, its worker can rejoin the shared
+backlog after that follow-up. Other workers can claim those jobs in the
+meantime. The batch stops waiting for the unrelated follow-up as soon as all
+shared jobs are claimed. Cancelling the batch leaves the follow-up alone.
+
+### Grouping short Swarm checks
+
+For many small, related reads, set `groupSize` on `swarm_task`. This lets a
+worker handle several backlog entries in the same conversation turn. Each
+named assignment still runs separately. The default value is 1. Keep it for
+tasks that require separate contexts, mutations or large responses. A group
+shares a timeout and context. Each tool call still goes through approval.
+
+The dispatcher spreads groups over the team, so four checks on three workers
+can run as 2, 1 and 1. The first free member takes the next group. Reports
+carry the original numeric job IDs and the lead restores submission order.
+A missing, duplicated or malformed report fails that entry. Valid siblings
+keep their reports. The affected member takes subsequent unclaimed work one
+job at a time. No job already sent to a worker is retried automatically.
+
+Run `node scripts/perf/swarm-dispatch.mjs --groups --pressure --electron`
+to compare individual and grouped turns. A bundled Pi lead starts two Pi
+workers and assigns 24 different 4,800-byte files. The fixture checks all
+24 file approvals, distinct file markers, reports, two simultaneous worker
+requests and process exit. The loopback model returns a worker response in
+250 ms and a lead response in 500 ms. Grouped replies deliberately reverse
+the order of their reports. Both paths use the low-memory launch and release
+workers when finished. Medians cover three alternating pairs after a warmup.
+
+| Windows median, 24 jobs | Individual | Groups of up to four |
+| --- | ---: | ---: |
+| Lead launch through final settlement | 22.363 s | 18.609 s |
+| Jobs per minute | 64.39 | 77.38 |
+| Worker model requests | 48 | 16 |
+| Worker request bytes | 22,357,442 | 7,537,148 |
+| Worker CPU time | 8.139 s | 5.733 s |
+| Sampled combined worker peak RSS | 215.6 MiB | 207.8 MiB |
+| Time after settlement until both workers exited | 1.338 s | 1.297 s |
+
+Host load varied substantially. The individual runs took 14.628, 25.722
+and 22.363 seconds. Their grouped counterparts took 18.609, 27.678 and
+11.065 seconds. Grouping reduced request count in every pair and won on
+elapsed time in only one pair. One grouped run still had a 59.3 MiB worker
+at 2.5 seconds and both workers were gone by 4.128 seconds. The median
+throughput difference is specific to this fixture. Production results
+depend on the provider's ability to issue several tool calls in one reply.
+
+### Shared backlog example
+
+```json
+{
+  "tasks": [
+    { "name": "alpha", "task": "Review src/a.ts", "create": { "tools": ["read"] } },
+    { "name": "beta", "task": "Review src/b.ts", "create": { "tools": ["read"] } }
+  ],
+  "backlog": ["Review src/c.ts", "Review src/d.ts"]
+}
+```
+
+Run `node scripts/perf/swarm-dispatch.mjs --backlog` and repeat with
+`--balanced`. Each sample launches one bundled Pi lead and two Pi workers.
+Both paths start the first pair in parallel. The fixed schedule assigns jobs
+1 and 3 to alpha and jobs 2 and 4 to beta. The shared schedule lets the next
+free worker take job 3, then job 4. Each job makes two simulated model requests
+and reads the fixture once. The benchmark checks four distinct reports,
+four approvals, eight worker requests and two lead requests. Each mode runs
+once to warm up, then three times in rotating order with fresh processes.
+
+Windows medians include lead startup through final settlement. Rates use four
+tasks divided by that time. Each lead response takes 500 ms on loopback.
+
+| Worker response delays by job | Fixed queues | Shared backlog | Fixed tasks/min | Shared tasks/min |
+| --- | ---: | ---: | ---: | ---: |
+| 1,200 / 200 / 1,200 / 200 ms | 9.008 s | 6.931 s | 26.64 | 34.63 |
+| 700 / 700 / 700 / 700 ms | 10.344 s | 9.926 s | 23.20 | 24.18 |
+
+The uneven fixture deliberately puts both long tasks on one worker in the
+fixed case. Sharing reduced elapsed time by 23% there. Variation between
+runs exceeded the difference on uniform work. The timings describe the
+fixture on this machine and do not predict a production provider's latency.
+
+For two independent tasks, `node scripts/perf/swarm-dispatch.mjs --batch`
+checks a lead issuing one call per response, two calls in one response and
+one call containing the batch. The last two paths both reached two concurrent
+worker requests. The batch lets a provider that returns one tool call per
+response start both workers without an extra model round.
+
+### Swarm startup and streaming measurements
+
+Run `node scripts/perf/swarm-dispatch.mjs` to compare both routes. A bundled
+Pi lead delegates two reads to two bundled Pi workers. The local model waits
+500 ms per response. The test checks two approvals, both worker reports and
+the lead's final answer. Each path gets one warmup before three alternating
+pairs, with fresh processes on every run. Windows medians in milliseconds
+were as follows.
+
+| Interval | Separate spawn and task | Task with create |
+| --- | ---: | ---: |
+| Lead process launch to settlement | 5,647 | 5,082 |
+| First model request to settlement | 3,932 | 3,376 |
+
+The lead made two model requests instead of three. Both routes made four
+worker requests, with two requests in flight at peak. The saved round trip
+depends on provider latency. Cold process launch varied enough to reverse
+the comparison in an earlier run without warmup.
+
+For streaming replies, the worker retains up to two preview windows and
+selects the final 2,000 UTF-16 units when a roster is read. In a separate
+four-stream replay of 120,000 short Chinese and emoji deltas, median time
+through the generated extension and a status read fell from 387 ms to 280 ms
+over seven paired samples. The test verified each preview and final answer.
+
+`node scripts/perf/swarm-lookup.mjs` measures only the selected task lookup
+used by the title and child stage. For 10,000 synthetic rows including 1,000
+assignments, the first history index took 0.70 ms. Switching between tasks
+took 0.156 µs versus 57.128 µs for a scan. Repeatedly requesting the same
+selection on an unchanged snapshot took about 0.014 µs versus 61.408 µs.
+These seven-sample medians exclude rendering and all worker execution.
 
 ### A pointer move over a tooltip host does not force layout
 

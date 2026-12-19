@@ -1,4 +1,5 @@
-import { memo, useState } from 'react'
+import { memo, useContext, useState } from 'react'
+import { ContextReveal, useRevealDisclosure } from './ContextReveal'
 import { ChevronRight, CircleAlert, CornerDownLeft, Play, SquareTerminal } from 'lucide-react'
 import type { BashItem } from '../../lib/thread'
 import { commandSummary } from '../../lib/tools'
@@ -17,17 +18,20 @@ import { runInTerminal } from './tool-actions'
  */
 export const CommandOutput = memo(function CommandOutput({ item }: { item: BashItem }) {
   const [manualOpen, setManualOpen] = useState<boolean>()
-  const { insertIntoComposer } = useThreadEnv()
+  const { insertIntoComposer, threadKey } = useThreadEnv()
   const t = useT()
   const running = item.exitCode === undefined
   const failed = item.exitCode !== undefined && item.exitCode !== 0
   const status = failed ? 'error' : running ? 'running' : 'ok'
-  const open = manualOpen ?? failed
+  const jump = useContext(ContextReveal)
+  const reveal = jump?.kind === 'bash' && jump.key === item.id
+  useRevealDisclosure(reveal, setManualOpen, threadKey, item.id, 'bash')
+  const open = reveal || (manualOpen ?? failed)
   const toggleOpen = () => setManualOpen(!open)
   const Icon = failed ? CircleAlert : SquareTerminal
 
   return (
-    <div className="tool tool--link" data-tone="command" data-status={status}>
+    <div className="tool tool--link" data-tool-id={item.id} data-tone="command" data-status={status}>
       <div className="tool-link">
         <button
           type="button"

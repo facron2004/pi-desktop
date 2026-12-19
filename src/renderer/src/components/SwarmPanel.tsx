@@ -2,6 +2,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent }
 import { ArrowRight, ChevronRight, Loader2, Network, Square } from 'lucide-react'
 import { formatDuration, formatRelativeTime, formatTokens } from '../lib/format'
 import { useT } from '../lib/i18n'
+import { subagentTaskTool } from '../lib/subagents'
 import {
   displayStatusOf,
   filterWorkers,
@@ -339,6 +340,14 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
   const hasData = workers.length > 0 || snapshot.assignments.length > 0
   const selectedWorker = workers.find((worker) => worker.name === selectedName) ?? null
   const selected = snapshot.assignments.find((assignment) => assignment.id === selectedId)
+  const loadToolOutput = useAppStore((state) => state.loadToolOutput)
+  const parent = useMemo(() => selected
+    ? subagentTaskTool(useAppStore.getState().items, selected.id)
+    : undefined, [selected])
+  const truncatedCall = parent?.resultTruncated ? parent.toolCallId : undefined
+  useEffect(() => {
+    if (sessionKey && truncatedCall) void loadToolOutput(sessionKey, truncatedCall)
+  }, [sessionKey, truncatedCall, loadToolOutput])
   const rows = filterWorkers(workers, live, filter)
   const counts = {
     all: workers.length,
@@ -557,6 +566,11 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
       {selected ? (
         <SubagentConversation
           target={{ task: !live && selected.status === 'running' ? { ...selected.result, status: 'dispatched' } : selected.result }}
+          transcriptLoad={parent && sessionKey && truncatedCall ? {
+            loading: parent.resultLoading,
+            failed: parent.resultLoadFailed,
+            onRetry: () => void loadToolOutput(sessionKey, truncatedCall, { retry: true })
+          } : undefined}
           onBack={() => {
             setSelectedId(null)
             requestAnimationFrame(() => trigger.current?.focus())

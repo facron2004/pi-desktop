@@ -1984,7 +1984,7 @@ test('updateDraft debounces localStorage writes on typing and flushes on clear/s
   }
 })
 
-test('Thread keys liveRunSummaryInTurn on visibleTurns and shares isLiveRunSummary with RunSummary', () => {
+test('Thread keys the live summary to the turn that owns the run, not to the last one', () => {
   const threadSource = readFileSync(
     path.resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'),
     'utf8'
@@ -1994,8 +1994,19 @@ test('Thread keys liveRunSummaryInTurn on visibleTurns and shares isLiveRunSumma
     'utf8'
   )
   assert.match(summarySource, /export function isLiveRunSummary\(/)
-  assert.match(threadSource, /const liveRunSummaryInTurn = isLiveRunSummary\(run\) && visibleTurns\.length > 0/)
-  assert.match(threadSource, /const liveOutcome = isLastTurn && isLiveRunSummary\(run\)/)
+  // A cold-start send mints the run id before Pi echoes the prompt; the
+  // previous answer must not wear the live summary for that whole gap.
+  assert.match(
+    threadSource,
+    /const liveRunSummaryInTurn =\s*isLiveRunSummary\(run\) && visibleTurns\.length > 0 && runWorksInTurn\(run, visibleTurns\[visibleTurns\.length - 1\]\)/
+  )
+  assert.match(threadSource, /const runIsThisTurns = runWorksInTurn\(run, turn\)/)
+  assert.match(threadSource, /const liveOutcome = isLastTurn && runIsThisTurns && isLiveRunSummary\(run\)/)
+  assert.match(threadSource, /const liveTail = isLastTurn && runIsThisTurns && !run\.settled/)
+  // The footer belongs to a settled answer, not to "the last turn while any
+  // run is open": the previous answer keeps it through the cold-start gap.
+  assert.match(threadSource, /const replySettled = lastAssistant && !lastAssistant\.streaming && \(!isLastTurn \|\| !liveTail\)/)
+  assert.match(threadSource, /isLastTurn && runIsThisTurns &&\s*\(run\.outcome === 'aborted'/)
   assert.equal(threadSource.includes('sessionTurns.length > 0'), false)
 })
 

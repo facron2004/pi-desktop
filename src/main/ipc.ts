@@ -9,11 +9,14 @@ import {
   mintSideDraftKey
 } from '@shared/types'
 import { decodeBoundedTextBuffer } from './text-decode'
+import { contextSnapshot } from './session-context'
 import { randomUUID } from 'node:crypto'
 import { constants, existsSync, mkdirSync, type Dirent, type Stats } from 'node:fs'
 import { lstat, mkdtemp, open, opendir, readlink, realpath, rename, rmdir, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type {
+  AgentMessage,
+  SessionContextSnapshot,
   SessionExportResult,
   SessionHydrationResult,
   SessionMeta,
@@ -88,6 +91,7 @@ import {
 } from './app-update-installer'
 import { clearUpdateState, readUpdateStateForVersion, writeUpdateState } from './update-state'
 import { beginBundledPiCliMaintenance, checkAuth, killProcessTree, piVersion, runPiCli } from './pi/cli'
+import { suggestNextPrompt } from './prompt-prediction'
 import { forgetPiLaunchCache, resolvePiLaunch } from './pi/locate'
 import {
   CLI_PACKAGE_NAME,
@@ -193,6 +197,7 @@ import {
   normalizeSessionListAnswer,
   openSessionFile,
   pathsEqual,
+  readSavedContext,
   readSessionConversation,
   readToolOutputs,
   resolveSessionRoot,
@@ -2392,6 +2397,18 @@ export function registerIpc(context: IpcContext): void {
         })
       }
     }
+    if ('skillContext' in patch) {
+      // The prompt section is filtered at each run start, but a live process
+      // also has to change its tool loadout: on demand it carries the search
+      // tool, and with every skill advertised it does not.
+      const message = `/desktop-skills ${patch.skillContext === 'all' ? 'all' : 'on-demand'}`
+      for (const key of supervisor.runningKeys()) {
+        // Extension commands are handled immediately, even mid-run.
+        void supervisor.request(key, 'prompt', { message }, 15_000, { sourceAction: 'skill-context' }).catch(() => {
+          /* a process that is exiting can miss the command; the next start reads settings */
+        })
+      }
+    }
     if ('browserUse' in patch) {
       const message = `/desktop-browser ${patch.browserUse ? 'on' : 'off'}`
       for (const key of supervisor.runningKeys()) {
@@ -2813,6 +2830,26 @@ export function registerIpc(context: IpcContext): void {
       return { cancelled: false, path: target }
     }
   )
+
+  ipcMain.handle('sessions:context', async (_event, key: string): Promise<SessionContextSnapshot> => {
+    if (typeof key !== 'string' || !key) return contextSnapshot([], 'empty')
+    if (supervisor.has(key)) {
+      const live = await supervisor.request<{ messages: AgentMessage[] }>(
+        key, 'get_messages', {}, 20_000, { sourceAction: 'inspect-context' }
+      ).catch(() => undefined)
+      if (Array.isArray(live?.messages)) return contextSnapshot(live.messages, 'live')
+      if (supervisor.has(key)) throw new Error('Could not read session context')
+    }
+    if (key.startsWith('draft:')) return contextSnapshot([], 'empty')
+    const opened = await openSessionFile(key, resolveSessionRoots(settings.get().externalChatFolder))
+    if (!opened) throw new Error('Could not read session context')
+    try {
+      const saved = await readSavedContext(opened.target, opened.handle)
+      return contextSnapshot(saved.messages, 'saved', saved.partial)
+    } finally {
+      await opened.handle.close()
+    }
+  })
 
   ipcMain.handle('sessions:hydrate', async (event, file: string, scope?: unknown): Promise<SessionHydrationResult> => {
     const empty = (): SessionHydrationResult => ({ messages: [], historyTruncated: false })
@@ -3727,6 +3764,20 @@ export function registerIpc(context: IpcContext): void {
       sessionFile: validated.ok ? validated.sessionFile : undefined,
       cwd,
       customInstructions: runtimeInstructions(context, cwd)
+    })
+  })
+
+  // The composer's ghost text. The renderer names the conversation it just saw
+  // settle; the guess reads that session through the same verified handle every
+  // other session read uses, and a failure answers `null` rather than UI.
+  ipcMain.handle('predictions:suggest', async (_event, file: unknown): Promise<string | null> => {
+    const current = settings.get()
+    if (current.promptPrediction !== true) return null
+    if (typeof file !== 'string' || !file.trim()) return null
+    return suggestNextPrompt({
+      file,
+      settings: current,
+      sessionRoots: resolveSessionRoots(current.externalChatFolder)
     })
   })
 

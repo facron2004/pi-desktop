@@ -163,7 +163,7 @@ export const ContextRing = memo(function ContextRing({
         </button>
       )}
     >
-      {() => <ContextPanel sessionKey={resolvedKey} />}
+      {(close) => <ContextPanel sessionKey={resolvedKey} onClose={close} />}
     </Popover>
   )
 })

@@ -8,6 +8,7 @@ import {
   type SideChatTurnMetaPayload,
   type Usage
 } from '@shared/types'
+import { isSteeringPrompt } from '@shared/context-turns'
 import { goalResumeTime, normalizePiEvent, type StreamContext, type StreamEvent, type StreamEventStatus } from './stream-events'
 import { countLines, lineCountAfterAppend } from './log-output'
 
@@ -801,7 +802,7 @@ export function itemsFromMessages(
         // A prompt recorded right after a tool result was delivered to the agent
         // while it was working: that is what a steering message looks like on
         // disk. An idle prompt always follows an assistant message instead.
-        const steering = messages[index - 1]?.role === 'toolResult'
+        const steering = isSteeringPrompt(messages, index)
         items.push({
           id: itemId('user', message.timestamp ?? index),
           kind: 'user',
