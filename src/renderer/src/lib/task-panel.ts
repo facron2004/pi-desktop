@@ -1,6 +1,8 @@
 import type { GitStatus } from '@shared/types'
-import type { ThreadItem } from './thread'
+import type { ThreadItem, ToolItem } from './thread'
 import { subagentTasks } from './subagents'
+import { changedFilePaths } from './changes'
+import { relativePath, resolveAgainst } from './path'
 
 const SUBAGENT_TASK_LIMIT = 8
 
@@ -60,6 +62,27 @@ export function listDeliverables(files: readonly DeliverableFile[]): Deliverable
   const times = new Map<string, number>()
   for (const row of rows) times.set(row.name, (times.get(row.name) ?? 0) + 1)
   return rows.map((row) => (times.get(row.name) === 1 ? { ...row, dir: '' } : row))
+}
+
+/**
+ * What one turn produced, addressed the way the rail's deliverables are.
+ *
+ * The same projection feeds the rail (the whole conversation) and the closing
+ * artifacts card (one turn), so a file's name, folder and open target cannot
+ * disagree between the two.
+ */
+export function deliverablesOfTurn(
+  items: readonly ToolItem[],
+  workspacePath?: string
+): Deliverable[] {
+  const files = changedFilePaths([...items]).map((change) => {
+    const relative = relativePath(workspacePath ?? '', change.path).replace(/\\/g, '/')
+    return {
+      path: relative,
+      target: relative === change.path ? change.path : resolveAgainst(workspacePath, change.path)
+    }
+  })
+  return listDeliverables(files)
 }
 
 /** How much the working tree changed, as the environment row shows it. */

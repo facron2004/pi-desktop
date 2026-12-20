@@ -3418,6 +3418,8 @@ export function translate(text: string, language: AppLanguage): string {
   if (onlyModel) return `仅 ${onlyModel[1]} 可用`
   const editedFiles = /^Edited (\d+) files?$/.exec(text)
   if (editedFiles) return `已编辑 ${editedFiles[1]} 个文件`
+  const artifacts = /^(\d+) artifacts?$/.exec(text)
+  if (artifacts) return `${artifacts[1]} 个产物`
   const moreFiles = /^Show (\d+) more files?$/.exec(text)
   if (moreFiles) return `再显示 ${moreFiles[1]} 个文件`
   const earlierMessages = /^Up (\d+) messages$/.exec(text)

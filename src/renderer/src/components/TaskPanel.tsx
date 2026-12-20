@@ -6,12 +6,10 @@ import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
 import { draftKeyOf, PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useGitLineCounts } from '../lib/use-git-line-counts'
-import { changedFilePaths } from '../lib/changes'
-import { relativePath, resolveAgainst } from '../lib/path'
-import { isImageName } from '../lib/files'
 import { extractPlan } from '../lib/plan'
 import type { SubagentTreeTask } from '../lib/subagents'
-import { listDeliverables, listSubagentTasks, summariseDiff, type Deliverable } from '../lib/task-panel'
+import { deliverablesOfTurn, listSubagentTasks, summariseDiff, type Deliverable } from '../lib/task-panel'
+import { openProducedFile } from '../lib/open-artifact'
 import {
   TASK_STATE_LABEL,
   backgroundTasksAt,
@@ -374,16 +372,10 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
     [activeToolsRevision, settled, runId, outcome, threadKey]
   )
   const subagents = useMemo(() => listSubagentTasks(toolItems), [toolItems])
-  const deliverables = useMemo(() => {
-    const files = changedFilePaths(toolItems).map((change) => {
-      const relative = relativePath(workspacePath ?? '', change.path).replace(/\\/g, '/')
-      return {
-        path: relative,
-        target: relative === change.path ? change.path : resolveAgainst(workspacePath, change.path)
-      }
-    })
-    return listDeliverables(files)
-  }, [toolItems, workspacePath])
+  const deliverables = useMemo(
+    () => deliverablesOfTurn(toolItems, workspacePath),
+    [toolItems, workspacePath]
+  )
   const diff = useMemo(() => summariseDiff(git), [git])
   const pullRequest = useVisiblePullRequest()
   const pullRequestState = pullRequest ? pullRequestStateOf(pullRequest) : undefined
@@ -447,14 +439,7 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
   }, [])
 
   const openFile = useCallback((file: Deliverable) => {
-    const target = file.target ?? file.path
-    // A picture is not worth reading as text: the Images page draws it. The
-    // request carries the path so the viewer selects this picture instead of
-    // silently showing the first one it scanned.
-    const detail: InspectorRequest = isImageName(file.name)
-      ? { tab: 'images', image: target }
-      : { tab: 'files', file: target }
-    window.dispatchEvent(new CustomEvent<InspectorRequest>('pi:open-inspector', { detail }))
+    openProducedFile(file.name, file.target ?? file.path)
   }, [])
 
   return (

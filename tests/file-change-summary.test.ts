@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server.browser'
 import { changeStats } from '../src/renderer/src/components/conversation/FileChangeRow'
+import { TurnArtifacts } from '../src/renderer/src/components/conversation/TurnArtifacts'
 import type { FileChange } from '../src/renderer/src/lib/changes'
 
 const source = readFileSync(
@@ -25,6 +28,65 @@ test('the change card offers View changes once, beside the line totals', () => {
   assert.match(source, /className="file-changes__stats"/)
   assert.doesNotMatch(source, /file-changes__sublink/)
   assert.doesNotMatch(source, /ArrowUpRight/)
+})
+
+test('a turn shows what it produced above what it changed', () => {
+  const thread = readFileSync(
+    path.resolve('src/renderer/src/components/Thread.tsx'),
+    'utf8'
+  )
+  const artifacts = readFileSync(
+    path.resolve('src/renderer/src/components/conversation/TurnArtifacts.tsx'),
+    'utf8'
+  )
+  const css = readFileSync(
+    path.resolve('src/renderer/src/styles/conversation-stream.css'),
+    'utf8'
+  )
+  // The artifact card is the turn's first closing statement, the change card
+  // the second: one is what the run made, the other what it changed.
+  const artifactAt = thread.indexOf('<TurnArtifacts')
+  const changesAt = thread.indexOf('<FileChangeSummary')
+  assert.ok(artifactAt >= 0 && changesAt > artifactAt, 'the artifact card must sit above the change card')
+  assert.match(thread, /turnArtifacts\.length > 0 && !liveTail/)
+  assert.match(thread, /deliverablesOfTurn\(turn\.tools, workspacePath\)/)
+
+  assert.match(artifacts, /className="turn-artifacts"/)
+  assert.match(artifacts, /t\('Artifacts'\)/)
+  assert.match(artifacts, /count === 1 \? 'artifact' : 'artifacts'/)
+  // A row is the file: the full path is the tooltip, the name is the label.
+  assert.match(artifacts, /title=\{file\.path\}/)
+  assert.match(artifacts, /<FileIcon name=\{file\.name\} size=\{13\} \/>/)
+  // The folder earns its place only when a produced file shares the name.
+  assert.match(artifacts, /\{file\.dir \? <span className="turn-artifacts__dir">/)
+  assert.match(artifacts, /openProducedFile\(file\.name, file\.target \?\? file\.path\)/)
+
+  assert.match(css, /\.turn-artifacts \{/)
+  assert.match(css, /\.turn-artifacts__list \{[\s\S]{0,200}?display: grid;/)
+  assert.match(css, /\.turn-artifacts__file:hover \{/)
+  assert.match(css, /\.turn-artifacts__file:focus-visible \{/)
+})
+
+test('the artifact card renders one openable row per produced file', () => {
+  const html = renderToStaticMarkup(
+    createElement(TurnArtifacts, {
+      files: [
+        { name: 'timeline.ts', dir: '', path: 'src/timeline.ts', target: 'C:/work/src/timeline.ts' },
+        { name: 'shot.png', dir: 'output', path: 'output/shot.png', target: 'C:/work/output/shot.png' }
+      ]
+    })
+  )
+  assert.match(html, /class="turn-artifacts"/)
+  assert.match(html, /Artifacts/)
+  assert.match(html, /2 artifacts/)
+  // The full path is the tooltip and the name is the visible label; the folder
+  // is drawn only when the produced files share a name.
+  assert.match(html, /title="src\/timeline.ts"/)
+  assert.match(html, /title="output\/shot.png"/)
+  assert.match(html, /timeline\.ts/)
+  assert.match(html, /shot\.png/)
+  assert.match(html, /class="turn-artifacts__dir">output\//)
+  assert.equal((html.match(/class="turn-artifacts__file"/g) ?? []).length, 2)
 })
 
 test('a turn total is the sum of each file’s own counts', () => {

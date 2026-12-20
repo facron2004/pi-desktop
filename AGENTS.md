@@ -297,6 +297,19 @@ What that buys, and what it costs:
   loading, Undo reads *Previewing undo…* instead of sitting on the same word,
   and confirming it reads *Applying…* until the write finishes.
 
+**What a turn produced is the card above what it changed.** A settled turn
+whose run wrote a file or generated a picture draws `TurnArtifacts` above
+`FileChangeSummary`: one row per produced file, read from the rail's own
+`deliverablesOfTurn` projection, so the two lists name and open the same files.
+The row shows the name, the folder only when another produced file shares it,
+the whole path in the tooltip, and a click that opens the file — pictures in
+Images, everything else in Files (`openProducedFile`, the rail's own door). The
+change card below keeps the diffs, line counts and Undo; the artifact card is
+how a reader opens the output, not a second diff.
+`tests/file-change-summary.test.ts`, `tests/task-panel.test.ts` and
+`tests/i18n.test.ts` hold the placement, the projection and the count's
+translation.
+
 **Undo is a preview of the whole turn, not a per-file checkout.** The turn card
 used to revert each file with `git checkout HEAD --`, which discarded the
 reader's own edits in the same file and said nothing until it had already
