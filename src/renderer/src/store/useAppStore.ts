@@ -27,6 +27,7 @@ import type {
   ForkTarget,
   GitCommitResult,
   GitPullRequestReading,
+  GitSessionPullRequestReading,
   GitStatus,
   InspectorRequest,
   ModelInfo,
@@ -50,6 +51,12 @@ import { modelsFromProfiles, resolveSavedModel, selectableModels } from '@shared
 import type { SessionNotice } from '../lib/session-indicator'
 import { withTimeout } from '../lib/with-timeout'
 import { loadSessionNotices, saveSessionNotices } from '../lib/session-notices'
+import {
+  commandCreatesPullRequest,
+  createdPullRequestNumberOf,
+  loadCreatedPullRequests,
+  saveCreatedPullRequests
+} from '../lib/created-pull-requests'
 import {
   composerDraftAcceptsPrediction,
   type PromptPrediction
@@ -84,7 +91,7 @@ import {
 } from '../lib/side-chat-context'
 import { basename, samePath } from '../lib/path'
 import { placeForWorkspace, readReloadPlace } from '../lib/reload-place'
-import { pullRequestKeyOf } from '../lib/pull-request'
+import { pullRequestKeyOf, sessionPullRequestKey } from '../lib/pull-request'
 import {
   activeConversationTitle,
   conversationRows,
@@ -1020,6 +1027,14 @@ export interface AppStore {
   sessionNotices: Record<string, SessionNotice>
   rememberSessionNotice: (file: string, notice: SessionNotice) => void
   forgetSessionNotice: (file: string) => void
+  /**
+   * The pull request numbers each conversation opened with `gh pr create`.
+   *
+   * A pull request belongs to its branch, and every conversation in the folder
+   * shares that branch — so the sidebar marks a row only when *this*
+   * conversation created the pull request it is on.
+   */
+  createdPullRequests: Record<string, number[]>
   /** Per-session unsent composer text, attachments, pasted chunks, and input history. */
   drafts: Record<string, ComposerDraft>
   updateDraft: (
@@ -1106,6 +1121,14 @@ export interface AppStore {
   pullRequestReadAt: number
   /** The workspace and branch a pull request reading describes. */
   pullRequestKey?: string
+  /**
+   * The pull request each conversation's own folder is working on, keyed by
+   * the folder's normalised path. This is the sidebar's reading: a row names
+   * its conversation's folder, not the project on screen.
+   */
+  sessionPullRequests: Record<string, GitSessionPullRequestReading>
+  /** When `sessionPullRequests` was last read, in `Date.now()` milliseconds. */
+  sessionPullRequestsReadAt: number
   /** 1 while the app has asked the review panel to open its commit dialog. */
   commitRequest: number
   /** Monotonic counter bumped when a user prompt or inline command is submitted in this conversation. */
@@ -1435,6 +1458,15 @@ export interface AppStore {
    * quiet for the rest.
    */
   refreshPullRequest: (options?: { maxAgeMs?: number }) => Promise<void>
+  /**
+   * Ask for the pull request each folder in `cwds` is working on.
+   *
+   * The sidebar calls this for the folders of its mounted rows. A read is
+   * skipped within `SESSION_PULL_REQUESTS_FRESH_MS` so scrolling a long list
+   * does not run a probe per row, and every folder is asked about once even
+   * when twelve rows share it.
+   */
+  refreshSessionPullRequests: (cwds: string[], options?: { maxAgeMs?: number }) => Promise<void>
   /** Fill the ± line counts of a status that was read without them. */
   ensureGitLineCounts: () => Promise<void>
   /**
@@ -1615,6 +1647,8 @@ let gitLineCountsRequest = 0
 let gitLineCountsInFlight: { epoch: number; mutation: number; promise: Promise<void> } | null = null
 /** A pull-request reading younger than this answers a mount without a probe. */
 export const PULL_REQUEST_FRESH_MS = 30_000
+/** How long the sidebar's per-folder readings are trusted before re-probing. */
+export const SESSION_PULL_REQUESTS_FRESH_MS = 60_000
 // The composer's ghost-text guess. `pending` names the one conversation whose
 // model call is in flight, so an edit or a switch there invalidates its answer
 // instead of letting it land on a box the reader has already moved on from.
@@ -1628,6 +1662,8 @@ let pullRequestInFlight: {
   /** The one re-probe a forced caller asked for while this probe ran. */
   followUp?: Promise<void>
 } | null = null
+let sessionPullRequestsRequest = 0
+let sessionPullRequestsInFlight: { promise: Promise<void>; asked: Set<string> } | null = null
 /**
  * Conversations whose current run has touched the working tree.
  *
@@ -2661,6 +2697,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   timingRevision: 0,
   gitReadAt: 0,
   pullRequestReadAt: 0,
+  sessionPullRequests: {},
+  sessionPullRequestsReadAt: 0,
   agentMode: 'default',
   isStreaming: false,
   models: [],
@@ -2731,6 +2769,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
   },
   sessionNotices: loadSessionNotices(),
+  createdPullRequests: loadCreatedPullRequests(),
   rememberSessionNotice: (file, notice) => {
     const key = threadKey(file)
     if (!key || key.startsWith('draft:') || isSideKeyInState(key, get())) return
@@ -2741,6 +2780,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
   forgetSessionNotice: (file) => {
     const key = threadKey(file)
+    // The conversation is gone, so is what it opened: the sidebar has no row
+    // left to carry the mark, and the entry would only name a dead file.
+    if (key && key in get().createdPullRequests) {
+      const createdPullRequests = { ...get().createdPullRequests }
+      delete createdPullRequests[key]
+      saveCreatedPullRequests(createdPullRequests)
+      set({ createdPullRequests })
+    }
     if (!key || !(key in get().sessionNotices)) return
     const sessionNotices = { ...get().sessionNotices }
     delete sessionNotices[key]
@@ -7818,6 +7865,65 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   /**
+   * Ask GitHub which pull request each conversation folder is working on.
+   *
+   * The sidebar names the folders of its mounted rows; a folder that already
+   * has a reading inside the freshness window is skipped, and a folder asked
+   * about while a read for it is in flight joins that read rather than starting
+   * a second probe. Twelve rows of one project are one `gh pr view`.
+   */
+  async refreshSessionPullRequests(cwds: string[], options: { maxAgeMs?: number } = {}) {
+    const bridge = window.pi?.git
+    if (!bridge?.sessionPullRequests) return
+    const maxAgeMs = options.maxAgeMs ?? SESSION_PULL_REQUESTS_FRESH_MS
+    const asked: string[] = []
+    const seen = new Set<string>()
+    const known = get().sessionPullRequests
+    const readAt = get().sessionPullRequestsReadAt
+    const now = Date.now()
+    for (const raw of cwds) {
+      if (typeof raw !== 'string') continue
+      const cwd = raw.trim()
+      if (!cwd) continue
+      const key = sessionPullRequestKey(cwd)
+      if (seen.has(key)) continue
+      seen.add(key)
+      // A fresh reading for the same folder answers this call; a forced read
+      // (a settled turn that may have run `gh pr create`) is what `maxAgeMs: 0`
+      // asks for, and it re-probes even when the reading is young.
+      if (maxAgeMs > 0 && known[key] && now - readAt < maxAgeMs) continue
+      asked.push(cwd)
+    }
+    if (asked.length === 0) return
+    const inFlight = sessionPullRequestsInFlight
+    if (inFlight) {
+      for (const cwd of asked) inFlight.asked.add(cwd)
+      return inFlight.promise
+    }
+    const request = ++sessionPullRequestsRequest
+    const promise = (async () => {
+      try {
+        const readings = await bridge.sessionPullRequests(asked)
+        if (request !== sessionPullRequestsRequest) return
+        set((state) => {
+          const next = { ...state.sessionPullRequests }
+          for (const reading of readings) {
+            if (!reading?.cwd) continue
+            next[sessionPullRequestKey(reading.cwd)] = reading
+          }
+          return { sessionPullRequests: next, sessionPullRequestsReadAt: Date.now() }
+        })
+      } catch {
+        // A bridge that failed is not news: the rows simply keep their marks.
+      }
+    })().finally(() => {
+      if (sessionPullRequestsInFlight?.promise === promise) sessionPullRequestsInFlight = null
+    })
+    sessionPullRequestsInFlight = { promise, asked: new Set(asked) }
+    return promise
+  },
+
+  /**
    * Fill the ± line counts a background status read skipped.
    *
    * The counts are a second git process, and only the surfaces that show them
@@ -9008,6 +9114,25 @@ function bindSet(
   }
 }
 
+/**
+ * Record that `key`'s run opened pull request `number`.
+ *
+ * A repeat is a no-op, so a replayed or duplicated event costs no write.
+ */
+function rememberCreatedPullRequest(
+  key: string,
+  number: number,
+  set: SetState,
+  get: GetState
+): void {
+  const index = get().createdPullRequests
+  const current = index[key]
+  if (current?.includes(number)) return
+  const createdPullRequests = { ...index, [key]: [...(current ?? []), number] }
+  saveCreatedPullRequests(createdPullRequests)
+  set({ createdPullRequests })
+}
+
 function rekeyThread(
   set: SetState,
   get: GetState,
@@ -9068,6 +9193,17 @@ function rekeyThread(
     migrateViewState(from, to)
     migrateSessionTiming(from, to)
     migrateQueuedPrompts(from, to)
+    // What the draft opened is the same conversation once Pi writes its file,
+    // so the attribution follows the key rather than staying on the draft id.
+    if (from in state.createdPullRequests) {
+      const createdPullRequests = { ...state.createdPullRequests }
+      createdPullRequests[to] = [
+        ...new Set([...(createdPullRequests[to] ?? []), ...createdPullRequests[from]])
+      ]
+      delete createdPullRequests[from]
+      saveCreatedPullRequests(createdPullRequests)
+      set({ createdPullRequests })
+    }
     const aliases = [...(threadAliasesByTarget.get(from) ?? [])]
     for (const alias of aliases) {
       migrateScrollMemory(alias, to)
@@ -10151,6 +10287,14 @@ function handleEvent(
           // request. The read is forced because the turn is the news — a fresh
           // window would answer with the reading taken before the PR changed.
           void get().refreshPullRequest({ maxAgeMs: 0 })
+          // The sidebar's row for this conversation may now show a different
+          // pull request (a new one, a merge, a new commit on the branch). The
+          // folder is the conversation's own, not the project on screen.
+          const settledThread = realGet ? realGet() : get()
+          const settledCwd =
+            settledThread.threads[touchedKey]?.status.cwd ||
+            settledThread.sessions.find((entry) => entry.file === touchedKey)?.cwd
+          if (settledCwd) void get().refreshSessionPullRequests([settledCwd], { maxAgeMs: 0 })
         }
         // The prompt of this turn is a new branch point. Refreshing here as
         // well as on `message_start` covers the case where Pi had not recorded
@@ -10399,6 +10543,24 @@ function handleEvent(
           : undefined
         const terminal = existing?.kind === 'tool' &&
           (existing.status === 'ok' || existing.status === 'error' || existing.status === 'aborted')
+        // A successful `gh pr create` attributes the pull request to this
+        // conversation. The branch's pull request is not evidence on its own:
+        // every conversation in the folder shares the branch, and only the run
+        // that opened it knows which one it was.
+        if (
+          !terminal &&
+          existing?.kind === 'tool' &&
+          !event.isError &&
+          commandCreatesPullRequest(existing.toolName, existing.args)
+        ) {
+          const number = createdPullRequestNumberOf(
+            typeof event.result === 'string' ? event.result : ''
+          )
+          const ownerKey = threadKey(owner ?? viewKeyOf(get()) ?? '')
+          if (number !== undefined && ownerKey) {
+            rememberCreatedPullRequest(ownerKey, number, set, get)
+          }
+        }
         const startedMonotonicAt = toolCallId ? takeToolStart(timingKey, toolCallId) : undefined
         if (!terminal && toolCallId) {
           const supplied = typeof event.durationMs === 'number' &&

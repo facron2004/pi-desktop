@@ -1,0 +1,215 @@
+/* The pull request a conversation row is working on: its mark on the row, and
+   the card behind it.
+
+   The row carries the state alone — one glyph, tinted and shaped by the state,
+   the same ink the composer's chip and the rail's row use — because the row is
+   a title first and a number on it only crowds the name. The number, the
+   state's word and the title live in the card, which is what the row points
+   at; the card also takes the pointer (it scrolls and its link opens). */
+
+/* ------------------------------------------------------------------ *
+ * The mark on the row
+ * ------------------------------------------------------------------ */
+
+.session-item__pr {
+  display: grid;
+  place-items: center;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  color: var(--sidebar-muted);
+}
+
+.session-item__pr[data-state='open'] {
+  color: var(--status-success);
+}
+
+.session-item__pr[data-state='merged'] {
+  color: var(--violet);
+}
+
+.session-item__pr[data-state='closed'] {
+  color: var(--status-danger);
+}
+
+.session-item__pr[data-state='draft'] {
+  color: var(--sidebar-muted);
+}
+
+/* ------------------------------------------------------------------ *
+ * The card
+ * ------------------------------------------------------------------ */
+
+.sidebar-tip--pull-request {
+  /* The conversation card's compact shape: a narrow glance beside the list,
+     raised on its own surface. It holds two lines — a title and the meta row. */
+  width: calc(300px * var(--font-scale, 1));
+  max-width: min(calc(300px * var(--font-scale, 1)), calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  border-color: var(--border-subtle);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-card);
+  /* The card is used, not only read: its meta line opens the page. */
+  pointer-events: auto;
+}
+
+/* The compact card carries no metadata rows, so no rule of its own. */
+.sidebar-tip--pull-request .sidebar-tip__title {
+  padding-bottom: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-small);
+}
+
+.sidebar-tip__rich {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sidebar-pr {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.sidebar-pr__title {
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-small);
+  overflow-wrap: anywhere;
+}
+
+/* The meta line: the state, `owner/repo #N`, and the lines changed, on one row. */
+.sidebar-pr__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.sidebar-pr__link {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  margin-left: calc(var(--sp-1) * -1);
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-sm);
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.sidebar-pr__link:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+/* The state is the same glyph the row wears, with its word beside it. */
+.sidebar-pr__state {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.sidebar-pr__state[data-state='open'] {
+  color: var(--status-success);
+}
+
+.sidebar-pr__state[data-state='merged'] {
+  color: var(--violet);
+}
+
+.sidebar-pr__state[data-state='closed'] {
+  color: var(--status-danger);
+}
+
+.sidebar-pr__state[data-state='draft'] {
+  color: var(--text-secondary);
+}
+
+/* The state word wears the state's own ink, the way the glyph does. */
+.sidebar-pr__state-word {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.sidebar-pr__meta[data-state='open'] .sidebar-pr__state-word {
+  color: var(--status-success);
+}
+
+.sidebar-pr__meta[data-state='merged'] .sidebar-pr__state-word {
+  color: var(--violet);
+}
+
+.sidebar-pr__meta[data-state='closed'] .sidebar-pr__state-word {
+  color: var(--status-danger);
+}
+
+.sidebar-pr__meta[data-state='draft'] .sidebar-pr__state-word {
+  color: var(--text-secondary);
+}
+
+.sidebar-pr__dot {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+}
+
+.sidebar-pr__repo {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-pr__open-mark {
+  flex: 0 0 auto;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.sidebar-pr__link:hover .sidebar-pr__open-mark,
+.sidebar-pr__link:focus-visible .sidebar-pr__open-mark {
+  opacity: 1;
+}
+
+/* The one reading under the title: the lines the pull request adds and removes,
+   held at the meta line's right edge. */
+.sidebar-pr__lines {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--sp-1);
+  margin-left: auto;
+  padding-left: var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-pr__add {
+  color: var(--status-success);
+}
+
+.sidebar-pr__del {
+  color: var(--status-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-pr__open-mark {
+    transition: none;
+  }
+}

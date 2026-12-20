@@ -849,6 +849,10 @@ export interface GitPullRequest {
   headBranch?: string
   /** The branch the pull request targets. */
   baseBranch?: string
+  /** Lines the pull request adds, when the probe asked for the count. */
+  additions?: number
+  /** Lines it removes. */
+  deletions?: number
 }
 
 /**
@@ -871,6 +875,27 @@ export interface GitPullRequestReading {
   error?: string
   /** When the reading was taken, in Unix milliseconds. */
   readAt: number
+}
+
+/**
+ * The pull request one conversation's folder is working on.
+ *
+ * A sidebar row names the folder the conversation runs in, and its branch is
+ * that folder's checkout. The reading is per folder so the card can point at
+ * the row it describes; `status: 'none'` means the branch has no pull request
+ * to show, which is the common case and not an error.
+ */
+export interface GitSessionPullRequestReading {
+  /** The folder the reading was asked for, as the renderer named it. */
+  cwd: string
+  /** The branch the checkout had when the list was read. */
+  branch?: string
+  /** The branch the pull request came from, when one was found. */
+  pullRequest?: GitPullRequest
+  status: 'found' | 'none' | 'unavailable'
+  reason?: 'gh-missing' | 'not-authenticated' | 'not-github' | 'error'
+  /** The CLI's own message for a failed probe. */
+  error?: string
 }
 
 /** One ref that points at a commit, as the change graph prints it. */
@@ -2443,6 +2468,13 @@ export interface PiDesktopBridge {
      * branch itself.
      */
     pullRequest(expectedRoot?: string, branch?: string): Promise<GitPullRequestReading>
+    /**
+     * The pull request every folder named in `cwds` is working on, one reading
+     * per folder. This is the sidebar's read: a row names its conversation's
+     * folder, not the project on screen, so the probe runs in that folder and
+     * asks about the branch checked out there.
+     */
+    sessionPullRequests(cwds: string[]): Promise<GitSessionPullRequestReading[]>
     switchBranch(name: string, expectedRoot: string): Promise<GitCommitResult>
     createBranch(name: string, checkout: boolean, expectedRoot: string): Promise<GitCommitResult>
     /** Add a worktree, creating its branch when `createBranch` is set. */

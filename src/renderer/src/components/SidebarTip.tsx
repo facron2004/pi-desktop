@@ -5,7 +5,9 @@ import {
   useRef,
   useState,
   type FocusEvent as ReactFocusEvent,
-  type MouseEvent as ReactMouseEvent
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject
 } from 'react'
 import { createPortal } from 'react-dom'
 import { Clock, Folder } from 'lucide-react'
@@ -14,6 +16,7 @@ import {
   decidePointerMoveDismiss,
   decideScrollDismiss,
   isAnchorRectVisible,
+  rectContainsPoint,
   type TipPoint,
   type TipRect,
   type TipTriggerSource
@@ -50,6 +53,15 @@ export interface SidebarTipRow {
  */
 const HOVER_DELAY = 320
 const CLOSE_DELAY = 120
+
+/**
+ * How far outside an interactive card's box the pointer still counts as on it.
+ *
+ * The card is placed 10px away from its row, so the pointer crosses a strip
+ * belonging to neither; a crossing must not close a card the reader is moving
+ * onto.
+ */
+const CARD_GAP_TOLERANCE = 16
 
 /** What a row hands the card: where to point, and what to say. */
 interface TipState<T> {
@@ -148,10 +160,20 @@ export function useHoverTip<T>(): {
   leave: () => void
   /** Close immediately and cancel any pending hover timer. */
   dismiss: () => void
+  /**
+   * The card's own node, for a card the reader can interact with.
+   *
+   * A card with no interactive content never sees the pointer, so it needs
+   * nothing here. A rich card (the pull request's) is scrolled and clicked, and
+   * the pointer crossing from the row onto it must count as still "on the row"
+   * — the global pointer watcher asks this node before it closes the card.
+   */
+  cardRef: RefObject<HTMLElement | null>
 } {
   const [tip, setTip] = useState<TipState<T> | null>(null)
   const tipRef = useRef<TipState<T> | null>(null)
   tipRef.current = tip
+  const cardRef = useRef<HTMLElement | null>(null)
   const openTimer = useRef<number | null>(null)
   const closeTimer = useRef<number | null>(null)
   const stopWatchersRef = useRef<(() => void) | null>(null)
@@ -193,6 +215,7 @@ export function useHoverTip<T>(): {
     pendingAnchor.current = null
     activeTrigger.current = null
     tipRef.current = null
+    cardRef.current = null
     setTip(null)
   }, [stopClose, stopOpen, stopWatching])
 
@@ -230,7 +253,12 @@ export function useHoverTip<T>(): {
       }
     }
 
-    const onPointerDown = () => {
+    const onPointerDown = (event: PointerEvent) => {
+      // Pressing inside a rich card is the reader using it; pressing anywhere
+      // else is them moving on from the row.
+      if (cardRef.current && event.target instanceof Node && cardRef.current.contains(event.target)) {
+        return
+      }
       dismiss()
     }
 
@@ -252,8 +280,19 @@ export function useHoverTip<T>(): {
           anchor && (!trigger || trigger.isConnected) && isAnchorVisible(anchor)
         )
         const pointerNode = lastPointerTarget
+        const card = cardRef.current
+        // A card sits a gap away from its row, so the pointer crosses a strip
+        // that belongs to neither. For a card that takes the pointer, that
+        // strip counts as the row: the reader is moving onto the card, and
+        // closing it mid-crossing is the bug a 10px gap would cause.
+        const cardReachesPointer =
+          card !== null &&
+          pointerRef.current !== null &&
+          rectContainsPoint(card.getBoundingClientRect(), pointerRef.current, CARD_GAP_TOLERANCE)
         const triggerContainsTarget = Boolean(
-          trigger && pointerNode instanceof Node && trigger.contains(pointerNode)
+          (trigger && pointerNode instanceof Node && trigger.contains(pointerNode)) ||
+            (card && pointerNode instanceof Node && card.contains(pointerNode)) ||
+            cardReachesPointer
         )
         const action = decidePointerMoveDismiss(
           sourceRef.current,
@@ -271,6 +310,11 @@ export function useHoverTip<T>(): {
     }
 
     const onScroll = (event: Event) => {
+      // A scroll inside the card itself (its body or its diff list) is the
+      // reader reading it, not the row moving away.
+      if (cardRef.current && event.target instanceof Node && cardRef.current.contains(event.target)) {
+        return
+      }
       const anchor = currentAnchor()
       const anchorVisible = isAnchorVisible(anchor)
       const scroller = event.target
@@ -417,7 +461,7 @@ export function useHoverTip<T>(): {
     [startWatching, stopClose, stopWatching]
   )
 
-  return { tip, enter, leave, dismiss }
+  return { tip, enter, leave, dismiss, cardRef }
 }
 
 interface SidebarTipProps {
@@ -427,9 +471,17 @@ interface SidebarTipProps {
   title: string
   rows: SidebarTipRow[]
   /** Conversation cards use compact icon rows; other cards keep label/value rows. */
-  variant?: 'default' | 'conversation'
+  variant?: 'default' | 'conversation' | 'pull-request'
   /** Called if the anchor disappears or scrolls out of view while mounted. */
   onDismiss?: () => void
+  /**
+   * The hover state's card ref. A card that takes the pointer (a rich card
+   * with scrolling and buttons) must register here so the watcher treats a
+   * pointer on the card as still on the row.
+   */
+  cardRef?: RefObject<HTMLElement | null>
+  /** Rich content drawn under the rows, in place of a label/value list. */
+  children?: ReactNode
 }
 
 /**
@@ -439,11 +491,29 @@ interface SidebarTipProps {
  */
 export const SIDEBAR_TIP_ID = 'sidebar-tip'
 
-export function SidebarTip({ anchor, title, rows, variant = 'default', onDismiss }: SidebarTipProps) {
+export function SidebarTip({
+  anchor,
+  title,
+  rows,
+  variant = 'default',
+  onDismiss,
+  cardRef,
+  children
+}: SidebarTipProps) {
   const panelRef = useRef<HTMLDivElement>(null)
   const onDismissRef = useRef(onDismiss)
   onDismissRef.current = onDismiss
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
+
+  // The caller's ref is the one the watcher reads; the panel is what it must
+  // point at, so it is wired through here rather than replaced.
+  const assignRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      panelRef.current = node
+      if (cardRef) cardRef.current = node
+    },
+    [cardRef]
+  )
 
   useLayoutEffect(() => {
     const panel = panelRef.current
@@ -493,10 +563,13 @@ export function SidebarTip({ anchor, title, rows, variant = 'default', onDismiss
 
   return createPortal(
     <div
-      ref={panelRef}
+      ref={assignRef}
       id={SIDEBAR_TIP_ID}
-      className={`sidebar-tip${variant === 'conversation' ? ' sidebar-tip--conversation' : ''}`}
+      className={`sidebar-tip${variant === 'conversation' ? ' sidebar-tip--conversation' : ''}${
+        variant === 'pull-request' ? ' sidebar-tip--pull-request' : ''
+      }`}
       role="tooltip"
+      data-interactive={variant === 'pull-request' ? 'true' : undefined}
       style={{
         left: position?.left ?? 0,
         top: position?.top ?? 0,
@@ -504,20 +577,23 @@ export function SidebarTip({ anchor, title, rows, variant = 'default', onDismiss
       }}
     >
       <div className="sidebar-tip__title">{title}</div>
-      <dl className="sidebar-tip__rows">
-        {rows.map((row) => (
-          <div className="sidebar-tip__row" data-icon={row.icon} key={row.label}>
-            <dt className="sidebar-tip__label">
-              {row.icon === 'clock' ? <Clock size={13} strokeWidth={1.5} aria-hidden="true" /> : null}
-              {row.icon === 'folder' ? <Folder size={13} strokeWidth={1.5} aria-hidden="true" /> : null}
-              {row.icon ? <span className="sr-only">{row.label}</span> : row.label}
-            </dt>
-            <dd className="sidebar-tip__value" data-path={row.path ? 'true' : undefined}>
-              {row.value}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      {rows.length > 0 ? (
+        <dl className="sidebar-tip__rows">
+          {rows.map((row) => (
+            <div className="sidebar-tip__row" data-icon={row.icon} key={row.label}>
+              <dt className="sidebar-tip__label">
+                {row.icon === 'clock' ? <Clock size={13} strokeWidth={1.5} aria-hidden="true" /> : null}
+                {row.icon === 'folder' ? <Folder size={13} strokeWidth={1.5} aria-hidden="true" /> : null}
+                {row.icon ? <span className="sr-only">{row.label}</span> : row.label}
+              </dt>
+              <dd className="sidebar-tip__value" data-path={row.path ? 'true' : undefined}>
+                {row.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {children ? <div className="sidebar-tip__rich">{children}</div> : null}
     </div>,
     document.body
   )

@@ -170,7 +170,11 @@ import {
   pushBranch,
   pullBranch
 } from './git'
-import { readPullRequest } from './pull-request'
+import {
+  MAX_SESSION_PR_CWDS,
+  readPullRequest,
+  readSessionPullRequests
+} from './pull-request'
 import { SettingsStore } from './settings'
 import {
   isBlockedWindowsExternalPath,
@@ -626,6 +630,22 @@ function registeredWorkspaceFolders(context: IpcContext): string[] {
     }
   }
   return folders
+}
+
+/**
+ * The folder a sidebar row's read may use, or undefined when it is not one.
+ *
+ * A conversation row names its own folder, which can be a project other than
+ * the one on screen, so this gate is about the app's registered folders rather
+ * than about the active project. A path that is not absolute, or that no
+ * workspace names, is refused before any process starts in it.
+ */
+function sessionFolderRoot(context: IpcContext, rawRoot: unknown): string | undefined {
+  if (typeof rawRoot !== 'string') return undefined
+  const trimmed = rawRoot.trim()
+  if (!trimmed || !path.isAbsolute(trimmed)) return undefined
+  const key = workspacePathKey(trimmed)
+  return registeredWorkspaceFolders(context).find((folder) => workspacePathKey(folder) === key)
 }
 
 function appSecretFiles(): string[] {
@@ -3125,6 +3145,22 @@ export function registerIpc(context: IpcContext): void {
       typeof branch === 'string' ? branch.slice(0, 1024) : ''
     )
   )
+
+  // The sidebar's read: each row names its conversation's folder, and the
+  // folder's own checkout decides which branch is asked about. Every cwd must
+  // be one of the folders this app registered, or the read is refused; a
+  // projectless chat is skipped rather than probed from a random folder.
+  ipcMain.handle('git:sessionPullRequests', (_event, rawCwds: unknown) => {
+    const cwds: string[] = []
+    for (const entry of Array.isArray(rawCwds) ? rawCwds : []) {
+      const root = sessionFolderRoot(context, entry)
+      if (!root) continue
+      cwds.push(root)
+      if (cwds.length >= MAX_SESSION_PR_CWDS) break
+    }
+    if (cwds.length === 0) return []
+    return readSessionPullRequests(cwds)
+  })
 
   ipcMain.handle('git:switchBranch', (_event, name: string, expectedRoot: unknown) =>
     gitWrite(context, root => switchBranch(root, name), expectedRoot)
