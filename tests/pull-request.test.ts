@@ -28,6 +28,7 @@ import {
 } from '../src/renderer/src/lib/created-pull-requests'
 import type {
   GitPullRequestReading,
+  GitSessionPullRequestReading,
   GitStatus,
   Workspace
 } from '../src/shared/types'
@@ -379,6 +380,57 @@ test('the store joins forced probes and keeps a found reading through a transien
   answer = { status: 'unavailable', reason: 'gh-missing', readAt: Date.now() }
   await useAppStore.getState().refreshPullRequest({ maxAgeMs: 0 })
   assert.equal(useAppStore.getState().pullRequest?.status, 'unavailable')
+})
+
+test('a folder that joins a batch already in flight gets one follow-up probe', async () => {
+  const calls: string[][] = []
+  let gate: Promise<void> | undefined
+  let openGate: (() => void) | undefined
+  Object.assign(globalThis, {
+    document: {
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
+      addEventListener() {},
+      removeEventListener() {}
+    },
+    window: {
+      pi: {
+        git: {
+          sessionPullRequests: async (cwds: string[]): Promise<GitSessionPullRequestReading[]> => {
+            calls.push(cwds)
+            if (gate) await gate
+            return cwds.map((cwd) => ({ cwd, branch: 'main', status: 'none' }))
+          }
+        }
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      location: { search: '' },
+      matchMedia: () => ({ matches: false })
+    }
+  })
+  const { useAppStore } = await import('../src/renderer/src/store/useAppStore')
+  useAppStore.setState({ sessionPullRequests: {}, sessionPullRequestsReadAt: 0 })
+
+  // The first row's probe is in flight when the second row mounts. Its folder
+  // is not in that probe, so it must be asked for once more rather than only
+  // remembered: a joined caller is a request, not a note.
+  gate = new Promise<void>((resolve) => {
+    openGate = resolve
+  })
+  const first = useAppStore.getState().refreshSessionPullRequests(['C:/fixture/a'])
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const second = useAppStore.getState().refreshSessionPullRequests(['C:/fixture/b'])
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 1, 'the folder that joined started a second probe while one was in flight')
+  gate = undefined
+  openGate?.()
+  await Promise.all([first, second])
+  assert.equal(calls.length, 2, 'the folder that joined the batch was never asked for')
+  assert.deepEqual(calls[1], ['C:/fixture/b'])
+  assert.ok(
+    useAppStore.getState().sessionPullRequests[sessionPullRequestKey('C:/fixture/b')],
+    'the joined folder kept no reading'
+  )
 })
 
 test('the state words are translated, and the chip has its own stylesheet hooks', () => {

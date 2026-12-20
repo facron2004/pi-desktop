@@ -1663,7 +1663,12 @@ let pullRequestInFlight: {
   followUp?: Promise<void>
 } | null = null
 let sessionPullRequestsRequest = 0
-let sessionPullRequestsInFlight: { promise: Promise<void>; asked: Set<string> } | null = null
+let sessionPullRequestsInFlight: {
+  promise: Promise<void>
+  asked: Set<string>
+  answered: Set<string>
+  followUp?: Promise<void>
+} | null = null
 /**
  * Conversations whose current run has touched the working tree.
  *
@@ -7897,8 +7902,28 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     if (asked.length === 0) return
     const inFlight = sessionPullRequestsInFlight
     if (inFlight) {
-      for (const cwd of asked) inFlight.asked.add(cwd)
-      return inFlight.promise
+      let joined = false
+      for (const cwd of asked) {
+        if (inFlight.asked.has(cwd)) continue
+        inFlight.asked.add(cwd)
+        joined = true
+      }
+      if (!joined) return inFlight.promise
+      // A row that mounted while the batch was in flight asked for a folder
+      // that probe does not cover. The folders it does not cover get one
+      // follow-up probe, shared by every caller that joined meanwhile — the
+      // same rule the single-folder read follows. Without it those rows kept
+      // no mark until something forced a fresh read.
+      if (!inFlight.followUp) {
+        inFlight.followUp = inFlight.promise.then(async () => {
+          const pending = [...inFlight.asked].filter((cwd) => !inFlight.answered.has(cwd))
+          for (const cwd of pending) inFlight.answered.add(cwd)
+          if (pending.length > 0) {
+            await get().refreshSessionPullRequests(pending, { maxAgeMs: 0 })
+          }
+        })
+      }
+      return inFlight.followUp
     }
     const request = ++sessionPullRequestsRequest
     const promise = (async () => {
@@ -7919,7 +7944,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     })().finally(() => {
       if (sessionPullRequestsInFlight?.promise === promise) sessionPullRequestsInFlight = null
     })
-    sessionPullRequestsInFlight = { promise, asked: new Set(asked) }
+    sessionPullRequestsInFlight = {
+      promise,
+      asked: new Set(asked),
+      answered: new Set(asked)
+    }
     return promise
   },
 
