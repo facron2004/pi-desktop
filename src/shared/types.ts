@@ -2486,6 +2486,13 @@ export interface PiDesktopBridge {
      * and a file the gates refuse are not the same reading.
      */
     read(file: string): Promise<FileReadResult>
+    /**
+     * Open a file the viewer is showing with the app's default file opener
+     * (the configured editor, or the OS association for a document or a
+     * picture). Answers `''` or the reason it could not be opened; the path
+     * passes the same gate as `read`.
+     */
+    openWithDefaultApp(file: string): Promise<string>
     /** Find files inside the open workspace whose name contains the query. */
     search(query: string, limit?: number, scope?: FileSearchScope): Promise<FileSearchResult>
     /** Find text inside the files of the open workspace. */

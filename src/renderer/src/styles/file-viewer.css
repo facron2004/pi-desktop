@@ -2,11 +2,19 @@
    jump box and a wrap switch. The code, the gutter and the marked-line flash
    keep using the rules in global.css. */
 
-/* The toolbar carries more tools now, so it wraps instead of clipping them. */
+/* The toolbar carries several tools, so it wraps instead of clipping them.
+   The path and its size read as one line on the left; the actions take the
+   leftover width, which is what pushes the open door to the right edge. */
 .viewer .viewer__bar {
   flex-wrap: wrap;
   row-gap: var(--sp-2);
   background: var(--surface-canvas);
+}
+
+/* The size follows the name it describes instead of floating beside the
+   buttons; the path is the part that gives way when the panel narrows. */
+.viewer .viewer__crumb {
+  flex: 0 1 auto;
 }
 
 /* The bar names the file, so the file's own name is the part that must survive
@@ -45,9 +53,19 @@
 }
 
 /* Give the compact toolbar controls a little more room to hit. */
-.viewer .viewer__actions > .ghost-btn {
+.viewer .viewer__actions .ghost-btn {
   min-width: 28px;
   height: var(--ctl-sm);
+}
+
+/* The primary cluster is one line: a narrow panel may wrap the source tools
+   above it, but the view toggle, refresh, copy and the open door are read
+   together, the way the screenshot arranges them. */
+.viewer__primary {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--sp-1);
 }
 
 .viewer__actions {
@@ -59,12 +77,6 @@
   flex-wrap: wrap;
   min-width: 0;
   max-width: 100%;
-}
-
-@container inspector-content (max-width: 360px) {
-  .viewer__meta {
-    flex-basis: 100%;
-  }
 }
 
 /* The scrolling code is focusable, so it can take Ctrl+F right after a click. */
@@ -151,6 +163,60 @@
 .viewer .ghost-btn[data-active='true'] {
   background: var(--accent-soft);
   color: var(--text);
+}
+
+/* The preview toggle is a view state, not intent, so its active mark is the
+   neutral wash the rest of the app uses for "this is on" — the accent belongs
+   to the tools that change the file (search open, wrap), not to the reader's
+   place in the document. */
+.viewer .viewer__preview-toggle[data-active='true'] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+/* The bar's one framed control: the door out of the app. Two segments share
+   one pill — opening with the system's own application, and the menu of the
+   file's other actions — so the far right reads as one control, not two. */
+.viewer__open {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: var(--ctl-sm);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-elevated);
+}
+
+.viewer__open-main,
+.viewer__open-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.viewer__open-main {
+  padding: 0 var(--sp-2);
+}
+
+.viewer__open-more {
+  width: 24px;
+  border-left: 1px solid var(--border);
+}
+
+.viewer__open-main:hover,
+.viewer__open-more:hover,
+.viewer__open-more[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.viewer__open-main:focus-visible,
+.viewer__open-more:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 /* Line jump: small enough to sit in the toolbar, numeric so the browser does
@@ -303,7 +369,7 @@ transition: border-color var(--dur-fast) var(--ease);
 }
 
 @media (hover: none), (pointer: coarse), (any-pointer: coarse) {
-  .viewer .viewer__actions > .ghost-btn,
+  .viewer .viewer__actions .ghost-btn,
   .viewer .fv-find .icon-btn {
     min-width: 30px;
     height: 30px;
@@ -312,5 +378,13 @@ transition: border-color var(--dur-fast) var(--ease);
   .viewer .fv-jump,
   .viewer .fv-find__input {
     height: 30px;
+  }
+
+  .viewer__open {
+    height: 30px;
+  }
+
+  .viewer__open-more {
+    width: 30px;
   }
 }

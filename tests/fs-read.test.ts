@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { app, ipcMain } from 'electron'
+import { app, ipcMain, shell } from 'electron'
 import { languageForFilePath } from '../src/shared/file-languages'
 import type { FileEntry } from '../src/shared/types'
 import { decodeBoundedTextBuffer } from '../src/main/text-decode'
@@ -1223,5 +1223,65 @@ test('listProjectImages takes the walk the file menu already made', async () => 
   } finally {
     invalidateFileSearchWalk()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('fs:openWithDefaultApp keeps the viewer gate and the system allow-list', async () => {
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-open-default-'))
+  const outside = mkdtempSync(path.join(temp, 'pi-desktop-open-default-outside-'))
+  const originalOpenPath = shell.openPath
+  const opened: string[] = []
+  try {
+    const markdown = path.join(project, 'notes.md')
+    const script = path.join(project, 'build.bat')
+    const external = path.join(outside, 'notes.md')
+    writeFileSync(markdown, '# Notes\n', 'utf8')
+    writeFileSync(script, 'echo hello\n', 'utf8')
+    writeFileSync(external, '# Outside\n', 'utf8')
+    shell.openPath = async (target: string) => {
+      opened.push(target)
+      return ''
+    }
+
+    const invoke = registerTestIpc({
+      supervisor: {},
+      settings: {
+        get: () => ({ activeWorkspaceId: 'project', workspaces: [{ id: 'project', path: project }] })
+      },
+      getWindow: () => null,
+      terminals: {}
+    })
+
+    // A document inside the project reaches the system's own handler.
+    assert.equal(await invoke('fs:openWithDefaultApp', {}, markdown), '')
+    assert.deepEqual(opened, [markdown])
+
+    // A script is a text file the viewer can read, but the OS association
+    // would run it rather than open it, so the fallback refuses it and names
+    // the door that can open it.
+    assert.equal(
+      await invoke('fs:openWithDefaultApp', {}, script),
+      'This file type opens in an editor. Choose one in Settings.'
+    )
+    assert.deepEqual(opened, [markdown])
+
+    // A file the reader opened by its own path (outside every project) takes
+    // the external door and the same allow-list.
+    assert.equal(await invoke('fs:openWithDefaultApp', {}, external), '')
+    assert.deepEqual(opened, [markdown, external])
+
+    // The refusals are the read gate's own readings, so the page can say why.
+    assert.equal(
+      await invoke('fs:openWithDefaultApp', {}, path.join(project, 'gone.md')),
+      'This file no longer exists.'
+    )
+    assert.equal(await invoke('fs:openWithDefaultApp', {}, project), 'This is a folder, not a file.')
+    assert.equal(await invoke('fs:openWithDefaultApp', {}, 42), 'Invalid path.')
+    assert.deepEqual(opened, [markdown, external], 'a refused path reached the OS')
+  } finally {
+    shell.openPath = originalOpenPath
+    rmSync(project, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
   }
 })

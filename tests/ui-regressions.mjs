@@ -42,6 +42,8 @@ writeFileSync(path.join(nestedWorkspace, 'main.py'), 'print("hello")\n')
 writeFileSync(path.join(nestedWorkspace, 'main.rs'), 'fn main() {}\n')
 writeFileSync(path.join(nestedWorkspace, 'build.mjs'), 'export {}\n')
 writeFileSync(path.join(nestedWorkspace, 'types.gql'), 'query { name }\n')
+// A Markdown file so the viewer's preview toggle has a document to render.
+writeFileSync(path.join(nestedWorkspace, 'guide.md'), '# Guide\n\nA markdown fixture.\n')
 // A 1×1 PNG so the Images page has something real to list.
 writeFileSync(
   path.join(workspace, 'shot.png'),
@@ -4033,6 +4035,81 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   passed.push('the project tree and file preview share language icons, with evenly spaced tree rows')
 
+  // The viewer bar reads the file on the left and ends with the door out of
+  // the app: the size follows the name (not the line count), and the open
+  // split is the bar's last control, flush with its right edge.
+  const viewerBar = await until(() => document.querySelector('.viewer__bar'), 'The file viewer bar did not render')
+  const viewerMeta = viewerBar.querySelector('.viewer__meta')
+  const viewerName = viewerBar.querySelector('.viewer__crumb-name')?.getBoundingClientRect()
+  const metaBox = viewerMeta?.getBoundingClientRect()
+  check(
+    /^\d+(\.\d+)? (B|kB|MB|GB|TB)$/.test(viewerMeta?.textContent?.trim() ?? ''),
+    'The file bar still prints a line count beside the size'
+  )
+  check(Boolean(metaBox && viewerName) && metaBox.left >= viewerName.right - 1, 'The size is not printed after the file’s name')
+  const splitControl = viewerBar.querySelector('.viewer__open')
+  check(splitControl, 'The file bar lost its open split control')
+  check(
+    splitControl?.querySelectorAll(':scope > button').length === 2,
+    'The open split does not have its two segments'
+  )
+  const primaryLast = viewerBar.querySelector('.viewer__primary')?.lastElementChild
+  check(
+    Boolean(primaryLast?.closest('.popover-wrap')?.querySelector('.viewer__open')),
+    'The open split is not the bar’s last action'
+  )
+  const barPaddingRight = parseFloat(getComputedStyle(viewerBar).paddingRight)
+  check(
+    Math.abs(splitControl.getBoundingClientRect().right - (viewerBar.getBoundingClientRect().right - barPaddingRight)) <= 2,
+    'The open split does not sit at the bar’s right edge'
+  )
+  const splitStyle = getComputedStyle(splitControl)
+  // The window's device scale turns a 1px CSS border into a fractional
+  // computed width (0.667 at 150%), so the pill is judged by having a frame
+  // and a radius, not by the number one.
+  check(
+    parseFloat(splitStyle.borderTopWidth) > 0 && parseFloat(splitStyle.borderTopLeftRadius) > 0,
+    'The open split lost its framed pill'
+  )
+  // A Markdown document carries the eye: filled while it renders, and the
+  // source view puts it back to the bar's ink.
+  const guideRow = [...document.querySelectorAll('.tree__item')]
+    .find((node) => node.querySelector('.tree__name')?.textContent === 'guide.md')
+  check(guideRow, 'The markdown fixture is not in the tree')
+  guideRow.click()
+  const previewToggle = await until(
+    () => document.querySelector('.viewer__preview-toggle'),
+    'The file bar has no preview toggle for a Markdown document'
+  )
+  check(previewToggle.getAttribute('aria-pressed') === 'true', 'The Markdown document did not open in preview')
+  const previewBg = getComputedStyle(previewToggle).backgroundColor
+  check(previewBg !== 'rgba(0, 0, 0, 0)' && previewBg !== 'transparent', 'The preview toggle lost its active mark')
+  // The file change replaced the viewer's subtree (a read of the new file
+  // starts with "Loading…"), so the bar is a new node, not the one captured
+  // for main.py.
+  const guideBar = await until(
+    () => document.querySelector('.viewer__bar:has(.viewer__preview-toggle)'),
+    'The Markdown document did not get its own bar'
+  )
+  const cluster = [...guideBar.querySelectorAll('.viewer__primary > *')]
+  check(
+    cluster.length === 4 &&
+      cluster[0].classList.contains('viewer__preview-toggle') &&
+      cluster[3].classList.contains('popover-wrap'),
+    'The primary cluster is not eye, refresh, copy, open'
+  )
+  previewToggle.click()
+  await until(
+    () => document.querySelector('.viewer__preview-toggle')?.getAttribute('aria-pressed') === 'false',
+    'The preview toggle did not switch the document to its source'
+  )
+  await pause(240)
+  check(
+    getComputedStyle(document.querySelector('.viewer__preview-toggle')).backgroundColor === 'rgba(0, 0, 0, 0)',
+    'The source view still paints the preview toggle as active'
+  )
+  passed.push('the file bar ends with the open split and the document carries its preview toggle')
+
   // The usage caption is one evenly spaced, vertically centred line: all three
   // controls share a height and a centre line, and the ring no longer towers
   // over the digits. Mixing baselines with a taller icon once made the middle
@@ -5862,10 +5939,10 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 96 : 90)) {
+  if (passed.length !== (process.platform === 'win32' ? 97 : 91)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 96 on Windows / 90 elsewhere: the Subagents page retired from the side panel
+  // 97 on Windows / 91 elsewhere: the Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
   // is gone and the remaining rail checks above are the same ones. The composer
   // adds one platform-neutral check: the round button is the only stop control.
@@ -5877,9 +5954,11 @@ try {
   // The long code fence adds one: it folds after twenty lines and opens on request.
   // The turn head adds one: the run summary sits under the prompt and heads the
   // answer.
+  // The file viewer's bar adds one: the size follows the name and the open
+  // split is the bar's last control, with the document's preview toggle.
   // Windows adds the seven terminal checks, which the ConPTY-only block below
   // runs (`process.platform` is not available in the renderer).
-  assert.equal(passed.length, process.platform === 'win32' ? 96 : 90)
+  assert.equal(passed.length, process.platform === 'win32' ? 97 : 91)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

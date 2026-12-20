@@ -5105,9 +5105,36 @@ aside. The tree's own field only filters file names.
 
 `FileViewer` has its own in-file find (Ctrl+F only while the viewer is focused,
 so the conversation search keeps its key everywhere else), a line-jump box, a
-wrap toggle persisted in localStorage, and copy-path/copy-contents actions. The
-find highlights use the CSS Custom Highlight API rather than rewriting the Shiki
+wrap toggle persisted in localStorage, and a copy-file action. The find
+highlights use the CSS Custom Highlight API rather than rewriting the Shiki
 output, so async highlighting keeps working.
+
+**The bar ends with a door out of the app.** Its actions read left to right the
+way the file is read: the code tools (find, line jump, wrap, and the
+selected-lines chip) come first, then the document's own view toggle — an eye
+that is filled while a Markdown file is rendered, in the neutral active wash
+rather than the accent, because it is a view state and not intent — then
+refresh, copy, and at the far right one split pill. The main segment is the
+door out of the app: `fs:openWithDefaultApp` judges the path by the viewer's
+read gate (the workspace and external doors, the credential refusals) and
+hands it to the app's configured default opener — an editor by default, or
+the OS association for the documents and pictures `openFile` allows, because
+an association executes what it is given. A source file under that system
+fallback is refused with a line saying an editor can open it, because Windows
+runs a `.bat` or a `.ps1` rather than opening it. The chevron opens the file's
+other doors: open with the default app, reveal in the file manager, copy the
+path (with a toast, because the menu closes under the confirmation), and ask
+Pi about the file — which is where the actions that used to crowd the bar now
+live. Escape closes that menu before the find bar or a line selection: the
+viewer's own Escape handling stops propagation, which would starve the
+popover, so it yields while the menu is open. Refresh re-reads the file
+without unmounting the code: the bar's icon spins while its newest read is in
+flight, and only a failed read takes the screen, with the same reason and path
+the first read reports. The bar prints the file's size after its name (the
+line count is no longer the bar's reading), and the path is the part that
+gives way when the panel narrows. `tests/file-viewer-toolbar.test.ts` holds the
+order, the split, the refresh and the translations; `tests/fs-read.test.ts`
+holds the open door's gate and its allow-list.
 
 ## Bash
 
