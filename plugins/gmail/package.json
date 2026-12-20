@@ -1,13 +1,14 @@
 {
   "name": "pi-gmail-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Gmail",
-  "description": "Gmail in Pi: OAuth 2.0 sign-in, search, read, send and draft mail, and label management through Google's Gmail API.",
+  "description": "Gmail through gmcli: search, read threads, manage labels, write drafts and send mail from Pi. One account setup in gmcli, no second Gmail client.",
   "keywords": [
     "pi-package",
     "gmail",
     "email",
     "google",
+    "gmcli",
     "oauth"
   ],
   "type": "module",
@@ -19,12 +20,14 @@
     "displayName": "Gmail",
     "icon": "./icon.svg",
     "category": "productivity",
-    "extensions": [
-      "./extensions/gmail.ts"
-    ]
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "typebox": "*"
+    "skills": [
+      "./skills"
+    ],
+    "cli": {
+      "command": "gmcli",
+      "install": "npm install -g @mariozechner/gmcli",
+      "login": "gmcli accounts add <email>",
+      "status": "gmcli accounts list"
+    }
   }
 }
