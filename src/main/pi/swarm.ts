@@ -17,6 +17,7 @@ import {
   SUBAGENT_EDITOR_PENDING_STATUS_KEY
 } from '@shared/types'
 import { childRpcReader, swarmRpcProjection } from './child-rpc-reader'
+import { swarmGitSource } from './swarm-git'
 
 export interface SwarmExtensionOptions {
   /** The permission extension a worker loads; also its readiness signal. */
@@ -61,7 +62,8 @@ export function swarmExtension(options: SwarmExtensionOptions = {}): string {
   const fallbackInvocation = options.fallbackInvocation ?? { command: 'pi', prefixArgs: [] }
   const workspaceToolsPath = options.workspaceToolsExtensionPath ?? ''
   return `import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { Type } from 'typebox';
 
@@ -69,6 +71,7 @@ const MODEL_PATTERN = new RegExp(${JSON.stringify(MODEL_PATTERN.source)});
 const THINKING_PATTERN = new RegExp(${JSON.stringify(THINKING_PATTERN.source)});
 ${childRpcReader}
 ${swarmRpcProjection}
+${swarmGitSource}
 const MAX_SNAPSHOT_OUTPUT_CHARS = 4000;
 const MAX_PROGRESS_TEXT_CHARS = 2000;
 const MAX_STDERR_CHARS = 32 * 1024;
@@ -193,6 +196,10 @@ function emptyWorker(name) {
 function snapshot(worker) {
   return {
     name: worker.name,
+    branch: worker.tree?.branch,
+    worktree: worker.tree?.cwd,
+    commit: worker.tree?.commit,
+    orchestrator: worker.team?.orchestrator.branch,
     role: worker.role,
     status: worker.status,
     model: worker.model || worker.observedModel || undefined,
@@ -290,10 +297,17 @@ function piInvocation(args) {
 // Two tool calls can name the same cold worker at once; a second spawn while
 // one is starting would orphan the first child, and both stdout streams would
 // feed one worker state. Share the in-flight spawn instead.
+const startProcess = launchInCheckout;
 function ensureWorker(worker, ctx) {
   if (worker.spawnPromise) return worker.spawnPromise;
   if (worker.child) return Promise.resolve(true);
-  const spawned = spawnWorker(worker, ctx).finally(() => {
+  worker.status = 'starting';
+  const spawned = startProcess(worker, ctx, () => worker.spawnPromise === spawned).catch(error => {
+    if (worker.spawnPromise !== spawned) return false;
+    worker.errorMessage = error.message;
+    stopWorker(worker, 'failed');
+    return false;
+  }).finally(() => {
     if (worker.spawnPromise === spawned) worker.spawnPromise = undefined;
   });
   worker.spawnPromise = spawned;
@@ -425,6 +439,31 @@ function resolveTurn(turn, result) {
 function finishTurn(worker, ok, error) {
   const turn = worker.pending;
   if (!turn) return;
+  if (ok && worker.tree) {
+    if (turn.committing) return;
+    turn.committing = true;
+    worker.activity = 'Committing…';
+    publishTurnStatus(turn);
+    trackGit(worker.team, commitTurn(worker, turn)).then(() => {
+      if (worker.pending === turn) completeTurn(worker, true);
+    }, reason => {
+      if (worker.pending !== turn) return;
+      worker.errorMessage = reason.message + '\\n' + worker.tree.branch + ' at ' + worker.tree.path +
+        '\\n' + teamText(worker.team);
+      stopWorker(worker, 'failed');
+    });
+    return;
+  }
+  if (!ok && worker.tree) {
+    worker.errorMessage = error || 'The worker failed.';
+    stopWorker(worker, 'failed');
+    return;
+  }
+  completeTurn(worker, ok, error);
+}
+
+function completeTurn(worker, ok, error) {
+  const turn = worker.pending;
   worker.pending = null;
   worker.status = ok ? 'idle' : 'failed';
   worker.finishedAt = Date.now();
@@ -480,7 +519,7 @@ function onProcessExit(worker, child, message) {
   publishStatus(true);
 }
 
-function spawnWorker(worker, ctx) {
+function spawnWorker(worker, ctx, cwd) {
   worker.ctx = ctx;
   worker.status = 'starting';
   worker.errorMessage = '';
@@ -501,6 +540,10 @@ function spawnWorker(worker, ctx) {
   if (worker.thinking) args.push('--thinking', worker.thinking);
   if (worker.tools.length > 0) args.push('--tools', worker.tools.join(','));
   let systemPrompt = WORKER_SYSTEM_PROMPT + '\\n\\nYour worker name is "' + worker.name + '".';
+  systemPrompt += ' Work only in your own Git worktree using relative paths. Do not switch branches, commit, merge or push. Swarm commits your successful changes and merges them into the orchestrator. Keep generated artifacts and credentials out of the change.';
+  systemPrompt += worker.tree?.resolving
+    ? ' Swarm prepared a conflict in your worktree. Resolve the conflicting files here, stage the resolved paths with git add and verify the result before reporting success.'
+    : ' Leave staging to Swarm.';
   if (worker.role) systemPrompt += '\\n\\nRole:\\n' + worker.role;
   args.push('--append-system-prompt', systemPrompt);
 
@@ -513,7 +556,7 @@ function spawnWorker(worker, ctx) {
       ? { ...(process.env || {}), PI_DESKTOP_WATCH_PARENT_PID: String(process.pid) }
       : undefined;
     child = spawn(invocation.command, invocation.args, {
-      cwd: ctx.cwd,
+      cwd,
       ...(childEnv ? { env: childEnv } : {}),
       shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -628,6 +671,7 @@ function watchAbort(signal, cancel) {
 // Submission is synchronous. The promise follows this exact turn from
 // acceptance through startup, any same-worker queue and settlement.
 function startTurn(worker, ctx, text, kind, onStart, signal, options = {}) {
+  if (integrating) return { ok: false, error: 'Wait for Swarm integration to finish.' };
   if (!ctx) return { ok: false, error: 'The lead session is not available.' };
   if (signal?.aborted) return { ok: false, error: 'The task was cancelled before it started.' };
   // Register a first assignment only after validation and before starting Pi.
@@ -636,7 +680,7 @@ function startTurn(worker, ctx, text, kind, onStart, signal, options = {}) {
   clearIdleTimer(worker);
   worker.ctx = ctx;
   worker.cancelledReport = undefined;
-  const turn = { text, kind, onStart, label: options.label, batch: options.batch, release: options.release };
+  const turn = { text, kind, onStart, label: options.label, batch: options.batch, group: options.group, release: options.release };
   turn.promise = new Promise(resolve => { turn.resolve = resolve; });
   worker.queue.push(turn);
   if (signal) {
@@ -744,7 +788,7 @@ function forwardDialog(worker, event, ctx) {
             respond({ type: 'extension_ui_response', id: event.id, confirmed: false });
             return;
           }
-          approval.cwd = ctx.cwd;
+          approval.cwd = worker.tree?.cwd ?? ctx.cwd;
           value = await ctx.ui.confirm(PERMISSION_TITLE, JSON.stringify(approval), options);
         } else {
           value = await ctx.ui.confirm(event.title || '', event.message || '', options);
@@ -807,6 +851,7 @@ function handleEvent(worker, event, ctx) {
     return;
   }
   const turn = worker.pending;
+  if (turn?.committing) return;
   if (event.type === 'response' && turn && event.id === turn.id) {
     if (!event.success) finishTurn(worker, false, String(event.error || 'Pi rejected the worker prompt'));
     return;
@@ -874,7 +919,7 @@ function handleEvent(worker, event, ctx) {
     if (typeof message.errorMessage === 'string' && message.errorMessage) {
       worker.turnFailed = true;
       worker.errorMessage = bounded(message.errorMessage, 2000);
-    } else if (message.stopReason === 'error') {
+    } else if (message.stopReason === 'error' || message.stopReason === 'aborted') {
       worker.turnFailed = true;
       worker.errorMessage = worker.errorMessage || 'The worker stopped with an error.';
     }
@@ -882,7 +927,7 @@ function handleEvent(worker, event, ctx) {
     return;
   }
   if (event.type === 'agent_settled') {
-    const aborted = event.aborted === true;
+    const aborted = event.aborted === true || event.crashed === true;
     finishTurn(worker, !worker.turnFailed && !aborted, worker.errorMessage || (aborted ? 'The worker turn was aborted.' : ''));
   }
 }
@@ -896,7 +941,10 @@ function outputOf(worker) {
 }
 
 function workerText(worker) {
-  return '[' + worker.name + '] ' + worker.status + '\\n\\n' + outputOf(worker);
+  const commit = worker.tree?.commit;
+  const info = commit && worker.status === 'idle'
+    ? '\\n' + worker.tree.branch + ' ' + commit + ' merged into ' + worker.team.orchestrator.branch + '. Use swarm_status for review.' : '';
+  return '[' + worker.name + '] ' + worker.status + '\\n\\n' + outputOf(worker) + info;
 }
 
 function requestedSettings(worker, input) {
@@ -1050,13 +1098,14 @@ async function runTaskBatch(input, ctx, signal, onUpdate) {
       const label = count > 1 ? backlog.slice(index - jobs.length, end - jobs.length).join(' · ') : undefined;
       for (let i = index; i < end; i++) states[i] = { status: 'queued', name: worker.name };
       const kind = index < jobs.length ? 'task' : 'backlog';
+      let child;
       const started = startTurn(worker, ctx, task, kind, background ? undefined : () => {
+        child = worker.child;
         for (let i = index; i < end; i++) {
           states[i] = { ...states[i], status: 'running', startedAt: worker.startedAt };
         }
         scheduleProgress();
-      }, signal, { batch: true, label, release: input.keepAlive === false && !backlog.length });
-      const child = worker.child;
+      }, signal, { batch: true, label, group: count > 1, release: input.keepAlive === false && !backlog.length });
       const result = !started.ok ? { status: 'failed', text: '[' + worker.name + '] ' + started.error }
         : background ? { status: 'dispatched', text: 'Dispatched to "' + worker.name + '".' }
           : await started.promise;
@@ -1131,7 +1180,7 @@ export default function (pi) {
     role: Type.Optional(Type.String({ description: 'What this worker owns: its responsibilities, constraints and definition of done.' })),
     model: Type.Optional(Type.String({ description: 'Model override for this worker, for example provider/model.' })),
     thinking: Type.Optional(Type.String({ description: 'Thinking level override for this worker.' })),
-    tools: Type.Optional(Type.Array(Type.String(), { description: 'Tool allowlist for this worker. Omit to inherit the lead tools.' })),
+    tools: Type.Optional(Type.Array(Type.String(), { description: 'Tool allowlist for this worker. Omit for the normal worker development tools.' })),
     timeoutMs: Type.Optional(Type.Number({ description: 'Per-turn wall-clock timeout in milliseconds (1000-86400000, default 1800000).' }))
   };
   pi.registerTool({
@@ -1151,6 +1200,7 @@ export default function (pi) {
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     async execute(_id, input, _signal, _onUpdate, ctx) {
+      if (integrating) return taskError('Wait for Swarm integration to finish.');
       const name = cleanName(input.name);
       if (!name) {
         return { content: [{ type: 'text', text: 'Worker names are short lowercase slugs: letters, digits and dashes only.' }], details: { workers: snapshots() }, isError: true };
@@ -1214,7 +1264,7 @@ export default function (pi) {
     description: 'Run independent assignments in parallel using tasks, or name one worker with name and task. Include create for new workers. By default the call waits for the turn to finish and returns the worker report; wait=false dispatches it in the background for swarm_collect.',
     promptSnippet: 'Assign a task to a named worker',
     promptGuidelines: [
-      'Send independent assignments as one swarm_task with a tasks array. Use distinct worker names and set create with a role for each new worker. Omit create on follow-ups. Wait for reports directly, or use wait=false to overlap your own work and collect once.',
+      'Send independent assignments as one swarm_task with a tasks array. Use distinct worker names and set create with a role for each new worker. Omit create on follow-ups. Wait for reports directly, or use wait=false to review other results and collect once.',
       'When more independent tasks can be handled by any of these workers, include them in backlog. Each free worker takes the next self-contained task without bringing earlier jobs into its model request. Keep role-specific work in tasks.',
       'For many short, related read-only checks, use groupSize=4 to handle several backlog items in one model turn with separate reports. Leave it out for large outputs, unrelated contexts or changes.',
       'Use keepAlive=false for standalone assignments or batches with no planned follow-ups. This releases each idle process after its last assignment and keeps its report. Omit it when you need the worker context later.',
@@ -1287,7 +1337,8 @@ export default function (pi) {
           return { content: [{ type: 'text', text: 'Swarm collection was cancelled.' }], details: { workers: snapshots() }, isError: true };
         }
         if (batchStatusTimer) publishStatus(true);
-        return { content: [{ type: 'text', text: reports.join('\\n\\n---\\n\\n') }], details: { workers: snapshots() } };
+        return { content: [{ type: 'text', text: reports.join('\\n\\n---\\n\\n') }], details: { workers: snapshots() },
+          isError: targets.some(worker => worker.status === 'failed' || worker.status === 'stopped') || undefined };
       } finally {
         removeAbortListener?.();
       }
@@ -1330,22 +1381,47 @@ export default function (pi) {
   pi.registerTool({
     name: 'swarm_status',
     label: 'Swarm status',
-    description: 'List every worker with its status, last task and token usage.',
+    description: 'List the team and combined Git changes. Use diffOffset=0 to review the patch, then follow each returned offset.',
     promptSnippet: 'Inspect the worker team',
     defaultActive: true,
-    parameters: Type.Object({}),
+    parameters: Type.Object({ diffOffset: Type.Optional(Type.Integer({ minimum: 0 })) }),
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    async execute() {
+    async execute(_id, input) {
       const list = snapshots();
       if (list.length === 0) {
         return { content: [{ type: 'text', text: 'The swarm has no workers yet. Create one with swarm_spawn.' }], details: { workers: [] } };
       }
       const lines = list.map(worker => '- ' + worker.name + ' · ' + worker.status
+        + (worker.branch ? ' · ' + worker.branch + ' at ' + worker.worktree : '')
+        + (worker.commit ? ' · ' + worker.commit : '')
         + (worker.queued ? ' · queued: ' + worker.queued : '')
         + (worker.task ? ' · ' + worker.task.replace(/\\s+/g, ' ').slice(0, 80) : '')
         + (worker.tokens ? ' · ' + worker.tokens + ' tokens' : ''));
-      return { content: [{ type: 'text', text: 'Workers (' + list.length + '):\\n' + lines.join('\\n') }], details: { workers: list } };
+      const team = await teamPromise?.catch(() => undefined);
+      let info = '';
+      if (team) {
+        try {
+          info = '\\n' + (list.some(w => w.status === 'working' || w.queued) ? teamText(team) : await reviewTeam(team, input?.diffOffset));
+        } catch (error) {
+          info = '\\n' + teamText(team) + '\\n' + error.message;
+        }
+      }
+      return { content: [{ type: 'text', text: 'Workers (' + list.length + '):\\n' + lines.join('\\n') + info }], details: { workers: list } };
     }
+  });
+
+  pi.registerTool({
+    name: 'swarm_integrate',
+    label: 'Check and merge Swarm into main',
+    description: 'After reviewing the orchestrator diff from swarm_status, run project checks in the orchestrator worktree and fast-forward local main only if every check passes and the reviewed commit is unchanged. Does not push.',
+    promptSnippet: 'Verify the reviewed orchestrator commit and merge into local main',
+    defaultActive: true,
+    parameters: Type.Object({
+      head: Type.String({ description: 'Full reviewed orchestrator commit ID from swarm_status.' }),
+      checks: Type.Array(Type.String({ enum: [...verificationCommands] }), { minItems: 1, description: 'Select the applicable project checks. No shell expressions or inline scripts.' })
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    async execute(_id, input, signal) { return integrate(input, signal); }
   });
 
   pi.registerTool({
@@ -1359,6 +1435,7 @@ export default function (pi) {
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async execute(_id, input, _signal, _onUpdate, ctx) {
+      if (integrating) return taskError('Wait for Swarm integration to finish.');
       const name = cleanName(input.name);
       if (input.name !== undefined && !name) {
         return { content: [{ type: 'text', text: 'Provide a valid worker name or omit it to disband the whole team.' }], details: { workers: snapshots() }, isError: true };
@@ -1377,7 +1454,8 @@ export default function (pi) {
       for (const worker of workers.values()) stopWorker(worker, 'stopped', false);
       workers.clear();
       publishStatus(true, ctx);
-      return { content: [{ type: 'text', text: names.length ? 'Disbanded ' + names.length + ' worker(s): ' + names.join(', ') : 'The swarm had no workers.' }], details: { workers: [] } };
+      const kept = await closeTeam();
+      return { content: [{ type: 'text', text: (names.length ? 'Disbanded ' + names.length + ' worker(s): ' + names.join(', ') : 'The swarm had no workers.') + kept }], details: { workers: [] } };
     }
   });
 
@@ -1409,7 +1487,7 @@ export default function (pi) {
     flushWindowsStops(true);
   };
   process.on('exit', stopOnExit);
-  pi.on('session_shutdown', () => {
+  pi.on('session_shutdown', async () => {
     process.removeListener('exit', stopOnExit);
     if (publishTimer) clearTimeout(publishTimer);
     // The roster describes worker processes that die with this one, so it is
@@ -1420,6 +1498,7 @@ export default function (pi) {
     flushWindowsStops();
     workers.clear();
     publishStatus(true, ctx);
+    await closeTeam();
   });
 }
 `

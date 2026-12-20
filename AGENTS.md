@@ -1861,7 +1861,7 @@ control is one dropdown with two doors: *Create directly* opens the form, and
 prompt asking Pi to interview the reader and create the task. That chat is
 seeded into Default mode (`newChat({ agentMode: 'default' })`), because the
 scheduling tool is a working-mode tool even when new chats default to Plan Mode. The agent gets a
-`desktop_schedule` tool in every working mode — not Plan Mode, and not in a run
+`desktop_schedule` tool in Default, Goal and Plugin modes, except in a run
 that a scheduled task started, because a background run's approval card would
 have nobody in front of it. A scheduled run is also seeded into Default mode,
 whatever the saved Plan Mode default says: it has work to do, and Plan Mode
@@ -5890,6 +5890,26 @@ starts a worker, `swarm_task` queues work on one, `swarm_message` talks to it,
 (`src/main/pi/swarm.ts`, page `SwarmPanel`, projection `lib/swarm.ts`). The tools
 exist only in this mode; `/swarm` enters it and `/swarm off` leaves it.
 
+The Swarm lead only plans, dispatches, reviews and integrates. The tool list
+and the execution hook in `task-modes.ts` both check tool names and sources.
+Only built-in file readers, desktop questions, skills, todos and the bundled
+Swarm tools are available. Workers own all implementation and repairs.
+
+Swarm starts from committed local `main`. Each name owns a linked Git worktree
+and branch across follow-ups and process recycling. Successful edits commit
+there, then merge one at a time into the team's dedicated
+`swarm/<id>/orchestrator` checkout. A turn stays pending until this finishes.
+Git previews concurrent merges with `merge-tree --write-tree`. On a conflict,
+send a follow-up to the same worker to resolve and stage it in its checkout.
+`swarm_status` reports the checkout, diff summary and commit to review. Pass
+`diffOffset: 0` and follow the offsets to inspect the patch without a shell.
+`swarm_integrate` runs predefined project checks there and fast-forwards local
+`main` only for that reviewed commit, with the same main base and clean
+checkouts. Keep this tool subject to normal approval. No push is involved.
+Disbanding the whole team retires clean worktrees already merged into main
+and reports retained paths for conflicts or unfinished work. See
+`src/main/pi/swarm-git.ts` and `tests/swarm-git.test.ts`.
+
 ### The Swarm page
 
 `SwarmPanel` is the reader's window into that team, and it answers three
@@ -5935,8 +5955,9 @@ tool is available in every desktop task mode. It uses Pi's `select` dialog and
 returns the chosen option to the requesting conversation. `exit_plan_mode` asks
 for approval through Pi's dialog protocol. Approving restores the
 previous tool loadout. Its `tool_call` is exempt from the generic permission
-gate because that dialog is already the approval. Working modes include the
-`subagent` tool. Plan Mode blocks it. Saved Subagent Mode conversations reopen
+gate because that dialog is already the approval. Default, Goal and Plugin modes
+include the `subagent` tool. Swarm delegates only to its named workers.
+Plan Mode blocks delegation. Saved Subagent Mode conversations reopen
 in Default Mode. The saved original tool list excludes the managed `subagent`
 tool. `desktop_todo` is available in working modes: it records the agent's checklist
 in the session and its `tool_call` is exempt from the permission gate because it

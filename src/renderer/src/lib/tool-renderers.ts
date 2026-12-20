@@ -40,6 +40,7 @@ const REGISTRY: Record<string, ToolRendererKind> = {
   swarm_message: 'subagent',
   swarm_collect: 'subagent',
   swarm_status: 'subagent',
+  swarm_integrate: 'subagent',
   swarm_disband: 'subagent',
   desktop_goal_finish: 'goal',
   desktop_todo: 'todo',
@@ -102,6 +103,7 @@ const TONES: Record<string, ToolSummaryTone> = {
   swarm_message: 'subagent',
   swarm_collect: 'subagent',
   swarm_status: 'subagent',
+  swarm_integrate: 'subagent',
   swarm_disband: 'subagent',
   desktop_goal_finish: 'plan',
   exit_plan_mode: 'plan',
@@ -210,6 +212,11 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
     }
     case 'subagent': {
       if (tool.toolName.startsWith('swarm_')) {
+        if (tool.toolName === 'swarm_integrate') {
+          label = 'Swarm'
+          detail = 'orchestrator → main · ' + str(args.head).slice(0, 8)
+          break
+        }
         // One card per swarm action. The worker name is the object; a task call
         // adds the first line of its briefing so two dispatches read apart.
         const name = tool.toolName === 'swarm_task' && Array.isArray(args.tasks)

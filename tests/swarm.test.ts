@@ -5,12 +5,18 @@ import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { Type } from 'typebox'
 import { childRpcReader, swarmRpcProjection } from '../src/main/pi/child-rpc-reader'
-import { swarmExtension, swarmWorkerContextExtension } from '../src/main/pi/swarm'
+import { swarmExtension as buildSwarm, swarmWorkerContextExtension } from '../src/main/pi/swarm'
 import { SUBAGENT_EDITOR_CANCEL_STATUS_KEY, SUBAGENT_EDITOR_PENDING_STATUS_KEY } from '../src/shared/types'
 import { parseSwarmSnapshots, summarizeSwarm, swarmAssignments, swarmWorkers } from '../src/renderer/src/lib/swarm'
 import { itemsFromMessages, type ToolItem } from '../src/renderer/src/lib/thread'
 import { findSubagentTask } from '../src/renderer/src/lib/subagents'
 import { summarizeTool } from '../src/renderer/src/lib/tool-renderers'
+
+// Scheduler tests use synchronous fake Pi children. Real Git and asynchronous
+// checkout/settlement are exercised separately in swarm-git.test.ts.
+function swarmExtension(options?: Parameters<typeof buildSwarm>[0]) {
+  return buildSwarm(options).replace('const startProcess = launchInCheckout;', 'const startProcess = (w, ctx) => spawnWorker(w, ctx, ctx.cwd);')
+}
 
 interface ToolResult {
   content: { text: string }[]

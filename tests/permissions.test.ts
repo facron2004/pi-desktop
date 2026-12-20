@@ -177,6 +177,9 @@ test('desktop exemptions are matched by extension source, not by tool name', asy
   registered = [{ name: 'computer' }]
   assert.equal((await call('computer'))?.block, true)
   assert.equal(approvals, 5)
+  registered = [{ name: 'swarm_integrate', sourcePath: swarmPath }]
+  assert.equal((await call('swarm_integrate'))?.block, true)
+  assert.equal(approvals, 6)
 })
 
 test('only the bundled question tool opens its choice dialog without a separate approval', async () => {

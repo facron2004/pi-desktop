@@ -12,7 +12,7 @@
  * --groups compares single and grouped turns with identical independent reads.
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { rm } from 'node:fs/promises'
@@ -172,7 +172,7 @@ async function run(mode, extension, createReader) {
   try {
     writeFileSync(path.join(cwd, 'models.json'), JSON.stringify({ providers: { fixture: {
       api: 'openai-completions', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', apiKey: 'local-test',
-      models: [{ id: 'test', input: ['text'], contextWindow: memory ? 1000000 : 100000, maxTokens: 1024 }]
+      models: [{ id: 'test', input: ['text'], contextWindow: 1000000, maxTokens: 1024 }]
     } } }))
     const start = performance.now()
     const prefix = path.join(cwd, 'sample-' + Date.now())
@@ -190,7 +190,8 @@ async function run(mode, extension, createReader) {
       if (event.type === 'extension_ui_request' && event.method === 'confirm') {
         const approval = JSON.parse(event.message)
         const confirmed = event.title === title && approval.toolName === 'read' &&
-          files.includes(approval.input.path) && approval.cwd === cwd
+          files.includes(approval.input.path) && path.dirname(path.dirname(approval.cwd)) === cwd &&
+          path.basename(path.dirname(approval.cwd)).startsWith('.pi-swarm-')
         if (confirmed) {
           state.approvals++
           approved.push(approval.input.path)
@@ -206,6 +207,7 @@ async function run(mode, extension, createReader) {
       }
       if (event.type === 'response' && event.id === 'lead') accepted = event.success
       if (event.type === 'message_end' && event.message?.role === 'assistant') {
+        if (event.message.errorMessage) state.error = event.message.errorMessage
         verified = event.message.content.some(part => part.text === 'All verified')
       }
       if (event.type === 'agent_settled') {
@@ -276,6 +278,10 @@ try {
   writeFileSync(context, swarmWorkerContextExtension())
   if (groups) files.forEach((file, i) => writeFileSync(path.join(cwd, file), ('fixture-content-' + i + '.').padEnd(4800, 'x')))
   else writeFileSync(path.join(cwd, 'fixture.txt'), 'fixture-content '.repeat(memory ? 3000 : 300))
+  const git = (...args) => execFileSync('git', args, { cwd, windowsHide: true })
+  git('init', '-q', '-b', 'main')
+  git('add', '--', ...new Set(files))
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-qm', 'Fixture')
   writeFileSync(permission, permissionExtension(title, false) + (memory ? probe +
     "recordSample(process.env.PI_SWARM_SAMPLE + '-flags', process.execArgv.includes('--memory-saver-mode') + '\\n');" +
     "recordSample(process.env.PI_SWARM_SAMPLE, process.pid + '\\n');" : ''))

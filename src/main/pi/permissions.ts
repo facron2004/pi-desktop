@@ -119,8 +119,8 @@ export function permissionExtension(
     for (const name of ['desktop_goal_finish', 'exit_plan_mode', 'desktop_todo', ASK_USER_TOOL_NAME, SKILL_TOOL_NAME]) {
       if (taskModeExtensionPath) ownedTools[name] = taskModeExtensionPath
     }
-    // The swarm roster tools only move work between this app's own processes;
-    // each worker's own tool calls are approved separately in its child.
+    // Worker calls use child approvals. Keep swarm_integrate OUT of this
+    // exemption: its check commands and main update require normal approval.
     for (const name of ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_disband']) {
       if (swarmExtensionPath) ownedTools[name] = swarmExtensionPath
     }

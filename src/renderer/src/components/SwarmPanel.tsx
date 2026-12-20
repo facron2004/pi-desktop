@@ -241,6 +241,13 @@ function WorkerDetail({
         ) : null}
       </header>
       {worker.role ? <p className="swarm__detail-role">{worker.role}</p> : null}
+      {worker.branch ? (
+        <p className="swarm__detail-role" title={worker.worktree}>
+          <code>{worker.branch}</code>
+          {worker.commit ? <code title={worker.commit}> · {worker.commit.slice(0, 8)}</code> : null}
+          {worker.orchestrator ? <> → <code>{worker.orchestrator}</code></> : null}
+        </p>
+      ) : null}
       <dl className="swarm__detail-action">
         <div>
           <dt>{t('Action')}</dt>
@@ -443,7 +450,8 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
             <ol className="swarm__steps">
               <li data-done={swarmMode || undefined}>{t('Turn on Swarm Mode')}</li>
               <li>{t('Describe the goal in the composer')}</li>
-              <li>{t('Workers appear here. Up to 8 stay on for later turns.')}</li>
+              <li>{t('Each worker gets a Git worktree from main.')}</li>
+              <li>{t('Changes merge into the orchestrator for checks before reaching main.')}</li>
             </ol>
             <button
               type="button"

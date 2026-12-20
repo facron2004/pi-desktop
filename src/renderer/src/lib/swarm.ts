@@ -198,6 +198,10 @@ export type SwarmWorkerStatus = 'starting' | 'working' | 'idle' | 'failed' | 'st
 
 export interface SwarmWorkerState {
   name: string
+  branch?: string
+  worktree?: string
+  commit?: string
+  orchestrator?: string
   role?: string
   status: SwarmWorkerStatus
   model?: string
@@ -240,6 +244,10 @@ function normalizeWorker(value: unknown): SwarmWorkerState | undefined {
   const status = text(raw.status) as SwarmWorkerStatus | undefined
   return {
     name,
+    branch: text(raw.branch),
+    worktree: text(raw.worktree),
+    commit: text(raw.commit),
+    orchestrator: text(raw.orchestrator),
     role: text(raw.role),
     status: status && STATUSES.has(status) ? status : 'idle',
     model: text(raw.model),
