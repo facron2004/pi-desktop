@@ -1,79 +1,23 @@
 # Gmail for Pi
 
-在 Pi / Pi Desktop 里直接读写 Gmail：一次 Google OAuth 授权，之后助手就能调用 `gmail_*` 工具搜索、读取、发送和整理邮件。
+在 Pi / Pi Desktop 里读写 Gmail。这个包是 [`gmcli`](https://www.npmjs.com/package/@mariozechner/gmcli) 的薄封装：搜索、读取、标签、草稿和发送全部由 gmcli 完成，包本身只提供一份教会助手使用 gmcli 的技能，不注册 MCP，也不内置第二套 OAuth / Gmail API 客户端。
 
-- 授权走 **OAuth 2.0 回环（loopback）流程**：浏览器里点同意，refresh token 存在本机，不经过对话、不粘贴 token。
-- 支持 **PKCE**、`state` 校验、可撤销授权；access token 过期自动刷新。
-- 纯 TypeScript 扩展，无运行时依赖（`typebox`、Pi 的扩展 API 由宿主提供）。
+- 授权走 gmcli：浏览器里点同意，refresh token 存在 `~/.gmcli/`，不经过对话、不粘贴 token。
+- 一个账号配置一次，之后直接让助手查邮件、发邮件。
+- 支持多账号：命令的第一个参数就是账号邮箱。
 
 ## 功能
 
-| 工具 | 作用 |
+| 能力 | 对应命令 |
 | --- | --- |
-| `gmail_status` | 查看是否已配置 OAuth 客户端、是否已授权、令牌位置、回调地址；`verify: true` 会真正请求 Gmail 校验令牌并显示邮件总数 |
-| `gmail_login` | 启动 OAuth 授权（打开浏览器，等待回环回调），保存 refresh token；可顺带保存 clientId / clientSecret |
-| `gmail_logout` | 撤销并删除本地令牌（保留 OAuth 客户端，方便下次登录） |
-| `gmail_search` | 用 Gmail 搜索语法查邮件，返回 id、发件人、主题、时间、摘要 |
-| `gmail_read_message` | 按 id 读取一封邮件：头部、正文（纯文本或 HTML 转文本）、附件列表 |
-| `gmail_send` | 发送邮件，支持抄送、密送、HTML、回复到指定 thread；在 Desktop 里默认弹确认框 |
-| `gmail_draft` | 只创建草稿，不发送 |
-| `gmail_labels` | 列出系统/自定义标签及未读数 |
-| `gmail_modify_message` | 给邮件加/去标签：已读、星标、归档、回收站等 |
+| 搜索会话（Gmail 查询语法、翻页） | `gmcli <email> search "<query>" --max N [--page TOKEN] --json` |
+| 读取整个会话（解码正文、列附件） | `gmcli <email> thread <threadId>`，附件另跑 `--download` |
+| 列出 / 修改标签 | `gmcli <email> labels list`、`gmcli <email> labels <threadId...> --add L --remove L` |
+| 草稿 | `gmcli <email> drafts list / get / create / send / delete` |
+| 发送（抄送、密送、回复、附件） | `gmcli <email> send --to ... --subject ... --body ... [--cc] [--bcc] [--reply-to] [--attach]` |
+| Gmail 网页链接 | `gmcli <email> url <threadId...>` |
 
-命令：`/gmail`、`/gmail status`、`/gmail login`、`/gmail logout`。
-
-## 安装
-
-### Pi Desktop
-
-1. 打开 **插件市场**（侧边栏的商店图标）。
-2. 「本地插件」区域会列出仓库 `plugins/` 下的包；找到 **Gmail**，点 **安装**。
-3. 安装完成后可直接在新会话里让助手使用 Gmail 工具。
-
-打包版把插件放在 `resources/plugins/gmail`，同样会出现在本地插件列表里；也可以在 Pi 的 CLI 里安装：
-
-```bash
-pi install "E:\Program\Pi Desktop\plugins\gmail"
-```
-
-> 本地插件安装的是这个文件夹本身；之后修改代码无需重新安装，重开会话即可生效。
-
-## 首次授权
-
-### 1. 准备 Google OAuth 客户端（只需一次）
-
-1. 打开 [Google Cloud Console](https://console.cloud.google.com/)，新建或选择一个项目。
-2. **API 和服务 → 库**：启用 **Gmail API**。
-3. **API 和服务 → OAuth 同意屏幕**：User type 选 **External**，填写应用名和支持邮箱。发布状态为 **测试** 时，把自己的 Gmail 地址加到 **测试用户**。
-4. **API 和服务 → 凭据 → 创建凭据 → OAuth 客户端 ID**：应用类型选 **桌面应用**，创建后复制 **client ID**（和 **client secret**）。
-5. 回调地址无需手填。桌面应用允许 `http://127.0.0.1` 回环地址；本插件默认使用：
-   `http://127.0.0.1:47821/oauth2callback`
-   如果 47821 被占用，会自动换一个随机端口；那种情况下错误信息里会给出实际回调地址。
-
-### 2. 让助手登录
-
-直接对助手说：
-
-> 帮我登录 Gmail，clientId 是 xxx，clientSecret 是 xxx
-
-助手会调用 `gmail_login`：保存客户端、打开浏览器、等待你点「继续 / 允许」。授权成功后返回邮箱地址和已授予的权限。
-
-也可以自己在 Pi 里运行：
-
-```
-/gmail login
-```
-
-按提示输入 clientId 和 clientSecret（输入内容会显示在终端里，注意遮挡）。已经用环境变量配置过客户端时，登录不会再询问：
-
-```powershell
-$env:GMAIL_OAUTH_CLIENT_ID = "....apps.googleusercontent.com"
-$env:GMAIL_OAUTH_CLIENT_SECRET = "...."
-```
-
-### 3. 开始使用
-
-授权完成后无需再做任何配置，直接说：
+发给助手的话就是普通请求：
 
 > 看看我最近 5 封未读邮件
 >
@@ -83,78 +27,128 @@ $env:GMAIL_OAUTH_CLIENT_SECRET = "...."
 >
 > 把这封邮件标为已读并归档
 
+助手会先运行 `gmcli accounts list --json` 看账号，再按技能里的说明调用命令。
+
+## 安装
+
+1. 打开 **插件市场**（侧边栏的商店图标），在 **插件 / Plugins** 标签里找到 **Gmail**（本地包排在前面），点 **安装**。
+2. 在终端里装好 gmcli：`npm install -g @mariozechner/gmcli`（需要 Node.js 20+，gmcli 没有 `--version`）。
+3. 在终端里运行一次 `gmcli accounts list --json`：能输出 `[]` 就说明安装成功。
+
+打包版把插件放在 `resources/plugins/gmail`，也可以在 Pi 的 CLI 里安装：
+
+```bash
+pi install "<仓库路径>/plugins/gmail"
+```
+
+> 本地插件安装的是这个文件夹本身；之后修改技能无需重新安装，重开会话即可生效。
+
+## 首次授权
+
+这一段会打开浏览器、等待回调，**请在你的本地终端里执行**，不要让助手替你跑。
+
+### 1. 准备 Google OAuth 客户端（只需一次）
+
+1. 打开 [Google Cloud Console](https://cloud.google.com/console)，新建或选择一个项目。
+2. **API 和服务 → 库**：启用 **Gmail API**。
+3. **API 和服务 → OAuth 同意屏幕**：User type 选 **External**，填写应用名和支持邮箱。发布状态为 **测试** 时，把自己的 Gmail 地址加到 **测试用户**。
+4. **API 和服务 → 凭据 → 创建凭据 → OAuth 客户端 ID**：应用类型选 **桌面应用**，创建后下载 JSON。
+
+### 2. 交给 gmcli
+
+```bash
+gmcli accounts credentials <下载的 credentials.json>
+gmcli accounts add <你的邮箱>
+```
+
+浏览器会打开 Google 授权页，点「继续 / 允许」后自动完成。
+
+- `accounts add` 后面的邮箱只是**本地标签**，必须和浏览器里授权的 Google 账号一致；gmcli 不会校验。标签写错时，`accounts list` 显示的名字和实际发信的账号不是一回事。
+- 远程机器或浏览器打不开：用 `gmcli accounts add <邮箱> --manual`，在本地浏览器打开授权 URL，再把跳转后的完整回调 URL 粘回去。manual 流程的固定回调是 `http://localhost:1`；浏览器流程用随机端口的 `http://localhost:<port>`，无法预先登记，所以**必须用「桌面应用」客户端**。
+- 授权页报 `redirect_uri_mismatch`：客户端建成了「Web 应用」。重建为「桌面应用」；Web 客户端只能配合 `--manual`，并把 `http://localhost:1` 加进「已获授权的重定向 URI」。
+
+### 3. 开始使用
+
+```bash
+gmcli accounts list --json
+gmcli <你的邮箱> search "in:inbox is:unread" --max 5
+```
+
+之后就回到 Pi 里，直接用自然语言让助手处理邮件。
+
 ## 搜索语法
 
-`gmail_search` 使用 Gmail 自己的查询语法，常用：
+`search` 使用 Gmail 自己的查询语法：
 
 | 查询 | 含义 |
 | --- | --- |
-| `is:unread` | 未读 |
-| `newer_than:7d` | 最近 7 天 |
-| `from:alice@example.com` | 指定发件人 |
-| `subject:invoice` | 主题包含 |
-| `has:attachment` | 带附件 |
-| `label:work` | 指定标签 |
-| `in:anywhere` | 包含垃圾邮件和回收站 |
+| `is:unread` / `is:starred` / `is:important` | 未读、星标、重要 |
+| `newer_than:7d` / `after:2024/01/01` | 时间 |
+| `from:alice@example.com` / `to:...` | 收发件人 |
+| `subject:invoice` | 主题 |
+| `has:attachment` / `filename:pdf` | 附件 |
+| `label:Work` | 标签 |
+| `in:inbox` `in:sent` `in:drafts` `in:trash` `in:spam` | 位置 |
 
-多个条件用空格组合，例如 `from:github is:unread newer_than:3d`。
+多个条件用空格组合，例如 `from:github is:unread newer_than:3d`。`--max` 统计的是**会话**，不是邮件；普通输出每个会话只显示第一封邮件。
 
 ## 令牌与安全
 
-- 默认存储目录：`~/.pi/agent/gmail/`（Windows：`%USERPROFILE%\.pi\agent\gmail\`）。设置 `PI_CODING_AGENT_DIR` 时跟随该目录。
-  - `credentials.json`：OAuth 客户端（clientId / clientSecret）
-  - `token.json`：refresh token、缓存的 access token、邮箱、scope
-- 文件以 `0600`、目录以 `0700` 写入；Windows 上由用户目录 ACL 保护。
-- client secret 和 refresh token 都是**明文**保存在本机，和 `gh`、`gcloud` 等 CLI 的做法一致。共享电脑上建议只使用环境变量提供客户端，并定期 `/gmail logout`。
-- 授权范围：`gmail.modify`、`gmail.send`、`gmail.labels`、`userinfo.email`。插件不会删除邮件（只能移到回收站），也不会读取 Google Drive 等其他数据。
-- 撤销授权：`/gmail logout` 会先调用 Google 的 revoke 端点，再删除本地令牌；也可以到 Google 账号的「第三方应用」页面移除。
+- 全部状态在 `~/.gmcli/`：
+  - `credentials.json`：OAuth 客户端（client ID / secret）
+  - `accounts.json`：各账号的 refresh token
+  - `attachments/`：`--download` 保存的附件
+- **授权范围**：gmcli 申请的是 `https://mail.google.com/`，即完整的 Gmail 读写、发送和删除权限（比只读或仅修改更宽）。CLI 没有永久删除命令，但令牌本身允许删除；不放心可以在 https://myaccount.google.com/permissions 撤销。
+- 凭据和令牌是**明文**保存在本机，和 `gh`、`gcloud` 等 CLI 的做法一致；gmcli 使用系统默认文件权限（不是 0600/0700），也没有用环境变量提供客户端的入口。共享电脑上请收紧 `~/.gmcli/` 的权限。
+- **发送没有应用内确认框**：发信是一条 shell 命令，是否先确认由技能规则和 Pi 的工具审批决定。建议保持命令审批开启；用户没有明确说「发」时，助手只建草稿。
+- 助理侧规则写在 [skills/gmail/SKILL.md](skills/gmail/SKILL.md)：发送前确认、主题/地址不允许换行、`drafts delete` 先问。
+- 撤销授权：`gmcli accounts remove <email>` 删除本地令牌，再到 Google 账号的「第三方应用」页面移除访问。gmcli 不会向 Google 发撤销请求。
 
 ## 常见问题
 
+**`No credentials configured`**
+
+先执行 `gmcli accounts credentials <credentials.json>`。
+
+**`No accounts configured` / `Account '...' not found`**
+
+还没有添加账号，或邮箱标签拼错了：`gmcli accounts add <email>`。`accounts list` 只读本地文件，不验证令牌是否还有效。
+
 **`redirect_uri_mismatch`**
-创建的是 **Web 应用** 而不是 **桌面应用** 客户端。改成桌面应用，或把错误信息里显示的 `http://127.0.0.1:.../oauth2callback` 原样加到该客户端的「已获授权的重定向 URI」。
+
+创建的是「Web 应用」而不是「桌面应用」客户端。改成桌面应用；Web 客户端只能配 `--manual` 并把 `http://localhost:1` 加进重定向 URI。
 
 **`Access blocked: This app's request is invalid` / 403**
-OAuth 同意屏幕没配置好，或当前账号不在「测试用户」里。补上测试用户；应用处于「测试」状态时 refresh token 7 天后会过期，需要重新登录。
 
-**`invalid_grant`**
-refresh token 被撤销、过期或客户端不匹配。运行 `/gmail logout` 后重新 `/gmail login`。
+OAuth 同意屏幕没配置好，或当前账号不在「测试用户」里。补上测试用户；应用处于「测试」状态时 refresh token 7 天后会过期，需要重新 `accounts add`。
 
-**浏览器没打开 / 在远程机器上**
-桌面环境里 `gmail_login` 会自动打开浏览器；打不开时通知里会给出授权 URL。若是远程机器，先在本地做端口转发（`ssh -L 47821:127.0.0.1:47821 user@host`），再在本地浏览器打开通知里的 URL——回调必须回到 Pi 所在机器的 127.0.0.1。超时默认 180 秒，可用 `timeoutSeconds` 调整（30–600），超时后的错误信息里也会再给一次 URL。
+**`invalid_grant` / `No refresh token received`**
 
-**`insufficientPermissions` / 缺少 scope**
-授权时没有勾选全部权限。重新执行 `gmail_login`（`force: true`）并允许所有请求的权限。
+refresh token 被撤销或过期，或 Google 这次没有发新的 refresh token。先到 https://myaccount.google.com/permissions 移除本应用的访问，再 `gmcli accounts remove <email>` 后重新 `gmcli accounts add <email>`。
 
 **429 / 配额不足**
-Gmail API 有每分钟配额。插件对 429/5xx 自动重试一次；仍失败时稍后再试，或减少 `maxResults`。
 
-## 开发
+Gmail API 有每分钟配额。稍后再试，或减小 `--max`。
 
-```bash
-cd plugins/gmail
-node scripts/smoke.mjs       # 离线检查：PKCE、MIME、回环服务器、工具注册、schema
-node scripts/load-check.mjs  # 用 Pi 同一套 jiti 加载器加载扩展（假 API）
-npx tsc -p tsconfig.json     # 类型检查
-```
+## 能力边界
 
-目录：
+- 发送为纯文本正文（gmcli 没有 HTML 正文选项）；支持 `--attach` 附件。
+- 读取按**整个会话**，正文没有长度上限；没有按消息 id 读一封的命令，长会话请先用 `search` 缩小范围。
+- `thread --download` 和 `drafts get --download` 只下载附件并打印路径表，不打印正文；要正文请单独跑一次不带 `--download` 的命令。
+- 标签修改按**会话**生效，不是单封邮件；`labels list` 不提供未读/总数。
+- 删除只能移到 `TRASH`，没有永久删除命令（但令牌权限更宽，见上）。
+- 只有 `search`、`thread` 和 `accounts list` 支持 `--json`；`labels`、`drafts`、`send` 和 `url` 始终输出文本。
+- 空结果输出的是句子（`No results`、`No drafts`、`No attachments`、`No accounts configured`），不是空表。
+- 回复用 `--reply-to <messageId>`，消息 id 来自 `search --json` 的 `threads[].messages[].id`；`threads[].id` 是会话 id，不能用在 `--reply-to` 上。
+
+## 目录
 
 ```
 plugins/gmail/
-├─ package.json          # Pi 包清单（pi.extensions 指向扩展入口）
+├─ package.json           # Pi 包清单：技能 + pi.cli 声明
 ├─ icon.svg
-├─ extensions/gmail.ts   # 注册工具、/gmail 命令、系统提示
-├─ src/oauth.ts          # PKCE、回环服务器、token 交换/刷新/撤销
-├─ src/gmail.ts          # Gmail API 客户端
-├─ src/mime.ts           # RFC 5322/2047 组包、HTML→文本、正文解析
-├─ src/store.ts          # 凭据与令牌的本地存储
-└─ scripts/              # 离线冒烟与加载检查
+├─ skills/gmail/SKILL.md  # 助手使用 gmcli 的完整说明
+└─ README.md
 ```
 
-## 已知限制
-
-- 单账号：一个 Pi 配置对应一个 Gmail 账号；切换账号用 `/gmail logout`。
-- 暂不支持**发送附件**（读取时会列出附件元数据），也不支持下载附件内容。
-- 正文读取上限 20,000 字符，超出会标注截断；需要全文时按 id 再读或缩小范围。
-- 邮件发送后无法撤回；凡是有交互界面（Desktop / TUI），`gmail_send` 默认先弹确认框，`confirm: false` 可跳过，纯打印模式没有确认框。
+没有需要构建或类型检查的源码；改技能只改 `SKILL.md`。

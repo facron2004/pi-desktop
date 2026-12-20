@@ -233,7 +233,8 @@ The setup command is validated in the main process and can only come from a
 package the scan produced; the renderer never names one.
 
 The shelf currently ships Mermaid, the Product Manager Suite, Hithink iFinD
-(API-key setup), three separate Office packages — Word, Excel and PowerPoint,
+(API-key setup), the Gmail package (one skill driving `gmcli`, which owns OAuth
+and the Gmail calls), three separate Office packages — Word, Excel and PowerPoint,
 each with a scoped name and GitHub Packages `publishConfig` — and the
 Xiaohongshu and Douyin content packages, which drive their own CLIs
 (`xhs` from `xhs-cli`; the official `douyin-open-cli`) instead of registering an

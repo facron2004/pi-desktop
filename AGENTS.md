@@ -4032,7 +4032,9 @@ Mermaid authoring policy, so the guidance arrives only when the reader installs
 `plugins/pm-suite` (five extensions and eight skills behind one `package.json`,
 so the shop shows a single `Product Manager Suite` card instead of five);
 `plugins/hithink-ifind` (the ten `hithink-finance-*` skills wrapped around the
-`hithink-finance` CLI, with the API-key setup above); `plugins/office-word`,
+`hithink-finance` CLI, with the API-key setup above); `plugins/gmail` (one
+skill wrapped around the `gmcli` CLI, which owns OAuth and every Gmail call);
+`plugins/office-word`,
 `plugins/office-excel` and `plugins/office-powerpoint` (three separate packages,
 one skill each — `python-docx`, `openpyxl`, `python-pptx` — with read-first,
 new-file and verify-after-write rules; each carries a scoped name,
