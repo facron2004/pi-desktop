@@ -6,7 +6,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
 import type { AppSettings, RuntimeStatus } from '@shared/types'
 import { contrastRatio, type RgbaColor } from '../src/renderer/src/lib/accent-ink'
-import { contextHit } from '../src/renderer/src/lib/context-hit'
 import { contextReading } from '../src/renderer/src/lib/context-reading'
 import { translate } from '../src/renderer/src/lib/i18n'
 import {
@@ -401,12 +400,10 @@ test('ContextPanel separates permanent .ctx__note from transient .ctx__hint, and
         }
       ]
     })
-    const populatedHtml = renderToStaticMarkup(createElement(ContextPanel, { embedded: false }))
-    assert.equal(
-      (populatedHtml.match(/class="ctx__note"/g) ?? []).length,
-      2,
-      'ContextPanel popover must render both breakdown and source notes with .ctx__note'
-    )
+    const populatedHtml = renderToStaticMarkup(createElement(ContextPanel, {}))
+    assert.match(populatedHtml, /class="ctx__note"/)
+    assert.match(populatedHtml, /Estimated from the transcript/)
+    assert.doesNotMatch(populatedHtml, /role="dialog"/)
     assert.doesNotMatch(
       populatedHtml,
       /class="ctx__hint"/,
@@ -415,7 +412,7 @@ test('ContextPanel separates permanent .ctx__note from transient .ctx__hint, and
     assert.equal((populatedHtml.match(/aria-describedby="[^"]+"/g) ?? []).length, 2)
 
     useAppStore.setState({ items: [] })
-    const emptyHtml = renderToStaticMarkup(createElement(ContextPanel, { embedded: false }))
+    const emptyHtml = renderToStaticMarkup(createElement(ContextPanel, {}))
     assert.equal((emptyHtml.match(/class="ctx__note"/g) ?? []).length, 1)
     assert.match(emptyHtml, /<p class="ctx__hint" role="status">Pi has not reported statistics for this conversation yet\.<\/p>/)
   } finally {
@@ -424,7 +421,7 @@ test('ContextPanel separates permanent .ctx__note from transient .ctx__hint, and
 
   const contextPanel = read('src/renderer/src/components/ContextPanel.tsx')
   assert.match(contextPanel, /<p className="ctx__note" id=\{breakdownNoteId\}>\{breakdownHint\}<\/p>/)
-  assert.match(contextPanel, /!embedded && current\.tokens !== null \?\s*\(\s*<p className="ctx__note" id=\{sourceNoteId\}>\{sourceLabel\}<\/p>\s*\)/)
+  assert.match(contextPanel, /id=\{sourceNoteId\}/)
   assert.equal((contextPanel.match(/className="ctx__hint"/g) ?? []).length, 2)
 
   const globalCss = read('src/renderer/src/styles/global.css')
@@ -597,19 +594,16 @@ test('FileChangeSummary diff preview uses an accessible non-tooltip region with 
   assert.match(row, /className="icon-btn file-change__preview-close"/)
 })
 
-test('MessageItem AssistantImage exposes inspect button on main surface and contextHit targets .assistant__image', () => {
+test('Assistant images keep their transcript anchors without an inspect button', () => {
   const mainHtml = renderToStaticMarkup(
     createElement(
       ThreadEnvStoreProvider,
-      { threadKey: 'wave1-img', onInspectContext: () => {} },
+      { threadKey: 'wave1-img' },
       createElement(AssistantImage, { data: 'AAAA', mimeType: 'image/png', blockKey: 'assistant-9-0' })
     )
   )
   assert.match(mainHtml, /<figure class="assistant__image" data-search-chunk="assistant-9-0">/)
-  assert.match(
-    mainHtml,
-    /<button type="button" class="ghost-btn ghost-btn--inspect"[^>]*aria-label="Inspect in context" title="Inspect in context"/
-  )
+  assert.doesNotMatch(mainHtml, /ghost-btn--inspect|Inspect in context/)
 
   const sideHtml = renderToStaticMarkup(
     createElement(
@@ -619,36 +613,6 @@ test('MessageItem AssistantImage exposes inspect button on main surface and cont
     )
   )
   assert.doesNotMatch(sideHtml, /ghost-btn--inspect/)
-
-  // Verify contextHit behavior on .assistant__image vs nested interactive button.
-  const makeNode = (opts: { classes?: string[]; chunk?: string; interactive?: boolean; parentChunk?: { classes: string[]; chunk: string } }) => ({
-    classList: { contains: (name: string) => Boolean(opts.classes?.includes(name)) },
-    dataset: opts.chunk ? { searchChunk: opts.chunk } : {},
-    closest: (selector: string) => {
-      if (opts.interactive && selector.includes('button')) return {}
-      if (selector === '[data-search-chunk]') {
-        if (opts.chunk) return { classList: { contains: (name: string) => Boolean(opts.classes?.includes(name)) }, dataset: { searchChunk: opts.chunk } }
-        if (opts.parentChunk) {
-          const parent = opts.parentChunk
-          return { classList: { contains: (name: string) => parent.classes.includes(name) }, dataset: { searchChunk: parent.chunk } }
-        }
-      }
-      return null
-    }
-  })
-
-  const imageFigureHit = contextHit(
-    makeNode({ classes: ['assistant__image'], chunk: 'assistant-9-2' }) as unknown as Element
-  )
-  assert.equal(imageFigureHit?.id, 'assistant-9')
-
-  const nestedButtonHit = contextHit(
-    makeNode({
-      interactive: true,
-      parentChunk: { classes: ['assistant__image'], chunk: 'assistant-9-2' }
-    }) as unknown as Element
-  )
-  assert.equal(nestedButtonHit, undefined)
 })
 
 /* ------------------------------------------------------------------ *
@@ -704,11 +668,6 @@ test('Dark contrast tokens and lifted CSS rules meet >= 4.5:1 WCAG AA contrast',
   const sessionCtxCss = read('src/renderer/src/styles/session-context.css')
   assert.match(extractBlock(sessionCtxCss, '.context-row__label > span {'), /color:\s*var\(--text-secondary\);/)
   assert.match(extractBlock(sessionCtxCss, '.context-row__size {'), /color:\s*var\(--text-secondary\);/)
-  assert.match(
-    extractBlock(sessionCtxCss, ".context-turn__message[aria-current='true'] .context-row__label > span,"),
-    /color:\s*var\(--text-secondary\);/
-  )
-
   const providersCss = read('src/renderer/src/styles/providers.css')
   assert.match(extractBlock(providersCss, '.provider-row__meta {'), /color:\s*var\(--text-secondary\);/)
 
@@ -772,7 +731,6 @@ test('24px WCAG pointer target locks hold while preserved 20px inline-row contro
     [globalCss, '.settings-nav__search input {'],
     [globalCss, '.settings-nav__search button {'],
     [globalCss, '.user-msg__actions .ghost-btn {'],
-    [globalCss, '.tool-link__inspect {'],
     [globalCss, '.composer__attachment-remove {'],
     [globalCss, '.composer__file-remove {'],
     [globalCss, '.composer__image-ref-remove {'],
@@ -807,7 +765,7 @@ test('24px WCAG pointer target locks hold while preserved 20px inline-row contro
   assert.match(extractBlock(usageCss, '.usage-bar .context-ring {'), /height:\s*var\(--usage-target-height\);/)
 
   // Preserved 20px locks required by tests/ui-regressions.mjs (4px gap keeps 24px circle clearance).
-  const assistantActions = extractBlock(streamCss, '.assistant__copy,\n.assistant__fork,\n.assistant__inspect {')
+  const assistantActions = extractBlock(streamCss, '.assistant__copy,\n.assistant__fork {')
   assert.match(assistantActions, /width:\s*20px;/)
   assert.match(assistantActions, /height:\s*20px;/)
   assert.match(assistantActions, /margin-left:\s*var\(--sp-1\);/)

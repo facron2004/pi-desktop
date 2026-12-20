@@ -80,11 +80,8 @@ const SECTION_NAMES = new Set(['preamble', 'rules', 'docs', 'addendum', 'project
 export function contextSnapshot(
   messages: AgentMessage[],
   source: SessionContextSnapshot['source'],
-  historyPartial = false,
-  mode?: 'usage'
+  historyPartial = false
 ): SessionContextSnapshot {
-  // A hover needs weights and identities, never the panel's text previews.
-  const usageOnly = mode === 'usage'
   let partial = historyPartial
   const entries: ContextEntry[] = []
   const measures = new Map<string, ContextMeasure>()
@@ -116,7 +113,6 @@ export function contextSnapshot(
       category === 'toolResult' || category === 'toolError' ? name || undefined : undefined
     if (body) measure(group, category, chars, tool)
     if (images) measure(group, 'image', 0, tool, images)
-    if (usageOnly) return
     if (remaining <= 0 || entries.length >= DETAIL_LIMIT) {
       omitted++
       partial = true
@@ -134,9 +130,8 @@ export function contextSnapshot(
     else add('system', SECTION_NAMES.has(key) ? key as ContextCategory : 'otherSection', key, text)
   }
   for (const [name, tool] of tools) {
-    const compact = JSON.stringify(tool)
     add('tools', name.startsWith('mcp__') ? 'mcpDefinition' : 'definition', name,
-      usageOnly ? compact : JSON.stringify(tool, null, 2), 0, compact.length)
+      JSON.stringify(tool, null, 2), 0, JSON.stringify(tool).length)
   }
 
   // Tool results can arrive out of order. Their ids, not their position or
@@ -161,7 +156,7 @@ export function contextSnapshot(
     for (const block of message.content) {
       if (block?.type !== 'toolCall' || !block.id) continue
       const args = block.arguments
-      const target = usageOnly ? '' : [args?.path, args?.file, args?.file_path, args?.command, args?.query, args?.url]
+      const target = [args?.path, args?.file, args?.file_path, args?.command, args?.query, args?.url]
         .find(value => typeof value === 'string' && value)
       calls.set(block.id, { turn: turnNumber, name: string(block.name), target: string(target).slice(0, 160) })
     }
@@ -220,14 +215,13 @@ export function contextSnapshot(
             const args = block.arguments ?? {}
             const tool = toolAnchor(block.id, message.timestamp)
             firstTool ??= tool
-            const compact = JSON.stringify(args)
-            add('messages', 'toolCall', name, usageOnly ? compact : JSON.stringify(args, null, 2), 0,
-              name.length + compact.length, tool)
+            add('messages', 'toolCall', name, JSON.stringify(args, null, 2), 0,
+              name.length + JSON.stringify(args).length, tool)
           }
         }
       }
       category = role === 'toolResult' && message.isError ? 'toolError' : role
-      if (!usageOnly && role === 'user') prompt = parts[0]?.slice(0, 160) ?? ''
+      if (role === 'user') prompt = parts[0]?.slice(0, 160) ?? ''
       if (role === 'assistant' && !images && !parts.some(part => part.trim())) anchor = firstTool
       add('messages', category, string(message.toolName ?? call?.name ?? message.customType), parts.join('\n\n'), images,
         parts.reduce((sum, part) => sum + part.length, 0), anchor)
@@ -250,7 +244,7 @@ export function contextSnapshot(
     if (detailed++ < DETAIL_LIMIT) {
       turn.messages.push({
         category, weight, entryStart, entryCount: entries.length - entryStart, anchor,
-        name: usageOnly ? undefined : string(message.toolName ?? call?.name ?? message.customType).slice(0, 200) || undefined,
+        name: string(message.toolName ?? call?.name ?? message.customType).slice(0, 200) || undefined,
         target: call?.target || undefined,
         thinking: thinking || undefined,
         incomplete: omitted > omittedBefore || undefined

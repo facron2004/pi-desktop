@@ -7,14 +7,12 @@ import { readSessionViewSlice, useConversationScope } from '../lib/conversation-
 import { contextReading } from '../lib/context-reading'
 import { formatTokens } from '../lib/format'
 import { useT } from '../lib/i18n'
-import { Popover } from './Popover'
-import { ContextPanel } from './ContextPanel'
 
 /**
  * How full the context window is, as a ring plus its percentage.
  *
  * The arc is the reading and the number beside it says the same thing in
- * digits; one colour, the foreground of the control, so the length is what is
+ * digits; one colour, the foreground of the gauge, so the length is what is
  * seen — there is no amber or red state to decode. The reading itself comes
  * from `lib/context-reading.ts`, so a conversation with no live process still
  * shows the transcript's estimate instead of an empty arc at 0%.
@@ -126,44 +124,23 @@ export const ContextRing = memo(function ContextRing({
     : t('Waiting for Pi statistics')
 
   return (
-    <Popover
-      placement="top"
-      align="right"
-      width={290}
-      className="context-popover"
-      focusPanel
-      renderTrigger={({ open, toggle }) => (
-        <button
-          type="button"
-          className="context-ring"
-          data-empty={known ? undefined : 'true'}
-          data-active={open}
-          aria-expanded={open}
-          aria-haspopup="dialog"
-          aria-label={known ? `${t('Session details')} · ${percentText}` : t('Session details')}
-          title={title}
-          onClick={toggle}
-        >
-          <span className="context-ring__svg" aria-hidden="true">
-            <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-              <circle className="context-ring__track" cx="10" cy="10" r="7.6" />
-              <circle
-                className="context-ring__value"
-                cx="10"
-                cy="10"
-                r="7.6"
-                // Circumference of r=7.6 is ~47.75; the dash offset is what
-                // paints the arc, and the rotation starts it at twelve.
-                strokeDasharray="47.75"
-                strokeDashoffset={47.75 * (1 - clamped / 100)}
-              />
-            </svg>
-          </span>
-          <span className="context-ring__label">{percentText}</span>
-        </button>
-      )}
-    >
-      {(close) => <ContextPanel sessionKey={resolvedKey} onClose={close} />}
-    </Popover>
+    <span className="context-ring" role="img" aria-label={title} data-empty={known ? undefined : 'true'}>
+      <span className="context-ring__svg" aria-hidden="true">
+        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+          <circle className="context-ring__track" cx="10" cy="10" r="7.6" />
+          <circle
+            className="context-ring__value"
+            cx="10"
+            cy="10"
+            r="7.6"
+            // Circumference of r=7.6 is ~47.75; the dash offset is what
+            // paints the arc, and the rotation starts it at twelve.
+            strokeDasharray="47.75"
+            strokeDashoffset={47.75 * (1 - clamped / 100)}
+          />
+        </svg>
+      </span>
+      <span className="context-ring__label">{percentText}</span>
+    </span>
   )
 })

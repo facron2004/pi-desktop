@@ -1,6 +1,6 @@
 import { memo, useContext } from 'react'
 import { ContextReveal, useRevealDisclosure } from './ContextReveal'
-import { CircleAlert, CornerDownLeft, Layers, Play, SquareTerminal } from 'lucide-react'
+import { CircleAlert, CornerDownLeft, Play, SquareTerminal } from 'lucide-react'
 import type { BashItem } from '../../lib/thread'
 import { commandSummary } from '../../lib/tools'
 import { readToolOpen, writeToolOpen } from '../../lib/view-state'
@@ -19,7 +19,7 @@ import { runInTerminal } from './tool-actions'
  * be thousands of lines, and the transcript must not carry them all at once.
  */
 export const CommandOutput = memo(function CommandOutput({ item }: { item: BashItem }) {
-  const { insertIntoComposer, onInspectContext, threadKey } = useThreadEnv()
+  const { insertIntoComposer, threadKey } = useThreadEnv()
   const [manualOpen, setManualOpen] = useConversationValue(
     `${threadKey}\0bash:${item.id}`,
     () => readToolOpen(threadKey, item.id)
@@ -103,17 +103,6 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
                     <Play size={12} />
                   </button>
                 </>
-              ) : null}
-              {onInspectContext && !item.excludeFromContext ? (
-                <button
-                  type="button"
-                  className="tool__reuse-icon"
-                  title={t('Inspect in context')}
-                  aria-label={t('Inspect in context')}
-                  onClick={() => onInspectContext(item.id)}
-                >
-                  <Layers size={12} />
-                </button>
               ) : null}
               <CopyButton text={item.output} label="Copy the output" />
             </div>

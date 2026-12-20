@@ -35,6 +35,20 @@ class Attrs implements TipAttrHost {
   }
 }
 
+test('reading transcript text does not trigger a context lookup or open the panel', () => {
+  const components = path.resolve(process.cwd(), 'src/renderer/src/components')
+  const hover = readFileSync(path.join(components, 'HoverTip.tsx'), 'utf8')
+  const thread = readFileSync(path.join(components, 'Thread.tsx'), 'utf8')
+  assert.doesNotMatch(hover, /contextTooltip|contextHit|sessions\.context\(/)
+  const transcript = thread.match(/<div\s+className="thread__inner"[^>]*>/)?.[0]
+  assert.ok(transcript)
+  for (const file of ['Thread', 'MessageItem', 'ToolCard', 'conversation/CommandOutput']) {
+    const source = readFileSync(path.join(components, file + '.tsx'), 'utf8')
+    assert.doesNotMatch(source, /onInspect\b|onInspectContext|Inspect in context|contextTarget/)
+  }
+  assert.doesNotMatch(transcript, /data-context-inspection|onClick|onPointerOver|onMouseEnter/)
+})
+
 test('suppressing a title disarms the OS tooltip and keeps the text', () => {
   const el = new Attrs({ title: 'Open the folder' })
   suppressNativeTitle(el)

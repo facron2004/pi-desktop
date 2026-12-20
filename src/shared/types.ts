@@ -289,8 +289,6 @@ export interface ForkTarget {
 /** What the app shell is asked to show in the inspector. */
 export interface InspectorRequest {
   tab?: 'changes' | 'files' | 'review' | 'browser' | 'images' | 'side-chat' | 'context'
-  /** A transcript selection can arrive before the context panel has mounted. */
-  contextTarget?: { sessionKey: string; anchor: ContextAnchor }
   /** A file to open, optionally at a line. */
   file?: string
   line?: number
@@ -2230,7 +2228,7 @@ export interface PiDesktopBridge {
     remove(file: string): Promise<boolean>
     /** Active-branch messages and whether disk history was bounded. Does not start Pi. */
     hydrate(file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult>
-    context(sessionKey: string, mode?: 'usage'): Promise<SessionContextSnapshot>
+    context(sessionKey: string): Promise<SessionContextSnapshot>
     /**
      * Tool rows' full output, for a hydrated conversation whose bridge copy kept
      * previews.

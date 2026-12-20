@@ -117,10 +117,6 @@
   font-weight: var(--weight-medium);
 }
 
-/* The ring is not sized here on purpose. It now draws the arc *and* the window
-   percentage, and that control's own box belongs to `.context-ring` (task-2's
-   stylesheet) — a width pin in this sheet is exactly what would clip the label
-   once it appears. The bar only keeps it on the line. */
 /* Match the readings' height and padding, so the arc and its percentage
    sit on the same centre line as the digits instead of hanging above them. */
 .usage-bar .context-ring {

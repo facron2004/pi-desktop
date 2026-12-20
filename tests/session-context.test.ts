@@ -7,66 +7,12 @@ import type { AgentMessage } from '../src/shared/types'
 import { contextSnapshot, savedContextMessages } from '../src/main/session-context'
 import { readSavedContext } from '../src/main/sessions'
 import { contextShareLabel, contextStats, contextTurnStats, matchesContextFilter, rankedTurnMessages } from '../src/renderer/src/lib/context-stats'
-import { contextDestination, contextSelection, transcriptAnchor } from '../src/renderer/src/lib/context-jump'
-import { createUsageReader, messageUsage } from '../src/renderer/src/lib/context-usage'
+import { contextDestination } from '../src/renderer/src/lib/context-jump'
 import { itemsFromMessages } from '../src/renderer/src/lib/thread'
 import { buildTurns } from '../src/renderer/src/lib/turns'
 
 const message = (role: string, content: string, extra: Partial<AgentMessage> = {}): AgentMessage =>
   ({ role, content, timestamp: 1, ...extra })
-
-test('hover uses panel estimates for full tool outputs and sends no message, command or file previews', () => {
-  const messages = [
-    message('system', 'private prompt', { toolsAdded: [{ name: 'read', description: 'private schema' }] }),
-    message('user', 'private user'),
-    message('assistant', '', { content: [
-      { type: 'text', text: 'private response' },
-      { type: 'toolCall', id: 'a', name: 'read', arguments: { path: 'private.md' } }
-    ] }),
-    message('toolResult', 'private output'.repeat(8000), { toolCallId: 'a', toolName: 'read' }),
-    message('bashExecution', '', { command: 'private command', output: 'private log' })
-  ]
-  const detail = contextSnapshot(messages, 'saved')
-  const usage = contextSnapshot(messages, 'saved', false, 'usage')
-  assert.equal(usage.entries.length, 0)
-  assert.doesNotMatch(JSON.stringify(usage), /private/)
-  assert.deepEqual(usage.measures, detail.measures)
-  const items = itemsFromMessages(messages)
-  const source = { items, contextBreakdown: {
-    systemPrompt: 100, toolDefinitions: 100, conversationMessages: 800, source: 'request' as const
-  } }
-  for (const item of items) {
-    const anchor = transcriptAnchor(items, item.id)!
-    assert.deepEqual(messageUsage(usage, anchor, source), messageUsage(detail, anchor, source))
-  }
-  const anchor = { kind: 'tool', toolCallId: 'a' } as const
-  const result = messageUsage(usage, anchor, source)!
-  assert.equal(result.turn, 1)
-  // The result also wins the largest remaining fraction of an integer token.
-  assert.equal(result.tokens, '~800')
-  assert.equal(result.contextShare, '79.9%')
-  assert.equal(result.turnShare, '99.9%')
-  assert.equal(messageUsage(usage, { kind: 'tool', toolCallId: 'absent' }, source), undefined)
-})
-
-test('hover coalesces context reads, invalidates on session or run changes and retries a failed read', async () => {
-  const keys: string[] = []
-  const read = createUsageReader(async key => {
-    keys.push(key)
-    if (keys.length === 1) throw new Error('not ready')
-    return contextSnapshot([], 'live', false, 'usage')
-  })
-  const source = { sessionKey: 'one', clientKey: 'client', items: [], run: { phase: 'idle' as const, turns: 1, settled: true } }
-  await assert.rejects(read(source), /not ready/)
-  const pending = read(source)
-  assert.equal(read(source), pending)
-  await pending
-  assert.equal(read(source), pending)
-  await read({ ...source, run: { ...source.run, settled: false } })
-  await read({ ...source, run: { ...source.run, turns: 2 } })
-  await read({ ...source, sessionKey: 'two' })
-  assert.deepEqual(keys, ['one', 'one', 'one', 'one', 'two'])
-})
 
 test('a small message keeps its share even when its entire turn rounds down to zero tokens', () => {
   const snapshot = contextSnapshot([
@@ -78,66 +24,6 @@ test('a small message keeps its share even when its entire turn rounds down to z
   assert.equal(row.tokens, 0)
   assert.equal(contextShareLabel(row.estimate, turn.estimate), '50%')
   assert.equal(contextShareLabel(row.estimate, 100), '<0.1%')
-})
-
-test('reverse links identify each retained message despite identical timestamps, text and compacted history', () => {
-  const retained = [
-    message('user', 'repeat'),
-    message('assistant', '', { content: [
-      { type: 'text', text: 'repeat' },
-      { type: 'toolCall', name: 'read', id: 'x', arguments: {} }
-    ] }),
-    message('toolResult', 'response', { toolCallId: 'x' }),
-    message('user', 'repeat'),
-    message('assistant', 'repeat'),
-    message('user', 'repeat'),
-    message('assistant', 'repeat')
-  ]
-  const items = itemsFromMessages([message('user', 'repeat'), message('assistant', 'repeat'), ...retained])
-  const snapshot = contextSnapshot(retained, 'saved')
-  assert.deepEqual(items.map(item => contextSelection(snapshot, transcriptAnchor(items, item.id)!)), [
-    undefined, undefined,
-    { turn: 1, message: 1 }, { turn: 1, message: 2 }, { turn: 1, message: 3 },
-    { turn: 1, message: 4 }, { turn: 1, message: 5 },
-    { turn: 2, message: 1 }, { turn: 2, message: 2 }
-  ])
-})
-
-test('reverse tool links follow results, never the call, even for parallel failures and live timestamp drift', () => {
-  const messages = [
-    message('user', 'read files'),
-    message('assistant', '', { content: [
-      { type: 'toolCall', id: 'a', name: 'read', arguments: {} },
-      { type: 'toolCall', id: 'b', name: 'read', arguments: {} }
-    ] }),
-    message('toolResult', 'error', { toolCallId: 'b', isError: true }),
-    message('toolResult', 'ok', { toolCallId: 'a' }),
-    message('bashExecution', '', { command: 'pwd', output: 'root' }),
-    message('bashExecution', '', { command: 'excluded', excludeFromContext: true })
-  ]
-  const items = itemsFromMessages(messages)
-  const [a, b, command, excluded] = items.slice(2).map(item => transcriptAnchor(items, item.id))
-  const snapshot = contextSnapshot(messages, 'live')
-  assert.equal(contextSelection(contextSnapshot(messages.slice(0, 2), 'live'), a!), undefined)
-  assert.deepEqual(contextSelection(snapshot, { ...a!, timestamp: 700 }), { turn: 1, message: 4 })
-  assert.deepEqual(contextSelection(snapshot, b!), { turn: 1, message: 3 })
-  assert.deepEqual(contextSelection(snapshot, command!), { turn: 1, message: 5 })
-  assert.equal(excluded, undefined)
-  assert.equal(transcriptAnchor(items, 'absent'), undefined)
-})
-
-test('reused tool IDs need an unambiguous result and keep the actual turn after ranking', () => {
-  const snapshot = contextSnapshot([
-    message('user', 'first'),
-    message('toolResult', 'a', { toolCallId: 'repeat', timestamp: 1 }),
-    message('assistant', 'done'),
-    message('user', 'second'),
-    message('toolResult', 'b', { toolCallId: 'repeat', timestamp: 2 })
-  ], 'saved')
-  const anchor = { kind: 'tool', toolCallId: 'repeat' } as const
-  assert.equal(contextSelection(snapshot, anchor), undefined)
-  assert.deepEqual(contextSelection(snapshot, { ...anchor, timestamp: 1 }), { turn: 1, message: 2 })
-  assert.deepEqual(contextSelection(snapshot, { ...anchor, timestamp: 2 }), { turn: 2, message: 2 })
 })
 
 test('context links survive compacted prefixes, equal timestamps, repeated text and steering', () => {

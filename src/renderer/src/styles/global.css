@@ -1711,44 +1711,12 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   opacity: 0.55;
 }
 
-/* Context ring
- *
- * One colour, and the arc carries the whole reading: the stroke grows with the
- * context window and nothing else changes. A colour shift would ask the reader
- * to learn a scale; the length of the arc says "how much" on its own.
- *
- * The percentage sits beside the arc on the same baseline, so the button is
- * sized by its content: a fixed width would clip the label, and the label is
- * the reading the user asked to see without opening the panel.
- */
+/* Read-only context usage in the status line. */
 .context-ring {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
   flex: 0 0 auto;
-  width: auto;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 var(--sp-1);
-  border-radius: var(--r-full);
-  border: 1px solid transparent;
-  background: transparent;
   color: var(--text-muted);
-  font-size: var(--text-assist);
-  line-height: var(--leading-assist);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition:
-    background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
-}
-
-.context-ring:hover,
-.context-ring[data-active='true'] {
-  background: var(--bg-hover);
-  border-color: var(--border);
-  color: var(--text);
 }
 
 .context-ring__svg {
@@ -1796,13 +1764,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   white-space: nowrap;
 }
 
-.context-ring:hover .context-ring__label,
-.context-ring[data-active='true'] .context-ring__label {
-  color: var(--text);
-}
-
-/* Nothing to draw yet: the track alone, faintly, so the button still reads
-   as a control that has no numbers to show. */
 .context-ring[data-empty='true'] .context-ring__track {
   stroke: var(--border);
 }
@@ -1811,32 +1772,10 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-faint);
 }
 
-/* Session panel behind the context meter */
-
-.ctx {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  padding: var(--sp-2);
-}
+/* Session context in the tools panel */
 
 /* The heading owns the row above the bar. `.ctx__headline` carries the
    percentage on the left and the token reading on the right. */
-.ctx__details {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-2);
-  min-height: 30px;
-  color: var(--accent);
-  font-size: var(--text-xs);
-  border-radius: var(--r-sm);
-}
-
-.ctx__details:hover {
-  background: var(--bg-hover);
-}
-
 .ctx__head {
   display: flex;
   align-items: center;
@@ -2032,15 +1971,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
    Popover.tsx writes the attribute from the trigger's own ancestry. */
 .popover[data-layer='modal'] {
   z-index: calc(var(--z-modal) + 1);
-}
-
-.context-popover {
-  max-height: calc(100vh - 104px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: var(--surface-canvas);
-  border-color: var(--border-subtle);
-  box-shadow: var(--shadow-md);
 }
 
 @keyframes pop {
@@ -3057,37 +2987,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .tool__head > .tool__reuse-icon ~ .tool__reuse-icon {
   margin-left: 0;
-}
-
-.tool-link__inspect {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: var(--ctl-xs);
-  height: var(--ctl-xs);
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-faint);
-  cursor: pointer;
-  opacity: 0;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
-}
-
-.tool-link:hover .tool-link__inspect,
-.tool-link:focus-within .tool-link__inspect {
-  opacity: 1;
-}
-
-.tool-link__inspect:hover,
-.tool-link__inspect:focus-visible {
-  color: var(--accent-text);
-}
-
-.tool-link__inspect:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
 }
 
 .tool:hover .tool__reuse-icon,
@@ -11103,12 +11002,6 @@ button:focus-visible,
   .composer__image-ref-remove {
     opacity: 1;
     pointer-events: auto;
-    width: 30px;
-    height: 30px;
-  }
-
-  .tool-link__inspect {
-    opacity: 1;
     width: 30px;
     height: 30px;
   }

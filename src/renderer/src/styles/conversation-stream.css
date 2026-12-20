@@ -1106,8 +1106,7 @@ button.tool-link__target {
    every turn would be a wall of repeated icons. A keyboard focus still
    reveals them. */
 .assistant__copy,
-.assistant__fork,
-.assistant__inspect {
+.assistant__fork {
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
@@ -1128,28 +1127,22 @@ button.tool-link__target {
 
 .turn:hover .assistant__copy,
 .turn:hover .assistant__fork,
-.turn:hover .assistant__inspect,
 .turn:focus-within .assistant__copy,
 .turn:focus-within .assistant__fork,
-.turn:focus-within .assistant__inspect,
 .assistant__copy:focus-visible,
-.assistant__fork:focus-visible,
-.assistant__inspect:focus-visible {
+.assistant__fork:focus-visible {
   opacity: 1;
 }
 
 .assistant__copy:hover,
 .assistant__copy:focus-visible,
 .assistant__fork:hover,
-.assistant__fork:focus-visible,
-.assistant__inspect:hover,
-.assistant__inspect:focus-visible {
+.assistant__fork:focus-visible {
   color: var(--text-primary);
 }
 
 .assistant__copy:focus-visible,
-.assistant__fork:focus-visible,
-.assistant__inspect:focus-visible {
+.assistant__fork:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -2042,8 +2035,7 @@ html[data-reduce-motion='true'] .process__icon {
 
 @media (hover: none), (pointer: coarse), (any-pointer: coarse) {
   .assistant__copy,
-  .assistant__fork,
-  .assistant__inspect {
+  .assistant__fork {
     opacity: 1;
     pointer-events: auto;
     width: 30px;

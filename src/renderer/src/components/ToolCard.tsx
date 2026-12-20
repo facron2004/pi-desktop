@@ -8,7 +8,6 @@ import {
   FileSearch,
   FolderOpen,
   ImagePlus,
-  Layers,
   Play
 } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
@@ -64,7 +63,7 @@ export const ToolCard = memo(function ToolCard({
   /** The reply already quotes the image prompt, so the fold must not repeat it. */
   hidePrompt?: boolean
 }) {
-  const { threadKey, insertIntoComposer, onInspectContext, workspacePath, language, surface } = useThreadEnv()
+  const { threadKey, insertIntoComposer, workspacePath, language, surface } = useThreadEnv()
   const [manualOpen, setManualOpen] = useConversationValue(
     `${threadKey}\0${item.id}`,
     () => readToolOpen(threadKey, item.id)
@@ -378,17 +377,6 @@ export const ToolCard = memo(function ToolCard({
             {item.durationMs !== undefined && item.status !== 'running' ? (
               <span className="tool-link__time">{formatDuration(item.durationMs)}</span>
             ) : null}
-            {onInspectContext && item.toolCallId ? (
-              <button
-                type="button"
-                className="tool-link__inspect"
-                title={t('Inspect in context')}
-                aria-label={t('Inspect in context')}
-                onClick={() => onInspectContext(item.id)}
-              >
-                <Layers size={12} aria-hidden="true" />
-              </button>
-            ) : null}
           </div>
           {details}
           {item.toolName === 'generate_image' ? <GeneratedImageStrip item={item} target={imageTarget} /> : null}
@@ -473,17 +461,6 @@ export const ToolCard = memo(function ToolCard({
             </button>
           ) : null}
 
-          {onInspectContext && item.toolCallId ? (
-            <button
-              type="button"
-              className="tool__reuse-icon tool__inspect"
-              title={t('Inspect in context')}
-              aria-label={t('Inspect in context')}
-              onClick={() => onInspectContext(item.id)}
-            >
-              <Layers size={12} />
-            </button>
-          ) : null}
 
           <CopyButton text={copyable.text} label={t(copyable.label)} />
 

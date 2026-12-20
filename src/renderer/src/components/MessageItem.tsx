@@ -7,7 +7,6 @@ import {
   CircleCheck,
   Download,
   GitFork,
-  Layers,
   Pencil,
   Info,
   TriangleAlert
@@ -31,7 +30,6 @@ export const UserMessage = memo(function UserMessage({
   copied,
   onEdit,
   onFork,
-  onInspect,
   onCancelEdit,
   onSubmitEdit,
   editing
@@ -42,8 +40,6 @@ export const UserMessage = memo(function UserMessage({
   onEdit?: (item: UserItem) => void
   /** Start a new conversation before this prompt, with it back in the box. */
   onFork?: (item: UserItem) => void
-  /** Open the context inspector anchored on this message. */
-  onInspect?: (id: string) => void
   /** Leave the in-place editor without touching the conversation. */
   onCancelEdit?: () => void
   /** Send the edited prompt again, on the session it belongs to. */
@@ -224,16 +220,6 @@ export const UserMessage = memo(function UserMessage({
                     <GitFork size={12} />
                   </button>
                 ) : null}
-                {onInspect ? (
-                  <button
-                    type="button"
-                    className="ghost-btn ghost-btn--inspect"
-                    onClick={() => onInspect(item.id)}
-                    aria-label={t('Inspect in context')}
-                  >
-                    <Layers size={12} />
-                  </button>
-                ) : null}
                 {onEdit ? (
                   <button
                     type="button"
@@ -272,8 +258,6 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType, blo
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
   const t = useT()
-  const { onInspectContext } = useThreadEnv()
-  const inspectId = blockKey?.replace(/-\d+$/, '')
 
   const save = async () => {
     if (saving) return
@@ -298,17 +282,6 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType, blo
         inline={{ data, mimeType }}
       />
       <figcaption>
-        {onInspectContext && inspectId && (
-          <button
-            type="button"
-            className="ghost-btn ghost-btn--inspect"
-            onClick={() => onInspectContext(inspectId)}
-            aria-label={t('Inspect in context')}
-            title={t('Inspect in context')}
-          >
-            <Layers size={12} aria-hidden="true" />
-          </button>
-        )}
         <button
           type="button"
           className="ghost-btn"

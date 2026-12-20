@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { PanelRightOpen } from 'lucide-react'
-import type { ContextBreakdown, InspectorRequest } from '@shared/types'
+import { useId, useMemo, type ReactNode } from 'react'
+import type { ContextBreakdown } from '@shared/types'
 import { resolveSavedModel } from '@shared/provider-models'
 import { isSideSessionKey } from '@shared/side-chat'
 import { useAppStore } from '../store/useAppStore'
@@ -9,40 +8,15 @@ import { useT } from '../lib/i18n'
 import { formatNumber } from '../lib/intl'
 import { contextReading, alignBreakdown, contextShares, type ContextShareKind } from '../lib/context-reading'
 
-/**
- * The session panel behind the context ring.
- *
- * Every reading goes through `lib/context-reading.ts`: Pi's own
- * `get_session_stats` when a process answers, the transcript's newest usage
- * and the model's window otherwise. It asks once when the panel opens, so a
- * reopened conversation — or one whose first read raced the Pi boot — does not
- * sit on "Waiting for Pi statistics" forever, and it marks the reading source
- * in a tooltip: an estimate must never be presented as Pi's own number.
- */
-export function formatContextTokens(value: number | null): string {
-  if (value === null || Number.isNaN(value)) return '—'
-  if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(1))}M`
-  if (value >= 1_000) return `${Math.round(value / 1_000)}K`
-  return String(value)
-}
-
-export function formatBreakdownTokens(value: number | null | undefined): string {
-  if (value == null) return '—'
-  if (value >= 1_000_000) return `~${Number((value / 1_000_000).toFixed(1))}M`
-  if (value >= 1_000) return `~${Number((value / 1_000).toFixed(1))}K`
-  return `~${value}`
-}
-
+/* The right panel owns refresh and renders the breakdown and details from one reading. */
 export function ContextPanel({
   sessionKey: explicitSessionKey,
-  embedded = false,
-  renderDetails,
-  onClose
+  reading = false,
+  renderDetails
 }: {
   sessionKey?: string
-  embedded?: boolean
+  reading?: boolean
   renderDetails?: (breakdown: ContextBreakdown | undefined, tokens: number | null) => ReactNode
-  onClose?: () => void
 } = {}) {
   const scope = useConversationScope()
   const slice = useSessionMetaSlice(explicitSessionKey)
@@ -63,14 +37,7 @@ export function ContextPanel({
   const mainLiveModel = useAppStore((state) => state.piState?.model)
   const savedModel = useAppStore((state) => state.settings.model)
   const savedProvider = useAppStore((state) => state.settings.provider)
-  const readSessionStats = useAppStore((state) => state.readSessionStats)
   const t = useT()
-
-  const [reading, setReading] = useState(false)
-  // One read at a time, and one on open: StrictMode replays the mount effect,
-  // and a re-render must not turn into another `get_session_stats`.
-  const inFlight = useRef(false)
-  const asked = useRef(false)
 
   // A conversation with no process has no `piState.model`, so the saved model
   // supplies the window. The live model list wins when Pi has published one;
@@ -109,32 +76,12 @@ export function ContextPanel({
     ]
   )
 
-  const refreshReading = useCallback(async () => {
-    if (inFlight.current) return
-    inFlight.current = true
-    setReading(true)
-    try {
-      // Never starts a process; `undefined` simply leaves the transcript
-      // reading in place.
-      await readSessionStats(resolvedKey)
-    } finally {
-      inFlight.current = false
-      setReading(false)
-    }
-  }, [readSessionStats, resolvedKey])
-
-  useEffect(() => {
-    if (embedded || asked.current) return
-    asked.current = true
-    void refreshReading()
-  }, [embedded, refreshReading])
-
   const clamped = current.percent === null ? 0 : Math.max(0, Math.min(100, current.percent))
   const displayTokens = (value: number | null) =>
-    embedded && value !== null ? formatNumber(value) : formatContextTokens(value)
+    value === null ? '—' : formatNumber(value)
   const percent = current.percent === null ? '—'
-    : embedded && current.percent > 0 && current.percent < 0.01 ? '<0.01%'
-    : `${embedded ? Number(current.percent.toFixed(2)) : Math.round(current.percent)}%`
+    : current.percent > 0 && current.percent < 0.01 ? '<0.01%'
+    : `${Number(current.percent.toFixed(2))}%`
 
   // The split was taken at one moment and the reading is the newest one. Printed
   // as stored, the three rows added up to a number the header never showed, so
@@ -184,16 +131,14 @@ export function ContextPanel({
     return labels
   }, [shares, painted, split])
 
-  // The detail page prints the rows the way it prints the headline — in full,
-  // with a tilde for the estimate — while the popover keeps the short form its
-  // width can hold.
   const breakdownTokens = (value: number | null | undefined) =>
-    embedded ? (value == null ? '—' : `~${formatNumber(value)}`) : formatBreakdownTokens(value)
+    value == null ? '—' : `~${formatNumber(value)}`
   const sourceNoteId = useId()
   const breakdownNoteId = useId()
   const sourceLabel = t(current.source === 'pi' ? 'From the live session' : 'Estimated from the transcript')
 
-  const overview = (
+  return (
+    <>
       <div className="ctx__overview">
         <div className="ctx__head">
           <div className="ctx__headline" role="group" aria-label={t('Context window')}>
@@ -209,7 +154,7 @@ export function ContextPanel({
             <span
               className="ctx__total"
               title={sourceLabel}
-              aria-describedby={!embedded && current.tokens !== null ? sourceNoteId : undefined}
+              aria-describedby={current.tokens !== null ? sourceNoteId : undefined}
             >
               {current.tokens === null ? '—' : `~${displayTokens(current.tokens)}`}
               {' / '}{displayTokens(current.contextWindow)}
@@ -259,15 +204,15 @@ export function ContextPanel({
           </div>
         </div>
         <p className="ctx__note" id={breakdownNoteId}>{breakdownHint}</p>
-        {embedded && current.contextWindow !== null && current.tokens !== null ? (
-          <div className="ctx__remaining">
+        {current.contextWindow !== null && current.tokens !== null ? (
+          <div className="ctx__remaining" id={sourceNoteId}>
             <span>
               {t('Remaining tokens')} ·{' '}
               <strong>{formatNumber(Math.max(0, current.contextWindow - current.tokens))}</strong>
             </span>
             <span>{sourceLabel}</span>
           </div>
-        ) : !embedded && current.tokens !== null ? (
+        ) : current.tokens !== null ? (
           <p className="ctx__note" id={sourceNoteId}>{sourceLabel}</p>
         ) : null}
         {reading ? (
@@ -278,26 +223,7 @@ export function ContextPanel({
           </p>
         ) : null}
       </div>
-  )
-  if (embedded) return <>{overview}{renderDetails?.(breakdown, current.tokens)}</>
-  return (
-    <div className="ctx" role="dialog" aria-label={t('Context window')} tabIndex={-1}>
-      {overview}
-      {!isSide && scope.surface === 'main' && (
-        <button
-          type="button"
-          className="ctx__details"
-          onClick={() => {
-            onClose?.()
-            window.dispatchEvent(new CustomEvent<InspectorRequest>('pi:open-inspector', {
-              detail: { tab: 'context' }
-            }))
-          }}
-        >
-          <PanelRightOpen size={14} aria-hidden="true" />
-          {t('View context details')}
-        </button>
-      )}
-    </div>
+      {renderDetails?.(breakdown, current.tokens)}
+    </>
   )
 }

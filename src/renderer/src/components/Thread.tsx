@@ -1,5 +1,5 @@
 import { memo, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, GitFork, Layers, List, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, GitFork, List, Search, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
 import type { AssistantItem, UserItem } from '../lib/thread'
@@ -19,10 +19,9 @@ import { applyScroll, readScrollMemory, rememberScrollMemory, rememberScrollPosi
 import { readSessionTiming, roundTimingDuration, userTimingDuration } from '../lib/session-timing'
 import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleTurn, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
-import { useContextInspection } from '../hooks/useContextInspection'
 import { matchesAnyShortcut } from '../lib/shortcuts'
 import { SearchContext } from '../lib/search-context'
-import { CONTEXT_JUMP_EVENT, contextDestination, transcriptAnchor, type ContextDestination, type ContextJumpRequest } from '../lib/context-jump'
+import { CONTEXT_JUMP_EVENT, contextDestination, type ContextDestination, type ContextJumpRequest } from '../lib/context-jump'
 import { ContextReveal, useRevealDisclosure } from './conversation/ContextReveal'
 import { JUMP_MAIN_TURN_EVENT, readJumpMainTurnId } from '../lib/side-chat-context'
 import { UserMessage } from './MessageItem'
@@ -278,22 +277,6 @@ export const Thread = memo(function Thread() {
   // Main transcript's scroll memory.
   const scopeKey = slice.sessionKey
   const sessionKey = scrollKeyOf(scopeKey || undefined, isSideSurface ? 'draft:side' : 'draft')
-  const inspectContext = useContextInspection(sessionKey, items)
-  const itemsRef = useRef(items)
-  itemsRef.current = items
-  const inspectMessageContext = useCallback(
-    (id: string) => {
-      if (!isMainSurface) return
-      const anchor = transcriptAnchor(itemsRef.current, id)
-      if (!anchor) return
-      window.dispatchEvent(
-        new CustomEvent<InspectorRequest>('pi:open-inspector', {
-          detail: { tab: 'context', contextTarget: { sessionKey, anchor } }
-        })
-      )
-    },
-    [isMainSurface, sessionKey]
-  )
   const sessionKeyRef = useRef(sessionKey)
   sessionKeyRef.current = sessionKey
   const settledDurationKey = run.settled ? run.durationMs : undefined
@@ -1471,8 +1454,6 @@ export const Thread = memo(function Thread() {
       <ThreadRevealContext.Provider value={revealController}>
       <div
         className="thread__inner"
-        data-context-inspection={isMainSurface || undefined}
-        onClick={isMainSurface ? inspectContext : undefined}
         data-history-collapsed={historyCollapsed}
         data-history-loading={historyLoading && items.length === 0 ? 'true' : undefined}
       >
@@ -1509,7 +1490,6 @@ export const Thread = memo(function Thread() {
           threadKey={sessionKey}
           workspacePath={workspacePath}
           surface={surface}
-          onInspectContext={isMainSurface ? inspectMessageContext : undefined}
         >
         <SearchContext.Provider value={deferredSearchQuery}>
           {visibleTurns.map((turn, index) => {
@@ -1534,7 +1514,6 @@ export const Thread = memo(function Thread() {
                   onEdit={isMainSurface && activeSessionFile ? beginMessageEdit : undefined}
                   onFork={isMainSurface && activeSessionFile ? forkFromMessage : undefined}
                   onForkAnswer={isMainSurface && activeSessionFile ? forkAfterAnswer : undefined}
-                  onInspect={isMainSurface ? inspectMessageContext : undefined}
                   nextUser={nextPromptAfterTurn?.[index]}
                   onCancelEdit={cancelMessageEdit}
                   onSubmitEdit={submitEditedMessage}
@@ -1664,8 +1643,6 @@ interface ThreadTurnViewProps {
   onFork?: (item: UserItem) => void
   /** Fork after this turn's answer, before the prompt that followed it. */
   onForkAnswer?: (nextPrompt?: UserItem) => void
-  /** Open the context inspector anchored on a transcript item. */
-  onInspect?: (id: string) => void
   /** The next turn's prompt (the fork anchor), when there is one. */
   nextUser?: UserItem
   /** Leave the in-place editor without touching the conversation. */
@@ -1757,7 +1734,6 @@ function equalThreadTurnViewProps(
     previous.onEdit === next.onEdit &&
     previous.onFork === next.onFork &&
     previous.onForkAnswer === next.onForkAnswer &&
-    previous.onInspect === next.onInspect &&
     previous.nextUser === next.nextUser &&
     previous.onCancelEdit === next.onCancelEdit &&
     previous.onSubmitEdit === next.onSubmitEdit &&
@@ -1778,7 +1754,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
   onEdit,
   onFork,
   onForkAnswer,
-  onInspect,
   nextUser,
   onCancelEdit,
   onSubmitEdit,
@@ -1964,7 +1939,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
           copied={userCopied ? turn.user.id : null}
           onEdit={onEdit}
           onFork={onFork}
-          onInspect={onInspect}
           onCancelEdit={onCancelEdit}
           onSubmitEdit={onSubmitEdit}
           editing={editing}
@@ -1999,7 +1973,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
                   onCopy={onCopy}
                   copied={userCopied ? item.id : null}
                   onFork={onFork}
-                  onInspect={onInspect}
                 />
               )}
             />
@@ -2141,16 +2114,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
                   )}
                   {formatClock(lastAssistant.timestamp, undefined, clockLanguage)}
                 </div>
-                {onInspect ? (
-                  <button
-                    type="button"
-                    className="assistant__inspect"
-                    onClick={() => onInspect(lastAssistant.id)}
-                    aria-label={t('Inspect in context')}
-                  >
-                    <Layers size={13} aria-hidden="true" />
-                  </button>
-                ) : null}
                 {hasReplyText(turn) ? (
                   <>
                     {onForkAnswer && (nextUser || isLastTurn) ? (

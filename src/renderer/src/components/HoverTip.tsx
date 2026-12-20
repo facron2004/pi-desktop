@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { contextHit } from '../lib/context-hit'
 import {
   HOVER_TIP_ID,
   NATIVE_TITLE_STASH,
@@ -38,7 +37,6 @@ const DESCRIBED = 'data-pi-tip-described'
 
 interface ShownTip {
   text: string
-  usage: boolean
   mono: boolean
   wrap: boolean
   left: number
@@ -49,7 +47,6 @@ interface ShownTip {
 
 interface TipSession {
   host: HTMLElement | null
-  contextId?: string
   /** The host whose tip a click dismissed. It stays down until the pointer leaves. */
   dismissed: HTMLElement | null
   /** What that host said when the click dismissed it; a later change re-arms. */
@@ -298,9 +295,6 @@ export function HoverTip() {
     state.alive = true
 
     const clearTimer = () => {
-      // A deferred context read may outlive its timer, even when the pointer
-      // leaves and comes back to the same DOM node before it resolves.
-      state.key++
       if (state.openTimer !== null) {
         window.clearTimeout(state.openTimer)
         state.openTimer = null
@@ -331,7 +325,6 @@ export function HoverTip() {
       restoreNativeTitle(host)
       if (state.host === host) {
         state.host = null
-        state.contextId = undefined
         state.fromPointer = false
       }
     }
@@ -431,7 +424,7 @@ export function HoverTip() {
       }
     }
 
-    const show = async () => {
+    const show = () => {
       if (!state.alive) return
       state.openTimer = null
       const host = state.host
@@ -440,26 +433,8 @@ export function HoverTip() {
         return
       }
       suppressNativeTitle(host)
-      const contextId = state.contextId
-      let text: string | undefined
-      if (contextId) {
-        const key = state.key
-        const active = () => state.alive && state.key === key && state.host === host && host.isConnected
-        try {
-          const { contextTooltip } = await import('../lib/context-tooltip')
-          if (!active()) return
-          text = await contextTooltip(contextId)
-        } catch {
-          // A hover must not interrupt reading if the session is unavailable.
-          return
-        }
-        if (!active() || window.getSelection()?.isCollapsed === false) return
-      } else {
-        text = clipTipText(readTipText(host))
-      }
-      // Never flatten a large Markdown or tool-output tree to check whether
-      // its text repeats a usage reading.
-      if (!text || (!contextId && skipVisual(host, text))) {
+      const text = clipTipText(readTipText(host))
+      if (!text || skipVisual(host, text)) {
         hideVisual()
         return
       }
@@ -470,7 +445,6 @@ export function HoverTip() {
       const shape = tipShape(text)
       setTip({
         text,
-        usage: Boolean(contextId),
         mono: shape.mono,
         wrap: shape.wrap,
         left: 0,
@@ -480,7 +454,7 @@ export function HoverTip() {
       })
     }
 
-    const engage = (host: HTMLElement, fromPointer: boolean, contextId?: string) => {
+    const engage = (host: HTMLElement, fromPointer: boolean) => {
       if (host === state.host || host === state.dismissed) return
       const warm = state.visible || Date.now() - state.lastShownAt < WARM_WINDOW
       clearTimer()
@@ -489,7 +463,6 @@ export function HoverTip() {
         release(state.host)
       }
       state.host = host
-      state.contextId = contextId
       state.dismissed = null
       state.dismissedText = ''
       state.fromPointer = fromPointer
@@ -502,16 +475,8 @@ export function HoverTip() {
     const onPointerOver = (event: PointerEvent) => {
       state.cursor = { x: event.clientX, y: event.clientY }
       const host = findTipHost(event.target)
-      if (host) return engage(host, true)
-      const target = eventElement(event.target)
-      const hit = target?.closest('[data-context-inspection]') && event.pointerType !== 'touch' && !event.buttons
-        ? contextHit(target) : undefined
-      if (hit) {
-        engage(hit.host, true, hit.id)
-      } else if (state.contextId && state.host) {
-        // Nested links and controls own their pointer even without a title.
-        dismissHost(state.host)
-      }
+      if (!host) return
+      engage(host, true)
     }
 
     // A pointer move never forces style and layout. `getClientRects()` on this
@@ -641,7 +606,6 @@ export function HoverTip() {
       key={tip.key}
       role="tooltip"
       className="hover-tip"
-      data-usage={tip.usage || undefined}
       data-placed={tip.placed ? 'true' : undefined}
       data-wrap={tip.wrap ? 'true' : undefined}
       data-mono={tip.mono ? 'true' : undefined}

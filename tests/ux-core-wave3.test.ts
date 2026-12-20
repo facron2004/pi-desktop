@@ -11,7 +11,6 @@ import {
 } from '../src/renderer/src/lib/mermaid'
 import { previewAnchor } from '../src/renderer/src/components/conversation/FileChangeRow'
 import { sliceLogTail } from '../src/renderer/src/components/conversation/LogOutput'
-import { formatBreakdownTokens, formatContextTokens } from '../src/renderer/src/components/ContextPanel'
 import { highlightCode } from '../src/renderer/src/lib/highlight'
 
 const read = (rel: string): string => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
@@ -332,11 +331,7 @@ test('#79-9: ErrorBoundary resets on resetKey, translates scope template, expose
   assert.match(markdown, /<ErrorBoundary inline scope="Markdown" resetKey=\{children\}>/)
 })
 
-test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteRow carries no control; ContextRing uses narrow selector & dialog a11y; ContextPanel unifies M rounding', () => {
-  assert.equal(formatContextTokens(1_500_000), '1.5M')
-  assert.equal(formatContextTokens(1_000_000), '1M')
-  assert.equal(formatBreakdownTokens(1_500_000), '~1.5M')
-  assert.equal(formatBreakdownTokens(1_000_000), '~1M')
+test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteRow carries no control; ContextRing is a read-only gauge with a narrow selector', () => {
 
   const goalBar = read('src/renderer/src/components/GoalBar.tsx')
   assert.doesNotMatch(goalBar, /<ConfirmDialog/, 'GoalBar must open nothing on delete')
@@ -350,11 +345,10 @@ test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteR
   const contextRing = read('src/renderer/src/components/ContextRing.tsx')
   assert.doesNotMatch(contextRing, /useSessionViewSlice\(/, 'ContextRing must not subscribe to live state.items via useSessionViewSlice')
   assert.match(contextRing, /useShallow\(/)
-  assert.match(contextRing, /focusPanel/)
-  assert.match(contextRing, /aria-haspopup="dialog"/)
-
-  const contextPanel = read('src/renderer/src/components/ContextPanel.tsx')
-  assert.match(contextPanel, /className="ctx" role="dialog" aria-label=\{t\('Context window'\)\} tabIndex=\{-1\}/)
+  assert.match(contextRing, /role="img" aria-label=\{title\}/)
+  assert.doesNotMatch(contextRing, /Popover|<button|onClick|title=|aria-haspopup/)
+  const sessionPanel = read('src/renderer/src/components/SessionContextPanel.tsx')
+  assert.match(sessionPanel, /<ContextPanel /)
 })
 
 test('#80-1..5: --accent-text token, split diff fit, overlay dialog focus, translucent light borders, GitHub Shiki themes, and MCP badge', async () => {

@@ -4177,13 +4177,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     ...contextFixture,
     stats: { ...state.stats, ...contextFixture.stats }
   }))
-  document.querySelector('.context-ring').click()
-  await until(() => document.querySelector('.ctx__bar'), 'The context panel did not open')
-  // The panel asks Pi for fresh statistics once on open, and that answer can
-  // land after a re-injection — a warm draft answers with its own empty
-  // session, repainting the bar (and restarting its width transition) while
-  // the check is measuring it. Wait for the read to settle first, then paint
-  // the fixture that this check describes.
+  const contextGauge = document.querySelector('.context-ring')
+  check(contextGauge?.getAttribute('role') === 'img', 'The status gauge became a control')
+  contextGauge.click()
+  await pause(100)
+  check(!document.querySelector('.ctx__bar'), 'The status gauge opened context details')
+  await openToolPage('context', 'Session context')
+  await until(() => document.querySelector('.session-context .ctx__bar'), 'The context page did not open')
   await pause(600)
   await until(
     () => !document.querySelector('.ctx__hint'),
@@ -4255,8 +4255,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     partialFill && partialFill.querySelectorAll('.ctx__segment').length === 0,
     'An incomplete split painted the unknown remainder as a category'
   )
-  document.querySelector('.context-ring').click()
-  await until(() => !document.querySelector('.ctx'), 'The context panel did not close')
+  document.querySelector('.shell__panel-toggle button').click()
+  await until(() => !document.querySelector('.session-context'), 'The context panel did not close')
   passed.push('the context bar splits its fill into the legend colours')
 
   // Queued prompts are not a read-only list: while the run keeps going, the

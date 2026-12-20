@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownWideNarrow, RefreshCw, Search, X } from 'lucide-react'
 import type { ContextAnchor, ContextBreakdown, ContextEntry, SessionContextSnapshot } from '@shared/types'
 import { categoryLabels, matchesContextFilter, type ContextFilter } from '../lib/context-stats'
@@ -9,7 +9,7 @@ import { formatNumber } from '../lib/intl'
 import { ContextPanel } from './ContextPanel'
 import { ContextStatistics } from './ContextStatistics'
 import { ContextNavigate, ContextRowButton } from './ContextRowButton'
-import { CONTEXT_JUMP_EVENT, contextSelection, type ContextJumpRequest, type ContextSelection } from '../lib/context-jump'
+import { CONTEXT_JUMP_EVENT, type ContextJumpRequest } from '../lib/context-jump'
 import '../styles/session-context.css'
 
 const groupLabels = {
@@ -48,11 +48,10 @@ function ContextRow({ entry, label, hit }: { entry: ContextEntry; label: string;
   )
 }
 
-function ContextList({ snapshot, breakdown, used, selection }: {
+function ContextList({ snapshot, breakdown, used }: {
   snapshot: SessionContextSnapshot
   breakdown?: ContextBreakdown
   used: number | null
-  selection?: ContextSelection
 }) {
   const t = useT()
   const [query, setQuery] = useState('')
@@ -61,12 +60,6 @@ function ContextList({ snapshot, breakdown, used, selection }: {
   const [filter, setFilter] = useState<ContextFilter>()
   const searchRef = useRef<HTMLInputElement>(null)
   const [limit, setLimit] = useState(pageSize)
-  useLayoutEffect(() => {
-    if (!selection) return
-    setFilter(undefined)
-    setQuery('')
-    setLimit(pageSize)
-  }, [selection])
   const term = query.trim().toLowerCase()
   const rows = useMemo(() => {
     const matches = snapshot.entries.flatMap((entry, index) => {
@@ -95,7 +88,7 @@ function ContextList({ snapshot, breakdown, used, selection }: {
   return (
     <>
       <div hidden={Boolean(filter)}>
-        <ContextStatistics snapshot={snapshot} breakdown={breakdown} used={used} onFilter={selectFilter} selection={selection} />
+        <ContextStatistics snapshot={snapshot} breakdown={breakdown} used={used} onFilter={selectFilter} />
       </div>
       {filter && (
         <button
@@ -172,9 +165,8 @@ function ContextList({ snapshot, breakdown, used, selection }: {
   )
 }
 
-export function SessionContextPanel({ onNavigate, target }: {
+export function SessionContextPanel({ onNavigate }: {
   onNavigate?: () => void
-  target?: ContextJumpRequest
 }) {
   const t = useT()
   const { sessionKey, run, hydrating } = useSessionMetaSlice()
@@ -183,22 +175,6 @@ export function SessionContextPanel({ onNavigate, target }: {
   const [refresh, setRefresh] = useState(0)
   const [reading, setReading] = useState(false)
   const busy = !run.settled || Boolean(run.compaction)
-  const request = target?.sessionKey === sessionKey ? target : undefined
-  // The settled snapshot already covers every retained message. During a
-  // run a clicked tool may have finished since the last explicit refresh.
-  const liveRequest = busy ? request : undefined
-  const match = useMemo(() => snapshot && request ? contextSelection(snapshot, request.anchor) : undefined,
-    [snapshot, request])
-  // A refresh updates the reading without undoing a manual fold, tab switch
-  // or filter. A second click on the same message is a fresh navigation.
-  const turn = match?.turn
-  const message = match?.message
-  const selection = useMemo(() => request && turn !== undefined && message !== undefined
-    ? { turn, message } : undefined, [turn, message, request])
-  const panel = useRef<HTMLElement>(null)
-  useLayoutEffect(() => {
-    if (request && !selection) panel.current?.scrollTo({ top: 0, behavior: 'instant' })
-  }, [selection, request])
 
   useEffect(() => {
     if (hydrating) return
@@ -225,7 +201,7 @@ export function SessionContextPanel({ onNavigate, target }: {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [sessionKey, hydrating, busy, refresh, liveRequest])
+  }, [sessionKey, hydrating, busy, refresh])
 
   function navigate(anchor: ContextAnchor) {
     const event = new CustomEvent<ContextJumpRequest>(CONTEXT_JUMP_EVENT, {
@@ -239,7 +215,7 @@ export function SessionContextPanel({ onNavigate, target }: {
   }
 
   return (
-    <section ref={panel} className="session-context" aria-label={t('Session context')}>
+    <section className="session-context" aria-label={t('Session context')}>
       <header>
         <strong>{t('Session context')}</strong>
         <span role="status">
@@ -256,12 +232,7 @@ export function SessionContextPanel({ onNavigate, target }: {
           <RefreshCw size={15} aria-hidden="true" />
         </button>
       </header>
-      {request && snapshot && !reading && !selection && (
-        <p role="status" className="context-list__missing">
-          {t('This message is not in the available context. It may have been compacted or not yet recorded.')}
-        </p>
-      )}
-      <ContextPanel embedded renderDetails={(breakdown, used) => (
+      <ContextPanel reading={reading || hydrating} renderDetails={(breakdown, used) => (
         <>
           {failed && (
             <p role="alert">
@@ -273,7 +244,7 @@ export function SessionContextPanel({ onNavigate, target }: {
           {snapshot?.partial && <p>{t('Only part of this context is available.')}</p>}
           {snapshot && (snapshot.measures.length
             ? <ContextNavigate.Provider value={navigate}>
-                <ContextList snapshot={snapshot} breakdown={breakdown} used={used} selection={selection} />
+                <ContextList snapshot={snapshot} breakdown={breakdown} used={used} />
               </ContextNavigate.Provider>
             : <p>{t('No context has been recorded for this conversation yet.')}</p>)}
         </>
