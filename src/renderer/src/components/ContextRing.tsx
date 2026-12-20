@@ -1,12 +1,77 @@
-import { memo, useMemo } from 'react'
+import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import type { ContextBreakdown, SessionContextSnapshot } from '@shared/types'
 import { resolveSavedModel } from '@shared/provider-models'
 import { isSideSessionKey } from '@shared/side-chat'
 import { useAppStore } from '../store/useAppStore'
 import { readSessionViewSlice, useConversationScope } from '../lib/conversation-scope'
-import { contextReading } from '../lib/context-reading'
+import { contextReading, type ContextReading } from '../lib/context-reading'
 import { formatTokens } from '../lib/format'
 import { useT } from '../lib/i18n'
+import { Popover } from './Popover'
+import { ContextCard } from './ContextCard'
+
+/**
+ * The reading behind the ring: Claude's context card, over Pi's measurements.
+ *
+ * The snapshot is read when the popover opens — the ring already has Pi's
+ * window reading from the store, but the category split needs the session's
+ * entries. A failed read keeps the summary and offers a retry; the Session
+ * context page in the tool panel is where the entries themselves live.
+ */
+function ContextDetail({
+  sessionKey,
+  reading,
+  breakdown
+}: {
+  sessionKey: string
+  reading: ContextReading
+  breakdown?: ContextBreakdown
+}) {
+  const [snapshot, setSnapshot] = useState<SessionContextSnapshot>()
+  const [loading, setLoading] = useState(Boolean(sessionKey))
+  const [failed, setFailed] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+
+  useEffect(() => {
+    if (!sessionKey) {
+      setLoading(false)
+      return
+    }
+    let cancelled = false
+    setLoading(true)
+    setFailed(false)
+    window.pi.sessions
+      .context(sessionKey)
+      .then((result) => {
+        if (cancelled) return
+        // A live snapshot is drawn from Pi's own messages; the statistics the
+        // card prints come from the store, so ask for the freshest reading.
+        if (result.source === 'live') useAppStore.getState().refreshLiveStats(sessionKey)
+        setSnapshot(result)
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true)
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionKey, refresh])
+
+  return (
+    <ContextCard
+      reading={reading}
+      breakdown={breakdown}
+      snapshot={snapshot}
+      loading={loading}
+      failed={failed}
+      onRetry={() => setRefresh(refresh + 1)}
+    />
+  )
+}
 
 /**
  * How full the context window is, as a ring plus its percentage.
@@ -16,6 +81,10 @@ import { useT } from '../lib/i18n'
  * seen — there is no amber or red state to decode. The reading itself comes
  * from `lib/context-reading.ts`, so a conversation with no live process still
  * shows the transcript's estimate instead of an empty arc at 0%.
+ *
+ * The ring is the usage line's door into the context: pressing it opens the
+ * same breakdown the Session context page explains, split into its measured
+ * categories. The page itself keeps the entries and their resource detail.
  */
 export const ContextRing = memo(function ContextRing({
   sessionKey: explicitSessionKey
@@ -28,6 +97,7 @@ export const ContextRing = memo(function ContextRing({
   const {
     sessionKey: resolvedKey,
     stats,
+    contextBreakdown,
     liveModel,
     models,
     lastAssistantUsage,
@@ -47,6 +117,7 @@ export const ContextRing = memo(function ContextRing({
       return {
         sessionKey: explicitSessionKey ?? slice.sessionKey,
         stats: slice.stats,
+        contextBreakdown: slice.contextBreakdown,
         liveModel: slice.piState?.model,
         models: slice.models.length > 0 ? slice.models : state.models,
         lastAssistantUsage: usage,
@@ -64,6 +135,7 @@ export const ContextRing = memo(function ContextRing({
   const savedModel = useAppStore((state) => state.settings.model)
   const savedProvider = useAppStore((state) => state.settings.provider)
   const t = useT()
+  const panelId = useId()
 
   const fallbackModel = useMemo(() => {
     const pool = models.length ? models : catalogModels
@@ -124,23 +196,58 @@ export const ContextRing = memo(function ContextRing({
     : t('Waiting for Pi statistics')
 
   return (
-    <span className="context-ring" role="img" aria-label={title} data-empty={known ? undefined : 'true'}>
-      <span className="context-ring__svg" aria-hidden="true">
-        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-          <circle className="context-ring__track" cx="10" cy="10" r="7.6" />
-          <circle
-            className="context-ring__value"
-            cx="10"
-            cy="10"
-            r="7.6"
-            // Circumference of r=7.6 is ~47.75; the dash offset is what
-            // paints the arc, and the rotation starts it at twelve.
-            strokeDasharray="47.75"
-            strokeDashoffset={47.75 * (1 - clamped / 100)}
-          />
-        </svg>
-      </span>
-      <span className="context-ring__label">{percentText}</span>
-    </span>
+    <Popover
+      placement="top"
+      align="right"
+      width={340}
+      maxHeight={520}
+      className="usage-popover context-popover"
+      panelId={panelId}
+      panelRole="dialog"
+      panelLabel={t('Context')}
+      focusPanel
+      renderTrigger={({ open, toggle }) => (
+        <button
+          type="button"
+          className="context-ring"
+          data-empty={known ? undefined : 'true'}
+          data-active={open || undefined}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-controls={open ? panelId : undefined}
+          aria-label={title}
+          title={title}
+          onClick={toggle}
+        >
+          <span className="context-ring__svg" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+              <circle className="context-ring__track" cx="10" cy="10" r="7.6" />
+              <circle
+                className="context-ring__value"
+                cx="10"
+                cy="10"
+                r="7.6"
+                // Circumference of r=7.6 is ~47.75; the dash offset is what
+                // paints the arc, and the rotation starts it at twelve.
+                strokeDasharray="47.75"
+                strokeDashoffset={47.75 * (1 - clamped / 100)}
+              />
+            </svg>
+          </span>
+          <span className="context-ring__label">{percentText}</span>
+        </button>
+      )}
+    >
+      {() => (
+        <ContextDetail
+          // A session switch must not keep the old conversation's snapshot
+          // under the new headline; a new key remounts the card's state.
+          key={resolvedKey ?? ''}
+          sessionKey={resolvedKey ?? ''}
+          reading={reading}
+          breakdown={contextBreakdown}
+        />
+      )}
+    </Popover>
   )
 })

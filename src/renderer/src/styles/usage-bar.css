@@ -161,6 +161,120 @@
   overscroll-behavior: contain;
 }
 
+/* The context card is Claude's shape in a popover: a flat list of semantic
+   buckets against the window, Free space as the last row, and a resource row
+   that opens the items behind a bucket. The card's own width (340px) holds
+   four columns because the names give way. */
+.context-popover {
+  max-height: min(520px, calc(100vh - 140px));
+}
+
+/* The panel takes the focus so the card is announced and Tab reaches its
+   controls; the card itself is a reading, not a control, so that focus is not
+   drawn as a ring around the whole sheet. */
+.context-popover:focus {
+  outline: none;
+}
+
+.ctx-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.ctx-card__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-card__eyebrow {
+  color: var(--text-faint);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+/* The headline is one reading split into two ends: how full, and the numbers
+   that reading is made of. They share a baseline so the card opens on one line
+   rather than a stack of labels. */
+.ctx-card__reading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-card__percent {
+  color: var(--text);
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-body);
+}
+
+.ctx-card__tokens {
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  white-space: nowrap;
+}
+
+/* The popover card is tighter than the page: the gauge is one reading among
+   rows, not the page's first element. */
+.ctx-card .ctx__bar {
+  margin: 0;
+}
+
+.ctx-card__rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.ctx-card__row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto 3.6em;
+  align-items: center;
+  column-gap: var(--sp-2);
+  min-height: 22px;
+  color: var(--text-muted);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.ctx-card__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ctx-card__value {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-card__share {
+  color: var(--text-faint);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-card__hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.context-detail__retry {
+  min-height: 24px;
+  padding: 0 var(--sp-1);
+  color: var(--accent-text);
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .usage-panel {
   display: flex;
   flex-direction: column;

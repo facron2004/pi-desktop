@@ -1772,6 +1772,30 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-faint);
 }
 
+/* The ring is the usage line's door into the context breakdown, not a picture:
+   it keeps the gauge's own ink and gains only the control's cues. */
+button.context-ring {
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--r-sm);
+}
+
+button.context-ring:hover {
+  color: var(--text-primary);
+}
+
+button.context-ring[data-active='true'] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+button.context-ring:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 /* Session context in the tools panel */
 
 /* The heading owns the row above the bar. `.ctx__headline` carries the
@@ -1850,16 +1874,34 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   transition: flex-grow var(--dur-base) var(--ease);
 }
 
-.ctx__segment[data-kind='system'] {
+.ctx__segment[data-kind='system'],
+.ctx__segment[data-kind='systemPrompt'] {
   background: var(--ctx-system);
 }
 
-.ctx__segment[data-kind='tools'] {
+.ctx__segment[data-kind='tools'],
+.ctx__segment[data-kind='systemTools'] {
   background: var(--ctx-tools);
 }
 
 .ctx__segment[data-kind='messages'] {
   background: var(--ctx-messages);
+}
+
+.ctx__segment[data-kind='memory'] {
+  background: var(--ctx-memory);
+}
+
+.ctx__segment[data-kind='skills'] {
+  background: var(--ctx-skills);
+}
+
+.ctx__segment[data-kind='mcpTools'] {
+  background: var(--ctx-mcp);
+}
+
+.ctx__segment[data-kind='unattributed'] {
+  background: var(--text-faint);
 }
 
 .ctx__breakdown {
@@ -1886,12 +1928,36 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   background: var(--ctx-system);
 }
 
-.ctx__swatch[data-kind='tools'] {
+.ctx__swatch[data-kind='tools'],
+.ctx__swatch[data-kind='systemTools'] {
   background: var(--ctx-tools);
 }
 
 .ctx__swatch[data-kind='messages'] {
   background: var(--ctx-messages);
+}
+
+.ctx__swatch[data-kind='memory'] {
+  background: var(--ctx-memory);
+}
+
+.ctx__swatch[data-kind='skills'] {
+  background: var(--ctx-skills);
+}
+
+.ctx__swatch[data-kind='mcpTools'] {
+  background: var(--ctx-mcp);
+}
+
+.ctx__swatch[data-kind='unattributed'] {
+  background: var(--text-faint);
+}
+
+/* Free space is the window's remainder, not a category: an outline says there
+   is nothing measured behind it. */
+.ctx__swatch[data-kind='free'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-default);
 }
 
 .ctx__breakdown-value {
@@ -1934,6 +2000,27 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   font-size: var(--text-assist);
   line-height: var(--leading-assist);
   color: var(--text-faint);
+}
+
+/* The remaining row is two readings on one line: the tokens left and where
+   the whole reading came from. The page adds its own divider and spacing; a
+   popover has neither, so the base layout lives here with the component. */
+.ctx__remaining {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3);
+  margin-top: var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.ctx__remaining strong {
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ------------------------------------------------------------------ *

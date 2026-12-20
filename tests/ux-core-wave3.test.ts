@@ -331,7 +331,7 @@ test('#79-9: ErrorBoundary resets on resetKey, translates scope template, expose
   assert.match(markdown, /<ErrorBoundary inline scope="Markdown" resetKey=\{children\}>/)
 })
 
-test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteRow carries no control; ContextRing is a read-only gauge with a narrow selector', () => {
+test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteRow carries no control; ContextRing keeps its narrow selector and opens the breakdown', () => {
 
   const goalBar = read('src/renderer/src/components/GoalBar.tsx')
   assert.doesNotMatch(goalBar, /<ConfirmDialog/, 'GoalBar must open nothing on delete')
@@ -345,8 +345,13 @@ test('#79-10 & #78-4: GoalBar toasts edit failure without modals & GoalCompleteR
   const contextRing = read('src/renderer/src/components/ContextRing.tsx')
   assert.doesNotMatch(contextRing, /useSessionViewSlice\(/, 'ContextRing must not subscribe to live state.items via useSessionViewSlice')
   assert.match(contextRing, /useShallow\(/)
-  assert.match(contextRing, /role="img" aria-label=\{title\}/)
-  assert.doesNotMatch(contextRing, /Popover|<button|onClick|title=|aria-haspopup/)
+  // The ring is the usage line's door into the breakdown, not a picture: the
+  // trigger says it opens a dialog, and the card carries the measured buckets
+  // plus the door to the full Session context page.
+  assert.match(contextRing, /<Popover/)
+  assert.match(contextRing, /aria-expanded=\{open\}/)
+  assert.match(contextRing, /onClick=\{toggle\}/)
+  assert.match(contextRing, /<ContextCard/)
   const sessionPanel = read('src/renderer/src/components/SessionContextPanel.tsx')
   assert.match(sessionPanel, /<ContextPanel /)
 })

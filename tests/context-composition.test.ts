@@ -49,24 +49,39 @@ test('a segment and the legend row it explains wear the same token', () => {
   for (const [kind, token] of [
     ['system', '--ctx-system'],
     ['tools', '--ctx-tools'],
-    ['messages', '--ctx-messages']
+    ['messages', '--ctx-messages'],
+    // The ring card's buckets reuse the three group tokens where the names
+    // match, and only Memory files, Skills and MCP tools get a mark of their
+    // own — one name, one colour on both surfaces.
+    ['systemPrompt', '--ctx-system'],
+    ['systemTools', '--ctx-tools'],
+    ['memory', '--ctx-memory'],
+    ['skills', '--ctx-skills'],
+    ['mcpTools', '--ctx-mcp']
   ] as const) {
     assert.match(
       css,
-      new RegExp(`\\.ctx__segment\\[data-kind='${kind}'\\] \\{\\s*background: var\\(${token}\\);`),
+      new RegExp(`\\.ctx__segment\\[data-kind='${kind}'\\][^{}]*\\{[^}]*background: var\\(${token}\\);`),
       `the ${kind} segment does not wear ${token}`
     )
-    // The base swatch carries the system token; the other two override it by
+    // The base swatch carries the system token; the other kinds override it by
     // their own kind, exactly as the segments do.
-    assert.match(
-      css,
-      kind === 'system'
-        ? /\.ctx__swatch \{[^}]*background: var\(--ctx-system\);/
-        : new RegExp(`\\.ctx__swatch\\[data-kind='${kind}'\\] \\{\\s*background: var\\(${token}\\);`),
-      `the ${kind} swatch does not wear ${token}`
-    )
+    if (kind !== 'system' && kind !== 'systemPrompt') {
+      assert.match(
+        css,
+        new RegExp(`\\.ctx__swatch\\[data-kind='${kind}'\\][^{}]*\\{[^}]*background: var\\(${token}\\);`),
+        `the ${kind} swatch does not wear ${token}`
+      )
+    }
     assert.match(tokens, new RegExp(`${token}: #[0-9a-f]{6};`), `${token} is not defined`)
+    assert.match(
+      tokens.slice(tokens.indexOf(":root[data-theme='light']")),
+      new RegExp(`${token}: #[0-9a-f]{6};`),
+      `${token} keeps its dark mid-tone in the light theme`
+    )
   }
+  // Free space is not a category: its swatch is an outline, not a fill.
+  assert.match(css, /\.ctx__swatch\[data-kind='free'\] \{[^}]*background: transparent;/)
   // No literal swatch colour may come back: the bar would then drift from the
   // legend the next time one of them is retuned.
   assert.doesNotMatch(css, /\.ctx__swatch \{[^}]*#[0-9a-f]{3,6}/i, 'a swatch hard-codes its colour again')
@@ -94,6 +109,67 @@ test('the fill clips its segments and the track stays the window', () => {
   // A short split leaves the fill without segments, so its own accent ink is
   // what the remainder shows; a separate remainder colour must not come back.
   assert.doesNotMatch(css, /\.ctx__segment--rest/, 'the retired remainder segment is back')
+})
+
+test('the ring card is one flat list of semantic buckets over the same measurement', () => {
+  const card = read('src/renderer/src/components/ContextCard.tsx')
+  assert.match(card, /const trusted = stats\?\.scaled \? stats : undefined/)
+  assert.match(card, /contextCardRows\(trusted\)/)
+  // The card is the top of the list only; the page owns the entry/resource
+  // detail. Nothing below Free space may grow back into the popover.
+  assert.doesNotMatch(card, /ctx-card__resources|ctx-card__section|ctx-card__foot/)
+  // A reading the card cannot measure paints no fill at all.
+  assert.doesNotMatch(card, /rows\.length\s*\?\s*100/, 'a null reading still paints a full bar')
+  assert.match(card, /contextShareLabel\(row\.tokens, denominator\)/)
+  assert.match(card, /t\('Free space'\)/)
+  assert.match(card, /compactTokens/)
+  // The card divides by the window, so the rows and Free space add up to 100%.
+  assert.match(card, /window !== null && window > 0\s*\?\s*window\s*:\s*trusted\?\.denominator/)
+
+  const lib = read('src/renderer/src/lib/context-card.ts')
+  assert.match(lib, /toolGuide: 'systemPrompt'/)
+  assert.match(lib, /project_context: 'memory'/)
+  assert.match(lib, /mcpDefinition: 'mcpTools'/)
+  assert.doesNotMatch(lib, /contextResourceGroup|<project_instructions|<available_skills>/)
+
+  // The retired two-level group list has no rules left in the page stylesheet.
+  const panel = read('src/renderer/src/components/ContextPanel.tsx')
+  assert.doesNotMatch(panel, /fineBreakdown|ctx__breakdown--fine|FineBreakdown/)
+  const css = read('src/renderer/src/styles/global.css')
+  assert.doesNotMatch(css, /\.ctx__breakdown--fine|\.ctx__group|\.ctx__breakdown-row--child/)
+  // The remaining row is still two readings on one line for the full page.
+  assert.match(css, /\.ctx__remaining \{[\s\S]{0,200}?display: flex;[\s\S]{0,200}?justify-content: space-between;/)
+  const usage = read('src/renderer/src/styles/usage-bar.css')
+  assert.match(
+    usage,
+    /\.ctx-card__row \{[\s\S]{0,200}?grid-template-columns: 10px minmax\(0, 1fr\) auto 3\.6em;/
+  )
+  assert.doesNotMatch(usage, /\.ctx-card__section|\.ctx-card__foot|\.ctx-card__resources/)
+  // The panel takes focus for the keyboard; a ring around the whole reading
+  // would read as a control.
+  assert.match(usage, /\.context-popover:focus \{\s*outline: none;/)
+})
+
+test('the usage bar ring opens the card', () => {
+  const ring = read('src/renderer/src/components/ContextRing.tsx')
+  assert.match(ring, /<Popover/)
+  assert.match(ring, /<ContextCard/)
+  assert.match(ring, /snapshot={snapshot}/)
+  // The ring is a dialog trigger and the card's rows are Tab-reachable: the
+  // panel is focused when it opens, and the trigger names it.
+  assert.match(ring, /aria-haspopup="dialog"/)
+  assert.match(ring, /aria-controls=\{open \? panelId : undefined\}/)
+  assert.match(ring, /focusPanel/)
+  assert.match(ring, /panelRole="dialog"/)
+  assert.match(ring, /panelLabel=\{t\('Context'\)\}/)
+  assert.ok(ring.includes("key={resolvedKey ?? ''}"), 'a session switch keeps the old snapshot')
+  const popover = read('src/renderer/src/components/Popover.tsx')
+  assert.match(popover, /panelId\?: string/)
+  assert.match(popover, /id=\{panelId\}/)
+  assert.match(popover, /role=\{panelRole\}/)
+  const card = read('src/renderer/src/components/ContextCard.tsx')
+  assert.match(card, /role="status"/)
+  assert.match(card, /Could not read session context/)
 })
 
 test('the light theme deepens the marks until they clear the track', () => {

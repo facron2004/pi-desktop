@@ -210,14 +210,20 @@
   --diff-del-text: #ffa198;
 
   /* ---- context breakdown ------------------------------------------ *
-   * The three category marks of the context panel. The legend swatches and
-   * the bar's segments read the same tokens, so a segment and the row it
-   * explains cannot drift apart. These are the dark theme's values; the light
-   * theme deepens them (below) because a mid-tone fill on a light track falls
-   * under the 3:1 graphical floor. */
+   * The context marks: the page's three groups and the ring card's buckets.
+   * The legend swatches and the bar's segments read the same tokens, so a
+   * segment and the row it explains cannot drift apart. These are the dark
+   * theme's values; the light theme deepens them (below) because a mid-tone
+   * fill on a light track falls under the 3:1 graphical floor. */
   --ctx-system: #aeb4bd;
   --ctx-tools: #a78bfa;
   --ctx-messages: #4c9aff;
+  /* The card's resource buckets. Messages, System prompt and System tools keep
+     the three group tokens above — one name, one colour on both surfaces — so
+     only the three buckets the page has no group for need their own mark. */
+  --ctx-memory: #fb923c;
+  --ctx-skills: #f472b6;
+  --ctx-mcp: #4ade80;
 
   /* ---- type ------------------------------------------------------ *
    * MCode's standard preset (UI 14 / code 12), copied 1:1:
@@ -646,6 +652,9 @@
   --ctx-system: #565e6b;
   --ctx-tools: #7c3aed;
   --ctx-messages: #1d4ed8;
+  --ctx-memory: #c2410c;
+  --ctx-skills: #be185d;
+  --ctx-mcp: #15803d;
   /* The light theme needs deeper lane inks for the same reason it deepens the
    * project tints: the dark set washes out on a white canvas. */
   --graph-lane-0: #0094fc;

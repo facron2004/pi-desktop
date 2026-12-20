@@ -4274,10 +4274,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     stats: { ...state.stats, ...contextFixture.stats }
   }))
   const contextGauge = document.querySelector('.context-ring')
-  check(contextGauge?.getAttribute('role') === 'img', 'The status gauge became a control')
+  check(contextGauge?.tagName === 'BUTTON', 'The status gauge is not a control')
   contextGauge.click()
-  await pause(100)
-  check(!document.querySelector('.ctx__bar'), 'The status gauge opened context details')
+  await until(
+    () => document.querySelector('.context-popover .ctx__bar'),
+    'The status gauge did not open the context breakdown'
+  )
+  contextGauge.click()
+  await until(
+    () => !document.querySelector('.context-popover'),
+    'The context breakdown stayed open'
+  )
   await openToolPage('context', 'Session context')
   await until(() => document.querySelector('.session-context .ctx__bar'), 'The context page did not open')
   await pause(600)

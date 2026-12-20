@@ -31,6 +31,11 @@ interface PopoverProps {
   matchWidthOf?: string
   maxHeight?: number
   className?: string
+  /** A stable id for the panel, so a trigger can name it with `aria-controls`. */
+  panelId?: string
+  /** The panel's role when it is a dialog or a region rather than a menu. */
+  panelRole?: string
+  panelLabel?: string
   /**
    * `click` is the default because every menu and picker in the app is a
    * deliberate action. `hover` is for a control that only *answers a question*
@@ -65,6 +70,9 @@ export function Popover({
   matchWidthOf,
   maxHeight,
   className,
+  panelId,
+  panelRole,
+  panelLabel,
   trigger = 'click',
   hoverDelay = 120,
   closeDelay = 160,
@@ -139,10 +147,15 @@ export function Popover({
 
   const toggle = (event?: ReactMouseEvent<HTMLElement>) => {
     const target = event?.currentTarget ?? document.activeElement
-    setOpen((value) => {
-      if (!value) triggerRef.current = target instanceof HTMLElement ? target : null
-      return !value
-    })
+    if (open) {
+      setOpen(false)
+      // A panel that took the focus (`focusPanel`) must hand it back to the
+      // control that opened it, exactly as Escape and an outside press do.
+      triggerRef.current?.focus()
+      return
+    }
+    triggerRef.current = target instanceof HTMLElement ? target : null
+    setOpen(true)
   }
 
   // Once per opening, so re-renders of an open panel never pull focus out of a
@@ -346,6 +359,9 @@ export function Popover({
       {open ? createPortal(
         <div
           ref={popoverRef}
+          id={panelId}
+          role={panelRole}
+          aria-label={panelLabel}
           data-popover-id={popoverId}
           className={`popover ${className ?? ''}`}
           tabIndex={-1}

@@ -2801,18 +2801,45 @@ real app from a pending first answer to a settled one and requires the
 composer's top to stay put.
 
 The ring is `ContextRing`: the arc plus its percentage, one colour, following
-the `showContextUsage` setting. It is a **static reading** (`role="img"` with
-the numbers in its accessible name) and opens nothing; the details live in the
-tool panel's **Session context** page (`SessionContextPanel`), which reads its
-snapshot on open, on Refresh and when a run settles, and can jump to the turn
-that owns an entry. The readings go through `lib/context-reading.ts`, never off
-`stats` directly:
+the `showContextUsage` setting. It is the usage line's **door into the
+context**: pressing it opens a popover (`ContextDetail`) whose body is
+`ContextCard`, shaped like Claude's context card, and that card's quiet footer
+opens the tool panel's **Session context** page (`SessionContextPanel`), where
+the entries themselves live and can jump to the turn that owns one. The
+readings go through `lib/context-reading.ts`, never off `stats` directly:
 `get_session_stats` only answers while a process is running, so a conversation
 merely reopened from disk has no `stats` at all. That module falls back to the
 newest assistant message's usage and the model's `contextWindow` — the saved
 model's when there is no live process — and reports `source` so the panel can
 say whether the reading is Pi's or an estimate. Pi's own `contextWindow` must
 outrank the saved model, or a stale window renders an impossible percentage.
+
+**The ring's card is one flat list of semantic buckets, and Free space closes
+it — nothing below.** The page keeps three groups; the card regroups the same
+`contextStats` measurement the way Claude's card reads it — Messages, Memory
+files, System tools, System prompt, Skills, MCP tools — sorted by tokens. Every
+row prints its tokens and its share of the **window**, so the rows and Free
+space add up to 100%; the bar's fill is the same split over a track that is the
+whole window. The card is the **top** of the list only: header, bar, buckets,
+Free space. The entry and resource detail (which tools, skills or memory files
+a bucket is made of) stays on the Session context page — do not grow
+disclosure rows or a footer back into the popover. `toolGuide` is prompt text
+and joins System prompt on purpose, so that row is prompt text rather than a
+tool schema. `lib/context-card.ts` owns the mapping and `contextCardRows`; a
+snapshot without measures falls back to the three group totals, so the card is
+never empty. An **unscaled** split (`contextStats(...).scaled === false`: a
+bounded history, or a group with no reported budget) is not divided by the
+window — the card falls back to the three group totals, because that estimate
+does not cover the reading. A reading with no used tokens paints an **empty**
+bar, never a full one. The popover is a non-modal dialog: the panel is focused
+when it opens (`focusPanel`), the trigger carries `aria-haspopup`/`aria-controls`,
+and a session switch remounts the card so the previous conversation's snapshot
+can never be shown under the new reading. Do not add a second fine list to
+`ContextPanel` — its three totals stay above `ContextStatistics`, whose By
+category / By tool / By turn views are the page's full detail.
+`tests/context-card.test.ts` holds the mapping and the row order,
+`tests/context-composition.test.ts` the styles and the wiring, and
+`tests/ui-regressions.mjs` opens the ring and closes it again.
 
 **The context bar is one bar, and its filled part is the split.** `.ctx__bar`
 is the window gauge; `.ctx__fill` is the reading against it, and inside that
@@ -2979,9 +3006,9 @@ itself: `SessionSupervisor.rename` emits `rename`, `bridgeRuntime` forwards
 The context window is a ring (`ContextRing`), not a gauge icon and not a bar.
 The arc length is the whole reading — the percentage of the window in use — and
 it is drawn in one colour, the control's own foreground. Do not add a colour
-scale: the length says how much, and the numbers stay in the tool panel's
-**Session context** page (`SessionContextPanel`), which reads Pi's
-`get_session_stats` when a process answers and the transcript's estimate
+scale: the length says how much, and the numbers stay in the ring's popover and
+the tool panel's **Session context** page (`SessionContextPanel`), which reads
+Pi's `get_session_stats` when a process answers and the transcript's estimate
 otherwise.
 
 ## The side chat

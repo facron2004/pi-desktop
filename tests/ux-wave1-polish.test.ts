@@ -4,7 +4,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
-import type { AppSettings, RuntimeStatus } from '@shared/types'
+import type { AppSettings, ContextBreakdown, RuntimeStatus, SessionContextSnapshot } from '@shared/types'
 import { contrastRatio, type RgbaColor } from '../src/renderer/src/lib/accent-ink'
 import { contextReading } from '../src/renderer/src/lib/context-reading'
 import { translate } from '../src/renderer/src/lib/i18n'
@@ -176,6 +176,7 @@ const { CommandOutput } = await import('../src/renderer/src/components/conversat
 const { AssistantImage } = await import('../src/renderer/src/components/MessageItem')
 const { EffortSlider } = await import('../src/renderer/src/components/EffortSlider')
 const { ContextPanel } = await import('../src/renderer/src/components/ContextPanel')
+const { ContextCard } = await import('../src/renderer/src/components/ContextCard')
 
 after(() => {
   for (const [key, value] of Object.entries(prevGlobals)) {
@@ -437,6 +438,266 @@ test('ContextPanel separates permanent .ctx__note from transient .ctx__hint, and
     sessionCtx,
     /if \(event\.key === 'Escape' && query\) \{\s*event\.preventDefault\(\)\s*event\.stopPropagation\(\)\s*setQuery\(''\)\s*\}/
   )
+})
+
+test('the context card prints the semantic buckets against the window', () => {
+  const snapshot: SessionContextSnapshot = {
+    source: 'live',
+    partial: false,
+    historyPartial: false,
+    measures: [
+      { group: 'system', category: 'preamble', count: 1, chars: 400 },
+      { group: 'system', category: 'project_context', count: 1, chars: 200 },
+      { group: 'system', category: 'skills', count: 1, chars: 300 },
+      { group: 'tools', category: 'definition', tool: 'read', count: 1, chars: 200 },
+      { group: 'tools', category: 'definition', tool: 'bash', count: 1, chars: 100 },
+      { group: 'tools', category: 'mcpDefinition', tool: 'mcp__github__create_issue', count: 1, chars: 100 },
+      { group: 'tools', category: 'toolGuide', count: 1, chars: 100 },
+      { group: 'messages', category: 'user', count: 1, chars: 100 },
+      { group: 'messages', category: 'toolResult', count: 1, chars: 300 }
+    ],
+    turns: [],
+    entries: [
+      {
+        group: 'system',
+        category: 'project_context',
+        name: 'project_context',
+        text: '<project_instructions path="C:/proj/AGENTS.md">alpha</project_instructions>',
+        chars: 200
+      },
+      {
+        group: 'system',
+        category: 'skills',
+        name: 'skills',
+        text:
+          '<available_skills><skill><name>pdf</name><description>Read PDFs</description>' +
+          '<location>C:/skills/pdf/SKILL.md</location></skill></available_skills>',
+        chars: 300
+      }
+    ]
+  }
+  const breakdown: ContextBreakdown = {
+    systemPrompt: 500,
+    toolDefinitions: 300,
+    conversationMessages: 200,
+    source: 'request',
+    total: 1000
+  }
+  const html = renderToStaticMarkup(
+    createElement(ContextCard, {
+      reading: {
+        tokens: 1000,
+        contextWindow: 2000,
+        percent: 50,
+        source: 'pi',
+        tokensTotal: 1000,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: null
+      },
+      breakdown,
+      snapshot,
+      loading: false,
+      failed: false,
+      onRetry: () => {}
+    })
+  )
+  assert.match(html, /ctx-card__eyebrow/)
+  assert.match(html, /50% used/)
+  assert.match(html, /1K \/ 2K/)
+  for (const label of [
+    'Messages',
+    'Memory files',
+    'System tools',
+    'System prompt',
+    'Skills',
+    'MCP tools',
+    'Free space'
+  ]) {
+    assert.match(html, new RegExp(label), `the card is missing ${label}`)
+  }
+  // Every share divides by the window, so Free space's half is printed beside
+  // it and the rows plus Free space add up to 100%.
+  assert.match(html, /ctx-card__share">50%</)
+  assert.doesNotMatch(html, /ctx-card__resources|ctx-card__section|ctx-card__foot/)
+  assert.doesNotMatch(html, /ctx__breakdown--fine|ctx__breakdown-row--group/)
+})
+
+test('the context card paints no fill when there is no reading', () => {
+  const snapshot: SessionContextSnapshot = {
+    source: 'live',
+    partial: false,
+    historyPartial: false,
+    measures: [{ group: 'system', category: 'preamble', count: 1, chars: 400 }],
+    turns: [],
+    entries: []
+  }
+  const html = renderToStaticMarkup(
+    createElement(ContextCard, {
+      reading: {
+        tokens: null,
+        contextWindow: 2000,
+        percent: null,
+        source: 'transcript',
+        tokensTotal: 0,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: null
+      },
+      breakdown: {
+        systemPrompt: 500,
+        toolDefinitions: 300,
+        conversationMessages: 200,
+        source: 'request',
+        total: 1000
+      },
+      snapshot,
+      loading: false,
+      failed: false,
+      onRetry: () => {}
+    })
+  )
+  // A full track would claim a window the card cannot measure; the page paints
+  // zero for the same null reading.
+  assert.match(html, /style="width:0%"/)
+  assert.match(html, /Context used/)
+  assert.match(html, /— \/ 2K/)
+  assert.doesNotMatch(html, /Free space/)
+
+  // With neither a reading nor a window, the shares still divide by something
+  // real — the rows' own sum — instead of a placeholder denominator.
+  const bare = renderToStaticMarkup(
+    createElement(ContextCard, {
+      reading: {
+        tokens: null,
+        contextWindow: null,
+        percent: null,
+        source: 'transcript',
+        tokensTotal: 0,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: null
+      },
+      breakdown: {
+        systemPrompt: 500,
+        toolDefinitions: 300,
+        conversationMessages: 200,
+        source: 'request',
+        total: 1000
+      },
+      snapshot: { ...snapshot, measures: [] },
+      loading: false,
+      failed: false,
+      onRetry: () => {}
+    })
+  )
+  assert.doesNotMatch(bare, /50000%/)
+  const bareShares = [...bare.matchAll(/ctx-card__share">([^<]+)</g)].map((match) => match[1])
+  assert.deepEqual(bareShares, ['50%', '30%', '20%'])
+})
+
+test('an unscaled split falls back to the three group totals', () => {
+  const snapshot: SessionContextSnapshot = {
+    source: 'live',
+    partial: false,
+    // A bounded history estimates each group by chars/4 and does not cover the
+    // reading; the card must not divide that estimate by the window.
+    historyPartial: true,
+    measures: [
+      { group: 'system', category: 'preamble', count: 1, chars: 400 },
+      { group: 'tools', category: 'definition', tool: 'read', count: 1, chars: 200 },
+      { group: 'messages', category: 'user', count: 1, chars: 100 }
+    ],
+    turns: [],
+    entries: []
+  }
+  const html = renderToStaticMarkup(
+    createElement(ContextCard, {
+      reading: {
+        tokens: 1000,
+        contextWindow: 2000,
+        percent: 50,
+        source: 'transcript',
+        tokensTotal: 1000,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: null
+      },
+      breakdown: {
+        systemPrompt: 500,
+        toolDefinitions: 300,
+        conversationMessages: 200,
+        source: 'request',
+        total: 1000
+      },
+      snapshot,
+      loading: false,
+      failed: false,
+      onRetry: () => {}
+    })
+  )
+  for (const label of ['Messages', 'System tools', 'System prompt', 'Free space']) {
+    assert.match(html, new RegExp(label), `the fallback card is missing ${label}`)
+  }
+  assert.doesNotMatch(html, /MCP tools/)
+  assert.doesNotMatch(html, /ctx-card__section/)
+  assert.match(html, /style="width:50%"/)
+})
+
+test('a breakdown with an unknown remainder prints it instead of stretching', () => {
+  const snapshot: SessionContextSnapshot = {
+    source: 'live',
+    partial: false,
+    historyPartial: false,
+    measures: [
+      { group: 'system', category: 'preamble', count: 1, chars: 400 },
+      { group: 'tools', category: 'definition', tool: 'read', count: 1, chars: 200 }
+    ],
+    turns: [],
+    entries: []
+  }
+  const html = renderToStaticMarkup(
+    createElement(ContextCard, {
+      reading: {
+        tokens: 1000,
+        contextWindow: 2000,
+        percent: 50,
+        source: 'transcript',
+        tokensTotal: 1000,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: null
+      },
+      // The conversation row is unknown: the remaining 200 tokens must be a
+      // row of their own, not spread across the two known groups.
+      breakdown: {
+        systemPrompt: 500,
+        toolDefinitions: 300,
+        conversationMessages: null,
+        source: 'request',
+        total: 800
+      },
+      snapshot,
+      loading: false,
+      failed: false,
+      onRetry: () => {}
+    })
+  )
+  assert.match(html, /Unattributed/)
+  assert.match(html, /Free space/)
+  assert.doesNotMatch(html, /Messages/)
+  const shares = [...html.matchAll(/ctx-card__share">([^<]+)</g)].map((match) => match[1])
+  assert.deepEqual(shares, ['25%', '15%', '10%', '50%'])
 })
 
 test('EffortSlider allows cold-start catalog defaults and prints Unavailable when empty and not loading', () => {
