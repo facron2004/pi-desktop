@@ -1964,15 +1964,19 @@ other row's title out of alignment.
 
 **The “matrix” is a pixel grid, not falling characters.** The sidebar mark's
 matrix variant is a 5×5 grid of 2px pixels with 1px gaps — 14px square, filling
-the same reserved slot as the dot and spinner — and each pixel runs the startup
-screen's pulse (dim and small → bright and full) with a stagger along row +
-column, so one diagonal band of light travels across the grid. Do not draw the
+the same reserved slot as the dot and spinner. Every pixel is the **accent ink**,
+the one colour every running cue wears — there is no glow ink and no green — and
+only its opacity moves: each pixel starts later along its row + column, and
+stays dim for most of its cycle, so a narrow lit diagonal travels across the dim
+grid. The pixels keep their 2px square; a scaled 2px pixel lands on fractions
+and shimmers, so the wave never changes their size. Do not draw the
 matrix with katakana or any other glyph: it reads as text, it is not the app's
 pixel language, and at this size the columns cannot be wide enough to keep
 characters apart. The `Loader2` fallback is hidden (`opacity: 0`) while the grid
 runs and returns with reduced motion, when the grid is hidden, because a still
 grid says nothing about ongoing work. `tests/live-animation.test.ts` holds the
-grid, the wave, the hidden fallback and the reduced-motion swap.
+grid, the wave, the single ink, the hidden fallback and the reduced-motion
+swap.
 
 ## The composer
 
