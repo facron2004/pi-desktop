@@ -53,6 +53,7 @@ test('the sidebar running mark can be the spinner or a pixel matrix', () => {
 test('the matrix is a pixel grid lighting in one diagonal wave and stops under reduced motion', () => {
   const css = read('src/renderer/src/styles/sidebar-workspace.css')
   const component = read('src/renderer/src/components/RunningMark.tsx')
+  const tokens = read('src/renderer/src/styles/tokens.css')
 
   assert.match(component, /MATRIX_SIZE = 5/, 'the matrix is five pixels square')
   assert.match(component, /row \+ column/, 'each pixel starts later along its row and column')
@@ -74,16 +75,18 @@ test('the matrix is a pixel grid lighting in one diagonal wave and stops under r
   )
   assert.match(
     css,
-    /\.running-mark__pixel \{[^}]*width: 2px;[^}]*height: 2px;[^}]*animation: running-pixel-matrix 2s ease-in-out infinite/,
-    'every pixel pulses on the same clock'
+    /\.running-mark__pixel \{[^}]*width: 2px;[^}]*height: 2px;[^}]*background: var\(--accent\);[^}]*animation: running-pixel-matrix 1\.8s ease-in-out infinite/,
+    'every pixel pulses in the accent ink on the same clock'
   )
 
   const keyframes = blockAt(css, css.indexOf('@keyframes running-pixel-matrix'))
   assert.match(keyframes, /opacity: 0\.2;/, 'a resting pixel is dim')
-  assert.match(keyframes, /transform: scale\(0\.72\);/, 'a resting pixel is small')
   assert.match(keyframes, /opacity: 1;/, 'the peak pixel is lit')
-  assert.match(keyframes, /transform: scale\(1\);/, 'the peak pixel is full size')
-  assert.match(keyframes, /background-color: var\(--matrix-glow\);/, 'the peak pixel takes the glow ink')
+  // One ink, one size: the pixels keep their 2px square and only the ink
+  // fades, so the wave cannot shimmer on fractional pixels or flash a second
+  // colour.
+  assert.doesNotMatch(keyframes, /background-color|transform:/, 'the wave changes more than its ink')
+  assert.doesNotMatch(tokens, /--matrix-(ink|glow)/, 'the green matrix ink is gone')
 
   const reduced = atRuleBlocks(css, '@media (prefers-reduced-motion: reduce)').join('\n')
   assert.match(

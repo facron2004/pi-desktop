@@ -1142,7 +1142,12 @@ without a pointer. Its focus ring is drawn inside the container
 
 **The left-edge turn rail is one keyboard column.** Its ticks carry
 `data-rail-marker`: Up/Down walk them and Home/End jump to the ends; each tick
-is a button, so Enter jumps to that turn. The rail is covered by the maximized
+is a button, so Enter jumps to that turn. **The ticks keep the compact timeline
+pitch** — a 12px row with a 2px mark and a hair between rows — because a 24px
+row, the target every other dense control wears, spread a short conversation's
+ticks over twice the height and broke the rail's shape; the hit area is widened
+sideways and by a hair vertically, and Up/Down (with Home/End) is the precise
+pointer-free door. The rail is covered by the maximized
 panel, so the keys only act when a tick itself has focus. **It is also one Tab
 stop:** a tick per turn used to be a Tab stop per turn, so a 40-turn conversation
 put 40 stops between the sidebar and the transcript; only the reader's current
@@ -1977,15 +1982,19 @@ other row's title out of alignment.
 
 **The “matrix” is a pixel grid, not falling characters.** The sidebar mark's
 matrix variant is a 5×5 grid of 2px pixels with 1px gaps — 14px square, filling
-the same reserved slot as the dot and spinner — and each pixel runs the startup
-screen's pulse (dim and small → bright and full) with a stagger along row +
-column, so one diagonal band of light travels across the grid. Do not draw the
+the same reserved slot as the dot and spinner. Every pixel is the **accent ink**,
+the one colour every running cue wears — there is no glow ink and no green — and
+only its opacity moves: each pixel starts later along its row + column, and
+stays dim for most of its cycle, so a narrow lit diagonal travels across the dim
+grid. The pixels keep their 2px square; a scaled 2px pixel lands on fractions
+and shimmers, so the wave never changes their size. Do not draw the
 matrix with katakana or any other glyph: it reads as text, it is not the app's
 pixel language, and at this size the columns cannot be wide enough to keep
 characters apart. The `Loader2` fallback is hidden (`opacity: 0`) while the grid
 runs and returns with reduced motion, when the grid is hidden, because a still
 grid says nothing about ongoing work. `tests/live-animation.test.ts` holds the
-grid, the wave, the hidden fallback and the reduced-motion swap.
+grid, the wave, the single ink, the hidden fallback and the reduced-motion
+swap.
 
 ## The composer
 

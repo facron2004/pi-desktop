@@ -433,32 +433,27 @@
 .running-mark__pixel {
   width: 2px;
   height: 2px;
-  background: var(--matrix-ink);
-  animation: running-pixel-matrix 2s ease-in-out infinite;
+  /* One ink: the accent every other running cue wears. The pixels keep their
+     2px square — a scaled 2px pixel lands on fractions and shimmers — so only
+     the ink fades. */
+  background: var(--accent);
+  animation: running-pixel-matrix 1.8s ease-in-out infinite;
 }
 
-/* One pulse is the startup screen's: dim and small, then bright and full, then
-   a short settle. Each pixel starts later along its row + column, so the lit
-   diagonal travels across the grid. */
+/* A narrow lit diagonal travels across a dim grid: each pixel starts later
+   along its row + column, and stays dim for most of its cycle, so the wave
+   reads as one band of light rather than a grid-wide blink. */
 @keyframes running-pixel-matrix {
   0%,
+  10%,
+  52%,
   100% {
     opacity: 0.2;
-    transform: scale(0.72);
-    background-color: var(--matrix-ink);
   }
 
-  35%,
-  55% {
+  22%,
+  34% {
     opacity: 1;
-    transform: scale(1);
-    background-color: var(--matrix-glow);
-  }
-
-  80% {
-    opacity: 0.35;
-    transform: scale(0.86);
-    background-color: var(--matrix-ink);
   }
 }
 
