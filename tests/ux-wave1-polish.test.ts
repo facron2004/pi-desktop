@@ -739,7 +739,6 @@ test('24px WCAG pointer target locks hold while preserved 20px inline-row contro
     [globalCss, '.app-toast__open {'],
     [globalCss, '.app-toast__close {'],
     [globalCss, '.code-block__tool {'],
-    [railCss, '.session-rail__marker {'],
     [sideCss, '.side-ref-chip__remove {'],
     [commitCss, '.change-graph__copy {'],
     [appearanceCss, '.font-menu__clear {'],
@@ -759,6 +758,14 @@ test('24px WCAG pointer target locks hold while preserved 20px inline-row contro
       `${selector} lost its 24px (--ctl-xs) target lock`
     )
   }
+
+  // The turn rail is the one deliberate exception: its ticks are a compact
+  // timeline (a 2px mark in a 14px pitch), so the marker keeps the original
+  // 12px row and widens its hit area by a hair instead of taking a 24px row.
+  const railMarker = extractBlock(railCss, '.session-rail__marker {')
+  assert.match(railMarker, /height:\s*12px;/)
+  assert.match(railMarker, /flex:\s*0 0 12px;/)
+  assert.match(extractBlock(railCss, '.session-rail__marker::before {'), /inset:\s*-1px -8px;/)
 
   assert.match(usageCss, /--usage-target-height:\s*max\(24px, var\(--usage-control-height\)\);/)
   assert.match(extractBlock(usageCss, '.usage-bar__control {'), /height:\s*var\(--usage-target-height\);/)
