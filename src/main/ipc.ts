@@ -1638,6 +1638,23 @@ function traceIpcHandlers(): void {
 export function registerIpc(context: IpcContext): void {
   traceIpcHandlers()
   const { supervisor, settings, getWindow, terminals } = context
+
+  /**
+   * What the system fallback of `openFile` may hand to the OS, by extension.
+   *
+   * `shell.openPath` executes rather than opens on Windows — `.exe`, `.bat`,
+   * `.cmd`, `.msi`, `.lnk` and more — so being inside the project is not
+   * enough: a renderer path that resolved to one of those would run it. An
+   * allow-list of the documents and pictures this app opens externally means
+   * no executable type has to be enumerated to be refused. The configured
+   * editor is not bound by it: `launchEditor` hands the file to an editor as
+   * an argument, so it never runs the file.
+   */
+  const OPEN_PATH_DOCUMENT_EXTENSIONS = new Set(['.md', '.markdown', '.html', '.htm'])
+  const OPEN_PATH_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.avif'])
+  /** The system fallback's refusal; the viewer's door says what to do about it. */
+  const OPEN_FILE_NEEDS_EDITOR = 'This file cannot be opened here.'
+
   const openFile = async (target: string): Promise<string> => {
     // Exported HTML conversations should open rendered in the system browser
     // rather than as raw HTML source inside the configured code editor.
@@ -1647,6 +1664,10 @@ export function registerIpc(context: IpcContext): void {
       (opener === 'vscode' || opener === 'cursor' || opener === 'windsurf') &&
       (await launchEditor(opener, target))
     ) return ''
+    const ext = path.extname(target).toLowerCase()
+    if (!OPEN_PATH_DOCUMENT_EXTENSIONS.has(ext) && !OPEN_PATH_IMAGE_EXTENSIONS.has(ext)) {
+      return OPEN_FILE_NEEDS_EDITOR
+    }
     return shell.openPath(target)
   }
   const workspaceMutations = new Map<string, Promise<unknown>>()
@@ -3314,6 +3335,39 @@ export function registerIpc(context: IpcContext): void {
     readFileForViewerResult(context, file)
   )
 
+  /**
+   * The file viewer's own door to the system: open the file it is showing.
+   *
+   * The path is judged by the viewer's read gate — the same workspace and
+   * external doors, the same credential-store refusals — not merely by
+   * containment, so a renderer path that names an arbitrary file is answered
+   * exactly as the read would answer it. The configured default opener decides
+   * where it lands; the system fallback keeps `openFile`'s allow-list, because
+   * an OS association can execute what it is given.
+   */
+  ipcMain.handle('fs:openWithDefaultApp', async (_event, file: unknown): Promise<string> => {
+    if (typeof file !== 'string' || !file) return 'Invalid path.'
+    const result = await readFileForViewerResult(context, file)
+    if (!result.ok) {
+      switch (result.reason) {
+        case 'missing':
+          return 'This file no longer exists.'
+        case 'folder':
+          return 'This is a folder, not a file.'
+        case 'blocked':
+          return 'This file cannot be opened here.'
+        default:
+          return 'That file could not be read.'
+      }
+    }
+    const failure = await openFile(result.file.path)
+    // Source files are not handed to the OS association (it would run what it
+    // is given); an editor can still open them, so the refusal names that door.
+    return failure === OPEN_FILE_NEEDS_EDITOR
+      ? 'This file type opens in an editor. Choose one in Settings.'
+      : failure
+  })
+
   ipcMain.handle('fs:search', async (
     event,
     query: string,
@@ -4110,20 +4164,6 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle('shell:nativeIcons', () => nativeAppIcons())
-
-  /**
-   * What `shell:openPath` may hand to the OS, by extension.
-   *
-   * The only caller is the Open action on an export toast, so the only files
-   * it ever names are the Markdown and HTML conversations the app wrote.
-   * `shell.openPath` executes rather than opens on Windows — `.exe`, `.bat`,
-   * `.cmd`, `.msi`, `.lnk` and more — so being inside the project is not
-   * enough: a renderer path that resolved to one of those would run it. An
-   * allow-list of the documents this channel is for means no executable type
-   * has to be enumerated to be refused.
-   */
-  const OPEN_PATH_DOCUMENT_EXTENSIONS = new Set(['.md', '.markdown', '.html', '.htm'])
-  const OPEN_PATH_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.avif'])
 
   ipcMain.handle('shell:openPath', async (_event, target: unknown): Promise<string> => {
     if (typeof target !== 'string' || !target) return 'Invalid path.'

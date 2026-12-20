@@ -3,12 +3,14 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  Code,
+  ChevronDown,
   Copy,
   ExternalLink,
   Eye,
+  FolderOpen,
   Link2,
   MessageSquarePlus,
+  RefreshCw,
   Search,
   WrapText,
   X
@@ -22,6 +24,7 @@ import { CodeSnippet } from './CodeSnippet'
 import { updateLineSelection, viewerLineCount, type PaintedSelection } from '../lib/code-window'
 import { FileIcon } from './FileIcon'
 import { Markdown } from './Markdown'
+import { Popover } from './Popover'
 import { useT } from '../lib/i18n'
 import '../styles/file-viewer.css'
 
@@ -189,6 +192,13 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const source = content?.content ?? ''
   const lineCount = useMemo(() => viewerLineCount(source), [source])
   const [copied, setCopied] = useState<'file' | 'path' | null>(null)
+  // A refresh keeps the code on screen while the new read is in flight; the
+  // bar's own button spins, and the reader is not thrown back to "Loading…".
+  const [refreshing, setRefreshing] = useState(false)
+  // The newest refresh is the only one whose answer may land: a read the
+  // reader left behind (another file, then back again) must not overwrite the
+  // content the later read produced.
+  const refreshRequestRef = useRef(0)
   // Why the file could not be read, not merely that it could not: a file
   // that is gone and one the gates refuse are different readings, and the
   // generic line made every one of them look like a broken viewer.
@@ -229,11 +239,19 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const [mdHost, setMdHost] = useState<HTMLDivElement | null>(null)
   const scrollMemoryRef = useRef<{ key: string; node: HTMLElement; top: number } | null>(null)
   const lineRef = useRef(line)
+  // A refresh answers for the file it was asked about: switching files while
+  // the read is in flight must not land the old text in the new viewer.
+  const fileRef = useRef(file)
+  fileRef.current = file
   const pendingJumpRef = useRef<number | null>(null)
   const hasJumpedRef = useRef(false)
   const findInputRef = useRef<HTMLInputElement>(null)
   const findOpenerRef = useRef<HTMLElement | null>(null)
   const findOpenRef = useRef(false)
+  // The file-actions menu sits inside this viewer, whose own Escape handling
+  // would otherwise swallow the key: the menu must close first, and the find
+  // bar (or a line selection) waits for the next press.
+  const actionsMenuOpenRef = useRef(false)
   const queryRef = useRef('')
   const matchesRef = useRef<FileMatch[]>([])
   const findIndexRef = useRef<ReturnType<typeof indexCode> | null>(null)
@@ -311,6 +329,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     setJumpedLine(null)
     setSelectedRange(null)
     cursorLineRef.current = lineRef.current ?? 1
+    // A read of the file the reader just left is no longer this bar's busy
+    // state, and its request token keeps its answer out.
+    refreshRequestRef.current += 1
+    setRefreshing(false)
   }, [file, resetFind])
 
   // Switching a Markdown document back to rendered preview hides the find bar;
@@ -626,16 +648,78 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     })
     lines[nextCursor - 1]?.scrollIntoView({ block: 'nearest' })
   }, [renderedLines])
-  const copy = async (what: 'file' | 'path') => {
-    if (!content) return
+  const copy = async (what: 'file' | 'path'): Promise<boolean> => {
+    if (!content) return false
     const text = what === 'file' ? content.content : relativePath(root ?? '', content.path)
     try {
       await navigator.clipboard.writeText(text)
       setCopied(what)
       window.setTimeout(() => setCopied((current) => (current === what ? null : current)), 1600)
+      return true
     } catch {
       showToast(t('The clipboard is not available'), 'error')
+      return false
     }
+  }
+
+  /**
+   * The toolbar's refresh reads the file again without unmounting it: the
+   * reader is looking at the code while it changes on disk, and a blank
+   * "Loading…" for a read they asked for is worse than the old text.
+   */
+  const refreshFile = () => {
+    if (refreshing) return
+    const target = file
+    const request = ++refreshRequestRef.current
+    setRefreshing(true)
+    window.pi.fs
+      .read(target)
+      .then((result) => {
+        if (fileRef.current !== target || refreshRequestRef.current !== request) return
+        if (!result.ok) {
+          setContent(null)
+          setError(result.reason)
+          return
+        }
+        setError(null)
+        setContent(result.file)
+        // The find index belongs to the code that just went away; `onReady`
+        // rebuilds it for the new one once highlighting lands.
+        findIndexRef.current = null
+        linesRef.current = null
+      })
+      .catch(() => {
+        if (fileRef.current !== target || refreshRequestRef.current !== request) return
+        setContent(null)
+        setError('unreadable')
+      })
+      .finally(() => {
+        if (refreshRequestRef.current === request) setRefreshing(false)
+      })
+  }
+
+  /** The system's own application for this file, beside the app's reader. */
+  const openWithDefaultApp = () => {
+    if (!content) return
+    void window.pi.fs.openWithDefaultApp(content.path).then(
+      (failure) => {
+        if (!failure) return
+        showToast(
+          t('Could not open the file: {message}').replace('{message}', () => t(failure)),
+          'error'
+        )
+      },
+      () => showToast(t('Could not open the file'), 'error')
+    )
+  }
+
+  const askAboutFile = () => {
+    if (!content) return
+    const rel = relativePath(root ?? '', content.path).replace(/\\/g, '/')
+    const target = selectedRange
+      ? `@${rel}${formatLineRangeSuffix(selectedRange)}`
+      : rel
+    insertIntoComposer(t('Take a look at {file} and tell me').replace('{file}', target))
   }
 
   const applyJump = useCallback(() => {
@@ -667,13 +751,16 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       openFind()
       return
     }
-    if (event.key === 'Escape' && findOpenRef.current) {
+    // While the file-actions menu is open it owns Escape: leaving the key
+    // unmarked lets it reach the popover, which closes the menu and marks it
+    // itself. Clearing the find bar or a selection waits for the next press.
+    if (event.key === 'Escape' && findOpenRef.current && !actionsMenuOpenRef.current) {
       event.preventDefault()
       event.stopPropagation()
       closeFind()
       return
     }
-    if (event.key === 'Escape' && selectedRangeRef.current) {
+    if (event.key === 'Escape' && selectedRangeRef.current && !actionsMenuOpenRef.current) {
       event.preventDefault()
       event.stopPropagation()
       setSelectedRange(null)
@@ -741,27 +828,8 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
         </span>
         {content.truncated ? <span className="change__badge">{t('truncated')}</span> : null}
         {line ? <span className="change__badge">{t('line')} {line}</span> : null}
-        <span className="viewer__meta">
-          {lineCount} {lineCount === 1 ? t('line') : t('lines')}
-          {content.size ? ` · ${formatBytes(content.size)}` : ''}
-        </span>
+        <span className="viewer__meta">{content.size ? formatBytes(content.size) : ''}</span>
         <div className="viewer__actions">
-          {isMarkdown ? (
-            <button
-              type="button"
-              className="ghost-btn"
-              data-active={!sourceMode ? 'true' : 'false'}
-              onClick={() => {
-                if (sourceMode) resetFind()
-                setSourceMode((value) => !value)
-              }}
-              title={sourceMode ? t('Preview rendered output') : t('Show source code')}
-              aria-label={sourceMode ? t('Preview rendered output') : t('Show source code')}
-              aria-pressed={!sourceMode}
-            >
-              {sourceMode ? <Eye size={14} /> : <Code size={14} />}
-            </button>
-          ) : null}
           {codeTools ? (
             <>
               <button
@@ -802,70 +870,156 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
               >
                 <WrapText size={14} />
               </button>
+              {selectedRange ? (
+                <button
+                  type="button"
+                  className="ghost-btn fv-range-btn"
+                  data-active="true"
+                  title={t('Insert selected lines into composer')}
+                  aria-label={t('Insert selected lines into composer')}
+                  onClick={() => {
+                    const rel = relativePath(root ?? '', content.path).replace(/\\/g, '/')
+                    insertIntoComposer(`@${rel}${formatLineRangeSuffix(selectedRange)} `)
+                  }}
+                >
+                  <MessageSquarePlus size={13} />
+                  <span>
+                    {selectedRange.start === selectedRange.end
+                      ? `L${selectedRange.start}`
+                      : `L${selectedRange.start}–L${selectedRange.end}`}
+                  </span>
+                </button>
+              ) : null}
             </>
           ) : null}
-          <button
-            type="button"
-            className="ghost-btn"
-            onClick={() => void copy('file')}
-            title={t('Copy the file')}
-            aria-label={t('Copy the file')}
-          >
-            {copied === 'file' ? <Check size={14} /> : <Copy size={14} />}
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            onClick={() => void copy('path')}
-            title={t('Copy the path of the file')}
-            aria-label={t('Copy the path of the file')}
-          >
-            {copied === 'path' ? <Check size={14} /> : <Link2 size={14} />}
-          </button>
-          {codeTools && selectedRange ? (
+          {/* The bar's primary cluster, kept on one line when the source
+              tools wrap: the eye, refresh, copy, and the door out of the app
+              are read together, the way the screenshot arranges them. */}
+          <div className="viewer__primary">
+            {isMarkdown ? (
+              <button
+                type="button"
+                className="ghost-btn viewer__preview-toggle"
+                data-active={!sourceMode ? 'true' : 'false'}
+                onClick={() => {
+                  if (sourceMode) resetFind()
+                  setSourceMode((value) => !value)
+                }}
+                title={sourceMode ? t('Preview rendered output') : t('Show source code')}
+                aria-label={sourceMode ? t('Preview rendered output') : t('Show source code')}
+                aria-pressed={!sourceMode}
+              >
+                <Eye size={15} />
+              </button>
+            ) : null}
             <button
               type="button"
-              className="ghost-btn fv-range-btn"
-              data-active="true"
-              title={t('Insert selected lines into composer')}
-              aria-label={t('Insert selected lines into composer')}
-              onClick={() => {
-                const rel = relativePath(root ?? '', content.path).replace(/\\/g, '/')
-                insertIntoComposer(`@${rel}${formatLineRangeSuffix(selectedRange)} `)
+              className="ghost-btn"
+              onClick={refreshFile}
+              disabled={refreshing}
+              aria-busy={refreshing || undefined}
+              title={refreshing ? t('Refreshing…') : t('Refresh the file')}
+              aria-label={refreshing ? t('Refreshing…') : t('Refresh the file')}
+            >
+              <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => void copy('file')}
+              title={t('Copy the file')}
+              aria-label={t('Copy the file')}
+            >
+              {copied === 'file' ? <Check size={14} /> : <Copy size={14} />}
+            </button>
+            {/* The far right of the bar is the door out of the app: the
+                system's own application for the file, with the other
+                file-wide actions under the split's chevron. */}
+            <Popover
+              align="right"
+              width={220}
+              renderTrigger={({ open, toggle, close }) => {
+                actionsMenuOpenRef.current = open
+                return (
+                  <span className="viewer__open">
+                    <button
+                      type="button"
+                      className="viewer__open-main"
+                      onClick={() => {
+                        // The action leaves the bar; an open menu over it goes
+                        // with the click instead of staying up behind the
+                        // window the system app brings forward.
+                        if (open) close()
+                        openWithDefaultApp()
+                      }}
+                      title={t('Open with default app')}
+                      aria-label={t('Open with default app')}
+                    >
+                      <ExternalLink size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="viewer__open-more"
+                      onClick={toggle}
+                      title={t('File actions')}
+                      aria-label={t('File actions')}
+                      aria-haspopup="menu"
+                      aria-expanded={open}
+                    >
+                      <ChevronDown size={12} />
+                    </button>
+                  </span>
+                )
               }}
             >
-              <MessageSquarePlus size={13} />
-              <span>
-                {selectedRange.start === selectedRange.end
-                  ? `L${selectedRange.start}`
-                  : `L${selectedRange.start}–L${selectedRange.end}`}
-              </span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="ghost-btn"
-            title={t('Ask Pi about this file')}
-            aria-label={t('Ask Pi about this file')}
-            onClick={() => {
-              const rel = relativePath(root ?? '', content.path).replace(/\\/g, '/')
-              const target = selectedRange
-                ? `@${rel}${formatLineRangeSuffix(selectedRange)}`
-                : rel
-              insertIntoComposer(t('Take a look at {file} and tell me').replace('{file}', target))
-            }}
-          >
-            <MessageSquarePlus size={14} />
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            title={t('Reveal in the file manager')}
-            aria-label={t('Reveal in the file manager')}
-            onClick={() => void window.pi.fs.reveal(content.path)}
-          >
-            <ExternalLink size={14} />
-          </button>
+              {(close) => (
+                <div role="menu" aria-label={t('File actions')}>
+                  <button
+                    className="popover__item"
+                    role="menuitem"
+                    onClick={() => {
+                      close()
+                      openWithDefaultApp()
+                    }}
+                  >
+                    <ExternalLink size={13} /> {t('Open with default app')}
+                  </button>
+                  <button
+                    className="popover__item"
+                    role="menuitem"
+                    onClick={() => {
+                      close()
+                      void window.pi.fs.reveal(content.path)
+                    }}
+                  >
+                    <FolderOpen size={13} /> {t('Reveal in the file manager')}
+                  </button>
+                  <button
+                    className="popover__item"
+                    role="menuitem"
+                    onClick={() => {
+                      close()
+                      void copy('path').then((done) => {
+                        if (done) showToast(t('Copied to clipboard'))
+                      })
+                    }}
+                  >
+                    <Link2 size={13} /> {t('Copy the path of the file')}
+                  </button>
+                  <button
+                    className="popover__item"
+                    role="menuitem"
+                    onClick={() => {
+                      close()
+                      askAboutFile()
+                    }}
+                  >
+                    <MessageSquarePlus size={13} /> {t('Ask Pi about this file')}
+                  </button>
+                </div>
+              )}
+            </Popover>
+          </div>
         </div>
       </div>
 
