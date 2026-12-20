@@ -396,6 +396,7 @@
 .swarm__worker-error,
 .swarm__detail-action {
   margin: var(--sp-2) 0 0;
+  overflow-wrap: anywhere;
 }
 
 .swarm__detail-action {

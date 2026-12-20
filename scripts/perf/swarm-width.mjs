@@ -23,6 +23,8 @@ const bundle = buildSync({
 const mod = { exports: {} }
 new Function('module', bundle.outputFiles[0].text)(mod)
 const source = mod.exports.swarmExtension({ permissionExtensionPath: 'fixture', permissionTitle: 'ready' })
+  // Measure just the scheduler with fake processes and no disk activity.
+  .replace('const startProcess = launchInCheckout;', 'const startProcess = (w, ctx) => spawnWorker(w, ctx, ctx.cwd);')
   .replace(/^import .*;$/gm, '').replace('export default function', 'return function')
 const load = new Function('spawn', 'existsSync', 'StringDecoder', 'Type', 'process', source)
 

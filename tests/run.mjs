@@ -87,6 +87,7 @@ const suites = [
   'browser-use.test.ts',
   'subagent.test.ts',
   'swarm.test.ts',
+  'swarm-git.test.ts',
   'swarm-view.test.ts',
   'with-timeout.test.ts',
   'subagent-tree.test.ts',

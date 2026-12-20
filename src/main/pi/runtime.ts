@@ -312,7 +312,8 @@ export class PiRuntime extends EventEmitter {
                 // its approvals would also have to wait for a window nobody
                 // opened for it.
                 trace?.sourceAction !== 'scheduled-task',
-                this.options.getSkillContext?.() ?? 'on-demand'
+                this.options.getSkillContext?.() ?? 'on-demand',
+                swarmFile
               )
             ],
             [

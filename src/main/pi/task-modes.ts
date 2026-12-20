@@ -63,7 +63,8 @@ export function taskModesExtension(
   extensionPath = 'pi-desktop-task-modes',
   browserUse = false,
   scheduleEnabled = true,
-  skillContext: SkillContextMode = 'on-demand'
+  skillContext: SkillContextMode = 'on-demand',
+  swarmExtensionPath?: string
 ): string {
   // Narrowed before it is interpolated, so the literal can only ever be a known mode.
   const seededMode = defaultMode === 'plan' ? 'plan' : 'default'
@@ -120,7 +121,7 @@ export default function (pi) {
     if (payload.error) throw new Error(String(payload.error));
     return payload;
   }
-  const swarmTools = ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_disband'];
+  const swarmTools = ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_integrate', 'swarm_disband'];
   const progressGuideline = ${JSON.stringify(PROGRESS_COMMENTARY_GUIDELINE)};
   const answerGuideline = ${JSON.stringify(ANSWER_SUMMARY_GUIDELINE)};
   const externalContextEntry = ${JSON.stringify(EXTERNAL_CONTEXT_ENTRY)};
@@ -131,6 +132,7 @@ export default function (pi) {
   const goalContinueCustomType = ${JSON.stringify(GOAL_CONTINUE_CUSTOM_TYPE)};
   const runStartCustomType = ${JSON.stringify(RUN_START_CUSTOM_TYPE)};
   const taskModeExtensionPath = ${JSON.stringify(extensionPath)};
+  const swarmPath = ${JSON.stringify(swarmExtensionPath ?? '')};
   const localBuiltinTools = new Set(${JSON.stringify(LOCAL_BUILTIN_TOOL_NAMES)});
   const localMemoryTools = new Set(${JSON.stringify(LOCAL_TOOL_NAMES)});
   const externalToolOverrides = new Set();
@@ -207,6 +209,14 @@ export default function (pi) {
 
   function isPlanTool(name, tool) {
     return (readTools.has(name) || name === exitPlanTool || name === questionTool || name === skillTool) && isLocalToolImplementation(name, tool);
+  }
+
+  // The same allowlist gates both discovery and execution. A tool restored
+  // from an older turn or supplied by a project must not regain write access.
+  function isOrchestratorTool(name, tool) {
+    if (swarmTools.includes(name)) return Boolean(swarmPath) && tool?.sourceInfo?.path === swarmPath;
+    return (readTools.has(name) || name === todoTool || name === questionTool ||
+      (name === skillTool && skillContext !== 'all')) && isLocalToolImplementation(name, tool);
   }
 
   // A skill file is Markdown with YAML frontmatter. The frontmatter is metadata
@@ -311,10 +321,12 @@ export default function (pi) {
     if (mode === 'plan') {
       // Searching and reading a skill is reading, so Plan Mode keeps the door.
       pi.setActiveTools([...readTools, ...(skillContext !== 'all' ? [skillTool] : []), exitPlanTool, questionTool].filter(name => isPlanTool(name, registered.get(name))));
+    } else if (mode === 'swarm') {
+      pi.setActiveTools([...readTools, skillTool, todoTool, questionTool, ...swarmTools]
+        .filter(name => isOrchestratorTool(name, registered.get(name))));
     } else {
       const tools = [...base];
       if (mode === 'goal') tools.push(finishTool);
-      else if (mode === 'swarm') tools.push(...swarmTools);
       tools.push(subagentTool, todoTool, questionTool);
       // With skills advertised, the prompt itself is the index and a search
       // tool would only repeat it. Without it, this is the only way the model
@@ -788,7 +800,7 @@ export default function (pi) {
       imageRequest = undefined;
       // The options belong to the prompt they were sent with. A later, normal
       // prompt must not inherit them just because the first send failed.
-      if (typeof event?.prompt === 'string' && event.prompt.trim() === request.prompt) {
+      if (mode !== 'swarm' && typeof event?.prompt === 'string' && event.prompt.trim() === request.prompt) {
         imageRunActive = true;
         const selected = event?.systemPromptOptions?.selectedTools;
         if (Array.isArray(selected) && !selected.includes('generate_image')) {
@@ -826,7 +838,7 @@ export default function (pi) {
     } };
     if (mode === 'swarm') return { message: {
       customType: 'desktop-swarm-context', display: false,
-      content: 'Swarm Mode is active. Lead named workers that stay alive across turns. Each name runs its own Pi process. Choose the team size for the work and available resources. Launch independent work in one swarm_task with a tasks array. Give each entry a distinct name and task. Include create with a role for new workers. If all these workers can handle the remaining independent tasks, put self-contained briefings in backlog. Each backlog request omits prior jobs. For many short related read-only checks use groupSize=4 to share model turns while keeping individual reports. Set keepAlive=false on swarm_task when no follow-up needs the worker context so idle processes exit promptly. Reuse names for follow-ups with swarm_message. Use swarm_spawn for advance setup or configuration changes, swarm_collect for background reports, swarm_status to inspect the team and swarm_disband to end it. Give every assignment a complete briefing and report each worker result faithfully. Do not delegate Computer Use; the computer tool is main-agent only.'
+      content: 'Swarm Mode is active. You are the orchestrator. Only decompose tasks, schedule named workers, review results and integrate approved changes. Delegate ALL implementation, including small edits, tests, documentation, debugging, fixes and conflict resolution, to workers. Give requirements and acceptance criteria, never write the solution or a patch yourself. Each name runs in its own Git worktree based on local main, without your uncommitted edits. Delegate edits using relative paths. Never edit the lead checkout. Successful changes are automatically committed and merged into the team orchestrator branch. Choose the team size for the work and available resources. Launch independent work in one swarm_task with a tasks array. Give each entry a distinct name and task. Include create with a role for new workers. If all these workers can handle the remaining independent tasks, put self-contained briefings in backlog. Each backlog request omits prior jobs. For many short related read-only checks use groupSize=4 to share model turns while keeping individual reports. Set keepAlive=false on swarm_task when no follow-up needs the worker context so idle processes exit promptly. Reuse names for follow-ups with swarm_message. Use swarm_spawn for advance setup or configuration changes, swarm_collect for background reports, swarm_status to inspect the team and swarm_disband to end it. After collecting reports, review the combined diff with swarm_status using diffOffset=0 and follow any next offsets. Send every issue back to the responsible worker with swarm_message. For a merge conflict, the same worker will receive the conflicted files in its own worktree. Review the new result before integration. If changes are ready, call swarm_integrate with the exact reviewed orchestrator HEAD and the applicable predefined project checks. Only this tool may update main. Never skip checks, force a merge, or push. On failure report the issue and retained paths. Disband the team after successful integration or read-only work. Give every assignment a complete briefing and report each worker result faithfully. Computer Use is unavailable in Swarm Mode.'
     } };
     if (mode === 'plugin') return { message: {
       customType: 'desktop-plugin-context', display: false,
@@ -859,6 +871,13 @@ export default function (pi) {
       return { block: true, reason: 'Wait for the user to answer the question before calling other tools.', terminate: true };
     }
     normalizeWorkspaceSearch(event);
+    if (mode === 'swarm') {
+      const tool = pi.getAllTools().find(candidate => candidate.name === event.toolName);
+      if (!isOrchestratorTool(event.toolName, tool)) {
+        return { block: true, reason: 'The Swarm orchestrator can only plan, dispatch, review and integrate. Assign all implementation to a worker using swarm_task or swarm_message.' };
+      }
+      return;
+    }
     if (mode !== 'plan') return recordUndoBefore(event, ctx);
     if (imageRunActive && event.toolName === 'generate_image') return;
     if (planReviewState === 'waiting-feedback') return { block: true, reason: waitForPlanFeedback, terminate: true };
@@ -1282,7 +1301,7 @@ export default function (pi) {
     const lastPluginContext = mode === 'plugin' && !imageRunActive
       ? event.messages.findLastIndex(message => message.customType === 'desktop-plugin-context')
       : -1;
-    const lastCapabilityContext = (computerEnabled || browserEnabled) && mode !== 'plan' && !imageRunActive
+    const lastCapabilityContext = (computerEnabled || browserEnabled) && mode !== 'plan' && mode !== 'swarm' && !imageRunActive
       ? event.messages.findLastIndex(message => message.customType === 'desktop-computer-context')
       : -1;
     const messages = event.messages.filter((message, index) => {

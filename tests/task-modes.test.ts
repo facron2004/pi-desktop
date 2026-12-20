@@ -66,6 +66,7 @@ type Tool = {
   ) => Promise<ToolResult>
 }
 type Command = { handler: (value: string, ctx: Context) => Promise<void> }
+const SWARM_TOOLS = ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_integrate', 'swarm_disband']
 
 function fixture(
   entries: Entry[] = [],
@@ -81,7 +82,8 @@ function fixture(
   const tools = new Map<string, Tool>()
   const base = toolSettings.active ?? ['read', 'write', 'edit', 'powershell', 'mcp__custom']
   const builtin = [...new Set([...base, 'grep', 'find', 'ls', 'powershell'])]
-  const registered = [...builtin, 'subagent', 'computer', 'browser']
+  const registered = [...builtin, 'subagent', 'computer', 'browser', ...SWARM_TOOLS]
+  const swarmPath = 'pi-desktop-swarm-test'
   const modeExtensionPath = 'pi-desktop-task-modes-test'
   let active = [...base]
   let idle = true
@@ -96,6 +98,7 @@ function fixture(
   const toolPaths = new Map<string, string>(
     builtin.map((name) => [name, `builtin:${name}`] as const)
   )
+  for (const name of SWARM_TOOLS) toolPaths.set(name, swarmPath)
   const sent: string[] = []
   const sentMessages: {
     message: { customType?: string; content?: string; display?: boolean }
@@ -173,7 +176,7 @@ function fixture(
       sentMessages.push({ message, options })
     }
   }
-  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse, scheduleEnabled, skillContext)
+  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse, scheduleEnabled, skillContext, swarmPath)
     .replace("import { Type } from 'typebox';", '')
     .replace("import { readFileSync } from 'node:fs';", '')
     .replace('export default function', 'return function')
@@ -357,6 +360,46 @@ test('a user question rejects blank or duplicate choices and cannot answer after
   const result = await asking
   assert.equal(result.terminate, true)
   assert.equal((result.details as { answer: string | null }).answer, null)
+})
+
+test('Swarm lead can only coordinate, inspect and integrate, even after settings changes and session restore', async () => {
+  const base = ['read', 'write', 'edit', 'bash', 'powershell', 'mcp__custom', 'generate_image']
+  const f = fixture([], true, 'default', { active: base }, true)
+  f.emit('session_start')
+  const original = f.active()
+  await f.command('swarm', '')
+  const allowed = ['read', 'grep', 'find', 'ls', SKILL_TOOL, 'desktop_todo', 'desktop_ask_user', ...SWARM_TOOLS]
+  assert.deepEqual(f.active(), allowed)
+  for (const toolName of allowed) assert.equal(f.emit('tool_call', { toolName }), undefined, toolName)
+  await f.command('desktop-computer', 'on')
+  await f.command('desktop-browser', 'on')
+  await f.command('desktop-image', JSON.stringify({ prompt: 'test' }))
+  const selectedTools = f.active()
+  const prompt = f.emit('before_agent_start', { prompt: 'test', systemPromptOptions: { selectedTools } }) as { message: { content: string } }
+  assert.match(prompt.message.content, /Delegate ALL implementation/)
+  assert.deepEqual(selectedTools, allowed)
+  for (const toolName of ['write', 'edit', 'bash', 'powershell', 'subagent', 'desktop_schedule', 'mcp__custom',
+    'browser', 'computer', 'generate_image', 'swarm_write', 'unknown']) {
+    assert.equal((f.emit('tool_call', { toolName }) as { block: boolean }).block, true, toolName)
+  }
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  assert.deepEqual(restored.active(), allowed)
+  await f.command('swarm', 'off')
+  assert.deepEqual(f.active(), original)
+  assert.equal(f.emit('tool_call', { toolName: 'write' }), undefined)
+})
+
+test('Swarm rejects third-party tools using a permitted name at registration and execution', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  const names = ['read', 'desktop_todo', 'desktop_ask_user', SKILL_TOOL, 'swarm_task', 'swarm_integrate']
+  for (const name of names) f.toolSource(name, 'project')
+  await f.modeCommand('swarm')
+  for (const toolName of names) {
+    assert.ok(!f.active().includes(toolName))
+    assert.equal((f.emit('tool_call', { toolName }) as { block: boolean }).block, true)
+  }
 })
 
 test('Plan Mode exposes read tools, questions and plan review, then restores the prior loadout', async () => {
@@ -1475,12 +1518,13 @@ test('rewinding restores the selected branch goal and tool restrictions without 
   assert.deepEqual(branch, [])
 })
 
-test('delegation is available in every working mode and stays out of the saved tool baseline', async () => {
+test('Swarm delegates only to named workers and delegation stays out of the saved tool baseline', async () => {
   const f = fixture()
   f.emit('session_start')
   for (const mode of AGENT_MODES) {
     await f.modeCommand(mode)
-    assert.equal(f.active().includes('subagent'), mode !== 'plan', mode)
+    assert.equal(f.active().includes('subagent'), mode !== 'plan' && mode !== 'swarm', mode)
+    assert.equal(f.active().includes('swarm_task'), mode === 'swarm', mode)
     if (mode === 'plan') {
       assert.deepEqual(f.active(), PLAN_TOOLS)
       assert.equal((f.emit('tool_call', { toolName: 'subagent' }) as { block: boolean }).block, true)
