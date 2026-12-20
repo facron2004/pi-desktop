@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { listDeliverables, listSubagentTasks, summariseDiff } from '../src/renderer/src/lib/task-panel'
+import { deliverablesOfTurn, listDeliverables, listSubagentTasks, summariseDiff } from '../src/renderer/src/lib/task-panel'
 import {
   TASK_STATE_LABEL,
   backgroundTasksAt,
@@ -94,6 +94,45 @@ test('a file that was written twice is listed once', () => {
 
 test('a file with no path is not a row', () => {
   assert.deepEqual(listDeliverables([{ path: '' }, { path: '/' }]), [])
+})
+
+test('a turn’s artifacts are the files it made, addressed from the workspace', () => {
+  const items = [
+    tool({
+      id: 'edit',
+      toolName: 'edit',
+      status: 'ok',
+      args: { path: 'C:/work/src/a.ts', edits: [{ oldText: 'a', newText: 'b' }] },
+      timestamp: 1
+    }),
+    tool({
+      id: 'write',
+      toolName: 'write',
+      status: 'ok',
+      args: { path: 'C:/work/src/b.ts', content: 'one' },
+      timestamp: 2
+    }),
+    tool({
+      id: 'image',
+      toolName: 'generate_image',
+      status: 'ok',
+      args: { prompt: 'lighthouse' },
+      details: { paths: ['C:/work/output/shot.png'] },
+      timestamp: 3
+    })
+  ]
+  const rows = deliverablesOfTurn(items, 'C:/work')
+  assert.deepEqual(
+    rows.map((row) => row.name),
+    ['a.ts', 'b.ts', 'shot.png']
+  )
+  assert.deepEqual(
+    rows.map((row) => row.path),
+    ['src/a.ts', 'src/b.ts', 'output/shot.png']
+  )
+  // The click is handed the absolute target, not the display path.
+  assert.equal(rows[0].target, 'C:/work/src/a.ts')
+  assert.equal(rows[2].target, 'C:/work/output/shot.png')
 })
 
 test('the line counts of the working tree add up', () => {
@@ -270,10 +309,25 @@ test('image deliverables are routed to the renderer, not the Files viewer', () =
   for (const name of ['note.md', 'code.ts', 'data.json', 'no-extension']) {
     assert.equal(isImageName(name), false, name)
   }
-  const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
-  assert.match(source, /isImageName\(file\.name\)/)
-  assert.match(source, /tab: 'images', image: target/)
-  assert.match(source, /tab: 'files', file: target/)
+  // The rail and the turn's artifact card are two doors to one file, so the
+  // routing lives in one opener both call.
+  const opener = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/lib/open-artifact.ts'),
+    'utf8'
+  )
+  assert.match(opener, /isImageName\(name\)/)
+  assert.match(opener, /tab: 'images', image: target/)
+  assert.match(opener, /tab: 'files', file: target/)
+  const rail = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'),
+    'utf8'
+  )
+  assert.match(rail, /openProducedFile\(file\.name, file\.target \?\? file\.path\)/)
+  const artifacts = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/conversation/TurnArtifacts.tsx'),
+    'utf8'
+  )
+  assert.match(artifacts, /openProducedFile\(file\.name, file\.target \?\? file\.path\)/)
 })
 
 test('TaskPanel gates tool derivations behind activeToolsRevision and isolates plan checklist streaming', () => {

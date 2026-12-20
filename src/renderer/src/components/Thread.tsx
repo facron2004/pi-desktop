@@ -8,6 +8,7 @@ import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, or
 import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { InspectorRequest, ModelInfo } from '@shared/types'
 import { collectChanges } from '../lib/changes'
+import { deliverablesOfTurn } from '../lib/task-panel'
 import { isEditingField } from '../lib/editing-field'
 import { formatClock, formatCost, formatExactTokens, formatTokens } from '../lib/format'
 import { formatNumber } from '../lib/intl'
@@ -28,6 +29,7 @@ import { UserMessage } from './MessageItem'
 import { BashCard } from './ToolCard'
 import { ProcessTrail } from './ProcessTrail'
 import { FileChangeSummary } from './FileChangeSummary'
+import { TurnArtifacts } from './conversation/TurnArtifacts'
 import { RunStatusRow } from './RunStatusRow'
 import { AssistantMessage } from './conversation/AssistantMessage'
 import { ThreadRevealContext, type ThreadRevealController } from './conversation/StreamingText'
@@ -1814,7 +1816,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   // Recomputed, not latched: a turn that was live while the reader briefly
   // switched to Goal Mode must not settle as an "Elapsed" goal round.
   const effectiveGoalRound = isGoalTurn(turn) || (liveTail && goalRound)
-  const { autoFoldProcess, language } = useThreadEnv()
+  const { autoFoldProcess, language, workspacePath } = useThreadEnv()
   const clockLanguage = language === 'zh-CN' ? 'zh-CN' : 'en'
   const processId = `turn-${turn.id}`
   const [manualProcessOpen, setManualProcessOpen] = useConversationValue(
@@ -1845,6 +1847,13 @@ const ThreadTurnView = memo(function ThreadTurnView({
   const turnChanges = useMemo(
     () => (liveTail ? [] : collectChanges(turn.tools)),
     [liveTail, turn.tools]
+  )
+  // The same rule as the change card: nothing produced is counted while the
+  // run is still working, and a settled turn keeps its card. The projection is
+  // the rail's own, so the two lists name and open the same files.
+  const turnArtifacts = useMemo(
+    () => (liveTail ? [] : deliverablesOfTurn(turn.tools, workspacePath)),
+    [liveTail, turn.tools, workspacePath]
   )
   const assistantErrorText = lastAssistant?.stopReason === 'error' &&
     !(isLastTurn && runIsThisTurns &&
@@ -1983,6 +1992,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
 
             {orphanTools.length > 0 && processVisible ? (
               <ProcessTrail key="process-orphans" tools={orphanTools} live={liveTail} />
+            ) : null}
+
+            {turnArtifacts.length > 0 && !liveTail ? (
+              <TurnArtifacts files={turnArtifacts} />
             ) : null}
 
             {turnChanges.length > 0 && !liveTail ? (

@@ -3278,8 +3278,31 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     pullRequestKey: key
   })
 
-  paintPullRequest(prReading('open'))
-  await until(prRow, 'The pull-request row did not appear in the environment list')
+  // A probe the watcher sent before this block silenced it may still be in
+  // flight, and its answer lands in the store after a painted reading — the
+  // row then follows that answer instead of the one this check wrote. Paint
+  // the reading until the row shows it: the store's contract is that the
+  // newest answer is what the row wears, and a re-painted reading is newest.
+  const paintUntil = async (reading, state, message) => {
+    const deadline = performance.now() + 15000
+    while (performance.now() < deadline) {
+      paintPullRequest(reading)
+      if (prRow()?.getAttribute('data-state') === state) return
+      await pause(100)
+    }
+    throw new Error(message)
+  }
+  const paintUntilNoRow = async (reading, message, key = prKey) => {
+    const deadline = performance.now() + 15000
+    while (performance.now() < deadline) {
+      paintPullRequest(reading, key)
+      if (!prRow()) return
+      await pause(100)
+    }
+    throw new Error(message)
+  }
+
+  await paintUntil(prReading('open'), 'open', 'The pull-request row did not appear in the environment list')
   const openRow = prRow()
   check(openRow?.getAttribute('data-state') === 'open', 'The pull-request row does not wear its open state')
   check(openRow?.querySelector('.task-panel__row-label')?.textContent === 'Pull request', 'The pull-request row has no label')
@@ -3287,36 +3310,32 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(openRow?.querySelector('.task-panel__pr-state')?.textContent === 'open', 'The pull-request row does not say its state')
   check(environmentRows().length === 4, 'The pull-request row did not join the environment rows')
 
-  paintPullRequest(prReading('merged'))
-  await until(
-    () => prRow()?.getAttribute('data-state') === 'merged',
-    'The pull-request row did not follow the reading to merged'
-  )
+  await paintUntil(prReading('merged'), 'merged', 'The pull-request row did not follow the reading to merged')
   check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'merged', 'The merged pull request does not say so')
 
-  paintPullRequest(prReading('closed'))
-  await until(
-    () => prRow()?.getAttribute('data-state') === 'closed',
-    'The pull-request row did not follow the reading to closed'
-  )
+  await paintUntil(prReading('closed'), 'closed', 'The pull-request row did not follow the reading to closed')
   check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'closed', 'The closed pull request does not say so')
 
   // A draft is open on GitHub; it reads as a draft until it is closed.
-  paintPullRequest(prReading('open', { isDraft: true }))
-  await until(
-    () => prRow()?.getAttribute('data-state') === 'draft',
+  await paintUntil(
+    prReading('open', { isDraft: true }),
+    'draft',
     'The pull-request row did not read an open draft as a draft'
   )
   check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'draft', 'The draft pull request does not say so')
 
   // Nothing honest to print: no pull request, an unavailable probe, and a
   // reading that belongs to another branch all paint no row.
-  paintPullRequest({ status: 'none', readAt: Date.now() })
-  await until(() => !prRow(), 'A branch without a pull request grew a row')
-  paintPullRequest({ status: 'unavailable', reason: 'gh-missing', readAt: Date.now() })
-  await until(() => !prRow(), 'An unavailable reading grew a row')
-  paintPullRequest(prReading('open'), 'another-branch\u0000main')
-  await until(() => !prRow(), 'Another branch’s pull request was painted')
+  await paintUntilNoRow({ status: 'none', readAt: Date.now() }, 'A branch without a pull request grew a row')
+  await paintUntilNoRow(
+    { status: 'unavailable', reason: 'gh-missing', readAt: Date.now() },
+    'An unavailable reading grew a row'
+  )
+  await paintUntilNoRow(
+    prReading('open'),
+    'Another branch’s pull request was painted',
+    'another-branch\u0000main'
+  )
 
   // Clearing the reading hides the row, and the watcher's action is handed
   // back with a fresh `none` reading under the restored branch's key: the

@@ -297,6 +297,19 @@ What that buys, and what it costs:
   loading, Undo reads *Previewing undo…* instead of sitting on the same word,
   and confirming it reads *Applying…* until the write finishes.
 
+**What a turn produced is the card above what it changed.** A settled turn
+whose run wrote a file or generated a picture draws `TurnArtifacts` above
+`FileChangeSummary`: one row per produced file, read from the rail's own
+`deliverablesOfTurn` projection, so the two lists name and open the same files.
+The row shows the name, the folder only when another produced file shares it,
+the whole path in the tooltip, and a click that opens the file — pictures in
+Images, everything else in Files (`openProducedFile`, the rail's own door). The
+change card below keeps the diffs, line counts and Undo; the artifact card is
+how a reader opens the output, not a second diff.
+`tests/file-change-summary.test.ts`, `tests/task-panel.test.ts` and
+`tests/i18n.test.ts` hold the placement, the projection and the count's
+translation.
+
 **Undo is a preview of the whole turn, not a per-file checkout.** The turn card
 used to revert each file with `git checkout HEAD --`, which discarded the
 reader's own edits in the same file and said nothing until it had already
@@ -2797,9 +2810,12 @@ real app from a pending first answer to a settled one and requires the
 composer's top to stay put.
 
 The ring is `ContextRing`: the arc plus its percentage, one colour, following
-the `showContextUsage` setting. It opens `ContextPanel`, which asks Pi for
-`get_session_stats` once on open (`readSessionStats`). Both components read
-through `lib/context-reading.ts`, never off `stats` directly:
+the `showContextUsage` setting. It is a **static reading** (`role="img"` with
+the numbers in its accessible name) and opens nothing; the details live in the
+tool panel's **Session context** page (`SessionContextPanel`), which reads its
+snapshot on open, on Refresh and when a run settles, and can jump to the turn
+that owns an entry. The readings go through `lib/context-reading.ts`, never off
+`stats` directly:
 `get_session_stats` only answers while a process is running, so a conversation
 merely reopened from disk has no `stats` at all. That module falls back to the
 newest assistant message's usage and the model's `contextWindow` — the saved
@@ -2972,8 +2988,10 @@ itself: `SessionSupervisor.rename` emits `rename`, `bridgeRuntime` forwards
 The context window is a ring (`ContextRing`), not a gauge icon and not a bar.
 The arc length is the whole reading — the percentage of the window in use — and
 it is drawn in one colour, the control's own foreground. Do not add a colour
-scale: the length says how much, and the numbers stay in the `ContextPanel`
-popover behind it, which reads Pi's `get_session_stats`.
+scale: the length says how much, and the numbers stay in the tool panel's
+**Session context** page (`SessionContextPanel`), which reads Pi's
+`get_session_stats` when a process answers and the transcript's estimate
+otherwise.
 
 ## The side chat
 
@@ -5406,6 +5424,9 @@ is not registered (`sessionFolderRoot`), dedupes the list and caps it at
 `MAX_SESSION_PR_CWDS`. Each mounted row asks on its own (`SessionRowItem`), so
 only the rows on screen are probed and a folder with twelve conversations is one
 probe; a re-ask inside `SESSION_PULL_REQUESTS_FRESH_MS` is skipped in the store.
+A row that mounts while a batch is in flight is not merely noted for that batch:
+a folder the batch did not cover gets one shared follow-up probe, or the row
+would keep no mark until something forced a fresh read.
 **The mark belongs to the conversation that opened the pull request, not to the
 branch.** A pull request is the branch's, and every conversation in the folder
 shares that branch, so the folder's reading alone would mark every row in the
