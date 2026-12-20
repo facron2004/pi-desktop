@@ -5358,6 +5358,50 @@ the failure readings, the environment scrub, the branch guard and the store's
 refresh; `tests/ui-regressions.mjs` paints open, merged, closed and draft
 readings in the real renderer and requires the quiet readings to paint no row.
 
+**A conversation row carries its own folder's pull request, and its hover card
+is the detail.** The row above reads the project on screen; a sidebar row names
+its *conversation's* folder, which may be another project. `git:sessionPullRequests`
+takes the folders of the mounted rows and answers one reading per folder —
+`git branch --show-current` in that folder decides which branch is asked about,
+then the same `gh pr view` probe — and the main process refuses any folder that
+is not registered (`sessionFolderRoot`), dedupes the list and caps it at
+`MAX_SESSION_PR_CWDS`. Each mounted row asks on its own (`SessionRowItem`), so
+only the rows on screen are probed and a folder with twelve conversations is one
+probe; a re-ask inside `SESSION_PULL_REQUESTS_FRESH_MS` is skipped in the store.
+**The mark belongs to the conversation that opened the pull request, not to the
+branch.** A pull request is the branch's, and every conversation in the folder
+shares that branch, so the folder's reading alone would mark every row in the
+project. `lib/created-pull-requests.ts` keeps the attribution: when a
+conversation's `bash`/`powershell` tool result is a successful `gh pr create`
+(the command word pair in its args, the new pull request's number in the
+output), the store records it under that conversation's key
+(`createdPullRequests`, localStorage, 500 entries) and `SessionRow` shows the
+mark only when the folder's pull request is one *this* conversation created. A
+draft gaining its file carries the attribution across the rekey, and deleting
+a conversation drops it. The row carries **the state alone** — one glyph (`.session-item__pr`) drawn by
+the state, `GitPullRequest` / `GitMerge` / `GitPullRequestClosed` /
+`GitPullRequestDraft`, in the same open/merged/closed/draft ink the chip and the
+rail use. No number sits on the row: the title is the row's subject, and the
+number crowds it. Resting on a row with a reading opens `SidebarPullRequestCard` as a compact
+`SidebarTip` (`variant="pull-request"`, `rows={[]}` — no conversation metadata
+above it): the pull request's title, then one meta line — `state · owner/repo #N`
+with the lines it changes (`+N −M`) at the right. The state is the **same glyph
+the row wears** beside its word (`PullRequestStateGlyph` in `PullRequestChip.tsx`
+is that one drawing, shared by the row and the card); `owner/repo` comes from
+the pull request's own page URL (`pullRequestRepoOf`), never guessed at; a press
+on the meta line opens that page. The card is a glance, not a report — the
+description and the diffs are not in it, and there is no second read for them
+(no `git:pullRequestDetail`, no `pullRequestDetails` cache). The lines changed
+ride the sidebar's own query: `git:sessionPullRequests` asks with
+`GH_PR_COUNT_ARGS` (the chip's fields plus `additions,deletions`), so
+`GitPullRequest` carries the two optional counts and a lean reading reports none
+rather than zero. The card takes the pointer (its link is pressed), so
+`useHoverTip` exposes `cardRef`, the pointer watcher treats the card (and the
+10px strip between it and the row) as part of the row, and a press or scroll
+inside the card does not dismiss it. `tests/pull-request.test.ts` holds the
+counts query and parser, the per-folder probe, the repository reading and the
+wiring.
+
 ## MCP
 
 `src/main/mcp.ts` reads `~/.pi/agent/mcp.json` and `<workspace>/.pi/mcp.json` and

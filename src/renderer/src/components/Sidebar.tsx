@@ -66,6 +66,10 @@ import { basename } from '../lib/path'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Popover } from './Popover'
 import { SidebarTip, SIDEBAR_TIP_ID, useHoverTip, type SidebarTipRow } from './SidebarTip'
+import { SidebarPullRequestCard } from './SidebarPullRequestCard'
+import { pullRequestStateOf, sessionPullRequestKey } from '../lib/pull-request'
+import { PullRequestStateGlyph, pullRequestStateLabel } from './PullRequestChip'
+import type { GitPullRequest } from '@shared/types'
 import { shouldShowUpdateNotice } from '@shared/update-notice'
 import { PiLogo } from './PiLogo'
 import { PiWordmark } from './PiWordmark'
@@ -1453,6 +1457,11 @@ export const Sidebar = memo(function Sidebar({
   // query — one letter that hits every preview — from mounting the library.
   // "Show more" is how a hit past the first page is reached.
   const flatWindow = windowSessions(flatList, flatLimit, keepSessionMounted)
+
+  // Which pull request each conversation's own folder is working on is asked
+  // for by the row itself, as it mounts (`SessionRowItem`): only the rows on
+  // screen are probed, and a folder with twelve conversations is one probe.
+  // Nothing here walks the whole library.
 
   /**
    * "Show more" for a column that would otherwise mount every conversation.
@@ -2935,6 +2944,41 @@ interface SessionRowProps {
   onDuplicateSession: (session: ConversationRow) => void
 }
 
+/** What a conversation row's hover card holds: the metadata rows, and its PR. */
+interface SessionTipPayload {
+  rows: SidebarTipRow[]
+  pullRequest?: { pullRequest: GitPullRequest; root: string }
+}
+
+/**
+ * The pull request *this conversation* opened, or undefined.
+ *
+ * A pull request belongs to a branch, and every conversation in a folder
+ * shares that branch, so the branch's reading alone would mark every row in
+ * the project. The mark belongs to the run that called `gh pr create`, which
+ * the store recorded under the conversation's key; a row whose conversation
+ * did not open the pull request it is on shows nothing, even though the
+ * reading for its folder found one.
+ */
+function useCreatedPullRequest(
+  file: string,
+  cwd: string | undefined
+): GitPullRequest | undefined {
+  return useAppStore(
+    useCallback(
+      (state) => {
+        if (!cwd) return undefined
+        const reading = state.sessionPullRequests[sessionPullRequestKey(cwd)]
+        const pullRequest = reading?.status === 'found' ? reading.pullRequest : undefined
+        if (!pullRequest) return undefined
+        const created = state.createdPullRequests[file]
+        return created?.includes(pullRequest.number) ? pullRequest : undefined
+      },
+      [cwd, file]
+    )
+  )
+}
+
 const SessionRow = memo(function SessionRow({
   progressAnimation,
   session,
@@ -2962,13 +3006,15 @@ const SessionRow = memo(function SessionRow({
   onDuplicateSession
 }: SessionRowProps) {
   const t = useT()
+  const pullRequest = useCreatedPullRequest(session.file, session.cwd)
+  const pullRequestState = pullRequest ? pullRequestStateOf(pullRequest) : undefined
   const mainRef = useRef<HTMLButtonElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const restoreFocusRef = useRef(false)
   const wasRenamingRef = useRef(renaming)
   const wasBusyRef = useRef(renamingBusy)
   const moreButtonRef = useRef<HTMLButtonElement>(null)
-  const tip = useHoverTip<SidebarTipRow[]>()
+  const tip = useHoverTip<SessionTipPayload>()
 
   useEffect(() => {
     const endedRename = wasRenamingRef.current && !renaming
@@ -2999,18 +3045,23 @@ const SessionRow = memo(function SessionRow({
   const mark = sessionMark(indicator)
   // The hover card mirrors the conversation card: when it started and the
   // project it belongs to. The row itself already carries the live status.
-  const tipRows = useCallback((): SidebarTipRow[] => [
-    {
-      label: t('Created'),
-      value: formatSessionTimestamp(session.createdAt ?? session.updatedAt) || '—',
-      icon: 'clock'
-    },
-    {
-      label: t('Project'),
-      value: project || (session.cwd ? basename(session.cwd) : t('No project')),
-      icon: 'folder'
-    }
-  ], [project, session.createdAt, session.cwd, session.updatedAt, t])
+  const tipPayload = useCallback((): SessionTipPayload => ({
+    rows: [
+      {
+        label: t('Created'),
+        value: formatSessionTimestamp(session.createdAt ?? session.updatedAt) || '—',
+        icon: 'clock'
+      },
+      {
+        label: t('Project'),
+        value: project || (session.cwd ? basename(session.cwd) : t('No project')),
+        icon: 'folder'
+      }
+    ],
+    ...(pullRequest && session.cwd
+      ? { pullRequest: { pullRequest, root: session.cwd } }
+      : {})
+  }), [project, pullRequest, session.createdAt, session.cwd, session.updatedAt, t])
   /**
    * A right-click opens the row's actions exactly as the ellipsis does.
    *
@@ -3039,13 +3090,28 @@ const SessionRow = memo(function SessionRow({
       onContextMenu={openActionsFromPointer}
     >
       {tip.tip ? (
-        <SidebarTip
-          anchor={tip.tip.anchor}
-          title={title}
-          rows={tip.tip.payload}
-          variant="conversation"
-          onDismiss={tip.dismiss}
-        />
+        tip.tip.payload.pullRequest ? (
+          <SidebarTip
+            anchor={tip.tip.anchor}
+            // The card is the pull request, not the conversation: its own title
+            // is the row's, and no conversation metadata sits above it.
+            title={title}
+            rows={[]}
+            variant="pull-request"
+            cardRef={tip.cardRef}
+            onDismiss={tip.dismiss}
+          >
+            <SidebarPullRequestCard pullRequest={tip.tip.payload.pullRequest.pullRequest} />
+          </SidebarTip>
+        ) : (
+          <SidebarTip
+            anchor={tip.tip.anchor}
+            title={title}
+            rows={tip.tip.payload.rows}
+            variant="conversation"
+            onDismiss={tip.dismiss}
+          />
+        )
       ) : null}
       {renaming ? (
         <input
@@ -3087,9 +3153,9 @@ const SessionRow = memo(function SessionRow({
           // The card replaces the native tooltip, which could only carry the
           // name the row already shows.
           aria-describedby={tip.tip ? SIDEBAR_TIP_ID : undefined}
-          onMouseEnter={tip.enter(tipRows)}
+          onMouseEnter={tip.enter(tipPayload)}
           onMouseLeave={tip.leave}
-          onFocus={tip.enter(tipRows)}
+          onFocus={tip.enter(tipPayload)}
           onBlur={tip.leave}
           aria-current={active ? 'page' : undefined}
           aria-busy={deleting || running ? true : undefined}
@@ -3115,6 +3181,20 @@ const SessionRow = memo(function SessionRow({
             />
           ) : null}
           <span className="session-item__title">{title}</span>
+          {pullRequest && pullRequestState ? (
+            // Only the state is on the row: the number and the state's word
+            // belong to the card, which is where the row points. The glyph is
+            // the state's own — open, merged, closed or draft — so the mark
+            // reads by shape as well as by ink.
+            <span
+              className="session-item__pr"
+              data-state={pullRequestState}
+              role="img"
+              aria-label={pullRequestStateLabel(pullRequestState, t)}
+            >
+              <PullRequestStateGlyph state={pullRequestState} />
+            </span>
+          ) : null}
         </button>
       )}
       {indicator === 'needs-input' ? (
@@ -3335,6 +3415,15 @@ const SessionRowItem = memo(function SessionRowItem({
     notice,
     needsInput
   })
+  // Ask about this conversation's own folder as the row mounts. A project with
+  // twelve rows mounts twelve of these and still probes its folder once: the
+  // store skips a folder it already read inside the freshness window and joins
+  // one it is reading now.
+  const refreshSessionPullRequests = useAppStore((state) => state.refreshSessionPullRequests)
+  const cwd = session.cwd?.trim()
+  useEffect(() => {
+    if (cwd) void refreshSessionPullRequests([cwd])
+  }, [cwd, refreshSessionPullRequests])
 
   return (
     <SessionRow

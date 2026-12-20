@@ -47,6 +47,7 @@ import type {
   GitPatch,
   GitPullRequestReading,
   GitRemoveWorktreeResult,
+  GitSessionPullRequestReading,
   GitStatus,
   GitWorktreeResult,
   GeneratedImage,
@@ -433,6 +434,8 @@ const bridge: PiDesktopBridge = {
     branches: (expectedRoot?: string): Promise<GitBranches> => ipcRenderer.invoke('git:branches', expectedRoot),
     pullRequest: (expectedRoot?: string, branch?: string): Promise<GitPullRequestReading> =>
       ipcRenderer.invoke('git:pullRequest', expectedRoot, branch),
+    sessionPullRequests: (cwds: string[]): Promise<GitSessionPullRequestReading[]> =>
+      ipcRenderer.invoke('git:sessionPullRequests', cwds),
     switchBranch: (name: string, expectedRoot: string): Promise<GitCommitResult> =>
       ipcRenderer.invoke('git:switchBranch', name, expectedRoot),
     createBranch: (name: string, checkout: boolean, expectedRoot: string): Promise<GitCommitResult> =>

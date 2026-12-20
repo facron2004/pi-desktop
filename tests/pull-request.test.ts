@@ -5,13 +5,27 @@ import path from 'node:path'
 import {
   classifyPullRequestFailure,
   GH_PR_ARGS,
+  GH_PR_COUNT_ARGS,
   GH_TIMEOUT_MS,
   ghEnvironment,
   isNoPullRequestError,
   parsePullRequestJson,
-  readPullRequest
+  readPullRequest,
+  readSessionPullRequests
 } from '../src/main/pull-request'
-import { pullRequestKeyOf, pullRequestStateOf } from '../src/renderer/src/lib/pull-request'
+import {
+  pullRequestKeyOf,
+  pullRequestRepoOf,
+  pullRequestStateOf,
+  sessionPullRequestKey
+} from '../src/renderer/src/lib/pull-request'
+import {
+  commandCreatesPullRequest,
+  CREATED_PULL_REQUESTS_STORAGE_KEY,
+  createdPullRequestNumberOf,
+  loadCreatedPullRequests,
+  saveCreatedPullRequests
+} from '../src/renderer/src/lib/created-pull-requests'
 import type {
   GitPullRequestReading,
   GitStatus,
@@ -195,12 +209,20 @@ test('a reading belongs to one workspace branch, and a draft is its own state', 
 
 test('the probe runs in the verified workspace and answers the bridge', () => {
   const main = read('src', 'main', 'ipc.ts')
-  assert.match(main, /import \{ readPullRequest \} from '\.\/pull-request'/)
+  assert.match(main, /import \{[\s\S]*readPullRequest[\s\S]*\} from '\.\/pull-request'/)
   assert.match(main, /ipcMain\.handle\('git:pullRequest'/)
   assert.match(main, /readPullRequest\(\s*gitWorkspaceRoot\(context, expectedRoot\)/)
+  // The sidebar's per-folder read is gated on the registered folders, not on
+  // the active project: a row names its own folder.
+  assert.match(main, /ipcMain\.handle\('git:sessionPullRequests'/)
+  assert.match(main, /sessionFolderRoot\(context, entry\)/)
+  // The card is a glance: there is no second read for a pull request's body.
+  assert.doesNotMatch(main, /git:pullRequestDetail/)
 
   const bridge = read('src', 'preload', 'index.ts')
   assert.match(bridge, /ipcRenderer\.invoke\('git:pullRequest', expectedRoot, branch\)/)
+  assert.match(bridge, /ipcRenderer\.invoke\('git:sessionPullRequests', cwds\)/)
+  assert.doesNotMatch(bridge, /pullRequestDetail/)
 
   const types = read('src', 'shared', 'types.ts')
   assert.match(types, /export interface GitPullRequestReading/)
@@ -368,7 +390,7 @@ test('the state words are translated, and the chip has its own stylesheet hooks'
     ['closed', '已关闭'],
     ['draft', '草稿']
   ] as const) {
-    assert.match(i18n, new RegExp(`${key}: '${value}'`), `${key} has no Chinese reading`)
+    assert.match(i18n, new RegExp(`${key}:\\s+'${value}'`), `${key} has no Chinese reading`)
   }
   const css = read('src', 'renderer', 'src', 'styles', 'global.css')
   assert.match(css, /\.composer__top-selectors \.pr-chip \{/)
@@ -393,4 +415,258 @@ test('the state words are translated, and the chip has its own stylesheet hooks'
   assert.match(panelCss, /\.task-panel__pr\[data-state='closed'\] \.task-panel__row-icon \{\s*color: var\(--status-danger\);/)
   assert.match(panelCss, /\.task-panel__pr\[data-state='draft'\] \.task-panel__row-icon \{\s*color: var\(--text-tertiary\);/)
   assert.match(panelCss, /\.task-panel__pr-state \{[^}]*color: var\(--text-secondary\);/)
+})
+
+/* ------------------------------------------------------------------ *
+ * The card: the pull request's own fields, and the lines it changes
+ * ------------------------------------------------------------------ */
+
+test('the card\'s probe asks for the lines changed, and the parser keeps them', async () => {
+  const calls: string[][] = []
+  const reading = await readPullRequest(process.cwd(), 'feature', async (args) => {
+    calls.push([...args])
+    return {
+      stdout: JSON.stringify({
+        number: 42,
+        title: 'Show the pull request a row belongs to',
+        state: 'MERGED',
+        isDraft: false,
+        url: 'https://github.com/example/repo/pull/42',
+        headRefName: 'feature',
+        additions: 12,
+        deletions: 3
+      })
+    }
+  }, { counts: true })
+  assert.equal(reading.status, 'found')
+  assert.equal(reading.pullRequest?.state, 'merged')
+  assert.equal(reading.pullRequest?.additions, 12)
+  assert.equal(reading.pullRequest?.deletions, 3)
+  // The counts ride the sidebar's own query; the chip keeps the lean one.
+  assert.deepEqual(calls[0], [...GH_PR_COUNT_ARGS])
+  assert.doesNotMatch(GH_PR_ARGS.join(','), /additions/)
+})
+
+test('a lean reading reports no line count, rather than a change of zero', async () => {
+  const reading = await readPullRequest(process.cwd(), 'feature', async () => ({
+    stdout: JSON.stringify({
+      number: 7,
+      title: 'Lean',
+      state: 'OPEN',
+      isDraft: false,
+      url: 'https://github.com/example/repo/pull/7',
+      headRefName: 'feature'
+    })
+  }))
+  assert.equal(reading.status, 'found')
+  assert.equal('additions' in (reading.pullRequest ?? {}), false)
+  assert.equal('deletions' in (reading.pullRequest ?? {}), false)
+})
+
+test('the sidebar reads one probe per folder and the branch its checkout has', async () => {
+  const ghCalls: { cwd: string }[] = []
+  const gitCalls: { cwd: string }[] = []
+  const runGh = async (_args: string[], options: { cwd: string }) => {
+    ghCalls.push({ cwd: options.cwd })
+    if (options.cwd.endsWith('src')) {
+      throw Object.assign(new Error('no pull requests found for branch "x"'), {
+        stderr: 'no pull requests found for branch "x"'
+      })
+    }
+    return {
+      stdout: JSON.stringify({
+        number: 7,
+        title: 'Found',
+        state: 'OPEN',
+        isDraft: false,
+        url: 'https://github.com/example/repo/pull/7',
+        headRefName: 'main'
+      })
+    }
+  }
+  const runGit = async (_args: string[], options: { cwd: string }) => {
+    gitCalls.push({ cwd: options.cwd })
+    return { stdout: 'main\n' }
+  }
+  const sub = path.join(process.cwd(), 'src')
+  const readings = await readSessionPullRequests([process.cwd(), process.cwd(), sub], runGh, runGit)
+  // The same folder twice is one probe; two folders are two.
+  assert.equal(readings.length, 2)
+  assert.equal(gitCalls.length, 2)
+  assert.equal(ghCalls.length, 2)
+  assert.equal(readings[0].status, 'found')
+  assert.equal(readings[0].branch, 'main')
+  assert.equal(readings[1].status, 'none')
+
+  // A missing folder is a reading, not a throw.
+  const missing = await readSessionPullRequests([path.join(process.cwd(), '.missing-pr-folder')], runGh, runGit)
+  assert.equal(missing.length, 1)
+  assert.equal(missing[0].status, 'unavailable')
+})
+
+test('the sidebar mark and the card are wired, and the store reads per folder', () => {
+  const sidebar = read('src', 'renderer', 'src', 'components', 'Sidebar.tsx')
+  assert.match(sidebar, /import \{ SidebarPullRequestCard \} from '\.\/SidebarPullRequestCard'/)
+  // The row carries the state alone: one glyph, tinted by the state, and no
+  // number — the number and the state's word live in the card.
+  assert.match(sidebar, /className="session-item__pr"/)
+  assert.match(sidebar, /data-state=\{pullRequestState\}/)
+  assert.doesNotMatch(sidebar, /session-item__pr-number/)
+  assert.match(sidebar, /aria-label=\{pullRequestStateLabel\(pullRequestState, t\)\}/)
+  // The row and the card wear one drawing of the state.
+  assert.match(sidebar, /<PullRequestStateGlyph state=\{pullRequestState\} \/>/)
+  const chip = read('src', 'renderer', 'src', 'components', 'PullRequestChip.tsx')
+  assert.match(chip, /export function PullRequestStateGlyph/)
+  for (const glyph of ['GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft']) {
+    assert.match(chip, new RegExp(`return <${glyph} `), `${glyph} is not the state's drawing`)
+  }
+  // The rich card is the tip when the row's folder has a pull request.
+  assert.match(sidebar, /variant="pull-request"/)
+  assert.match(sidebar, /<SidebarPullRequestCard/)
+  // The card is the pull request, not the conversation: no conversation
+  // metadata rows sit above it (the ordinary card keeps its rows).
+  assert.match(sidebar, /rows=\{\[\]\}[\s\S]{0,80}variant="pull-request"/)
+  // Each mounted row asks for its own folder, not the project on screen; only
+  // the rows on screen are probed, and the store dedupes the folder.
+  assert.match(sidebar, /refreshSessionPullRequests\(\[cwd\]\)/)
+
+  const card = read('src', 'renderer', 'src', 'components', 'SidebarPullRequestCard.tsx')
+  assert.match(card, /window\.pi\.shell\.openExternal\(pullRequest\.url\)/)
+  // The card is a glance, not a report: the description and the diffs are not
+  // in it, and it reads nothing beyond the reading the sidebar already holds.
+  assert.doesNotMatch(card, /<Markdown|<DiffView|patchToDiffBlocks|readPullRequestDetail|pullRequestDetails/)
+  // The card names the pull request the way its own page does: the title, then
+  // `state · owner/repo #N` with the lines changed at the right — the same
+  // state glyph the row wears, beside its word — and nothing else.
+  assert.match(card, /className="sidebar-pr__title">\{pullRequest\.title/)
+  assert.match(card, /className="sidebar-pr__meta" data-state=\{state\}/)
+  assert.match(card, /<PullRequestStateGlyph state=\{state\} \/>/)
+  assert.match(card, /className="sidebar-pr__state-word">\{stateLabel\}/)
+  assert.match(card, /pullRequestRepoOf\(pullRequest\.url\)/)
+  assert.match(card, /className="sidebar-pr__lines"/)
+  assert.match(card, /sidebar-pr__add">\+[\s\S]*sidebar-pr__del">−/)
+  // The repository comes from the pull request's own page, never guessed at.
+  assert.equal(pullRequestRepoOf('https://github.com/facron2004/pi-desktop/pull/2'), 'facron2004/pi-desktop')
+  assert.equal(pullRequestRepoOf('https://ghe.example.com/team/repo/pull/7'), 'team/repo')
+  assert.equal(pullRequestRepoOf('https://github.com/facron2004/pi-desktop/issues/2'), undefined)
+  assert.equal(pullRequestRepoOf('not a url'), undefined)
+  for (const retired of [
+    'sidebar-pr__checks',
+    'sidebar-pr__stats',
+    'sidebar-pr__labels',
+    'sidebar-pr__author',
+    'sidebar-pr__branch',
+    'sidebar-pr__file-status',
+    'sidebar-pr__file-counts',
+    'sidebar-pr__file-diff',
+    'sidebar-pr__body-wrap'
+  ]) {
+    assert.doesNotMatch(card, new RegExp(retired), `${retired} should not be on the card`)
+    assert.doesNotMatch(
+      read('src', 'renderer', 'src', 'styles', 'sidebar-pull-request.css'),
+      new RegExp(`\\.${retired}`),
+      `${retired} should not have a rule`
+    )
+  }
+  // The file count's rule is gone too (its sibling `__files-list` stays).
+  assert.doesNotMatch(
+    read('src', 'renderer', 'src', 'styles', 'sidebar-pull-request.css'),
+    /\.sidebar-pr__files\s*\{/
+  )
+
+  const store = read('src', 'renderer', 'src', 'store', 'useAppStore.ts')
+  assert.match(store, /sessionPullRequests: Record<string, GitSessionPullRequestReading>/)
+  assert.match(store, /refreshSessionPullRequests: \(cwds: string\[\], options\?: \{ maxAgeMs\?: number \}\) => Promise<void>/)
+  assert.match(store, /bridge\.sessionPullRequests\(asked\)/)
+  // A settled turn that wrote to the tree re-reads its own folder's pull
+  // request, so a `gh pr create` or a merge lands on the row at once.
+  assert.match(store, /refreshSessionPullRequests\(\[settledCwd\], \{ maxAgeMs: 0 \}\)/)
+
+  // The per-folder identity is the normalised path, shared with the sidebar.
+  assert.equal(sessionPullRequestKey('C:\\Work\\Repo\\'), sessionPullRequestKey('c:/work/repo'))
+  assert.notEqual(sessionPullRequestKey('C:/one'), sessionPullRequestKey('C:/two'))
+
+  // The hover hook exposes the card's node so a pointer on the card counts as
+  // on the row, and the card sets its own stylesheet.
+  const tip = read('src', 'renderer', 'src', 'components', 'SidebarTip.tsx')
+  assert.match(tip, /cardRef: RefObject<HTMLElement \| null>/)
+  assert.match(tip, /card\.contains\(pointerNode\)/)
+  // The card sits a gap from its row, so the crossing counts as on-card.
+  assert.match(tip, /rectContainsPoint\(card\.getBoundingClientRect\(\), pointerRef\.current, CARD_GAP_TOLERANCE\)/)
+  assert.match(tip, /sidebar-tip--pull-request/)
+  const css = read('src', 'renderer', 'src', 'styles', 'sidebar-pull-request.css')
+  assert.match(css, /\.sidebar-tip--pull-request \{[^}]*pointer-events: auto;/)
+  // The card keeps the conversation card's compact shape: a narrow raised sheet.
+  assert.match(css, /\.sidebar-tip--pull-request \{[^}]*width: calc\(300px \* var\(--font-scale, 1\)\);/)
+  assert.match(css, /\.sidebar-tip--pull-request \{[^}]*background: var\(--surface-raised\);/)
+  assert.match(css, /\.session-item__pr\[data-state='open'\] \{\s*color: var\(--status-success\);/)
+  assert.match(css, /\.session-item__pr\[data-state='merged'\] \{\s*color: var\(--violet\);/)
+  assert.match(css, /\.session-item__pr\[data-state='closed'\] \{\s*color: var\(--status-danger\);/)
+
+  // The card's words are translated.
+  const i18n = read('src', 'renderer', 'src', 'lib', 'i18n.ts')
+  for (const [key, value] of [
+    ["'Open on GitHub'", '在 GitHub 打开']
+  ] as const) {
+    assert.match(i18n, new RegExp(`${key}:\\s+'${value}'`), `${key} has no Chinese reading`)
+  }
+  // The shared types carry the two new readings.
+  const types = read('src', 'shared', 'types.ts')
+  assert.match(types, /export interface GitSessionPullRequestReading/)
+  assert.match(types, /sessionPullRequests\(cwds: string\[\]\): Promise<GitSessionPullRequestReading\[\]>/)
+  assert.match(types, /additions\?: number/)
+})
+
+test('only the conversation that opened a pull request carries its mark', () => {
+  // A pull request belongs to a branch, and every conversation in the folder
+  // shares it; the attribution is what tells the row that made it apart.
+  assert.equal(
+    createdPullRequestNumberOf('https://github.com/facron2004/pi-desktop/pull/2\n'),
+    2
+  )
+  assert.equal(
+    createdPullRequestNumberOf('Opening https://github.com/o/r/pull/9 in draft mode\nhttps://github.com/o/r/pull/9'),
+    9
+  )
+  assert.equal(createdPullRequestNumberOf(''), undefined)
+  assert.equal(createdPullRequestNumberOf('no link here'), undefined)
+  assert.equal(createdPullRequestNumberOf('https://github.com/o/r/issues/3'), undefined)
+
+  // The command word pair, in a shell tool's own argument.
+  assert.equal(commandCreatesPullRequest('bash', { command: 'gh pr create --fill' }), true)
+  assert.equal(commandCreatesPullRequest('powershell', { command: 'gh pr create --draft' }), true)
+  assert.equal(commandCreatesPullRequest('bash', { command: 'gh pr view' }), false)
+  // The command's own words: a chain or a leading assignment still counts,
+  // because `gh` runs inside the same shell command.
+  assert.equal(commandCreatesPullRequest('bash', { command: 'cd repo && gh pr create -f' }), true)
+  assert.equal(commandCreatesPullRequest('read', { command: 'gh pr create' }), false)
+
+  // The index is bounded and refuses junk, the way the notices store does.
+  const store: Record<string, string> = {}
+  const storage = {
+    getItem: (key: string): string | null => store[key] ?? null,
+    setItem: (key: string, value: string): void => {
+      store[key] = value
+    }
+  }
+  saveCreatedPullRequests({ 'C:/a.jsonl': [2, 2, 5] }, storage)
+  assert.deepEqual(loadCreatedPullRequests(storage), { 'C:/a.jsonl': [2, 5] })
+  store[CREATED_PULL_REQUESTS_STORAGE_KEY] = 'not json'
+  assert.deepEqual(loadCreatedPullRequests(storage), {})
+
+  const sidebar = read('src', 'renderer', 'src', 'components', 'Sidebar.tsx')
+  // The row reads its own conversation's attribution, not the folder's reading.
+  assert.match(sidebar, /function useCreatedPullRequest\(/)
+  assert.match(sidebar, /state\.createdPullRequests\[file\]/)
+  assert.match(sidebar, /created\?\.includes\(pullRequest\.number\) \? pullRequest : undefined/)
+  assert.match(sidebar, /useCreatedPullRequest\(session\.file, session\.cwd\)/)
+
+  const appStore = read('src', 'renderer', 'src', 'store', 'useAppStore.ts')
+  assert.match(appStore, /createdPullRequests: loadCreatedPullRequests\(\)/)
+  assert.match(appStore, /commandCreatesPullRequest\(existing\.toolName, existing\.args\)/)
+  assert.match(appStore, /rememberCreatedPullRequest\(ownerKey, number, set, get\)/)
+  // A draft gaining its file keeps what it opened, and a deleted conversation
+  // takes its attribution with it.
+  assert.match(appStore, /createdPullRequests\[to\] = \[/)
+  assert.match(appStore, /delete createdPullRequests\[key\]/)
 })

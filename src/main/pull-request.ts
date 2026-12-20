@@ -1,7 +1,11 @@
 import { execFile } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import { promisify } from 'node:util'
-import type { GitPullRequest, GitPullRequestReading } from '@shared/types'
+import type {
+  GitPullRequest,
+  GitPullRequestReading,
+  GitSessionPullRequestReading
+} from '@shared/types'
 
 const run = promisify(execFile)
 
@@ -9,12 +13,23 @@ const run = promisify(execFile)
 export const GH_TIMEOUT_MS = 10_000
 const GH_MAX_BUFFER = 1024 * 1024
 
-/** The one query the chip is built from. Exported so a test can pin it. */
+/** The query the chip is built from: what the branch's chip prints. */
 export const GH_PR_ARGS = [
   'pr',
   'view',
   '--json',
   'number,title,state,isDraft,url,headRefName,baseRefName'
+] as const
+
+/**
+ * The query the sidebar's cards are built from: the chip's fields plus the
+ * lines the pull request changes, which the card prints beside the title.
+ */
+export const GH_PR_COUNT_ARGS = [
+  'pr',
+  'view',
+  '--json',
+  'number,title,state,isDraft,url,headRefName,baseRefName,additions,deletions'
 ] as const
 
 /**
@@ -84,20 +99,27 @@ export function ghEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.P
  * Every failure is a reading rather than a rejection — a machine without the
  * CLI is not an app error, and no surface should show a toast for it.
  */
+export interface PullRequestReadOptions {
+  /** Ask for the lines the pull request changes as well (the card prints them). */
+  counts?: boolean
+}
+
 export async function readPullRequest(
   root: string,
   branch = '',
-  runGh: GhRunner = defaultGhRunner
+  runGh: GhRunner = defaultGhRunner,
+  options: PullRequestReadOptions = {}
 ): Promise<GitPullRequestReading> {
   if (!root) return { status: 'unavailable', reason: 'not-github', readAt: Date.now() }
   // The branch never reaches `gh` — it asks the checkout which branch is
   // current — it only keeps a probe for the branch that was left from being
-  // handed to the branch that replaced it within the same repository.
-  const key = `${process.platform === 'win32' ? root.toLowerCase() : root}\u0000${branch}`
+  // handed to the branch that replaced it within the same repository. A
+  // counts read is a different answer, so it never joins the lean one.
+  const key = `${process.platform === 'win32' ? root.toLowerCase() : root}\u0000${branch}\u0000${options.counts ? 'c' : ''}`
   const existing = inFlight.get(key)
   if (existing) return existing
 
-  const task = probe(root, branch, runGh).finally(() => {
+  const task = probe(root, branch, runGh, options).finally(() => {
     if (inFlight.get(key) === task) inFlight.delete(key)
   })
 
@@ -108,7 +130,8 @@ export async function readPullRequest(
 async function probe(
   root: string,
   branch: string,
-  runGh: GhRunner
+  runGh: GhRunner,
+  options: PullRequestReadOptions
 ): Promise<GitPullRequestReading> {
   // `execFile` reports a missing working directory as ENOENT too, which would
   // read as a missing CLI. The folder is the conversation's, so say which one
@@ -125,7 +148,7 @@ async function probe(
   }
 
   try {
-    const { stdout } = await runGh([...GH_PR_ARGS], {
+    const { stdout } = await runGh(options.counts ? [...GH_PR_COUNT_ARGS] : [...GH_PR_ARGS], {
       cwd: root,
       timeout: GH_TIMEOUT_MS,
       maxBuffer: GH_MAX_BUFFER,
@@ -189,7 +212,11 @@ export function parsePullRequestJson(raw: string): GitPullRequest | null {
     isDraft: data.isDraft === true,
     url,
     ...(typeof data.headRefName === 'string' && data.headRefName ? { headBranch: data.headRefName } : {}),
-    ...(typeof data.baseRefName === 'string' && data.baseRefName ? { baseBranch: data.baseRefName } : {})
+    ...(typeof data.baseRefName === 'string' && data.baseRefName ? { baseBranch: data.baseRefName } : {}),
+    // The counts are only in the wider query; a lean answer leaves them out
+    // rather than reporting a change of zero lines.
+    ...(typeof data.additions === 'number' && data.additions >= 0 ? { additions: data.additions } : {}),
+    ...(typeof data.deletions === 'number' && data.deletions >= 0 ? { deletions: data.deletions } : {})
   }
 }
 
@@ -239,4 +266,105 @@ function cleanCliError(text: string): string {
     .filter(Boolean)
     .slice(0, 3)
     .join(' ')
+}
+
+/* ------------------------------------------------------------------ *
+ * The sidebar: which pull request each conversation's folder is working on
+ * ------------------------------------------------------------------ */
+
+/** How many distinct folders one sidebar read probes at a time. */
+const SESSION_READ_CONCURRENCY = 3
+/** A sidebar may hold thousands of rows; only the mounted page is read. */
+export const MAX_SESSION_PR_CWDS = 48
+
+type BranchRunner = (args: string[], options: GhRunOptions) => Promise<{ stdout: string }>
+
+const defaultBranchRunner: BranchRunner = (args, options) => run('git', args, options)
+
+/** The branch `root` has checked out, or undefined for a detached or missing one. */
+async function currentBranchOf(
+  root: string,
+  runGit: BranchRunner = defaultBranchRunner
+): Promise<string | undefined> {
+  try {
+    const { stdout } = await runGit(['branch', '--show-current'], {
+      cwd: root,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+      env: ghEnvironment()
+    })
+    const branch = stdout.trim()
+    return branch || undefined
+  } catch {
+    return undefined
+  }
+}
+
+const sessionInFlight = new Map<string, Promise<GitSessionPullRequestReading>>()
+
+/**
+ * The pull request the folder of each conversation in `cwds` is working on.
+ *
+ * The sidebar's rows belong to conversations in many folders, and a row's
+ * branch is its own folder's checkout, not the project on screen. Each folder
+ * is probed once — a project with twelve conversations in one folder is one
+ * `git branch` and one `gh pr view`, shared by all twelve rows. A probe that
+ * fails is that folder's reading, never a thrown error.
+ */
+export async function readSessionPullRequests(
+  cwds: readonly string[],
+  runGh: GhRunner = defaultGhRunner,
+  runGit: BranchRunner = defaultBranchRunner
+): Promise<GitSessionPullRequestReading[]> {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const raw of cwds) {
+    if (typeof raw !== 'string') continue
+    const cwd = raw.trim()
+    if (!cwd) continue
+    const key = process.platform === 'win32' ? cwd.toLowerCase() : cwd
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(cwd)
+    if (unique.length >= MAX_SESSION_PR_CWDS) break
+  }
+
+  const results: GitSessionPullRequestReading[] = []
+  for (let start = 0; start < unique.length; start += SESSION_READ_CONCURRENCY) {
+    const batch = unique.slice(start, start + SESSION_READ_CONCURRENCY)
+    const answered = await Promise.all(
+      batch.map((cwd) => readOneSessionPullRequest(cwd, runGh, runGit))
+    )
+    results.push(...answered)
+  }
+  return results
+}
+
+function readOneSessionPullRequest(
+  cwd: string,
+  runGh: GhRunner,
+  runGit: BranchRunner
+): Promise<GitSessionPullRequestReading> {
+  const key = process.platform === 'win32' ? cwd.toLowerCase() : cwd
+  const existing = sessionInFlight.get(key)
+  if (existing) return existing
+  const task = (async (): Promise<GitSessionPullRequestReading> => {
+    const branch = await currentBranchOf(cwd, runGit)
+    // The row's card prints the lines changed, so this read asks for them.
+    const reading = await readPullRequest(cwd, branch ?? '', runGh, { counts: true })
+    return {
+      cwd,
+      ...(branch ? { branch } : {}),
+      ...(reading.status === 'found' && reading.pullRequest
+        ? { status: 'found' as const, pullRequest: reading.pullRequest }
+        : { status: reading.status }),
+      ...(reading.reason ? { reason: reading.reason } : {}),
+      ...(reading.error ? { error: reading.error } : {})
+    }
+  })().finally(() => {
+    if (sessionInFlight.get(key) === task) sessionInFlight.delete(key)
+  })
+  sessionInFlight.set(key, task)
+  return task
 }

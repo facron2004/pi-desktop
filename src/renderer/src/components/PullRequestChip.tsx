@@ -1,5 +1,10 @@
 import { memo, useEffect, useRef } from 'react'
-import { GitPullRequest } from 'lucide-react'
+import {
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft
+} from 'lucide-react'
 import type { GitPullRequest as PullRequestInfo } from '@shared/types'
 import { PULL_REQUEST_FRESH_MS, useAppStore } from '../store/useAppStore'
 import {
@@ -21,6 +26,28 @@ export function pullRequestStateLabel(
       : state === 'closed'
         ? t('closed')
         : t('open')
+}
+
+/**
+ * The one drawing of a pull request's state.
+ *
+ * The sidebar row and its hover card both wear it, so a pull request reads the
+ * same in the column and in the card: open is the pull request glyph, merged
+ * the merge arrow, closed the closed glyph, draft the draft glyph. The caller
+ * supplies the ink (`data-state` on the wrapping element) and the size.
+ */
+export function PullRequestStateGlyph({
+  state,
+  size = 13
+}: {
+  state: PullRequestChipState
+  size?: number
+}) {
+  const props = { size, strokeWidth: 1.8, 'aria-hidden': true } as const
+  if (state === 'merged') return <GitMerge {...props} />
+  if (state === 'closed') return <GitPullRequestClosed {...props} />
+  if (state === 'draft') return <GitPullRequestDraft {...props} />
+  return <GitPullRequest {...props} />
 }
 
 /**
