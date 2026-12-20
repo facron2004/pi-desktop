@@ -76,6 +76,16 @@ function fixture(t: TestContext, init = true) {
   return { cwd, git, children, call, head, workers: () => parseSwarmSnapshots(roster) }
 }
 
+test('a verification check runs in a plain environment, not this test run\'s', () => {
+  // Node marks every process a test file starts with NODE_TEST_CONTEXT, and a
+  // `node --test` that inherits it skips its own files — the check passes
+  // without running, and a tree it was meant to dirty stays clean. The check
+  // must therefore drop the variable before it spawns the command.
+  const source = readFileSync(path.resolve(process.cwd(), 'src', 'main', 'pi', 'swarm-git.ts'), 'utf8')
+  assert.match(source, /delete checkEnv\.NODE_TEST_CONTEXT;/)
+  assert.match(source, /spawn\(command, \{[^}]*env: checkEnv/)
+})
+
 test('parallel workers commit separately, reuse a checkout and only publish the reviewed and tested combination', async t => {
   const f = fixture(t)
   const base = f.git('rev-parse', 'HEAD')

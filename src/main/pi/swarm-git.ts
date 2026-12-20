@@ -172,9 +172,18 @@ for (const manager of ['npm', 'pnpm', 'yarn', 'bun']) {
   }
 }
 
+// A check must run as a plain command. Node marks every process a test file
+// starts with NODE_TEST_CONTEXT, and a 'node --test' that inherits it skips
+// its own files ("run() is being called recursively") — the check would pass
+// without running anything, and a tree it was meant to dirty would stay clean.
+// The app's own process never carries it; dropping it here also keeps a check
+// honest when this extension itself is exercised from a test run.
+const checkEnv = { ...process.env };
+delete checkEnv.NODE_TEST_CONTEXT;
+
 function runCheck(command, cwd, signal) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, { cwd, shell: true, windowsHide: true,
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, env: checkEnv,
       detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
     let tail = '';
     const append = chunk => { tail = (tail + chunk).slice(-3000); };
