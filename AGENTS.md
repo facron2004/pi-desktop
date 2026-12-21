@@ -4983,6 +4983,14 @@ Every part of it is a projection, not state:
 - deliverables are the files the run wrote (`lib/changes.ts`), listed flat by
   `lib/task-panel.ts`.
 
+**A folded Environment section keeps its place on the header.** The section
+names its branch in the body, so folding it used to leave a header that said
+only "Environment info". `TaskSection` takes a `foldedMeta` slot drawn only
+while the body is closed, and `TaskPanel` hands the Environment section the
+project folder's own name (full path in the tooltip, ellipsized past 128px),
+so the folded rail still says which project the conversation is in.
+`tests/task-panel.test.ts` holds the slot, the gate and the folder.
+
 **A step's rank wears a hue, and a finished step steps out of the palette.**
 The number is the only mark a progress row carries, and one grey ring repeated
 down the column said nothing about where a step sits. Each rank therefore takes

@@ -100,6 +100,32 @@
   flex: 0 0 auto;
 }
 
+/* The folder a folded section belongs to. The body names the branch, so a
+   closed Environment section keeps the place on its own header: the folder's
+   name, quiet, with the full path in the tooltip. */
+.task-panel__section-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  max-width: 128px;
+  color: var(--text-tertiary);
+  font-family: var(--font-ui);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.task-panel__section-folder svg {
+  flex: 0 0 auto;
+}
+
+.task-panel__section-folder-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .task-panel__section-caret {
   flex-shrink: 0;
   width: 14px;
