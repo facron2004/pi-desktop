@@ -5804,13 +5804,24 @@ it.
   offers Stop, so stopping never requires clearing what was typed. The box grows
   to 150px and scrolls inside itself after that, and an IME-composing Enter does
   not send.
-- **The home list is grouped, not three flat lists.** Running conversations come
-  first with a question ahead of a run; the recent list excludes every row
-  already in that band, so one conversation never appears twice. First sight of
-  a library seeds `seenAt` for **every** row, not only running ones, so pairing
-  or a server restart does not paint a column of unread dots. The activity clock
-  follows the answer: 4s while a run exists, 12s idle, stopped while hidden and
-  immediate on return (`lib/use-activity.ts`).
+- **The phone's home is a composer, and the library is a drawer.** The screen is
+  one input box for a new conversation, and the desktop it will run on is named
+  above it from `/api/status` and the page's own location — reachability,
+  version, network and address, with no new route for any of it. Conversations
+  live in the drawer behind the top-left button, grouped project → conversation
+  the way the desktop sidebar is: a project row folds (it never navigates), a
+  conversation row opens, and a tap outside, Escape or the close button puts it
+  away. The drawer is a projection of the `/api/home` answer the phone already
+  holds, so folding and filtering it cost no request. A new conversation still
+  needs a `workspaceId`: the chip above the box names the project, and that
+  choice is remembered (`composeWorkspaceId`) across launches. First sight of a
+  library seeds `seenAt` for **every** row, not only running ones, so pairing
+  or a server restart does not paint a column of unread dots. Work in flight is
+  one line above the composer and a count on the drawer button; the activity
+  clock follows the answer: 4s while a run exists, 12s idle, stopped while
+  hidden and immediate on return (`lib/use-activity.ts`).
+  `tests/remote-app.test.ts` holds the drawer's projection, the compose target
+  and the machine line.
 - **A question docks on the composer and accepts the reader's own words.** A
   `select` draws numbered option rows and a recommended tag, answers with the
   exact string Pi offered, and also offers *Or write your own answer…*; typing

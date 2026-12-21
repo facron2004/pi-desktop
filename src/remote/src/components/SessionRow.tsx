@@ -26,8 +26,8 @@ export interface SessionRowProps {
   waitingForDesktop?: boolean
   /** Derived by the caller from `seenAt`; a row cannot know what is read. */
   unread?: boolean
-  /** Which audit hook this row carries: home's recent list or a project's list. */
-  hook?: 'recent' | 'session'
+  /** Which audit hook this row carries: a list, a project page, or the drawer. */
+  hook?: 'recent' | 'session' | 'drawer'
   /** The caller owns navigation, so the row stays a projection of its props. */
   onOpen?: () => void
 }
@@ -51,7 +51,8 @@ export function SessionRow({
       type="button"
       className="m-row m-session-row"
       data-recent-row={hook === 'recent' ? session.id : undefined}
-      data-session-row={hook === 'recent' ? undefined : session.id}
+      data-session-row={hook === 'session' ? session.id : undefined}
+      data-drawer-session={hook === 'drawer' ? session.id : undefined}
       onClick={onOpen}
     >
       <span className="m-row__body">

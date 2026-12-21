@@ -160,6 +160,14 @@ export interface AppStore {
   conversations: Record<string, ConversationState>
   drafts: Record<string, string>
   startConversationErrors: Record<string, string>
+  /**
+   * The project the home composer starts in, remembered across launches.
+   *
+   * Empty means "no choice yet": the home screen then shows the first project
+   * and leaves the preference alone, so a project that disappears later is not
+   * overwritten by a guess.
+   */
+  composeWorkspaceId: string
 
   toast: string
   sheet: SheetKind
@@ -191,6 +199,7 @@ export interface AppStore {
   setConversationItems: (key: string, update: (items: ThreadItem[]) => ThreadItem[]) => void
   markConversationRead: (workspaceId: string, sessionId: string) => void
   setDraft: (key: string, text: string) => void
+  setComposeWorkspace: (workspaceId: string) => void
   sendMessage: (
     workspaceId: string,
     sessionId: string,
@@ -340,6 +349,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     conversations: {},
     drafts: {},
     startConversationErrors: {},
+    composeWorkspaceId: storage.readComposeWorkspace(),
 
     toast: '',
     sheet: null,
@@ -470,6 +480,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         conversations: {},
         drafts: {},
         startConversationErrors: {},
+        composeWorkspaceId: '',
         sheet: null,
         toast: ''
       })
@@ -862,6 +873,11 @@ export const useAppStore = create<AppStore>((set, get) => {
       const seenAt = { ...get().seenAt, [key]: row?.updatedAt ?? Date.now() }
       set({ seenAt })
       storage.saveSeen(seenAt)
+    },
+
+    setComposeWorkspace(workspaceId) {
+      storage.writeComposeWorkspace(workspaceId)
+      set({ composeWorkspaceId: workspaceId })
     },
 
     setDraft(key, text) {

@@ -1,21 +1,31 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { RefObject, TouchEvent as ReactTouchEvent } from 'react'
-import { Folder, Search, Settings2, Smartphone, SquarePen, X } from 'lucide-react'
-import type { RemoteSession, RemoteWorkspace } from '@shared/types'
-import { SessionRow } from '../components/SessionRow'
-import { readListMemory, rememberList } from '../lib/list-memory'
+import { ChevronDown, ChevronRight, Folder, Menu, Settings2, Smartphone, X } from 'lucide-react'
+import { Composer } from '../components/Composer'
+import { ConversationDrawer } from '../components/ConversationDrawer'
+import {
+  clearAttachments,
+  draftImageLimit,
+  loadAttachments,
+  prepareAttachments,
+  saveAttachments,
+  type DraftImage
+} from '../lib/attachments'
+import { CONNECTION_LABEL, connectionTone, machineLine } from '../lib/connection-info'
+import { composeTarget } from '../lib/drawer'
 import { isStandalone } from '../lib/mobile'
-import { isSessionUnread, recentSessions, runningRows, sessionTitle, useAppStore } from '../lib/store'
-import type { RemoteActivityRun } from '@shared/types'
+import { useAppStore } from '../lib/store'
 
 /* ------------------------------------------------------------------ *
  * Pull to refresh
  *
  * A phone list is refreshed by dragging it down, and this is the one
  * gesture in the app that has no button behind it. It lives here because
- * HomeView is its first reader and the file scope for this round is fixed:
- * `ProjectView` imports it rather than carrying a second copy.
+ * this file is its first reader and the file scope for this round is fixed:
+ * `ProjectView` imports it rather than carrying a second copy. The home
+ * screen itself is a composer now — the drawer carries its own refresh
+ * button instead of a list to pull.
  *
  * Only a mostly vertical drag that starts with the list already at its top
  * claims the gesture — a sideways swipe and a drag that begins mid-list stay
@@ -137,29 +147,21 @@ export function usePullToRefresh(
  * The home screen
  * ------------------------------------------------------------------ */
 
-/** A run in flight is either working or blocked on the reader. */
-function runningStateLabel(run: RemoteActivityRun): string {
-  return run.waitingForDesktop ? '等待你的回答' : '正在运行'
-}
-
-function matchesQuery(workspace: RemoteWorkspace, session: RemoteSession, needle: string): boolean {
-  return (
-    sessionTitle(session).toLowerCase().includes(needle) ||
-    (session.preview ?? '').toLowerCase().includes(needle) ||
-    workspace.name.toLowerCase().includes(needle)
-  )
-}
-
 /**
- * Where a phone starts: what is running, what happened last, and which projects
- * exist.
+ * Where a phone starts: the composer, and the desktop it will work on.
  *
- * The running band and the recent list answer different questions and must not
- * be merged: a running row is a live process the reader may need to answer,
- * while a recent row is history. They also must not repeat the same
- * conversation — a session already shown as running is not shown again below
- * it. Search is local on purpose: the whole list is already on the device, so
- * typing must not spend a request or a radio wake-up.
+ * The home used to be a grouped list of running work, recent conversations and
+ * projects. That list made every arrival a reading exercise, and the one thing
+ * a phone opens for — typing the next thing — was two taps away on a project
+ * page. Now the screen is one composer, the machine it is paired with is named
+ * above it (reachability, version, how this phone reached it and at what
+ * address — all from `/api/status` and the page's own location), and the
+ * library lives in the drawer behind the corner button: projects fold open to
+ * their conversations, exactly as the desktop sidebar arranges them.
+ *
+ * What the list was good at is not lost: work in flight is still one line above
+ * the composer (and the drawer marks every running or waiting row), and the
+ * drawer's project head says how much is moving inside it.
  */
 export function HomeView(): React.JSX.Element {
   const serverInfo = useAppStore((state) => state.serverInfo)
@@ -167,41 +169,31 @@ export function HomeView(): React.JSX.Element {
   const workspaces = useAppStore((state) => state.workspaces)
   const workspacesLoading = useAppStore((state) => state.workspacesLoading)
   const workspacesError = useAppStore((state) => state.workspacesError)
-  const sessions = useAppStore((state) => state.sessions)
   const activity = useAppStore((state) => state.activity)
-  const activityLoading = useAppStore((state) => state.activityLoading)
-  const seenAt = useAppStore((state) => state.seenAt)
-  const route = useAppStore((state) => state.route)
+  const composeWorkspaceId = useAppStore((state) => state.composeWorkspaceId)
+  const setComposeWorkspace = useAppStore((state) => state.setComposeWorkspace)
   const installHintDismissed = useAppStore((state) => state.installHintDismissed)
   const refreshHome = useAppStore((state) => state.refreshHome)
-  const openProject = useAppStore((state) => state.openProject)
   const openConversation = useAppStore((state) => state.openConversation)
   const openSheet = useAppStore((state) => state.openSheet)
   const dismissInstallHint = useAppStore((state) => state.dismissInstallHint)
+  const setDraft = useAppStore((state) => state.setDraft)
+  const startConversation = useAppStore((state) => state.startConversation)
 
-  const [query, setQuery] = useState(() => readListMemory('home').query)
-  const queryRef = useRef(query)
-  queryRef.current = query
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const refresh = usePullToRefresh(scrollRef, refreshHome, workspacesLoading || activityLoading)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const drawerButtonRef = useRef<HTMLButtonElement>(null)
+  const drawerWasOpen = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const [attachError, setAttachError] = useState('')
 
-  useLayoutEffect(() => {
-    const element = scrollRef.current
-    if (!element) return
-    element.scrollTop = readListMemory('home').scrollTop
-  }, [])
-
-  useEffect(() => {
-    // Save on the way out: the shell unmounts this view when a conversation
-    // opens, so the place and the search are only remembered from cleanup.
-    const element = scrollRef.current
-    return () => {
-      rememberList('home', {
-        query: queryRef.current,
-        scrollTop: element?.scrollTop ?? 0
-      })
-    }
-  }, [])
+  const target = composeTarget(workspaces, composeWorkspaceId)
+  const draftKey = target ? `new/${target.id}` : ''
+  const draft = useAppStore((state) => (draftKey ? state.drafts[draftKey] ?? '' : ''))
+  const startError = useAppStore((state) =>
+    target ? state.startConversationErrors[target.id] ?? '' : ''
+  )
+  const [images, setImages] = useState<DraftImage[]>(() => (draftKey ? loadAttachments(draftKey) : []))
 
   useEffect(() => {
     // `boot()` already loads the account; this covers arriving from the pairing
@@ -210,331 +202,256 @@ export function HomeView(): React.JSX.Element {
     if (state.workspaces.length === 0 && !state.workspacesLoading) void refreshHome()
   }, [refreshHome])
 
-  const needle = query.trim().toLowerCase()
-  const searching = needle.length > 0
-  const running = useMemo(() => runningRows(activity), [activity])
-  // A conversation that is already in the running band is not repeated below it.
-  const runningKeys = useMemo(
-    () => new Set(running.map((run) => `${run.workspaceId}/${run.sessionId}`)),
-    [running]
-  )
-  const recent = useMemo(
-    () => recentSessions(workspaces, sessions, runningKeys),
-    [workspaces, sessions, runningKeys]
-  )
-  const allSessions = useMemo(() => {
-    const rows: { workspace: RemoteWorkspace; session: RemoteSession }[] = []
-    for (const workspace of workspaces) {
-      for (const session of sessions[workspace.id] ?? []) rows.push({ workspace, session })
-    }
-    rows.sort((left, right) => right.session.updatedAt - left.session.updatedAt)
-    return rows
-  }, [workspaces, sessions])
-  const matches = useMemo(
-    () => (searching ? allSessions.filter((row) => matchesQuery(row.workspace, row.session, needle)) : []),
-    [allSessions, needle, searching]
-  )
-  const projectMatches = useMemo(
-    () => (searching ? workspaces.filter((workspace) => workspace.name.toLowerCase().includes(needle)) : []),
-    [workspaces, needle, searching]
-  )
+  useEffect(() => {
+    setImages(draftKey ? loadAttachments(draftKey) : [])
+    setAttachError('')
+  }, [draftKey])
 
-  const workspaceName = (workspaceId: string): string =>
-    workspaces.find((workspace) => workspace.id === workspaceId)?.name ?? '项目'
-  const runFor = (workspaceId: string, sessionId: string) =>
-    activity?.runs.find((run) => run.workspaceId === workspaceId && run.sessionId === sessionId)
-  const showInstall = !installHintDismissed && !isStandalone() && route.view === 'home'
+  // Closing the drawer without navigating hands the keyboard back to the
+  // button that opened it. A first paint is not a close: `drawerWasOpen` is what
+  // keeps the effect from focusing the button on arrival.
+  useEffect(() => {
+    if (drawerOpen) {
+      drawerWasOpen.current = true
+      return
+    }
+    if (!drawerWasOpen.current) return
+    drawerWasOpen.current = false
+    drawerButtonRef.current?.focus({ preventScroll: true })
+  }, [drawerOpen])
+
+  const runs = activity?.runs ?? []
+  const waiting = runs.filter((run) => run.waitingForDesktop).length
   const firstLoad = workspacesLoading && workspaces.length === 0
   const online = connection === 'online'
+  const tone = connectionTone(connection)
+  const host = typeof window !== 'undefined' ? window.location.host : ''
+  const meta = machineLine({ version: serverInfo?.version ?? '', network: serverInfo?.network, host })
+
+  const text = draft.trim()
+  const canSend = Boolean(target) && text.length > 0 && !busy
+
+  const addImages = async (files: File[]): Promise<void> => {
+    if (!draftKey) return
+    setPicking(true)
+    setAttachError('')
+    try {
+      const result = await prepareAttachments(files, draftImageLimit() - images.length)
+      if (result.images.length > 0) {
+        const next = [...images, ...result.images].slice(0, draftImageLimit())
+        saveAttachments(draftKey, next)
+        setImages(next)
+      }
+      if (result.rejected > 0) {
+        setAttachError(
+          result.rejected === 1
+            ? '有一张图片无法添加：格式不支持，或压缩后仍然太大。'
+            : `${result.rejected} 张图片无法添加：格式不支持，或压缩后仍然太大。`
+        )
+      }
+    } finally {
+      setPicking(false)
+    }
+  }
+
+  const removeImage = (id: string): void => {
+    if (!draftKey) return
+    const next = images.filter((image) => image.id !== id)
+    saveAttachments(draftKey, next)
+    setImages(next)
+  }
+
+  const submit = async (): Promise<void> => {
+    if (!target || !canSend) return
+    setBusy(true)
+    try {
+      const sentIds = images.map((image) => image.id).join(',')
+      const outgoing = images.map(({ data, mimeType }) => ({ data, mimeType }))
+      // The store clears the draft and navigates to the new conversation, so
+      // this view is usually unmounted before the request settles. A failed
+      // send leaves the draft and its pictures where they were.
+      const result = await startConversation(target.id, draft, outgoing)
+      if (result !== null && loadAttachments(draftKey).map((image) => image.id).join(',') === sentIds) {
+        clearAttachments(draftKey)
+        setImages([])
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const newChatIn = (workspaceId: string): void => {
+    setComposeWorkspace(workspaceId)
+    setDrawerOpen(false)
+    // The drawer is a modal dialog; the field takes the keyboard only once it
+    // is really gone from the top layer.
+    requestAnimationFrame(() => document.getElementById('remote-home-compose')?.focus())
+  }
+
+  const drawerLabel =
+    waiting > 0
+      ? `打开对话列表，${waiting} 个对话在等你回答`
+      : runs.length > 0
+        ? `打开对话列表，${runs.length} 个对话正在运行`
+        : '打开对话列表'
+  const showInstall = !installHintDismissed && !isStandalone()
 
   return (
     <>
-      <header className="m-home__head">
-        <div className="m-home__brand">
-          <span className="m-home__mark" aria-hidden="true">Pi</span>
-          <div className="m-home__brand-text">
-            <h1>Pi Desktop</h1>
-            <p>
-              <span className={`m-dot ${online ? 'm-dot--ok' : 'm-dot--danger'}`} aria-hidden="true" />
-              {serverInfo
-                ? `${serverInfo.device?.name ?? '手机'} · v${serverInfo.version}`
-                : online
-                  ? '已连接'
-                  : '离线'}
-            </p>
-          </div>
-        </div>
-        <div className="m-home__actions">
-          <button
-            type="button"
-            className="m-home__device"
-            data-new-chat
-            aria-label="新对话"
-            onClick={() => openSheet('new-chat')}
-          >
-            <SquarePen size={19} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="m-home__device"
-            data-device-button
-            aria-label="设备与连接"
-            onClick={() => openSheet('device')}
-          >
-            <Settings2 size={19} aria-hidden="true" />
-          </button>
-        </div>
+      <header className="m-home__top">
+        <button
+          ref={drawerButtonRef}
+          type="button"
+          className="m-home__corner"
+          data-drawer-button
+          aria-label={drawerLabel}
+          aria-haspopup="dialog"
+          onClick={() => setDrawerOpen(true)}
+        >
+          <Menu size={21} aria-hidden="true" />
+          {runs.length > 0 ? (
+            <span className="m-home__badge" aria-hidden="true">
+              {runs.length}
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          className="m-home__corner"
+          data-device-button
+          aria-label="设备与连接"
+          onClick={() => openSheet('device')}
+        >
+          <Settings2 size={19} aria-hidden="true" />
+        </button>
       </header>
 
-      <div className="m-home__search">
-        <div className="m-home__field">
-          <Search size={16} aria-hidden="true" />
-          <input
-            id="remote-search"
-            name="search"
-            className="m-home__input"
-            type="search"
-            value={query}
-            placeholder="搜索对话标题或项目"
-            aria-label="搜索对话标题或项目"
-            autoComplete="off"
-            enterKeyHint="search"
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          {searching ? (
-            <button type="button" className="m-home__clear" aria-label="清除搜索" onClick={() => setQuery('')}>
-              <X size={16} aria-hidden="true" />
-            </button>
-          ) : null}
+      <div className="m-home__stage">
+        <button
+          type="button"
+          className="m-home__machine"
+          data-machine-info
+          aria-label={`设备与连接：Pi Desktop，${CONNECTION_LABEL[connection]}${meta ? `，${meta}` : ''}`}
+          onClick={() => openSheet('device')}
+        >
+          <span className="m-home__machine-mark" aria-hidden="true">Pi</span>
+          <span className="m-home__machine-text">
+            <span className="m-home__machine-title">
+              <span>Pi Desktop</span>
+              <span className={`m-dot m-dot--${tone}`} aria-hidden="true" />
+              <span className="m-home__machine-state">{CONNECTION_LABEL[connection]}</span>
+            </span>
+            {meta ? <span className="m-home__machine-meta">{meta}</span> : null}
+          </span>
+        </button>
+
+        {runs.length > 0 ? (
+          <button
+            type="button"
+            className="m-home__runs"
+            data-home-runs
+            onClick={() => setDrawerOpen(true)}
+          >
+            <span className={waiting > 0 ? 'm-dot m-dot--wait' : 'm-dot m-dot--live'} aria-hidden="true" />
+            <span className="m-home__runs-text">
+              {waiting > 0 ? `${waiting} 个对话在等你回答` : `${runs.length} 个对话正在运行`}
+            </span>
+            {waiting > 0 && runs.length > waiting ? (
+              <span className="m-home__runs-extra">另有 {runs.length - waiting} 个运行中</span>
+            ) : null}
+            <ChevronRight size={15} aria-hidden="true" />
+          </button>
+        ) : null}
+
+        <div className="m-home__compose" data-home-compose>
+          {target ? (
+            <>
+              <div className="m-home__target-row">
+                <button
+                  type="button"
+                  className="m-home__target"
+                  data-compose-target
+                  aria-label={`新对话在「${target.name}」中开始，点击更换项目`}
+                  onClick={() => openSheet('new-chat')}
+                >
+                  <span className="m-home__target-icon" aria-hidden="true">
+                    {target.icon || <Folder size={14} />}
+                  </span>
+                  <span className="m-home__target-name">{target.name}</span>
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
+              </div>
+              <Composer
+                value={draft}
+                onChange={(value) => setDraft(draftKey, value)}
+                onSend={() => void submit()}
+                busy={busy}
+                images={images}
+                onAddImages={(files) => void addImages(files)}
+                onRemoveImage={removeImage}
+                picking={picking}
+                attachError={attachError}
+                placeholder={`在「${target.name}」里做点什么…`}
+                inputId="remote-home-compose"
+              />
+              {startError ? (
+                <p className="m-conv__error" role="alert">
+                  {startError}
+                </p>
+              ) : null}
+              {showInstall ? (
+                <div className="m-home__install" data-install-card>
+                  <Smartphone size={17} aria-hidden="true" className="m-home__install-icon" />
+                  <p className="m-home__install-text">把 Pi 装到主屏幕，打开即用</p>
+                  <button
+                    type="button"
+                    className="m-home__install-action"
+                    data-install-action
+                    onClick={() => openSheet('install')}
+                  >
+                    安装
+                  </button>
+                  <button
+                    type="button"
+                    className="m-home__install-close"
+                    aria-label="关闭安装提示"
+                    onClick={dismissInstallHint}
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              ) : null}
+            </>
+          ) : firstLoad ? (
+            <div className="m-list__state" aria-busy="true">
+              <p className="m-list__state-title">正在连接工作电脑…</p>
+              <p>{online ? '正在读取项目列表。' : '正在等待这台电脑回答。'}</p>
+            </div>
+          ) : workspacesError ? (
+            <div className="m-list__state" role="alert">
+              <p className="m-list__state-title">无法加载项目</p>
+              <p>{workspacesError}</p>
+              <button type="button" className="m-list__retry" onClick={() => void refreshHome()}>
+                重试
+              </button>
+            </div>
+          ) : (
+            <div className="m-list__state">
+              <p className="m-list__state-title">还没有项目</p>
+              <p>在电脑上的 Pi Desktop 里添加一个项目，就能从这里开始对话。</p>
+            </div>
+          )}
         </div>
       </div>
 
-      <div
-        className="m-scroll m-home__scroll"
-        ref={scrollRef}
-        onTouchStart={refresh.onTouchStart}
-        onTouchMove={refresh.onTouchMove}
-        onTouchEnd={refresh.onTouchEnd}
-        onTouchCancel={refresh.onTouchCancel}
-      >
-        {refresh.refreshing ? <div className="m-ptreload__bar" role="progressbar" aria-label="正在刷新" /> : null}
-        {refresh.pull > 0 ? (
-          <div className="m-ptreload" style={{ height: refresh.pull }} data-ready={refresh.ready ? 'true' : 'false'} aria-hidden="true">
-            <span className="m-ptreload__label">{refresh.ready ? '松开刷新' : '下拉刷新'}</span>
-          </div>
-        ) : null}
-
-        {searching ? (
-          <>
-            {projectMatches.length > 0 ? (
-              <section className="m-section">
-                <h2 className="m-section__head">项目</h2>
-                <div className="m-list">
-                  {projectMatches.map((workspace) => (
-                    <button
-                      key={workspace.id}
-                      type="button"
-                      className="m-row m-project-row"
-                      onClick={() => openProject(workspace.id)}
-                    >
-                      <span className="m-row__lead" aria-hidden="true">
-                        {workspace.icon || <Folder size={16} />}
-                      </span>
-                      <span className="m-row__body">
-                        <span className="m-row__title">{workspace.name}</span>
-                        <span className="m-row__meta">
-                          <span>{sessions[workspace.id]?.length ?? 0} 个对话</span>
-                        </span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-            <section className="m-section">
-              <h2 className="m-section__head">
-                对话
-                <span className="m-section__count">{matches.length}</span>
-              </h2>
-              {matches.length > 0 ? (
-                <div className="m-list">
-                  {matches.map(({ workspace, session }) => {
-                    const run = runFor(workspace.id, session.id)
-                    return (
-                      <SessionRow
-                        key={`${workspace.id}/${session.id}`}
-                        workspace={workspace}
-                        session={session}
-                        showWorkspace
-                        running={run?.isRunning}
-                        waitingForDesktop={run?.waitingForDesktop}
-                        unread={isSessionUnread(session, seenAt, workspace.id)}
-                        onOpen={() => openConversation(workspace.id, session.id)}
-                      />
-                    )
-                  })}
-                </div>
-              ) : (
-                <p className="m-list__state">没有匹配的对话</p>
-              )}
-            </section>
-          </>
-        ) : workspacesError && workspaces.length === 0 ? (
-          // The error panel is the empty list's state, not a replacement for a
-          // list that loaded: a failed refresh must leave rows the reader can
-          // still open where they are, and the connection banner says why the
-          // list is not moving.
-          <div className="m-list__state" role="alert">
-            <p className="m-list__state-title">无法加载项目</p>
-            <p>{workspacesError}</p>
-            <button type="button" className="m-list__retry" onClick={() => void refreshHome()}>
-              重试
-            </button>
-          </div>
-        ) : firstLoad ? (
-          <div className="m-skeleton" aria-busy="true" aria-label="正在加载">
-            <span className="m-skeleton-row" aria-hidden="true" />
-            <span className="m-skeleton-row" aria-hidden="true" />
-            <span className="m-skeleton-row" aria-hidden="true" />
-          </div>
-        ) : workspaces.length === 0 ? (
-          <div className="m-list__state">
-            <p className="m-list__state-title">还没有项目</p>
-            <p>在电脑上的 Pi Desktop 里添加一个项目，这里就会列出它的对话。</p>
-          </div>
-        ) : (
-          <>
-            {showInstall ? (
-              <div className="m-home__install" data-install-card>
-                <Smartphone size={17} aria-hidden="true" className="m-home__install-icon" />
-                <p className="m-home__install-text">把 Pi 装到主屏幕，打开即用</p>
-                <button
-                  type="button"
-                  className="m-home__install-action"
-                  data-install-action
-                  onClick={() => openSheet('install')}
-                >
-                  安装
-                </button>
-                <button
-                  type="button"
-                  className="m-home__install-close"
-                  aria-label="关闭安装提示"
-                  onClick={dismissInstallHint}
-                >
-                  <X size={15} aria-hidden="true" />
-                </button>
-              </div>
-            ) : null}
-
-            {running.length > 0 ? (
-              <section className="m-section">
-                <h2 className="m-section__head">
-                  正在运行
-                  <span className="m-section__count">{running.length}</span>
-                </h2>
-                <div className="m-run-list">
-                  {running.map((run) => (
-                    <button
-                      key={`${run.workspaceId}/${run.sessionId}`}
-                      type="button"
-                      className="m-run-row"
-                      data-activity-run={`${run.workspaceId}/${run.sessionId}`}
-                      data-waiting={run.waitingForDesktop ? 'true' : 'false'}
-                      onClick={() => openConversation(run.workspaceId, run.sessionId)}
-                    >
-                      <span className="m-run-row__top">
-                        <span
-                          className={run.waitingForDesktop ? 'm-dot m-dot--wait' : 'm-dot m-dot--live'}
-                          aria-hidden="true"
-                        />
-                        <span
-                          className={
-                            run.waitingForDesktop
-                              ? 'm-run-row__state m-run-row__state--wait'
-                              : 'm-run-row__state m-run-row__state--live'
-                          }
-                        >
-                          {runningStateLabel(run)}
-                        </span>
-                        <span className="m-run-row__time">{workspaceName(run.workspaceId)}</span>
-                      </span>
-                      <span className="m-run-row__title">{run.name || run.preview || '对话'}</span>
-                      {run.preview ? <span className="m-run-row__line">{run.preview}</span> : null}
-                    </button>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {recent.length > 0 ? (
-              <section className="m-section">
-                <h2 className="m-section__head">最近</h2>
-                <div className="m-list">
-                  {recent.map(({ workspace, session }) => {
-                    const run = runFor(workspace.id, session.id)
-                    return (
-                      <SessionRow
-                        key={session.id}
-                        workspace={workspace}
-                        session={session}
-                        showWorkspace
-                        hook="recent"
-                        running={run?.isRunning}
-                        waitingForDesktop={run?.waitingForDesktop}
-                        unread={isSessionUnread(session, seenAt, workspace.id)}
-                        onOpen={() => openConversation(workspace.id, session.id)}
-                      />
-                    )
-                  })}
-                </div>
-              </section>
-            ) : null}
-
-            <section className="m-section">
-              <h2 className="m-section__head">
-                项目
-                <span className="m-section__count">{workspaces.length}</span>
-              </h2>
-              <div className="m-list">
-                {workspaces.map((workspace) => {
-                  const counts = activity?.workspaces.find((entry) => entry.id === workspace.id)
-                  const sessionCount = sessions[workspace.id]?.length ?? counts?.sessions ?? 0
-                  const runningCount = counts?.running ?? 0
-                  return (
-                    <button
-                      key={workspace.id}
-                      type="button"
-                      className="m-row m-project-row"
-                      data-project-row={workspace.id}
-                      onClick={() => openProject(workspace.id)}
-                    >
-                      <span className="m-row__lead" aria-hidden="true">
-                        {workspace.icon || <Folder size={16} />}
-                      </span>
-                      <span className="m-row__body">
-                        <span className="m-row__title">{workspace.name}</span>
-                        <span className="m-row__meta">
-                          <span>{sessionCount} 个对话</span>
-                          {runningCount > 0 ? (
-                            <>
-                              <span className="m-row__sep" aria-hidden="true">
-                                ·
-                              </span>
-                              <span>{runningCount} 个在运行</span>
-                            </>
-                          ) : null}
-                        </span>
-                      </span>
-                      <span className="m-row__chevron" aria-hidden="true">›</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </section>
-          </>
-        )}
-      </div>
+      {drawerOpen ? (
+        <ConversationDrawer
+          targetWorkspaceId={target?.id ?? ''}
+          onClose={() => setDrawerOpen(false)}
+          onOpenConversation={openConversation}
+          onNewChatIn={newChatIn}
+        />
+      ) : null}
     </>
   )
 }

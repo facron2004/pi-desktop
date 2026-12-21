@@ -2,24 +2,10 @@ import { useState } from 'react'
 import type * as React from 'react'
 import { RefreshCw, ShieldAlert, Smartphone } from 'lucide-react'
 import { Sheet } from './Sheet'
+import { CONNECTION_LABEL, networkLabel } from '../lib/connection-info'
 import { formatRowTime } from '../lib/format'
 import { deviceName } from '../lib/mobile'
-import { useAppStore, type ConnectionPhase } from '../lib/store'
-
-const CONNECTION_LABEL: Record<ConnectionPhase, string> = {
-  idle: '已断开',
-  connecting: '正在连接…',
-  online: '已连接',
-  reconnecting: '正在连接…',
-  offline: '离线',
-  unauthorized: '已断开'
-}
-
-const NETWORK_LABEL = {
-  lan: '局域网',
-  tailscale: 'Tailscale',
-  tunnel: '公共地址'
-} as const
+import { useAppStore } from '../lib/store'
 
 /**
  * What this phone is connected to, and the three things it can do about it.
@@ -45,6 +31,7 @@ export function DeviceSheet(): React.JSX.Element {
   const online = connection === 'online'
   const paired = serverInfo ? serverInfo.pairedDevices : 0
   const others = paired - 1
+  const host = typeof window !== 'undefined' ? window.location.host : ''
 
   return (
     <Sheet kind="device" title="设备与连接" onClose={() => openSheet(null)}>
@@ -54,7 +41,7 @@ export function DeviceSheet(): React.JSX.Element {
           <span className="m-sheet__stat-title">{CONNECTION_LABEL[connection]}</span>
           <span className="m-sheet__stat-sub">
             {serverInfo
-              ? `${serverInfo.name} ${serverInfo.version} · ${NETWORK_LABEL[serverInfo.network ?? 'lan']}`
+              ? `${serverInfo.name} ${serverInfo.version} · ${networkLabel(serverInfo.network) || '局域网'}`
               : 'Pi Desktop · 局域网'}
           </span>
         </span>
@@ -65,6 +52,12 @@ export function DeviceSheet(): React.JSX.Element {
           <dt>这台设备</dt>
           <dd>{serverInfo?.device.name || deviceName()}</dd>
         </div>
+        {host ? (
+          <div className="m-sheet__row">
+            <dt>连接地址</dt>
+            <dd>{host}</dd>
+          </div>
+        ) : null}
         {serverInfo?.device.pairedAt ? (
           <div className="m-sheet__row">
             <dt>配对时间</dt>
