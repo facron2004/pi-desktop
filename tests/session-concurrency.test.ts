@@ -141,7 +141,7 @@ Object.assign(globalThis, {
   },
   window: { pi: bridge, location: { search: '' }, matchMedia: () => ({ matches: false }) }
 })
-const { useAppStore, draftKeyOf } = await import('../src/renderer/src/store/useAppStore')
+const { useAppStore, draftKeyOf, resetClientFollowUpsForTests } = await import('../src/renderer/src/store/useAppStore')
 await useAppStore.getState().bootstrap()
 const initial = useAppStore.getState()
 const originalRequest = bridge.runtime.request
@@ -496,8 +496,9 @@ test('cancelling a queued composer submission restores a single copy', async () 
   const promptStarted = Promise.withResolvers<void>()
   await useAppStore.getState().selectSession(session('cancel-composer.jsonl'))
   const key = useAppStore.getState().activeSessionFile!
-  bridge.runtime.request = async (command, ...args) => {
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
     if (command === 'prompt') {
+      if (payload?.streamingBehavior === 'followUp') return { disposition: 'queued' }
       promptStarted.resolve()
       return response.promise
     }
@@ -505,8 +506,11 @@ test('cancelling a queued composer submission restores a single copy', async () 
       response.resolve({ disposition: 'handled', cancelled: true })
       return { steering: ['Still in the composer'], followUp: ['Earlier queued message'] }
     }
-    return originalRequest(command, ...args)
+    return originalRequest(command, payload, timeout, trace, owner)
   }
+  // The follow-up is one this client queued, so the recall knows it for the
+  // reader's own and takes it back with the cancelled submission.
+  await useAppStore.getState().sendPrompt(key, 'Earlier queued message', [], 'followUp')
   useAppStore.getState().updateDraft(key, { text: 'Still in the composer' })
   const draft = useAppStore.getState().drafts[key]
   const pending = useAppStore.getState().submitComposerDraft(key, { draft, text: draft.text, kind: 'steer' })
@@ -515,6 +519,243 @@ test('cancelling a queued composer submission restores a single copy', async () 
 
   assert.equal(await pending, false)
   assert.equal(useAppStore.getState().drafts[key]?.text, 'Still in the composer\nEarlier queued message')
+})
+
+test('the queue card lists the reader’s follow-ups, not notices an extension injected', async () => {
+  const key = 'queue-ownership.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'queued' }
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(key, 'one more thing', [], 'followUp')
+  emit({
+    ownerId: key,
+    event: {
+      type: 'queue_update',
+      steering: [],
+      followUp: [
+        'one more thing',
+        '[acp_delegate] 4 delegates finished (0 completed, 4 FAILED). [acp_delegate FAILED] **researcher**'
+      ]
+    }
+  })
+
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, ['one more thing'])
+  assert.deepEqual(useAppStore.getState().queue.followUp, ['one more thing'], 'the viewed mirror carries the same reading')
+})
+
+test('recalling the queue takes back the reader’s follow-ups and leaves an injected notice out of the editor', async () => {
+  const key = 'queue-recall-ownership.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  const notice = '[acp_delegate] 2 delegates finished (0 completed, 2 FAILED).'
+  const cleared = { steering: [], followUp: ['one more thing', notice] }
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'queued' }
+    if (command === 'clear_queue') return cleared
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(key, 'one more thing', [], 'followUp')
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['one more thing', notice] } })
+
+  await useAppStore.getState().clearQueue(true)
+
+  assert.equal(useAppStore.getState().drafts[key]?.text, 'one more thing')
+  assert.deepEqual(useAppStore.getState().threads[key].queue, { steering: [], followUp: [] })
+  // Clearing the queue also ends the claim on the prompt it returned: the
+  // same words arriving later are another writer's message, not a waiting
+  // one of the reader's.
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['one more thing'] } })
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, [])
+})
+
+test('stopping puts the reader’s follow-up back in the editor and leaves an injected notice out', async () => {
+  const key = 'queue-stop-ownership.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  const notice = '[acp_delegate] 1 delegates finished (0 completed, 1 FAILED).'
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'queued' }
+    if (command === 'clear_queue') return { steering: [], followUp: ['one more thing', notice] }
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(key, 'one more thing', [], 'followUp')
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['one more thing', notice] } })
+
+  await useAppStore.getState().stop()
+
+  const restored = useAppStore.getState().drafts[key]?.text ?? ''
+  assert.match(restored, /one more thing/)
+  assert.doesNotMatch(restored, /acp_delegate/)
+})
+
+test('a follow-up Pi started instead of queuing does not own a later queue entry', async () => {
+  const key = 'queue-started.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'started' }
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(key, 'hello there', [], 'followUp')
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['hello there'] } })
+
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, [],
+    'a message that opened a run was never waiting in the queue')
+})
+
+test('a delivered follow-up releases its claim, so the same words are not owned later', async () => {
+  const key = 'queue-delivered.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'queued' }
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(key, '继续', [], 'followUp')
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['继续'] } })
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, ['继续'])
+  // Pi took the entry: the claim ends with it.
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: [] } })
+  // Another writer then queues the same words; they are not the reader's.
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['继续'] } })
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, [])
+})
+
+test('a skill command Pi expands stays the reader’s queued follow-up', async () => {
+  const key = 'queue-skill-expanded.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  const expanded = '<skill name="pdf" location="C:/skills/pdf/SKILL.md">\nRead the PDF skill.\n</skill>\n\nsummarize section 3'
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'queued' }
+    if (command === 'clear_queue') return { steering: [], followUp: [expanded] }
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(key, '/skill:pdf summarize section 3', [], 'followUp')
+  // Pi queues the expanded block, not the typed command.
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: [expanded] } })
+
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, [expanded])
+  await useAppStore.getState().clearQueue(true)
+  assert.equal(useAppStore.getState().drafts[key]?.text, expanded, 'the recalled prompt is what Pi held')
+})
+
+test('a steer with a waiting follow-up’s words does not release its claim', async () => {
+  const key = 'queue-steer-same-text.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command !== 'prompt') return originalRequest(command, payload, timeout, trace, owner)
+    return { disposition: payload?.streamingBehavior === 'followUp' ? 'queued' : 'handled' }
+  }
+  await useAppStore.getState().sendPrompt(key, 'run the tests', [], 'followUp')
+  await useAppStore.getState().sendPrompt(key, 'run the tests', [], 'steer')
+  emit({ ownerId: key, event: { type: 'queue_update', steering: ['run the tests'], followUp: ['run the tests'] } })
+
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, ['run the tests'],
+    'the steer was not queued, so it must not take the follow-up’s place')
+})
+
+test('a queued follow-up stays the reader’s when its draft becomes a session file', async () => {
+  await useAppStore.getState().newChat()
+  const draftKey = useAppStore.getState().draftId!
+  emit({ ownerId: draftKey, event: { type: 'agent_start' } })
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'queued' }
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(draftKey, 'one more thing', [], 'followUp')
+  rekey({ from: draftKey, to: 'queue-rekey.jsonl' })
+  emit({ ownerId: 'queue-rekey.jsonl', event: { type: 'queue_update', steering: [], followUp: ['one more thing'] } })
+
+  assert.deepEqual(useAppStore.getState().threads['queue-rekey.jsonl'].queue.followUp, ['one more thing'])
+})
+
+test('a crashed settle drops what the dead process still held', async () => {
+  const key = 'queue-crash.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'queued' }
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(key, 'one more thing', [], 'followUp')
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['one more thing'] } })
+  emit({ ownerId: key, event: { type: 'agent_settled', crashed: true } })
+
+  assert.deepEqual(useAppStore.getState().threads[key].queue, { steering: [], followUp: [] })
+  // The record went with the queue: the same words arriving later are another
+  // writer's message, not a waiting prompt of the reader's.
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['one more thing'] } })
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, [])
+})
+
+test('a background conversation’s follow-up is judged by its own queue', async () => {
+  const shown = session('queue-view-shown.jsonl')
+  const background = 'queue-view-background.jsonl'
+  await useAppStore.getState().selectSession(shown)
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command === 'prompt') return { disposition: 'queued' }
+    return originalRequest(command, payload, timeout, trace, owner)
+  }
+  await useAppStore.getState().sendPrompt(background, 'one more thing', [], 'followUp')
+  emit({ ownerId: background, event: { type: 'queue_update', steering: [], followUp: ['one more thing'] } })
+
+  assert.deepEqual(useAppStore.getState().threads[background].queue.followUp, ['one more thing'])
+  assert.deepEqual(useAppStore.getState().queue.followUp, [], 'the viewed mirror belongs to the conversation on screen')
+})
+
+test('a follow-up is owned before Pi answers, so a queue that beats the response shows', async () => {
+  const key = 'queue-gate-ownership.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  const response = Promise.withResolvers<unknown>()
+  let inRequest = false
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+    if (command !== 'prompt') return originalRequest(command, payload, timeout, trace, owner)
+    inRequest = true
+    return response.promise
+  }
+  const sending = useAppStore.getState().sendPrompt(key, 'gate held', [], 'followUp')
+  while (!inRequest) await tick()
+  // Pi reports the queue before it answers the prompt: the entry must already
+  // be the reader's at that moment, or the card would hide it.
+  emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['gate held'] } })
+  assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, ['gate held'])
+  response.resolve({ disposition: 'queued' })
+  await sending
+})
+
+test('a reloaded renderer still knows the reader’s queued follow-up', async () => {
+  const record = new Map<string, string>()
+  const sessionStorage = {
+    get length() { return record.size },
+    clear: () => record.clear(),
+    getItem: (name: string) => record.get(name) ?? null,
+    key: (index: number) => [...record.keys()][index] ?? null,
+    removeItem: (name: string) => { record.delete(name) },
+    setItem: (name: string, value: string) => { record.set(name, value) }
+  } as Storage
+  Object.assign(globalThis.window as object, { sessionStorage })
+  try {
+    const key = 'queue-reload.jsonl'
+    await useAppStore.getState().selectSession(session(key))
+    emit({ ownerId: key, event: { type: 'agent_start' } })
+    bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
+      if (command === 'prompt') return { disposition: 'queued' }
+      return originalRequest(command, payload, timeout, trace, owner)
+    }
+    await useAppStore.getState().sendPrompt(key, 'one more thing', [], 'followUp')
+    // The window crashed and reloaded: the module's memory is gone while Pi
+    // and its queue kept running. sessionStorage is what remembers.
+    resetClientFollowUpsForTests()
+    emit({ ownerId: key, event: { type: 'queue_update', steering: [], followUp: ['one more thing'] } })
+    assert.deepEqual(useAppStore.getState().threads[key].queue.followUp, ['one more thing'])
+  } finally {
+    Reflect.deleteProperty(globalThis.window as object, 'sessionStorage')
+  }
 })
 
 test('clearing a background queue restores its own draft and leaves the chat on screen alone', async () => {
@@ -552,10 +793,17 @@ test('stopping restores an image-only directory prompt to its owner even if Pi c
   emit({ ownerId: key, event: { type: 'queue_update', steering: ['Still in Pi'], followUp: [] } })
   useAppStore.getState().updateDraft(key, { text: 'Work in progress' })
   const cleared = Promise.withResolvers<unknown>()
-  bridge.runtime.request = async (command, ...args) => {
+  bridge.runtime.request = async (command, payload, timeout, trace, owner) => {
     if (command === 'clear_queue') return cleared.promise
-    return originalRequest(command, ...args)
+    if (command === 'prompt') {
+      calls.push({ command, key: owner, payload })
+      return { disposition: 'queued' }
+    }
+    return originalRequest(command, payload, timeout, trace, owner)
   }
+  // The image prompt was queued through this client, so the recall knows the
+  // entry is the reader's (and not a notice an extension injected).
+  await useAppStore.getState().sendPrompt(key, '', [{ data: 'AA==', mimeType: 'image/png' }], 'followUp')
 
   const stopping = useAppStore.getState().stop()
   await useAppStore.getState().selectSession(session(other))
@@ -579,7 +827,7 @@ test('stopping restores an image-only directory prompt to its owner even if Pi c
   await state.selectSession(session(key))
   const draft = useAppStore.getState().drafts[key]
   assert.equal(await state.submitComposerDraft(key, { draft, text: draft.text, kind: 'steer' }), true)
-  assert.deepEqual(calls.find(({ command }) => command === 'prompt')?.payload, {
+  assert.deepEqual(calls.findLast(({ command }) => command === 'prompt')?.payload, {
     message: 'Work in progress',
     streamingBehavior: 'steer',
     images: [{ data: 'AA==', mimeType: 'image/png' }]

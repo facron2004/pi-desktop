@@ -1934,7 +1934,9 @@ export const Composer = memo(function Composer() {
   // ends, so it has to be visible where it waits. An interjection is not
   // waiting — Pi holds it for the current turn's next step and the transcript
   // draws the reader's own bubble where it landed, so a second card above the
-  // box would only look like a queue the message is stuck in.
+  // box would only look like a queue the message is stuck in. The store
+  // narrows Pi's queue to the follow-ups this client queued, so a notice an
+  // extension injected there never reaches this card.
   const pendingQueue = queue.followUp.map((value) => ({ kind: 'followUp' as const, text: value }))
 
   /**

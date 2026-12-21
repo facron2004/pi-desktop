@@ -2447,6 +2447,40 @@ conversation the main view happens to show. The actions live on the first row
 rather than in a header so the queued block keeps its own height; do not put
 them in the flow of every row, where they would repeat for each prompt.
 
+**Only this client's follow-ups reach the card, because Pi's queue is shared.**
+`queue_update` carries bare strings, and the same queue holds whatever an
+extension injects with `pi.sendUserMessage(…, { deliverAs: 'followUp' })` — a
+delegate extension reporting "4 delegates finished (0 completed, 4 FAILED)" was
+parked above the box as if the reader had typed it, and a recall pasted it into
+the editor. `sendPrompt` therefore records each follow-up's text it hands to Pi
+(`clientQueuedFollowUps` in the store, keyed by thread and migrated on a
+draft→file rekey), forgets it on every disposition but `queued`, and the
+`queue_update` handler narrows Pi's list to the entries that text answers for;
+an unmatched entry is never shown, still reaches the agent as a prompt, and
+stays in Pi's queue until the next clear (Pi's `clear_queue` has no selective
+form, so a recall or stop drops the hidden notices with the reader's own
+entries — there is no API with which to keep them). The side chat's
+"queue in main chat" door (`handoffSideToMain`, the native `follow_up` RPC)
+records its text the same way, because it is a second door into the same queue.
+The same narrowing applies to recall and to the stop path's restore
+(`restoreCancelledPrompts`), so a notice is never put back in the editor. The
+registry is cleared when the queue is cleared, on a crashed settle (the process
+died with its queue) and when the conversation is removed. It is mirrored into
+`sessionStorage` under `pi-desktop.client-queued-follow-ups.v1`, because a
+renderer reload (crash recovery) keeps Pi and its queue alive while the
+module's memory is gone; a store that refuses the record costs ownership only
+across that reload. A claim ends when the entry was seen in Pi's queue and is
+gone from the next `queue_update` (delivery) — absence alone never releases a
+text this side has not seen reported, because a prompt still waiting at the
+folder gate has not reached Pi yet. Pi's own delivery matches queued entries by
+text too, which is why text is the identity here. A `/skill:` command reaches
+the queue as the expanded `<skill name="…">` block and is claimed by that
+deterministic shape; a prompt template's expansion has no shape this side can
+recognise and stays hidden (it still reaches the agent). A steer is never
+recorded — a steer with a queued follow-up's words must not release its claim.
+`tests/session-concurrency.test.ts` and the handoff case of
+`tests/side-chat-store.test.ts` hold all of it.
+
 **A draft belongs to its conversation, and only to it.** The composer's text and
 attachments are saved per conversation key, so switching away and back brings
 them back — text, file chips and pictures alike; `tests/ui-regressions.mjs` types

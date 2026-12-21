@@ -639,7 +639,12 @@ function restoreCancelledPrompts(
   submission: ComposerSubmission | undefined
 ): void {
   const steering = [...(removed?.steering ?? [])]
-  const followUp = [...(removed?.followUp ?? [])]
+  // Only the reader's own waiting prompts come back: the same queue can hold
+  // messages an extension injected (a delegate report written with
+  // `sendUserMessage`), and those are not the reader's words to re-edit.
+  const followUp = pickClientFollowUps(key, removed?.followUp ?? [], (prompt) =>
+    typeof prompt === 'string' ? prompt : prompt.text
+  )
   if (submission && state.drafts[threadKey(key)] === submission.draft) {
     // One cancelled prompt already survives in the editor until acceptance.
     const text = normalizeAppCommandInput(submission.text.trim())
@@ -1926,6 +1931,245 @@ function takeQueuedPrompts(sessionKey: string): UserItem[] {
 }
 
 /**
+ * Follow-ups this client handed to Pi that are waiting in its queue.
+ *
+ * `queue_update` carries bare strings, so a message another writer puts in the
+ * same queue — an extension calling `pi.sendUserMessage(…, { deliverAs:
+ * 'followUp' })` to report a delegate, say — is indistinguishable from the
+ * reader's own follow-up there. The queue card is the reader's parking place:
+ * only what this client queued is listed on it, and only that goes back in the
+ * editor when the queue is recalled. Injected notices stay in Pi's queue (a
+ * clear empties the whole queue — Pi has no selective form); they are the
+ * agent's context, not the reader's words.
+ *
+ * The count is per text, because Pi's queue can hold the same message twice
+ * and its own delivery matches entries by text too.
+ */
+const clientQueuedFollowUps = new Map<string, Map<string, number>>()
+
+/**
+ * Slash commands this client sent that may reach Pi's queue as other text.
+ *
+ * Pi expands `/skill:<name> <args>` into the skill's `<skill …>` block before
+ * queueing it, so the queue holds a string the reader never typed. The send is
+ * kept until a `queue_update` accounts for it (queued verbatim, or claimed by
+ * its expansion shape) or the prompt response says it was not queued at all.
+ */
+const pendingSlashFollowUps = new Map<string, string[]>()
+
+const SKILL_COMMAND = /^\/skill:(\S+)(?:\s+([\s\S]*))?$/
+
+/**
+ * Pi's follow-up queue as the last `queue_update` reported it.
+ *
+ * A claim is released when an entry this side saw in Pi's queue is no longer
+ * there: Pi delivered it (or the process dropped it). Text this side claimed
+ * but never saw reported — a prompt still waiting at the folder gate — is
+ * never released by absence alone, because it has not reached Pi yet.
+ */
+const rawFollowUpSeen = new Map<string, Map<string, number>>()
+
+function releaseDeliveredFollowUps(sessionKey: string, queued: readonly string[]): void {
+  const key = threadKey(sessionKey)
+  const next = new Map<string, number>()
+  for (const text of queued) next.set(text, (next.get(text) ?? 0) + 1)
+  const previous = rawFollowUpSeen.get(key)
+  if (next.size === 0) rawFollowUpSeen.delete(key)
+  else rawFollowUpSeen.set(key, next)
+  const counts = clientQueuedFollowUps.get(key)
+  if (!previous || !counts) return
+  let changed = false
+  for (const [text, before] of previous) {
+    const gone = before - (next.get(text) ?? 0)
+    if (gone <= 0) continue
+    const claimed = counts.get(text) ?? 0
+    if (claimed <= 0) continue
+    const released = Math.min(claimed, gone)
+    if (released >= claimed) counts.delete(text)
+    else counts.set(text, claimed - released)
+    changed = true
+  }
+  if (counts.size === 0) clientQueuedFollowUps.delete(key)
+  if (changed) saveClientFollowUps()
+}
+
+/** Pi's `_expandSkillCommand` shape: the skill's block, then the typed args. */
+function matchesSkillExpansion(sent: string, queued: string): boolean {
+  const match = SKILL_COMMAND.exec(sent.trim())
+  if (!match) return false
+  if (!queued.startsWith(`<skill name="${match[1]}"`)) return false
+  const args = (match[2] ?? '').trim()
+  return args ? queued.trimEnd().endsWith(args) : true
+}
+
+/**
+ * Move a slash send's claim to the text Pi actually queued.
+ *
+ * Only Pi's own deterministic expansion is claimed: an entry that starts with
+ * the skill's own `<skill name="…">` block and ends with the typed arguments.
+ * Anything else stays unmatched (a prompt template's expansion has no shape
+ * this side can recognise), which hides the entry rather than ever claiming
+ * a message another writer injected.
+ */
+function claimExpandedFollowUps(sessionKey: string, queued: readonly string[]): void {
+  const key = threadKey(sessionKey)
+  const pending = pendingSlashFollowUps.get(key)
+  if (!pending || pending.length === 0) return
+  const counts = clientQueuedFollowUps.get(key)
+  let changed = false
+  const remaining = [...pending]
+  for (const sent of pending) {
+    if (queued.includes(sent)) {
+      remaining.splice(remaining.indexOf(sent), 1)
+      continue
+    }
+    const expanded = queued.find((text) => matchesSkillExpansion(sent, text))
+    const claimed = counts?.get(sent) ?? 0
+    if (!expanded || claimed <= 0) continue
+    if (claimed <= 1) counts!.delete(sent)
+    else counts!.set(sent, claimed - 1)
+    counts!.set(expanded, (counts!.get(expanded) ?? 0) + 1)
+    remaining.splice(remaining.indexOf(sent), 1)
+    changed = true
+  }
+  if (remaining.length > 0) pendingSlashFollowUps.set(key, remaining)
+  else pendingSlashFollowUps.delete(key)
+  if (changed) saveClientFollowUps()
+}
+
+
+/**
+ * The registry survives a reload of this same window, because Pi (and the
+ * queue it is holding) does too: a renderer crash is recovered by reloading
+ * the window while the main process keeps the run going. `sessionStorage` is
+ * the one store that survives that reload and dies with the window; a store
+ * that refuses the record costs ownership only across the reload.
+ */
+const CLIENT_FOLLOW_UPS_KEY = 'pi-desktop.client-queued-follow-ups.v1'
+let clientFollowUpsLoaded = false
+
+function followUpsStorage(): Storage | undefined {
+  try {
+    return typeof window === 'undefined' ? undefined : window.sessionStorage
+  } catch {
+    return undefined
+  }
+}
+
+function loadClientFollowUps(): void {
+  if (clientFollowUpsLoaded) return
+  clientFollowUpsLoaded = true
+  try {
+    const raw = followUpsStorage()?.getItem(CLIENT_FOLLOW_UPS_KEY)
+    if (!raw) return
+    const stored = JSON.parse(raw) as Record<string, Record<string, unknown>>
+    for (const [key, counts] of Object.entries(stored)) {
+      if (!counts || typeof counts !== 'object') continue
+      const entries = new Map<string, number>()
+      for (const [text, count] of Object.entries(counts)) {
+        if (typeof count === 'number' && Number.isFinite(count) && count > 0) entries.set(text, count)
+      }
+      if (entries.size > 0) clientQueuedFollowUps.set(key, entries)
+    }
+  } catch {
+    // An unreadable record is no record: ownership then rests on this renderer.
+  }
+}
+
+function saveClientFollowUps(): void {
+  const storage = followUpsStorage()
+  if (!storage) return
+  try {
+    if (clientQueuedFollowUps.size === 0) {
+      storage.removeItem(CLIENT_FOLLOW_UPS_KEY)
+      return
+    }
+    const stored: Record<string, Record<string, number>> = {}
+    for (const [key, counts] of clientQueuedFollowUps) stored[key] = Object.fromEntries(counts)
+    const payload = JSON.stringify(stored)
+    // sessionStorage is small; a record this large is dropped rather than
+    // failing every later write. Losing it costs ownership across a reload.
+    if (payload.length > 262_144) storage.removeItem(CLIENT_FOLLOW_UPS_KEY)
+    else storage.setItem(CLIENT_FOLLOW_UPS_KEY, payload)
+  } catch {
+    // A full or unavailable store costs ownership across a reload, nothing else.
+  }
+}
+
+/** Tests only: forget this renderer's copy the way a reload does, storage intact. */
+export function resetClientFollowUpsForTests(): void {
+  clientQueuedFollowUps.clear()
+  clientFollowUpsLoaded = false
+}
+
+function rememberClientFollowUp(sessionKey: string, text: string): void {
+  loadClientFollowUps()
+  const key = threadKey(sessionKey)
+  const counts = clientQueuedFollowUps.get(key) ?? new Map<string, number>()
+  counts.set(text, (counts.get(text) ?? 0) + 1)
+  clientQueuedFollowUps.set(key, counts)
+  if (text.trim().startsWith('/')) {
+    const pending = pendingSlashFollowUps.get(key)
+    if (pending) pending.push(text)
+    else pendingSlashFollowUps.set(key, [text])
+  }
+  // A claim outlives delivery until a clear, stop or crash settles the whole
+  // queue, so bound the oldest ones; a queue never holds this many at once.
+  while (counts.size > 256) {
+    const oldest = counts.keys().next().value
+    if (oldest === undefined) break
+    counts.delete(oldest)
+  }
+  saveClientFollowUps()
+}
+
+function forgetClientFollowUp(sessionKey: string, text: string): void {
+  loadClientFollowUps()
+  const key = threadKey(sessionKey)
+  const pending = pendingSlashFollowUps.get(key)
+  if (pending) {
+    const index = pending.indexOf(text)
+    if (index >= 0) {
+      pending.splice(index, 1)
+      if (pending.length === 0) pendingSlashFollowUps.delete(key)
+    }
+  }
+  const counts = clientQueuedFollowUps.get(key)
+  if (!counts) return
+  const count = counts.get(text) ?? 0
+  if (count <= 1) counts.delete(text)
+  else counts.set(text, count - 1)
+  if (counts.size === 0) clientQueuedFollowUps.delete(key)
+  saveClientFollowUps()
+}
+
+function clearClientFollowUps(sessionKey: string): void {
+  loadClientFollowUps()
+  const key = threadKey(sessionKey)
+  clientQueuedFollowUps.delete(key)
+  pendingSlashFollowUps.delete(key)
+  rawFollowUpSeen.delete(key)
+  saveClientFollowUps()
+}
+
+/** Keep only the entries this client queued; each registry entry answers for one. */
+function pickClientFollowUps<T>(sessionKey: string, entries: readonly T[], textOfEntry: (entry: T) => string): T[] {
+  loadClientFollowUps()
+  const counts = clientQueuedFollowUps.get(threadKey(sessionKey))
+  if (!counts || counts.size === 0) return []
+  const remaining = new Map(counts)
+  const kept: T[] = []
+  for (const entry of entries) {
+    const text = textOfEntry(entry)
+    const count = remaining.get(text) ?? 0
+    if (count <= 0) continue
+    remaining.set(text, count - 1)
+    kept.push(entry)
+  }
+  return kept
+}
+
+/**
  * Drop the interjection bubbles a process died holding.
  *
  * A steering message stands in the turn as soon as Pi queues it, and Pi echoes
@@ -1945,10 +2189,33 @@ function dropUndeliveredSteers(items: ThreadItem[]): ThreadItem[] {
 
 function migrateQueuedPrompts(from: string, to: string): void {
   const list = queuedPromptDrafts.get(from)
-  if (!list) return
-  queuedPromptDrafts.delete(from)
-  const existing = queuedPromptDrafts.get(to)
-  queuedPromptDrafts.set(to, existing ? [...existing, ...list] : list)
+  if (list) {
+    queuedPromptDrafts.delete(from)
+    const existing = queuedPromptDrafts.get(to)
+    queuedPromptDrafts.set(to, existing ? [...existing, ...list] : list)
+  }
+  // A follow-up waiting in Pi's queue for a draft is the same message after
+  // the draft becomes a file, so its record moves with the conversation.
+  loadClientFollowUps()
+  const counts = clientQueuedFollowUps.get(from)
+  if (counts) {
+    clientQueuedFollowUps.delete(from)
+    const existing = clientQueuedFollowUps.get(to)
+    if (existing) for (const [text, count] of counts) existing.set(text, (existing.get(text) ?? 0) + count)
+    else clientQueuedFollowUps.set(to, counts)
+    saveClientFollowUps()
+  }
+  const pending = pendingSlashFollowUps.get(from)
+  if (pending) {
+    pendingSlashFollowUps.delete(from)
+    const existing = pendingSlashFollowUps.get(to)
+    pendingSlashFollowUps.set(to, existing ? [...existing, ...pending] : pending)
+  }
+  const seen = rawFollowUpSeen.get(from)
+  if (seen) {
+    rawFollowUpSeen.delete(from)
+    if (!rawFollowUpSeen.has(to)) rawFollowUpSeen.set(to, seen)
+  }
 }
 
 function hasThreadWork(thread: SessionThread): boolean {
@@ -4322,6 +4589,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       delete threads[file]
       delete threads[canonicalFile]
       if (boundSideKey) delete threads[boundSideKey]
+      clearClientFollowUps(file)
+      clearClientFollowUps(canonicalFile)
+      if (boundSideKey) clearClientFollowUps(boundSideKey)
       let drafts = dropPromotedDraft(currentState, file, { ...currentState.drafts })
       if (canonicalFile !== file) drafts = dropPromotedDraft(currentState, canonicalFile, drafts)
       delete drafts[file]
@@ -4917,6 +5187,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
 
     if (prevKey && prevKey !== nextKey) {
       delete threads[prevKey]
+      clearClientFollowUps(prevKey)
       if (prevKey in drafts) {
         delete drafts[prevKey]
         removedDraft = true
@@ -5331,6 +5602,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           imageQuality: image.quality
         })
       }
+      if (payload.streamingBehavior === 'followUp') rememberClientFollowUp(liveSideKey, String(payload.message))
       const result = await tracedRpc<{ disposition?: string; cancelled?: boolean }>(
         liveSideKey,
         'prompt',
@@ -5348,6 +5620,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       })
       if (result?.disposition === 'handled') {
         forgetQueuedPrompt(liveSideKey, pendingPrompt.id)
+        if (payload.streamingBehavior === 'followUp') forgetClientFollowUp(liveSideKey, String(payload.message))
         const isModeCommand = /^\/(?:plan|goal|swarm|plugin)(?:\s|$)/.test(trimmed)
         update((state) => {
           const shouldSettle =
@@ -5368,6 +5641,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         })
       } else if (result?.disposition === 'started') {
         forgetQueuedPrompt(liveSideKey, pendingPrompt.id)
+        if (payload.streamingBehavior === 'followUp') forgetClientFollowUp(liveSideKey, String(payload.message))
         const startedAt = Date.now()
         const startedMonotonicAt = monotonicNow()
         update((state) => ({
@@ -5386,6 +5660,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         forgetQueuedPrompt(liveSideKey, pendingPrompt.id)
       } else {
         forgetQueuedPrompt(liveSideKey, pendingPrompt.id)
+        if (payload.streamingBehavior === 'followUp') forgetClientFollowUp(liveSideKey, String(payload.message))
         update((state) => {
           const shouldSettle = canSettlePreRun(state.run)
           return {
@@ -5425,6 +5700,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     } catch (error) {
       clearStagedSideTurnRefs(liveSideKey)
       forgetQueuedPrompt(liveSideKey, pendingPrompt.id)
+      if (payload.streamingBehavior === 'followUp') forgetClientFollowUp(liveSideKey, String(payload.message))
       update((state) => {
         const shouldSettle =
           state.run.phase === 'queued' || (state.run.phase === 'aborting' && !state.run.runId)
@@ -5473,12 +5749,19 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     if (run.phase === 'aborting' || (!isStreaming && run.settled)) return 'noop'
 
     // A normal prompt with streamingBehavior can start a run if Pi is idle.
+    // This is a second door into Pi's follow-up queue, so the prompt it queues
+    // is owned by this client exactly like a composer follow-up.
     try {
+      rememberClientFollowUp(mainKey, cleaned)
       const result = await tracedRpc<{ disposition?: string }>(
         mainKey, 'follow_up', { message: cleaned }, undefined, 'side-handoff'
       )
-      if (result?.disposition !== 'queued') return 'noop'
+      if (result?.disposition !== 'queued') {
+        forgetClientFollowUp(mainKey, cleaned)
+        return 'noop'
+      }
     } catch (error) {
+      forgetClientFollowUp(mainKey, cleaned)
       bindSet(set, get, mainKey)({ error: messageOf(error) })
       return 'noop'
     }
@@ -5719,6 +6002,12 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           imageQuality: image.quality
         })
       }
+      // Pi holds a follow-up in its queue as the text it was given (and its
+      // own delivery matches queued entries by that text), so the sent text
+      // is what tells this message apart from one an extension injected into
+      // the same queue. Recorded before the request: a prompt can wait at the
+      // folder gate and be cleared by a recall before Pi ever answers.
+      if (payload.streamingBehavior === 'followUp') rememberClientFollowUp(key, String(payload.message))
       // An extension command can block on a dialog, and Pi only answers the
       // prompt once the command is done. The deadline has to outlast that.
       const result = await tracedRpc<{ disposition?: string; cancelled?: boolean }>(
@@ -5745,6 +6034,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       })
       if (result?.disposition === 'handled') {
         forgetQueuedPrompt(key, pendingPrompt.id)
+        if (payload.streamingBehavior === 'followUp') forgetClientFollowUp(key, String(payload.message))
         const isModeCommand = /^\/(?:plan|goal|swarm|plugin)(?:\s|$)/.test(trimmed)
         update((state) => {
           const shouldSettle =
@@ -5771,6 +6061,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         // truth, and it keeps the row from reading "Queued" for a run that is
         // already on its way.
         forgetQueuedPrompt(key, pendingPrompt.id)
+        if (payload.streamingBehavior === 'followUp') forgetClientFollowUp(key, String(payload.message))
         const startedAt = Date.now()
         const startedMonotonicAt = monotonicNow()
         update((state) => ({
@@ -5810,6 +6101,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         // optimistic phase must not be left standing. Nothing will echo the
         // prompt back, so its waiting bubble goes too.
         forgetQueuedPrompt(key, pendingPrompt.id)
+        if (payload.streamingBehavior === 'followUp') forgetClientFollowUp(key, String(payload.message))
         update((state) => {
           const shouldSettle = canSettlePreRun(state.run)
           return {
@@ -5825,6 +6117,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     } catch (error) {
       // An unconfirmed prompt must not leave its optimistic queue state open.
       forgetQueuedPrompt(key, pendingPrompt.id)
+      if (payload.streamingBehavior === 'followUp') forgetClientFollowUp(key, String(payload.message))
       update((state) => {
         const shouldSettle =
           state.run.phase === 'queued' || (state.run.phase === 'aborting' && !state.run.runId)
@@ -6069,6 +6362,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           await window.pi.runtime.stop(threadKey(key))
         }
         queuedPromptDrafts.delete(threadKey(key))
+        // The process is gone, and its queue with it.
+        clearClientFollowUps(key)
         update((state) => ({
           cwdWait: undefined,
           isStreaming: false,
@@ -6106,6 +6401,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         }))
         restoreCancelledPrompts(get(), key, undefined, submission)
       }
+      // A refused clear may have left the reader's prompts in Pi's queue;
+      // otherwise the queue is empty and the record of what this client put
+      // there has nothing left to describe.
+      if (removed && removed.queueError === undefined) clearClientFollowUps(key)
       if ((inlineBashCounts.get(threadKey(key)) ?? 0) > 0 && !ownGet().run.runId) {
         void tracedRpc(threadKey(key), 'abort_bash', undefined, undefined, 'user-stop').catch(() => {})
       }
@@ -6206,6 +6505,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       if (restoreToEditor) {
         restoreCancelledPrompts(get(), key, removed, submission)
       }
+      // Pi's queue is empty now, so nothing this client queued is waiting.
+      // A refused clear keeps the entries: the prompts may still be there.
+      if (removed?.queueError === undefined) clearClientFollowUps(key)
     } catch (error) {
       update({ error: messageOf(error) })
     }
@@ -10257,7 +10559,11 @@ function handleEvent(
       // A crashed run has no live process to read state from, and the reason
       // it stopped is the only thing the reader can still act on.
       if (crashed) {
+        // The process died with its queue: nothing it held will be delivered,
+        // so neither the card nor a later recall may keep counting on it.
+        if (settledKey) clearClientFollowUps(settledKey)
         set((current) => ({
+          queue: { steering: [], followUp: [] },
           items: applyEvent(current.items, {
             type: 'client_notice',
             level: 'error',
@@ -10380,10 +10686,25 @@ function handleEvent(
       break
     }
     case 'queue_update': {
+      const followUp = Array.isArray(event.followUp) ? (event.followUp as string[]) : []
+      const queueKey = owner ? threadKey(owner) : viewKeyOf(get())
+      // An entry this side saw in Pi's queue and no longer sees was delivered;
+      // its claim ends there, so the same words arriving from another writer
+      // later are not mistaken for the reader's waiting prompt.
+      releaseDeliveredFollowUps(queueKey, followUp)
+      // A slash command reaches the queue as Pi expanded it, not as typed;
+      // its claim follows the text Pi actually holds.
+      claimExpandedFollowUps(queueKey, followUp)
+      // Pi's queue also holds messages other writers inject into it with
+      // `pi.sendUserMessage(…, { deliverAs: 'followUp' })` — an extension's
+      // delegate report, for example. The card above the composer is the
+      // reader's own parking place, so only what this client queued is listed;
+      // the rest stays in Pi's queue untouched for the agent to read.
+      const owned = pickClientFollowUps(queueKey, followUp, (text) => text)
       set({
         queue: {
           steering: Array.isArray(event.steering) ? (event.steering as string[]) : [],
-          followUp: Array.isArray(event.followUp) ? (event.followUp as string[]) : []
+          followUp: owned
         }
       })
       break

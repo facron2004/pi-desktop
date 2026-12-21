@@ -800,6 +800,13 @@ test('handoffSideToMain strictly never steers Main (draft insert = 0 RPCs, queue
     command: 'follow_up', key: mainKey, payload: { message: 'Follow up with regression tests' }
   }])
   assert.deepEqual(ensureCalls, [])
+  // The handoff goes through Pi's follow-up queue like a composer follow-up,
+  // so it is the reader's own entry on the queue card (and in a recall).
+  emit({ ownerId: mainKey, event: { type: 'queue_update', steering: [], followUp: [
+    'Follow up with regression tests',
+    '[acp_delegate] 1 delegates finished (0 completed, 1 FAILED).'
+  ] } })
+  assert.deepEqual(useAppStore.getState().threads[mainKey].queue.followUp, ['Follow up with regression tests'])
 
   // 5. Main settled before the supervisor could forward the follow-up.
   useAppStore.setState({ toast: undefined })
@@ -810,6 +817,10 @@ test('handoffSideToMain strictly never steers Main (draft insert = 0 RPCs, queue
     mode: 'queue-followup'
   }), 'noop')
   assert.equal(useAppStore.getState().toast, undefined)
+  // A handoff Pi did not queue is not the reader's waiting message, even if
+  // the same words reach the queue from another writer afterwards.
+  emit({ ownerId: mainKey, event: { type: 'queue_update', steering: [], followUp: ['Main just finished'] } })
+  assert.deepEqual(useAppStore.getState().threads[mainKey].queue.followUp, [])
 })
 
 test('a stale side chat card cannot insert or queue a prompt in the currently viewed conversation', async () => {
