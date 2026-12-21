@@ -78,6 +78,7 @@ import {
   patchTool,
   stageSideTurnRefs,
   textOf,
+  transcriptOf,
   type ThreadItem,
   type ToolItem,
   type UserItem,
@@ -105,7 +106,7 @@ import { sessionMarkdown } from '../lib/session-markdown'
 import { accentInk, contrastRatio } from '../lib/accent-ink'
 import { trayConversations } from '../lib/tray-conversations'
 import { translate } from '../lib/i18n'
-import { errorText } from '../lib/ipc-error'
+import { errorText, errorTextOr } from '../lib/ipc-error'
 import { collectProjects, type Project } from '../lib/projects'
 import { APP_COMMANDS, normalizeAppCommandInput } from '../lib/app-commands'
 import { COMPACTION_EXTENSION_MANAGED_MESSAGE, compactionOwnedByExtension, describeCompactionFailure } from '../lib/compaction-error'
@@ -1243,6 +1244,13 @@ export interface AppStore {
    * process: the transcript the reader sees is the document.
    */
   exportSessionMarkdown: () => Promise<void>
+  /**
+   * Copy a conversation's text from the thread on screen or, when it is cold,
+   * from its own session file. The whole transcript or just the last answer.
+   */
+  copySession: (file: string, kind: 'conversation' | 'answer') => Promise<void>
+  /** Put the unread dot back on a conversation without running it. */
+  markSessionUnread: (file: string) => void
   deleteSession: (file: string) => Promise<void>
   /** Hide a conversation from the sidebar. Its file stays on disk, and Settings lists it. */
   archiveSession: (file: string) => Promise<void>
@@ -4516,6 +4524,49 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       if (get().toast?.text === 'Exporting…') get().clearToast()
       bindSet(set, get, owner)({ error: messageOf(error) })
     }
+  },
+
+  async copySession(file, kind) {
+    const key = threadKey(file)
+    if (!key || key.startsWith('draft:')) return
+    let items = get().threads[key]?.items ?? []
+    if (items.length === 0) {
+      try {
+        // A cold sidebar row has no thread yet. `branch` scope reads its own
+        // copy without cancelling whatever the view is hydrating.
+        const read = await window.pi.sessions.hydrate(file, 'branch')
+        items = itemsFromMessages(read.messages)
+      } catch (error) {
+        get().showToast(errorTextOr(error, 'Could not read the conversation'), 'error')
+        return
+      }
+    }
+    const text = kind === 'conversation' ? transcriptOf(items) : lastAssistantText(items)
+    if (!text.trim()) {
+      get().showToast(
+        kind === 'conversation' ? 'There is nothing to copy yet' : 'There is no answer to copy yet',
+        'warning'
+      )
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      get().showToast(kind === 'conversation' ? 'The conversation was copied' : 'The last answer was copied')
+    } catch {
+      get().showToast('The clipboard is not available', 'error')
+    }
+  },
+
+  markSessionUnread(file) {
+    const key = threadKey(file)
+    if (!key || key.startsWith('draft:') || isSideKeyInState(key, get())) return
+    const thread = get().threads[key]
+    if (thread && thread.notice !== 'unread') {
+      set((state) => ({
+        threads: { ...state.threads, [key]: { ...thread, notice: 'unread' } }
+      }))
+    }
+    get().rememberSessionNotice(file, 'unread')
   },
 
   async exportSessionMarkdown() {

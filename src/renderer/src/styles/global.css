@@ -1088,7 +1088,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .popover.session-actions-menu {
   min-width: 0;
   width: max-content;
-  max-width: 240px;
+  max-width: 280px;
   background: var(--surface-overlay);
   padding: var(--sp-1);
 }
@@ -1110,17 +1110,73 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 /* A project or conversation action menu is a short list of verbs hanging beside
-   the row it acts on, so it runs at the view menu's density instead of the
-   generic popover's 32px row: seven actions at 32px covered 255px of the
-   sidebar they were opened over. The rows stay one Tab stop each, the labels
-   only step down to the tool-row size, and the group rules come a hair closer
-   so the three groups still read as groups. */
-.popover.project-actions-menu .popover__item,
-.popover.session-actions-menu .popover__item {
+   the row it acts on. The project menu keeps the view menu's 26px density; the
+   conversation menu takes 30px, because its rows carry a shortcut letter or a
+   submenu chevron at the right edge, and its submenus open indented in place
+   rather than as a second portal. */
+.popover.project-actions-menu .popover__item {
   min-height: 26px;
   padding: 0 var(--sp-2);
   font-size: var(--text-xs);
   line-height: var(--leading-small);
+}
+
+/* The conversation menu reads as a list of verbs with a shortcut letter at
+   the right edge, so it takes the tool rows' 30px line instead of the project
+   menu's 26px density. */
+.popover.session-actions-menu .popover__item {
+  min-height: 30px;
+  padding: 0 var(--sp-2);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.popover.session-actions-menu .popover__item svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* The row's name takes the room the hint or chevron does not. */
+.popover__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.popover__hint {
+  margin-left: auto;
+  padding-left: var(--sp-3);
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.popover__chevron {
+  margin-left: auto;
+  opacity: 0.55;
+}
+
+/* A submenu opens in place, indented under the row that owns it: the menu is
+   one portal and one Tab order, and an indented list cannot be clipped by a
+   menu that opened near the window's edge. */
+.menu-sub {
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-sub__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 1px 0 3px calc(var(--sp-4) + var(--sp-1));
+  padding-left: var(--sp-2);
+  border-left: 1px solid var(--border-soft);
+}
+
+.menu-sub__panel .popover__item {
+  min-height: 28px;
+  font-size: var(--text-small);
 }
 
 .popover.project-actions-menu .popover__divider,

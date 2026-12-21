@@ -666,16 +666,19 @@ test('an inline link is sentence ink with a dotted underline, not an icon', () =
   assert.doesNotMatch(markdown, /Globe|md-link__icon/)
 })
 
-test('the project and conversation action menus run at the compact menu density', () => {
+test('the project and conversation action menus run at their own densities', () => {
   const globalCss = read('src/renderer/src/styles/global.css')
-  // These two menus hang beside the row they act on; at the generic popover's
-  // 32px row the seven project actions covered 255px of the sidebar. The
-  // compact row is the view menu's density, not a second scale: 26px, a 13px
-  // label and 2px above and below each group rule.
-  const items = extractBlock(globalCss, '.popover.project-actions-menu .popover__item,')
-  assert.match(items, /min-height:\s*26px;/)
-  assert.match(items, /padding:\s*0 var\(--sp-2\);/)
-  assert.match(items, /font-size:\s*var\(--text-xs\);/)
+  // The project menu hangs beside its row and keeps the view menu's 26px
+  // density: seven actions at the generic 32px row covered 255px of the
+  // sidebar. The conversation menu takes 30px because each row also carries a
+  // shortcut letter or a submenu chevron at its right edge.
+  const project = extractBlock(globalCss, '.popover.project-actions-menu .popover__item {')
+  assert.match(project, /min-height:\s*26px;/)
+  assert.match(project, /padding:\s*0 var\(--sp-2\);/)
+  assert.match(project, /font-size:\s*var\(--text-xs\);/)
+  const session = extractBlock(globalCss, '.popover.session-actions-menu .popover__item {')
+  assert.match(session, /min-height:\s*30px;/)
+  assert.match(session, /font-size:\s*var\(--text-small\);/)
   const dividers = extractBlock(globalCss, '.popover.project-actions-menu .popover__divider,')
   assert.match(dividers, /margin:\s*2px 0;/)
   // The generic row is untouched: one menu may not resize every popover. The

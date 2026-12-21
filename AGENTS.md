@@ -1305,15 +1305,27 @@ entry ID is resolved from the saved branch by timestamp and text, the same rule
 the in-place editor uses). A settled answer's response row carries a fork beside
 its copy: it branches *after* that answer by forking before the next turn's
 prompt, with the box left empty; on the last turn, where there is no next
-prompt, it clones the conversation instead. The sidebar row's more-actions menu
-offers two conversation-level doors — fork the conversation at its latest state
-(a clone of the whole transcript; nothing is sent back) and duplicate — and both
-wait for that conversation's run because either replaces its session. A
-right-click anywhere on the row opens that same menu by pressing its own
-trigger; the rename field and a row with no menu keep the platform's context
-menu. The side chat renders the same transcript but has no fork action:
-`forkFrom` belongs to the Main view. `/fork` opens the session tree's prompt
-picker and `/clone` duplicates, the names Pi's interactive mode uses.
+prompt, it clones the conversation instead. The sidebar row's menu is one list,
+opened by its ellipsis or by a right-click anywhere on the row: **pin**,
+**rename**, **copy**, **mark as unread**, **branch**, **archive** and
+**delete** (the screenshot-driven order), with `P`, `R` and `A` shown at the
+right edge and acting as accelerators while the menu owns the keyboard. Copy
+and Branch are submenus that open indented in place — the menu is one portal
+and one Tab order, so a menu opened near the window's edge cannot clip its own
+children. **Copy conversation** and **Copy the last answer** work on a cold row
+too: `copySession` hydrates the conversation from its own file through
+`sessions.hydrate(file, 'branch')` when the thread is not loaded, then copies
+`transcriptOf` / `lastAssistantText`; the branch scope keeps the read from
+cancelling whatever the view is hydrating. **Mark as unread** puts back the one
+mark a background settle leaves (`thread.notice` and the persisted
+`sessionNotices`) without running the conversation. **Branch** holds the two
+conversation-level doors — fork at its latest state (a clone of the whole
+transcript; nothing is sent back) and duplicate — and both wait for that
+conversation's run because either replaces its session. The rename field and a
+row with no menu keep the platform's context menu. The side chat renders the
+same transcript but has no fork action: `forkFrom` belongs to the Main view.
+`/fork` opens the session tree's prompt picker and `/clone` duplicates, the
+names Pi's interactive mode uses.
 
 **Editing a user message is not a fork.** The pencil opens the prompt's in-place
 editor; Send makes the client send the bundled `desktop-rewind` extension

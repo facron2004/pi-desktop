@@ -9,6 +9,7 @@ import {
   ChevronRight,
   CircleAlert,
   Clock,
+  Copy,
   CopyPlus,
   Download,
   Ellipsis,
@@ -17,6 +18,8 @@ import {
   FolderOpen,
   GitFork,
   Loader2,
+  Mail,
+  MessageSquare,
   Pencil,
   Pin,
   Plus,
@@ -327,6 +330,8 @@ export const Sidebar = memo(function Sidebar({
   const sidebarSortBy = useAppStore((state) => state.settings.sidebarSortBy ?? 'manual')
   const sidebarArchiveFilter = useAppStore((state) => state.settings.sidebarArchiveFilter ?? 'hidden')
   const pinnedSessionsSetting = useAppStore((state) => state.settings.pinnedSessions)
+  const copySession = useAppStore((state) => state.copySession)
+  const markSessionUnread = useAppStore((state) => state.markSessionUnread)
   const language = useAppStore((state) => state.settings.language ?? 'en')
   const progressAnimation = useAppStore((state) => state.settings.progressAnimation)
   // Both readings live in the shared module, so a folded-away sidebar, a
@@ -1400,6 +1405,19 @@ export const Sidebar = memo(function Sidebar({
     void duplicateSessionFrom(session)
   }, [duplicateSessionFrom])
 
+  const handleCopySession = useCallback((file: string, kind: 'conversation' | 'answer') => {
+    void copySession(file, kind)
+  }, [copySession])
+
+  const handleMarkUnread = useCallback((file: string) => {
+    markSessionUnread(file)
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLButtonElement>(
+        `.session-item[data-session-file="${CSS.escape(file)}"] .session-item__main`
+      )?.focus()
+    })
+  }, [markSessionUnread])
+
   const handleTogglePinSession = useCallback((file: string) => {
     void togglePin(file).then(() => {
       requestAnimationFrame(() => {
@@ -1446,6 +1464,8 @@ export const Sidebar = memo(function Sidebar({
         onTogglePin={handleTogglePinSession}
         onForkSession={handleForkSession}
         onDuplicateSession={handleDuplicateSession}
+        onCopySession={handleCopySession}
+        onMarkUnread={handleMarkUnread}
       />
     ))
 
@@ -2942,6 +2962,10 @@ interface SessionRowProps {
   onForkSession: (session: ConversationRow) => void
   /** Copy this conversation into a new one. */
   onDuplicateSession: (session: ConversationRow) => void
+  /** Copy the conversation's text, from the live thread or its own file. */
+  onCopySession: (file: string, kind: 'conversation' | 'answer') => void
+  /** Put the unread dot back without running the conversation. */
+  onMarkUnread: (file: string) => void
 }
 
 /** What a conversation row's hover card holds: the metadata rows, and its PR. */
@@ -2979,6 +3003,106 @@ function useCreatedPullRequest(
   )
 }
 
+/**
+ * One row of the row's menu that opens a nested list in place.
+ *
+ * The menu is a portal whose own keyboard walker only sees buttons inside its
+ * panel, so the submenu is drawn in the flow — indented under its row — rather
+ * than as a second floating panel. That keeps one Tab order, lets the arrows
+ * walk straight into the children, and keeps a menu that opened near the
+ * bottom of the window from clipping its own submenu.
+ */
+function MenuSub({
+  label,
+  icon,
+  children
+}: {
+  label: string
+  icon: ReactNode
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const closeTimer = useRef<number | null>(null)
+
+  const cancelClose = (): void => {
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+  }
+  const openNow = (): void => {
+    cancelClose()
+    setOpen(true)
+  }
+  const closeSoon = (): void => {
+    cancelClose()
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null
+      setOpen(false)
+    }, 140)
+  }
+  useEffect(() => cancelClose, [])
+
+  const focusFirst = (): void => {
+    requestAnimationFrame(() => {
+      panelRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+    })
+  }
+
+  return (
+    <div className="menu-sub" data-open={open || undefined} onMouseEnter={openNow} onMouseLeave={closeSoon}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="popover__item popover__item--sub"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        // The pointer has already opened it on the way in; a click must not
+        // close the list the reader is aiming at.
+        onClick={() => setOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowRight') {
+            event.preventDefault()
+            event.stopPropagation()
+            openNow()
+            focusFirst()
+          }
+          if (event.key === 'ArrowLeft' && open) {
+            event.preventDefault()
+            event.stopPropagation()
+            setOpen(false)
+          }
+        }}
+      >
+        {icon}
+        <span className="popover__label">{label}</span>
+        <ChevronRight size={12} className="popover__chevron" aria-hidden="true" />
+      </button>
+      {open ? (
+        <div
+          ref={panelRef}
+          className="menu-sub__panel"
+          role="menu"
+          aria-label={label}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowLeft' || event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              setOpen(false)
+              triggerRef.current?.focus()
+            }
+          }}
+        >
+          {children}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 const SessionRow = memo(function SessionRow({
   progressAnimation,
   session,
@@ -3003,7 +3127,9 @@ const SessionRow = memo(function SessionRow({
   onStop,
   onTogglePin,
   onForkSession,
-  onDuplicateSession
+  onDuplicateSession,
+  onCopySession,
+  onMarkUnread
 }: SessionRowProps) {
   const t = useT()
   const pullRequest = useCreatedPullRequest(session.file, session.cwd)
@@ -3227,7 +3353,7 @@ const SessionRow = memo(function SessionRow({
           {!deleting && (session.onDisk || running) ? (
             <Popover
               align="right"
-              width={208}
+              width={248}
               className="session-actions-menu"
               renderTrigger={({ open, toggle }) => (
                 <button
@@ -3245,7 +3371,26 @@ const SessionRow = memo(function SessionRow({
               )}
             >
               {(close) => (
-                <div role="menu" aria-label={t('More actions')}>
+                <div
+                  role="menu"
+                  aria-label={t('More actions')}
+                  onKeyDown={(event) => {
+                    // The letters shown on the rows' right edge are menu
+                    // accelerators, not app-wide chords: they act only while
+                    // this menu owns the keyboard.
+                    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                    if (!session.onDisk) return
+                    const act = (run: () => void): void => {
+                      event.preventDefault()
+                      close()
+                      run()
+                    }
+                    if (event.key === 'p' || event.key === 'P') act(() => onTogglePin(session.file))
+                    else if (event.key === 'r' || event.key === 'R') act(() => onStartRename(session))
+                    else if (event.key === 'a' || event.key === 'A') act(() => onToggleArchive(session.file, archived))
+                  }}
+                >
                   {/* Pinning, renaming and deleting all address a JSONL file.
                       A conversation Pi has not written yet has none, so its menu
                       offers only what its own process can answer. */}
@@ -3255,47 +3400,107 @@ const SessionRow = memo(function SessionRow({
                       type="button"
                       className="popover__item"
                       role="menuitem"
+                      aria-keyshortcuts="P"
                       onClick={() => {
                         close()
                         onTogglePin(session.file)
                       }}
                     >
                       <Pin size={12} />
-                      {pinned ? t('Unpin conversation') : t('Pin conversation to the top')}
+                      <span className="popover__label">{pinned ? t('Unpin from top') : t('Pin to top')}</span>
+                      <span className="popover__hint" aria-hidden="true">P</span>
+                    </button>
+                  ) : null}
+                  {session.onDisk ? (
+                    <button
+                      type="button"
+                      className="popover__item"
+                      role="menuitem"
+                      aria-keyshortcuts="R"
+                      onClick={() => {
+                        close()
+                        onStartRename(session)
+                      }}
+                    >
+                      <Pencil size={12} />
+                      <span className="popover__label">{t('Rename')}</span>
+                      <span className="popover__hint" aria-hidden="true">R</span>
+                    </button>
+                  ) : null}
+                  {session.onDisk ? (
+                    <MenuSub label={t('Copy')} icon={<Copy size={12} />}>
+                      <button
+                        type="button"
+                        className="popover__item"
+                        role="menuitem"
+                        onClick={() => {
+                          close()
+                          onCopySession(session.file, 'conversation')
+                        }}
+                      >
+                        <Copy size={12} />
+                        <span className="popover__label">{t('Copy conversation')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="popover__item"
+                        role="menuitem"
+                        onClick={() => {
+                          close()
+                          onCopySession(session.file, 'answer')
+                        }}
+                      >
+                        <MessageSquare size={12} />
+                        <span className="popover__label">{t('Copy the last answer')}</span>
+                      </button>
+                    </MenuSub>
+                  ) : null}
+                  {session.onDisk ? (
+                    <button
+                      type="button"
+                      className="popover__item"
+                      role="menuitem"
+                      onClick={() => {
+                        close()
+                        onMarkUnread(session.file)
+                      }}
+                    >
+                      <Mail size={12} />
+                      <span className="popover__label">{t('Mark as unread')}</span>
                     </button>
                   ) : null}
                   {/* Branching and copying both replace the conversation's
                       session, so they wait for its run the same way the store
                       does; the row says so by greying them out. */}
                   {session.onDisk ? (
-                    <button
-                      type="button"
-                      className="popover__item"
-                      role="menuitem"
-                      disabled={running || stopping}
-                      onClick={() => {
-                        close()
-                        onForkSession(session)
-                      }}
-                    >
-                      <GitFork size={12} />
-                      {t('Fork from the latest state')}
-                    </button>
-                  ) : null}
-                  {session.onDisk ? (
-                    <button
-                      type="button"
-                      className="popover__item"
-                      role="menuitem"
-                      disabled={running || stopping}
-                      onClick={() => {
-                        close()
-                        onDuplicateSession(session)
-                      }}
-                    >
-                      <CopyPlus size={12} />
-                      {t('Duplicate this conversation')}
-                    </button>
+                    <MenuSub label={t('Branch')} icon={<GitFork size={12} />}>
+                      <button
+                        type="button"
+                        className="popover__item"
+                        role="menuitem"
+                        disabled={running || stopping}
+                        onClick={() => {
+                          close()
+                          onForkSession(session)
+                        }}
+                      >
+                        <GitFork size={12} />
+                        <span className="popover__label">{t('Fork from the latest state')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="popover__item"
+                        role="menuitem"
+                        disabled={running || stopping}
+                        onClick={() => {
+                          close()
+                          onDuplicateSession(session)
+                        }}
+                      >
+                        <CopyPlus size={12} />
+                        <span className="popover__label">{t('Duplicate this conversation')}</span>
+                      </button>
+                    </MenuSub>
                   ) : null}
                   {running ? (
                     <button
@@ -3311,7 +3516,9 @@ const SessionRow = memo(function SessionRow({
                       }}
                     >
                       <Square size={12} />
-                      {stopping ? t('Stopping…') : t('Stop this conversation')}
+                      <span className="popover__label">
+                        {stopping ? t('Stopping…') : t('Stop this conversation')}
+                      </span>
                     </button>
                   ) : null}
                   {session.onDisk ? (
@@ -3319,27 +3526,17 @@ const SessionRow = memo(function SessionRow({
                       type="button"
                       className="popover__item"
                       role="menuitem"
-                      onClick={() => {
-                        close()
-                        onStartRename(session)
-                      }}
-                    >
-                      <Pencil size={12} />
-                      {t('Rename conversation')}
-                    </button>
-                  ) : null}
-                  {session.onDisk ? (
-                    <button
-                      type="button"
-                      className="popover__item"
-                      role="menuitem"
+                      aria-keyshortcuts="A"
                       onClick={() => {
                         close()
                         onToggleArchive(session.file, archived)
                       }}
                     >
                       {archived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
-                      {t(archived ? 'Restore' : 'Archive conversation')}
+                      <span className="popover__label">{t(archived ? 'Restore' : 'Archive')}</span>
+                      {/* The archived row toggles the other way; its word alone
+                          is the reading, and `A` still toggles it. */}
+                      {archived ? null : <span className="popover__hint" aria-hidden="true">A</span>}
                     </button>
                   ) : null}
                   {session.onDisk ? (
@@ -3353,7 +3550,7 @@ const SessionRow = memo(function SessionRow({
                       }}
                     >
                       <Trash2 size={12} />
-                      {t('Delete conversation')}
+                      <span className="popover__label">{t('Delete')}</span>
                     </button>
                   ) : null}
                 </div>
@@ -3387,7 +3584,9 @@ const SessionRowItem = memo(function SessionRowItem({
   onStop,
   onTogglePin,
   onForkSession,
-  onDuplicateSession
+  onDuplicateSession,
+  onCopySession,
+  onMarkUnread
 }: Omit<SessionRowProps, 'running' | 'stopping' | 'indicator'>) {
   const indicatorKey = useAppStore(
     useCallback(
@@ -3451,6 +3650,8 @@ const SessionRowItem = memo(function SessionRowItem({
       onTogglePin={onTogglePin}
       onForkSession={onForkSession}
       onDuplicateSession={onDuplicateSession}
+      onCopySession={onCopySession}
+      onMarkUnread={onMarkUnread}
     />
   )
 })
