@@ -1,5 +1,5 @@
 {
-  "name": "pi-xiaohongshu",
+  "name": "@facron2004/pi-xiaohongshu",
   "version": "1.0.0",
   "displayName": "小红书运营",
   "description": "小红书选题、爆款标题、笔记正文、封面文案、标签、内容日历与数据复盘，一套可直接执行的内容运营流程。",
@@ -22,6 +22,19 @@
   "author": {
     "name": "Facron"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/xiaohongshu"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "小红书运营",
     "icon": "./icon.svg",

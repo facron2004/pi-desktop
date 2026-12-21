@@ -1,5 +1,5 @@
 {
-  "name": "pi-hithink-ifind",
+  "name": "@facron2004/pi-hithink-ifind",
   "version": "1.0.0",
   "displayName": "同花顺 iFinD",
   "description": "同花顺 iFinD 金融数据套件：A 股行情、集合竞价、财报、估值、指数、基金、龙虎榜与特色数据，10 个技能一次安装。",
@@ -22,6 +22,19 @@
   "author": {
     "name": "Facron"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/hithink-ifind"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "同花顺 iFinD",
     "icon": "./icon.svg",
