@@ -297,18 +297,25 @@ What that buys, and what it costs:
   loading, Undo reads *Previewing undo…* instead of sitting on the same word,
   and confirming it reads *Applying…* until the write finishes.
 
-**What a turn produced is the card above what it changed.** A settled turn
-whose run wrote a file or generated a picture draws `TurnArtifacts` above
-`FileChangeSummary`: one row per produced file, read from the rail's own
-`deliverablesOfTurn` projection, so the two lists name and open the same files.
-The row shows the name, the folder only when another produced file shares it,
-the whole path in the tooltip, and a click that opens the file — pictures in
-Images, everything else in Files (`openProducedFile`, the rail's own door). The
-change card below keeps the diffs, line counts and Undo; the artifact card is
-how a reader opens the output, not a second diff.
-`tests/file-change-summary.test.ts`, `tests/task-panel.test.ts` and
-`tests/i18n.test.ts` hold the placement, the projection and the count's
-translation.
+**A turn's artifacts are the documents and pictures it produced, not its
+changed files.** A settled turn draws `TurnArtifacts` above `FileChangeSummary`,
+fed by `artifactsOfTurn`: a successful `write` or a generated picture whose name
+is a document or a picture (`isArtifactName` — Markdown, HTML, PDF, text, CSV,
+office documents, images), never source the run wrote and never an edited
+document (a change to an existing file is the change card's row). This is
+deliberately **not** the rail's deliverables list — that one is every file the
+conversation produced (`deliverablesOfTurn`) — and not the change card, which
+lists what the turn wrote or edited. Each artifact is a tile: a picture is
+drawn inside a bounded preview frame (`turn-artifacts__frame`, the whole image
+fitted with `object-fit: contain`, a spinner while it loads and a broken-image
+mark if it cannot); a document wears its file-type mark in the same frame; both
+carry the name under the frame and the full path in the tooltip. A press opens
+the file in the right panel (`openProducedFile`) — a picture in Images with
+that picture selected, a document in the Files viewer where Markdown is
+rendered — and the frame is a glance, not a second viewer.
+`tests/file-change-summary.test.ts` holds the filter, both tiles, the opener
+and the placement; `tests/task-panel.test.ts` holds the projection and the name
+set, and `tests/i18n.test.ts` the count's translation.
 
 **Undo is a preview of the whole turn, not a per-file checkout.** The turn card
 used to revert each file with `git checkout HEAD --`, which discarded the

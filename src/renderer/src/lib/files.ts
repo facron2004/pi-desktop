@@ -81,6 +81,27 @@ export function isImageName(name: string): boolean {
   return fileTone(name) === 'image'
 }
 
+/** Documents a run produces for a reader rather than source it edits. Prose
+ *  and pages come from their tone; these are the formats with no syntax to
+ *  read as code at all. */
+const DOCUMENT_EXTENSIONS = new Set([
+  'pdf', 'txt', 'csv', 'docx', 'xlsx', 'pptx', 'rtf', 'odt', 'ods', 'odp'
+])
+
+/**
+ * Whether a produced file is an artifact — a document or a picture the reader
+ * opens, not source the run edited. The turn's artifact card uses this to keep
+ * itself apart from the change card (which lists files) and from the rail's
+ * deliverables (which list everything the conversation produced).
+ */
+export function isArtifactName(name: string): boolean {
+  const tone = fileTone(name)
+  if (tone === 'image' || tone === 'markdown' || tone === 'html') return true
+  const lower = fileBasenameLower(name)
+  const dot = lower.lastIndexOf('.')
+  return dot !== -1 && DOCUMENT_EXTENSIONS.has(lower.slice(dot + 1))
+}
+
 /** The grammar for a file, or an empty string when there is none. */
 export function languageOf(name: string): string {
   return languageForFilePath(name)

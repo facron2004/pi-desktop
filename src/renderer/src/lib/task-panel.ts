@@ -2,6 +2,7 @@ import type { GitStatus } from '@shared/types'
 import type { ThreadItem, ToolItem } from './thread'
 import { subagentTasks } from './subagents'
 import { changedFilePaths } from './changes'
+import { isArtifactName } from './files'
 import { relativePath, resolveAgainst } from './path'
 
 const SUBAGENT_TASK_LIMIT = 8
@@ -82,6 +83,48 @@ export function deliverablesOfTurn(
       target: relative === change.path ? change.path : resolveAgainst(workspacePath, change.path)
     }
   })
+  return listDeliverables(files)
+}
+
+/**
+ * The documents and pictures a turn produced — the artifact card's list.
+ *
+ * An artifact is what a reader opens (a report, a page, a picture), not a
+ * source file the run wrote or edited: those are the change card's rows, and
+ * the rail's deliverables are the wider list of every produced file. Only a
+ * `write` and a generated picture produce one, so an edited document is a
+ * change rather than a new artifact.
+ */
+export function artifactsOfTurn(
+  items: readonly ToolItem[],
+  workspacePath?: string
+): Deliverable[] {
+  const files: DeliverableFile[] = []
+  const produced = (item: ToolItem): string[] => {
+    if (item.status !== 'ok') return []
+    if (item.toolName === 'write') {
+      const value = item.args?.path
+      return typeof value === 'string' && value ? [value] : []
+    }
+    if (item.toolName !== 'generate_image' || !item.details || typeof item.details !== 'object') {
+      return []
+    }
+    const paths = (item.details as { paths?: unknown }).paths
+    return Array.isArray(paths)
+      ? paths.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+      : []
+  }
+  for (const item of items) {
+    for (const raw of produced(item)) {
+      const name = raw.split(/[\\/]/).filter(Boolean).pop() ?? ''
+      if (!isArtifactName(name)) continue
+      const relative = relativePath(workspacePath ?? '', raw).replace(/\\/g, '/')
+      files.push({
+        path: relative,
+        target: relative === raw ? raw : resolveAgainst(workspacePath, raw)
+      })
+    }
+  }
   return listDeliverables(files)
 }
 
