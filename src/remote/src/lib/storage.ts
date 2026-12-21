@@ -8,6 +8,7 @@
  * bounded. Nothing here throws: a full or disabled localStorage must degrade
  * to "the app works but forgets", never to a blank page.
  */
+import type { RemoteActivity, RemoteSession, RemoteWorkspace } from '@shared/types'
 import type { ThreadItem } from '@renderer/lib/thread'
 import { parseRoute, type Route } from './route'
 
@@ -20,7 +21,8 @@ export const STORAGE_KEYS = {
   seen: `${PREFIX}seen.v1`,
   transcript: `${PREFIX}transcript.v1`,
   route: `${PREFIX}route.v1`,
-  installHint: `${PREFIX}install-hint.v1`
+  installHint: `${PREFIX}install-hint.v1`,
+  home: `${PREFIX}home.v1`
 } as const
 
 /** Beyond this many conversations the cached transcripts are dropped oldest-first. */
@@ -183,6 +185,32 @@ function scheduleTranscriptFlush(): void {
  * one door the cache is written through, so a burst of `cacheTranscript` calls
  * costs one parse, one serialization and one `setItem`.
  */
+/**
+ * A copy of the transcript without picture bytes.
+ *
+ * A phone's prompt can carry a screenshot, and the cached copy is what an
+ * offline launch reads; one picture would push the whole conversation over
+ * the cache's size bound, and the entire transcript would be dropped to save
+ * a thumbnail. The text is the part worth keeping, so the pictures are
+ * removed from the cache and the next snapshot fills them back in.
+ */
+function withoutPictures(items: ThreadItem[]): ThreadItem[] {
+  return items.map((item) => {
+    if (item.kind === 'user' && Array.isArray(item.images) && item.images.length > 0) {
+      return { ...item, images: [] }
+    }
+    if (item.kind === 'assistant' && Array.isArray(item.blocks) && item.blocks.some((block) => block.type === 'image')) {
+      return {
+        ...item,
+        blocks: item.blocks.map((block) =>
+          block.type === 'image' ? { ...block, data: '' } : block
+        )
+      }
+    }
+    return item
+  })
+}
+
 export function flushTranscriptCache(): void {
   if (transcriptFlushTimer !== null) {
     globalThis.clearTimeout(transcriptFlushTimer)
@@ -195,14 +223,23 @@ export function flushTranscriptCache(): void {
   let changed = false
   for (const [key, items] of waiting) {
     if (items.length === 0) continue
+    let value = items
     let serialized: string
     try {
-      serialized = JSON.stringify(items)
+      serialized = JSON.stringify(value)
     } catch {
       continue
     }
+    if (serialized.length > MAX_TRANSCRIPT_CHARS) {
+      value = withoutPictures(items)
+      try {
+        serialized = JSON.stringify(value)
+      } catch {
+        continue
+      }
+    }
     if (serialized.length > MAX_TRANSCRIPT_CHARS) continue
-    cache[key] = { key, savedAt: Date.now(), items }
+    cache[key] = { key, savedAt: Date.now(), items: value }
     changed = true
   }
   if (!changed) return
@@ -263,6 +300,97 @@ function routeToHash(route: Route): string {
     return `#/p/${encodeURIComponent(route.workspaceId)}/s/${encodeURIComponent(route.sessionId)}`
   }
   return '#/'
+}
+
+/**
+ * The home screen's last answer, so a launch without a network is not an
+ * empty app.
+ *
+ * A phone opens the installed app in a lift, a train or a dead zone; the
+ * projects, their conversations and their transcripts are already on the
+ * device, so painting "还没有项目" while the request fails reads as data loss.
+ * The cache is a bounded projection — the server's own caps, one copy of the
+ * newest rows — and every successful answer replaces it.
+ */
+export interface CachedHome {
+  savedAt: number
+  workspaces: RemoteWorkspace[]
+  sessions: Record<string, RemoteSession[]>
+  activity: RemoteActivity | null
+}
+
+const MAX_HOME_WORKSPACES = 24
+const MAX_HOME_SESSIONS = 60
+/** A whole cached library is one small record, never a second transcript store. */
+const MAX_HOME_CHARS = 500_000
+
+export function saveHome(home: {
+  workspaces: RemoteWorkspace[]
+  sessions: Record<string, RemoteSession[]>
+  activity: RemoteActivity | null
+}): void {
+  const workspaces = home.workspaces.slice(0, MAX_HOME_WORKSPACES)
+  const sessions: Record<string, RemoteSession[]> = {}
+  for (const workspace of workspaces) {
+    sessions[workspace.id] = (home.sessions[workspace.id] ?? []).slice(0, MAX_HOME_SESSIONS)
+  }
+  const value: CachedHome = {
+    savedAt: Date.now(),
+    workspaces,
+    sessions,
+    activity: home.activity
+      ? {
+          ...home.activity,
+          runs: home.activity.runs.slice(0, 20),
+          workspaces: home.activity.workspaces.slice(0, MAX_HOME_WORKSPACES)
+        }
+      : null
+  }
+  if (JSON.stringify(value).length > MAX_HOME_CHARS) {
+    // Drop the readings before the rows they describe: a list the reader can
+    // open is worth more than a running badge on a stale screen.
+    value.activity = null
+  }
+  writeJson(STORAGE_KEYS.home, value)
+}
+
+export function readCachedHome(): CachedHome | null {
+  const value = readJson<CachedHome | null>(STORAGE_KEYS.home, null)
+  if (!value || !Array.isArray(value.workspaces) || !value.sessions || typeof value.sessions !== 'object') {
+    return null
+  }
+  return value
+}
+
+/** A different desktop is a different library; unpairing forgets this one. */
+export function clearCachedHome(): void {
+  forget(STORAGE_KEYS.home)
+}
+
+/**
+ * Unpairing forgets everything this phone learned from that desktop.
+ *
+ * The token is the access; the drafts, seen marks, cached transcripts and
+ * last route are that desktop's content. Leaving them behind meant a later
+ * pairing — possibly with another machine — could restore someone else's
+ * prompts and conversation text.
+ */
+export function clearLocalData(): void {
+  pendingTranscripts.clear()
+  if (transcriptFlushTimer !== null) {
+    globalThis.clearTimeout(transcriptFlushTimer)
+    transcriptFlushTimer = null
+  }
+  for (const key of [
+    STORAGE_KEYS.token,
+    STORAGE_KEYS.drafts,
+    STORAGE_KEYS.seen,
+    STORAGE_KEYS.transcript,
+    STORAGE_KEYS.route,
+    STORAGE_KEYS.home
+  ]) {
+    forget(key)
+  }
 }
 
 export function readInstallHintDismissed(): boolean {

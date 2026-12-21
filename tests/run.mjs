@@ -173,6 +173,7 @@ const suites = [
   'mcp.test.ts',
   'mcp-status.test.ts',
   'remote-access.test.ts',
+  'remote-tunnel.test.ts',
   'remote-control.test.ts',
   'remote-session-state.test.ts',
   'remote-storage-cache.test.ts',

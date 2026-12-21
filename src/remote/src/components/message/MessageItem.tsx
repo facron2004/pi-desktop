@@ -7,13 +7,15 @@
  * behind a caret, paged by lines rather than mounted whole. Nothing here
  * invents state: `proposed` means "not run", and a finished tool stays finished.
  */
-import { memo, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
   Bot,
   Check,
   ChevronRight,
   CircleAlert,
+  Copy,
   FileText,
   FolderOpen,
   Image as ImageIcon,
@@ -28,7 +30,111 @@ import {
 import type { AssistantItem, ThreadItem, ToolItem } from '@renderer/lib/thread'
 import { formatReadLineRange, readLineRangeOf } from '@shared/read-range'
 import { Markdown } from '../../lib/markdown'
+import { copyText } from '../../lib/mobile'
 import { formatDuration, formatClock, remoteToolStatusLabel, toolLabel, toolStatusKind } from '../../lib/format'
+
+type MessageImage = { data: string; mimeType: string }
+
+/**
+ * The pictures a prompt carried, drawn as pictures.
+ *
+ * A dashed placeholder that says "1 张图片" told the reader nothing about what
+ * they sent; the thumbnail is the receipt. Tapping one opens it full-screen,
+ * because a phone's read of a screenshot is the picture itself. The overlay is
+ * portalled to `body`: a fixed layer inside the transcript's scroll container
+ * would be clipped to it.
+ */
+export function MessageImages({ images, align }: { images: readonly MessageImage[]; align?: 'start' }) {
+  const [preview, setPreview] = useState<MessageImage | null>(null)
+  useEffect(() => {
+    if (!preview) return
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setPreview(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [preview])
+  if (images.length === 0) return null
+  return (
+    <>
+      <div className="m-msg__images" data-count={images.length} data-align={align}>
+        {images.map((image, index) => (
+          <button
+            key={index}
+            type="button"
+            className="m-msg__image-button"
+            aria-label="查看图片"
+            onClick={() => setPreview(image)}
+          >
+            <img src={`data:${image.mimeType};base64,${image.data}`} alt="图片" loading="lazy" />
+          </button>
+        ))}
+      </div>
+      {preview
+        ? createPortal(
+            <div
+              className="m-lightbox"
+              role="dialog"
+              aria-modal="true"
+              aria-label="图片预览"
+              onClick={() => setPreview(null)}
+            >
+              <img src={`data:${preview.mimeType};base64,${preview.data}`} alt="图片预览" />
+              <button
+                type="button"
+                className="m-lightbox__close"
+                aria-label="关闭图片"
+                onClick={() => setPreview(null)}
+              >
+                <X size={20} aria-hidden="true" />
+              </button>
+            </div>,
+            document.body
+          )
+        : null}
+    </>
+  )
+}
+
+/**
+ * Copy this answer's Markdown.
+ *
+ * The session sheet copies the whole conversation; the one thing a phone does
+ * constantly is take one answer somewhere else. It is drawn only on a settled
+ * answer with text, because copying half a streamed sentence helps nobody.
+ */
+function CopyAnswer({ item }: { item: AssistantItem }) {
+  const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle')
+  const text = item.blocks
+    .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n\n')
+    .trim()
+
+  useEffect(() => {
+    if (state === 'idle') return
+    const timer = setTimeout(() => setState('idle'), 1_600)
+    return () => clearTimeout(timer)
+  }, [state])
+
+  if (item.streaming || !text) return null
+  return (
+    <button
+      type="button"
+      className="m-msg__copy"
+      data-copy-answer
+      aria-label={state === 'done' ? '已复制回答' : '复制回答'}
+      onClick={() => {
+        void copyText(text).then((ok) => setState(ok ? 'done' : 'failed'))
+      }}
+    >
+      {state === 'done' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+    </button>
+  )
+}
 
 const TOOL_PAGE_LINES = 40
 
@@ -161,13 +267,27 @@ const AssistantRow = memo(function AssistantRow({
         <span className="m-msg__mark" aria-hidden="true">›</span>
         <span className="m-msg__name">Pi</span>
         <time>{formatClock(item.timestamp)}</time>
-        {item.model ? <span className="m-msg__model">{item.model}</span> : null}
+        <span className="m-msg__meta-end">
+          {item.model ? <span className="m-msg__model">{item.model}</span> : null}
+          <CopyAnswer item={item} />
+        </span>
       </div>
       {item.blocks.map((block, index) => {
         const key = `${item.id}-${index}`
         if (block.type === 'text') return <Markdown key={key} text={block.text} streaming={item.streaming} />
-        if (block.type === 'thinking') return <ThinkingRow key={key} text={block.text} streaming={item.streaming} />
-        if (block.type === 'image') return <div key={key} className="m-msg__image">图片</div>
+        if (block.type === 'thinking') {
+          // The server strips reasoning; the projection still builds a block
+          // for it. A disclosure that opens an empty paragraph is worse than
+          // saying the thought is not carried.
+          return block.text
+            ? <ThinkingRow key={key} text={block.text} streaming={item.streaming} />
+            : <div key={key} className="m-thinking m-thinking--redacted" data-thinking-row>思考已省略</div>
+        }
+        if (block.type === 'image') {
+          return block.data
+            ? <MessageImages key={key} images={[block]} align="start" />
+            : <div key={key} className="m-msg__image">图片</div>
+        }
         if (block.type === 'toolCall') {
           // A tool call with a tool row of its own is drawn there, once. Only a
           // call the reducer never turned into a row gets the static chip.
@@ -193,7 +313,7 @@ export const MessageItem = memo(function MessageItem({
       <article className="m-msg m-msg--user" data-user-message>
         <div className="m-msg__meta"><span className="m-msg__name">你</span><time>{formatClock(item.timestamp)}</time></div>
         <div className="m-msg__body">{item.text}</div>
-        {item.images.length > 0 ? <div className="m-msg__image">{item.images.length} 张图片（手机上不显示）</div> : null}
+        <MessageImages images={item.images} />
       </article>
     )
   }
@@ -240,11 +360,12 @@ function BashRow({ item }: { item: Extract<ThreadItem, { kind: 'bash' }> }) {
 }
 
 /** The reader's prompt, painted before the stream has echoed it back. */
-export function PendingUserRow({ text }: { text: string }) {
+export function PendingUserRow({ text, images }: { text: string; images?: MessageImage[] }) {
   return (
     <article className="m-msg m-msg--user m-msg--pending" data-user-message data-pending>
       <div className="m-msg__meta"><span className="m-msg__name">你</span></div>
       <div className="m-msg__body">{text}</div>
+      <MessageImages images={images ?? []} />
     </article>
   )
 }

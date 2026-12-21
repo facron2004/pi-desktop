@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -7,8 +8,12 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AgentMessage,
+  ImageContent,
   PiEvent,
+  RemoteAccessAddress,
+  RemoteAccessAddressKind,
   RemoteAccessDevice,
+  RemoteAccessNetworkOptions,
   RemoteAccessStatus,
   RemoteActivity,
   RemoteActivityRun,
@@ -24,12 +29,23 @@ import { getSessionRevision, listSessions, listSessionsForProjects, openSessionF
 import type { SessionSupervisor } from './pi/supervisor'
 import type { SettingsStore } from './settings'
 import { properLockfile } from './proper-lockfile'
+import { CloudflareTunnel } from './remote-tunnel'
 
 const PAIRING_TTL_MS = 3 * 60 * 1000
 const MAX_DEVICES = 12
 const MAX_REMOTE_STATE_FILE_BYTES = 64 * 1024
 const PAIR_ATTEMPT_WINDOW_MS = 60_000
 const MAX_PAIR_ATTEMPTS_PER_WINDOW = 8
+/**
+ * All pairing attempts one minute, across every source.
+ *
+ * A tunnel makes the source address a header rather than a socket fact, so a
+ * caller that rotates the header would otherwise get an unlimited number of
+ * guesses. The secret is 192 bits and cannot be guessed either way; this
+ * ceiling is what keeps one script from spending the whole desktop's pairing
+ * budget or filling the source map.
+ */
+const MAX_GLOBAL_PAIR_ATTEMPTS_PER_WINDOW = 40
 const REMOTE_STATE_SYNC_MS = 1_000
 const REMOTE_EVENT_STATE_CHECK_MS = 250
 const REMOTE_STREAM_BATCH_MS = 16
@@ -42,12 +58,25 @@ export const MAX_REMOTE_STREAM_BUFFER_BYTES = 1024 * 1024
 export const DIALOG_EXPIRY_GRACE_MS = 300
 const MAX_PAIR_BODY_BYTES = 64 * 1024
 export const MAX_REMOTE_MESSAGE_BODY_BYTES = 1024 * 1024
+/** The first choice for a local port, so a home-screen icon keeps its origin. */
+export const DEFAULT_REMOTE_PORT = 7317
+export const MIN_REMOTE_PORT = 1024
+export const MAX_REMOTE_PORT = 65535
 const MAX_REMOTE_HTTP_CONNECTIONS = 64
 const REMOTE_HEADERS_TIMEOUT_MS = 15_000
 const REMOTE_REQUEST_TIMEOUT_MS = 120_000
 const MAX_REMOTE_MESSAGES = 100
-const MAX_REMOTE_STRING = 16_000
-const MAX_REMOTE_VALUE_CHARS = 64_000
+/**
+ * One string's ceiling.
+ *
+ * It has to be larger than a normal answer: `text_end`/`message_end` replace
+ * the streamed text with their copy, so a ceiling below an answer's length
+ * made a finished reply shrink under the reader. 64 000 characters covers an
+ * answer and a tool result's head; the whole-message budget below is what
+ * keeps a snapshot a page.
+ */
+const MAX_REMOTE_STRING = 64_000
+const MAX_REMOTE_VALUE_CHARS = 256_000
 const MAX_REMOTE_VALUE_NODES = 2_000
 const REMOTE_CONTENT_OMITTED = '[Content omitted on mobile]'
 /**
@@ -81,12 +110,31 @@ const MAX_DIALOG_OPTIONS_CHARS = 4_000
 /** A stream whose socket has been idle this long is considered dead. */
 const REMOTE_STREAM_IDLE_MS = 60_000
 const MAX_DIALOG_ANSWER_CHARS = 32_000
+/** A phone may attach a few pictures to one prompt; the prompt API takes them inline. */
+const MAX_REMOTE_IMAGE_COUNT = 4
+const MAX_REMOTE_IMAGE_BYTES = 4 * 1024 * 1024
+const MAX_REMOTE_IMAGE_TOTAL_BYTES = 8 * 1024 * 1024
+const REMOTE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+/** The phone downscales before sending; this is the base64 spelling of the cap. */
+const MAX_REMOTE_IMAGE_CHARS = Math.ceil(MAX_REMOTE_IMAGE_BYTES * 4 / 3) + 8
+/** An image-bearing message's JSON body: base64 is what travels. */
+const MAX_REMOTE_MESSAGE_WITH_IMAGES_BYTES =
+  MAX_REMOTE_MESSAGE_BODY_BYTES + Math.ceil(MAX_REMOTE_IMAGE_TOTAL_BYTES * 4 / 3) + 16 * 1024
 /** A phone-created conversation waits this long for Pi to write its JSONL. */
 const REMOTE_REKEY_WAIT_MS = 15_000
 /** Projects one `/api/activity` poll looks at; the home screen shows far fewer. */
 const MAX_REMOTE_ACTIVITY_WORKSPACES = 24
 /** Runs one `/api/activity` poll returns, newest first. */
 const MAX_REMOTE_ACTIVITY_RUNS = 20
+/**
+ * Conversations one project contributes to `/api/home`.
+ *
+ * The home screen draws eight recent rows; the rest exist for its local
+ * search. A phone should not download a 6 000-conversation library to show a
+ * dozen rows, so the listing is bounded here and the project page (which the
+ * reader opens deliberately) still has its own full list.
+ */
+const MAX_REMOTE_HOME_SESSIONS = 120
 /**
  * How long one computed activity answer answers the polls that follow it.
  *
@@ -130,7 +178,22 @@ interface RemoteValueBudget {
   chars: number
   nodes: number
   exhausted: boolean
+  /** Pictures a user message may keep; a reopened transcript shows them. */
+  imagesLeft: number
+  /** Base64 characters those pictures may spend together. */
+  imageChars: number
 }
+
+/**
+ * Pictures a transcript snapshot may carry.
+ *
+ * A phone screenshots an error and sends it with the question, so the answer
+ * and its context must survive a reload. Three pictures under 900 KB of
+ * base64 is the whole budget: the phone downscales before sending, and a
+ * snapshot must stay a page, not an album.
+ */
+const MAX_REMOTE_SNAPSHOT_IMAGES = 3
+const MAX_REMOTE_SNAPSHOT_IMAGE_CHARS = 900_000
 
 export function hasRemoteEventStreamCapacity(activeStreams: number): boolean {
   return activeStreams < MAX_REMOTE_EVENT_STREAMS
@@ -145,7 +208,8 @@ export function configureRemoteHttpServer(server: Server): void {
 export function recordPairAttempt(
   attempts: Map<string, { count: number; resetsAt: number }>,
   address: string,
-  now = Date.now()
+  now = Date.now(),
+  limit = MAX_PAIR_ATTEMPTS_PER_WINDOW
 ): boolean {
   for (const [source, record] of attempts) {
     if (record.resetsAt <= now) attempts.delete(source)
@@ -153,7 +217,7 @@ export function recordPairAttempt(
 
   const current = attempts.get(address)
   if (current) {
-    if (current.count >= MAX_PAIR_ATTEMPTS_PER_WINDOW) return false
+    if (current.count >= limit) return false
     current.count += 1
     return true
   }
@@ -174,6 +238,16 @@ interface StoredDevice extends RemoteAccessDevice {
 interface PersistedRemoteState {
   enabled: boolean
   devices: StoredDevice[]
+  /**
+   * A fixed local port (1024–65535), or absent/0 for the service's own choice.
+   * A home-screen icon points at one origin, so the port is part of the
+   * address the reader keeps.
+   */
+  port?: number
+  /** A public origin the reader runs themselves, e.g. `https://pi.example.com`. */
+  publicUrl?: string
+  /** Run the app-managed Cloudflare quick tunnel while remote access is on. */
+  tunnel?: boolean
 }
 
 interface SessionRef {
@@ -247,25 +321,195 @@ function addressReachRank(address: string): number {
 function localIpv4Addresses(): string[] {
   const addresses = Object.values(networkInterfaces())
     .flatMap((entries) => entries ?? [])
-    .filter((entry) => entry.family === 'IPv4' && !entry.internal && isPrivateIpv4(entry.address))
+    .filter((entry) => entry.family === 'IPv4' && !entry.internal && isPrivateIpv4(entry.address) && !isTailscaleAddress(entry.address))
     .map((entry) => entry.address)
   return [...new Set(addresses)].sort((left, right) => addressReachRank(left) - addressReachRank(right))
+}
+
+/**
+ * Tailscale hands a device an address from 100.64.0.0/10 and authenticates
+ * both ends with WireGuard, so a phone on the same tailnet reaches this
+ * desktop from any network without a tunnel: the address is as private as a
+ * LAN one even though it is not RFC 1918. A machine without Tailscale has no
+ * interface in that range, so the list is empty and nothing changes.
+ */
+export function isTailscaleAddress(address: string): boolean {
+  const parts = address.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return false
+  }
+  const [first, second] = parts
+  return first === 100 && second !== undefined && second >= 64 && second <= 127
+}
+
+function localTailscaleAddresses(): string[] {
+  const addresses = Object.values(networkInterfaces())
+    .flatMap((entries) => entries ?? [])
+    .filter((entry) => entry.family === 'IPv4' && !entry.internal && isTailscaleAddress(entry.address))
+    .map((entry) => entry.address)
+  return [...new Set(addresses)].sort()
+}
+
+/** The hostname of an origin, lower-cased, or undefined for a bad URL. */
+function hostnameOf(origin: string): string | undefined {
+  try {
+    return new URL(origin).hostname.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+function isLoopbackAddress(address?: string): boolean {
+  if (!address) return false
+  const normalized = address.toLowerCase()
+  return normalized === '::1' || normalized === '127.0.0.1' || normalized.startsWith('::ffff:127.')
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
+  if (host === 'localhost' || host === '::1') return true
+  // A literal 127.0.0.0/8 address, not a domain that happens to start with it.
+  return /^127(?:\.\d{1,3}){3}$/.test(host)
 }
 
 export function isPrivateClient(address?: string): boolean {
   if (!address) return false
   const normalized = address.toLowerCase()
   if (normalized === '::1') return true
-  if (normalized.startsWith('::ffff:')) return isPrivateIpv4(normalized.slice('::ffff:'.length))
+  if (normalized.startsWith('::ffff:')) {
+    const ipv4 = normalized.slice('::ffff:'.length)
+    return isPrivateIpv4(ipv4) || isTailscaleAddress(ipv4)
+  }
   if (/^(?:f[cd][0-9a-f]{2}|fe80):/.test(normalized)) return true
-  return isPrivateIpv4(normalized)
+  return isPrivateIpv4(normalized) || isTailscaleAddress(normalized)
+}
+
+/** A stored fixed port, or undefined when it is absent or out of range. */
+function normalizePort(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  const port = typeof value === 'number' ? value : Number.parseInt(String(value), 10)
+  if (!Number.isInteger(port) || port < MIN_REMOTE_PORT || port > MAX_REMOTE_PORT) return undefined
+  return port
+}
+
+/**
+ * A public origin, normalised to `scheme://host[:port]`.
+ *
+ * The settings page accepts what a tunnel prints (Cloudflare's trycloudflare
+ * URL, an ngrok URL, a reverse proxy). A path, a query or credentials are not
+ * part of an origin and are refused rather than silently dropped, because the
+ * reader would otherwise see a pairing URL that is not what they pasted.
+ */
+export function normalizePublicOrigin(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error('Enter a full address, for example https://pi.example.com.')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('A public address must start with https://.')
+  }
+  if (parsed.protocol === 'http:') {
+    // A public origin carries the bearer token and every prompt. Plain HTTP is
+    // only acceptable where the traffic never leaves the reader's own network.
+    const host = parsed.hostname.toLowerCase()
+    const ipv4 = host.startsWith('::ffff:') ? host.slice('::ffff:'.length) : host
+    if (!isLoopbackHost(host) && !isPrivateIpv4(ipv4) && !isTailscaleAddress(ipv4)) {
+      throw new Error('A public address must use https://; http:// is only allowed on your own network.')
+    }
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('A public address cannot carry a username or password.')
+  }
+  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    throw new Error('Enter only the address, with no path, query or fragment.')
+  }
+  return parsed.origin
+}
+
+/** A stored public origin, or undefined when the file's copy cannot be used. */
+function storedPublicOrigin(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined
+  try {
+    return normalizePublicOrigin(value)
+  } catch {
+    return undefined
+  }
+}
+
+/** What a byte string actually is, by its signature. */
+function imageKind(bytes: Buffer): 'png' | 'jpeg' | 'webp' | 'gif' | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'png'
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg'
+  if (bytes.length >= 12) {
+    const head = bytes.subarray(0, 12).toString('ascii')
+    if (head.startsWith('GIF87a') || head.startsWith('GIF89a')) return 'gif'
+    if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return 'webp'
+  }
+  return null
+}
+
+/**
+ * The pictures a phone attached to one prompt, checked before Pi sees them.
+ *
+ * The prompt API takes images inline as base64, so the phone's upload is the
+ * same shape the desktop's composer produces. It is still untrusted input:
+ * only four pictures, only four formats, only a signature that matches the
+ * declared type, and only a bounded number of bytes — a phone on a tunnel is
+ * authenticated but is not trusted to name arbitrary content.
+ */
+export function readRemoteMessageImages(value: unknown): ImageContent[] {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw new HttpError(400, 'Images must be a list.')
+  if (value.length > MAX_REMOTE_IMAGE_COUNT) {
+    throw new HttpError(400, `Attach at most ${MAX_REMOTE_IMAGE_COUNT} images.`)
+  }
+  const images: ImageContent[] = []
+  let total = 0
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new HttpError(400, 'Each image must be an object.')
+    }
+    const source = entry as { data?: unknown; mimeType?: unknown }
+    const mimeType = typeof source.mimeType === 'string' ? source.mimeType.toLowerCase() : ''
+    const raw = typeof source.data === 'string' ? source.data : ''
+    const data = raw.startsWith('data:') ? raw.slice(raw.indexOf(',') + 1) : raw
+    if (!REMOTE_IMAGE_TYPES.has(mimeType)) {
+      throw new HttpError(400, 'Only PNG, JPEG, WebP and GIF images can be attached.')
+    }
+    if (!data || data.length > MAX_REMOTE_IMAGE_CHARS || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+      throw new HttpError(400, 'That image is not valid image data.')
+    }
+    const bytes = Buffer.from(data, 'base64')
+    const kind = imageKind(bytes)
+    if (kind !== mimeType.slice('image/'.length)) {
+      throw new HttpError(400, 'That image is not valid image data.')
+    }
+    if (bytes.length > MAX_REMOTE_IMAGE_BYTES) {
+      throw new HttpError(413, 'That image is too large.')
+    }
+    total += bytes.length
+    if (total > MAX_REMOTE_IMAGE_TOTAL_BYTES) {
+      throw new HttpError(413, 'Those images are too large for one message.')
+    }
+    images.push({ type: 'image', data, mimeType })
+  }
+  return images
 }
 
 export function safeRemoteValue(value: unknown, depth = 0): unknown {
   return sanitizeRemoteValue(value, depth, {
     chars: MAX_REMOTE_VALUE_CHARS,
     nodes: MAX_REMOTE_VALUE_NODES,
-    exhausted: false
+    exhausted: false,
+    imagesLeft: MAX_REMOTE_SNAPSHOT_IMAGES,
+    imageChars: MAX_REMOTE_SNAPSHOT_IMAGE_CHARS
   })
 }
 
@@ -306,7 +550,12 @@ function sanitizeDialogRequest(event: PiEvent): RemoteDialogRequest | null {
   }
 }
 
-function sanitizeRemoteValue(value: unknown, depth: number, budget: RemoteValueBudget): unknown {
+function sanitizeRemoteValue(
+  value: unknown,
+  depth: number,
+  budget: RemoteValueBudget,
+  keepImages = false
+): unknown {
   if (budget.exhausted) return REMOTE_CONTENT_OMITTED
   if (budget.nodes <= 0) {
     budget.exhausted = true
@@ -340,13 +589,33 @@ function sanitizeRemoteValue(value: unknown, depth: number, budget: RemoteValueB
       typeof media.mimeType === 'string' &&
       /^image\//i.test(media.mimeType)
     )
-    if (isImage) return { type: 'text', text: '[Image omitted on mobile]' }
+    if (isImage) {
+      const mimeType = typeof media.mimeType === 'string' ? media.mimeType.toLowerCase() : ''
+      const data = typeof media.data === 'string' ? media.data : ''
+      if (
+        keepImages &&
+        budget.imagesLeft > 0 &&
+        data.length > 0 &&
+        data.length <= budget.imageChars &&
+        REMOTE_IMAGE_TYPES.has(mimeType)
+      ) {
+        budget.imagesLeft -= 1
+        budget.imageChars -= data.length
+        return { type: 'image', data, mimeType }
+      }
+      // Inside a user message the reader already knows a picture was attached;
+      // spelling an English placeholder into their bubble would be noise. A
+      // picture elsewhere (a model's drawing) still needs its mark.
+      return keepImages
+        ? { type: 'text', text: '' }
+        : { type: 'text', text: '[Image omitted on mobile]' }
+    }
   }
   if (Array.isArray(value)) {
     const result: unknown[] = []
     const length = Math.min(value.length, 100)
     for (let index = 0; index < length; index += 1) {
-      const item = sanitizeRemoteValue(value[index], depth + 1, budget)
+      const item = sanitizeRemoteValue(value[index], depth + 1, budget, keepImages)
       result.push(item)
       if (budget.exhausted) {
         if (item !== REMOTE_CONTENT_OMITTED) result.push(REMOTE_CONTENT_OMITTED)
@@ -358,6 +627,12 @@ function sanitizeRemoteValue(value: unknown, depth: number, budget: RemoteValueB
 
   const result: Record<string, unknown> = {}
   const type = (value as { type?: unknown }).type
+  // Pictures belong to a conversation message: the reader's own, and a picture
+  // a model handed back. Tool results keep their placeholders, because their
+  // budget belongs to the text the row actually draws. A record's content
+  // array inherits this flag; a sibling record re-evaluates it.
+  const role = (value as { role?: unknown }).role
+  const keepImagesHere = keepImages || role === 'user' || role === 'assistant'
   for (const key in value) {
     if (!Object.prototype.hasOwnProperty.call(value, key)) continue
     if (budget.exhausted || budget.nodes <= 0 || key.length > budget.chars) {
@@ -378,7 +653,7 @@ function sanitizeRemoteValue(value: unknown, depth: number, budget: RemoteValueB
     if (REMOTE_OMITTED_KEYS.has(key)) continue
     budget.chars -= key.length
     Object.defineProperty(result, key, {
-      value: sanitizeRemoteValue((value as Record<string, unknown>)[key], depth + 1, budget),
+      value: sanitizeRemoteValue((value as Record<string, unknown>)[key], depth + 1, budget, keepImagesHere),
       enumerable: true,
       configurable: true,
       writable: true
@@ -455,6 +730,13 @@ export class RemoteAccessService {
   private stateFingerprint: string | undefined
   private enabled = false
   private devices: StoredDevice[] = []
+  /** A fixed port from the reader, or undefined for the service's own choice. */
+  private requestedPort: number | undefined
+  /** A public origin the reader runs themselves. */
+  private publicUrl: string | undefined
+  /** Whether the app-managed quick tunnel should be up while enabled. */
+  private tunnelEnabled = false
+  private readonly cloudflareTunnel: CloudflareTunnel
   private server: Server | null = null
   private port: number | undefined
   private lifecycle: Promise<void> = Promise.resolve()
@@ -476,8 +758,21 @@ export class RemoteAccessService {
     string,
     { timer: ReturnType<typeof setTimeout>; keyRef: { key: string } }
   >()
-  /** The last activity answer, for the polls inside `ACTIVITY_ANSWER_TTL_MS`. */
-  private activityCache: { at: number; signature: string; body: string; etag: string } | null = null
+  /**
+   * The last activity answer, for the polls inside `ACTIVITY_ANSWER_TTL_MS`.
+   *
+   * `core` is the projection without `checkedAt`. After the TTL forces a
+   * re-listing, an unchanged projection reuses the same body and tag — the
+   * clock is not a change, and a phone watching a long run should not parse a
+   * new body (or miss its 304) every ten seconds just because time passed.
+   */
+  private activityCache: {
+    at: number
+    signature: string
+    core: string
+    body: string
+    etag: string
+  } | null = null
   private readonly activeRekeys = new Set<() => void>()
   private streamBatchTimer: ReturnType<typeof setTimeout> | undefined
   private stateSyncTimer: ReturnType<typeof setTimeout> | undefined
@@ -493,9 +788,12 @@ export class RemoteAccessService {
       customInstructions: (cwd: string) => string | undefined
       /** App version `/api/status` reports. Optional so tests may omit it. */
       version?: string
+      /** The public tunnel; tests pass a fake one. */
+      tunnel?: CloudflareTunnel
     }
   ) {
     this.stateFile = path.join(options.userData, 'remote-access.json')
+    this.cloudflareTunnel = options.tunnel ?? new CloudflareTunnel()
   }
 
   async initialize(): Promise<RemoteAccessStatus> {
@@ -525,21 +823,123 @@ export class RemoteAccessService {
 
   status(): RemoteAccessStatus {
     this.refreshStateFromDisk()
-    const addresses = this.enabled && this.port
-      ? localIpv4Addresses().map((address) => `http://${address}:${this.port}/`)
-      : []
+    const addresses = this.enabled ? this.listenAddresses() : []
     const pairing = this.enabled ? this.currentPairing() : undefined
-    const pairingUrl = pairing && addresses[0]
-      ? `${addresses[0]}#pair=${encodeURIComponent(pairing.secret)}`
-      : undefined
+    const fragment = pairing ? `#pair=${encodeURIComponent(pairing.secret)}` : undefined
+    const pairingUrls: RemoteAccessAddress[] = fragment
+      ? addresses.map((address) => ({ url: `${address.url}${fragment}`, kind: address.kind }))
+      : []
     return {
       enabled: this.enabled,
-      urls: addresses,
-      pairingUrl,
-      pairingExpiresAt: pairingUrl ? pairing?.expiresAt : undefined,
+      urls: addresses.filter((address) => address.kind !== 'tunnel').map((address) => address.url),
+      addresses,
+      pairingUrls,
+      pairingUrl: pairingUrls[0]?.url,
+      // The code exists even while no address can show it (a quick tunnel
+      // still starting); its deadline is what the page needs to say so.
+      pairingExpiresAt: pairing?.expiresAt,
       devices: this.devices.map(({ id, name, pairedAt }) => ({ id, name, pairedAt })),
-      error: this.error ?? (this.enabled && !addresses.length ? 'No private IPv4 network address is available.' : undefined)
+      port: this.port,
+      requestedPort: this.requestedPort,
+      publicUrl: this.publicUrl,
+      tunnelEnabled: this.tunnelEnabled,
+      tunnel: this.cloudflareTunnel.status(),
+      error: this.error ?? (
+        this.enabled && !addresses.length
+          ? 'No network address is available. Join a Wi-Fi network, start Tailscale, or turn on the public tunnel.'
+          : undefined
+      )
     }
+  }
+
+  /**
+   * Every address a phone can open, most broadly reachable first.
+   *
+   * A public origin leads because it works from anywhere; Wi-Fi follows
+   * because it is the fastest; Tailscale last because it needs the reader to
+   * have installed it. A configured public origin is listed even before the
+   * tunnel reports itself, since the reader's own tunnel may already forward
+   * to this port.
+   */
+  private listenAddresses(): RemoteAccessAddress[] {
+    if (!this.port) return []
+    const addresses: RemoteAccessAddress[] = []
+    const add = (origin: string | undefined, kind: RemoteAccessAddressKind): void => {
+      if (!origin) return
+      const url = origin.endsWith('/') ? origin : `${origin}/`
+      if (addresses.some((address) => address.url === url)) return
+      addresses.push({ url, kind })
+    }
+    add(this.publicUrl, 'tunnel')
+    const tunnel = this.cloudflareTunnel.status()
+    if (tunnel.state === 'running') add(tunnel.url, 'tunnel')
+    for (const address of localIpv4Addresses()) add(`http://${address}:${this.port}/`, 'lan')
+    for (const address of localTailscaleAddresses()) add(`http://${address}:${this.port}/`, 'tailscale')
+    return addresses
+  }
+
+  /**
+   * Hostnames this server answers to.
+   *
+   * The list is the DNS-rebinding guard: a page on `evil.example` that
+   * resolves to this machine sends `Host: evil.example`, which is refused.
+   * A tunnel sends the public hostname it was given, so exactly that hostname
+   * is added — never a wildcard.
+   */
+  private allowedHostnames(): Set<string> {
+    const hosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+    for (const address of localIpv4Addresses()) hosts.add(address)
+    for (const address of localTailscaleAddresses()) hosts.add(address)
+    // The public origins are added directly rather than through
+    // `listenAddresses`, which needs a bound port: the Host check must answer
+    // even while the listener is down and a request is being refused.
+    const publicOrigins = [this.publicUrl]
+    const tunnel = this.cloudflareTunnel.status()
+    if (tunnel.state === 'running') publicOrigins.push(tunnel.url)
+    for (const origin of publicOrigins) {
+      const hostname = origin ? hostnameOf(origin) : undefined
+      if (hostname) hosts.add(hostname)
+    }
+    return hosts
+  }
+
+  /** Is this hostname one of the public origins this service was given? */
+  private isPublicHostname(hostname: string): boolean {
+    const origins = [this.publicUrl]
+    const tunnel = this.cloudflareTunnel.status()
+    if (tunnel.state === 'running') origins.push(tunnel.url)
+    return origins.some((origin) => origin !== undefined && hostnameOf(origin) === hostname)
+  }
+
+  /**
+   * The address a request is rate-limited under.
+   *
+   * Through a tunnel every connection arrives from loopback, which would put
+   * the whole internet in one pairing bucket. Cloudflare and the usual tunnel
+   * clients name the real peer in `CF-Connecting-IP` / `X-Forwarded-For`, so
+   * those headers are read — but only when the request's Host is one of this
+   * service's public origins. A LAN client cannot use them to escape its own
+   * bucket.
+   */
+  private clientAddress(request: IncomingMessage): string {
+    const socket = request.socket.remoteAddress ?? 'unknown'
+    if (!isLoopbackAddress(socket)) return socket
+    let hostname: string
+    try {
+      hostname = new URL(`http://${request.headers.host ?? ''}`).hostname.toLowerCase()
+    } catch {
+      return socket
+    }
+    if (!this.isPublicHostname(hostname)) return socket
+    const raw = request.headers['cf-connecting-ip'] ?? request.headers['x-forwarded-for']
+    const value = Array.isArray(raw) ? raw[0] : raw
+    const first = value?.split(',')[0]?.trim()
+    if (!first) return socket
+    // A forwarded value is a claim, not a fact. Only a valid address is a
+    // bucket; anything else (a hostname, a comma list, junk) falls back to the
+    // socket, so one caller cannot mint a fresh bucket per request.
+    const candidate = first.startsWith('[') && first.endsWith(']') ? first.slice(1, -1) : first
+    return isIP(candidate) ? candidate : socket
   }
 
   async setEnabled(enabled: boolean): Promise<RemoteAccessStatus> {
@@ -565,6 +965,79 @@ export class RemoteAccessService {
         this.error = error instanceof Error ? error.message : String(error)
         await this.stopServer()
         await this.persistState((current) => ({ ...current, enabled: false }))
+      }
+      return this.status()
+    })
+  }
+
+  /**
+   * Change where remote access is reachable: a fixed port, the reader's own
+   * public origin, and the app-managed quick tunnel.
+   *
+   * The three travel as one write because they describe one address. A port
+   * change rebinds the listener (and therefore drops live streams, the same
+   * way turning the feature off does); the other two only change what the
+   * server answers to. A tunnel is started only while the server is up, so the
+   * switch cannot leave a public process pointing at nothing.
+   */
+  async configure(options: RemoteAccessNetworkOptions): Promise<RemoteAccessStatus> {
+    return this.enqueueLifecycle(async () => {
+      this.error = undefined
+      const nextPort = 'port' in options ? normalizePort(options.port === 0 ? undefined : options.port) : this.requestedPort
+      if ('port' in options && options.port !== 0 && nextPort === undefined) {
+        throw new Error(`Choose a port between ${MIN_REMOTE_PORT} and ${MAX_REMOTE_PORT}, or 0 for automatic.`)
+      }
+      let nextPublicUrl = this.publicUrl
+      if ('publicUrl' in options) {
+        const value = typeof options.publicUrl === 'string' ? options.publicUrl.trim() : ''
+        nextPublicUrl = value ? normalizePublicOrigin(value) : undefined
+      }
+      const nextTunnel = 'tunnel' in options ? options.tunnel === true : this.tunnelEnabled
+      const portChanged = nextPort !== this.requestedPort
+      const previousPort = this.requestedPort
+
+      const persisted = await this.persistState((current) => ({
+        ...current,
+        port: nextPort,
+        publicUrl: nextPublicUrl,
+        tunnel: nextTunnel
+      }))
+      if (!persisted) return this.status()
+      this.requestedPort = nextPort
+      this.publicUrl = nextPublicUrl
+      this.tunnelEnabled = nextTunnel
+
+      if (this.enabled && this.server) {
+        if (portChanged) {
+          await this.stopServer()
+          try {
+            await this.startServer()
+          } catch (error) {
+            const reason = error instanceof Error && error.message ? error.message : String(error)
+            // A port the reader cannot use must not take remote access down
+            // with it: put the previous listener back and say what happened.
+            this.requestedPort = previousPort
+            try {
+              await this.startServer()
+              this.error = `${reason} Remote access is still listening on port ${this.port}.`
+            } catch {
+              this.enabled = false
+              this.error = `${reason} Remote access is off until a port is available.`
+            }
+            await this.persistState((current) => ({
+              ...current,
+              port: previousPort,
+              ...(this.enabled ? {} : { enabled: false })
+            }))
+            return this.status()
+          }
+        } else if (nextTunnel) {
+          if (this.port) await this.cloudflareTunnel.start(this.port)
+        } else {
+          await this.cloudflareTunnel.stop()
+        }
+      } else {
+        await this.cloudflareTunnel.stop()
       }
       return this.status()
     })
@@ -616,9 +1089,15 @@ export class RemoteAccessService {
       this.stateFingerprint = fingerprint
       this.enabled = state.enabled
       this.devices = state.devices
+      this.requestedPort = state.port
+      this.publicUrl = state.publicUrl
+      this.tunnelEnabled = state.tunnel === true
     } catch {
       this.enabled = false
       this.devices = []
+      this.requestedPort = undefined
+      this.publicUrl = undefined
+      this.tunnelEnabled = false
       this.error = 'Saved remote access settings could not be read.'
     }
   }
@@ -640,7 +1119,10 @@ export class RemoteAccessService {
             typeof device.pairedAt === 'number' &&
             typeof device.tokenHash === 'string'
           ).slice(0, MAX_DEVICES)
-        : []
+        : [],
+      port: normalizePort(parsed.port),
+      publicUrl: storedPublicOrigin(parsed.publicUrl),
+      tunnel: parsed.tunnel === true
     }
   }
 
@@ -683,6 +1165,9 @@ export class RemoteAccessService {
         this.stateFingerprint = remoteStateFingerprint(this.stateFile)
         this.enabled = next.enabled
         this.devices = next.devices
+        this.requestedPort = next.port
+        this.publicUrl = next.publicUrl
+        this.tunnelEnabled = next.tunnel === true
         if (!next.enabled) this.pairing = undefined
         this.closeUnauthorizedStreams(next)
       })
@@ -751,6 +1236,9 @@ export class RemoteAccessService {
     }
 
     this.devices = state.devices
+    this.requestedPort = state.port
+    this.publicUrl = state.publicUrl
+    this.tunnelEnabled = state.tunnel === true
     this.closeUnauthorizedStreams(state)
     if (!state.enabled) {
       this.enabled = false
@@ -782,9 +1270,6 @@ export class RemoteAccessService {
   }
 
   private async startServer(): Promise<void> {
-    const addresses = localIpv4Addresses()
-    if (!addresses.length) throw new Error('No private IPv4 network address is available.')
-
     const server = createServer((request, response) => {
       void this.handleRequest(request, response).catch((error: unknown) => {
         if (response.headersSent) {
@@ -800,23 +1285,7 @@ export class RemoteAccessService {
       })
     })
     configureRemoteHttpServer(server)
-    const listening = new Promise<void>((resolve, reject) => {
-      const onError = (error: Error) => {
-        server.off('listening', onListening)
-        reject(formatRemoteBindError(error))
-      }
-      const onListening = () => {
-        server.off('error', onError)
-        server.on('error', (error: Error) => {
-          console.error('[pi-desktop] remote access server error:', error)
-        })
-        resolve()
-      }
-      server.once('error', onError)
-      server.once('listening', onListening)
-      server.listen(0, '0.0.0.0')
-    })
-    await listening
+    await this.listen(server)
     const address = server.address()
     if (!address || typeof address === 'string') {
       await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -833,6 +1302,61 @@ export class RemoteAccessService {
     // phone's copy must close on every answer, not only its own.
     this.options.supervisor.on('ui-responded', this.onUiResponded)
     this.scheduleStateSync()
+    this.syncTunnel()
+  }
+
+  /**
+   * Bind the listener.
+   *
+   * A fixed port is the reader's own choice and a busy one is an error worth
+   * reading. With no choice, the first attempt is `DEFAULT_REMOTE_PORT` so an
+   * installed home-screen icon keeps its origin across restarts; only a port
+   * already taken falls back to an ephemeral one. A machine with no private
+   * address at all still binds: a public tunnel points at loopback, and the
+   * phone server is not the thing that should refuse to start without Wi-Fi.
+   */
+  private async listen(server: Server): Promise<void> {
+    const preferred = this.requestedPort
+    try {
+      await this.listenOnce(server, preferred ?? DEFAULT_REMOTE_PORT)
+    } catch (error) {
+      if (preferred !== undefined || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') {
+        throw formatRemoteBindError(error)
+      }
+      try {
+        await this.listenOnce(server, 0)
+      } catch (fallbackError) {
+        throw formatRemoteBindError(fallbackError)
+      }
+    }
+  }
+
+  private listenOnce(server: Server, port: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => {
+        server.off('listening', onListening)
+        reject(error)
+      }
+      const onListening = () => {
+        server.off('error', onError)
+        server.on('error', (error: Error) => {
+          console.error('[pi-desktop] remote access server error:', error)
+        })
+        resolve()
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(port, '0.0.0.0')
+    })
+  }
+
+  /** Start the public tunnel when it is wanted and the server is up. */
+  private syncTunnel(): void {
+    if (!this.enabled || !this.tunnelEnabled || !this.port) {
+      void this.cloudflareTunnel.stop()
+      return
+    }
+    void this.cloudflareTunnel.start(this.port)
   }
 
   private clearPendingDialogTimer(fileKey: string): void {
@@ -927,6 +1451,9 @@ export class RemoteAccessService {
     this.server = null
     this.port = undefined
     this.sessionRefs.clear()
+    // The public tunnel forwards to this port; with the port gone it must not
+    // stay up pointing at nothing.
+    await this.cloudflareTunnel.stop()
     if (!server) return
     await new Promise<void>((resolve) => {
       server.close(() => resolve())
@@ -1178,13 +1705,18 @@ export class RemoteAccessService {
     const hostHeader = request.headers.host ?? ''
     let hostname: string
     try {
-      hostname = new URL(`http://${hostHeader}`).hostname
+      hostname = new URL(`http://${hostHeader}`).hostname.toLowerCase()
     } catch {
       throw new HttpError(400, 'Invalid host header.')
     }
-    const hosts = new Set(localIpv4Addresses())
-    if (hostname !== 'localhost' && hostname !== '127.0.0.1' && !hosts.has(hostname)) {
+    if (!this.allowedHostnames().has(hostname)) {
       throw new HttpError(421, 'This address is not served by Pi Desktop.')
+    }
+    // A tunnel terminates TLS at its edge; a browser that reached the public
+    // origin should keep using it. The header is ignored over plain HTTP, so
+    // sending it on the LAN costs nothing.
+    if (this.isPublicHostname(hostname)) {
+      response.setHeader('Strict-Transport-Security', 'max-age=31536000')
     }
 
     const url = new URL(request.url ?? '/', `http://${hostHeader}`)
@@ -1205,6 +1737,11 @@ export class RemoteAccessService {
         version: this.options.version ?? 'unknown',
         device,
         pairedDevices: this.devices.length,
+        network: this.isPublicHostname(hostname)
+          ? 'tunnel'
+          : isTailscaleAddress(hostname)
+            ? 'tailscale'
+            : 'lan',
         capabilities: { activity: true, rename: true }
       }
       this.sendJson(response, 200, info)
@@ -1238,7 +1775,9 @@ export class RemoteAccessService {
       for (const workspace of limited) {
         this.requireActiveWorkspace(workspace.id, workspace.path)
         const listed = listedByWorkspace.get(workspace.id) ?? []
-        sessions[workspace.id] = listed.map((session) => this.projectSession(session))
+        sessions[workspace.id] = listed
+          .slice(0, MAX_REMOTE_HOME_SESSIONS)
+          .map((session) => this.projectSession(session))
         const projection = this.projectActivity(workspace, listed)
         runs.push(...projection.runs)
         counts.push(projection.counts)
@@ -1388,6 +1927,7 @@ export class RemoteAccessService {
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('X-Frame-Options', 'DENY')
     response.setHeader('Referrer-Policy', 'no-referrer')
+    response.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader(
       'Content-Security-Policy',
@@ -1415,7 +1955,12 @@ export class RemoteAccessService {
     if (!origin || !host) throw new HttpError(403, 'A same-origin request is required.')
     try {
       const parsed = new URL(origin)
-      if (parsed.protocol !== 'http:' || parsed.host.toLowerCase() !== host.toLowerCase()) {
+      // A tunnel serves this page over HTTPS; the origin check is about which
+      // site the request came from, not about the scheme the phone uses.
+      if (
+        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+        parsed.host.toLowerCase() !== host.toLowerCase()
+      ) {
         throw new HttpError(403, 'A same-origin request is required.')
       }
     } catch (error) {
@@ -1501,9 +2046,15 @@ export class RemoteAccessService {
   }
 
   private async pairDevice(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const address = request.socket.remoteAddress ?? 'unknown'
+    // Through a tunnel the socket is loopback for everyone; the forwarded
+    // header is the real peer, so one stranger cannot spend every phone's
+    // pairing attempts.
+    const address = this.clientAddress(request)
     const now = Date.now()
-    if (!recordPairAttempt(this.pairAttempts, address, now)) {
+    const allowed =
+      recordPairAttempt(this.pairAttempts, 'global', now, MAX_GLOBAL_PAIR_ATTEMPTS_PER_WINDOW) &&
+      recordPairAttempt(this.pairAttempts, address, now)
+    if (!allowed) {
       throw new HttpError(429, 'Too many pairing attempts. Try again in a minute.')
     }
 
@@ -1735,9 +2286,24 @@ export class RemoteAccessService {
       workspaces
     }
     const signature = this.activitySignature()
+    const core = JSON.stringify({ runs: activity.runs, workspaces: activity.workspaces })
+    if (this.activityCache?.core === core) {
+      const previous = this.activityCache
+      previous.at = now
+      previous.signature = signature
+      this.requireActiveDevice(deviceId)
+      const incoming = typeof request.headers['if-none-match'] === 'string' ? request.headers['if-none-match'] : ''
+      if (incoming && incoming === previous.etag) {
+        response.writeHead(304, { ETag: previous.etag })
+        response.end()
+        return
+      }
+      this.sendJsonBody(response, 200, previous.body, previous.etag)
+      return
+    }
     const body = JSON.stringify(activity)
     const etag = `"${createHash('sha1').update(signature).update(body).digest('hex').slice(0, 20)}"`
-    this.activityCache = { at: now, signature, body, etag }
+    this.activityCache = { at: now, signature, core, body, etag }
     this.requireActiveDevice(deviceId)
     this.sendJsonBody(response, 200, body, etag)
   }
@@ -1772,7 +2338,11 @@ export class RemoteAccessService {
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Connection': 'keep-alive',
-      'Cache-Control': 'no-cache, no-transform'
+      'Cache-Control': 'no-cache, no-transform',
+      // A reader-run nginx/ngrok/tunnel in front of this port buffers a
+      // response unless it is told not to, and a buffered stream delivers the
+      // transcript once the run ends instead of while it is written.
+      'X-Accel-Buffering': 'no'
     })
     response.write('retry: 2000\n\n')
     // eslint-disable-next-line prefer-const -- its single assignment is below; the heartbeat above reads it first.
@@ -1814,8 +2384,10 @@ export class RemoteAccessService {
     response: ServerResponse,
     deviceId: string
   ): Promise<void> {
+    // Text is bounded by `MAX_REMOTE_MESSAGE_CHARS`; pictures travel inline as
+    // base64, so the body needs room for the encoded form plus the JSON.
     const body = await this.awaitDeviceAction(deviceId, () =>
-      this.readJson(request, MAX_REMOTE_MESSAGE_BODY_BYTES)
+      this.readJson(request, MAX_REMOTE_MESSAGE_WITH_IMAGES_BYTES)
     )
     const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
@@ -1823,13 +2395,14 @@ export class RemoteAccessService {
     if (!message || message.length > MAX_REMOTE_MESSAGE_CHARS) {
       throw new HttpError(400, `Enter a message up to ${MAX_REMOTE_MESSAGE_CHARS.toLocaleString()} characters.`)
     }
+    const images = readRemoteMessageImages(body.images)
 
     const workspace = this.getWorkspace(workspaceId)
     if (!sessionId) {
       // An empty session id starts a new conversation in the workspace: the
       // scheduled-task draft pattern, with the rekey hand-back so the phone
       // can open the conversation it just created instead of refreshing.
-      await this.sendToNewConversation(response, deviceId, workspace, message)
+      await this.sendToNewConversation(response, deviceId, workspace, message, images)
       return
     }
     const ref = await this.awaitWorkspaceAction(deviceId, workspace, () => this.resolveSession(workspaceId, sessionId))
@@ -1852,7 +2425,7 @@ export class RemoteAccessService {
         () => this.options.supervisor.request(
           ref.file,
           'prompt',
-          { message, streamingBehavior: 'steer' },
+          { message, streamingBehavior: 'steer', ...(images.length ? { images } : {}) },
           900_000,
           { sourceAction: 'remote-send', uiSessionId: ref.file },
           () => this.requireActiveSession(deviceId, ref)
@@ -1997,7 +2570,8 @@ export class RemoteAccessService {
     response: ServerResponse,
     deviceId: string,
     workspace: ReturnType<RemoteAccessService['getWorkspace']>,
-    message: string
+    message: string,
+    images: ImageContent[]
   ): Promise<void> {
     this.requireActiveDevice(deviceId)
     this.requireActiveWorkspace(workspace.id, workspace.path)
@@ -2016,7 +2590,7 @@ export class RemoteAccessService {
         await this.options.supervisor.request(
           draftKey,
           'prompt',
-          { message, streamingBehavior: 'steer' },
+          { message, streamingBehavior: 'steer', ...(images.length ? { images } : {}) },
           900_000,
           { sourceAction: 'remote-send', uiSessionId: draftKey },
           () => {

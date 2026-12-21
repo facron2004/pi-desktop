@@ -5548,12 +5548,16 @@ that one server's stale entry.
 
 The opt-in phone companion is a separate web app in `src/remote/`, built to
 `out/remote/` and served by `src/main/remote-access.ts` only while remote access
-is enabled. It works on the same private Wi-Fi network over HTTP; the Settings
-page must say that traffic is not encrypted and should only be used on a trusted
-network. Turning the server on or off reads *Updating…* on that row until the
-bind finishes — the switch itself stays on the old side for that wait. Creating
-a pairing code reads *Creating…* until the code exists, and removing a phone
-keeps that confirmation up as *Removing…* until the write finishes.
+is enabled. It has three doors, and the settings page names the one in use:
+the same private Wi-Fi over HTTP, a Tailscale tailnet (100.64/10, authenticated
+by WireGuard), or a public HTTPS origin (a tunnel the reader runs, or the
+app-managed Cloudflare quick tunnel). The Settings page must say that Wi-Fi
+traffic is not encrypted and that a public origin is terminated by the tunnel
+provider, so neither is end-to-end encryption. Turning the server on or off
+reads *Updating…* on that row until the bind finishes — the switch itself stays
+on the old side for that wait. Creating a pairing code reads *Creating…* until
+the code exists, and removing a phone keeps that confirmation up as *Removing…*
+until the write finishes.
 Once a phone answer is on its way, the run line stops saying the agent is
 waiting and reads 正在发送回答…. The pressed choice keeps its words and adds
 发送中…. A typed answer does the same for the one button that was pressed:
@@ -5562,6 +5566,39 @@ Send reads 发送中…, or Cancel does, and the other keeps its own word.
 - Pairing uses one short-lived, one-use code in the QR fragment. A phone receives
   one bearer token; only its SHA-256 digest is stored in `remote-access.json`.
   Revoking a phone removes the digest and closes its event streams.
+- **The Host allowlist is exact and is the DNS-rebinding guard.** The server
+  answers to localhost, every local IPv4/tailnet address, and the one public
+  hostname the reader configured (or the app-managed tunnel's current origin).
+  A wildcard, a MagicDNS name nobody configured, and an attacker's domain are
+  all a 421. A public request must still arrive through loopback or the LAN: a
+  router port-forward to the desktop is refused at the socket, so only a
+  local connector makes the app reachable from outside.
+- **A public origin must be HTTPS** unless it is loopback, RFC 1918 or a
+  tailnet address. The bearer token, every prompt and every dialog answer
+  travel on it; `http:` is for the reader's own network only.
+- **Pairing is rate-limited twice**: eight attempts a minute per source and
+  forty a minute across the desktop. A tunnel makes the source a header, so
+  `CF-Connecting-IP` / `X-Forwarded-For` are read only on a configured public
+  host and only when the value parses as an IP; anything else falls back to
+  the socket. The secret is 192 bits and the window is three minutes, so the
+  limiter is a budget guard, not the authentication.
+- **The local port is stable by default.** The server tries 7317 first (a
+  home-screen icon points at one origin), falls back to an ephemeral port only
+  when 7317 is taken, and a reader can pin one. A failed rebind puts the
+  previous listener back and says so; it never leaves the switch on with no
+  server behind it.
+- **The quick tunnel is temporary, and it is a preview.** A trycloudflare
+  origin changes every start, so every paired phone must pair again; daily use
+  belongs on a named tunnel or a custom HTTPS origin. Quick tunnels also do not
+  carry SSE reliably, which is why the phone's stream has a visible-page
+  watchdog that re-reads the snapshot when a stream goes silent.
+- **A prompt may carry pictures.** Up to four PNG/JPEG/WebP/GIF files, 4 MB
+  each and 8 MB in total, signature-checked in the main process; the phone
+  downscales to about 225 KB per picture before uploading. The snapshot keeps
+  at most three pictures under 900 000 base64 characters, from the reader's
+  messages or a model's reply — a tool result's images stay placeholders.
+  This is still the closed phone API: no new route and no filesystem path
+  crosses the boundary.
 - The phone API accepts registered workspace ids and Pi session ids. Resolve
   those ids to paths in the main process; never accept a phone-supplied `cwd` or
   session-file path.

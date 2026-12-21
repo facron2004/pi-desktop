@@ -320,7 +320,9 @@ test('the phone surface keeps a 16px input, 44px targets and a bounded shell', (
 
   const shellRule = shell.match(/\.m-shell\s*\{[^}]*\}/)
   assert.ok(shellRule, 'the shell is styled')
-  assert.match(shellRule[0], /height:\s*100dvh/)
+  // `visualViewport` writes the real height on iOS (the keyboard shrinks it
+  // without changing `100dvh`); the dvh value is the first-paint fallback.
+  assert.match(shellRule[0], /height:\s*var\(--m-viewport-h, 100dvh\)/)
   assert.match(shellRule[0], /overflow:\s*hidden/)
   assert.doesNotMatch(shellRule[0], /min-height:\s*100dvh/)
 
@@ -381,7 +383,10 @@ test('the phone paints a sent message before the wire answers, then lets the ech
   const stream = read('src/remote/src/lib/use-conversation.ts')
   // The bubble is a draft-side projection of the send, not a second transcript:
   // it is cleared by Pi's own echo or by the 20-second safety clock.
-  assert.match(store, /pendingUser:\s*\{ text: trimmed, at: Date\.now\(\) \}/)
+  assert.match(
+    store,
+    /pendingUser:\s*\{ text: trimmed, at: Date\.now\(\), \.\.\.\(images\.length \? \{ images \} : \{\}\) \}/
+  )
   assert.match(store, /if \(current\?\.at === at\) get\(\)\.patchConversation\(key, \{ pendingUser: null \}\)\s*\}, 20_000\)/)
   assert.match(store, /if \(shouldClearSubmittedMessage\(draft, text, trimmed\)\) get\(\)\.setDraft\(key, ''\)/)
   assert.match(stream, /event\.type === 'message_start'[\s\S]{0,600}?pendingUser: null/)
@@ -416,9 +421,9 @@ test('a conversation the desktop deleted ends the watch instead of reconnecting 
   assert.match(stream, /const GONE_MESSAGE = '这个对话已经不存在了。'/)
   assert.match(
     stream,
-    /status === 404\) \{\s*\n\s*patch\(\{ stream: 'idle', loading: false, error: GONE_MESSAGE \}\)\s*\n\s*useAppStore\.getState\(\)\.setConnection\('online'\)\s*\n\s*return/
+    /status === 404\) \{\s*\n\s*patch\(\{ stream: 'idle', loading: false, error: GONE_MESSAGE, gone: true \}\)\s*\n\s*useAppStore\.getState\(\)\.setConnection\('online'\)\s*\n\s*return/
   )
-  assert.match(stream, /status === 404\) \{\s*\n\s*patch\(\{ loading: false, error: GONE_MESSAGE \}\)/)
+  assert.match(stream, /status === 404\) \{\s*\n\s*patch\(\{ loading: false, error: GONE_MESSAGE, gone: true \}\)/)
 })
 
 test('the shell is split so typing and streaming do not re-render each other', () => {
@@ -717,4 +722,114 @@ test('an activity answer never clears a project-listing error it did not read th
     globalThis.fetch = previousFetch
     useAppStore.setState(saved)
   }
+})
+
+/* ------------------------------------------------------------------ *
+ * The second wave: a phone that launches, navigates, goes offline, sends a
+ * picture, and loses the conversation it is reading
+ * ------------------------------------------------------------------ */
+
+test('a paired launch paints the library, not the pairing screen', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  const shell = read('src/remote/src/RemoteApp.tsx')
+  // The token is a synchronous read; the first commit can know the answer.
+  assert.match(store, /const initialToken = storage\.readToken\(\)/)
+  assert.match(store, /token: initialToken/)
+  assert.match(store, /function initialRouteFor\(token: string\): Route/)
+  assert.match(store, /return storage\.readLastRoute\(\) \?\? HOME_ROUTE/)
+  // The shell only paints the pairing screen when there is really no token.
+  assert.match(shell, /!token \? <PairView \/> : null/)
+})
+
+test('back pops the screen the reader came from instead of pushing a parent', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  // A pushed entry remembers its opener; a deep link falls back to the shape.
+  assert.match(store, /piFrom: formatRoute\(get\(\)\.route\)/)
+  assert.match(store, /window\.history\.pushState\(state, '', hash\)/)
+  assert.match(store, /const previous = state\?\.piFrom \? parseRoute\(state\.piFrom\) : null/)
+  assert.match(store, /window\.history\.back\(\)/)
+  assert.match(store, /get\(\)\.navigate\(parent, \{ replace: true \}\)/)
+})
+
+test('an offline launch paints the last library it saw', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  const storage = read('src/remote/src/lib/storage.ts')
+  assert.match(storage, /export function saveHome\(/)
+  assert.match(storage, /export function readCachedHome\(/)
+  assert.match(storage, /MAX_HOME_CHARS = 500_000/)
+  assert.match(store, /const cachedHome = storage\.readCachedHome\(\)/)
+  assert.match(store, /storage\.saveHome\(value\)/)
+  assert.match(store, /storage\.saveHome\(home\)/)
+  // Unpairing forgets the library along with the token.
+  assert.match(storage, /export function clearLocalData\(/)
+  assert.match(store, /storage\.clearLocalData\(\)/)
+})
+
+test('a phone can attach a picture, and the transcript shows it as a picture', () => {
+  const composer = read('src/remote/src/components/Composer.tsx')
+  const attachments = read('src/remote/src/lib/attachments.ts')
+  const message = read('src/remote/src/components/message/MessageItem.tsx')
+  const api = read('src/remote/src/lib/api.ts')
+  assert.match(composer, /accept="image\/\*"/)
+  assert.match(composer, /onAddImages/)
+  assert.match(composer, /data:.*base64/)
+  // The upload cap matches what a reopened snapshot can carry.
+  assert.match(attachments, /MAX_DRAFT_IMAGE_CHARS = 300_000/)
+  assert.match(attachments, /prepareAttachments/)
+  assert.match(api, /images: MessageImage\[\] = \[\]/)
+  assert.match(message, /data-count=\{images\.length\}/)
+  assert.match(message, /m-lightbox/)
+  // A picture the server did not carry is a caption, not a caret that opens
+  // an empty paragraph.
+  assert.match(message, /m-thinking--redacted/)
+})
+
+test('a deleted conversation ends in the way out, not a composer that can only fail', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  const view = read('src/remote/src/views/ConversationView.tsx')
+  assert.match(store, /gone: boolean/)
+  assert.match(store, /if \(get\(\)\.conversations\[key\]\?\.gone\) return false/)
+  assert.match(view, /const gone = useAppStore/)
+  assert.match(view, /这个对话已在电脑上删除/)
+  assert.match(view, /m-conv__gone/)
+})
+
+test('home and a conversation both offer a new chat', () => {
+  const home = read('src/remote/src/views/HomeView.tsx')
+  const sheet = read('src/remote/src/components/NewChatSheet.tsx')
+  const app = read('src/remote/src/RemoteApp.tsx')
+  assert.match(home, /data-new-chat/)
+  assert.match(home, /openSheet\('new-chat'\)/)
+  assert.match(sheet, /openProject\(workspace\.id\)/)
+  assert.match(app, /sheet === 'new-chat' \? <NewChatSheet \/> : null/)
+})
+
+test('the thumb-sized controls use the one tap token', () => {
+  const conversation = read('src/remote/src/styles/conversation.css')
+  const send = conversation.match(/\.m-composer__send\s*\{[^}]*\}/)
+  assert.ok(send)
+  assert.match(send[0], /width: 44px/)
+  assert.match(send[0], /height: 44px/)
+  const attach = conversation.match(/\.m-composer__attach\s*\{[^}]*\}/)
+  assert.ok(attach)
+  assert.match(attach[0], /width: 44px/)
+  const jump = conversation.match(/\.m-conv__jump\s*\{[^}]*\}/)
+  assert.ok(jump)
+  assert.match(jump[0], /min-height: var\(--m-tap\)/)
+  const shell = read('src/remote/src/styles/shell.css')
+  assert.match(shell, /\.m-bar__icon\s*\{[^}]*flex: 0 0 auto/)
+  assert.match(shell, /\.m-bar--compact\s*\{[^}]*minmax\(var\(--m-tap\), auto\)/)
+})
+
+test('a live stream has a visible-page watchdog and a request deadline', () => {
+  const stream = read('src/remote/src/lib/use-conversation.ts')
+  const api = read('src/remote/src/lib/api.ts')
+  assert.match(stream, /const watchdog = setInterval\(/)
+  assert.match(stream, /Date\.now\(\) - lastActivityAt <= STALE_STREAM_MS/)
+  assert.match(stream, /forceReconnect = true/)
+  assert.match(api, /const REQUEST_TIMEOUT_MS = 20_000/)
+  assert.match(api, /const STREAM_CONNECT_TIMEOUT_MS = 15_000/)
+  assert.match(api, /function withDeadline\(/)
+  // The snapshot refresh must not fight the live stream for the transcript.
+  assert.match(stream, /if \(!live\) void readSnapshot\(\)/)
 })

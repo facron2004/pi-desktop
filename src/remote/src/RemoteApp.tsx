@@ -7,9 +7,11 @@ import { ConnectionBanner } from './components/ConnectionBanner'
 import { Toast } from './components/Toast'
 import { DeviceSheet } from './components/DeviceSheet'
 import { InstallSheet } from './components/InstallSheet'
+import { NewChatSheet } from './components/NewChatSheet'
 import { SessionActionsSheet } from './components/SessionActionsSheet'
 import { captureInstallPrompt } from './lib/mobile'
 import { useActivityPolling } from './lib/use-activity'
+import { useAppViewportHeight } from './lib/viewport'
 import { conversationKey, useAppStore } from './lib/store'
 
 // The transcript's reading engine is its own chunk; see `lib/lazy-view.tsx`.
@@ -59,6 +61,7 @@ export function RemoteApp() {
 
   useEffect(() => captureInstallPrompt(setCanPromptInstall), [setCanPromptInstall])
   useActivityPolling(Boolean(token))
+  useAppViewportHeight()
 
   // The network's own switch belongs to the app, not to a conversation.
   //
@@ -113,6 +116,7 @@ export function RemoteApp() {
       {sheet === 'device' ? <DeviceSheet /> : null}
       {sheet === 'install' ? <InstallSheet /> : null}
       {sheet === 'session-actions' ? <SessionActionsSheet /> : null}
+      {sheet === 'new-chat' ? <NewChatSheet /> : null}
     </div>
   )
 }

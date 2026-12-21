@@ -146,8 +146,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 34px;
-  padding: 0 var(--m-sp-3);
+  min-height: var(--m-tap);
+  padding: 0 var(--m-sp-4);
   border: 1px solid var(--m-line-strong);
   border-radius: var(--m-r-full);
   background: var(--m-primary);
@@ -184,13 +184,124 @@
 .m-msg__mark { color: var(--m-accent); font-weight: 700; }
 .m-msg__name { color: var(--m-text-dim); font-weight: 600; }
 
-.m-msg__model {
+.m-msg__meta-end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   margin-left: auto;
+}
+
+.m-msg__model {
   overflow: hidden;
   max-width: 46%;
   color: var(--m-text-faint);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A settled answer's own copy door: the one thing a phone does with an answer
+   is take it somewhere else. Quiet at rest; it becomes a receipt when it works. */
+.m-msg__copy {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-r-1);
+  background: transparent;
+  color: var(--m-text-faint);
+}
+
+/* A 32px glyph keeps the meta line quiet; the extra 6px all round make the
+   hit area the 44px a thumb needs. */
+.m-msg__copy::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+.m-msg__copy:active {
+  background: var(--m-bg-sunken);
+  color: var(--m-text);
+}
+
+/* ------------------------------------------------------------ pictures -- */
+
+.m-msg__images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 86%;
+  margin-top: 6px;
+}
+
+/* A picture the model handed back belongs to the page, not to the right edge. */
+.m-msg__images[data-align='start'] {
+  justify-content: flex-start;
+  max-width: 100%;
+}
+
+.m-msg__image-button {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-r-1);
+  overflow: hidden;
+  background: var(--m-bg-sunken);
+}
+
+.m-msg__image-button img {
+  display: block;
+  width: 104px;
+  height: 104px;
+  object-fit: cover;
+}
+
+/* One picture is the picture, not a tile: a screenshot has to be readable
+   before anyone opens it. */
+.m-msg__images[data-count='1'] .m-msg__image-button img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+}
+
+.m-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--m-sp-4);
+  background: var(--m-viewer);
+}
+
+.m-lightbox img {
+  max-width: 100%;
+  max-height: 92dvh;
+  object-fit: contain;
+  border-radius: var(--m-r-1);
+}
+
+.m-lightbox__close {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 10px);
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-r-full);
+  background: color-mix(in srgb, var(--m-viewer-ink) 16%, transparent);
+  color: var(--m-viewer-ink);
 }
 
 .m-msg--user {
@@ -345,7 +456,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 30px;
+  min-height: var(--m-tap);
   padding: 0 var(--m-sp-2);
   border: 0;
   border-radius: var(--m-r-1);
@@ -374,7 +485,7 @@
 
 .m-code__more {
   width: 100%;
-  min-height: 36px;
+  min-height: var(--m-tap);
   border-top: 1px solid var(--m-line);
   border-radius: 0;
   justify-content: center;
@@ -490,7 +601,7 @@
 
 .m-tool__more {
   width: 100%;
-  min-height: 36px;
+  min-height: var(--m-tap);
   border: 0;
   border-top: 1px solid var(--m-line);
   background: transparent;
@@ -516,7 +627,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
+  min-height: var(--m-tap);
   padding: 0 4px;
   border: 0;
   border-radius: var(--m-r-1);
@@ -526,6 +637,13 @@
 }
 
 .m-thinking__head:active { color: var(--m-text-dim); }
+
+/* A thought the server did not carry: a caption, not a disclosure. */
+.m-thinking--redacted {
+  padding: 2px 4px;
+  color: var(--m-text-faint);
+  font-size: var(--m-fs-caption);
+}
 
 .m-thinking__body {
   margin: var(--m-sp-1) 0 var(--m-sp-3);
@@ -588,12 +706,90 @@
 .m-composer__field {
   display: flex;
   align-items: flex-end;
-  gap: var(--m-sp-2);
-  padding: 6px 6px 6px var(--m-sp-4);
+  gap: 4px;
+  padding: 6px;
   border: 1px solid var(--m-line-strong);
   border-radius: 24px;
   background: var(--m-bg-elev);
   transition: border-color 140ms ease;
+}
+
+/* The camera-roll door. It keeps the round send button's weight so the two
+   ends of the field read as the same kind of control. */
+.m-composer__attach {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-r-full);
+  background: transparent;
+  color: var(--m-text-dim);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.m-composer__attach:active:not(:disabled) {
+  background: var(--m-bg-sunken);
+  color: var(--m-text);
+}
+
+.m-composer__attach:disabled {
+  opacity: 0.45;
+}
+
+.m-composer__file {
+  display: none;
+}
+
+/* The pictures the next prompt will carry, above the field they belong to. */
+.m-composer__attachments {
+  display: flex;
+  gap: var(--m-sp-2);
+  padding: 2px var(--m-sp-2) var(--m-sp-2);
+}
+
+.m-composer__attachment {
+  position: relative;
+  display: block;
+  width: 52px;
+  height: 52px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-r-1);
+  overflow: hidden;
+  background: var(--m-bg-sunken);
+}
+
+.m-composer__attachment img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.m-composer__attachment-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-r-full);
+  background: color-mix(in srgb, var(--m-bg) 78%, transparent);
+  color: var(--m-text);
+  backdrop-filter: blur(4px);
+}
+
+.m-composer__attach-error {
+  margin: 0;
+  padding: 0 var(--m-sp-3) var(--m-sp-1);
+  color: var(--m-danger);
+  font-size: var(--m-fs-caption);
+  line-height: 1.5;
 }
 
 .m-composer__field:focus-within {
@@ -624,9 +820,9 @@
 .m-composer__send {
   display: grid;
   place-items: center;
-  flex: 0 0 36px;
-  width: 36px;
-  height: 36px;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: var(--m-r-full);
@@ -648,6 +844,25 @@
   background: var(--m-danger);
   color: var(--m-danger-ink);
 }
+
+/* A conversation the desktop deleted: the transcript stays readable, but the
+   box that could only fail is replaced by the way out. */
+.m-conv__gone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--m-sp-3);
+  flex: 0 0 auto;
+  margin: 0 var(--m-sp-3) calc(var(--m-sp-2) + env(safe-area-inset-bottom));
+  padding: var(--m-sp-3);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-r-2);
+  background: var(--m-bg-elev);
+  color: var(--m-text-dim);
+  font-size: var(--m-fs-caption);
+}
+
+.m-conv__gone p { margin: 0; }
 
 .m-dialog-card {
   flex: 0 0 auto;
@@ -798,7 +1013,7 @@
 
 .m-dialog-card__answer button {
   flex: 0 0 auto;
-  min-height: 34px;
+  min-height: var(--m-tap);
   padding: 0 var(--m-sp-3);
   border: 0;
   border-radius: var(--m-r-full);

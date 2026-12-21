@@ -46,16 +46,62 @@ export interface DialogResponse {
   cancelled?: boolean
 }
 
+/** A picture attached to one prompt, in Pi's inline image shape. */
+export interface MessageImage {
+  data: string
+  mimeType: string
+}
+
+/**
+ * Every read has a deadline.
+ *
+ * A phone's network can stop answering without closing the socket: the
+ * request neither succeeds nor fails, and a caller that awaits it forever
+ * never schedules its next poll. Twenty seconds is longer than a project
+ * listing and shorter than a reader's patience; a timeout arrives as status 0,
+ * which is the app's existing "cannot reach the desktop" path.
+ */
+const REQUEST_TIMEOUT_MS = 20_000
+/** A stream that has not answered its headers in this long is not going to. */
+const STREAM_CONNECT_TIMEOUT_MS = 15_000
+
+function withDeadline(signal: AbortSignal | undefined, ms: number): {
+  signal: AbortSignal
+  dispose: () => void
+} {
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('The request timed out.', 'TimeoutError'))
+  }, ms)
+  const forward = (): void => controller.abort(signal?.reason)
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason)
+    else signal.addEventListener('abort', forward, { once: true })
+  }
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', forward)
+    }
+  }
+}
+
 async function request<T>(path: string, token: string | undefined, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (init.body) headers.set('Content-Type', 'application/json')
+  const deadline = withDeadline(init.signal ?? undefined, REQUEST_TIMEOUT_MS)
   let response: Response
   try {
-    response = await fetch(path, { ...init, headers, cache: 'no-store' })
+    response = await fetch(path, { ...init, headers, cache: 'no-store', signal: deadline.signal })
   } catch (cause) {
-    if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
-    throw new ApiError('无法连接到工作电脑，请确认它在同一 Wi-Fi 网络并已开启远程访问。', 0)
+    // A caller's own abort (a conversation the reader left) is not a failure;
+    // a deadline is, and it is reported as the unreachable network.
+    if (init.signal?.aborted && cause instanceof DOMException && cause.name === 'AbortError') throw cause
+    throw new ApiError('无法连接到工作电脑，请确认远程访问已开启，且手机与电脑在同一网络或公共地址可用。', 0)
+  } finally {
+    deadline.dispose()
   }
   const value = (await response.json().catch(() => ({}))) as T & { error?: string }
   if (!response.ok) {
@@ -119,12 +165,15 @@ export const api = {
     const headers = new Headers()
     headers.set('Authorization', `Bearer ${token}`)
     if (etag) headers.set('If-None-Match', etag)
+    const deadline = withDeadline(undefined, REQUEST_TIMEOUT_MS)
     let response: Response
     try {
-      response = await fetch('/api/activity', { headers, cache: 'no-store' })
+      response = await fetch('/api/activity', { headers, cache: 'no-store', signal: deadline.signal })
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
-      throw new ApiError('无法连接到工作电脑，请确认它在同一 Wi-Fi 网络并已开启远程访问。', 0)
+      throw new ApiError('无法连接到工作电脑，请确认远程访问已开启，且手机与电脑在同一网络或公共地址可用。', 0)
+    } finally {
+      deadline.dispose()
     }
     if (response.status === 304) return { notModified: true, etag: etag ?? '' }
     const value = (await response.json().catch(() => ({}))) as RemoteActivity & { error?: string }
@@ -134,14 +183,34 @@ export const api = {
     return { notModified: false, value, etag: response.headers.get('ETag') ?? '' }
   },
 
-  /** A prompt into an existing conversation. */
-  message(token: string, workspaceId: string, sessionId: string, message: string): Promise<{ ok: boolean }> {
-    return post<{ ok: boolean }>('/api/message', token, { workspaceId, sessionId, message })
+  /** A prompt into an existing conversation, with pictures the reader attached. */
+  message(
+    token: string,
+    workspaceId: string,
+    sessionId: string,
+    message: string,
+    images: MessageImage[] = []
+  ): Promise<{ ok: boolean }> {
+    return post<{ ok: boolean }>('/api/message', token, {
+      workspaceId,
+      sessionId,
+      message,
+      ...(images.length ? { images } : {})
+    })
   },
 
   /** The first prompt of a new conversation; the answer carries the new id. */
-  startMessage(token: string, workspaceId: string, message: string): Promise<{ ok: boolean; sessionId: string | null }> {
-    return post<{ ok: boolean; sessionId: string | null }>('/api/message', token, { workspaceId, message })
+  startMessage(
+    token: string,
+    workspaceId: string,
+    message: string,
+    images: MessageImage[] = []
+  ): Promise<{ ok: boolean; sessionId: string | null }> {
+    return post<{ ok: boolean; sessionId: string | null }>('/api/message', token, {
+      workspaceId,
+      message,
+      ...(images.length ? { images } : {})
+    })
   },
 
   stop(token: string, workspaceId: string, sessionId: string): Promise<{ ok: boolean }> {
@@ -176,11 +245,32 @@ export async function openEventStream(
   sessionId: string,
   signal: AbortSignal
 ): Promise<EventStreamHandle> {
-  const response = await fetch(`/api/events?${conversationQuery(workspaceId, sessionId)}`, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: 'no-store',
-    signal
-  })
+  // The deadline covers the handshake only: once the headers arrive the
+  // response is a long-lived body, and a timer that stayed armed would abort
+  // a healthy stream in the middle of a run.
+  const connect = new AbortController()
+  const timer = setTimeout(() => {
+    connect.abort(new DOMException('The stream did not answer.', 'TimeoutError'))
+  }, STREAM_CONNECT_TIMEOUT_MS)
+  const forward = (): void => connect.abort(signal.reason)
+  signal.addEventListener('abort', forward, { once: true })
+  let response: Response
+  try {
+    response = await fetch(`/api/events?${conversationQuery(workspaceId, sessionId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: connect.signal
+    })
+  } catch (cause) {
+    if (signal.aborted) throw cause
+    if (cause instanceof DOMException && cause.name === 'AbortError') {
+      throw new ApiError('实时更新没有响应，正在重试。', 0)
+    }
+    throw cause
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', forward)
+  }
   if (!response.ok || !response.body) {
     throw new ApiError(
       response.status === 429 ? '同时打开的实时连接过多，请稍后再试。' : '实时更新不可用。',

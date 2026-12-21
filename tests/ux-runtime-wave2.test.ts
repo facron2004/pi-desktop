@@ -179,13 +179,16 @@ test('F2 — Remote Web UI pins shell height to 100dvh with internal scrollers a
   const conversation = readSource('src/remote/src/styles/conversation.css')
   const view = readSource('src/remote/src/views/ConversationView.tsx')
 
-  // The phone shell is exactly one viewport tall and hides its overflow, so the
-  // composer can never be pushed behind the keyboard by a long transcript.
+  // The phone shell is exactly one visible viewport tall and hides its
+  // overflow, so the composer can never be pushed behind the keyboard by a
+  // long transcript. `visualViewport` supplies the real height (the keyboard
+  // changes it without changing `100dvh`); the dvh value is the fallback.
   const shellMatch = shell.match(/\.m-shell\s*\{[^}]*\}/)
   assert.ok(shellMatch, '.m-shell rule must exist')
-  assert.match(shellMatch[0], /\bheight:\s*100dvh\b/)
+  assert.match(shellMatch[0], /\bheight:\s*var\(--m-viewport-h, 100dvh\)/)
   assert.match(shellMatch[0], /\boverflow:\s*hidden\b/)
   assert.doesNotMatch(shellMatch[0], /\bmin-height:\s*100dvh\b/)
+  assert.match(readSource('src/remote/src/lib/viewport.ts'), /visualViewport\.height/)
 
   // Every scroller inside it is bounded and owns its own overflow.
   assert.match(shell, /\.m-scroll\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/)
@@ -230,8 +233,12 @@ test('F5 — Remote composer clears trailing whitespace, scopes drafts per chat/
     }))
     assert.match(html, busy ? /<button\b[^>]*aria-label="发送中…"/ : /<button\b[^>]*aria-label="发送"/)
   }
+  // The project page starts a chat with the same composer, so its send control
+  // is the one above rather than a second implementation of it.
   const project = readSource('src/remote/src/views/ProjectView.tsx')
-  assert.match(project, /aria-label=\{busy \? '发送中…' : '发送'\}/)
+  assert.match(project, /<Composer\b/)
+  assert.match(project, /busy=\{busy\}/)
+  assert.match(project, /inputId="remote-newchat"/)
   const banner = readSource('src/remote/src/components/ConnectionBanner.tsx')
   assert.match(banner, /retrying \? '重试中…' : '重试'/)
   const actions = readSource('src/remote/src/components/SessionActionsSheet.tsx')

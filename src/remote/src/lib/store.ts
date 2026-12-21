@@ -23,14 +23,14 @@ import type {
   RemoteWorkspace
 } from '@shared/types'
 import type { ThreadItem } from '@renderer/lib/thread'
-import { api, ApiError, type DialogResponse } from './api'
+import { api, ApiError, type DialogResponse, type MessageImage } from './api'
 import { shouldClearSubmittedMessage } from './format'
 import { deviceName } from './mobile'
-import { formatRoute, HOME_ROUTE, parseRoute, routeEquals, type Route } from './route'
+import { formatRoute, HOME_ROUTE, parentRoute, parseRoute, routeEquals, type Route } from './route'
 import * as storage from './storage'
 
 export type ConnectionPhase = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline' | 'unauthorized'
-export type SheetKind = null | 'device' | 'install' | 'session-actions'
+export type SheetKind = null | 'device' | 'install' | 'session-actions' | 'new-chat'
 export type StreamPhase = 'idle' | 'connecting' | 'live' | 'retrying' | 'offline'
 
 export interface ConversationState {
@@ -50,12 +50,14 @@ export interface ConversationState {
    * The prompt the reader just sent, shown at once instead of waiting for the
    * stream to echo it back. Cleared by the echo, a snapshot, or a timeout.
    */
-  pendingUser: { text: string; at: number } | null
+  pendingUser: { text: string; at: number; images?: MessageImage[] } | null
   dialog: RemoteDialogRequest | null
   truncated: boolean
   loading: boolean
   stream: StreamPhase
   unread: boolean
+  /** The desktop deleted this conversation; its box has nowhere to send. */
+  gone: boolean
   error: string
   sending: boolean
   stopping: boolean
@@ -110,6 +112,7 @@ function emptyConversation(): ConversationState {
     loading: false,
     stream: 'idle',
     unread: false,
+    gone: false,
     error: '',
     sending: false,
     stopping: false,
@@ -136,6 +139,8 @@ export interface AppStore {
   serverInfo: RemoteServerInfo | null
   connection: ConnectionPhase
   route: Route
+  /** A deep link that arrived before pairing; opened once the token exists. */
+  pendingRoute: Route | null
   pairing: boolean
   pairError: string
 
@@ -186,8 +191,14 @@ export interface AppStore {
   setConversationItems: (key: string, update: (items: ThreadItem[]) => ThreadItem[]) => void
   markConversationRead: (workspaceId: string, sessionId: string) => void
   setDraft: (key: string, text: string) => void
-  sendMessage: (workspaceId: string, sessionId: string, text: string) => Promise<void>
-  startConversation: (workspaceId: string, text: string) => Promise<string | null>
+  sendMessage: (
+    workspaceId: string,
+    sessionId: string,
+    text: string,
+    images?: MessageImage[]
+  ) => Promise<boolean>
+  /** The new session id, '' when it was sent but Pi has not written it yet, or null on failure. */
+  startConversation: (workspaceId: string, text: string, images?: MessageImage[]) => Promise<string | null>
   stopRun: (workspaceId: string, sessionId: string) => Promise<void>
   answerDialog: (workspaceId: string, sessionId: string, response: DialogResponse) => Promise<void>
   renameSession: (workspaceId: string, sessionId: string, name: string) => Promise<boolean>
@@ -202,6 +213,40 @@ export interface AppStore {
 
 let draftTimer: ReturnType<typeof setTimeout> | undefined
 let toastTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * The route a cold launch is looking at before `boot()` runs.
+ *
+ * The token is a synchronous localStorage read, so the first frame can know
+ * whether this is the pairing screen or the app. Without it every launch
+ * painted "连接到工作电脑" for a beat and then replaced it with the library the
+ * reader had open — the app looked like it had forgotten the pairing.
+ */
+function initialRouteFor(token: string): Route {
+  if (!token) return { view: 'pair', secret: '' }
+  if (typeof window === 'undefined') return HOME_ROUTE
+  const fromHash = parseRoute(window.location.hash)
+  if (fromHash.view === 'pair') return HOME_ROUTE
+  if (window.location.hash && window.location.hash !== '#/' && window.location.hash !== '#') return fromHash
+  return storage.readLastRoute() ?? HOME_ROUTE
+}
+
+const initialToken = storage.readToken()
+const initialLaunchRoute = initialRouteFor(initialToken)
+
+/** The screen a QR or link named before this phone was paired. */
+function pendingRouteFor(token: string): Route | null {
+  if (token || typeof window === 'undefined') return null
+  const route = parseRoute(window.location.hash)
+  return route.view === 'home' || route.view === 'pair' ? null : route
+}
+
+const initialPendingRoute = pendingRouteFor(initialToken)
+
+/** Where the current history entry came from, so Back is a pop, not a push. */
+interface PhoneHistoryState {
+  piFrom?: string
+}
 
 export const useAppStore = create<AppStore>((set, get) => {
   /** Report a failure; a 401 drops the pairing instead of retrying it. */
@@ -272,10 +317,11 @@ export const useAppStore = create<AppStore>((set, get) => {
 
   return {
     booted: false,
-    token: '',
+    token: initialToken,
     serverInfo: null,
     connection: 'idle',
-    route: HOME_ROUTE,
+    route: initialLaunchRoute,
+    pendingRoute: initialPendingRoute,
     pairing: false,
     pairError: '',
 
@@ -316,14 +362,36 @@ export const useAppStore = create<AppStore>((set, get) => {
           seenAt,
           token: '',
           connection: 'idle',
-          route: fromHash.view === 'pair' ? fromHash : { view: 'pair', secret: '' }
+          route: fromHash.view === 'pair' ? fromHash : { view: 'pair', secret: '' },
+          // A link into a conversation survives the pairing screen: it is
+          // opened once the scan produces a token, not discarded by the detour.
+          pendingRoute: fromHash.view === 'home' || fromHash.view === 'pair' ? null : fromHash
         })
         return
       }
       // Scanning a QR while already paired is not a place to stay: the token is
       // what the scan would have produced, so the launch continues home.
       const startRoute = fromHash.view === 'pair' ? HOME_ROUTE : launchRoute
-      set({ drafts, seenAt, token, connection: 'connecting', route: startRoute })
+      // Paint the library this phone saw last before asking for it. A launch
+      // in a lift then opens on the reader's projects and conversations
+      // instead of an empty "no projects" screen; the request replaces it the
+      // moment it answers.
+      const cachedHome = storage.readCachedHome()
+      set({
+        drafts,
+        seenAt,
+        token,
+        connection: 'connecting',
+        route: startRoute,
+        ...(cachedHome
+          ? {
+              workspaces: cachedHome.workspaces,
+              sessions: cachedHome.sessions,
+              activity: cachedHome.activity,
+              workspacesLoading: cachedHome.workspaces.length > 0
+            }
+          : {})
+      })
       get().navigate(startRoute, { replace: true })
       await get().loadAccount()
       if (startRoute.view === 'project' || startRoute.view === 'conversation') {
@@ -360,10 +428,13 @@ export const useAppStore = create<AppStore>((set, get) => {
         storage.writeToken(result.accessToken)
         storage.writeDeviceName(name)
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
-        set({ token: result.accessToken, pairing: false, pairError: '', route: HOME_ROUTE })
-        get().navigate(HOME_ROUTE, { replace: true })
+        const target = get().pendingRoute ?? HOME_ROUTE
+        set({ token: result.accessToken, pairing: false, pairError: '', pendingRoute: null, route: HOME_ROUTE })
+        get().navigate(target, { replace: true })
         await get().loadAccount()
-        if (get().route.view === 'home') await get().refreshHome()
+        if (target.view === 'project' || target.view === 'conversation') {
+          await get().loadSessions(target.workspaceId)
+        } else if (get().route.view === 'home') await get().refreshHome()
         get().showToast('已连接到 Pi Desktop')
       } catch (cause) {
         set({ pairing: false, pairError: cause instanceof Error ? cause.message : '配对失败。' })
@@ -373,12 +444,17 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     unpair() {
-      storage.clearToken()
+      if (draftTimer) {
+        clearTimeout(draftTimer)
+        draftTimer = undefined
+      }
+      storage.clearLocalData()
       set({
         token: '',
         serverInfo: null,
         connection: 'idle',
         route: { view: 'pair', secret: '' },
+        pendingRoute: null,
         pairError: '',
         pairing: false,
         workspaces: [],
@@ -410,8 +486,13 @@ export const useAppStore = create<AppStore>((set, get) => {
       const next = route.view === 'pair' && get().token ? HOME_ROUTE : route
       const hash = formatRoute(next)
       if (window.location.hash !== hash) {
-        if (options.replace) window.history.replaceState(null, '', hash)
-        else window.location.hash = hash
+        // A pushed entry remembers the screen it came from. `location.hash =`
+        // pushed without that memory, so Back recomputed a parent from the
+        // route's shape and a conversation opened from Home went to a Project
+        // page the reader had never seen.
+        const state: PhoneHistoryState = { piFrom: formatRoute(get().route) }
+        if (options.replace) window.history.replaceState(state, '', hash)
+        else window.history.pushState(state, '', hash)
       }
       set({ route: next, sheet: null, pairError: '' })
       storage.writeLastRoute(next)
@@ -432,11 +513,25 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     goBack() {
       const route = get().route
-      if (route.view === 'conversation') {
-        get().navigate({ view: 'project', workspaceId: route.workspaceId })
+      const parent = parentRoute(route)
+      if (!parent) return
+      // A screen the reader actually opened is where back goes — Home for a
+      // conversation opened from Home, the project for one opened from its
+      // project — and popping the entry consumes it instead of stacking
+      // Home → conversation → project → conversation in the browser history.
+      const state = (typeof window !== 'undefined' ? window.history.state : null) as PhoneHistoryState | null
+      const previous = state?.piFrom ? parseRoute(state.piFrom) : null
+      if (
+        previous &&
+        previous.view !== 'pair' &&
+        formatRoute(previous) !== formatRoute(route)
+      ) {
+        window.history.back()
         return
       }
-      if (route.view === 'project') get().navigate(HOME_ROUTE)
+      // A deep link or a restored last route has no previous screen: replace
+      // this entry with the parent so Back never leaves the app on a dead URL.
+      get().navigate(parent, { replace: true })
     },
 
     async loadAccount() {
@@ -466,6 +561,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           workspacesLoading: false,
           connection: 'online'
         })
+        storage.saveHome(value)
         // Every conversation the home screen can draw is seeded, not only the
         // running ones: first sight of a library is not a column of unread
         // dots. (A server restart moves every `updatedAt`, which is exactly
@@ -581,6 +677,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           set({ activityLoading: false, activityError: '', connection: 'online' })
         } else {
           const activity = answer.value
+          const previous = get().activity
           set({
             activity,
             activityEtag: answer.etag,
@@ -589,6 +686,21 @@ export const useAppStore = create<AppStore>((set, get) => {
             connection: 'online'
           })
           seedSeen(activity.runs.map((run) => ({ workspaceId: run.workspaceId, sessionId: run.sessionId, updatedAt: run.updatedAt })))
+          // A run that began or ended on the desktop changes the rows beneath
+          // this band: a new conversation must appear, and a finished one's
+          // preview, time and order are stale. Re-read only those projects.
+          if (previous) {
+            const before = new Set(previous.runs.map((run) => `${run.workspaceId}/${run.sessionId}`))
+            const after = new Set(activity.runs.map((run) => `${run.workspaceId}/${run.sessionId}`))
+            const stale = new Set<string>()
+            for (const run of previous.runs) {
+              if (!after.has(`${run.workspaceId}/${run.sessionId}`)) stale.add(run.workspaceId)
+            }
+            for (const run of activity.runs) {
+              if (!before.has(`${run.workspaceId}/${run.sessionId}`)) stale.add(run.workspaceId)
+            }
+            for (const workspaceId of stale) void get().loadSessions(workspaceId)
+          }
         }
         // This answer proves the connection, not the project listing: it carries
         // runs, never `workspaces`. It used to clear `workspacesError` anyway, so
@@ -635,6 +747,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           workspacesError: '',
           connection: 'online'
         })
+        storage.saveHome(home)
         seedSeen([
           ...Object.entries(home.sessions).flatMap(([workspaceId, rows]) =>
             rows.map((row) => ({ workspaceId, sessionId: row.id, updatedAt: row.updatedAt }))
@@ -742,7 +855,11 @@ export const useAppStore = create<AppStore>((set, get) => {
           conversations: { ...state.conversations, [key]: { ...conversation, unread: false } }
         }))
       }
-      const seenAt = { ...get().seenAt, [key]: Date.now() }
+      // The mark must be on the same clock as the row it silences:
+      // `session.updatedAt` is the desktop's file mtime, and a phone whose
+      // clock runs a little slow would otherwise mark every answer unread.
+      const row = get().sessions[workspaceId]?.find((session) => session.id === sessionId)
+      const seenAt = { ...get().seenAt, [key]: row?.updatedAt ?? Date.now() }
       set({ seenAt })
       storage.saveSeen(seenAt)
     },
@@ -770,18 +887,19 @@ export const useAppStore = create<AppStore>((set, get) => {
       }, 300)
     },
 
-    async sendMessage(workspaceId, sessionId, text) {
+    async sendMessage(workspaceId, sessionId, text, images = []) {
       const token = get().token
       const trimmed = text.trim()
-      if (!token || !trimmed) return
+      if (!token || !trimmed) return false
       const key = conversationKey(workspaceId, sessionId)
       get().ensureConversation(key)
+      if (get().conversations[key]?.gone) return false
       // The bubble is painted before the request: on a LAN the round trip is
       // short, but a reader who pressed send should see their words at once.
       get().patchConversation(key, {
         sending: true,
         error: '',
-        pendingUser: { text: trimmed, at: Date.now() }
+        pendingUser: { text: trimmed, at: Date.now(), ...(images.length ? { images } : {}) }
       })
       // A stream that never echoes (a stopped Pi, a lost connection) must not
       // leave a ghost bubble in the transcript for the rest of the session.
@@ -791,19 +909,22 @@ export const useAppStore = create<AppStore>((set, get) => {
         if (current?.at === at) get().patchConversation(key, { pendingUser: null })
       }, 20_000)
       ;(timer as unknown as { unref?: () => void }).unref?.()
+      let ok = false
       try {
-        await api.message(token, workspaceId, sessionId, trimmed)
+        await api.message(token, workspaceId, sessionId, trimmed, images)
         const draft = get().drafts[key] ?? ''
         if (shouldClearSubmittedMessage(draft, text, trimmed)) get().setDraft(key, '')
+        ok = true
       } catch (cause) {
         const message = report(cause, '无法发送消息。')
         get().patchConversation(key, { error: message, pendingUser: null })
       } finally {
         get().patchConversation(key, { sending: false })
       }
+      return ok
     },
 
-    async startConversation(workspaceId, text) {
+    async startConversation(workspaceId, text, images = []) {
       const token = get().token
       const trimmed = text.trim()
       if (!token || !trimmed) return null
@@ -814,7 +935,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         set({ startConversationErrors: nextErrors })
       }
       try {
-        const result = await api.startMessage(token, workspaceId, trimmed)
+        const result = await api.startMessage(token, workspaceId, trimmed, images)
         get().setDraft(draftKey, '')
         await get().loadSessions(workspaceId)
         if (result.sessionId) {
@@ -822,7 +943,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           return result.sessionId
         }
         get().showToast('已发送，对话还在创建中')
-        return null
+        return ''
       } catch (cause) {
         const message = report(cause, '无法开始新对话。')
         if (get().token) {
@@ -921,6 +1042,27 @@ export const useAppStore = create<AppStore>((set, get) => {
     }
   }
 })
+
+/**
+ * The last keystrokes of a draft survive the tab.
+ *
+ * Drafts are written 300 ms after the last edit; an OS that kills a
+ * backgrounded tab does not wait for that timer. The transcript cache already
+ * flushes on the same two events.
+ */
+function flushDraftNow(): void {
+  if (!draftTimer) return
+  clearTimeout(draftTimer)
+  draftTimer = undefined
+  storage.saveDrafts(useAppStore.getState().drafts)
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDraftNow()
+  })
+  window.addEventListener('pagehide', flushDraftNow)
+}
 
 /** The rows the home list shows above the projects. */
 export function recentSessions(

@@ -5,6 +5,14 @@ import { AppBar } from '../components/AppBar'
 import { Composer } from '../components/Composer'
 import { DialogCard } from '../components/DialogCard'
 import { MessageItem, PendingUserRow, RoundBreakRow } from '../components/message/MessageItem'
+import {
+  clearAttachments,
+  draftImageLimit,
+  loadAttachments,
+  prepareAttachments,
+  saveAttachments,
+  type DraftImage
+} from '../lib/attachments'
 import { formatDuration } from '../lib/format'
 import { conversationKey, sessionTitle, useAppStore } from '../lib/store'
 import { useStableRows } from '../lib/stable-rows'
@@ -46,6 +54,7 @@ export function ConversationView({ workspaceId, sessionId, conversationEpoch }: 
   const liveRunning = useAppStore((state) => state.conversations[key]?.running === true)
   const stopping = useAppStore((state) => state.conversations[key]?.stopping === true)
   const loading = useAppStore((state) => state.conversations[key]?.loading === true)
+  const gone = useAppStore((state) => state.conversations[key]?.gone === true)
   const stream = useAppStore((state) => state.conversations[key]?.stream ?? 'idle')
   const goBack = useAppStore((state) => state.goBack)
   const openSheet = useAppStore((state) => state.openSheet)
@@ -55,15 +64,17 @@ export function ConversationView({ workspaceId, sessionId, conversationEpoch }: 
 
   const title = session ? sessionTitle(session) : activityRun?.name || activityRun?.preview || '对话'
   const running = liveRunning || activityRun?.isRunning === true
-  const statusText = running
-    ? '正在运行'
-    : stream === 'offline'
-      ? '离线'
-      : stream === 'retrying'
-        ? '重连中'
-        : loading
-          ? '加载中'
-          : '已完成'
+  const statusText = gone
+    ? '已删除'
+    : running
+      ? '正在运行'
+      : stream === 'offline'
+        ? '离线'
+        : stream === 'retrying'
+          ? '重连中'
+          : loading
+            ? '加载中'
+            : '已完成'
 
   return (
     <>
@@ -112,7 +123,16 @@ export function ConversationView({ workspaceId, sessionId, conversationEpoch }: 
         workspaceId={workspaceId}
         sessionId={sessionId}
       />
-      <ConversationDock workspaceId={workspaceId} sessionId={sessionId} running={running} />
+      {gone ? (
+        <div className="m-conv__gone" role="status">
+          <p>这个对话已在电脑上删除，不能再发送消息。</p>
+          <button type="button" className="m-button" onClick={goBack}>
+            返回项目
+          </button>
+        </div>
+      ) : (
+        <ConversationDock workspaceId={workspaceId} sessionId={sessionId} running={running} />
+      )}
     </>
   )
 }
@@ -259,7 +279,7 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
 
         {rows}
 
-        {pendingUser ? <PendingUserRow text={pendingUser.text} /> : null}
+        {pendingUser ? <PendingUserRow text={pendingUser.text} images={pendingUser.images} /> : null}
 
         <RunStatus workspaceId={workspaceId} sessionId={sessionId} />
 
@@ -352,6 +372,56 @@ function ConversationDock({
   const stopRun = useAppStore((state) => state.stopRun)
   const answerDialog = useAppStore((state) => state.answerDialog)
 
+  const [images, setImages] = useState<DraftImage[]>(() => loadAttachments(key))
+  const [picking, setPicking] = useState(false)
+  const [attachError, setAttachError] = useState('')
+
+  useEffect(() => {
+    setImages(loadAttachments(key))
+    setAttachError('')
+  }, [key])
+
+  const addImages = async (files: File[]): Promise<void> => {
+    setPicking(true)
+    setAttachError('')
+    try {
+      const room = draftImageLimit() - images.length
+      const result = await prepareAttachments(files, room)
+      if (result.images.length > 0) {
+        const next = [...images, ...result.images].slice(0, draftImageLimit())
+        saveAttachments(key, next)
+        setImages(next)
+      }
+      if (result.rejected > 0) {
+        setAttachError(
+          result.rejected === 1
+            ? '有一张图片无法添加：格式不支持，或压缩后仍然太大。'
+            : `${result.rejected} 张图片无法添加：格式不支持，或压缩后仍然太大。`
+        )
+      }
+    } finally {
+      setPicking(false)
+    }
+  }
+
+  const removeImage = (id: string): void => {
+    const next = images.filter((image) => image.id !== id)
+    saveAttachments(key, next)
+    setImages(next)
+  }
+
+  const send = async (): Promise<void> => {
+    const sentIds = images.map((image) => image.id).join(',')
+    const outgoing = images.map(({ data, mimeType }) => ({ data, mimeType }))
+    const ok = await sendMessage(workspaceId, sessionId, draft, outgoing)
+    // Pictures the reader added while the prompt was in flight belong to the
+    // next one; only the pile that was actually sent is cleared.
+    if (ok && loadAttachments(key).map((image) => image.id).join(',') === sentIds) {
+      clearAttachments(key)
+      setImages([])
+    }
+  }
+
   return (
     <>
       {dialog ? (
@@ -364,11 +434,16 @@ function ConversationDock({
       <Composer
         value={draft}
         onChange={(value) => setDraft(key, value)}
-        onSend={() => void sendMessage(workspaceId, sessionId, draft)}
+        onSend={() => void send()}
         onStop={() => void stopRun(workspaceId, sessionId)}
         running={running}
         stopping={stopping}
         busy={sending}
+        images={images}
+        onAddImages={(files) => void addImages(files)}
+        onRemoveImage={removeImage}
+        picking={picking}
+        attachError={attachError}
         placeholder="继续这个对话…"
       />
     </>

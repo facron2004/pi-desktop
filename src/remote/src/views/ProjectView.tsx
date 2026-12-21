@@ -1,9 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import { ArrowUp, MessageSquarePlus, RefreshCw } from 'lucide-react'
+import { MessageSquarePlus, RefreshCw } from 'lucide-react'
 import { AppBar } from '../components/AppBar'
+import { Composer } from '../components/Composer'
 import { SessionRow } from '../components/SessionRow'
+import {
+  clearAttachments,
+  draftImageLimit,
+  loadAttachments,
+  prepareAttachments,
+  saveAttachments,
+  type DraftImage
+} from '../lib/attachments'
+import { readListMemory, rememberList } from '../lib/list-memory'
 import { isSessionUnread, useAppStore } from '../lib/store'
+import { HOME_ROUTE } from '../lib/route'
 import { usePullToRefresh } from './HomeView'
 
 interface ProjectViewProps {
@@ -21,7 +32,13 @@ interface ProjectViewProps {
  * message.
  */
 export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Element {
-  const workspace = useAppStore((state) => state.workspaces.find((entry) => entry.id === workspaceId))
+  const workspaces = useAppStore((state) => state.workspaces)
+  const workspace = workspaces.find((entry) => entry.id === workspaceId)
+  const navigate = useAppStore((state) => state.navigate)
+  // A stored last route can name a project the desktop removed. Painting a
+  // compose box and a fake title would turn that stale link into a page that
+  // can only fail; say what happened and offer the way home.
+  const missing = workspaces.length > 0 && !workspace
   const sessions = useAppStore((state) => state.sessions[workspaceId])
   const loading = useAppStore((state) => state.sessionsLoading[workspaceId] === true)
   const error = useAppStore((state) => state.sessionsError[workspaceId] ?? '')
@@ -39,9 +56,28 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
   const draftKey = `new/${workspaceId}`
   const draft = useAppStore((state) => state.drafts[draftKey] ?? '')
   const [busy, setBusy] = useState(false)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [images, setImages] = useState<DraftImage[]>(() => loadAttachments(draftKey))
+  const [picking, setPicking] = useState(false)
+  const [attachError, setAttachError] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const refresh = usePullToRefresh(scrollRef, () => refreshProject(workspaceId), loading || activityLoading)
+  const memoryKey = `project:${workspaceId}`
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current
+    if (!element) return
+    element.scrollTop = readListMemory(memoryKey).scrollTop
+  }, [memoryKey])
+
+  useEffect(() => {
+    const element = scrollRef.current
+    return () => {
+      rememberList(memoryKey, {
+        query: '',
+        scrollTop: element?.scrollTop ?? 0
+      })
+    }
+  }, [memoryKey])
 
   useEffect(() => {
     const state = useAppStore.getState()
@@ -49,22 +85,55 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
   }, [workspaceId, loadSessions])
 
   useEffect(() => {
-    const element = textareaRef.current
-    if (!element) return
-    element.style.height = 'auto'
-    element.style.height = `${Math.min(element.scrollHeight, 132)}px`
-  }, [draft])
+    setImages(loadAttachments(draftKey))
+    setAttachError('')
+  }, [draftKey])
 
   const text = draft.trim()
   const canSend = text.length > 0 && !busy
+
+  const addImages = async (files: File[]): Promise<void> => {
+    setPicking(true)
+    setAttachError('')
+    try {
+      const result = await prepareAttachments(files, draftImageLimit() - images.length)
+      if (result.images.length > 0) {
+        const next = [...images, ...result.images].slice(0, draftImageLimit())
+        saveAttachments(draftKey, next)
+        setImages(next)
+      }
+      if (result.rejected > 0) {
+        setAttachError(
+          result.rejected === 1
+            ? '有一张图片无法添加：格式不支持，或压缩后仍然太大。'
+            : `${result.rejected} 张图片无法添加：格式不支持，或压缩后仍然太大。`
+        )
+      }
+    } finally {
+      setPicking(false)
+    }
+  }
+
+  const removeImage = (id: string): void => {
+    const next = images.filter((image) => image.id !== id)
+    saveAttachments(draftKey, next)
+    setImages(next)
+  }
 
   const submit = async (): Promise<void> => {
     if (!canSend) return
     setBusy(true)
     try {
+      const sentIds = images.map((image) => image.id).join(',')
+      const outgoing = images.map(({ data, mimeType }) => ({ data, mimeType }))
       // The store clears the draft and navigates to the new conversation, so
-      // this view is usually unmounted before the request settles.
-      await startConversation(workspaceId, draft)
+      // this view is usually unmounted before the request settles. A failed
+      // send leaves the draft and its pictures where they were.
+      const result = await startConversation(workspaceId, draft, outgoing)
+      if (result !== null && loadAttachments(draftKey).map((image) => image.id).join(',') === sentIds) {
+        clearAttachments(draftKey)
+        setImages([])
+      }
     } finally {
       setBusy(false)
     }
@@ -74,6 +143,27 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
   const runFor = (sessionId: string) =>
     activity?.runs.find((run) => run.workspaceId === workspaceId && run.sessionId === sessionId)
   const title = workspace?.name ?? '项目'
+
+  if (missing) {
+    return (
+      <>
+        <AppBar title="项目" subtitle="已移除" onBack={goBack} />
+        <div className="m-scroll">
+          <div className="m-list__state">
+            <p className="m-list__state-title">这个项目不存在或已被移除</p>
+            <p>它可能已经在电脑上删除了，或者这台手机连接的是另一台电脑。</p>
+            <button
+              type="button"
+              className="m-list__retry"
+              onClick={() => navigate(HOME_ROUTE, { replace: true })}
+            >
+              返回首页
+            </button>
+          </div>
+        </div>
+      </>
+    )
+  }
 
   return (
     <>
@@ -108,40 +198,20 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
           </div>
         ) : null}
 
-        <div className="m-newchat">
-          <div className="m-newchat__box">
-            <textarea
-              ref={textareaRef}
-              id="remote-newchat"
-              name="newchat"
-              className="m-newchat__input"
-              data-newchat
-              aria-label="新对话的第一条消息"
-              rows={1}
-              value={draft}
-              placeholder="在这个项目里做什么？"
-              onChange={(event) => setDraft(draftKey, event.target.value)}
-              onKeyDown={(event) => {
-                // A Chinese keyboard's Enter picks a candidate, not a message.
-                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  void submit()
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="m-newchat__send"
-              data-send
-              aria-label={busy ? '发送中…' : '发送'}
-              aria-busy={busy || undefined}
-              disabled={!canSend}
-              onClick={() => void submit()}
-            >
-              {busy ? <span className="m-spinner m-spinner--dark" /> : <ArrowUp size={19} aria-hidden="true" />}
-            </button>
-          </div>
+        <div className="m-newchat" data-newchat>
+          <Composer
+            value={draft}
+            onChange={(value) => setDraft(draftKey, value)}
+            onSend={() => void submit()}
+            busy={busy}
+            images={images}
+            onAddImages={(files) => void addImages(files)}
+            onRemoveImage={removeImage}
+            picking={picking}
+            attachError={attachError}
+            placeholder="在这个项目里做什么？"
+            inputId="remote-newchat"
+          />
           {startError ? (
             <p className="m-conv__error" role="alert">
               {startError}
