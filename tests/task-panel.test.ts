@@ -44,6 +44,27 @@ function repo(overrides: Partial<GitStatus> = {}): GitStatus {
   }
 }
 
+test('a folded Environment section still names its folder', () => {
+  const panel = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'), 'utf8')
+  const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/task-panel.css'), 'utf8')
+  // The header has a slot that only draws while the body is closed.
+  assert.match(panel, /foldedMeta\?: ReactNode/, 'the section header has no folded slot')
+  assert.match(panel, /\{open \? null : foldedMeta\}/, 'the folded slot is not gated on the closed body')
+  // The Environment section hands it the folder's own name, with the path in
+  // the tooltip — the rail is narrower than most paths.
+  assert.match(
+    panel,
+    /foldedMeta=\{[\s\S]{0,240}?className="task-panel__section-folder" title=\{workspacePath\}/,
+    'the folded header does not name the folder'
+  )
+  assert.match(panel, /basename\(workspacePath\)/, 'the header shows a path it never resolved to a name')
+  assert.match(
+    css,
+    /\.task-panel__section-folder-name \{[^}]*text-overflow: ellipsis;/,
+    'a long folder name is not ellipsized'
+  )
+})
+
 test('the deliverables are one flat list, in the order the run touched them', () => {
   const rows = listDeliverables([
     { path: 'audit/shot.png' },

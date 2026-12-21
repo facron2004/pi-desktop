@@ -1,11 +1,12 @@
 import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
-import { ChevronRight, FileDiff, GitBranch, GitCommitHorizontal, GitPullRequest } from 'lucide-react'
+import { ChevronRight, FileDiff, Folder, GitBranch, GitCommitHorizontal, GitPullRequest } from 'lucide-react'
 import type { AppLanguage, InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
 import { draftKeyOf, PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useGitLineCounts } from '../lib/use-git-line-counts'
+import { basename } from '../lib/path'
 import { extractPlan } from '../lib/plan'
 import type { SubagentTreeTask } from '../lib/subagents'
 import { deliverablesOfTurn, listSubagentTasks, summariseDiff, type Deliverable } from '../lib/task-panel'
@@ -47,6 +48,7 @@ const TaskSection = memo(function TaskSection({
   title,
   subtitle,
   meta,
+  foldedMeta,
   action,
   defaultOpen = true,
   children
@@ -54,6 +56,8 @@ const TaskSection = memo(function TaskSection({
   title: string
   subtitle?: ReactNode
   meta?: ReactNode
+  /** What the header still has to say while the body is folded away. */
+  foldedMeta?: ReactNode
   action?: ReactNode
   defaultOpen?: boolean
   children: ReactNode
@@ -74,6 +78,7 @@ const TaskSection = memo(function TaskSection({
           <span className="task-panel__section-title">{title}</span>
           <span className="task-panel__section-meta">
             {meta}
+            {open ? null : foldedMeta}
             <ChevronRight
               size={14}
               className="task-panel__section-caret"
@@ -347,6 +352,9 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
   const git = useAppStore((state) => state.git)
   const gitReadAt = useAppStore((state) => state.gitReadAt)
   const workspacePath = useAppStore((state) => state.workspace?.path)
+  // The section names its branch in the body, so while the body is folded away
+  // the header still says which folder the environment belongs to.
+  const workspaceFolder = workspacePath ? basename(workspacePath) : ''
   const settled = useAppStore((state) => state.run.settled)
   const runId = useAppStore((state) => state.run.runId)
   const outcome = useAppStore((state) => state.run.outcome)
@@ -445,7 +453,18 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
   return (
     <div className="task-panel">
       <div className="task-panel__scroll">
-        <TaskSection title={t('Environment info')} subtitle={branchLabel}>
+        <TaskSection
+          title={t('Environment info')}
+          subtitle={branchLabel}
+          foldedMeta={
+            workspaceFolder ? (
+              <span className="task-panel__section-folder" title={workspacePath}>
+                <Folder size={12} strokeWidth={1.5} aria-hidden="true" />
+                <span className="task-panel__section-folder-name">{workspaceFolder}</span>
+              </span>
+            ) : undefined
+          }
+        >
           {git?.isRepo ? (
             <div className="task-panel__rows">
               <button
