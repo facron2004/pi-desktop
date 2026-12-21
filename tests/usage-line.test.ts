@@ -150,3 +150,25 @@ test('the usage cards stay compact', () => {
   )
 })
 
+/**
+ * The ring is the usage line's third control, and it wears the same bubble as
+ * the two readings beside it: a quiet grey wash under the pointer and the same
+ * wash while its card is open. A rewrite once kept only an ink change on hover
+ * and painted the open state in the accent, which made the trigger read as
+ * intent instead of as a control.
+ */
+test('the context ring wears its grey bubble while hovered and open', () => {
+  const css = read('src/renderer/src/styles/global.css')
+  const bubble = /button\.context-ring:hover,\s*\nbutton\.context-ring\[data-active='true'\] \{([^}]*)\}/.exec(css)?.[1] ?? ''
+  assert.match(bubble, /background: var\(--bg-hover\);/, 'the ring lost its grey hover/open bubble')
+  assert.match(bubble, /border-color: var\(--border\);/, 'the ring bubble lost its hairline')
+  assert.match(bubble, /color: var\(--text\);/, 'the ring bubble does not lift its ink')
+  assert.doesNotMatch(css, /button\.context-ring\[data-active='true'\][^{]*\{[^}]*--accent/, 'the open ring is painted in the accent')
+  const label =
+    /button\.context-ring:hover \.context-ring__label,\s*\nbutton\.context-ring\[data-active='true'\] \.context-ring__label \{([^}]*)\}/.exec(css)?.[1] ?? ''
+  assert.match(label, /color: var\(--text\);/, 'the percentage stays muted inside the bubble')
+  const base = /button\.context-ring \{([^}]*)\}/.exec(css)?.[1] ?? ''
+  assert.match(base, /border-radius: var\(--r-full\);/, 'the ring bubble is no longer a pill')
+  assert.match(base, /transition:[\s\S]*?border-color var\(--dur-fast\)/, 'the bubble appears without its colour transition')
+})
+

@@ -2888,6 +2888,17 @@ model's when there is no live process — and reports `source` so the panel can
 say whether the reading is Pi's or an estimate. Pi's own `contextWindow` must
 outrank the saved model, or a stale window renders an impossible percentage.
 
+**The ring's trigger wears the usage line's grey bubble, in both states.**
+Hovering the ring paints the same `--bg-hover` wash and `--border` hairline the
+two readings beside it wear, and the open popover keeps that same wash — the
+accent belongs to the card's content, not to the control that opened it. The
+percentage lifts to `--text` inside the bubble, and the bubble's own transition
+carries the background and the hairline. A rewrite once kept only an ink change
+on hover and painted the open state in `--accent-soft`, so the trigger read as
+intent while its neighbours read as controls. `tests/usage-line.test.ts` holds
+the shared grey rule, the absence of the accent, the lifted label and the pill's
+transition.
+
 **The ring's card is one flat list of semantic buckets, and Free space closes
 it — nothing below.** The page keeps three groups; the card regroups the same
 `contextStats` measurement the way Claude's card reads it — Messages, Memory

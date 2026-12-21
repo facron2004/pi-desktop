@@ -1829,22 +1829,33 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 /* The ring is the usage line's door into the context breakdown, not a picture:
-   it keeps the gauge's own ink and gains only the control's cues. */
+   it keeps the gauge's own ink and gains only the control's cues. The bubble
+   under the pointer is the same quiet wash the two readings beside it wear —
+   grey, never the accent: the accent belongs to the card's content, and the
+   trigger only says "this is a control". It stays that wash while the card is
+   open, so hovering and activated read as one control in two moments. */
 button.context-ring {
-  border: 0;
-  background: none;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: var(--r-full);
   font: inherit;
   cursor: pointer;
-  border-radius: var(--r-sm);
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
-button.context-ring:hover {
-  color: var(--text-primary);
-}
-
+button.context-ring:hover,
 button.context-ring[data-active='true'] {
-  color: var(--accent-text);
-  background: var(--accent-soft);
+  background: var(--bg-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+button.context-ring:hover .context-ring__label,
+button.context-ring[data-active='true'] .context-ring__label {
+  color: var(--text);
 }
 
 button.context-ring:focus-visible {
