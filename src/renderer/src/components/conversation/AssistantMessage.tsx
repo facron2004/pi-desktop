@@ -217,13 +217,19 @@ export const AssistantMessage = memo(function AssistantMessage({
       const tool = toolMap.get(block.id)
       if (!tool) return
       // A generated picture is the answer, not a step inside the process fold:
-      // it stays on the reading column as its own card so the image is visible
-      // without opening anything. The card is appended after the text below.
+      // it stays on the reading column so the image is visible without opening
+      // anything. A settled call is drawn as the picture alone — no row naming
+      // the call above a second copy of the result; the row stays for a call
+      // that is still running or that failed, where it is the only reading.
       if (tool.toolName === 'generate_image') {
         flushProcess()
         emitHead()
         imageCards.push(
-          <ToolCard key={tool.id} item={tool} presentation="card" />
+          <ToolCard
+            key={tool.id}
+            item={tool}
+            presentation={tool.status === 'ok' ? 'picture' : 'card'}
+          />
         )
         return
       }

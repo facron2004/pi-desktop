@@ -298,14 +298,16 @@ What that buys, and what it costs:
   and confirming it reads *Applying…* until the write finishes.
 
 **What a turn produced is the card above what it changed.** A settled turn
-whose run wrote a file or generated a picture draws `TurnArtifacts` above
-`FileChangeSummary`: one row per produced file, read from the rail's own
-`deliverablesOfTurn` projection, so the two lists name and open the same files.
-The row shows the name, the folder only when another produced file shares it,
-the whole path in the tooltip, and a click that opens the file — pictures in
-Images, everything else in Files (`openProducedFile`, the rail's own door). The
-change card below keeps the diffs, line counts and Undo; the artifact card is
-how a reader opens the output, not a second diff.
+whose run wrote a file draws `TurnArtifacts` above `FileChangeSummary`: one row
+per produced file, read from the rail's own `deliverablesOfTurn` projection, so
+the two lists name and open the same files. A generated picture is not one of
+those rows — the transcript draws the picture itself, and listing its file
+again as an artifact only repeated the answer (`changedFilePaths` leaves
+`generate_image` out). The row shows the name, the folder only when another
+produced file shares it, the whole path in the tooltip, and a click that opens
+the file — pictures in Images, everything else in Files (`openProducedFile`,
+the rail's own door). The change card below keeps the diffs, line counts and
+Undo; the artifact card is how a reader opens the output, not a second diff.
 `tests/file-change-summary.test.ts`, `tests/task-panel.test.ts` and
 `tests/i18n.test.ts` hold the placement, the projection and the count's
 translation.
@@ -4931,10 +4933,18 @@ appear in the conversation as the tool's result.
   returns the saved paths plus an inline `image` content block for the model.
   The two callers deliberately do not share an HTTP client: one lives in
   Electron main, the other in a generated JS string inside a separate process.
-- The transcript keeps the result inline. `ToolCard` reads `details.paths`
-  through `fs:readImageDataUrl` and draws the thumbnails under the call, and
-  `AssistantMessage` keeps `generate_image` out of the process fold so the
-  picture is not hidden behind an activity summary.
+- The transcript draws the picture, and nothing else. A settled call is
+  `presentation="picture"` (`AssistantMessage` → `GeneratedImageStrip`): the
+  strip reads `details.paths` through `fs:readImageDataUrl`, the picture stands
+  alone on the text's edge at the reply's own 520px bound, and there is no
+  "generated image" row introducing a second copy of it. It is not process work
+  either — `Thread` counts `processTools` (every tool but `generate_image`) for
+  the fold's chevron and its caption — and it is not an artifact or deliverable
+  row, because the picture is the answer (`changedFilePaths` leaves it out). A
+  call that is still running, failed or never ran keeps the card, because there
+  the row is the only reading. `tests/ux-chat-wave1.test.ts` and
+  `tests/changes.test.ts` hold the picture-alone rule and the artifact
+  exclusion.
 - A thumbnail whose bytes cannot be read is a placeholder, not a silent gap:
   the strip keeps the row, names the file, and offers `Try again`, which
   reads *Retrying…* while that one path is read again (a read failure was remembered as "no such picture"
@@ -4974,7 +4984,8 @@ Every part of it is a projection, not state:
   used the tool. The rail is the only place it is shown — there is no strip
   above the composer;
 - deliverables are the files the run wrote (`lib/changes.ts`), listed flat by
-  `lib/task-panel.ts`.
+  `lib/task-panel.ts`. A generated picture is not one of them: the transcript
+  draws the picture itself, so its file is not repeated as a deliverable.
 
 **A folded Environment section keeps its place on the header.** The section
 names its branch in the body, so folding it used to leave a header that said

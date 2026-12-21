@@ -20,16 +20,6 @@ function pathOf(args: Record<string, unknown> | undefined): string {
   return typeof value === 'string' ? value : ''
 }
 
-function generatedPathsOf(item: ToolItem): string[] {
-  if (item.toolName !== 'generate_image' || !item.details || typeof item.details !== 'object') {
-    return []
-  }
-  const paths = (item.details as { paths?: unknown }).paths
-  return Array.isArray(paths)
-    ? paths.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
-    : []
-}
-
 /** Count distinct files changed by successful edit/write tool calls without building diffs. */
 export function countChangedFiles(items: ThreadItem[]): number {
   const paths = new Set<string>()
@@ -60,6 +50,10 @@ export interface ChangedFilePath {
  * The task rail only needs the paths; building a line diff for every edit on
  * every animation frame is pure waste while the agent is working. Anything
  * that shows the diff itself can call `collectChanges` instead.
+ *
+ * A generated picture is not one of these: the transcript already shows the
+ * picture itself, so listing the file again as an artifact of the turn (in the
+ * 产物 card and the rail's deliverables) only repeated the answer.
  */
 export function changedFilePaths(items: ThreadItem[]): ChangedFilePath[] {
   const changes = new Map<string, ChangedFilePath>()
@@ -67,12 +61,6 @@ export function changedFilePaths(items: ThreadItem[]): ChangedFilePath[] {
   for (const item of items) {
     if (item.kind !== 'tool') continue
     if (item.status !== 'ok') continue
-    if (item.toolName === 'generate_image') {
-      for (const path of generatedPathsOf(item)) {
-        if (!changes.has(path)) changes.set(path, { path, at: item.timestamp })
-      }
-      continue
-    }
     if (item.toolName !== 'edit' && item.toolName !== 'write') continue
     const path = pathOf(item.args)
     if (!path) continue

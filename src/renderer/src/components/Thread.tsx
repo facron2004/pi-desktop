@@ -1877,7 +1877,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
     }),
     [turn.notices, failureNotice, liveTail, assistantErrorText]
   )
-  const hasProcess = turn.tools.length > 0 || processNotices.length > 0 || hasThinking
+  // A generated picture is the answer, not a step of the process: it is drawn
+  // on the reading column by `AssistantMessage`, so it neither warrants the
+  // fold's chevron nor appears in the caption that says what the fold holds.
+  const processTools = turn.tools.filter((tool) => tool.toolName !== 'generate_image')
+  const hasProcess = processTools.length > 0 || processNotices.length > 0 || hasThinking
   /**
    * Whether the reader already sees something from this turn.
    *
@@ -1930,7 +1934,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         goalRound={effectiveGoalRound}
       />
       {failed ? failureDetails : null}
-      {turn.tools.length > 0 && !processVisible ? <TurnActivity tools={turn.tools} /> : null}
+      {processTools.length > 0 && !processVisible ? <TurnActivity tools={processTools} /> : null}
     </div>
   ) : null
 

@@ -143,17 +143,18 @@ test('a turn’s artifacts are the files it made, addressed from the workspace',
     })
   ]
   const rows = deliverablesOfTurn(items, 'C:/work')
+  // A generated picture is not an artifact: the transcript shows the picture
+  // itself, so the 产物 card and the rail's deliverables do not repeat its file.
   assert.deepEqual(
     rows.map((row) => row.name),
-    ['a.ts', 'b.ts', 'shot.png']
+    ['a.ts', 'b.ts']
   )
   assert.deepEqual(
     rows.map((row) => row.path),
-    ['src/a.ts', 'src/b.ts', 'output/shot.png']
+    ['src/a.ts', 'src/b.ts']
   )
   // The click is handed the absolute target, not the display path.
   assert.equal(rows[0].target, 'C:/work/src/a.ts')
-  assert.equal(rows[2].target, 'C:/work/output/shot.png')
 })
 
 test('the line counts of the working tree add up', () => {

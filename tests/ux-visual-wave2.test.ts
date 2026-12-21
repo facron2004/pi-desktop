@@ -454,8 +454,11 @@ test('a folded turn keeps one verb-phrase caption instead of its tool rows', () 
 
   // Only a folded turn with tool calls wears it; an open process already has
   // the real rows, and a live turn must not hide its progress behind a caption.
+  // A generated picture is the answer rather than a process step (it is drawn
+  // on the reading column), so the caption counts `processTools` only.
   const thread = read('src/renderer/src/components/Thread.tsx')
-  assert.match(thread, /turn\.tools\.length > 0 && !processVisible \? <TurnActivity tools=\{turn\.tools\} \/> : null/)
+  assert.match(thread, /processTools\.length > 0 && !processVisible \? <TurnActivity tools=\{processTools\} \/> : null/)
+  assert.match(thread, /turn\.tools\.filter\(\(tool\) => tool\.toolName !== 'generate_image'\)/)
 })
 
 test('the elapsed head sits under the reader messages and heads the answer', () => {
@@ -473,7 +476,7 @@ test('the elapsed head sits under the reader messages and heads the answer', () 
   const headSource = thread.slice(headStart, thread.indexOf(') : null', headStart))
   assert.match(headSource, /<RunSummary/, 'the head lost the elapsed summary')
   assert.match(headSource, /failed \? failureDetails : null/, 'the head lost the failure reason')
-  assert.match(headSource, /<TurnActivity tools=\{turn\.tools\} \/>/, 'the head lost the folded caption')
+  assert.match(headSource, /<TurnActivity tools=\{processTools\} \/>/, 'the head lost the folded caption')
 
   // The assistant body owns the row order: it emits the head after the room
   // its leading interjections take and before the agent's first visible row,

@@ -55,7 +55,7 @@ test('a successful edit and write produce a real change with a diff', () => {
   assert.equal(write.content, 'one\ntwo')
 })
 
-test('changedFilePaths lists the files without building their diffs', () => {
+test('changedFilePaths lists the files without building their diffs, and leaves a generated picture out', () => {
   const items = [
     tool({ id: 'edit', toolCallId: 'edit-call', status: 'ok' }),
     tool({
@@ -82,10 +82,11 @@ test('changedFilePaths lists the files without building their diffs', () => {
       status: 'error'
     })
   ]
+  // The picture is the answer the transcript already shows; the file is not a
+  // changed file and must not be listed as an artifact of the turn.
   assert.deepEqual(changedFilePaths(items), [
     { path: 'src/a.ts', at: 1 },
-    { path: 'src/b.ts', at: 1 },
-    { path: 'output/generated/lighthouse.png', at: 2 }
+    { path: 'src/b.ts', at: 1 }
   ])
 })
 

@@ -279,6 +279,37 @@ test('Thread in-conversation search fixes first-Enter jump, hit clamping, focus 
   assert.match(markdown, /<a[\s\S]{0,420}?<Marked>\{children\}<\/Marked>/, 'Markdown links must highlight search matches')
 })
 
+test('a finished generated picture is the answer: the picture alone, and not an artifact row', () => {
+  const assistant = read('src/renderer/src/components/conversation/AssistantMessage.tsx')
+  const toolCard = read('src/renderer/src/components/ToolCard.tsx')
+  const css = read('src/renderer/src/styles/global.css')
+
+  // A settled call draws the picture alone; a running or failed one keeps the
+  // row, because there the row is the only reading.
+  assert.match(
+    assistant,
+    /presentation=\{tool\.status === 'ok' \? 'picture' : 'card'\}/,
+    'a settled generate_image still draws its row above the picture'
+  )
+  assert.match(
+    toolCard,
+    /presentation === 'picture' && item\.toolName === 'generate_image'/,
+    'the picture presentation is not scoped to generate_image'
+  )
+  assert.match(
+    toolCard,
+    /<GeneratedImageStrip item=\{item\} target=\{imageTarget\} standalone \/>/,
+    'the picture presentation is not the strip alone'
+  )
+  // Standing alone, the picture sits on the text edge rather than at the
+  // card's indented glance.
+  assert.match(
+    css,
+    /\.tool__images\[data-standalone\] \{[^}]*padding: 0;/,
+    'a standalone picture keeps the card gutter'
+  )
+})
+
 test('Side Chat image reuse, hydration/error visibility, and layout CSS are fixed', () => {
   const toolCard = read('src/renderer/src/components/ToolCard.tsx')
   const sidePanel = read('src/renderer/src/components/side-chat/SideChatPanel.tsx')

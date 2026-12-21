@@ -3303,6 +3303,19 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   object-fit: contain;
 }
 
+/* Standing alone in the reply, the picture is the answer: it sits on the
+   text's edge like a picture the model wrote, instead of the card's indented
+   glance. */
+.tool__images[data-standalone] {
+  padding: 0;
+}
+
+.tool__images[data-standalone][data-count='1'] .lightbox-trigger,
+.tool__images[data-standalone][data-count='1'] .lightbox-trigger img {
+  max-width: 100%;
+  max-height: 520px;
+}
+
 .tool__image-actions {
   position: absolute;
   right: var(--sp-2);

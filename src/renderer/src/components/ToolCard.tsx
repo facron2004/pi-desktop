@@ -57,9 +57,11 @@ export const ToolCard = memo(function ToolCard({
   onExpandedChange?: (expanded: boolean) => void
   /**
    * `link` is the stream row: a verb and a target, the way a file or a
-   * command is a link rather than a card with its own toolbar.
+   * command is a link rather than a card with its own toolbar. `picture` is
+   * the settled `generate_image` result: the picture alone, with no row
+   * introducing it — the image is the answer.
    */
-  presentation?: 'card' | 'link'
+  presentation?: 'card' | 'link' | 'picture'
   /** The reply already quotes the image prompt, so the fold must not repeat it. */
   hidePrompt?: boolean
 }) {
@@ -306,6 +308,17 @@ export const ToolCard = memo(function ToolCard({
     />
   )
 
+  // A finished picture needs no row above it: the reply reads "…here it is"
+  // and the picture itself follows. The row stays for a running, failed or
+  // never-run call, because there the row is the only thing that can say so.
+  if (presentation === 'picture' && item.toolName === 'generate_image') {
+    return (
+      <ErrorBoundary inline scope="generated picture">
+        <GeneratedImageStrip item={item} target={imageTarget} standalone />
+      </ErrorBoundary>
+    )
+  }
+
   if (presentation === 'link') {
     const failure = state === 'error' && result.length <= 180 ? result.trim() : ''
     const failurePreview = /^[^\r\n]+$/.test(failure) ? localizeToolError(failure, t) : ''
@@ -545,7 +558,12 @@ function referenceGeneratedImage(
  * the same verified image bridge as the Images page, so the conversation shows
  * the result without a second copy of the bytes.
  */
-function GeneratedImageStrip({ item, target }: { item: ToolItem; target: 'main' | 'side' }) {
+function GeneratedImageStrip({ item, target, standalone = false }: {
+  item: ToolItem
+  target: 'main' | 'side'
+  /** Drawn without the card's row: the picture is the whole result. */
+  standalone?: boolean
+}) {
   const t = useT()
   const details = item.details
   const paths = useMemo(() => {
@@ -633,7 +651,7 @@ function GeneratedImageStrip({ item, target }: { item: ToolItem; target: 'main' 
     return null
   }
   return (
-    <div className="tool__images" data-count={visible.length}>
+    <div className="tool__images" data-count={visible.length} data-standalone={standalone || undefined}>
       {visible.map((path) => {
         const src = previews[path]
         const name = basename(path)
