@@ -15,7 +15,10 @@ type LoadState = 'loading' | 'error' | 'ready'
 export function McpDialog({ onClose }: { onClose: () => void }) {
   const t = useT()
   const dialogRef = useRef<HTMLDivElement>(null)
-  useDialogFocus(dialogRef, onClose)
+  // The first frame is the loading state, where Refresh is disabled — landing
+  // focus on the first control would put the ring (and the Enter key) on the
+  // close button. The container takes it instead; Tab enters the controls.
+  useDialogFocus(dialogRef, onClose, { initialFocus: 'dialog' })
   const [config, setConfig] = useState<McpConfig | null>(null)
   const [state, setState] = useState<LoadState>('loading')
   const requestSeqRef = useRef(0)

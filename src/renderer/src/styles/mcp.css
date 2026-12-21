@@ -6,6 +6,12 @@
   width: min(720px, 100%);
 }
 
+/* Focus rests on the dialog itself when it opens (see McpDialog); the card is
+   already the only lit surface on screen, so it draws no ring of its own. */
+.mcp-dialog:focus {
+  outline: none;
+}
+
 .mcp__stats {
   margin-left: var(--sp-4);
   color: var(--text-secondary);
@@ -17,7 +23,9 @@
   flex: 1 1 auto;
   min-height: 180px;
   overflow-y: auto;
-  padding: var(--sp-4) var(--sp-5) var(--sp-5);
+  /* The same side gutter as the head and the foot: the cards line up with the
+     title above them and the Close button below, not 4px outside both. */
+  padding: var(--sp-4) var(--sp-6) var(--sp-5);
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
@@ -29,7 +37,7 @@
   gap: var(--sp-3);
   padding: var(--sp-5) var(--sp-1);
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-small);
 }
 
 .mcp__state[data-tone='error'] {
@@ -146,7 +154,7 @@
 
 .mcp__server-name {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-small);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -191,14 +199,18 @@
   line-height: 1.5;
 }
 
+/* A command is the content of this dialog, so it wraps instead of running into
+   the card's edge: an ellipsis hid the args and the launcher path that tell two
+   entries apart. */
 .mcp__server-cmd {
   margin-top: var(--sp-1);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--text-assist);
+  line-height: 1.5;
   color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .mcp__server-meta {
@@ -213,7 +225,7 @@
   padding: var(--sp-5) var(--sp-3);
   text-align: center;
   color: var(--text-muted);
-  font-size: var(--text-xs);
+  font-size: var(--text-small);
 }
 
 .mcp__empty p {
