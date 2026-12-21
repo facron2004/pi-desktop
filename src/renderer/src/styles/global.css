@@ -3407,6 +3407,13 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   pointer-events: auto;
 }
 
+@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+  .tool__image-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .tool__image-action {
   display: inline-flex;
   align-items: center;
@@ -3459,6 +3466,14 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   height: auto;
   min-height: 120px;
   text-align: center;
+  color: var(--text-secondary);
+}
+
+.tool__image-placeholder--compact {
+  flex-direction: row;
+  width: auto;
+  height: auto;
+  padding: var(--sp-2) var(--sp-3);
   color: var(--text-secondary);
 }
 

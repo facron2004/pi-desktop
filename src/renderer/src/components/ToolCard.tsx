@@ -648,6 +648,28 @@ function GeneratedImageStrip({ item, target, standalone = false }: {
         </div>
       )
     }
+    if (standalone) {
+      if (paths.length > 0) {
+        return (
+          <div className="tool__images" data-standalone="true" data-count={paths.length}>
+            {paths.map((path) => (
+              <div className="tool__image-placeholder" key={path} role="status">
+                <span className="spinner" aria-hidden="true" />
+                <span>{t('Loading…')}</span>
+              </div>
+            ))}
+          </div>
+        )
+      }
+      return (
+        <div className="tool__images" data-standalone="true" data-count={1}>
+          <div className="tool__image-placeholder tool__image-placeholder--compact" role="status">
+            <CircleAlert size={14} aria-hidden="true" />
+            <span>{t('Image generation returned no images')}</span>
+          </div>
+        </div>
+      )
+    }
     return null
   }
   return (

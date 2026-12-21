@@ -64,11 +64,12 @@ export interface EditorTarget extends Point {
   initial?: string
 }
 
-export function NoteEditor({ target, view, onSave, onClose }: {
+export function NoteEditor({ target, view, onSave, onClose, onFallbackFocus }: {
   target: EditorTarget
   view: View
   onSave: (item: Note) => void
   onClose: () => void
+  onFallbackFocus?: () => void
 }) {
   const t = useT()
   const { item, kind, x, y, parent } = target
@@ -77,8 +78,21 @@ export function NoteEditor({ target, view, onSave, onClose }: {
   const [value, setValue] = useState(label?.text ?? target.initial ?? '')
   const [fontSize, setFontSize] = useState(label?.fontSize ?? 20)
   const [color, setColor] = useState(label?.color ?? '#202631')
+  const dialog = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const replies = useRef<HTMLDivElement>(null)
+  const fallbackRef = useRef(onFallbackFocus)
+  fallbackRef.current = onFallbackFocus
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const node = dialog.current
+    return () => {
+      const active = document.activeElement
+      if (active && active !== document.body && node && !node.contains(active)) return
+      if (opener?.isConnected) opener.focus({ preventScroll: true })
+      else fallbackRef.current?.()
+    }
+  }, [])
   useEffect(() => {
     input.current?.focus({ preventScroll: true })
     if (replies.current) replies.current.scrollTop = replies.current.scrollHeight
@@ -101,17 +115,42 @@ export function NoteEditor({ target, view, onSave, onClose }: {
   const dx = (x - view.x) * view.zoom
   const dy = (y - view.y) * view.zoom
   return (
-    <div className="canvas-note" role="dialog" aria-label={title}
+    <div ref={dialog} className="canvas-note" role="dialog" aria-label={title} tabIndex={-1}
       style={{
         left: `clamp(8px, calc(50% + ${dx - 26}px), 100% - 304px)`,
         ...(dy > 20
-          ? { bottom: `clamp(8px, calc(50% - ${dy}px + 32px), 50% + 12px)` }
-          : { top: `clamp(8px, calc(50% + ${dy}px + 10px), 50% + 12px)` })
+          ? { bottom: `clamp(8px, calc(50% - ${dy}px + 32px), min(50% + 12px, max(8px, 100% - 228px)))` }
+          : { top: `clamp(8px, calc(50% + ${dy}px + 10px), min(50% + 12px, max(8px, 100% - 228px)))` })
       }}
       onKeyDown={(event) => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing) return
-        if (event.key === 'Escape') onClose()
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          onClose()
+          return
+        }
+        if (event.key === 'Tab' && dialog.current) {
+          const focusable = Array.from(dialog.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
+          )).filter((el) => el.getClientRects().length > 0)
+          if (!focusable.length) {
+            event.preventDefault()
+            dialog.current.focus()
+            return
+          }
+          const first = focusable[0]
+          const last = focusable[focusable.length - 1]
+          const active = document.activeElement
+          if (event.shiftKey && (active === first || active === dialog.current || !dialog.current.contains(active))) {
+            event.preventDefault()
+            last.focus()
+          } else if (!event.shiftKey && (active === last || active === dialog.current || !dialog.current.contains(active))) {
+            event.preventDefault()
+            first.focus()
+          }
+          return
+        }
         if (event.key === 'Enter' && event.target === input.current && !event.shiftKey &&
           (kind === 'comment' || event.ctrlKey || event.metaKey)) {
           event.preventDefault()

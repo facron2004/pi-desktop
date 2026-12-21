@@ -49,6 +49,7 @@ export const TurnArtifacts = memo(function TurnArtifacts({ files }: { files: Del
 /** One picture in its preview frame. The frame reads the bytes once; the tile
  *  itself is the door to the panel, where the picture is read at full size. */
 function PictureTile({ file }: { file: Deliverable }) {
+  const t = useT()
   const [src, setSrc] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const target = file.target ?? file.path
@@ -79,14 +80,17 @@ function PictureTile({ file }: { file: Deliverable }) {
         draggable={Boolean(src)}
         onDragStart={(event) => startPictureDrag(event.dataTransfer, target)}
         data-state={src ? 'ready' : failed ? 'failed' : 'loading'}
-        title={file.path}
+        title={failed ? `${file.path} · ${t('This image could not be loaded.')}` : file.path}
         onClick={() => openProducedFile(file.name, target)}
       >
         <span className="turn-artifacts__frame">
           {src ? (
             <img className="turn-artifacts__image" src={src} alt="" draggable={false} />
           ) : failed ? (
-            <ImageOff size={16} aria-hidden="true" />
+            <>
+              <ImageOff size={16} aria-hidden="true" />
+              <span className="sr-only">{t('This image could not be loaded.')}</span>
+            </>
           ) : (
             <span className="spinner" aria-hidden="true" />
           )}

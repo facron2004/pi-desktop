@@ -1,5 +1,5 @@
 import {
-  memo, useCallback, useEffect, useLayoutEffect, useRef, useState,
+  memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
   type PointerEvent as ReactPointerEvent
 } from 'react'
 import {
@@ -93,13 +93,14 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
   onSent: () => void
 }) {
   const t = useT()
+  const selectionCountId = useId()
   const toast = useAppStore((state) => state.showToast)
   const strip = useProjectPictures()
   const stage = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const drag = useRef<Drag | null>(null)
   const [tool, setTool] = useState<Tool>('select')
-  const [color, setColor] = useState('#f34638')
+  const [color, setColor] = useState('#f95b4e')
   const [view, setView] = useState(HOME)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [marquee, setMarquee] = useState<Rect | null>(null)
@@ -123,6 +124,13 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
     if (stage.current) setView(fit(pictures, stage.current.getBoundingClientRect()))
   }
 
+  const persistBoard = useCallback((board: CanvasItem[]) => {
+    void saveBoard(key, board).then(
+      () => setUnsaved(false),
+      () => setUnsaved(true)
+    )
+  }, [key])
+
   const commit = useCallback((action: CanvasItem[] | 'undo' | 'redo') => {
     const next = editBoard(latest.current, action)
     if (next === latest.current) return
@@ -132,11 +140,8 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
     setDraft(null)
     setMarquee(null)
     drag.current = null
-    void saveBoard(key, next.present).then(
-      () => setUnsaved(false),
-      () => setUnsaved(true)
-    )
-  }, [key])
+    persistBoard(next.present)
+  }, [persistBoard])
 
   const add = useCallback(async (sources: (string | File)[], drop?: Point) => {
     const incoming: CanvasItem[] = []
@@ -206,7 +211,6 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
 
   function closeEditor() {
     setEditor(null)
-    stage.current?.focus({ preventScroll: true })
   }
 
   function saveNote(note: Note) {
@@ -455,10 +459,11 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
               left: `calc(50% + ${(editor.x - view.x) * view.zoom}px)`,
               top: `calc(50% + ${(editor.y - view.y) * view.zoom}px)`
             }} /> : null}
-            <NoteEditor target={editor} view={view} onSave={saveNote} onClose={closeEditor} />
+            <NoteEditor target={editor} view={view} onSave={saveNote} onClose={closeEditor}
+              onFallbackFocus={() => stage.current?.focus({ preventScroll: true })} />
           </>
         ) : null}
-        {!items.length && !editor && tool !== 'text' && tool !== 'comment' ? (
+        {!items.length && !editor ? (
           <div className="image-canvas__empty">
             {loadFailed ? (
               <>
@@ -491,22 +496,34 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
             onClick={() => openItem(current)} />
         ) : null}
         {selection.length && !editor ? (
-          <button type="button" className="image-canvas__ask" title={t('Send to AI')}
-            aria-label={t('Send to AI')} onClick={() => setReview(selection)}>
-            <Send size={13} /> {t('Send to AI')} · {selection.length}
+          <button type="button" className="image-canvas__ask" title={`${t('Send to AI')} · ${selection.length}`}
+            aria-label={t('Send to AI')} aria-describedby={selectionCountId} onClick={() => setReview(selection)}>
+            <Send size={13} aria-hidden="true" />
+            <span className="image-canvas__ask-label">{t('Send to AI')} · {selection.length}</span>
+            <span id={selectionCountId} className="sr-only">{selection.length} / {items.length}</span>
           </button>
         ) : <span title={current?.name}>{current?.name ?? t('Canvas')}</span>}
         <Button icon={Minus} label={t('Zoom out')} onClick={() => zoom(0.8)} />
-        <button className="image-viewer__zoom" title={t('Reset canvas zoom')}
+        <button type="button" className="image-viewer__zoom" title={t('Reset canvas zoom')}
           onClick={() => setView({ ...view, zoom: 1 })}>{Math.round(view.zoom * 100)}%</button>
         <Button icon={Plus} label={t('Zoom in')} onClick={() => zoom(1.25)} />
         <Button icon={Frame} label={t('Fit all items')} onClick={() => fitAll(items)} />
       </div>
-      {unsaved ? <div role="alert">{t('Canvas not saved. Export a PNG before leaving.')}</div> : null}
+      {unsaved ? (
+        <div className="image-canvas__notice" role="alert">
+          <span>{t('Canvas not saved. Export a PNG before leaving.')}</span>
+          <button type="button" className="btn btn--sm" onClick={() => persistBoard(latest.current.present)}>
+            {t('Retry')}
+          </button>
+        </div>
+      ) : null}
       {strip.scanError ? (
-        <button type="button" className="btn btn--sm" onClick={() => strip.setScanToken((n) => n + 1)}>
-          {t('Retry')}
-        </button>
+        <div className="image-canvas__notice" role="alert">
+          <span>{t('That did not work. Try again.')}</span>
+          <button type="button" className="btn btn--sm" onClick={() => strip.setScanToken((n) => n + 1)}>
+            {t('Retry')}
+          </button>
+        </div>
       ) : null}
       <ProjectPictureStrip {...strip} onAdd={(path) => { if (!loading) void add([path]) }} />
       {review ? <CanvasSend items={review} onClose={() => setReview(null)} onSent={() => {
@@ -514,6 +531,11 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
         select(null)
         setTool('select')
         onSent()
+        requestAnimationFrame(() => {
+          if (stage.current?.isConnected && document.activeElement === document.body) {
+            stage.current.focus({ preventScroll: true })
+          }
+        })
       }} /> : null}
     </div>
   )

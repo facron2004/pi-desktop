@@ -631,18 +631,20 @@ export function ProjectPictureStrip({
         <div className="image-viewer__strip-row">
           <div
             className="image-viewer__strip"
-            role="listbox"
-            aria-label={t('Pictures in this project')}
+            role={onAdd ? 'group' : 'listbox'}
+            aria-label={onAdd ? `${t('Pictures in this project')} · ${t('Add to canvas')}` : t('Pictures in this project')}
             onKeyDown={(event) => {
-              // A listbox is one keyboard stop with arrow navigation: moving the
-              // selection moves the preview and leaves the single Tab stop on
-              // the active picture instead of on every thumbnail.
+              // Arrow navigation moves across the strip as a single Tab stop:
+              // in the viewer it updates the previewed option; in the canvas it
+              // only moves the roving focus stop without adding items.
               if (event.altKey || event.ctrlKey || event.metaKey) return
               const keys = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End']
               if (!keys.includes(event.key)) return
               const target = event.target
-              if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'option') return
-              const options = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')]
+              if (!(target instanceof HTMLElement)) return
+              if (onAdd ? !target.classList.contains('image-viewer__thumb') : target.getAttribute('role') !== 'option') return
+              const selector = onAdd ? 'button.image-viewer__thumb' : '[role="option"]'
+              const options = [...event.currentTarget.querySelectorAll<HTMLElement>(selector)]
               const index = options.indexOf(target)
               if (index < 0) return
               event.preventDefault()
@@ -664,10 +666,11 @@ export function ProjectPictureStrip({
               <button
                 key={image.path}
                 type="button"
-                role="option"
-                aria-selected={image.path === active}
+                role={onAdd ? undefined : 'option'}
+                aria-selected={onAdd ? undefined : image.path === active}
+                aria-label={onAdd ? `${t('Add to canvas')} · ${image.name}` : undefined}
                 className="image-viewer__thumb"
-                data-active={image.path === active}
+                data-active={onAdd ? undefined : image.path === active}
                 data-image-path={image.path}
                 tabIndex={image.path === tabbable ? 0 : -1}
                 title={relativePath(workspace?.path ?? '', image.path)}
@@ -725,6 +728,7 @@ function Thumb({
   const target = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(false)
   const [data, setData] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     const node = target.current
@@ -744,15 +748,24 @@ function Thumb({
   useEffect(() => {
     if (active || activeData || !visible) {
       setData(null)
+      setFailed(false)
       return
     }
     let cancelled = false
+    setData(null)
+    setFailed(false)
     void window.pi.fs
       .readImageDataUrl(path, MAX_THUMBNAIL_BYTES)
       .then((value) => {
-        if (!cancelled) setData(value)
+        if (cancelled) return
+        setData(value)
+        setFailed(!value)
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (cancelled) return
+        setData(null)
+        setFailed(true)
+      })
     return () => {
       cancelled = true
     }
@@ -762,9 +775,20 @@ function Thumb({
   return (
     <span className="image-viewer__thumb-media" ref={target}>
       {preview ? (
-        <img src={preview} alt="" decoding="async" draggable={false} onError={() => setData(null)} />
+        <img
+          src={preview}
+          alt=""
+          decoding="async"
+          draggable={false}
+          onError={() => {
+            setData(null)
+            setFailed(true)
+          }}
+        />
       ) : (
-        <span className="image-viewer__thumb-blank"><ImageOff size={16} /></span>
+        <span className="image-viewer__thumb-blank">
+          {visible && failed ? <ImageOff size={16} aria-hidden="true" /> : null}
+        </span>
       )}
     </span>
   )

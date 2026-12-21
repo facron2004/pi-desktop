@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { FileText, MessageCircle, Send, Type, X } from 'lucide-react'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { canvasSubmission } from '../lib/canvas-prompt'
@@ -84,8 +85,10 @@ export function CanvasSend({ items, onClose, onSent }: {
     }
   }
 
-  return (
-    <div className="canvas-send__layer" onPaste={(event) => event.stopPropagation()}
+  return createPortal(
+    <div className="modal-layer" onMouseDown={(event) => {
+      if (event.target === event.currentTarget && !busy.current && !sending) onClose()
+    }} onPaste={(event) => event.stopPropagation()}
       onDrop={(event) => { event.preventDefault(); event.stopPropagation() }}>
       <div className="canvas-send" role="dialog" ref={dialog} aria-modal="true"
         aria-label={t('Send to AI')} tabIndex={-1} onKeyDown={(event) => {
@@ -131,6 +134,7 @@ export function CanvasSend({ items, onClose, onSent }: {
           </button>
         </footer>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

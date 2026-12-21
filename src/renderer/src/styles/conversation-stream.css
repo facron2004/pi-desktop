@@ -1320,6 +1320,7 @@ button.tool-link__target {
   gap: var(--sp-2);
   width: 148px;
   min-width: 0;
+  padding: 0;
   color: var(--text);
   font-size: var(--text-small);
   text-align: left;
