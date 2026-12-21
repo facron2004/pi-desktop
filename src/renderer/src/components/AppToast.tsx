@@ -6,15 +6,16 @@ import { useAppStore } from '../store/useAppStore'
 import { findSessionMeta } from './RunStatusRow'
 
 /**
- * The app's transient messages: one slim card in the middle of the window,
+ * The app's transient messages: one slim card in the upper part of the window,
  * above whatever is open.
  *
  * The composer used to own this slot, so every confirmation and every warning
  * pushed the input box down. A message about the app is not part of writing a
  * message; it floats over the app and leaves the composer's geometry alone.
- * It is centred rather than pinned to a corner: a notice anchored to the edge
- * read as something sliding in from the side, and a confirmation belongs where
- * the reader is already looking.
+ * It is horizontally centred, under the title bar, rather than pinned to a
+ * corner: a notice anchored to the edge read as something sliding in from the
+ * side. It is deliberately not in the middle of the window either — there it
+ * sat on top of the answer the reader was reading.
  */
 export function AppToast() {
   const toast = useAppStore((state) => state.toast)
