@@ -509,26 +509,27 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   passed.push('the Pi mark uses the light and dark theme colours')
 
-  // App messages float below the title bar, not inside the composer: a
-  // confirmation must never push the box the user is typing in.
+  // App messages float below the title bar in the upper part of the window,
+  // not inside the composer and not in the middle of the conversation: a
+  // confirmation must never push the box the user is typing in, and it must
+  // not sit on top of the answer being read.
   const composerBeforeToast = document.querySelector('.composer')?.getBoundingClientRect()
   check(composerBeforeToast, 'The composer is missing while checking the app toast')
   store.getState().showToast('Toast placement check')
   const appToast = await until(() => document.querySelector('.app-toast'), 'The app toast did not render')
   // The card fades in while rising a few pixels, so the settled position is
-  // what "centred" means — measure once the animation has finished rather than
-  // on its first frame.
+  // what the placement means — measure once the animation has finished rather
+  // than on its first frame.
   const appToastBox = await until(() => {
     const box = document.querySelector('.app-toast')?.getBoundingClientRect()
     if (!box || box.width === 0) return undefined
     const dx = Math.abs(box.left + box.width / 2 - innerWidth / 2)
-    const dy = Math.abs(box.top + box.height / 2 - innerHeight / 2)
-    return dx <= 2 && dy <= 2 ? box : undefined
-  }, 'The app toast is not centred in the window')
+    return dx <= 2 && box.top > 0 && box.top < innerHeight / 3 ? box : undefined
+  }, 'The app toast is not in the upper part of the window')
   check(appToast.closest('.composer') === null, 'The app toast is rendered inside the composer')
   check(appToastBox.width > 0 && appToastBox.height > 0, 'The app toast has no size')
-  // The notice is centred: a confirmation belongs where the reader is looking,
-  // and an edge-anchored card read as something sliding in from the side.
+  // Centred across, under the bar: an edge-anchored card read as something
+  // sliding in from the side, and the middle of the window covered the answer.
   check(
     appToastBox.top >= 0 && appToastBox.right <= innerWidth + 1,
     'The app toast runs outside the window'
@@ -541,7 +542,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   appToast.querySelector('.app-toast__close')?.click()
   await until(() => !document.querySelector('.app-toast'), 'The app toast did not dismiss')
-  passed.push('app messages appear in the middle of the window without moving the composer')
+  passed.push('app messages appear in the upper part of the window without moving the composer')
 
   const visibleToolPanel = () => document.querySelector('.tool-panel:not([hidden])')
   // A page opens the way the panel does it: the `+` creates a new tab, and its
@@ -4630,9 +4631,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   imageChips[1].click()
   passed.push('the /image command loads the image controls in the composer')
 
-  // A generate_image result shows its picture inline: not inside the process
-  // fold and not in a side panel, and its picture can be handed back to the
-  // composer as a reference image or reused with its parameters.
+  // A settled generate_image result is the picture itself: it stands on the
+  // reading column with no tool row introducing it, and no card of its own.
+  // Its picture can still be handed back to the composer as a reference.
   const imageItems = [
     { id: 'img-user', kind: 'user', text: 'Draw a lighthouse', images: [], timestamp: 1, order: 1 },
     {
@@ -4652,37 +4653,26 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   showStream('draft:ui-image', imageItems, {
     phase: 'idle', turns: 1, settled: true, outcome: 'completed'
   })
-  const imageCard = await until(
-    () => document.querySelector('.tool[data-tone="image"]'),
-    'The generate_image card did not render'
+  const inlineImage = await until(
+    () => document.querySelector('.assistant__body .tool__images[data-standalone] img'),
+    'The generated picture did not render standalone'
   )
   check(
-    imageCard.querySelector('.tool__summary')?.textContent?.includes('GPT Image 2 · 3:2'),
-    'The generate_image card did not summarise the model and ratio'
-  )
-  const inlineImage = await until(
-    () => imageCard.querySelector('.tool__images img'),
-    'The generated picture did not render inline'
+    !document.querySelector('.tool[data-tone="image"]'),
+    'A settled generate_image still draws a tool row above the picture'
   )
   check(
     inlineImage.getAttribute('src')?.startsWith('data:image/png;base64,'),
     'The inline picture is not drawn from the verified image bridge'
   )
-  const useRefBtn = imageCard.querySelector('.tool__image-action')
+  const useRefBtn = inlineImage.closest('.tool__image-item')?.querySelector('.tool__image-action')
   check(useRefBtn, 'The generated picture has no Use as reference action')
   useRefBtn.click()
   await until(
     () => document.querySelector('.composer__image-ref img'),
     'Clicking Use as reference did not attach the generated picture in the composer'
   )
-  const reusePromptBtn = imageCard.querySelector('.tool__reuse-icon')
-  check(reusePromptBtn, 'The generate_image card has no Reuse prompt action')
-  reusePromptBtn.click()
-  await until(
-    () => document.querySelector('.composer__input')?.value === 'a lighthouse at dusk',
-    'Clicking Reuse did not restore the prompt into the composer'
-  )
-  passed.push('a generated picture renders inline and can be reused as a reference or prompt')
+  passed.push('a generated picture renders standalone and can be reused as a reference')
 
   // The preview's close control must clear the native caption buttons; the
   // header used to sit high enough that the window buttons covered it.

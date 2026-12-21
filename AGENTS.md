@@ -2601,12 +2601,19 @@ reads its own persisted model from the sessions list (`SessionMeta.model`),
 so the chip follows the conversation, not whatever another conversation
 picked last.
 
-Transient app messages are a single floating `AppToast`, in the **middle of the
-window** — never a strip inside the composer, and never pinned to a corner (a
-notice anchored to an edge reads as something sliding in from the side).
+Transient app messages are a single floating `AppToast`, in the **upper part
+of the window** — horizontally centred, under the title bar, and never a strip
+inside the composer; not pinned to a corner either (a notice anchored to an
+edge reads as something sliding in from the side), and not in the middle of
+the conversation (it covered the answer the reader was reading). The layer is
+a grid (`justify-items: center`, `align-items: start`) so the card's own
+entrance transform cannot move it, and its top padding is
+`calc(var(--titlebar-h) + var(--sp-5))`.
 `showToast` still owns the one message queue; the toast maps `info` to the
 success mark, carries a close button, and must not change the composer's
 geometry. A message about the app is not part of writing a message.
+`tests/ui-regressions.mjs` measures the painted position (horizontally centred,
+top under a third of the window, composer unmoved).
 
 A message with a value in it (a path, a model name) must be translated
 **before** the value is interpolated:

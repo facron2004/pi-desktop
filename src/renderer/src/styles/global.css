@@ -3912,24 +3912,27 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 /* ------------------------------------------------------------------ *
  * App toast
  *
- * One transient message, floating below the title bar in the window's
- * top-right corner. It is deliberately not part of the composer: a
- * confirmation or a warning must never change the geometry of the box
- * being written in.
+ * One transient message, floating in the upper part of the window — just
+ * under the title bar, horizontally centred. It is deliberately not part of
+ * the composer: a confirmation or a warning must never change the geometry of
+ * the box being written in. Nor does it sit in the middle of the conversation:
+ * a notice is above what the reader is reading, not on top of it.
  * ------------------------------------------------------------------ */
 
-/* The layer is what centres the card. Centring with a `transform` on the card
+/* The layer is what places the card. Placing with a `transform` on the card
    would be re-applied by its own entrance animation on every mount, and any
-   later transform (a hover nudge, a motion override) would move it off centre;
-   a grid layer cannot be knocked out of place by the card's own styling. It is
+   later transform (a hover nudge, a motion override) would move it off place;
+   a grid layer cannot be knocked out by the card's own styling. It is
    click-through, so a notice never blocks the window behind it. */
 .app-toast-layer {
   position: fixed;
   inset: 0;
   z-index: var(--z-overlay);
   display: grid;
-  place-items: center;
-  padding: var(--sp-6);
+  justify-items: center;
+  align-items: start;
+  /* Under the bar, not on it: the title bar's row is the window's own. */
+  padding: calc(var(--titlebar-h) + var(--sp-5)) var(--sp-6) var(--sp-6);
   pointer-events: none;
 }
 
@@ -4041,7 +4044,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 @keyframes app-toast-in {
   from {
     opacity: 0;
-    /* Only the card's own offset animates; the layer keeps the centring. */
+    /* Only the card's own offset animates; the layer holds the placement. */
     transform: translateY(6px) scale(0.98);
   }
   to {
