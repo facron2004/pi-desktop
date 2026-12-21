@@ -3499,7 +3499,7 @@ const SessionRow = memo(function SessionRow({
                         type="button"
                         className="popover__item"
                         role="menuitem"
-                        disabled={branchDisabled}
+                        disabled={running || stopping}
                         title={branchDisabledReason}
                         aria-describedby={branchDisabledReason ? branchReasonId : undefined}
                         onClick={() => {
@@ -3514,7 +3514,7 @@ const SessionRow = memo(function SessionRow({
                         type="button"
                         className="popover__item"
                         role="menuitem"
-                        disabled={branchDisabled}
+                        disabled={running || stopping}
                         title={branchDisabledReason}
                         aria-describedby={branchDisabledReason ? branchReasonId : undefined}
                         onClick={() => {
