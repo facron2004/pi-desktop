@@ -2,6 +2,7 @@ import type { GitStatus } from '@shared/types'
 import type { ThreadItem, ToolItem } from './thread'
 import { subagentTasks } from './subagents'
 import { changedFilePaths } from './changes'
+import { isArtifactName } from './files'
 import { relativePath, resolveAgainst } from './path'
 
 const SUBAGENT_TASK_LIMIT = 8
@@ -82,6 +83,37 @@ export function deliverablesOfTurn(
       target: relative === change.path ? change.path : resolveAgainst(workspacePath, change.path)
     }
   })
+  return listDeliverables(files)
+}
+
+/**
+ * The documents and pictures a turn wrote — the artifact card's list.
+ *
+ * An artifact is what a reader opens (a report, a page, a picture the run
+ * wrote), not a source file the run wrote or edited: those are the change
+ * card's rows, and the rail's deliverables are the wider list of every
+ * produced file. Only a successful `write` produces one, so an edited document
+ * is a change rather than a new artifact. **A generated picture is not one
+ * either**: the transcript draws the picture itself, so repeating its file in
+ * the card only repeated the answer.
+ */
+export function artifactsOfTurn(
+  items: readonly ToolItem[],
+  workspacePath?: string
+): Deliverable[] {
+  const files: DeliverableFile[] = []
+  for (const item of items) {
+    if (item.status !== 'ok' || item.toolName !== 'write') continue
+    const raw = item.args?.path
+    if (typeof raw !== 'string' || !raw) continue
+    const name = raw.split(/[\\/]/).filter(Boolean).pop() ?? ''
+    if (!isArtifactName(name)) continue
+    const relative = relativePath(workspacePath ?? '', raw).replace(/\\/g, '/')
+    files.push({
+      path: relative,
+      target: relative === raw ? raw : resolveAgainst(workspacePath, raw)
+    })
+  }
   return listDeliverables(files)
 }
 

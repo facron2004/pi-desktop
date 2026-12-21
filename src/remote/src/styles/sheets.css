@@ -266,6 +266,32 @@
   gap: var(--m-sp-1);
 }
 
+.m-sheet__menu-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.m-sheet__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--m-sp-2);
+  padding: var(--m-sp-5) var(--m-sp-4);
+  color: var(--m-text-faint);
+  text-align: center;
+}
+
+.m-sheet__empty p {
+  margin: 0;
+  font-size: var(--m-fs-caption);
+  line-height: 1.6;
+}
+
 .m-sheet__menu-button {
   display: flex;
   align-items: center;

@@ -15,6 +15,12 @@ const CONNECTION_LABEL: Record<ConnectionPhase, string> = {
   unauthorized: '已断开'
 }
 
+const NETWORK_LABEL = {
+  lan: '局域网',
+  tailscale: 'Tailscale',
+  tunnel: '公共地址'
+} as const
+
 /**
  * What this phone is connected to, and the three things it can do about it.
  *
@@ -47,7 +53,9 @@ export function DeviceSheet(): React.JSX.Element {
         <span className="m-sheet__stat-body">
           <span className="m-sheet__stat-title">{CONNECTION_LABEL[connection]}</span>
           <span className="m-sheet__stat-sub">
-            {serverInfo ? `${serverInfo.name} ${serverInfo.version}` : 'Pi Desktop · 局域网'}
+            {serverInfo
+              ? `${serverInfo.name} ${serverInfo.version} · ${NETWORK_LABEL[serverInfo.network ?? 'lan']}`
+              : 'Pi Desktop · 局域网'}
           </span>
         </span>
       </div>
@@ -120,7 +128,7 @@ export function DeviceSheet(): React.JSX.Element {
 
       <p className="m-sheet__warn">
         <ShieldAlert size={14} aria-hidden="true" />
-        <span>局域网 HTTP 不加密，仅建议在可信网络使用。</span>
+        <span>局域网 HTTP 不加密；公网地址请使用 HTTPS 隧道。</span>
       </p>
     </Sheet>
   )

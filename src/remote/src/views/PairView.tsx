@@ -37,7 +37,7 @@ export function PairView() {
           ? '正在验证一次性配对码'
           : pairError
             ? pairError
-            : '在同一 Wi-Fi 网络下，用手机查看项目对话并继续工作。'}
+            : '在同一 Wi-Fi 下扫码，或通过 Tailscale、公共隧道从任何网络继续工作。'}
       </p>
 
       <div className="m-pair__device">
@@ -60,7 +60,7 @@ export function PairView() {
         <ol className="m-pair__steps">
           <li>
             <span className="m-pair__step-icon" aria-hidden="true"><Wifi size={16} /></span>
-            手机与电脑连在同一个 Wi-Fi
+            手机与电脑连在同一个 Wi-Fi；不在同一网络时，两边都登录 Tailscale，或由电脑开启公共隧道
           </li>
           <li>
             <span className="m-pair__step-icon" aria-hidden="true"><Monitor size={16} /></span>
@@ -75,7 +75,9 @@ export function PairView() {
 
       <div className="m-pair__note">
         <ShieldAlert size={14} />
-        <span>局域网传输不加密，请只在可信网络使用。这台设备会被记为「{deviceName()}」。</span>
+        <span>
+          局域网 HTTP 不加密，请只在可信网络使用；公网访问请走 HTTPS 隧道。这台设备会被记为「{deviceName()}」。
+        </span>
       </div>
     </main>
   )

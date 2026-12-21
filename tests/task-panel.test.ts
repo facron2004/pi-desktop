@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { deliverablesOfTurn, listDeliverables, listSubagentTasks, summariseDiff } from '../src/renderer/src/lib/task-panel'
+import { artifactsOfTurn, deliverablesOfTurn, listDeliverables, listSubagentTasks, summariseDiff } from '../src/renderer/src/lib/task-panel'
 import {
   TASK_STATE_LABEL,
   backgroundTasksAt,
@@ -12,7 +12,7 @@ import {
 } from '../src/renderer/src/lib/task-registry'
 import { extractPlan } from '../src/renderer/src/lib/plan'
 import { subagentTaskTool } from '../src/renderer/src/lib/subagents'
-import { isImageName } from '../src/renderer/src/lib/files'
+import { isArtifactName, isImageName } from '../src/renderer/src/lib/files'
 import type { GitStatus } from '../src/shared/types'
 import type { AssistantItem, BashItem, ToolItem } from '../src/renderer/src/lib/thread'
 
@@ -331,6 +331,14 @@ test('image deliverables are routed to the renderer, not the Files viewer', () =
   for (const name of ['note.md', 'code.ts', 'data.json', 'no-extension']) {
     assert.equal(isImageName(name), false, name)
   }
+  // An artifact is a document or a picture — what a reader opens — not source
+  // the run wrote, which stays the change card's row.
+  for (const name of ['report.md', 'page.html', 'page.htm', 'notes.txt', 'board.pdf', 'data.csv', 'deck.pptx', 'shot.png']) {
+    assert.equal(isArtifactName(name), true, name)
+  }
+  for (const name of ['src/app.ts', 'data.json', 'style.css', 'script.py', 'no-extension']) {
+    assert.equal(isArtifactName(name), false, name)
+  }
   // The rail and the turn's artifact card are two doors to one file, so the
   // routing lives in one opener both call.
   const opener = readFileSync(
@@ -349,7 +357,29 @@ test('image deliverables are routed to the renderer, not the Files viewer', () =
     path.resolve(process.cwd(), 'src/renderer/src/components/conversation/TurnArtifacts.tsx'),
     'utf8'
   )
-  assert.match(artifacts, /openProducedFile\(file\.name, file\.target \?\? file\.path\)/)
+  assert.match(artifacts, /const target = file\.target \?\? file\.path/)
+  assert.match(artifacts, /openProducedFile\(file\.name, target\)/)
+})
+
+test('a turn’s artifacts are the documents and pictures it wrote, not source or a generated picture', () => {
+  const rows = artifactsOfTurn([
+    tool({ id: 'w1', toolName: 'write', status: 'ok', args: { path: 'C:/work/report.md' }, timestamp: 1, order: 1 }),
+    tool({ id: 'w2', toolName: 'write', status: 'ok', args: { path: 'C:/work/src/app.ts' }, timestamp: 2, order: 2 }),
+    tool({ id: 'w3', toolName: 'write', status: 'ok', args: { path: 'C:/work/notes.md' }, timestamp: 3, order: 3 }),
+    tool({ id: 'w4', toolName: 'write', status: 'running', args: { path: 'C:/work/draft.pdf' }, timestamp: 4, order: 4 }),
+    tool({ id: 'e1', toolName: 'edit', status: 'ok', args: { path: 'C:/work/README.md' }, timestamp: 5, order: 5 }),
+    tool({
+      id: 'g1', toolName: 'generate_image', status: 'ok', timestamp: 6, order: 6,
+      details: { paths: ['C:/work/output/shot.png', 'C:/work/output/raw.webp'] }
+    })
+  ], 'C:/work')
+  // The write of source and the edit of a document are changes, not artifacts;
+  // a running write has produced nothing yet; and a generated picture is drawn
+  // in the transcript itself, so its file is not repeated as an artifact.
+  assert.deepEqual(rows.map(({ name, path: target }) => [name, target]), [
+    ['report.md', 'report.md'],
+    ['notes.md', 'notes.md']
+  ])
 })
 
 test('TaskPanel gates tool derivations behind activeToolsRevision and isolates plan checklist streaming', () => {

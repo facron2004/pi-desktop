@@ -231,7 +231,11 @@ export function useConversationStream(
       refreshTimer = setTimeout(() => {
         refreshTimer = undefined
         if (!isActive()) return
-        void readSnapshot()
+        // The stream is the authority while it is live. A periodic snapshot
+        // read used to replace the transcript from disk a moment after the
+        // settle frame, dropping any delta that arrived while the read was in
+        // flight; the settle event already delivered the final text.
+        if (!live) void readSnapshot()
         void useAppStore.getState().loadSessions(workspace)
         void useAppStore.getState().refreshActivity()
       }, SNAPSHOT_REFRESH_MS)
@@ -250,10 +254,15 @@ export function useConversationStream(
      */
     const applySnapshot = (snapshot: SessionDetail, events: PiEvent[], runtime = true) => {
       cancelFrame()
-      pending.length = 0
+      // Frames that arrived after the handshake stopped buffering are newer
+      // than the snapshot; they are replayed on top instead of being dropped.
+      const queued = pending.splice(0)
       useAppStore.getState().setConversationItems(key, (items) =>
         restoreRemoteSessionItems(snapshot.messages, events, session, items)
       )
+      if (queued.length > 0) {
+        useAppStore.getState().setConversationItems(key, (items) => applyEventBatch(items, queued))
+      }
       // The newest prompt in the snapshot is the one the optimistic bubble is
       // waiting for; anything older with the same words is history. The file
       // carries user content as a string or as text blocks, and a prompt written
@@ -280,6 +289,7 @@ export function useConversationStream(
         error: ''
       })
       for (const event of events) applyRuntimeState(event)
+      for (const item of queued) applyRuntimeState(item.event)
     }
 
     /** Read the transcript over HTTP without touching the buffered frame path. */
@@ -301,7 +311,7 @@ export function useConversationStream(
         // A conversation the desktop deleted is gone, not unreachable: another
         // read of it would fail the same way.
         if (cause instanceof ApiError && cause.status === 404) {
-          patch({ loading: false, error: GONE_MESSAGE })
+          patch({ loading: false, error: GONE_MESSAGE, gone: true })
           return
         }
         patch({ loading: false, error: cause instanceof Error ? cause.message : '无法加载对话。' })
@@ -364,6 +374,11 @@ export function useConversationStream(
               const { value, done } = await handle.reader.read()
               if (!isActive() || attempt.signal.aborted || done) return
               buffer += decoder.decode(value, { stream: true })
+              // Any bytes — including the server's 20-second keep-alive
+              // comment, which never becomes an event — prove the socket is
+              // alive. Counting only parsed frames made an idle stream look
+              // dead to the watchdog.
+              lastActivityAt = Date.now()
               let split = buffer.indexOf('\n\n')
               while (split >= 0) {
                 const frame = buffer.slice(0, split)
@@ -408,7 +423,7 @@ export function useConversationStream(
                 return
               }
               if (cause instanceof ApiError && cause.status === 404) {
-                patch({ loading: false, error: GONE_MESSAGE })
+                patch({ loading: false, error: GONE_MESSAGE, gone: true })
                 return
               }
               patch({
@@ -446,7 +461,7 @@ export function useConversationStream(
           // would flip the banner to "reconnecting" forever and spend the
           // phone's battery keeping a dead stream alive.
           } else if (cause instanceof ApiError && cause.status === 404) {
-            patch({ stream: 'idle', loading: false, error: GONE_MESSAGE })
+            patch({ stream: 'idle', loading: false, error: GONE_MESSAGE, gone: true })
             useAppStore.getState().setConnection('online')
             return
           } else {
@@ -496,6 +511,19 @@ export function useConversationStream(
       useAppStore.getState().setConnection('offline')
     }
 
+    // A socket that dies without closing looks exactly like a quiet run. While
+    // the page is visible the stream must prove it is alive; a silent one is
+    // abandoned through the same path a resume uses, which re-reads the
+    // snapshot and reconnects. On a buffering tunnel this also turns the
+    // stream into an honest poll instead of a frozen transcript.
+    const watchdog = setInterval(() => {
+      if (!isActive() || !live || !streamController) return
+      if (document.visibilityState !== 'visible') return
+      if (Date.now() - lastActivityAt <= STALE_STREAM_MS) return
+      forceReconnect = true
+      streamController.abort()
+    }, 15_000)
+
     void consume()
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('online', onOnline)
@@ -505,6 +533,7 @@ export function useConversationStream(
       controller.abort()
       cancelFrame()
       pending.length = 0
+      clearInterval(watchdog)
       if (refreshTimer) clearTimeout(refreshTimer)
       if (retryTimer) clearTimeout(retryTimer)
       document.removeEventListener('visibilitychange', onVisibility)

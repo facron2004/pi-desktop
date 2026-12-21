@@ -1643,13 +1643,64 @@ export interface RemoteAccessDevice {
   pairedAt: number
 }
 
+/** How a phone reaches this desktop. */
+export type RemoteAccessAddressKind = 'lan' | 'tailscale' | 'tunnel'
+
+/**
+ * One address the phone can open.
+ *
+ * `url` is always an origin with a trailing slash, so appending `#pair=…`
+ * keeps the fragment off the path. `kind` is what the settings page labels and
+ * what `/api/status` can tell a phone about its own route.
+ */
+export interface RemoteAccessAddress {
+  url: string
+  kind: RemoteAccessAddressKind
+}
+
+/** The app-managed Cloudflare quick tunnel's state. */
+export interface RemoteAccessTunnelStatus {
+  state: 'off' | 'starting' | 'running' | 'error'
+  /** The public https origin while the tunnel is up. */
+  url?: string
+  error?: string
+}
+
 export interface RemoteAccessStatus {
   enabled: boolean
+  /** LAN addresses, kept for callers that predate `addresses`. */
   urls: string[]
+  /**
+   * Every address a phone can use, most broadly reachable first: a public
+   * tunnel, then Wi-Fi, then Tailscale.
+   */
+  addresses: RemoteAccessAddress[]
+  /** One pairing URL per address; each carries the same one-time secret. */
+  pairingUrls: RemoteAccessAddress[]
   pairingUrl?: string
   pairingExpiresAt?: number
   devices: RemoteAccessDevice[]
+  /** The local port the server bound. */
+  port?: number
+  /** The fixed port the reader chose; absent means the service picks one. */
+  requestedPort?: number
+  /** A public origin the reader runs themselves (a tunnel of their choice). */
+  publicUrl?: string
+  /** Whether the app-managed tunnel is switched on, whatever its state. */
+  tunnelEnabled: boolean
+  /** The app-managed Cloudflare quick tunnel. */
+  tunnel: RemoteAccessTunnelStatus
   error?: string
+}
+
+/** The remote access page's network controls, written as one settings patch. */
+export interface RemoteAccessNetworkOptions {
+  /** A fixed local port, so an installed home-screen icon keeps working; 0 picks one. */
+  port?: number
+  /** Public origin, e.g. `https://pi.example.com`; empty clears it. */
+  publicUrl?: string
+  /** Run the app-managed Cloudflare quick tunnel while remote access is on. */
+  tunnel?: boolean
 }
 
 export interface RemoteWorkspace {
@@ -1682,6 +1733,8 @@ export interface RemoteServerInfo {
   device: RemoteAccessDevice
   /** Every paired phone, this one included. */
   pairedDevices: number
+  /** How this phone reached the desktop: Wi-Fi, Tailscale, or a public tunnel. */
+  network?: RemoteAccessAddressKind
   capabilities: { activity: true; rename: true }
 }
 
@@ -2163,6 +2216,8 @@ export interface PiDesktopBridge {
   remote: {
     status(): Promise<RemoteAccessStatus>
     setEnabled(enabled: boolean): Promise<RemoteAccessStatus>
+    /** Port, public origin and the app-managed tunnel, written together. */
+    configure(options: RemoteAccessNetworkOptions): Promise<RemoteAccessStatus>
     newPairing(): Promise<RemoteAccessStatus>
     revokeDevice(id: string): Promise<RemoteAccessStatus>
   }

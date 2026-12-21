@@ -83,6 +83,13 @@
 
 .m-home__device:active { background: var(--m-bg-sunken); color: var(--m-text); }
 
+.m-home__actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+
 /* --------------------------------------------------------------- section -- */
 
 .m-section {
@@ -446,7 +453,7 @@
 
 .m-home__install-action {
   flex: 0 0 auto;
-  min-height: 36px;
+  min-height: var(--m-tap);
   padding: 0 var(--m-sp-3);
   border: 0;
   border-radius: var(--m-r-full);
@@ -463,10 +470,10 @@
 
 .m-home__install-close {
   display: grid;
-  flex: 0 0 36px;
+  flex: 0 0 var(--m-tap);
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: var(--m-tap);
+  height: var(--m-tap);
   margin-right: calc(var(--m-sp-1) * -1);
   padding: 0;
   border: 0;
@@ -484,101 +491,13 @@
 
 .m-newchat {
   margin: 0 0 var(--m-sp-4);
-}
-
-.m-newchat__open {
-  display: flex;
-  align-items: center;
-  gap: var(--m-sp-2);
-  width: 100%;
-  min-height: 50px;
-  padding: 0 var(--m-sp-3);
-  border: 1px solid var(--m-line);
-  border-radius: var(--m-r-2);
-  background: var(--m-bg-elev);
-  color: var(--m-text-dim);
-  font: inherit;
-  font-size: var(--m-fs-body);
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-
-.m-newchat__open::before {
-  content: '+';
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--m-r-full);
-  background: var(--m-accent-soft);
-  color: var(--m-accent);
-  font-size: 17px;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.m-newchat__open:active {
-  background: var(--m-bg-sunken);
-}
-
-.m-newchat__box {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--m-sp-2);
-  padding: 6px 6px 6px var(--m-sp-3);
-  border: 1px solid var(--m-line-strong);
-  border-radius: var(--m-r-3);
-  background: var(--m-bg-elev);
-}
-
-.m-newchat__input {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: var(--m-tap);
-  max-height: 132px;
-  padding: 10px 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--m-text);
-  font: inherit;
-  /* 16px keeps iOS from zooming the whole page into the field. */
-  font-size: 16px;
-  line-height: 1.45;
-  resize: none;
-  scrollbar-width: none;
-}
-
-.m-newchat__input::-webkit-scrollbar { display: none; }
-
-.m-newchat__input::placeholder {
-  color: var(--m-text-faint);
-}
-
-.m-newchat__send {
-  display: grid;
-  flex: 0 0 40px;
-  place-items: center;
-  width: 40px;
-  height: 40px;
+  /* The composer inside carries its own padding; the wrapper only needs to
+     keep the list below it apart. */
   padding: 0;
-  border: 0;
-  border-radius: var(--m-r-full);
-  background: var(--m-primary);
-  color: var(--m-primary-ink);
-  cursor: pointer;
 }
 
-.m-newchat__send:disabled {
-  background: transparent;
-  color: var(--m-text-faint);
-  cursor: default;
-}
-
-.m-newchat__send:active:not(:disabled) {
-  opacity: 0.88;
-}
+/* The project page's first-message box is the conversation composer, so the
+   `m-newchat` wrapper only owns the gap above the list it opens. */
 
 /* -------------------------------------------------- loading / empty / error -- */
 

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
-import { ArrowUp, Square } from 'lucide-react'
+import { ArrowUp, ImagePlus, Square, X } from 'lucide-react'
+import type { DraftImage } from '../lib/attachments'
 
 const MAX_HEIGHT_PX = 150
 
@@ -15,6 +16,16 @@ interface ComposerProps {
   disabled?: boolean
   placeholder?: string
   autoFocus?: boolean
+  /** Pictures waiting to go with the next prompt. */
+  images?: DraftImage[]
+  onAddImages?: (files: File[]) => void
+  onRemoveImage?: (id: string) => void
+  /** A pick is being decoded; the picture button says so and takes no second press. */
+  picking?: boolean
+  /** Why the last pick could not take every picture, shown over the box. */
+  attachError?: string
+  /** The textarea's id; the project page keeps its own name for the audit. */
+  inputId?: string
 }
 
 /**
@@ -29,6 +40,11 @@ interface ComposerProps {
  * whole page on a smaller one, the box grows only to a third of the screen so
  * the transcript stays visible, and Enter sends only when the IME is not
  * composing (a Chinese keyboard's Enter picks a candidate, not a message).
+ *
+ * The picture button is the camera-roll door. It opens the platform picker
+ * (`accept="image/*"`), which on a phone is the sheet that offers the library
+ * and the camera; the chosen files are downscaled before they reach the draft,
+ * and the strip above the field is what the reader checks before sending.
  */
 export function Composer({
   value,
@@ -40,9 +56,17 @@ export function Composer({
   busy,
   disabled,
   placeholder,
-  autoFocus
+  autoFocus,
+  images,
+  onAddImages,
+  onRemoveImage,
+  picking,
+  attachError,
+  inputId = 'remote-composer'
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const attached = images ?? []
   const stopMode = running === true && value.trim().length === 0
   const canSend = value.trim().length > 0 && !busy && !disabled
   const pressed = stopMode ? stopping === true : busy === true
@@ -87,10 +111,65 @@ export function Composer({
         if (!stopMode) press()
       }}
     >
+      {attachError ? (
+        <p className="m-composer__attach-error" role="alert">
+          {attachError}
+        </p>
+      ) : null}
+      {attached.length > 0 ? (
+        <div className="m-composer__attachments" aria-label="已附加的图片">
+          {attached.map((image) => (
+            <span className="m-composer__attachment" key={image.id}>
+              <img
+                src={`data:${image.mimeType};base64,${image.data}`}
+                alt="附加的图片"
+                width={48}
+                height={48}
+              />
+              <button
+                type="button"
+                className="m-composer__attachment-remove"
+                aria-label="移除这张图片"
+                onClick={() => onRemoveImage?.(image.id)}
+              >
+                <X size={11} aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
       <div className="m-composer__field">
+        {onAddImages ? (
+          <>
+            <button
+              type="button"
+              className="m-composer__attach"
+              aria-label={picking ? '正在处理图片…' : '添加图片'}
+              aria-busy={picking || undefined}
+              disabled={picking || disabled || attached.length >= 3}
+              onClick={() => fileRef.current?.click()}
+            >
+              {picking ? <span className="m-spinner" /> : <ImagePlus size={20} aria-hidden="true" />}
+            </button>
+            <input
+              ref={fileRef}
+              className="m-composer__file"
+              type="file"
+              accept="image/*"
+              multiple
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(event) => {
+                const files = Array.from(event.currentTarget.files ?? [])
+                event.currentTarget.value = ''
+                if (files.length > 0) onAddImages(files)
+              }}
+            />
+          </>
+        ) : null}
         <textarea
           ref={ref}
-          id="remote-composer"
+          id={inputId}
           name="message"
           data-composer
           aria-label="输入消息"

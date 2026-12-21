@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type * as React from 'react'
-import { ClipboardCopy, Pencil, RotateCw, Square } from 'lucide-react'
+import { ClipboardCopy, MessageSquarePlus, Pencil, RotateCw, Square } from 'lucide-react'
 import type { ThreadItem } from '@renderer/lib/thread'
 import { Sheet } from './Sheet'
 import { copyText } from '../lib/mobile'
@@ -129,6 +129,7 @@ export function SessionActionsSheet(): React.JSX.Element {
     <Sheet
       kind="session-actions"
       title={renaming ? '重命名对话' : '对话操作'}
+      locked={saving}
       onClose={() => {
         if (saving) return
         openSheet(null)
@@ -174,6 +175,10 @@ export function SessionActionsSheet(): React.JSX.Element {
           <button type="button" className="m-sheet__menu-button" onClick={startRename}>
             <Pencil size={16} aria-hidden="true" />
             重命名对话
+          </button>
+          <button type="button" className="m-sheet__menu-button" onClick={() => openSheet('new-chat')}>
+            <MessageSquarePlus size={16} aria-hidden="true" />
+            开始新对话…
           </button>
           <button type="button" className="m-sheet__menu-button" onClick={() => void copy()}>
             <ClipboardCopy size={16} aria-hidden="true" />

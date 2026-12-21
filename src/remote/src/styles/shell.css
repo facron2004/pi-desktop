@@ -16,7 +16,11 @@
   flex-direction: column;
   width: 100%;
   max-width: 560px;
-  height: 100dvh;
+  /* `visualViewport` is the surface the reader actually sees. On iOS Safari
+     the keyboard shrinks it without changing `100dvh`, so the composer used to
+     hide behind the keyboard; the hook in `lib/viewport.ts` writes the real
+     height here. The `dvh` value is the first paint, before the hook runs. */
+  height: var(--m-viewport-h, 100dvh);
   margin: 0 auto;
   overflow: hidden;
   background: var(--m-bg);
@@ -103,11 +107,16 @@
 
 .m-bar--compact .m-bar__title { text-align: left; }
 .m-bar--compact .m-bar__title small { justify-content: flex-start; }
-.m-bar--compact { grid-template-columns: var(--m-tap) minmax(0, 1fr) var(--m-tap); }
+/* Two 44px actions (stop + menu) live in the end track while a run is live;
+   a fixed 44px track squeezed both to half their target. */
+.m-bar--compact {
+  grid-template-columns: var(--m-tap) minmax(0, 1fr) minmax(var(--m-tap), auto);
+}
 
 .m-bar__icon {
   display: grid;
   place-items: center;
+  flex: 0 0 auto;
   width: var(--m-tap);
   height: var(--m-tap);
   padding: 0;
@@ -156,7 +165,7 @@
 
 .m-banner__action {
   flex: 0 0 auto;
-  min-height: 32px;
+  min-height: var(--m-tap);
   padding: 0 var(--m-sp-3);
   border: 1px solid var(--m-line-strong);
   border-radius: var(--m-r-full);

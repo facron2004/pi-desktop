@@ -13,10 +13,13 @@ import {
   DIALOG_EXPIRY_GRACE_MS,
   hasRemoteEventStreamCapacity,
   isPrivateClient,
+  isTailscaleAddress,
   MAX_PAIR_ATTEMPT_SOURCES,
   MAX_REMOTE_EVENT_STREAMS,
   MAX_REMOTE_MESSAGE_BODY_BYTES,
   MAX_REMOTE_STREAM_BUFFER_BYTES,
+  normalizePublicOrigin,
+  readRemoteMessageImages,
   recordPairAttempt,
   RemoteAccessService,
   safeRemoteValue
@@ -1433,6 +1436,8 @@ interface RemoteHarnessOptions {
   version?: string
   supervisor?: EventEmitter & Record<string, unknown>
   devices?: { id: string; name: string; pairedAt: number; token: string }[]
+  /** Network settings persisted before the service reads its state. */
+  network?: { port?: number; publicUrl?: string; tunnel?: boolean }
 }
 
 /**
@@ -1459,7 +1464,10 @@ function remoteHarness(
     pairedAt: device.pairedAt,
     tokenHash: createHash('sha256').update(device.token).digest('hex')
   }))
-  writeFileSync(path.join(userData, 'remote-access.json'), JSON.stringify({ enabled: true, devices: stored }))
+  writeFileSync(
+    path.join(userData, 'remote-access.json'),
+    JSON.stringify({ enabled: true, devices: stored, ...(options.network ?? {}) })
+  )
 
   const settings = { workspaces: options.workspaces ?? [] }
   const supervisor = options.supervisor ?? Object.assign(new EventEmitter(), { sessionInfo: () => undefined })
@@ -1625,7 +1633,10 @@ test('GET /api/status answers the calling device and the app version, never the 
   assert.equal(info.pairedDevices, 2)
   assert.deepEqual(info.capabilities, { activity: true, rename: true })
   // The key list is the whole contract: `status()` carries the pairing URL.
-  assert.deepEqual(Object.keys(info).sort(), ['capabilities', 'device', 'name', 'pairedDevices', 'version'])
+  assert.deepEqual(
+    Object.keys(info).sort(),
+    ['capabilities', 'device', 'name', 'network', 'pairedDevices', 'version']
+  )
   assert.equal(answer.body.includes('pairingUrl'), false)
 
   // A harness that omits the option still constructs, and says so plainly.
@@ -2275,4 +2286,125 @@ test('timed-out pending dialogs expire after deadline plus grace without sending
     writes.some((frame) => frame.includes('"remote_dialog_closed"') && frame.includes('"dlg-exp"')),
     'connected phones receive remote_dialog_closed when the dialog expires'
   )
+})
+
+/* ------------------------------------------------------------------ *
+ * Beyond the LAN
+ * ------------------------------------------------------------------ */
+
+test('a Tailscale address is a private client, and only inside 100.64/10', () => {
+  assert.equal(isTailscaleAddress('100.64.0.1'), true)
+  assert.equal(isTailscaleAddress('100.127.255.254'), true)
+  assert.equal(isTailscaleAddress('100.63.255.255'), false)
+  assert.equal(isTailscaleAddress('100.128.0.1'), false)
+  assert.equal(isTailscaleAddress('8.8.8.8'), false)
+  assert.equal(isPrivateClient('100.101.2.3'), true)
+  assert.equal(isPrivateClient('100.63.255.255'), false)
+  assert.equal(isPrivateClient('203.0.113.9'), false)
+})
+
+test('a public origin must be https unless it is on the reader’s own network', () => {
+  assert.equal(normalizePublicOrigin('https://pi.example.com/'), 'https://pi.example.com')
+  assert.equal(normalizePublicOrigin('https://pi.example.com:8443'), 'https://pi.example.com:8443')
+  assert.equal(normalizePublicOrigin('http://192.168.1.20:8080'), 'http://192.168.1.20:8080')
+  assert.equal(normalizePublicOrigin('http://100.64.0.2'), 'http://100.64.0.2')
+  assert.throws(() => normalizePublicOrigin('http://pi.example.com'), /https/)
+  assert.throws(() => normalizePublicOrigin('https://pi.example.com/app'), /only the address/)
+  assert.throws(() => normalizePublicOrigin('ftp://pi.example.com'), /start with https/)
+  assert.throws(() => normalizePublicOrigin('https://user:key@pi.example.com'), /username or password/)
+})
+
+test('the one foreign host the server answers to is the configured public origin', async (t) => {
+  const h = remoteHarness(t, { network: { publicUrl: 'https://pi.example.com' } })
+  const ok = await h.request({
+    url: '/api/status',
+    token: h.token,
+    headers: { host: 'pi.example.com' }
+  })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.headers['strict-transport-security'], 'max-age=31536000')
+  assert.equal((JSON.parse(ok.body) as { network?: string }).network, 'tunnel')
+
+  const foreign = await h.request({
+    url: '/api/status',
+    token: h.token,
+    headers: { host: 'evil.example' }
+  })
+  assert.equal(foreign.status, 421)
+
+  // A public origin saved as plain HTTP is dropped when the state is read.
+  const degraded = remoteHarness(t, { network: { publicUrl: 'http://pi.example.com' } })
+  const dropped = await degraded.request({
+    url: '/api/status',
+    token: degraded.token,
+    headers: { host: 'pi.example.com' }
+  })
+  assert.equal(dropped.status, 421)
+})
+
+test('a forwarded client address is trusted only as a valid IP on a public host', async (t) => {
+  const h = remoteHarness(t, { network: { publicUrl: 'https://pi.example.com' } })
+  // The service learns its network settings when it reads its state, which a
+  // real request does before it asks for a client address.
+  h.service.status()
+  const internals = h.service as unknown as {
+    clientAddress: (request: unknown) => string
+  }
+  const socket = { remoteAddress: '127.0.0.1' }
+  assert.equal(
+    internals.clientAddress({ socket, headers: { host: 'pi.example.com', 'cf-connecting-ip': '203.0.113.9' } }),
+    '203.0.113.9'
+  )
+  assert.equal(
+    internals.clientAddress({ socket, headers: { host: 'pi.example.com', 'x-forwarded-for': 'not an ip' } }),
+    '127.0.0.1'
+  )
+  assert.equal(
+    internals.clientAddress({ socket, headers: { host: '192.168.1.5', 'x-forwarded-for': '203.0.113.9' } }),
+    '127.0.0.1'
+  )
+  assert.equal(
+    internals.clientAddress({ socket: { remoteAddress: '203.0.113.9' }, headers: { host: 'pi.example.com' } }),
+    '203.0.113.9'
+  )
+})
+
+test('the pairing limiter holds a global ceiling as well as a per-source one', () => {
+  const attempts = new Map<string, { count: number; resetsAt: number }>()
+  assert.equal(recordPairAttempt(attempts, 'global', 1_000, 2), true)
+  assert.equal(recordPairAttempt(attempts, 'global', 1_001, 2), true)
+  assert.equal(recordPairAttempt(attempts, 'global', 1_002, 2), false)
+})
+
+test('a phone can attach a picture, and only a real picture', () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
+  const images = readRemoteMessageImages([{ mimeType: 'image/png', data: png }])
+  assert.equal(images.length, 1)
+  assert.equal(images[0]!.type, 'image')
+  assert.equal(images[0]!.mimeType, 'image/png')
+  assert.equal(images[0]!.data, png)
+  assert.equal(
+    readRemoteMessageImages([{ mimeType: 'image/png', data: `data:image/png;base64,${png}` }]).length,
+    1,
+    'a data URL prefix is accepted'
+  )
+
+  assert.throws(
+    () => readRemoteMessageImages([{ mimeType: 'text/plain', data: png }]),
+    /Only PNG, JPEG, WebP and GIF/
+  )
+  assert.throws(
+    () => readRemoteMessageImages([{ mimeType: 'image/png', data: Buffer.from('hello').toString('base64') }]),
+    /not valid image data/
+  )
+  assert.throws(
+    () => readRemoteMessageImages([{ mimeType: 'image/gif', data: png }]),
+    /not valid image data/,
+    'the declared type must match the bytes'
+  )
+  assert.throws(
+    () => readRemoteMessageImages(Array.from({ length: 5 }, () => ({ mimeType: 'image/png', data: png }))),
+    /at most 4 images/i
+  )
+  assert.throws(() => readRemoteMessageImages({}), /must be a list/)
 })

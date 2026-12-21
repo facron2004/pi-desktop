@@ -1,23 +1,26 @@
-import { memo } from 'react'
-import { Package } from 'lucide-react'
+import { memo, useEffect, useMemo, useState } from 'react'
+import { ImageOff, Package } from 'lucide-react'
 import type { Deliverable } from '../../lib/task-panel'
+import { isArtifactName, isImageName } from '../../lib/files'
 import { openProducedFile } from '../../lib/open-artifact'
 import { useT } from '../../lib/i18n'
 import { FileIcon } from '../FileIcon'
 
 /**
- * What the turn produced, as a card above what it changed.
+ * The documents and pictures a turn produced, as previews.
  *
- * The rail's deliverables answer "what did this conversation make"; a reader
- * who has just watched one turn finish wants the same files in front of them,
- * where the answer is read. A row is a file: its name, the folder only when
- * another produced file shares the name, the whole path in the tooltip, and a
- * click opens it — pictures in Images, everything else in Files. The change
- * card below still owns the diffs, the line counts and Undo.
+ * An artifact is what a reader opens — a report, a page, a picture — not a
+ * source file the run wrote, which is the change card's row below. A picture
+ * shows itself in a bounded frame; a document shows its file-type mark in the
+ * same frame. A press opens the file in the right panel (the Files viewer
+ * renders a document, the Images page selects a picture), where it is read at
+ * full size; the frame is a glance.
  */
 export const TurnArtifacts = memo(function TurnArtifacts({ files }: { files: Deliverable[] }) {
   const t = useT()
-  const count = files.length
+  const artifacts = useMemo(() => files.filter((file) => isArtifactName(file.name)), [files])
+  if (!artifacts.length) return null
+  const count = artifacts.length
   return (
     <div className="turn-artifacts">
       <div className="turn-artifacts__head">
@@ -30,21 +33,85 @@ export const TurnArtifacts = memo(function TurnArtifacts({ files }: { files: Del
         </span>
       </div>
       <ul className="turn-artifacts__list">
-        {files.map((file) => (
-          <li key={file.path}>
-            <button
-              type="button"
-              className="turn-artifacts__file"
-              title={file.path}
-              onClick={() => openProducedFile(file.name, file.target ?? file.path)}
-            >
-              <FileIcon name={file.name} size={13} />
-              <span className="turn-artifacts__name">{file.name}</span>
-              {file.dir ? <span className="turn-artifacts__dir">{file.dir}/</span> : null}
-            </button>
-          </li>
-        ))}
+        {artifacts.map((file) =>
+          isImageName(file.name) ? (
+            <PictureTile key={file.path} file={file} />
+          ) : (
+            <DocumentTile key={file.path} file={file} />
+          )
+        )}
       </ul>
     </div>
   )
 })
+
+/** One picture in its preview frame. The frame reads the bytes once; the tile
+ *  itself is the door to the panel, where the picture is read at full size. */
+function PictureTile({ file }: { file: Deliverable }) {
+  const [src, setSrc] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const target = file.target ?? file.path
+  useEffect(() => {
+    let cancelled = false
+    setSrc(null)
+    setFailed(false)
+    void window.pi.fs
+      .readImageDataUrl(target)
+      .then((data) => {
+        if (cancelled) return
+        if (data) setSrc(data)
+        else setFailed(true)
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [target])
+  return (
+    <li>
+      <button
+        type="button"
+        className="turn-artifacts__preview"
+        data-kind="picture"
+        data-state={src ? 'ready' : failed ? 'failed' : 'loading'}
+        title={file.path}
+        onClick={() => openProducedFile(file.name, target)}
+      >
+        <span className="turn-artifacts__frame">
+          {src ? (
+            <img className="turn-artifacts__image" src={src} alt="" />
+          ) : failed ? (
+            <ImageOff size={16} aria-hidden="true" />
+          ) : (
+            <span className="spinner" aria-hidden="true" />
+          )}
+        </span>
+        <span className="turn-artifacts__name">{file.name}</span>
+      </button>
+    </li>
+  )
+}
+
+/** One document in the same frame, wearing its file-type mark: a report has no
+ *  thumbnail, but the frame still says "this is an output you can open". */
+function DocumentTile({ file }: { file: Deliverable }) {
+  const target = file.target ?? file.path
+  return (
+    <li>
+      <button
+        type="button"
+        className="turn-artifacts__preview"
+        data-kind="document"
+        title={file.path}
+        onClick={() => openProducedFile(file.name, target)}
+      >
+        <span className="turn-artifacts__frame">
+          <FileIcon name={file.name} size={22} />
+        </span>
+        <span className="turn-artifacts__name">{file.name}</span>
+      </button>
+    </li>
+  )
+}

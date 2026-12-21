@@ -8,7 +8,7 @@ import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, or
 import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { InspectorRequest, ModelInfo } from '@shared/types'
 import { collectChanges } from '../lib/changes'
-import { deliverablesOfTurn } from '../lib/task-panel'
+import { artifactsOfTurn } from '../lib/task-panel'
 import { isEditingField } from '../lib/editing-field'
 import { formatClock, formatCost, formatExactTokens, formatTokens } from '../lib/format'
 import { formatNumber } from '../lib/intl'
@@ -1849,10 +1849,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
     [liveTail, turn.tools]
   )
   // The same rule as the change card: nothing produced is counted while the
-  // run is still working, and a settled turn keeps its card. The projection is
-  // the rail's own, so the two lists name and open the same files.
+  // run is still working, and a settled turn keeps its card. An artifact is a
+  // document or a picture the run produced — not a source file it wrote, which
+  // the change card already lists.
   const turnArtifacts = useMemo(
-    () => (liveTail ? [] : deliverablesOfTurn(turn.tools, workspacePath)),
+    () => (liveTail ? [] : artifactsOfTurn(turn.tools, workspacePath)),
     [liveTail, turn.tools, workspacePath]
   )
   const assistantErrorText = lastAssistant?.stopReason === 'error' &&

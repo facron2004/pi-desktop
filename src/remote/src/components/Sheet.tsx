@@ -2,9 +2,11 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
 interface SheetProps {
-  kind: 'device' | 'install' | 'session-actions'
+  kind: 'device' | 'install' | 'session-actions' | 'new-chat'
   title: string
   description?: string
+  /** A write is in flight: Escape and the backdrop cannot dismiss the sheet. */
+  locked?: boolean
   onClose: () => void
   children: ReactNode
 }
@@ -14,7 +16,7 @@ interface SheetProps {
  * Escape. A phone is used one-handed; a sheet that rises from the bottom edge
  * keeps its controls under the thumb, and a centred modal does not.
  */
-export function Sheet({ kind, title, description, onClose, children }: SheetProps) {
+export function Sheet({ kind, title, description, locked, onClose, children }: SheetProps) {
   const ref = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
@@ -34,6 +36,12 @@ export function Sheet({ kind, title, description, onClose, children }: SheetProp
       data-dialog
       aria-label={title}
       onClose={onClose}
+      // Escape closes a native <dialog> itself; while a save is running that
+      // would unmount nothing (the store still says the sheet is open) and
+      // leave the menu unopenable until navigation.
+      onCancel={(event) => {
+        if (locked) event.preventDefault()
+      }}
       onClick={(event) => {
         // The backdrop is the dialog element itself; a tap outside the card
         // dismisses, a tap inside must not.

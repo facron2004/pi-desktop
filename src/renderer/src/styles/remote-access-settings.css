@@ -22,6 +22,121 @@
   line-height: var(--leading-assist);
 }
 
+/* ---- addresses: the list a pairing code can point at ---------------- */
+
+.remote-access-addresses {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-1) 0 var(--sp-2);
+}
+
+.remote-access-address-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+/* The whole row is the pick: the QR follows the selected address. */
+.remote-access-address-pick {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-access-address-pick:hover {
+  background: var(--surface-sunken);
+}
+
+.remote-access-address-row[data-selected] .remote-access-address-pick {
+  border-color: var(--border-subtle);
+  background: var(--bg-active);
+}
+
+.remote-access-address-pick code {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-code-block);
+  line-height: var(--leading-code-block);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-access-address-kind {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 2px var(--sp-2);
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  white-space: nowrap;
+}
+
+.remote-access-addresses__hint,
+.remote-access-addresses__empty,
+.remote-access-note {
+  margin: 0;
+  padding: var(--sp-1) var(--sp-3) 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.remote-access-addresses__empty {
+  padding-bottom: var(--sp-3);
+}
+
+.remote-access-note {
+  padding: var(--sp-2) 0 0;
+}
+
+.remote-access-pairing__waiting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  padding: var(--sp-2) 0 var(--sp-3);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.remote-access-input {
+  width: min(280px, 46%);
+  flex: 0 0 auto;
+}
+
+.remote-access-input--port {
+  width: 120px;
+}
+
+.remote-access-error svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.remote-access-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+
 .remote-access-pairing__content {
   display: flex;
   align-items: center;

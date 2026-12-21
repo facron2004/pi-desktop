@@ -88,7 +88,10 @@ export function SessionRow({
             <span className="m-dot m-dot--live" aria-hidden="true" />
           </>
         ) : showUnread ? (
-          <span className="m-dot m-rowmark" aria-hidden="true" />
+          <>
+            <span className="m-dot m-rowmark" aria-hidden="true" />
+            <span className="m-sr-only">未读</span>
+          </>
         ) : null}
       </span>
     </button>

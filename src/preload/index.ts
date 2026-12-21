@@ -77,6 +77,7 @@ import type {
   RuntimeRekey,
   RuntimeStderrPayload,
   RuntimeStatusEvent,
+  RemoteAccessNetworkOptions,
   RemoteAccessStatus,
   ScheduledTask,
   ScheduledTaskInput,
@@ -208,6 +209,8 @@ const bridge: PiDesktopBridge = {
     status: (): Promise<RemoteAccessStatus> => ipcRenderer.invoke('remote:status'),
     setEnabled: (enabled: boolean): Promise<RemoteAccessStatus> =>
       ipcRenderer.invoke('remote:setEnabled', enabled),
+    configure: (options: RemoteAccessNetworkOptions): Promise<RemoteAccessStatus> =>
+      ipcRenderer.invoke('remote:configure', options),
     newPairing: (): Promise<RemoteAccessStatus> => ipcRenderer.invoke('remote:newPairing'),
     revokeDevice: (id: string): Promise<RemoteAccessStatus> =>
       ipcRenderer.invoke('remote:revokeDevice', id)

@@ -297,19 +297,29 @@ What that buys, and what it costs:
   loading, Undo reads *Previewing undo…* instead of sitting on the same word,
   and confirming it reads *Applying…* until the write finishes.
 
-**What a turn produced is the card above what it changed.** A settled turn
-whose run wrote a file draws `TurnArtifacts` above `FileChangeSummary`: one row
-per produced file, read from the rail's own `deliverablesOfTurn` projection, so
-the two lists name and open the same files. A generated picture is not one of
-those rows — the transcript draws the picture itself, and listing its file
-again as an artifact only repeated the answer (`changedFilePaths` leaves
-`generate_image` out). The row shows the name, the folder only when another
-produced file shares it, the whole path in the tooltip, and a click that opens
-the file — pictures in Images, everything else in Files (`openProducedFile`,
-the rail's own door). The change card below keeps the diffs, line counts and
-Undo; the artifact card is how a reader opens the output, not a second diff.
-`tests/file-change-summary.test.ts`, `tests/task-panel.test.ts` and
-`tests/i18n.test.ts` hold the placement, the projection and the count's
+**A turn's artifacts are the documents and pictures it wrote, not its changed
+files.** A settled turn draws `TurnArtifacts` above `FileChangeSummary`, fed by
+`artifactsOfTurn`: a successful `write` whose name is a document or a picture
+(`isArtifactName` — Markdown, HTML, PDF, text, CSV, office documents, images),
+never source the run wrote and never an edited document (a change to an
+existing file is the change card's row). **A generated picture is not one of
+them**: the transcript draws the picture itself, so listing its file again as
+an artifact only repeated the answer — `artifactsOfTurn` leaves
+`generate_image` out, and `changedFilePaths` does the same for the rail's
+deliverables. This is deliberately **not** the rail's deliverables list — that
+one is every file the conversation produced (`deliverablesOfTurn`) — and not
+the change card, which lists what the turn wrote or edited. Each artifact is a
+tile: a picture is drawn inside a bounded preview frame
+(`turn-artifacts__frame`, the whole image fitted with `object-fit: contain`, a
+spinner while it loads and a broken-image mark if it cannot); a document wears
+its file-type mark in the same frame; both carry the name under the frame and
+the full path in the tooltip. A press opens the file in the right panel
+(`openProducedFile`) — a picture in Images with that picture selected, a
+document in the Files viewer where Markdown is rendered — and the frame is a
+glance, not a second viewer.
+`tests/file-change-summary.test.ts` holds the filter, both tiles, the opener
+and the placement; `tests/task-panel.test.ts` holds the projection, the name
+set and the generated-picture exclusion, and `tests/i18n.test.ts` the count's
 translation.
 
 **Undo is a preview of the whole turn, not a per-file checkout.** The turn card
@@ -5594,12 +5604,16 @@ that one server's stale entry.
 
 The opt-in phone companion is a separate web app in `src/remote/`, built to
 `out/remote/` and served by `src/main/remote-access.ts` only while remote access
-is enabled. It works on the same private Wi-Fi network over HTTP; the Settings
-page must say that traffic is not encrypted and should only be used on a trusted
-network. Turning the server on or off reads *Updating…* on that row until the
-bind finishes — the switch itself stays on the old side for that wait. Creating
-a pairing code reads *Creating…* until the code exists, and removing a phone
-keeps that confirmation up as *Removing…* until the write finishes.
+is enabled. It has three doors, and the settings page names the one in use:
+the same private Wi-Fi over HTTP, a Tailscale tailnet (100.64/10, authenticated
+by WireGuard), or a public HTTPS origin (a tunnel the reader runs, or the
+app-managed Cloudflare quick tunnel). The Settings page must say that Wi-Fi
+traffic is not encrypted and that a public origin is terminated by the tunnel
+provider, so neither is end-to-end encryption. Turning the server on or off
+reads *Updating…* on that row until the bind finishes — the switch itself stays
+on the old side for that wait. Creating a pairing code reads *Creating…* until
+the code exists, and removing a phone keeps that confirmation up as *Removing…*
+until the write finishes.
 Once a phone answer is on its way, the run line stops saying the agent is
 waiting and reads 正在发送回答…. The pressed choice keeps its words and adds
 发送中…. A typed answer does the same for the one button that was pressed:
@@ -5608,6 +5622,39 @@ Send reads 发送中…, or Cancel does, and the other keeps its own word.
 - Pairing uses one short-lived, one-use code in the QR fragment. A phone receives
   one bearer token; only its SHA-256 digest is stored in `remote-access.json`.
   Revoking a phone removes the digest and closes its event streams.
+- **The Host allowlist is exact and is the DNS-rebinding guard.** The server
+  answers to localhost, every local IPv4/tailnet address, and the one public
+  hostname the reader configured (or the app-managed tunnel's current origin).
+  A wildcard, a MagicDNS name nobody configured, and an attacker's domain are
+  all a 421. A public request must still arrive through loopback or the LAN: a
+  router port-forward to the desktop is refused at the socket, so only a
+  local connector makes the app reachable from outside.
+- **A public origin must be HTTPS** unless it is loopback, RFC 1918 or a
+  tailnet address. The bearer token, every prompt and every dialog answer
+  travel on it; `http:` is for the reader's own network only.
+- **Pairing is rate-limited twice**: eight attempts a minute per source and
+  forty a minute across the desktop. A tunnel makes the source a header, so
+  `CF-Connecting-IP` / `X-Forwarded-For` are read only on a configured public
+  host and only when the value parses as an IP; anything else falls back to
+  the socket. The secret is 192 bits and the window is three minutes, so the
+  limiter is a budget guard, not the authentication.
+- **The local port is stable by default.** The server tries 7317 first (a
+  home-screen icon points at one origin), falls back to an ephemeral port only
+  when 7317 is taken, and a reader can pin one. A failed rebind puts the
+  previous listener back and says so; it never leaves the switch on with no
+  server behind it.
+- **The quick tunnel is temporary, and it is a preview.** A trycloudflare
+  origin changes every start, so every paired phone must pair again; daily use
+  belongs on a named tunnel or a custom HTTPS origin. Quick tunnels also do not
+  carry SSE reliably, which is why the phone's stream has a visible-page
+  watchdog that re-reads the snapshot when a stream goes silent.
+- **A prompt may carry pictures.** Up to four PNG/JPEG/WebP/GIF files, 4 MB
+  each and 8 MB in total, signature-checked in the main process; the phone
+  downscales to about 225 KB per picture before uploading. The snapshot keeps
+  at most three pictures under 900 000 base64 characters, from the reader's
+  messages or a model's reply — a tool result's images stay placeholders.
+  This is still the closed phone API: no new route and no filesystem path
+  crosses the boundary.
 - The phone API accepts registered workspace ids and Pi session ids. Resolve
   those ids to paths in the main process; never accept a phone-supplied `cwd` or
   session-file path.

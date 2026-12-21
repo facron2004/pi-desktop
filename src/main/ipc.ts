@@ -2483,6 +2483,17 @@ export function registerIpc(context: IpcContext): void {
     await context.remoteReady
     return context.remote.setEnabled(enabled === true)
   })
+  ipcMain.handle('remote:configure', async (_event, options: unknown) => {
+    await context.remoteReady
+    const value = options && typeof options === 'object' && !Array.isArray(options)
+      ? options as { port?: unknown; publicUrl?: unknown; tunnel?: unknown }
+      : {}
+    return context.remote.configure({
+      ...(value.port === undefined ? {} : { port: value.port as number }),
+      ...(typeof value.publicUrl === 'string' ? { publicUrl: value.publicUrl } : {}),
+      ...(typeof value.tunnel === 'boolean' ? { tunnel: value.tunnel } : {})
+    })
+  })
   ipcMain.handle('remote:newPairing', async () => {
     await context.remoteReady
     return context.remote.newPairing()

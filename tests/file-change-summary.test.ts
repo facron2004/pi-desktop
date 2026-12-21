@@ -49,29 +49,36 @@ test('a turn shows what it produced above what it changed', () => {
   const changesAt = thread.indexOf('<FileChangeSummary')
   assert.ok(artifactAt >= 0 && changesAt > artifactAt, 'the artifact card must sit above the change card')
   assert.match(thread, /turnArtifacts\.length > 0 && !liveTail/)
-  assert.match(thread, /deliverablesOfTurn\(turn\.tools, workspacePath\)/)
+  assert.match(thread, /artifactsOfTurn\(turn\.tools, workspacePath\)/)
 
   assert.match(artifacts, /className="turn-artifacts"/)
   assert.match(artifacts, /t\('Artifacts'\)/)
   assert.match(artifacts, /count === 1 \? 'artifact' : 'artifacts'/)
-  // A row is the file: the full path is the tooltip, the name is the label.
+  // Only a document or a picture is an artifact: a source file is already the
+  // change card's row, and the rail's deliverables are the wider list.
+  assert.match(artifacts, /isArtifactName\(file\.name\)/)
+  // Both kinds are a tile in the same frame; a picture reads its bytes, a
+  // document wears its file-type mark.
+  assert.match(artifacts, /isImageName\(file\.name\)/)
+  assert.match(artifacts, /<FileIcon name=\{file\.name\} size=\{22\} \/>/)
+  // The tile is the door to the panel; the frame reads the picture itself.
   assert.match(artifacts, /title=\{file\.path\}/)
-  assert.match(artifacts, /<FileIcon name=\{file\.name\} size=\{13\} \/>/)
-  // The folder earns its place only when a produced file shares the name.
-  assert.match(artifacts, /\{file\.dir \? <span className="turn-artifacts__dir">/)
-  assert.match(artifacts, /openProducedFile\(file\.name, file\.target \?\? file\.path\)/)
+  assert.match(artifacts, /readImageDataUrl\(target\)/)
+  assert.match(artifacts, /openProducedFile\(file\.name, target\)/)
 
   assert.match(css, /\.turn-artifacts \{/)
-  assert.match(css, /\.turn-artifacts__list \{[\s\S]{0,200}?display: grid;/)
-  assert.match(css, /\.turn-artifacts__file:hover \{/)
-  assert.match(css, /\.turn-artifacts__file:focus-visible \{/)
+  assert.match(css, /\.turn-artifacts__list \{[\s\S]{0,200}?display: flex;/)
+  assert.match(css, /\.turn-artifacts__frame \{[\s\S]{0,400}?place-items: center;/)
+  assert.match(css, /\.turn-artifacts__image \{[\s\S]{0,200}?object-fit: contain;/)
+  assert.match(css, /\.turn-artifacts__preview:focus-visible \{/)
 })
 
-test('the artifact card renders one openable row per produced file', () => {
+test('the artifact card tiles produced documents and pictures and leaves other files alone', () => {
   const html = renderToStaticMarkup(
     createElement(TurnArtifacts, {
       files: [
         { name: 'timeline.ts', dir: '', path: 'src/timeline.ts', target: 'C:/work/src/timeline.ts' },
+        { name: 'report.md', dir: '', path: 'report.md', target: 'C:/work/report.md' },
         { name: 'shot.png', dir: 'output', path: 'output/shot.png', target: 'C:/work/output/shot.png' }
       ]
     })
@@ -79,14 +86,29 @@ test('the artifact card renders one openable row per produced file', () => {
   assert.match(html, /class="turn-artifacts"/)
   assert.match(html, /Artifacts/)
   assert.match(html, /2 artifacts/)
-  // The full path is the tooltip and the name is the visible label; the folder
-  // is drawn only when the produced files share a name.
-  assert.match(html, /title="src\/timeline.ts"/)
-  assert.match(html, /title="output\/shot.png"/)
-  assert.match(html, /timeline\.ts/)
+  // A produced source file is the change card's row, not an artifact tile.
+  assert.doesNotMatch(html, /timeline\.ts/)
+  // A picture carries the full path as its tooltip and a frame that is loading
+  // until the bytes arrive; a document wears its file-type mark in the frame.
+  assert.match(html, /title="output\/shot\.png"/)
   assert.match(html, /shot\.png/)
-  assert.match(html, /class="turn-artifacts__dir">output\//)
-  assert.equal((html.match(/class="turn-artifacts__file"/g) ?? []).length, 2)
+  assert.match(html, /data-kind="picture"/)
+  assert.match(html, /data-state="loading"/)
+  assert.match(html, /title="report\.md"/)
+  assert.match(html, /report\.md/)
+  assert.match(html, /data-kind="document"/)
+  assert.equal((html.match(/class="turn-artifacts__preview"/g) ?? []).length, 2)
+})
+
+test('a turn with no produced artifact draws no artifact card', () => {
+  const html = renderToStaticMarkup(
+    createElement(TurnArtifacts, {
+      files: [
+        { name: 'timeline.ts', dir: '', path: 'src/timeline.ts', target: 'C:/work/src/timeline.ts' }
+      ]
+    })
+  )
+  assert.equal(html, '')
 })
 
 test('a turn total is the sum of each file’s own counts', () => {

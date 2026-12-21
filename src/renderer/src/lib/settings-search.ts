@@ -112,6 +112,10 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { page: 'remote', label: 'Pair a phone', keywords: ['pair', 'qr', 'code', '配对', '二维码', '验证码'] },
   { page: 'remote', label: 'Paired phones', keywords: ['phones', 'paired', 'devices', '设备', '手机'] },
   { page: 'remote', label: 'Remove paired phone', keywords: ['revoke', 'remove', '解除', '移除'] },
+  { page: 'remote', label: 'Public tunnel (Cloudflare)', keywords: ['tunnel', 'cloudflare', 'cloudflared', 'outside', '公网', '隧道', '外网'] },
+  { page: 'remote', label: 'Your own public address', keywords: ['public', 'url', 'https', 'domain', '公网地址', '域名', '外网'] },
+  { page: 'remote', label: 'Local port', keywords: ['port', 'address', '端口', '地址'] },
+  { page: 'remote', label: 'Same Wi-Fi', keywords: ['tailscale', 'wifi', 'lan', 'vpn', '远程', '外网', '组网'] },
   // IM channels
   { page: 'im-channels', label: 'Create IM Bot', keywords: ['create', 'add', 'bot', 'feishu', 'wechat', 'wecom', '创建', '添加', '机器人', '飞书', '微信', '企业微信'] },
   { page: 'im-channels', label: 'Add Feishu channel', keywords: ['feishu', 'lark', 'bot', '飞书', '机器人'] },

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { RefObject, TouchEvent as ReactTouchEvent } from 'react'
-import { Folder, Search, Settings2, Smartphone, X } from 'lucide-react'
+import { Folder, Search, Settings2, Smartphone, SquarePen, X } from 'lucide-react'
 import type { RemoteSession, RemoteWorkspace } from '@shared/types'
 import { SessionRow } from '../components/SessionRow'
+import { readListMemory, rememberList } from '../lib/list-memory'
 import { isStandalone } from '../lib/mobile'
 import { isSessionUnread, recentSessions, runningRows, sessionTitle, useAppStore } from '../lib/store'
 import type { RemoteActivityRun } from '@shared/types'
@@ -178,9 +179,29 @@ export function HomeView(): React.JSX.Element {
   const openSheet = useAppStore((state) => state.openSheet)
   const dismissInstallHint = useAppStore((state) => state.dismissInstallHint)
 
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => readListMemory('home').query)
+  const queryRef = useRef(query)
+  queryRef.current = query
   const scrollRef = useRef<HTMLDivElement>(null)
   const refresh = usePullToRefresh(scrollRef, refreshHome, workspacesLoading || activityLoading)
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current
+    if (!element) return
+    element.scrollTop = readListMemory('home').scrollTop
+  }, [])
+
+  useEffect(() => {
+    // Save on the way out: the shell unmounts this view when a conversation
+    // opens, so the place and the search are only remembered from cleanup.
+    const element = scrollRef.current
+    return () => {
+      rememberList('home', {
+        query: queryRef.current,
+        scrollTop: element?.scrollTop ?? 0
+      })
+    }
+  }, [])
 
   useEffect(() => {
     // `boot()` already loads the account; this covers arriving from the pairing
@@ -243,15 +264,26 @@ export function HomeView(): React.JSX.Element {
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          className="m-home__device"
-          data-device-button
-          aria-label="设备与连接"
-          onClick={() => openSheet('device')}
-        >
-          <Settings2 size={19} aria-hidden="true" />
-        </button>
+        <div className="m-home__actions">
+          <button
+            type="button"
+            className="m-home__device"
+            data-new-chat
+            aria-label="新对话"
+            onClick={() => openSheet('new-chat')}
+          >
+            <SquarePen size={19} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="m-home__device"
+            data-device-button
+            aria-label="设备与连接"
+            onClick={() => openSheet('device')}
+          >
+            <Settings2 size={19} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       <div className="m-home__search">
@@ -263,8 +295,8 @@ export function HomeView(): React.JSX.Element {
             className="m-home__input"
             type="search"
             value={query}
-            placeholder="搜索对话或项目"
-            aria-label="搜索对话或项目"
+            placeholder="搜索对话标题或项目"
+            aria-label="搜索对话标题或项目"
             autoComplete="off"
             enterKeyHint="search"
             onChange={(event) => setQuery(event.target.value)}
