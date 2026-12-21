@@ -133,69 +133,76 @@ export function AppToast() {
     else releaseToast()
   }
 
-  // Keep the live region container mounted so assistive technologies (Narrator,
-  // NVDA) reliably announce newly appearing toasts.
-  return (
-    <div className="app-toast-layer" role="status" aria-live="polite" aria-atomic="true">
-      {toast ? (
-        <div
-          key={toast.id}
-          ref={toastRef}
-          className="app-toast"
-          data-level={level}
-          role={level === 'error' ? 'alert' : undefined}
-          // An actionable toast must not expire while the reader is reaching
-          // for its button: the clock stops under the pointer or internal focus
-          // and starts again only when both have left.
-          onMouseEnter={() => {
-            hoveredRef.current = true
-            syncHold()
-          }}
-          onMouseLeave={() => {
-            hoveredRef.current = false
-            syncHold()
-          }}
-          onFocus={() => {
-            focusedRef.current = true
-            syncHold()
-          }}
-          onBlur={(event) => {
-            if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
-            focusedRef.current = false
-            syncHold()
-          }}
+  // Keep both live regions mounted separately so assistive technologies
+  // (Narrator, NVDA) reliably announce polite and assertive toasts without
+  // nesting role="alert" inside aria-live="polite".
+  const toastCard = toast ? (
+    <div
+      key={toast.id}
+      ref={toastRef}
+      className="app-toast"
+      data-level={level}
+      // An actionable toast must not expire while the reader is reaching
+      // for its button: the clock stops under the pointer or internal focus
+      // and starts again only when both have left.
+      onMouseEnter={() => {
+        hoveredRef.current = true
+        syncHold()
+      }}
+      onMouseLeave={() => {
+        hoveredRef.current = false
+        syncHold()
+      }}
+      onFocus={() => {
+        focusedRef.current = true
+        syncHold()
+      }}
+      onBlur={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+        focusedRef.current = false
+        syncHold()
+      }}
+    >
+      <span className="app-toast__mark" aria-hidden="true">
+        <Icon size={11} strokeWidth={level === 'success' ? 3 : 2.6} />
+      </span>
+      {openSession ? (
+        <button type="button" className="app-toast__text app-toast__open" onClick={openSession}>
+          {t(toast.text)}
+        </button>
+      ) : (
+        <span className="app-toast__text">{t(toast.text)}</span>
+      )}
+      {openFile ? (
+        <button
+          type="button"
+          className="app-toast__action"
+          onClick={openFile}
+          aria-label={t(toast.openLabel ?? 'Open the exported file')}
         >
-          <span className="app-toast__mark" aria-hidden="true">
-            <Icon size={11} strokeWidth={level === 'success' ? 3 : 2.6} />
-          </span>
-          {openSession ? (
-            <button type="button" className="app-toast__text app-toast__open" onClick={openSession}>
-              {t(toast.text)}
-            </button>
-          ) : (
-            <span className="app-toast__text">{t(toast.text)}</span>
-          )}
-          {openFile ? (
-            <button
-              type="button"
-              className="app-toast__action"
-              onClick={openFile}
-              aria-label={t(toast.openLabel ?? 'Open the exported file')}
-            >
-              {t('Open')}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="app-toast__close"
-            onClick={clearToast}
-            aria-label={t('Dismiss')}
-            title={t('Dismiss')}
-          >
-            <X size={13} strokeWidth={2} />
-          </button>
-        </div>
+          {t('Open')}
+        </button>
       ) : null}
+      <button
+        type="button"
+        className="app-toast__close"
+        onClick={clearToast}
+        aria-label={t('Dismiss')}
+        title={t('Dismiss')}
+      >
+        <X size={13} strokeWidth={2} />
+      </button>
     </div>
+  ) : null
+
+  return (
+    <>
+      <div className="app-toast-layer" role="status" aria-live="polite" aria-atomic="true">
+        {level !== 'error' ? toastCard : null}
+      </div>
+      <div className="app-toast-layer" role="alert" aria-live="assertive" aria-atomic="true">
+        {level === 'error' ? toastCard : null}
+      </div>
+    </>
   )
 }

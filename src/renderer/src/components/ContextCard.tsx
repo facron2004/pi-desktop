@@ -184,7 +184,16 @@ export function ContextCard({
       {failed ? (
         <p className="ctx-card__hint" role="alert">
           {t('Could not read session context')}{' '}
-          <button type="button" className="context-detail__retry" onClick={onRetry}>
+          <button
+            type="button"
+            className="context-detail__retry"
+            onClick={(event) => {
+              // Retrying hides this alert and unmounts the button; hand focus
+              // back to the popover so keyboard navigation does not drop to body.
+              event.currentTarget.closest<HTMLElement>('.context-popover')?.focus()
+              onRetry()
+            }}
+          >
             {t('Try again')}
           </button>
         </p>

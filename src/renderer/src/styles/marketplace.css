@@ -1300,10 +1300,13 @@
   font-size: var(--text-assist);
   line-height: var(--leading-assist);
   text-align: left;
+}
+
+button.marketplace-card__repo {
   cursor: pointer;
 }
 
-.marketplace-card__repo:hover {
+button.marketplace-card__repo:hover {
   color: var(--accent);
   text-decoration: underline;
 }

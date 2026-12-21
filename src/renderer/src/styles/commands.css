@@ -334,8 +334,12 @@
 }
 
 .commands__link {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ctl-xs);
+  padding: 0 var(--sp-1);
   border: 0;
+  border-radius: var(--r-xs);
   background: transparent;
   color: var(--accent-text);
   font-size: inherit;

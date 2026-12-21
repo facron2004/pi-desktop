@@ -142,8 +142,10 @@
 
 .mcp__server-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3);
+  row-gap: var(--sp-1);
   min-width: 0;
 }
 

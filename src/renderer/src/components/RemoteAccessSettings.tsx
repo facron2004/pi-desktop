@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import {
   Cloud,
@@ -49,6 +49,12 @@ export function RemoteAccessSettings() {
   const [selectedUrl, setSelectedUrl] = useState('')
   const [portDraft, setPortDraft] = useState('')
   const [publicDraft, setPublicDraft] = useState('')
+  const [portDirty, setPortDirty] = useState(false)
+  const [publicDirty, setPublicDirty] = useState(false)
+  const [portError, setPortError] = useState('')
+  const [publicError, setPublicError] = useState('')
+  const portErrorId = useId()
+  const publicErrorId = useId()
   const pageRef = useRef<HTMLDivElement>(null)
   const switchRowRef = useRef<HTMLDivElement>(null)
   const copyUrlBtnRef = useRef<HTMLButtonElement>(null)
@@ -77,13 +83,13 @@ export function RemoteAccessSettings() {
   // address would be a field that fights its typist.
   useEffect(() => {
     if (!status) return
-    if (document.activeElement !== portRef.current) {
+    if (!portDirty && !portError && document.activeElement !== portRef.current) {
       setPortDraft(status.requestedPort ? String(status.requestedPort) : '')
     }
-    if (document.activeElement !== publicRef.current) {
+    if (!publicDirty && !publicError && document.activeElement !== publicRef.current) {
       setPublicDraft(status.publicUrl ?? '')
     }
-  }, [status])
+  }, [status, portDirty, portError, publicDirty, publicError])
 
   const addresses = useMemo(() => status?.addresses ?? [], [status])
   const selectedAddress = addresses.find((address) => address.url === selectedUrl) ?? addresses[0]
@@ -260,14 +266,34 @@ export function RemoteAccessSettings() {
   const configure = async (kind: NetworkAction, options: { port?: number; publicUrl?: string; tunnel?: boolean }) => {
     if (networkAction) return
     setNetworkAction(kind)
+    if (kind === 'port') setPortError('')
+    else if (kind === 'publicUrl') setPublicError('')
     setNetworkError('')
     setActionError('')
     try {
       const next = await window.pi.remote.configure(options)
       setStatus(next)
+      if (kind === 'port') {
+        setPortDraft(next.requestedPort ? String(next.requestedPort) : '')
+        setPortDirty(false)
+        setPortError('')
+      } else if (kind === 'publicUrl') {
+        setPublicDraft(next.publicUrl ?? '')
+        setPublicDirty(false)
+        setPublicError('')
+      }
       setPollError('')
     } catch (cause) {
-      setNetworkError(errorTextOr(cause, t('Could not change the remote address')))
+      const message = errorTextOr(cause, 'Could not change the remote address')
+      if (kind === 'port') {
+        setPortError(message)
+        setPortDirty(true)
+      } else if (kind === 'publicUrl') {
+        setPublicError(message)
+        setPublicDirty(true)
+      } else {
+        setNetworkError(message)
+      }
     } finally {
       setNetworkAction(null)
     }
@@ -277,22 +303,40 @@ export function RemoteAccessSettings() {
     if (!status || networkAction) return
     const raw = portDraft.trim()
     if (!raw) {
-      if (status.requestedPort) void configure('port', { port: 0 })
+      setPortError('')
+      if (status.requestedPort) {
+        void configure('port', { port: 0 })
+      } else {
+        setPortDraft('')
+        setPortDirty(false)
+      }
       return
     }
     const value = Number(raw)
     if (!Number.isInteger(value) || value < 1024 || value > 65535) {
-      setNetworkError(t('Enter a port between 1024 and 65535, or leave it empty for automatic.'))
+      setPortError('Enter a port between 1024 and 65535, or leave it empty for automatic.')
+      setPortDirty(true)
+      setNetworkError('')
       return
     }
-    if (value === status.requestedPort) return
+    if (value === status.requestedPort) {
+      setPortDraft(String(value))
+      setPortError('')
+      setPortDirty(false)
+      return
+    }
     void configure('port', { port: value })
   }
 
   const commitPublicUrl = (): void => {
     if (!status || networkAction) return
     const value = publicDraft.trim()
-    if (value === (status.publicUrl ?? '')) return
+    if (value === (status.publicUrl ?? '')) {
+      setPublicDraft(value)
+      setPublicError('')
+      setPublicDirty(false)
+      return
+    }
     void configure('publicUrl', { publicUrl: value })
   }
 
@@ -374,6 +418,7 @@ export function RemoteAccessSettings() {
                     <button
                       type="button"
                       className="btn btn--sm"
+                      aria-label={`${t('Copy address')}: ${address.url}`}
                       onClick={() => void copyAddress(address.url)}
                     >
                       <Copy size={13} /> {t('Copy address')}
@@ -414,6 +459,7 @@ export function RemoteAccessSettings() {
                     className="btn btn--sm"
                     ref={copyUrlBtnRef}
                     disabled={!selectedAddress}
+                    aria-label={selectedAddress ? `${t('Copy address')}: ${selectedAddress.url}` : t('Copy address')}
                     onClick={() => void copyAddress(selectedAddress?.url ?? '')}
                   >
                     <Copy size={13} /> {t('Copy address')}
@@ -458,7 +504,7 @@ export function RemoteAccessSettings() {
                 checked={status.tunnelEnabled}
                 busy={tunnelBusy}
                 disabled={busy || tunnelBusy}
-                label={`${t('Public tunnel (Cloudflare)')} · ${status.tunnelEnabled ? t('On') : t('Off')}`}
+                label={tunnelBusy ? `${t('Public tunnel (Cloudflare)')} · ${t('Updating…')}` : t('Public tunnel (Cloudflare)')}
                 onChange={(value) => void configure('tunnel', { tunnel: value })}
               />
             </div>
@@ -469,6 +515,11 @@ export function RemoteAccessSettings() {
                 <span className="settings-item-row__desc">
                   {t('If you run a tunnel yourself, paste its https address here. Requests to any other address are refused.')}
                 </span>
+                {publicError ? (
+                  <p id={publicErrorId} className="remote-access-field-error" role="alert">
+                    <ShieldAlert size={14} aria-hidden="true" /> {t(publicError)}
+                  </p>
+                ) : null}
               </div>
               <input
                 className="input remote-access-input"
@@ -477,8 +528,15 @@ export function RemoteAccessSettings() {
                 placeholder="https://pi.example.com"
                 spellCheck={false}
                 aria-label={t('Your own public address')}
+                aria-invalid={publicError ? true : undefined}
+                aria-describedby={publicError ? publicErrorId : undefined}
                 disabled={networkAction === 'publicUrl'}
-                onChange={(event) => setPublicDraft(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setPublicDraft(value)
+                  setPublicError('')
+                  setPublicDirty(value.trim() !== (status.publicUrl ?? ''))
+                }}
                 onBlur={commitPublicUrl}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
@@ -495,6 +553,11 @@ export function RemoteAccessSettings() {
                 <span className="settings-item-row__desc">
                   {t('A fixed port keeps the installed icon working after a restart. Empty means automatic.')}
                 </span>
+                {portError ? (
+                  <p id={portErrorId} className="remote-access-field-error" role="alert">
+                    <ShieldAlert size={14} aria-hidden="true" /> {t(portError)}
+                  </p>
+                ) : null}
               </div>
               <input
                 className="input remote-access-input remote-access-input--port"
@@ -503,8 +566,16 @@ export function RemoteAccessSettings() {
                 placeholder={status.port ? `${t('Automatic')} (${status.port})` : t('Automatic')}
                 inputMode="numeric"
                 aria-label={t('Local port')}
+                aria-invalid={portError ? true : undefined}
+                aria-describedby={portError ? portErrorId : undefined}
                 disabled={networkAction === 'port'}
-                onChange={(event) => setPortDraft(event.target.value.replace(/[^\d]/g, ''))}
+                onChange={(event) => {
+                  const value = event.target.value.replace(/[^\d]/g, '')
+                  setPortDraft(value)
+                  setPortError('')
+                  const saved = status.requestedPort ? String(status.requestedPort) : ''
+                  setPortDirty(value.trim() !== saved)
+                }}
                 onBlur={commitPort}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
@@ -547,10 +618,14 @@ export function RemoteAccessSettings() {
 
       {networkError ? (
         <div className="remote-access-error" role="alert">
-          <ShieldAlert size={15} /> {networkError}
+          <ShieldAlert size={15} aria-hidden="true" /> {t(networkError)}
         </div>
       ) : null}
-      {displayError ? <div className="remote-access-error" role="alert">{t(displayError)}</div> : null}
+      {displayError ? (
+        <div className="remote-access-error" role="alert">
+          <ShieldAlert size={15} aria-hidden="true" /> {t(displayError)}
+        </div>
+      ) : null}
 
       {pendingRevoke ? (
         <ConfirmDialog

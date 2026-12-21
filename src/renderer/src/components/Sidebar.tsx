@@ -1,4 +1,4 @@
-import { memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Archive,
@@ -3022,6 +3022,7 @@ function MenuSub({
   children: ReactNode
 }) {
   const [open, setOpen] = useState(false)
+  const panelId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const closeTimer = useRef<number | null>(null)
@@ -3052,7 +3053,7 @@ function MenuSub({
   }
 
   return (
-    <div className="menu-sub" data-open={open || undefined} onMouseEnter={openNow} onMouseLeave={closeSoon}>
+    <div className="menu-sub" role="none" data-open={open || undefined} onMouseEnter={openNow} onMouseLeave={closeSoon}>
       <button
         ref={triggerRef}
         type="button"
@@ -3060,9 +3061,22 @@ function MenuSub({
         role="menuitem"
         aria-haspopup="menu"
         aria-expanded={open}
-        // The pointer has already opened it on the way in; a click must not
-        // close the list the reader is aiming at.
-        onClick={() => setOpen(true)}
+        aria-controls={open ? panelId : undefined}
+        // Keyboard activation (Enter/Space) reports detail === 0: toggle open
+        // and focus the first enabled child. The pointer has already opened it
+        // on the way in, so a pointer click must not close what the reader aims at.
+        onClick={(event) => {
+          if (event.detail === 0) {
+            if (open) {
+              setOpen(false)
+            } else {
+              openNow()
+              focusFirst()
+            }
+            return
+          }
+          setOpen(true)
+        }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowRight') {
             event.preventDefault()
@@ -3083,9 +3097,10 @@ function MenuSub({
       </button>
       {open ? (
         <div
+          id={panelId}
           ref={panelRef}
           className="menu-sub__panel"
-          role="menu"
+          role="group"
           aria-label={label}
           onKeyDown={(event) => {
             if (event.key === 'ArrowLeft' || event.key === 'Escape') {
@@ -3140,6 +3155,11 @@ const SessionRow = memo(function SessionRow({
   const wasRenamingRef = useRef(renaming)
   const wasBusyRef = useRef(renamingBusy)
   const moreButtonRef = useRef<HTMLButtonElement>(null)
+  const branchReasonId = useId()
+  const branchDisabled = running || stopping
+  const branchDisabledReason = branchDisabled
+    ? t('Wait for the current turn to finish before branching')
+    : undefined
   const tip = useHoverTip<SessionTipPayload>()
 
   useEffect(() => {
@@ -3380,6 +3400,7 @@ const SessionRow = memo(function SessionRow({
                     // this menu owns the keyboard.
                     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
                     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                    if (event.target instanceof Element && event.target.closest('.menu-sub__panel')) return
                     if (!session.onDisk) return
                     const act = (run: () => void): void => {
                       event.preventDefault()
@@ -3478,7 +3499,9 @@ const SessionRow = memo(function SessionRow({
                         type="button"
                         className="popover__item"
                         role="menuitem"
-                        disabled={running || stopping}
+                        disabled={branchDisabled}
+                        title={branchDisabledReason}
+                        aria-describedby={branchDisabledReason ? branchReasonId : undefined}
                         onClick={() => {
                           close()
                           onForkSession(session)
@@ -3491,7 +3514,9 @@ const SessionRow = memo(function SessionRow({
                         type="button"
                         className="popover__item"
                         role="menuitem"
-                        disabled={running || stopping}
+                        disabled={branchDisabled}
+                        title={branchDisabledReason}
+                        aria-describedby={branchDisabledReason ? branchReasonId : undefined}
                         onClick={() => {
                           close()
                           onDuplicateSession(session)
@@ -3500,6 +3525,16 @@ const SessionRow = memo(function SessionRow({
                         <CopyPlus size={12} />
                         <span className="popover__label">{t('Duplicate this conversation')}</span>
                       </button>
+                      {branchDisabled ? (
+                        <p
+                          id={branchReasonId}
+                          className="popover__item-sub"
+                          role="note"
+                          style={{ margin: 0, padding: '2px var(--sp-3) var(--sp-1)', color: 'var(--text-secondary)' }}
+                        >
+                          {branchDisabledReason}
+                        </p>
+                      ) : null}
                     </MenuSub>
                   ) : null}
                   {running ? (
