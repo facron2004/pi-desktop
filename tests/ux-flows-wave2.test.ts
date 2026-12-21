@@ -151,6 +151,36 @@ test('Finding 5: SubagentConversation renders errors after turns, ticks timer, o
   assert.match(css, /\.subagent-conversation__stop\b/, 'subagent-conversation.css must style header stop control')
 })
 
+test('the preset form lets the reader name the provider and adjust its endpoint', () => {
+  const editor = read('src/renderer/src/components/models/ProviderEditor.tsx')
+  const hook = read('src/renderer/src/hooks/useProviders.ts')
+
+  // The row the reader picked supplies the format and models even after the
+  // address is edited, so the selection cannot be derived from `baseUrl`.
+  assert.match(editor, /const \[presetId, setPresetId\] = useState\(''\)/)
+  assert.match(editor, /const selectedPreset = presetRows\.find\(row => row\.key === presetId\)\?\.preset/)
+  assert.match(editor, /setPresetId\(value\)/)
+  assert.match(editor, /setMode\('custom'\); setPresetId\(''\); clearPreset\(\)/)
+
+  // The name the pane head shows, the address the requests use, and the
+  // prefilled models all sit in the collapsed Custom settings at the bottom.
+  const start = editor.indexOf('<details className="provider-custom-settings">')
+  assert.ok(start >= 0, 'the preset details are not folded under Custom settings')
+  const fields = editor.slice(start, editor.indexOf('</details>', start))
+  assert.match(fields, /t\('Custom settings'\)/)
+  assert.match(fields, /t\('Provider name'\)/)
+  assert.match(fields, /t\('API format'\)/)
+  assert.match(fields, /Base URL/)
+  assert.match(fields, /change\(\{ name: event\.target\.value \}\)/)
+  assert.match(fields, /change\(\{ api: value as ProviderApi \}\)/)
+  assert.match(fields, /change\(\{ baseUrl: event\.target\.value \}\)/)
+  assert.match(fields, /provider-custom-settings__models">\{modelList\}/)
+
+  // A slow catalog read still fills a preset's models when only the address
+  // changed; leaving the preset is what invalidates it.
+  assert.doesNotMatch(hook, /sameBaseUrl/)
+})
+
 test('Finding 6: Models settings remove a model from its row, support provider reload/retry & remove guard, and AgentSettings preserves uncatalogued saved models', () => {
   const list = read('src/renderer/src/components/models/ModelList.tsx')
   const settings = read('src/renderer/src/components/models/ModelsSettings.tsx')

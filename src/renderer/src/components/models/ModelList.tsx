@@ -7,7 +7,7 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { Switch } from '../Switch'
 import { ModelParameters } from './ModelParameters'
 
-export function ModelList({ models, selectedId, external, locked, busy, fetching, canFetch, headless = false, onFetch, onAdd, onToggle, onMakeDefault, onRemove, onPatch }: {
+export function ModelList({ models, selectedId, external, locked, busy, fetching, canFetch, onFetch, onAdd, onToggle, onMakeDefault, onRemove, onPatch }: {
   models: EditorModel[]
   selectedId: string
   external: boolean
@@ -15,8 +15,6 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
   busy: boolean
   fetching: boolean
   canFetch: boolean
-  /** The caller draws the section head (a fold's summary); only the actions stay here. */
-  headless?: boolean
   onFetch: () => void
   onAdd: (clientKey: string) => void
   onToggle: (clientKey: string) => void
@@ -66,7 +64,7 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
   }
 
   const actions = external ? null : (
-    <div className={`provider-models__actions${headless ? ' provider-models__actions--headless' : ''}`}>
+    <div className="provider-models__actions">
       <button
         className="btn btn--sm"
         type="button"
@@ -84,15 +82,13 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
   )
   return (
     <section className="provider-models" data-external={external} aria-label={t('Model configuration')} ref={sectionRef}>
-      {headless ? actions : (
-        <div className="provider-section-head">
-          <h4>{t('Model configuration')}</h4>
-          {actions}
-        </div>
-      )}
-      {headless ? null : <p className="field__hint">{t(external
+      <div className="provider-section-head">
+        <h4>{t('Model configuration')}</h4>
+        {actions}
+      </div>
+      <p className="field__hint">{t(external
         ? 'This catalog is managed by Pi. Choose the model to use; the arrow shows its configuration.'
-        : 'Fetched models include the configuration returned upstream. The switch controls whether a model appears in the picker; the arrow opens that configuration.')}</p>}
+        : 'Fetched models include the configuration returned upstream. The switch controls whether a model appears in the picker; the arrow opens that configuration.')}</p>
       {models.length ? (
         <div className="provider-models__list" role="list">
           <div className="provider-models__columns" aria-hidden="true">

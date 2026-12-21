@@ -5,7 +5,7 @@ import { mergeFetchedModels } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
-import { BLANK_CONNECTION, hasPresetContent, sameBaseUrl } from '../lib/provider-presets'
+import { BLANK_CONNECTION, hasPresetContent } from '../lib/provider-presets'
 
 export interface EditorModel extends ProviderModel {
   clientKey: string
@@ -192,9 +192,9 @@ export function useProviders() {
   }
   /**
    * A preset fills the whole connection, then Pi's catalog supplies the model
-   * list — the reader only types the key. The answer is dropped unless the
-   * draft still points at that preset, so a slow read cannot fill models for
-   * an endpoint the reader has already left.
+   * list — the reader only types the key. The answer is dropped when the reader
+   * leaves the preset (another row, or the custom tab), so a slow read cannot
+   * fill models for an endpoint they have already left.
    */
   const applyPreset = async (preset: ProviderPreset) => {
     if (!draft || draft.id || busy) return
@@ -206,7 +206,10 @@ export function useProviders() {
       if (presetRequest.current !== sequence || editGeneration.current !== generation) return
       setDraft(current => {
         if (!current || current.id) return current
-        if (current.api !== preset.api || !sameBaseUrl(current.baseUrl, preset.baseUrl)) return current
+        // The Custom settings fold can change the name, protocol and address,
+        // and a mirror still serves the preset's models. Leaving the preset
+        // (another row, or the custom tab) is what invalidates the read, and
+        // the sequence/generation above already answers that.
         if (current.models.length) return current
         const stamped = stamp(models)
         return { ...current, models: stamped, selectedModel: stamped[0]?.id ?? '' }

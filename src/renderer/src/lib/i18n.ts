@@ -27,6 +27,7 @@ const zhCN: Record<string, string> = {
   'Provider setup': '提供商设置',
   'Model provider': '模型提供商',
   'Custom model API': '自定义模型 API',
+  'Custom settings': '自定义设置',
   'Choose a provider…': '选择一个提供商…',
   'Choose a provider from Pi’s built-in catalog, enter its API key, and it is ready to use.':
     '从 Pi 内置目录中选择服务商，填入 API Key 即可使用。',

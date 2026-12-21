@@ -54,7 +54,7 @@ test('the custom door empties what the preset door wrote, and drops its pending 
   assert.match(clear, /hasPresetContent\(current\)/, 'a blank draft is left alone')
   assert.match(clear, /\.\.\.current, \.\.\.BLANK_CONNECTION/, 'the name, format, address and models go together')
   const editor = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/models/ProviderEditor.tsx'), 'utf8')
-  assert.match(editor, /onClick=\{\(\) => \{ setMode\('custom'\); clearPreset\(\) \}\}/,
+  assert.match(editor, /onClick=\{\(\) => \{ setMode\('custom'\); setPresetId\(''\); clearPreset\(\) \}\}/,
     'the custom tab is the door that clears the preset')
 })
 
@@ -73,10 +73,21 @@ test('the preset page keeps the key under a short picker and folds the prefilled
     'a native select opens the OS list, which carries none of the app’s menu surface')
   assert.match(editor, /<label className="field"><span className="provider-field-label">\{t\('API Key'\)\}/,
     'the key sits directly under the picker, not behind a chosen preset')
-  assert.match(editor, /<details className="provider-models-fold">/, 'the prefilled models fold under one summary row')
-  assert.match(editor, /headless=\{presetMode\}/, 'the fold draws the heading, so the list does not repeat it')
+  const customStart = editor.indexOf('<details className="provider-custom-settings">')
+  assert.ok(customStart >= 0, 'the preset details and models fold under one Custom settings row')
+  const custom = editor.slice(customStart, editor.indexOf('</details>', customStart))
+  assert.match(custom, /t\('Custom settings'\)/)
+  assert.match(custom, /t\('Provider name'\)/)
+  assert.match(custom, /t\('API format'\)/)
+  assert.match(custom, /className="field provider-custom-settings__api"/,
+    'the protocol picker is a short field, not the pane width')
+  assert.match(custom, /Base URL/)
+  assert.match(custom, /className="provider-custom-settings__models">\{modelList\}/,
+    'the prefilled models live inside the same fold')
   const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/providers.css'), 'utf8')
-  assert.match(css, /\.provider-editor \.field\.provider-preset__picker\s*\{[^}]*max-width/,
+  assert.match(css, /\.provider-editor \.field\.provider-preset__picker[^{}]*\{[^}]*max-width/,
     'the cap must outrank `.provider-editor .field { max-width: 100% }`, or the select fills the pane')
-  assert.match(css, /\.provider-models-fold\s*\{/)
+  assert.match(css, /\.provider-custom-settings\s*\{/)
+  assert.match(css, /\.provider-custom-settings__api\s*\{[^}]*max-width: min\(100%, 22rem\);/,
+    'the protocol picker is capped like the provider picker')
 })
