@@ -111,6 +111,10 @@ const ImageViewer = lazyDoor(
   () => import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })),
   <FeatureLoading />
 )
+const ImageCanvas = lazyDoor(
+  () => import('./components/ImageCanvas').then((m) => ({ default: m.ImageCanvas })),
+  <FeatureLoading />
+)
 const SwarmPanel = lazyDoor(
   () => import('./components/SwarmPanel').then((m) => ({ default: m.SwarmPanel })),
   <FeatureLoading />
@@ -303,6 +307,7 @@ export default function App() {
   // The picture the Images page was asked to show. `seq` makes asking for the
   // same picture twice select it again even if the reader moved away.
   const [imageRequest, setImageRequest] = useState<{ path: string; seq: number } | null>(null)
+  const [canvasImage, setCanvasImage] = useState<{ workspace?: string; path: string } | null>(null)
   const imageSeqRef = useRef(0)
   // A contextual open request for Side Chat (`Ask Side Chat`, `/side`, presets).
   const [sideChatRequest, setSideChatRequest] = useState<SideChatOpenRequest | null>(null)
@@ -418,6 +423,10 @@ export default function App() {
     const carriesFiles = (event: DragEvent): boolean =>
       Array.from(event.dataTransfer?.types ?? []).includes('Files')
     const onDragOver = (event: DragEvent) => {
+      if (event.target instanceof Element && event.target.closest('.image-canvas')) {
+        setDropActive(false)
+        return
+      }
       if (event.defaultPrevented) return
       if (insideComposer(event.target)) {
         // The composer paints its own drop state; the project mark must not
@@ -1041,7 +1050,11 @@ export default function App() {
   useEffect(() => {
     filesFileRef.current = null
     setInspectorFile(null)
+    setImageRequest(null)
   }, [workspace?.path])
+  useEffect(() => {
+    if (panelView !== 'canvas') setCanvasImage(null)
+  }, [panelView])
   const handlePanelResize = useCallback((width: number) => {
     panelResizeSeqRef.current += 1
     setDraggedWidth(clampWidth(width, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH))
@@ -2281,7 +2294,19 @@ export default function App() {
                   />
                 ) : null
               ) : panelView === 'images' ? (
-                <ImageViewer request={imageRequest} />
+                <ImageViewer request={imageRequest} onAddToCanvas={(path) => {
+                  setCanvasImage({ workspace: workspace?.path, path })
+                  handlePanelViewChange('canvas')
+                }} />
+              ) : panelView === 'canvas' ? (
+                <ImageCanvas
+                  key={workspace?.path}
+                  workspace={workspace?.path}
+                  initialImage={canvasImage && canvasImage.workspace === workspace?.path ? canvasImage.path : null}
+                  onSent={() => {
+                    if (inspectorOverlay || panelMaximized) closeChanges()
+                  }}
+                />
               ) : panelView === 'swarm' ? (
                 <SwarmPanel />
               ) : panelView === 'files' || panelView === 'changes' || panelView === 'review' ? (

@@ -3492,7 +3492,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const startTools = [...document.querySelectorAll('.tool-start .tool-menu__card')]
     .map((node) => node.dataset.tool)
   check(
-    ['side-chat', 'context', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'images']
+    ['side-chat', 'context', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'images', 'canvas']
       .every((tool) => startTools.includes(tool)),
     'The start page does not list every page'
   )
@@ -3748,6 +3748,68 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(Boolean(imageRetry), 'The picture retry has no label')
   passed.push('a picture that cannot be read offers a retry')
   passed.push('the image viewer reveals a picture with a tooltip-only icon')
+
+  const viewerPicture = imageThumbs.find((thumb) => thumb.title?.endsWith('shot.png'))
+  check(viewerPicture, 'The project picture is missing')
+  viewerPicture.click()
+  const addPicture = await until(
+    () => document.querySelector('.image-viewer button[aria-label="Add to canvas"]:enabled'),
+    'The viewer did not enable Add to canvas'
+  )
+  addPicture.click()
+  const canvasItems = () => document.querySelectorAll('.image-canvas [data-picture]').length
+  await until(() => canvasItems() === 1, 'The viewer did not add its picture to the canvas')
+  const secondPicture = await until(
+    () => [...document.querySelectorAll('.image-canvas .image-viewer__thumb')]
+      .find((thumb) => thumb.title?.endsWith('shot-two.png')),
+    'The canvas did not list project pictures'
+  )
+  secondPicture.click()
+  await until(() => canvasItems() === 2, 'A second picture replaced the first')
+  document.querySelector('.image-canvas button[aria-label="Undo"]').click()
+  await until(() => canvasItems() === 1, 'Undo did not remove the last picture')
+  document.querySelector('.image-canvas button[aria-label="Redo"]').click()
+  await until(() => canvasItems() === 2, 'Redo did not restore the picture')
+  const canvasStage = document.querySelector('.image-canvas__stage')
+  const addCanvasNote = async (tool, text) => {
+    document.querySelector(`.image-canvas button[aria-label="${tool}"]`).click()
+    const rect = canvasStage.getBoundingClientRect()
+    await pause(50)
+    canvasStage.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, clientX: rect.x + 42, clientY: rect.y + 52
+    }))
+    const editor = await until(() => document.querySelector('.canvas-note textarea'), 'No editor for ' + tool)
+    setInputValue(editor, text)
+    const save = await until(() => document.querySelector('.canvas-note .btn--primary:enabled'), 'Cannot save ' + tool)
+    save.click()
+    await until(() => !document.querySelector('.canvas-note'), 'The editor did not close')
+  }
+  await addCanvasNote('Add text', 'A + B = 0')
+  check(document.querySelector('.image-canvas__text')?.textContent === 'A + B = 0', 'The canvas lost text')
+  await addCanvasNote('Add comment', 'Review here')
+  document.querySelector('.image-canvas__comment').click()
+  await until(() => document.querySelector('.canvas-note p')?.textContent === 'Review here', 'The pin lost its comment')
+  document.querySelector('.canvas-note button[aria-label="Close"]').click()
+  const canvasTransfer = new DataTransfer()
+  canvasTransfer.setData('application/x-pi-file', workspace + '/note.txt')
+  canvasStage.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: canvasTransfer }))
+  await until(() => document.querySelector('.image-canvas__file strong')?.textContent === 'note.txt', 'No file card after drop')
+  canvasStage.focus()
+  canvasStage.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }))
+  await until(() => document.querySelectorAll('.image-canvas [data-item][data-selected="true"]').length === 5,
+    'Select all missed a canvas object')
+  document.querySelector('.image-canvas button[aria-label="Send to AI"]').click()
+  const canvasReview = await until(() => document.querySelector('.canvas-send'), 'Missing canvas selection preview')
+  check(canvasReview.querySelectorAll('input:checked').length === 5, 'The send preview lost a selected object')
+  check(canvasReview.textContent.includes('Review here') && canvasReview.textContent.includes('A + B = 0') &&
+    canvasReview.textContent.includes('note.txt'), 'The send preview lost comments, text or files')
+  canvasReview.querySelector('input:checked').click()
+  await until(() => canvasReview.querySelectorAll('input:checked').length === 4, 'Cannot exclude a canvas object')
+  canvasReview.querySelector('button[aria-label="Close"]').click()
+  await until(() => !document.querySelector('.canvas-send'), 'The selection preview did not close')
+  document.querySelector('.tool-panel__tab[data-active] + .tool-panel__tab-close')?.click()
+  await until(() => document.querySelector('.image-viewer'), 'Closing the canvas did not return to Images')
+  passed.push('the canvas adds pictures, text, comments and files and supports undo and redo')
 
   // The Images page is a panel page now, and a panel page owns the content row:
   // it sets the store's desk page, which hides the conversation and its task
@@ -5965,10 +6027,11 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 97 : 91)) {
+  if (passed.length !== (process.platform === 'win32' ? 98 : 92)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 97 on Windows / 91 elsewhere: the Subagents page retired from the side panel
+  // 98 on Windows / 92 elsewhere, including the canvas import and history check.
+  // The Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
   // is gone and the remaining rail checks above are the same ones. The composer
   // adds one platform-neutral check: the round button is the only stop control.
@@ -5984,7 +6047,7 @@ try {
   // split is the bar's last control, with the document's preview toggle.
   // Windows adds the seven terminal checks, which the ConPTY-only block below
   // runs (`process.platform` is not available in the renderer).
-  assert.equal(passed.length, process.platform === 'win32' ? 97 : 91)
+  assert.equal(passed.length, process.platform === 'win32' ? 98 : 92)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

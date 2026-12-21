@@ -42,6 +42,7 @@ const suites = [
   'settings.test.ts',
   'shortcuts.test.ts',
   'image-data.test.ts',
+  'image-canvas.test.ts',
   'user-data.test.ts',
   'app-updates.test.ts',
   'process-tree.test.ts',

@@ -387,7 +387,8 @@
 }
 
 .image-viewer__thumb-blank {
-  display: block;
+  display: grid;
+  place-items: center;
   width: 56px;
   height: 56px;
   border-radius: var(--r-xs);

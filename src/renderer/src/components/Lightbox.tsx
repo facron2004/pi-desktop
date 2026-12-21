@@ -4,6 +4,7 @@ import { AlertTriangle, Check, Download, FolderOpen, ImagePlus, X } from 'lucide
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useConversationScope } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
+import { endPictureDrag, startPictureDrag } from '../lib/image-data'
 import { useAppStore } from '../store/useAppStore'
 import '../styles/lightbox.css'
 
@@ -52,6 +53,9 @@ export function ImageButton({
       <button
         type="button"
         className="lightbox-trigger"
+        draggable={Boolean(filePath) || src.startsWith('data:image/')}
+        onDragStart={(event) => startPictureDrag(event.dataTransfer, filePath, src)}
+        onDragEnd={endPictureDrag}
         onClick={(event) => {
           // Markdown can wrap a picture in a link; opening the lightbox is the
           // whole point of the click, so the link does not also open.

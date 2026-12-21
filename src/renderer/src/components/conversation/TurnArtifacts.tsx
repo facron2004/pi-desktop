@@ -4,6 +4,7 @@ import type { Deliverable } from '../../lib/task-panel'
 import { isArtifactName, isImageName } from '../../lib/files'
 import { openProducedFile } from '../../lib/open-artifact'
 import { useT } from '../../lib/i18n'
+import { startPictureDrag } from '../../lib/image-data'
 import { FileIcon } from '../FileIcon'
 
 /**
@@ -75,13 +76,15 @@ function PictureTile({ file }: { file: Deliverable }) {
         type="button"
         className="turn-artifacts__preview"
         data-kind="picture"
+        draggable={Boolean(src)}
+        onDragStart={(event) => startPictureDrag(event.dataTransfer, target)}
         data-state={src ? 'ready' : failed ? 'failed' : 'loading'}
         title={file.path}
         onClick={() => openProducedFile(file.name, target)}
       >
         <span className="turn-artifacts__frame">
           {src ? (
-            <img className="turn-artifacts__image" src={src} alt="" />
+            <img className="turn-artifacts__image" src={src} alt="" draggable={false} />
           ) : failed ? (
             <ImageOff size={16} aria-hidden="true" />
           ) : (

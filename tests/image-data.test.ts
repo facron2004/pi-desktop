@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { imagePayloadOf } from '../src/renderer/src/lib/image-data'
+import { draggedPicture, endPictureDrag, imagePayloadOf, startPictureDrag } from '../src/renderer/src/lib/image-data'
 
 /**
  * The stage holds a picture as a `data:` URL, but `fs:saveImage` takes base64
@@ -23,4 +23,20 @@ test('base64 padding and line breaks survive the split', () => {
   const payload = imagePayloadOf('data:image/jpeg;base64,AAAA\nBBBB==')
   assert.equal(payload?.mimeType, 'image/jpeg')
   assert.equal(payload?.data, 'AAAA\nBBBB==')
+})
+
+test('conversation drags share only a temporary reference for inline images and a path for project pictures', () => {
+  const payloads = new Map<string, string>()
+  const transfer = {
+    setData: (type: string, value: string) => payloads.set(type, value),
+    getData: (type: string) => payloads.get(type) ?? ''
+  } as DataTransfer
+  const inline = 'data:image/png;base64,iVBORw0KGgo='
+  startPictureDrag(transfer, undefined, inline)
+  assert.equal(draggedPicture(transfer), inline)
+  assert.ok(![...payloads.values()].includes(inline))
+  endPictureDrag()
+  assert.equal(draggedPicture(transfer), undefined)
+  startPictureDrag(transfer, '/photos/photo.png', inline)
+  assert.equal(draggedPicture(transfer), '/photos/photo.png')
 })

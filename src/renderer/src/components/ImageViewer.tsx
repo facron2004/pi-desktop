@@ -7,13 +7,14 @@ import {
   FolderOpen,
   FolderSearch,
   ImageOff,
+  PanelsTopLeft,
   ZoomIn,
   ZoomOut
 } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { basename, relativePath } from '../lib/path'
 import { formatBytes } from '../lib/format'
-import { imagePayloadOf } from '../lib/image-data'
+import { imagePayloadOf, startPictureDrag } from '../lib/image-data'
 import { useT } from '../lib/i18n'
 import '../styles/browser-and-images.css'
 
@@ -64,24 +65,22 @@ async function renderImageToPngBlob(img: HTMLImageElement): Promise<Blob> {
 }
 
 export function ImageViewer({
-  request
+  request,
+  onAddToCanvas
 }: {
+  onAddToCanvas?: (path: string) => void
   /** A picture picked elsewhere (e.g. a deliverable link) to show first. */
   request?: { path: string; seq: number } | null
 } = {}) {
   const t = useT()
   const workspace = useAppStore((state) => state.workspace)
-  const [images, setImages] = useState<ProjectImage[] | undefined>(undefined)
-  const [scanTruncated, setScanTruncated] = useState(false)
-  const [active, setActive] = useState<string | null>(null)
+  const strip = useProjectPictures()
+  const { images, scanTruncated, scanError, setScanToken, active, setActive, limit, setLimit } = strip
   const [source, setSource] = useState<{ path: string; data: string } | null>(null)
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null)
   const [loadingImage, setLoadingImage] = useState(false)
   const [error, setError] = useState(false)
-  const [scanError, setScanError] = useState(false)
-  const [scanToken, setScanToken] = useState(0)
   const [reloadToken, setReloadToken] = useState(0)
-  const [limit, setLimit] = useState(60)
   const [savedCopy, setSavedCopy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [copiedImage, setCopiedImage] = useState(false)
@@ -108,58 +107,13 @@ export function ImageViewer({
     []
   )
 
-  // The main process finds every picture in one walk; asking once per
-  // extension made the page walk the whole project nine times.
-  useEffect(() => {
-    let cancelled = false
-    setImages(undefined)
-    setScanTruncated(false)
-    setScanError(false)
-    setActive(null)
-    setSource(null)
-    setNatural(null)
-    setLoadingImage(false)
-    setError(false)
-    if (!workspace?.path) {
-      setImages([])
-      return
-    }
-    void window.pi.fs
-      .listImages()
-      .then((result) => {
-        if (cancelled) return
-        const list = result.entries
-          .filter((entry) => entry.kind === 'file')
-          .map((entry) => ({
-            path: entry.path,
-            name: basename(entry.path) || entry.name,
-            size: entry.size
-          }))
-        setImages(list)
-        setScanTruncated(result.truncated)
-        setScanError(false)
-        setActive((current) => current ?? list[0]?.path ?? null)
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setImages([])
-          setScanTruncated(false)
-          setScanError(true)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [workspace?.path, scanToken])
-
   // A deliverable link asks for one picture by path. This runs after the scan
   // effect above has cleared `active`, so the requested picture survives the
   // list load instead of being replaced by the first scanned one.
   useEffect(() => {
     if (request?.path) setActive(request.path)
-  }, [request?.seq, request?.path])
+  }, [request?.seq, request?.path, setActive])
 
-  const visible = useMemo(() => (images ?? []).slice(0, limit), [images, limit])
   const activeSource = source?.path === active ? source.data : null
 
   useEffect(() => {
@@ -197,10 +151,6 @@ export function ImageViewer({
   const activeMeta: ProjectImage | null =
     activeInfo ?? (active ? { path: active, name: basename(active) || active } : null)
   const isSvg = Boolean(activeMeta && /\.svg$/i.test(activeMeta.path))
-  // One Tab stop for the whole strip. A requested picture outside the rendered
-  // slice leaves the first thumbnail as the way in.
-  const tabbable = visible.some((image) => image.path === active) ? active : (visible[0]?.path ?? null)
-
   // The stage holds the bytes already: save them without a round trip, and put
   // the picture in the system viewer for anything this panel cannot do.
   // One picture at a time: a new selection starts fit again.
@@ -515,6 +465,18 @@ export function ImageViewer({
           {/* The meta line is narrow and the label wrapped to three lines; the
               icon carries the action and the tooltip says what it does. */}
           <div className="image-viewer__actions">
+            {onAddToCanvas ? (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => onAddToCanvas(activeMeta.path)}
+                disabled={!activeSource}
+                aria-label={t('Add to canvas')}
+                title={t('Add to canvas')}
+              >
+                <PanelsTopLeft size={14} />
+              </button>
+            ) : null}
             <button
               type="button"
               className="icon-btn"
@@ -589,6 +551,78 @@ export function ImageViewer({
         </div>
       ) : null}
 
+      <ProjectPictureStrip {...strip} activeSource={activeSource} />
+    </div>
+  )
+}
+
+export function useProjectPictures() {
+  const [limit, setLimit] = useState(60)
+  const workspace = useAppStore((state) => state.workspace)
+  const [images, setImages] = useState<ProjectImage[] | undefined>(undefined)
+  const [scanTruncated, setScanTruncated] = useState(false)
+  const [active, setActive] = useState<string | null>(null)
+  const [scanError, setScanError] = useState(false)
+  const [scanToken, setScanToken] = useState(0)
+
+  // The main process finds every picture in one walk; asking once per
+  // extension made the page walk the whole project nine times.
+  useEffect(() => {
+    let cancelled = false
+    setImages(undefined)
+    setScanTruncated(false)
+    setScanError(false)
+    setActive(null)
+    if (!workspace?.path) {
+      setImages([])
+      return
+    }
+    void window.pi.fs
+      .listImages()
+      .then((result) => {
+        if (cancelled) return
+        const list = result.entries
+          .filter((entry) => entry.kind === 'file')
+          .map((entry) => ({
+            path: entry.path,
+            name: basename(entry.path) || entry.name,
+            size: entry.size
+          }))
+        setImages(list)
+        setScanTruncated(result.truncated)
+        setScanError(false)
+        setActive((current) => current ?? list[0]?.path ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setImages([])
+          setScanTruncated(false)
+          setScanError(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [workspace?.path, scanToken])
+
+  return { images, scanTruncated, scanError, setScanToken, active, setActive, limit, setLimit }
+}
+
+export function ProjectPictureStrip({
+  images, scanTruncated, active, setActive, limit, setLimit, activeSource, onAdd
+}: ReturnType<typeof useProjectPictures> & {
+  activeSource?: string | null
+  onAdd?: (path: string) => void
+}) {
+  const t = useT()
+  const workspace = useAppStore((state) => state.workspace)
+  const visible = useMemo(() => (images ?? []).slice(0, limit), [images, limit])
+  // One Tab stop for the whole strip. A requested picture outside the rendered
+  // slice leaves the first thumbnail as the way in.
+  const tabbable = visible.some((image) => image.path === active) ? active : (visible[0]?.path ?? null)
+
+  return (
+    <>
       {scanTruncated && images && images.length > 0 ? (
         <div className="image-viewer__limit-note">{t('Picture list may be incomplete')}</div>
       ) : null}
@@ -637,12 +671,17 @@ export function ImageViewer({
                 data-image-path={image.path}
                 tabIndex={image.path === tabbable ? 0 : -1}
                 title={relativePath(workspace?.path ?? '', image.path)}
-                onClick={() => setActive(image.path)}
+                draggable={Boolean(onAdd)}
+                onDragStart={(event) => startPictureDrag(event.dataTransfer, image.path)}
+                onClick={() => {
+                  setActive(image.path)
+                  onAdd?.(image.path)
+                }}
               >
                 <Thumb
                   path={image.path}
-                  active={image.path === active}
-                  activeData={image.path === active ? activeSource : null}
+                  active={!onAdd && image.path === active}
+                  activeData={image.path === active ? activeSource ?? null : null}
                 />
                 <span className="image-viewer__thumb-name">{image.name}</span>
               </button>
@@ -661,7 +700,7 @@ export function ImageViewer({
           ) : null}
         </div>
       ) : null}
-    </div>
+    </>
   )
 }
 
@@ -722,7 +761,11 @@ function Thumb({
   const preview = visible ? (active ? activeData : data) : null
   return (
     <span className="image-viewer__thumb-media" ref={target}>
-      {preview ? <img src={preview} alt="" decoding="async" /> : <span className="image-viewer__thumb-blank" />}
+      {preview ? (
+        <img src={preview} alt="" decoding="async" draggable={false} onError={() => setData(null)} />
+      ) : (
+        <span className="image-viewer__thumb-blank"><ImageOff size={16} /></span>
+      )}
     </span>
   )
 }

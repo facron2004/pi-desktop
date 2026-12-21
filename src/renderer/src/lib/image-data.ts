@@ -20,3 +20,25 @@ export function imagePayloadOf(dataUrl: string): ImagePayload | null {
   if (!mimeType || !data) return null
   return { data, mimeType }
 }
+
+// Only a short, temporary identifier leaves the renderer for an inline
+// picture. A project picture takes the same path as a drag from Files.
+let inlineDrag: { id: string; src: string } | undefined
+
+export function startPictureDrag(data: DataTransfer, path?: string, src?: string): void {
+  data.effectAllowed = 'copy'
+  if (path) data.setData('application/x-pi-file', path)
+  else if (src?.startsWith('data:image/')) {
+    inlineDrag = { id: crypto.randomUUID(), src }
+    data.setData('application/x-pi-inline-image', inlineDrag.id)
+  }
+}
+
+export function draggedPicture(data: DataTransfer): string | undefined {
+  if (inlineDrag && data.getData('application/x-pi-inline-image') === inlineDrag.id) return inlineDrag.src
+  return data.getData('application/x-pi-file') || undefined
+}
+
+export function endPictureDrag(): void {
+  inlineDrag = undefined
+}
