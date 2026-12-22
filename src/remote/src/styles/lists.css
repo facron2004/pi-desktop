@@ -548,7 +548,10 @@
   padding-inline: var(--m-sp-4);
   /* The pull-to-refresh gesture reads a vertical drag; the browser keeps the
      wheel and the horizontal swipe. */
-  touch-action: pan-y;
+  /* `pan-y` alone disables pinch-to-zoom for the whole project screen; the
+     pull-to-refresh hook never prevents the default, so panning keeps working
+     either way. */
+  touch-action: pan-y pinch-zoom;
 }
 
 /* ---------------------------------------------------------- install card -- */
@@ -832,6 +835,18 @@
   margin: 0;
   padding: 12px var(--m-sp-3);
   color: var(--m-text-faint);
+  font-size: var(--m-fs-caption);
+}
+
+/* A group mounts a page of rows; this is the door to the rest. */
+.m-drawer__more {
+  display: block;
+  width: 100%;
+  min-height: var(--m-tap);
+  border: 0;
+  border-top: 1px solid var(--m-line);
+  background: transparent;
+  color: var(--m-accent);
   font-size: var(--m-fs-caption);
 }
 

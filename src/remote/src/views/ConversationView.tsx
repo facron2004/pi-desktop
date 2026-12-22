@@ -224,7 +224,8 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
     if (!element) return
     stick.current = true
     setAtBottom(true)
-    element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+    element.scrollTo({ top: element.scrollHeight, behavior: reduce ? 'auto' : 'smooth' })
   }
 
   // A row's element is reused while its item (and, for an assistant row, the
@@ -241,7 +242,10 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
   )
 
   return (
-    <>
+    // The pill below belongs to the reading column, not to the shell: inside
+    // this wrapper its edge is the top of the dock, so a question or a tall
+    // draft pushes it up instead of leaving it over their controls.
+    <div className="m-conv__body">
       <div
         className="m-conv__scroll"
         data-conv-scroll
@@ -297,7 +301,7 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
           回到最新
         </button>
       ) : null}
-    </>
+    </div>
   )
 }
 
@@ -428,7 +432,7 @@ function ConversationDock({
         <DialogCard
           dialog={dialog}
           busy={answering}
-          onAnswer={(response) => void answerDialog(workspaceId, sessionId, response)}
+          onAnswer={(response) => void answerDialog(workspaceId, sessionId, dialog.id, response)}
         />
       ) : null}
       <Composer

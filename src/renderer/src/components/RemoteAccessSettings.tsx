@@ -300,7 +300,13 @@ export function RemoteAccessSettings() {
   }
 
   const commitPort = (): void => {
-    if (!status || networkAction) return
+    if (!status) return
+    if (networkAction) {
+      // Another address write is in flight; committing now would race it. Say
+      // so instead of dropping the edit silently while the field stays dirty.
+      if (portDirty) setPortError('Wait for the current change to finish, then try again.')
+      return
+    }
     const raw = portDraft.trim()
     if (!raw) {
       setPortError('')
@@ -329,7 +335,11 @@ export function RemoteAccessSettings() {
   }
 
   const commitPublicUrl = (): void => {
-    if (!status || networkAction) return
+    if (!status) return
+    if (networkAction) {
+      if (publicDirty) setPublicError('Wait for the current change to finish, then try again.')
+      return
+    }
     const value = publicDraft.trim()
     if (value === (status.publicUrl ?? '')) {
       setPublicDraft(value)

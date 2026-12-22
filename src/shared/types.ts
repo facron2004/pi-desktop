@@ -1769,6 +1769,12 @@ export interface RemoteHome {
   workspaces: RemoteWorkspace[]
   /** The conversations of each project, keyed by project id. */
   sessions: Record<string, RemoteSession[]>
+  /**
+   * Projects whose `sessions` row is only the newest page. The phone loads the
+   * full list from `/api/workspaces/:id/sessions` before it trusts its count
+   * or its search, so a large library is never silently cut at the cap.
+   */
+  sessionsTruncated?: Record<string, boolean>
   activity: RemoteActivity
 }
 
@@ -1802,6 +1808,14 @@ export interface RemoteDialogRequest {
   options?: string[]
   placeholder?: string
   prefill?: string
+  /**
+   * What a tool approval would run, built in the main process: the tool's name
+   * and, for a shell tool, its command (clipped), or a file's name for an
+   * edit/write. Never the approval payload or the working directory — those
+   * stay on the desktop. A command is sent as text because it is the thing the
+   * reader is approving; it may name a path, and that is not a path *field*.
+   */
+  summary?: string
   /** Pi's own auto-answer deadline (ms); a card past it is already settled. */
   timeout?: number
 }

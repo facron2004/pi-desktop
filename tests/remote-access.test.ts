@@ -588,7 +588,7 @@ test('remote session snapshot restores whether a desktop approval is still pendi
       // A supervisor-reported waiting state is only the prompt to forward the
       // dialog; the phone's snapshot answers from the forwarded dialog map.
       const internals = service as unknown as {
-        pendingDialogs: Map<string, unknown>
+        pendingDialogs: Map<string, unknown[]>
         onRuntimeEvent: (payload: { ownerId: string; event: Record<string, unknown> }) => void
         streams: Set<{ fileKey: string; response: { write: (data: string) => boolean; end: () => void }; heartbeat: ReturnType<typeof setInterval>; deviceId: string; workspaceId: string; sessionId: string }>
         sessionRefs: Map<string, { workspaceId: string; sessionId: string; cwd: string; file: string }>
@@ -1216,7 +1216,7 @@ test('a select keeps the extension\'s own option strings, and a dialog the phone
   })
   const internals = service as unknown as {
     server: object | null
-    pendingDialogs: Map<string, { id: string; options?: string[]; timeout?: number }>
+    pendingDialogs: Map<string, { id: string; options?: string[]; timeout?: number }[]>
     onRuntimeEvent: (payload: { ownerId: string; event: Record<string, unknown> }) => void
   }
   internals.server = {}
@@ -1234,19 +1234,48 @@ test('a select keeps the extension\'s own option strings, and a dialog the phone
   // the option produced an answer Pi never offered.
   const long = 'o'.repeat(250)
   emit({ type: 'extension_ui_request', id: 'dlg-long', method: 'select', title: 'Pick one', options: ['short', long] })
-  const forwarded = internals.pendingDialogs.get(pathKeyOf(file))
+  const forwarded = internals.pendingDialogs.get(pathKeyOf(file))?.[0]
   assert.ok(forwarded, 'the dialog was not forwarded')
   assert.equal(forwarded.options?.[1], long, 'the option text was rewritten before the phone saw it')
 
   // Pi answers a dialog itself when its timeout expires; the reader's card must
   // know that deadline.
   emit({ type: 'extension_ui_request', id: 'dlg-timeout', method: 'confirm', title: 'Continue?', timeout: 5_000 })
-  assert.equal(internals.pendingDialogs.get(pathKeyOf(file))?.timeout, 5_000)
+  // Parallel tool calls each await their own approval: the second question is
+  // queued behind the first, not put in its place.
+  const queued = internals.pendingDialogs.get(pathKeyOf(file)) ?? []
+  assert.deepEqual(queued.map((dialog) => dialog.id), ['dlg-long', 'dlg-timeout'])
+  assert.equal(queued.find((dialog) => dialog.id === 'dlg-timeout')?.timeout, 5_000)
 
   // A list the card cannot hold is not silently cut down: the desktop answers it.
   internals.pendingDialogs.clear()
   emit({ type: 'extension_ui_request', id: 'dlg-many', method: 'select', title: 'Pick one', options: Array.from({ length: 13 }, (_, index) => `option-${index}`) })
   assert.equal(internals.pendingDialogs.has(pathKeyOf(file)), false, 'an oversized dialog was cut down and forwarded')
+
+  // A tool approval carries what it would run — the tool and its command — in
+  // a sentence built here. The approval payload and the working directory stay
+  // in the main process; without the sentence the card was a blind "approve?".
+  emit({
+    type: 'extension_ui_request',
+    id: 'dlg-approval',
+    method: 'confirm',
+    title: 'Approve tool operation?',
+    message: 'Pi is waiting for your approval before running this tool.',
+    approval: { toolName: 'bash', input: { command: 'rm -rf build' }, cwd: 'C:/secret' }
+  })
+  const approval = internals.pendingDialogs.get(pathKeyOf(file))?.[0] as
+    | { id?: string; summary?: string; approval?: unknown; cwd?: unknown }
+    | undefined
+  assert.equal(approval?.id, 'dlg-approval')
+  assert.match(approval?.summary ?? '', /bash: rm -rf build/)
+  assert.equal(approval?.approval, undefined, 'the approval payload never leaves main')
+  assert.equal(approval?.cwd, undefined, 'the working directory never leaves main')
+
+  // Plan Mode's review is the whole plan in one confirm. A phone that cannot
+  // show all of it must not be able to approve the head of it.
+  internals.pendingDialogs.clear()
+  emit({ type: 'extension_ui_request', id: 'dlg-plan', method: 'confirm', title: 'Plan review', message: 'p'.repeat(3_000) })
+  assert.equal(internals.pendingDialogs.has(pathKeyOf(file)), false, 'an over-long dialog is left to the desktop')
 })
 
 test('an answer for a dialog Pi already settled is a conflict, not a success', async t => {
@@ -1288,7 +1317,7 @@ test('an answer for a dialog Pi already settled is a conflict, not a success', a
   })
   const internals = service as unknown as {
     server: object | null
-    pendingDialogs: Map<string, unknown>
+    pendingDialogs: Map<string, unknown[]>
     onRuntimeEvent: (payload: { ownerId: string; event: Record<string, unknown> }) => void
     answerDialog: (request: unknown, response: unknown, deviceId: string) => Promise<void>
   }
@@ -1483,7 +1512,7 @@ function remoteHarness(
     server: object | null
     enabled: boolean
     devices: typeof stored
-    pendingDialogs: Map<string, unknown>
+    pendingDialogs: Map<string, unknown[]>
     handleRequest: (request: unknown, response: unknown) => Promise<void>
     serveUi: (pathname: string, response: unknown) => Promise<boolean>
     renameOnDisk: (
@@ -1529,12 +1558,73 @@ function remoteHarness(
   }
 }
 
+test('a mutation from another origin is refused even with a valid token', async (t) => {
+  const h = remoteHarness(t)
+  const answer = await h.request({
+    method: 'POST',
+    url: '/api/stop',
+    token: h.token,
+    origin: 'https://evil.example',
+    body: { workspaceId: 'workspace-1', sessionId: 'session-1' }
+  })
+  // The Host allowlist already refuses a rebinding host; this is the second
+  // door: a page served from another origin cannot drive this API even when it
+  // somehow holds the bearer token.
+  assert.equal(answer.status, 403)
+  assert.match(answer.body, /same-origin/i)
+})
+
+test('a settings write that fails during configure takes the listener and tunnel down with it', async (t) => {
+  const h = remoteHarness(t)
+  const internals = h.service as unknown as {
+    server: { close: (callback: () => void) => void; closeAllConnections: () => void } | null
+    enabled: boolean
+    persistState: (update: unknown) => Promise<boolean>
+    cloudflareTunnel: { stop: () => Promise<void>; status: () => { state: string } }
+  }
+  const closed: string[] = []
+  let tunnelStops = 0
+  internals.server = {
+    close: (callback) => {
+      closed.push('close')
+      callback()
+    },
+    closeAllConnections: () => closed.push('destroy')
+  }
+  internals.enabled = true
+  const realPersist = internals.persistState
+  const realTunnel = internals.cloudflareTunnel
+  internals.persistState = async () => false
+  internals.cloudflareTunnel = {
+    stop: async () => {
+      tunnelStops += 1
+    },
+    status: () => ({ state: 'off' })
+  }
+  t.after(() => {
+    internals.persistState = realPersist
+    internals.cloudflareTunnel = realTunnel
+    internals.server = null
+  })
+
+  const status = await h.service.configure({ tunnel: false })
+  // The page must not say "off" while a bound listener (and a public tunnel)
+  // keeps answering: every request would be a 503, and a later state sync
+  // could flip the switch back on with the old device list.
+  assert.equal(status.enabled, false)
+  assert.equal(internals.server, null)
+  assert.ok(closed.includes('close'), 'the listener was not closed')
+  assert.equal(tunnelStops, 1, 'the tunnel was not stopped')
+  assert.equal(status.tunnel.state, 'off')
+})
+
 test('the phone shell serves the PWA files with the MIME and cache rules the contract names', async (t) => {
   const h = remoteHarness(t)
   const files: Record<string, string> = {
     'index.html': '<!doctype html><title>Pi Desktop</title>',
     'manifest.webmanifest': '{"name":"Pi Desktop","short_name":"Pi"}',
     'sw.js': 'self.addEventListener("install", () => {})',
+    'boot.css': 'html { background: #16181d }',
     'favicon.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
     'apple-touch-icon.png': 'apple-touch-icon bytes',
     'icons/icon-192.png': 'icon bytes',
@@ -1550,6 +1640,9 @@ test('the phone shell serves the PWA files with the MIME and cache rules the con
     ['/index.html', 'index.html', 'text/html; charset=utf-8', 'no-store'],
     ['/manifest.webmanifest', 'manifest.webmanifest', 'application/manifest+json; charset=utf-8', 'no-store'],
     ['/sw.js', 'sw.js', 'text/javascript; charset=utf-8', 'no-store'],
+    // The first-frame stylesheet is the shell's identity, not an icon: a day
+    // of caching would paint the previous palette before any script ran.
+    ['/boot.css', 'boot.css', 'text/css; charset=utf-8', 'no-store'],
     ['/favicon.svg', 'favicon.svg', 'image/svg+xml', 'public, max-age=86400'],
     ['/icons/icon-192.png', 'icons/icon-192.png', 'image/png', 'public, max-age=86400'],
     ['/apple-touch-icon.png', 'apple-touch-icon.png', 'image/png', 'public, max-age=86400'],
@@ -1670,7 +1763,7 @@ test('GET /api/activity lists what is moving and keeps a broken project from fai
   writeRemoteSessionFile(h.sessionRoot, busyPath, 'busy-quiet')
   const waitingFile = writeRemoteSessionFile(h.sessionRoot, waitingPath, 'waiting-run')
   runningFiles.add(pathKeyOf(runningFile))
-  h.internals.pendingDialogs.set(pathKeyOf(waitingFile), { type: 'remote_dialog_request', id: 'dlg-1' })
+  h.internals.pendingDialogs.set(pathKeyOf(waitingFile), [{ type: 'remote_dialog_request', id: 'dlg-1' }])
 
   const anonymous = await h.request({ url: '/api/activity' })
   assert.equal(anonymous.status, 401)
@@ -2252,7 +2345,7 @@ test('timed-out pending dialogs expire after deadline plus grace without sending
       heartbeat: ReturnType<typeof setInterval>
     }>
     sessionRefs: Map<string, { workspaceId: string; sessionId: string; cwd: string; file: string }>
-    pendingDialogs: Map<string, { id: string; timeout?: number }>
+    pendingDialogs: Map<string, { id: string; timeout?: number }[]>
     onRuntimeEvent: (payload: { ownerId: string; event: Record<string, unknown> }) => void
   }
   internals.streams.add({
@@ -2272,11 +2365,11 @@ test('timed-out pending dialogs expire after deadline plus grace without sending
     ownerId: file,
     event: { type: 'extension_ui_request', id: 'dlg-exp', method: 'confirm', title: 'Auto-expire?', timeout: 2_000 }
   })
-  assert.equal(internals.pendingDialogs.get(fileKey)?.id, 'dlg-exp')
+  assert.equal(internals.pendingDialogs.get(fileKey)?.[0]?.id, 'dlg-exp')
 
   // Before deadline + grace, the dialog stays open.
   t.mock.timers.tick(2_000 + DIALOG_EXPIRY_GRACE_MS - 1)
-  assert.equal(internals.pendingDialogs.get(fileKey)?.id, 'dlg-exp')
+  assert.equal(internals.pendingDialogs.get(fileKey)?.[0]?.id, 'dlg-exp')
 
   // After deadline + grace, it is pruned and phones are notified, with zero respondUi calls.
   t.mock.timers.tick(1)

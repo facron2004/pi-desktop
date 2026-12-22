@@ -17,7 +17,7 @@ interface Harness {
     server: object | null
     enabled: boolean
     devices: typeof device[]
-    pendingDialogs: Map<string, { id: string }>
+    pendingDialogs: Map<string, { id: string }[]>
     handleRequest: (request: unknown, response: unknown) => Promise<void>
     onUiResponded: (payload: { ownerId: string; id: string }) => void
   }
@@ -110,13 +110,61 @@ test('POST /api/stop stops the bound conversation run', async (t) => {
   assert.equal(stoppedKey, h.sessionFile)
 })
 
+test('a prompt whose phone hung up is not delivered when Pi finally starts', async (t) => {
+  const h = harness(t)
+  let requests = 0
+  let releaseEnsure: () => void = () => {}
+  const ensureStarted = new Promise<void>((resolve) => {
+    h.supervisor.ensure = () => new Promise((release) => {
+      releaseEnsure = () => release({ ok: true })
+      resolve()
+    })
+  })
+  h.supervisor.request = async () => {
+    requests += 1
+    return {}
+  }
+  const response = Object.assign(new EventEmitter(), {
+    headersSent: false,
+    writableEnded: false,
+    setHeader: () => {},
+    writeHead: () => {},
+    end: () => {
+      response.writableEnded = true
+    }
+  })
+  const request = {
+    method: 'POST',
+    url: '/api/message',
+    headers: {
+      host: '127.0.0.1',
+      authorization: `Bearer ${accessToken}`,
+      origin: 'http://127.0.0.1',
+      'content-type': 'application/json'
+    },
+    socket: { remoteAddress: '127.0.0.1' },
+    [Symbol.asyncIterator]: async function* () {
+      yield JSON.stringify({ workspaceId: 'workspace-1', sessionId: h.sessionId, message: 'hello' })
+    }
+  }
+  const handled = h.internals.handleRequest(request, response).catch(() => {})
+  await ensureStarted
+  // The phone's 20-second deadline fired while Pi was still booting: the
+  // request is gone, but the prompt used to be delivered anyway when the boot
+  // finished, so a retry duplicated the turn.
+  response.emit('close')
+  releaseEnsure()
+  await handled
+  assert.equal(requests, 0, 'the abandoned prompt never reached Pi')
+})
+
 test('POST /api/dialog answers a pending dialog and broadcasts close on ui-responded', async (t) => {
   const h = harness(t)
   const resolved = await (h.internals as unknown as {
     resolveSession: (w: string, s: string) => Promise<{ file: string }>
   }).resolveSession('workspace-1', h.sessionId)
   const actualFileKey = process.platform === 'win32' ? path.resolve(resolved.file).toLowerCase() : path.resolve(resolved.file)
-  h.internals.pendingDialogs.set(actualFileKey, { id: 'dlg-1' } as never)
+  h.internals.pendingDialogs.set(actualFileKey, [{ id: 'dlg-1' }] as never)
   let answered: unknown[] = []
   h.supervisor.respondUi = (...args: unknown[]) => {
     answered = args
@@ -137,7 +185,7 @@ test('POST /api/dialog answers a pending dialog and broadcasts close on ui-respo
   // A dialog the desktop answered closes the phone's copy through the
   // supervisor's broadcast, even though the phone never posted /api/dialog.
   const fileKey = process.platform === 'win32' ? path.resolve(resolved.file).toLowerCase() : path.resolve(resolved.file)
-  h.internals.pendingDialogs.set(fileKey, { id: 'dlg-2' } as never)
+  h.internals.pendingDialogs.set(fileKey, [{ id: 'dlg-2' }] as never)
   const writes: string[] = []
   const heartbeat = setInterval(() => {}, 60_000)
   const internals = h.internals as unknown as {

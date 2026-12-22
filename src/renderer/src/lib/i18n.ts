@@ -3260,6 +3260,9 @@ Unarchive: '取消归档',
   'Could not read the previous version from git.': '无法从 Git 读取上一个版本。',
   'Remote access could not bind to a local network address. Check your network connection and try again.':
     '远程访问无法绑定到本地网络地址，请检查网络连接后重试。',
+  'No network address is available. Join a Wi-Fi network, start Tailscale, or turn on the public tunnel.':
+    '当前没有可用的网络地址。请连接 Wi-Fi、启动 Tailscale，或开启公共隧道。',
+  'Wait for the current change to finish, then try again.': '请等待当前的修改完成后再试。',
   // Wave 4 controls, image generation, settings, browser/image/terminal, and dialog strings.
   'Reference image': '参考图',
   'Only image files can be added as references': '只能添加图片文件作为参考图',
@@ -3642,6 +3645,19 @@ export function translate(text: string, language: AppLanguage): string {
       ? `启动远程访问服务时权限不足（端口 ${remoteDenied[1]}），请检查防火墙或端口权限。`
       : '启动远程访问服务时权限不足，请检查防火墙或端口权限。'
   }
+  // The port-rebind composites: a translated reason plus what the service did
+  // about it. The whole sentence is not a key, so it used to stay English on a
+  // Chinese page.
+  const stillListening = /^(.+?) Remote access is still listening on port (\d+)\.$/.exec(text)
+  if (stillListening) {
+    return `${translate(stillListening[1], language)} 远程访问仍在端口 ${stillListening[2]} 上监听。`
+  }
+  const offUntilPort = /^(.+?) Remote access is off until a port is available\.$/.exec(text)
+  if (offUntilPort) {
+    return `${translate(offUntilPort[1], language)} 在有可用端口之前，远程访问已关闭。`
+  }
+  const tunnelStart = /^The public tunnel could not start:\s*(.+)$/.exec(text)
+  if (tunnelStart) return `公共隧道未能启动：${translate(tunnelStart[1], language)}`
   return text
 }
 

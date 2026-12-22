@@ -103,6 +103,12 @@ const REMOTE_OMITTED_KEYS = new Set([
   'patch'
 ])
 const MAX_DIALOG_TEXT = 2_000
+/** A tool approval's one-line summary (tool name plus command or file name). */
+const MAX_DIALOG_SUMMARY_CHARS = 300
+/** The tail of a running tool's output a phone is sent; the end event has it all. */
+const MAX_REMOTE_TOOL_UPDATE_CHARS = 8_000
+/** Questions one conversation may have open at once; Pi's own ceiling is far lower. */
+const MAX_DIALOGS_PER_CONVERSATION = 8
 /** More options than the phone's card can list are left to the desktop. */
 const MAX_DIALOG_OPTIONS = 12
 /** Total characters of option text the phone card will accept. */
@@ -138,12 +144,15 @@ const MAX_REMOTE_HOME_SESSIONS = 120
 /**
  * How long one computed activity answer answers the polls that follow it.
  *
- * The phone polls every eight seconds, and the answer costs one `listSessions` per
- * project (twenty-four of them at the cap). A poll inside this window is answered
- * from the last answer — the whole body when the client is new, a bare `304` when
- * it already holds it, which is what an unchanged idle poll is.
+ * The phone polls every 4 s while a run exists and every 12 s when idle, and
+ * the answer costs one listing per project (twenty-four of them at the cap).
+ * The window must outlast the idle cadence, or every idle poll paid the whole
+ * listing just to answer 304. A poll inside this window is answered from the
+ * last answer — the whole body when the client is new, a bare `304` when it
+ * already holds it. Cheap signature checks still catch any run start/stop,
+ * project change, index revision or dialog.
  */
-const ACTIVITY_ANSWER_TTL_MS = 10_000
+const ACTIVITY_ANSWER_TTL_MS = 20_000
 /** Cache-Control per file group of the built phone shell (doc §5.1). */
 const REMOTE_UI_NO_STORE = 'no-store'
 const REMOTE_UI_IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
@@ -318,12 +327,53 @@ function addressReachRank(address: string): number {
   return 3
 }
 
+/**
+ * The machine's own addresses, probed once per short window.
+ *
+ * `networkInterfaces()` is a synchronous native call (11–15 ms warm on
+ * Windows), and the Host allowlist is rebuilt on every request the phone
+ * makes — including the 12-second activity poll and every asset read. Probing
+ * twice per request held the main process, the one also running Pi's bridge,
+ * for ~25–30 ms each time. Adapters change on the scale of a Wi-Fi switch, and
+ * a request that lands mid-change is retried by the phone, so a two-second
+ * snapshot is enough; the public origin and tunnel hostnames are still read
+ * live by `allowedHostnames`.
+ */
+const ADDRESS_SNAPSHOT_TTL_MS = 2_000
+let addressSnapshot: { at: number; ipv4: string[]; tailscale: string[] } | null = null
+
+function localAddressSnapshot(): { ipv4: string[]; tailscale: string[] } {
+  const now = Date.now()
+  if (addressSnapshot && now - addressSnapshot.at < ADDRESS_SNAPSHOT_TTL_MS) {
+    return addressSnapshot
+  }
+  let ipv4: string[] = []
+  let tailscale: string[] = []
+  try {
+    const entries = Object.values(networkInterfaces()).flatMap((list) => list ?? [])
+    const external = entries.filter((entry) => entry.family === 'IPv4' && !entry.internal)
+    ipv4 = [...new Set(
+      external
+        .filter((entry) => isPrivateIpv4(entry.address) && !isTailscaleAddress(entry.address))
+        .map((entry) => entry.address)
+    )].sort((left, right) => addressReachRank(left) - addressReachRank(right))
+    tailscale = [...new Set(
+      external.filter((entry) => isTailscaleAddress(entry.address)).map((entry) => entry.address)
+    )].sort()
+  } catch {
+    // A broken adapter table is an empty list, not a failed request.
+  }
+  addressSnapshot = { at: now, ipv4, tailscale }
+  return addressSnapshot
+}
+
+/** Test door: the next call probes the OS again. */
+export function resetAddressSnapshotForTests(): void {
+  addressSnapshot = null
+}
+
 function localIpv4Addresses(): string[] {
-  const addresses = Object.values(networkInterfaces())
-    .flatMap((entries) => entries ?? [])
-    .filter((entry) => entry.family === 'IPv4' && !entry.internal && isPrivateIpv4(entry.address) && !isTailscaleAddress(entry.address))
-    .map((entry) => entry.address)
-  return [...new Set(addresses)].sort((left, right) => addressReachRank(left) - addressReachRank(right))
+  return [...localAddressSnapshot().ipv4]
 }
 
 /**
@@ -343,11 +393,7 @@ export function isTailscaleAddress(address: string): boolean {
 }
 
 function localTailscaleAddresses(): string[] {
-  const addresses = Object.values(networkInterfaces())
-    .flatMap((entries) => entries ?? [])
-    .filter((entry) => entry.family === 'IPv4' && !entry.internal && isTailscaleAddress(entry.address))
-    .map((entry) => entry.address)
-  return [...new Set(addresses)].sort()
+  return [...localAddressSnapshot().tailscale]
 }
 
 /** The hostname of an origin, lower-cased, or undefined for a bad URL. */
@@ -513,21 +559,59 @@ export function safeRemoteValue(value: unknown, depth = 0): unknown {
   })
 }
 
+/**
+ * What a pending tool approval is about, in one bounded sentence.
+ *
+ * The desktop's approval preview reads `approval` (tool name, input, cwd); on
+ * the phone the payload itself stays in main. Without this the card was a
+ * content-free "approve?" and its default button confirmed work the reader
+ * could not see. The name of a file is not its location, and a shell command
+ * is what the reader is approving — neither is a path field.
+ */
+function approvalSummary(approval: unknown): string | undefined {
+  if (!approval || typeof approval !== 'object') return undefined
+  const record = approval as { toolName?: unknown; input?: unknown }
+  const tool = typeof record.toolName === 'string' ? record.toolName.trim() : ''
+  if (!tool) return undefined
+  const input =
+    record.input && typeof record.input === 'object' && !Array.isArray(record.input)
+      ? record.input as Record<string, unknown>
+      : {}
+  const text = (key: string): string =>
+    typeof input[key] === 'string' ? (input[key] as string).trim() : ''
+  const clip = (value: string): string =>
+    value.length > MAX_DIALOG_SUMMARY_CHARS ? `${value.slice(0, MAX_DIALOG_SUMMARY_CHARS - 1)}…` : value
+  if (tool === 'bash' || tool === 'powershell') {
+    const command = text('command')
+    return clip(command ? `${tool}: ${command}` : tool)
+  }
+  if (tool === 'write' || tool === 'edit') {
+    const target = text('path') || text('file_path') || text('filePath')
+    const name = target ? target.split(/[\\/]/).pop() ?? '' : ''
+    return clip(name ? `${tool}: ${name}` : tool)
+  }
+  return clip(tool)
+}
+
 /** Build the phone-safe copy of a blocking extension dialog, or null. */
 function sanitizeDialogRequest(event: PiEvent): RemoteDialogRequest | null {
   const id = typeof event.id === 'string' ? event.id : ''
   if (!id) return null
   const method = String(event.method)
   if (method !== 'select' && method !== 'confirm' && method !== 'input' && method !== 'editor') return null
-  const clip = (value: unknown): string | undefined => {
-    if (typeof value !== 'string') return undefined
-    const trimmed = value.trim()
-    return trimmed ? trimmed.slice(0, MAX_DIALOG_TEXT) : undefined
-  }
+  const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+  const title = text(event.title)
+  const message = text(event.message)
+  const placeholder = text(event.placeholder)
+  const prefill = text(event.prefill)
+  // A dialog the phone cannot show faithfully is left to the desktop instead
+  // of being quietly trimmed into a different question. Plan Mode's review is
+  // one long confirm, and slicing it let the phone approve a tail it never
+  // showed; a sliced editor prefill would replace a document with its head.
+  if ([title, message, placeholder, prefill].some((part) => part.length > MAX_DIALOG_TEXT)) return null
   // A select is answered by echoing the option string the reader tapped — Pi
   // resolves the dialog with exactly that value — so options are forwarded
-  // unmodified. A dialog the phone cannot show faithfully is left to the
-  // desktop instead of being quietly trimmed into a different question.
+  // unmodified.
   const optionText = Array.isArray(event.options)
     ? event.options.filter((option): option is string => typeof option === 'string' && option.trim().length > 0)
     : []
@@ -537,15 +621,17 @@ function sanitizeDialogRequest(event: PiEvent): RemoteDialogRequest | null {
   const timeout = typeof event.timeout === 'number' && Number.isFinite(event.timeout) && event.timeout > 0
     ? Math.round(event.timeout)
     : undefined
+  const summary = approvalSummary(event.approval)
   return {
     type: 'remote_dialog_request',
     id,
     method,
-    title: clip(event.title),
-    message: clip(event.message),
+    title: title || undefined,
+    message: message || undefined,
     options,
-    placeholder: clip(event.placeholder),
-    prefill: clip(event.prefill),
+    placeholder: placeholder || undefined,
+    prefill: prefill || undefined,
+    summary,
     ...(timeout === undefined ? {} : { timeout })
   }
 }
@@ -718,11 +804,23 @@ function remoteUiFile(pathname: string): string | null {
  * immutable forever; the icons keep a day so a changed mark still lands.
  */
 function remoteUiCacheControl(relative: string): string {
-  if (relative === 'index.html' || relative === 'manifest.webmanifest' || relative === 'sw.js') {
+  if (
+    relative === 'index.html' ||
+    relative === 'manifest.webmanifest' ||
+    relative === 'sw.js' ||
+    // The first-frame stylesheet is part of the shell's identity: an old copy
+    // paints the previous palette before React mounts.
+    relative === 'boot.css'
+  ) {
     return REMOTE_UI_NO_STORE
   }
   if (relative.startsWith('assets/')) return REMOTE_UI_IMMUTABLE_CACHE
   return REMOTE_UI_DAILY_CACHE
+}
+
+/** One timer per open question: two dialogs of one conversation must not share a deadline. */
+function pendingDialogTimerKey(fileKey: string, id: string): string {
+  return `${fileKey}\u0000${id}`
 }
 
 export class RemoteAccessService {
@@ -753,7 +851,7 @@ export class RemoteAccessService {
    * flows to a streamed session, cleared when any side answers it or the
    * run settles.
    */
-  private readonly pendingDialogs = new Map<string, RemoteDialogRequest>()
+  private readonly pendingDialogs = new Map<string, RemoteDialogRequest[]>()
   private readonly pendingDialogTimers = new Map<
     string,
     { timer: ReturnType<typeof setTimeout>; keyRef: { key: string } }
@@ -1002,7 +1100,14 @@ export class RemoteAccessService {
         publicUrl: nextPublicUrl,
         tunnel: nextTunnel
       }))
-      if (!persisted) return this.status()
+      if (!persisted) {
+        // The settings file refused the change, so the listener and the public
+        // tunnel must go with it: the page says remote access stopped, and a
+        // still-bound server would answer 503s (or come back to life on a
+        // later state sync) while the reader believes it is off.
+        await this.stopServer()
+        return this.status()
+      }
       this.requestedPort = nextPort
       this.publicUrl = nextPublicUrl
       this.tunnelEnabled = nextTunnel
@@ -1270,6 +1375,9 @@ export class RemoteAccessService {
   }
 
   private async startServer(): Promise<void> {
+    // One service owns one listener. Binding a second one left an untracked
+    // server (an ephemeral port) that `stopServer` could never close.
+    if (this.server) await this.stopServer()
     const server = createServer((request, response) => {
       void this.handleRequest(request, response).catch((error: unknown) => {
         if (response.headersSent) {
@@ -1359,16 +1467,27 @@ export class RemoteAccessService {
     void this.cloudflareTunnel.start(this.port)
   }
 
-  private clearPendingDialogTimer(fileKey: string): void {
-    const entry = this.pendingDialogTimers.get(fileKey)
+  private clearPendingDialogTimer(fileKey: string, id: string): void {
+    const timerKey = pendingDialogTimerKey(fileKey, id)
+    const entry = this.pendingDialogTimers.get(timerKey)
     if (!entry) return
     clearTimeout(entry.timer)
-    this.pendingDialogTimers.delete(fileKey)
+    this.pendingDialogTimers.delete(timerKey)
   }
 
-  private deletePendingDialog(fileKey: string): void {
-    this.clearPendingDialogTimer(fileKey)
-    this.pendingDialogs.delete(fileKey)
+  /** Remove one question (`id`) or every question of a conversation. */
+  private deletePendingDialog(fileKey: string, id?: string): void {
+    const queue = this.pendingDialogs.get(fileKey)
+    if (!queue) return
+    if (id === undefined) {
+      for (const dialog of queue) this.clearPendingDialogTimer(fileKey, dialog.id)
+      this.pendingDialogs.delete(fileKey)
+      return
+    }
+    this.clearPendingDialogTimer(fileKey, id)
+    const next = queue.filter((dialog) => dialog.id !== id)
+    if (next.length > 0) this.pendingDialogs.set(fileKey, next)
+    else this.pendingDialogs.delete(fileKey)
   }
 
   private clearAllPendingDialogs(): void {
@@ -1386,27 +1505,47 @@ export class RemoteAccessService {
   }
 
   private setPendingDialog(fileKey: string, dialog: RemoteDialogRequest): void {
-    if (this.pendingDialogs.get(fileKey)?.id === dialog.id) return
+    const queue = this.pendingDialogs.get(fileKey) ?? []
+    // Pi can have several blocking questions open for one conversation —
+    // parallel tool calls each await their own approval — so this is a FIFO,
+    // the same shape the desktop renderer keeps. Replacing the entry dropped
+    // the first question from the phone with no way to answer it.
+    if (queue.some((item) => item.id === dialog.id)) return
     if (this.pendingDialogs.size >= 64 && !this.pendingDialogs.has(fileKey)) {
       const oldest = this.pendingDialogs.keys().next().value
-      if (oldest !== undefined) this.deletePendingDialog(oldest)
+      if (oldest !== undefined) {
+        const evicted = this.pendingDialogs.get(oldest) ?? []
+        this.deletePendingDialog(oldest)
+        // A card already on a phone must close: nothing else will ever answer
+        // that id, and leaving it painted would 409 on every tap.
+        for (const item of evicted) this.broadcastDialogClosed(oldest, item.id)
+      }
     }
-    this.clearPendingDialogTimer(fileKey)
-    this.pendingDialogs.set(fileKey, dialog)
+    let next = queue
+    if (next.length >= MAX_DIALOGS_PER_CONVERSATION) {
+      const dropped = next[0]
+      next = next.slice(1)
+      this.clearPendingDialogTimer(fileKey, dropped.id)
+      this.broadcastDialogClosed(fileKey, dropped.id)
+    }
+    next = [...next, dialog]
+    this.pendingDialogs.set(fileKey, next)
     if (typeof dialog.timeout === 'number' && Number.isFinite(dialog.timeout) && dialog.timeout > 0) {
       const keyRef = { key: fileKey }
       const timer = setTimeout(() => {
         const currentKey = keyRef.key
-        this.pendingDialogTimers.delete(currentKey)
-        if (this.pendingDialogs.get(currentKey)?.id !== dialog.id) return
-        this.pendingDialogs.delete(currentKey)
+        const timerKey = pendingDialogTimerKey(currentKey, dialog.id)
+        this.pendingDialogTimers.delete(timerKey)
+        const current = this.pendingDialogs.get(currentKey)
+        if (!current?.some((item) => item.id === dialog.id)) return
         // Pi resolves timed-out dialogs on its own without a cancel record;
-        // prune locally and tell phones to close the card without ever sending
-        // a late respondUi.
+        // prune locally and tell phones to close that card without ever
+        // sending a late respondUi.
+        this.deletePendingDialog(currentKey, dialog.id)
         this.broadcastDialogClosed(currentKey, dialog.id)
       }, dialog.timeout + DIALOG_EXPIRY_GRACE_MS)
       timer.unref?.()
-      this.pendingDialogTimers.set(fileKey, { timer, keyRef })
+      this.pendingDialogTimers.set(pendingDialogTimerKey(fileKey, dialog.id), { timer, keyRef })
     }
   }
 
@@ -1414,25 +1553,25 @@ export class RemoteAccessService {
     const fromKey = pathKey(change.from)
     const toKey = pathKey(change.to)
     if (fromKey === toKey) return
-    const dialog = this.pendingDialogs.get(fromKey)
-    if (dialog) {
-      this.pendingDialogs.delete(fromKey)
-      this.pendingDialogs.set(toKey, dialog)
-      const entry = this.pendingDialogTimers.get(fromKey)
-      if (entry) {
-        this.pendingDialogTimers.delete(fromKey)
-        this.clearPendingDialogTimer(toKey)
-        entry.keyRef.key = toKey
-        this.pendingDialogTimers.set(toKey, entry)
-      }
+    const queue = this.pendingDialogs.get(fromKey)
+    if (!queue) return
+    this.pendingDialogs.delete(fromKey)
+    this.pendingDialogs.set(toKey, queue)
+    for (const dialog of queue) {
+      const timerKey = pendingDialogTimerKey(fromKey, dialog.id)
+      const entry = this.pendingDialogTimers.get(timerKey)
+      if (!entry) continue
+      this.pendingDialogTimers.delete(timerKey)
+      entry.keyRef.key = toKey
+      this.pendingDialogTimers.set(pendingDialogTimerKey(toKey, dialog.id), entry)
     }
   }
 
   private readonly onUiResponded = (payload: { ownerId: string; id: string }): void => {
     const fileKey = pathKey(payload.ownerId)
-    const dialog = this.pendingDialogs.get(fileKey)
-    if (!dialog || dialog.id !== payload.id) return
-    this.deletePendingDialog(fileKey)
+    const queue = this.pendingDialogs.get(fileKey)
+    if (!queue?.some((dialog) => dialog.id === payload.id)) return
+    this.deletePendingDialog(fileKey, payload.id)
     this.broadcastDialogClosed(fileKey, payload.id)
   }
 
@@ -1479,6 +1618,34 @@ export class RemoteAccessService {
       }
     }, REMOTE_STREAM_BATCH_MS)
     this.streamBatchTimer.unref?.()
+  }
+
+  /**
+   * The newest output snapshot a phone is sent for a running tool.
+   *
+   * `tool_execution_update.partialResult` is the whole output so far — Pi's
+   * bash tool caps a snapshot at 50 KB and sends one every 100 ms — and the
+   * phone draws only a progress tail while the authoritative result arrives
+   * with `tool_execution_end`. Forwarding every full snapshot spent the
+   * phone's bandwidth and its parse budget on text it never renders.
+   */
+  private compactToolUpdate(event: PiEvent): PiEvent {
+    const partial = event.partialResult as { content?: unknown } | undefined
+    if (!partial || !Array.isArray(partial.content)) return event
+    let changed = false
+    const content = partial.content.map((block) => {
+      const item = block as { type?: unknown; text?: unknown }
+      if (item?.type !== 'text' || typeof item.text !== 'string' || item.text.length <= MAX_REMOTE_TOOL_UPDATE_CHARS) {
+        return block
+      }
+      changed = true
+      return {
+        ...item,
+        text: `… earlier output omitted on mobile\n${item.text.slice(-MAX_REMOTE_TOOL_UPDATE_CHARS)}`
+      }
+    })
+    if (!changed) return event
+    return { ...event, partialResult: { ...partial, content } }
   }
 
   private cloneRemoteEvent(event: PiEvent): PiEvent {
@@ -1621,9 +1788,12 @@ export class RemoteAccessService {
     }
     if (!hasTargetStream) return
 
-    if (!this.isCoalescableRemoteEvent(payload.event)) {
+    const event = payload.event.type === 'tool_execution_update'
+      ? this.compactToolUpdate(payload.event)
+      : payload.event
+    if (!this.isCoalescableRemoteEvent(event)) {
       this.flushPendingStreamEvents(fileKey)
-      this.dispatchRuntimeEventToStreams(fileKey, payload.event)
+      this.dispatchRuntimeEventToStreams(fileKey, event)
       return
     }
 
@@ -1632,18 +1802,18 @@ export class RemoteAccessService {
       queue = []
       this.pendingEvents.set(fileKey, queue)
     }
-    if (payload.event.type === 'tool_execution_update' && payload.event.toolCallId) {
+    if (event.type === 'tool_execution_update' && event.toolCallId) {
       for (let i = queue.length - 1; i >= 0; i -= 1) {
         const item = queue[i]
-        if (item.type === 'tool_execution_update' && item.toolCallId === payload.event.toolCallId) {
-          queue[i] = this.cloneRemoteEvent(payload.event)
+        if (item.type === 'tool_execution_update' && item.toolCallId === event.toolCallId) {
+          queue[i] = this.cloneRemoteEvent(event)
           this.scheduleStreamFlush()
           return
         }
       }
     }
     const last = queue[queue.length - 1]
-    if (last && this.tryCoalesceRemoteEvent(last, payload.event)) {
+    if (last && this.tryCoalesceRemoteEvent(last, event)) {
       this.scheduleStreamFlush()
       return
     }
@@ -1652,7 +1822,7 @@ export class RemoteAccessService {
       queue = []
       this.pendingEvents.set(fileKey, queue)
     }
-    queue.push(this.cloneRemoteEvent(payload.event))
+    queue.push(this.cloneRemoteEvent(event))
     this.scheduleStreamFlush()
   }
 
@@ -1766,6 +1936,10 @@ export class RemoteAccessService {
         iconColor
       }))
       const sessions: Record<string, RemoteSession[]> = {}
+      // Which projects were cut at the cap, so the phone loads the full list
+      // from `/api/workspaces/:id/sessions` instead of trusting a page as the
+      // library: a count and a search over 120 of 400 rows is a wrong answer.
+      const sessionsTruncated: Record<string, boolean> = {}
       const runs: RemoteActivityRun[] = []
       const counts: RemoteWorkspaceActivity[] = []
       const limited = registered.slice(0, MAX_REMOTE_ACTIVITY_WORKSPACES)
@@ -1775,9 +1949,9 @@ export class RemoteAccessService {
       for (const workspace of limited) {
         this.requireActiveWorkspace(workspace.id, workspace.path)
         const listed = listedByWorkspace.get(workspace.id) ?? []
-        sessions[workspace.id] = listed
-          .slice(0, MAX_REMOTE_HOME_SESSIONS)
-          .map((session) => this.projectSession(session))
+        const page = listed.slice(0, MAX_REMOTE_HOME_SESSIONS)
+        sessions[workspace.id] = page.map((session) => this.projectSession(session))
+        if (page.length < listed.length) sessionsTruncated[workspace.id] = true
         const projection = this.projectActivity(workspace, listed)
         runs.push(...projection.runs)
         counts.push(projection.counts)
@@ -1789,7 +1963,7 @@ export class RemoteAccessService {
         workspaces: counts
       }
       this.requireActiveDevice(device.id)
-      this.sendJson(response, 200, { workspaces, sessions, activity })
+      this.sendJson(response, 200, { workspaces, sessions, sessionsTruncated, activity })
       return
     }
 
@@ -1854,13 +2028,16 @@ export class RemoteAccessService {
         safeMessages.length < recentMessages.length
       this.requireActiveSession(device.id, ref)
       const sessionInfo = this.options.supervisor.sessionInfo(ref.file)
-      const pendingDialog = this.pendingDialogs.get(pathKey(ref.file)) ?? null
+      const pendingDialogs = this.pendingDialogs.get(pathKey(ref.file)) ?? []
       this.sendJson(response, 200, {
         messages: safeMessages,
         truncated,
         isRunning: sessionInfo?.running ?? false,
-        waitingForDesktop: Boolean(pendingDialog),
-        pendingDialog
+        waitingForDesktop: pendingDialogs.length > 0,
+        // The head keeps an older phone working; the list lets a reconnecting
+        // phone show every open question, not just the newest.
+        pendingDialog: pendingDialogs[0] ?? null,
+        pendingDialogs
       })
       return
     }
@@ -2142,7 +2319,7 @@ export class RemoteAccessService {
     let updatedAt: number | null = null
     for (const session of listed) {
       const isRunning = this.isSessionRunning(session.file)
-      const waitingForDesktop = this.pendingDialogs.has(pathKey(session.file))
+      const waitingForDesktop = (this.pendingDialogs.get(pathKey(session.file))?.length ?? 0) > 0
       if (isRunning) running += 1
       if (updatedAt === null || session.updatedAt > updatedAt) updatedAt = session.updatedAt
       if (!isRunning && !waitingForDesktop) continue
@@ -2316,7 +2493,7 @@ export class RemoteAccessService {
       sessionInfo ? sessionInfo(key)?.running === true : true
     )
     const dialogs = [...this.pendingDialogs.entries()]
-      .map(([fileKey, dialog]) => `${fileKey}:${dialog.id}`)
+      .flatMap(([fileKey, queue]) => queue.map((dialog) => `${fileKey}:${dialog.id}`))
       .sort()
       .join(',')
     return [
@@ -2379,6 +2556,29 @@ export class RemoteAccessService {
     return new HttpError(503, error instanceof Error && error.message ? error.message : fallback)
   }
 
+  /**
+   * Whether the phone hung up before its request finished.
+   *
+   * A prompt waits for a cold Pi boot and then for the folder gate; the phone
+   * gives every request a 20-second deadline and lets the reader press send
+   * again. Without observing the request's `close`, the abandoned prompt was
+   * still delivered when Pi came up — so the phone reported a failure while
+   * the turn ran, and a retry duplicated it (or started a second
+   * conversation). The supervisor's preflight runs immediately before the
+   * prompt is invoked, including after a queued job is dequeued, so that is
+   * where the check belongs.
+   */
+  private trackClientGone(response: ServerResponse): () => boolean {
+    let gone = false
+    const listen = (response as { once?: (event: string, listener: () => void) => void }).once
+    if (typeof listen === 'function') {
+      listen.call(response, 'close', () => {
+        if (!response.writableEnded) gone = true
+      })
+    }
+    return () => gone
+  }
+
   private async sendMessage(
     request: IncomingMessage,
     response: ServerResponse,
@@ -2396,6 +2596,7 @@ export class RemoteAccessService {
       throw new HttpError(400, `Enter a message up to ${MAX_REMOTE_MESSAGE_CHARS.toLocaleString()} characters.`)
     }
     const images = readRemoteMessageImages(body.images)
+    const clientGone = this.trackClientGone(response)
 
     const workspace = this.getWorkspace(workspaceId)
     if (!sessionId) {
@@ -2417,6 +2618,7 @@ export class RemoteAccessService {
       })
     )
     if (!started.ok) throw new HttpError(503, started.error ?? 'Pi could not start for this conversation.')
+    if (clientGone()) throw new HttpError(499, 'The phone disconnected before the message was sent.')
 
     try {
       await this.awaitSessionAction(
@@ -2428,7 +2630,10 @@ export class RemoteAccessService {
           { message, streamingBehavior: 'steer', ...(images.length ? { images } : {}) },
           900_000,
           { sourceAction: 'remote-send', uiSessionId: ref.file },
-          () => this.requireActiveSession(deviceId, ref)
+          () => {
+            if (clientGone()) throw new Error('The phone disconnected before the message was sent.')
+            this.requireActiveSession(deviceId, ref)
+          }
         )
       )
     } catch (error) {
@@ -2545,7 +2750,7 @@ export class RemoteAccessService {
     // agent that already moved on (Pi answers stale responses itself, but the
     // 409 tells the phone to drop its card).
     const fileKey = pathKey(ref.file)
-    if (this.pendingDialogs.get(fileKey)?.id !== dialogId) {
+    if (!this.pendingDialogs.get(fileKey)?.some((dialog) => dialog.id === dialogId)) {
       throw new HttpError(409, 'The dialog is no longer open.')
     }
     const answered = await this.awaitSessionAction(deviceId, ref, () =>
@@ -2555,7 +2760,7 @@ export class RemoteAccessService {
     // and the tap. Saying `ok` would drop the card while the agent carried on
     // with Pi's default answer, so report the truth instead.
     if (!answered) {
-      this.deletePendingDialog(fileKey)
+      this.deletePendingDialog(fileKey, dialogId)
       throw new HttpError(409, 'The dialog is no longer open.')
     }
     this.sendJson(response, 200, { ok: true })
@@ -2575,6 +2780,7 @@ export class RemoteAccessService {
   ): Promise<void> {
     this.requireActiveDevice(deviceId)
     this.requireActiveWorkspace(workspace.id, workspace.path)
+    const clientGone = this.trackClientGone(response)
     const draftKey = `draft:${randomUUID()}`
     const rekey = this.awaitDraftRekey(draftKey)
     try {
@@ -2584,6 +2790,7 @@ export class RemoteAccessService {
         customInstructions: this.options.customInstructions(workspace.path)
       })
       if (!started.ok) throw new HttpError(503, started.error ?? 'Pi could not start for this conversation.')
+      if (clientGone()) throw new HttpError(499, 'The phone disconnected before the message was sent.')
       this.requireActiveDevice(deviceId)
       this.requireActiveWorkspace(workspace.id, workspace.path)
       try {
@@ -2594,6 +2801,7 @@ export class RemoteAccessService {
           900_000,
           { sourceAction: 'remote-send', uiSessionId: draftKey },
           () => {
+            if (clientGone()) throw new Error('The phone disconnected before the message was sent.')
             this.requireActiveDevice(deviceId)
             this.requireActiveWorkspace(workspace.id, workspace.path)
           }

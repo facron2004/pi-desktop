@@ -37,7 +37,10 @@ export interface SessionDetail {
   truncated: boolean
   isRunning: boolean
   waitingForDesktop: boolean
+  /** The head of the queue; kept so an older desktop still answers. */
   pendingDialog: RemoteDialogRequest | null
+  /** Every open question, oldest first. */
+  pendingDialogs?: RemoteDialogRequest[]
 }
 
 export interface DialogResponse {
@@ -62,6 +65,13 @@ export interface MessageImage {
  * which is the app's existing "cannot reach the desktop" path.
  */
 const REQUEST_TIMEOUT_MS = 20_000
+/**
+ * A transcript snapshot can legitimately be about a megabyte (100 messages,
+ * pictures kept in base64), and a public tunnel on mobile data is slower than
+ * 1 Mbps. The deadline now covers the body too, so this one read gets a budget
+ * that fits the payload rather than calling an answered desktop unreachable.
+ */
+const SESSION_TIMEOUT_MS = 60_000
 /** A stream that has not answered its headers in this long is not going to. */
 const STREAM_CONNECT_TIMEOUT_MS = 15_000
 
@@ -141,27 +151,56 @@ export function localizeServerError(raw: string | undefined, status: number): st
   return text
 }
 
-async function request<T>(path: string, token: string | undefined, init: RequestInit = {}): Promise<T> {
+const UNREACHABLE_MESSAGE = '无法连接到工作电脑，请确认远程访问已开启，且手机与电脑在同一网络或公共地址可用。'
+
+/** A caller's own abort (a conversation the reader left) is not a failure. */
+function rethrowCallerAbort(cause: unknown, signal: AbortSignal | undefined): void {
+  if (signal?.aborted && cause instanceof DOMException && cause.name === 'AbortError') throw cause
+}
+
+async function request<T>(
+  path: string,
+  token: string | undefined,
+  init: RequestInit = {},
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<T> {
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (init.body) headers.set('Content-Type', 'application/json')
-  const deadline = withDeadline(init.signal ?? undefined, REQUEST_TIMEOUT_MS)
-  let response: Response
+  const deadline = withDeadline(init.signal ?? undefined, timeoutMs)
+  // The deadline covers the body too. It used to be cleared as soon as the
+  // response headers arrived, so a phone network that stalled mid-body left
+  // the call pending forever — and a caller like the activity poll never
+  // scheduled its next attempt.
   try {
-    response = await fetch(path, { ...init, headers, cache: 'no-store', signal: deadline.signal })
-  } catch (cause) {
-    // A caller's own abort (a conversation the reader left) is not a failure;
-    // a deadline is, and it is reported as the unreachable network.
-    if (init.signal?.aborted && cause instanceof DOMException && cause.name === 'AbortError') throw cause
-    throw new ApiError('无法连接到工作电脑，请确认远程访问已开启，且手机与电脑在同一网络或公共地址可用。', 0)
+    let response: Response
+    try {
+      response = await fetch(path, { ...init, headers, cache: 'no-store', signal: deadline.signal })
+    } catch (cause) {
+      rethrowCallerAbort(cause, init.signal ?? undefined)
+      throw new ApiError(UNREACHABLE_MESSAGE, 0)
+    }
+    let value: (T & { error?: string }) | null = null
+    let failed: unknown = null
+    try {
+      value = (await response.json()) as T & { error?: string }
+    } catch (cause) {
+      failed = cause
+    }
+    if (!response.ok) {
+      rethrowCallerAbort(failed, init.signal ?? undefined)
+      throw new ApiError(localizeServerError(value?.error, response.status), response.status)
+    }
+    if (failed || !value) {
+      // A 2xx whose body did not arrive intact is not a success: the callers
+      // treat `{}` as a real answer and paint an empty account.
+      rethrowCallerAbort(failed, init.signal ?? undefined)
+      throw new ApiError(UNREACHABLE_MESSAGE, 0)
+    }
+    return value
   } finally {
     deadline.dispose()
   }
-  const value = (await response.json().catch(() => ({}))) as T & { error?: string }
-  if (!response.ok) {
-    throw new ApiError(localizeServerError(value.error, response.status), response.status)
-  }
-  return value
 }
 
 function post<T>(path: string, token: string | undefined, body: unknown): Promise<T> {
@@ -193,7 +232,12 @@ export const api = {
   },
 
   session(token: string, workspaceId: string, sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
-    return request<SessionDetail>(`/api/session?${conversationQuery(workspaceId, sessionId)}`, token, { signal })
+    return request<SessionDetail>(
+      `/api/session?${conversationQuery(workspaceId, sessionId)}`,
+      token,
+      { signal },
+      SESSION_TIMEOUT_MS
+    )
   },
 
   /**
@@ -220,21 +264,29 @@ export const api = {
     headers.set('Authorization', `Bearer ${token}`)
     if (etag) headers.set('If-None-Match', etag)
     const deadline = withDeadline(undefined, REQUEST_TIMEOUT_MS)
-    let response: Response
     try {
-      response = await fetch('/api/activity', { headers, cache: 'no-store', signal: deadline.signal })
-    } catch (cause) {
-      if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
-      throw new ApiError('无法连接到工作电脑，请确认远程访问已开启，且手机与电脑在同一网络或公共地址可用。', 0)
+      let response: Response
+      try {
+        response = await fetch('/api/activity', { headers, cache: 'no-store', signal: deadline.signal })
+      } catch {
+        throw new ApiError(UNREACHABLE_MESSAGE, 0)
+      }
+      if (response.status === 304) return { notModified: true, etag: etag ?? '' }
+      let value: (RemoteActivity & { error?: string }) | null = null
+      let failed: unknown = null
+      try {
+        value = (await response.json()) as RemoteActivity & { error?: string }
+      } catch (cause) {
+        failed = cause
+      }
+      if (!response.ok) {
+        throw new ApiError(localizeServerError(value?.error, response.status), response.status)
+      }
+      if (failed || !value) throw new ApiError(UNREACHABLE_MESSAGE, 0)
+      return { notModified: false, value, etag: response.headers.get('ETag') ?? '' }
     } finally {
       deadline.dispose()
     }
-    if (response.status === 304) return { notModified: true, etag: etag ?? '' }
-    const value = (await response.json().catch(() => ({}))) as RemoteActivity & { error?: string }
-    if (!response.ok) {
-      throw new ApiError(localizeServerError(value.error, response.status), response.status)
-    }
-    return { notModified: false, value, etag: response.headers.get('ETag') ?? '' }
   },
 
   /** A prompt into an existing conversation, with pictures the reader attached. */

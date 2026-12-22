@@ -2,9 +2,10 @@
  * The conversation drawer's projection: projects, and the conversations under
  * them, in the desktop sidebar's order.
  *
- * The phone already holds the whole library (`/api/home` answers every project
- * and its conversations), so the drawer is a projection of that answer, never a
- * second read. The rules:
+ * The phone holds the library `/api/home` answered — a page per project, and a
+ * project the answer cut at its cap is read in full when the drawer opens or
+ * searches it — so the drawer is a projection of that state, never a second
+ * read per keystroke. The rules:
  *
  * - a project always keeps the order the desktop sent (`projectOrder`), because
  *   that is the order the reader arranged;

@@ -38,6 +38,9 @@ export function ConversationDrawer({
   const unmountingRef = useRef(false)
   const workspaces = useAppStore((state) => state.workspaces)
   const sessions = useAppStore((state) => state.sessions)
+  const sessionsTruncated = useAppStore((state) => state.sessionsTruncated)
+  const sessionsLoading = useAppStore((state) => state.sessionsLoading)
+  const sessionsError = useAppStore((state) => state.sessionsError)
   const workspacesLoading = useAppStore((state) => state.workspacesLoading)
   const workspacesError = useAppStore((state) => state.workspacesError)
   const activity = useAppStore((state) => state.activity)
@@ -81,6 +84,20 @@ export function ConversationDrawer({
     [workspaces, sessions]
   )
   const firstLoad = workspacesLoading && workspaces.length === 0
+
+  // A project the home answer cut at its cap is not the whole library. Load
+  // such a project's full list while its group is open (a search opens every
+  // group), so a hit past row 120 is findable. A failed read is not retried by
+  // this effect — the error gate stops the loop; the drawer's Refresh clears
+  // the error and re-arms it.
+  useEffect(() => {
+    for (const workspace of workspaces) {
+      if (!searching && collapsed.has(workspace.id)) continue
+      if (!sessionsTruncated[workspace.id]) continue
+      if (sessionsLoading[workspace.id] || sessionsError[workspace.id]) continue
+      void loadSessions(workspace.id)
+    }
+  }, [searching, workspaces, collapsed, sessionsTruncated, sessionsLoading, sessionsError, loadSessions])
 
   const toggle = (workspaceId: string): void => {
     setCollapsed((previous) => {
@@ -223,8 +240,10 @@ export function ConversationDrawer({
                     onNewChatIn(workspace.id)
                     onClose()
                   }}
+                  partial={sessionsTruncated[workspace.id] === true}
                   onLoad={() => {
-                    if (!sessions[workspace.id] && !useAppStore.getState().sessionsLoading[workspace.id]) {
+                    const partial = sessionsTruncated[workspace.id] === true
+                    if ((!sessions[workspace.id] || partial) && !useAppStore.getState().sessionsLoading[workspace.id]) {
                       void loadSessions(workspace.id)
                     }
                   }}
@@ -249,11 +268,16 @@ interface ProjectGroupProps {
   runs: number
   unreadOf: (session: RemoteSession) => boolean
   runFor: (sessionId: string) => { isRunning: boolean; waitingForDesktop: boolean } | undefined
+  /** The list is the newest page, not the whole project. */
+  partial: boolean
   onToggle: () => void
   onOpen: (sessionId: string) => void
   onNewChat: () => void
   onLoad: () => void
 }
+
+/** A drawer group mounts a page, not a library: a 3 000-row project is a list to scroll, not to build. */
+const DRAWER_PAGE_ROWS = 40
 
 function ProjectGroup({
   workspace,
@@ -264,6 +288,7 @@ function ProjectGroup({
   runs,
   unreadOf,
   runFor,
+  partial,
   onToggle,
   onOpen,
   onNewChat,
@@ -271,6 +296,8 @@ function ProjectGroup({
 }: ProjectGroupProps): React.JSX.Element {
   const bodyId = `drawer-project-${workspace.id}`
   const count = sessions.length
+  const [visible, setVisible] = useState(DRAWER_PAGE_ROWS)
+  const shown = count > visible ? sessions.slice(0, visible) : sessions
 
   return (
     <section className="m-drawer__group" data-drawer-group={workspace.id} data-target={target ? 'true' : undefined}>
@@ -292,7 +319,7 @@ function ProjectGroup({
           <span className="m-drawer__project-body">
             <span className="m-drawer__project-name">{workspace.name}</span>
             <span className="m-drawer__project-meta">
-              {count} 个对话
+              {partial ? `${count}+ 个对话` : `${count} 个对话`}
               {runs > 0 ? (
                 <>
                   <span className="m-row__sep" aria-hidden="true">
@@ -334,22 +361,33 @@ function ProjectGroup({
           {count === 0 ? (
             <p className="m-drawer__empty">{searching ? '没有匹配的对话' : '这个项目还没有对话'}</p>
           ) : (
-            sessions.map((session) => {
-              const run = runFor(session.id)
-              return (
-                <SessionRow
-                  key={session.id}
-                  workspace={workspace}
-                  session={session}
-                  showWorkspace={false}
-                  hook="drawer"
-                  running={run?.isRunning}
-                  waitingForDesktop={run?.waitingForDesktop}
-                  unread={unreadOf(session)}
-                  onOpen={() => onOpen(session.id)}
-                />
-              )
-            })
+            <>
+              {shown.map((session) => {
+                const run = runFor(session.id)
+                return (
+                  <SessionRow
+                    key={session.id}
+                    workspace={workspace}
+                    session={session}
+                    showWorkspace={false}
+                    hook="drawer"
+                    running={run?.isRunning}
+                    waitingForDesktop={run?.waitingForDesktop}
+                    unread={unreadOf(session)}
+                    onOpen={() => onOpen(session.id)}
+                  />
+                )
+              })}
+              {shown.length < count ? (
+                <button
+                  type="button"
+                  className="m-drawer__more"
+                  onClick={() => setVisible((current) => current + DRAWER_PAGE_ROWS * 5)}
+                >
+                  再显示 {count - shown.length} 个对话
+                </button>
+              ) : null}
+            </>
           )}
         </div>
       ) : null}
