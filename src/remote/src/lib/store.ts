@@ -24,6 +24,7 @@ import type {
 } from '@shared/types'
 import type { ThreadItem } from '@renderer/lib/thread'
 import { api, ApiError, type DialogResponse, type MessageImage } from './api'
+import { clearAllAttachments } from './attachments'
 import { shouldClearSubmittedMessage } from './format'
 import { deviceName } from './mobile'
 import { formatRoute, HOME_ROUTE, parentRoute, parseRoute, routeEquals, type Route } from './route'
@@ -170,6 +171,7 @@ export interface AppStore {
   composeWorkspaceId: string
 
   toast: string
+  toastTone: 'polite' | 'error'
   sheet: SheetKind
   installHintDismissed: boolean
   canPromptInstall: boolean
@@ -208,11 +210,11 @@ export interface AppStore {
   ) => Promise<boolean>
   /** The new session id, '' when it was sent but Pi has not written it yet, or null on failure. */
   startConversation: (workspaceId: string, text: string, images?: MessageImage[]) => Promise<string | null>
-  stopRun: (workspaceId: string, sessionId: string) => Promise<void>
+  stopRun: (workspaceId: string, sessionId: string) => Promise<boolean>
   answerDialog: (workspaceId: string, sessionId: string, response: DialogResponse) => Promise<void>
   renameSession: (workspaceId: string, sessionId: string, name: string) => Promise<boolean>
   // ui
-  showToast: (text: string) => void
+  showToast: (text: string, tone?: 'polite' | 'error') => void
   clearToast: () => void
   openSheet: (sheet: SheetKind) => void
   dismissInstallHint: () => void
@@ -352,6 +354,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     composeWorkspaceId: storage.readComposeWorkspace(),
 
     toast: '',
+    toastTone: 'polite',
     sheet: null,
     installHintDismissed: storage.readInstallHintDismissed(),
     canPromptInstall: false,
@@ -458,6 +461,11 @@ export const useAppStore = create<AppStore>((set, get) => {
         clearTimeout(draftTimer)
         draftTimer = undefined
       }
+      if (toastTimer) {
+        clearTimeout(toastTimer)
+        toastTimer = undefined
+      }
+      clearAllAttachments()
       storage.clearLocalData()
       set({
         token: '',
@@ -482,7 +490,8 @@ export const useAppStore = create<AppStore>((set, get) => {
         startConversationErrors: {},
         composeWorkspaceId: '',
         sheet: null,
-        toast: ''
+        toast: '',
+        toastTone: 'polite'
       })
       try {
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
@@ -967,20 +976,22 @@ export const useAppStore = create<AppStore>((set, get) => {
             startConversationErrors: { ...state.startConversationErrors, [workspaceId]: message }
           }))
         }
-        get().showToast(message)
+        get().showToast(message, 'error')
         return null
       }
     },
 
     async stopRun(workspaceId, sessionId) {
       const token = get().token
-      if (!token) return
+      if (!token) return false
       const key = conversationKey(workspaceId, sessionId)
       get().patchConversation(key, { stopping: true })
       try {
         await api.stop(token, workspaceId, sessionId)
+        return true
       } catch (cause) {
         get().patchConversation(key, { error: report(cause, '无法停止该对话。') })
+        return false
       } finally {
         get().patchConversation(key, { stopping: false })
       }
@@ -1020,24 +1031,24 @@ export const useAppStore = create<AppStore>((set, get) => {
         get().showToast('已重命名')
         return true
       } catch (cause) {
-        get().showToast(report(cause, '无法重命名。'))
+        get().showToast(report(cause, '无法重命名。'), 'error')
         return false
       }
     },
 
-    showToast(text) {
+    showToast(text, tone = 'polite') {
       if (toastTimer) clearTimeout(toastTimer)
-      set({ toast: text })
+      set({ toast: text, toastTone: tone })
       toastTimer = setTimeout(() => {
         toastTimer = undefined
-        set({ toast: '' })
+        set({ toast: '', toastTone: 'polite' })
       }, 3_200)
     },
 
     clearToast() {
       if (toastTimer) clearTimeout(toastTimer)
       toastTimer = undefined
-      set({ toast: '' })
+      set({ toast: '', toastTone: 'polite' })
     },
 
     openSheet(sheet) {

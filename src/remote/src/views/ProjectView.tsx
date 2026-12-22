@@ -149,7 +149,7 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
       <>
         <AppBar title="项目" subtitle="已移除" onBack={goBack} />
         <div className="m-scroll">
-          <div className="m-list__state">
+          <div className="m-list__state" role="alert">
             <p className="m-list__state-title">这个项目不存在或已被移除</p>
             <p>它可能已经在电脑上删除了，或者这台手机连接的是另一台电脑。</p>
             <button
@@ -169,7 +169,13 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
     <>
       <AppBar
         title={title}
-        subtitle={`${rows.length} 个对话`}
+        subtitle={
+          loading && rows.length === 0
+            ? '加载中…'
+            : error && rows.length === 0
+              ? '加载失败'
+              : `${rows.length} 个对话`
+        }
         onBack={goBack}
         actions={
           <button

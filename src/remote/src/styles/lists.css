@@ -192,7 +192,7 @@
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  min-height: 32px;
+  min-height: var(--m-tap);
   padding: 0 10px;
   border: 1px solid var(--m-line);
   border-radius: var(--m-r-full);
@@ -620,9 +620,12 @@
    part. A tap on the dialog itself is a tap outside the panel, which closes. */
 .m-drawer {
   position: fixed;
-  inset: 0;
+  top: var(--m-viewport-top, 0px);
+  right: 0;
+  bottom: auto;
+  left: 0;
   width: 100%;
-  height: 100%;
+  height: var(--m-viewport-h, 100dvh);
   max-width: none;
   max-height: none;
   margin: 0;
@@ -842,7 +845,12 @@
 }
 
 /* The project page's first-message box is the conversation composer, so the
-   `m-newchat` wrapper only owns the gap above the list it opens. */
+   `m-newchat` wrapper only owns the gap above the list it opens. Both Home and
+   Project sit inside scroll containers that already pad the home indicator. */
+.m-home__compose .m-composer,
+.m-newchat .m-composer {
+  padding-bottom: var(--m-sp-2);
+}
 
 /* -------------------------------------------------- loading / empty / error -- */
 

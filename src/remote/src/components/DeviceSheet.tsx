@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type * as React from 'react'
 import { RefreshCw, ShieldAlert, Smartphone } from 'lucide-react'
 import { Sheet } from './Sheet'
-import { CONNECTION_LABEL, networkLabel } from '../lib/connection-info'
+import { CONNECTION_LABEL, connectionTone, networkLabel } from '../lib/connection-info'
 import { formatRowTime } from '../lib/format'
 import { deviceName } from '../lib/mobile'
 import { useAppStore } from '../lib/store'
@@ -25,10 +25,12 @@ export function DeviceSheet(): React.JSX.Element {
   const showToast = useAppStore((state) => state.showToast)
   const unpair = useAppStore((state) => state.unpair)
   const [confirming, setConfirming] = useState(false)
+  const [reconnectNote, setReconnectNote] = useState('')
 
   if (sheet !== 'device') return <></>
 
   const online = connection === 'online'
+  const tone = connectionTone(connection)
   const paired = serverInfo ? serverInfo.pairedDevices : 0
   const others = paired - 1
   const host = typeof window !== 'undefined' ? window.location.host : ''
@@ -36,7 +38,7 @@ export function DeviceSheet(): React.JSX.Element {
   return (
     <Sheet kind="device" title="设备与连接" onClose={() => openSheet(null)}>
       <div className="m-sheet__stat">
-        <span className={online ? 'm-dot m-dot--live' : 'm-dot'} aria-hidden="true" />
+        <span className={online ? 'm-dot m-dot--live' : `m-dot m-dot--${tone}`} aria-hidden="true" />
         <span className="m-sheet__stat-body">
           <span className="m-sheet__stat-title">{CONNECTION_LABEL[connection]}</span>
           <span className="m-sheet__stat-sub">
@@ -77,6 +79,7 @@ export function DeviceSheet(): React.JSX.Element {
           type="button"
           className="m-sheet__action"
           onClick={() => {
+            setReconnectNote('正在重新连接…')
             void refreshHome()
             showToast('正在重新连接…')
           }}
@@ -117,6 +120,12 @@ export function DeviceSheet(): React.JSX.Element {
             </button>
           </div>
         </div>
+      ) : null}
+
+      {reconnectNote ? (
+        <p className="m-sheet__note" role="status">
+          {reconnectNote}
+        </p>
       ) : null}
 
       <p className="m-sheet__warn">

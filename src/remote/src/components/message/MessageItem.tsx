@@ -7,7 +7,7 @@
  * behind a caret, paged by lines rather than mounted whole. Nothing here
  * invents state: `proposed` means "not run", and a finished tool stays finished.
  */
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
@@ -46,17 +46,28 @@ type MessageImage = { data: string; mimeType: string }
  */
 export function MessageImages({ images, align }: { images: readonly MessageImage[]; align?: 'start' }) {
   const [preview, setPreview] = useState<MessageImage | null>(null)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const openerRef = useRef<HTMLButtonElement | null>(null)
+
   useEffect(() => {
-    if (!preview) return
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setPreview(null)
+    const dialog = dialogRef.current
+    if (!preview) {
+      const opener = openerRef.current
+      if (opener) {
+        openerRef.current = null
+        if (opener.isConnected) opener.focus({ preventScroll: true })
       }
+      return
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    if (!dialog) return
+    if (!dialog.open) dialog.showModal()
+    closeRef.current?.focus({ preventScroll: true })
+    return () => {
+      if (dialog.open) dialog.close()
+    }
   }, [preview])
+
   if (images.length === 0) return null
   return (
     <>
@@ -67,7 +78,10 @@ export function MessageImages({ images, align }: { images: readonly MessageImage
             type="button"
             className="m-msg__image-button"
             aria-label="查看图片"
-            onClick={() => setPreview(image)}
+            onClick={(event) => {
+              openerRef.current = event.currentTarget
+              setPreview(image)
+            }}
           >
             <img src={`data:${image.mimeType};base64,${image.data}`} alt="图片" loading="lazy" />
           </button>
@@ -75,15 +89,21 @@ export function MessageImages({ images, align }: { images: readonly MessageImage
       </div>
       {preview
         ? createPortal(
-            <div
+            <dialog
+              ref={dialogRef}
               className="m-lightbox"
-              role="dialog"
-              aria-modal="true"
               aria-label="图片预览"
-              onClick={() => setPreview(null)}
+              onCancel={(event) => {
+                event.preventDefault()
+                setPreview(null)
+              }}
+              onClick={(event) => {
+                if (event.target === dialogRef.current) setPreview(null)
+              }}
             >
               <img src={`data:${preview.mimeType};base64,${preview.data}`} alt="图片预览" />
               <button
+                ref={closeRef}
                 type="button"
                 className="m-lightbox__close"
                 aria-label="关闭图片"
@@ -91,7 +111,7 @@ export function MessageImages({ images, align }: { images: readonly MessageImage
               >
                 <X size={20} aria-hidden="true" />
               </button>
-            </div>,
+            </dialog>,
             document.body
           )
         : null}
@@ -124,14 +144,21 @@ function CopyAnswer({ item }: { item: AssistantItem }) {
   return (
     <button
       type="button"
-      className="m-msg__copy"
+      className={state === 'failed' ? 'm-msg__copy m-msg__copy--failed' : 'm-msg__copy'}
       data-copy-answer
-      aria-label={state === 'done' ? '已复制回答' : '复制回答'}
+      data-copy-state={state}
+      aria-label={state === 'done' ? '已复制回答' : state === 'failed' ? '复制失败' : '复制回答'}
       onClick={() => {
         void copyText(text).then((ok) => setState(ok ? 'done' : 'failed'))
       }}
     >
-      {state === 'done' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+      {state === 'done' ? (
+        <Check size={13} aria-hidden="true" />
+      ) : state === 'failed' ? (
+        <CircleAlert size={13} aria-hidden="true" />
+      ) : (
+        <Copy size={13} aria-hidden="true" />
+      )}
     </button>
   )
 }
@@ -141,16 +168,16 @@ const TOOL_PAGE_LINES = 40
 function ToolGlyph({ name }: { name: string }) {
   const key = name.toLowerCase()
   const size = 15
-  if (key === 'read') return <FileText size={size} />
-  if (key === 'write' || key === 'edit') return <Pencil size={size} />
-  if (key === 'bash' || key === 'powershell' || key.startsWith('terminal')) return <Terminal size={size} />
-  if (key === 'ls') return <FolderOpen size={size} />
-  if (key === 'grep' || key === 'find') return <Search size={size} />
-  if (key === 'subagent' || key.startsWith('swarm')) return <Bot size={size} />
-  if (key === 'generate_image') return <ImageIcon size={size} />
-  if (key === 'desktop_todo') return <ListChecks size={size} />
-  if (key.startsWith('mcp') || key.includes('__')) return <Plug size={size} />
-  return <ChevronRight size={size} />
+  if (key === 'read') return <FileText size={size} aria-hidden="true" />
+  if (key === 'write' || key === 'edit') return <Pencil size={size} aria-hidden="true" />
+  if (key === 'bash' || key === 'powershell' || key.startsWith('terminal')) return <Terminal size={size} aria-hidden="true" />
+  if (key === 'ls') return <FolderOpen size={size} aria-hidden="true" />
+  if (key === 'grep' || key === 'find') return <Search size={size} aria-hidden="true" />
+  if (key === 'subagent' || key.startsWith('swarm')) return <Bot size={size} aria-hidden="true" />
+  if (key === 'generate_image') return <ImageIcon size={size} aria-hidden="true" />
+  if (key === 'desktop_todo') return <ListChecks size={size} aria-hidden="true" />
+  if (key.startsWith('mcp') || key.includes('__')) return <Plug size={size} aria-hidden="true" />
+  return <ChevronRight size={size} aria-hidden="true" />
 }
 
 /** The line under a verb that says what the call acted on. */
@@ -322,7 +349,15 @@ export const MessageItem = memo(function MessageItem({
   if (item.kind === 'bash') return <BashRow item={item} />
   if (item.kind === 'notice') {
     const glyph =
-      item.level === 'error' ? <CircleAlert size={14} /> : item.level === 'warn' ? <AlertTriangle size={14} /> : item.level === 'success' ? <Check size={14} /> : <Info size={14} />
+      item.level === 'error' ? (
+        <CircleAlert size={14} aria-hidden="true" />
+      ) : item.level === 'warn' ? (
+        <AlertTriangle size={14} aria-hidden="true" />
+      ) : item.level === 'success' ? (
+        <Check size={14} aria-hidden="true" />
+      ) : (
+        <Info size={14} aria-hidden="true" />
+      )
     return (
       <div className={`m-notice m-notice--${item.level}`} data-notice>
         {glyph}

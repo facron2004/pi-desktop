@@ -18,12 +18,15 @@ interface SheetProps {
  */
 export function Sheet({ kind, title, description, locked, onClose, children }: SheetProps) {
   const ref = useRef<HTMLDialogElement>(null)
+  const unmountingRef = useRef(false)
 
   useEffect(() => {
+    unmountingRef.current = false
     const dialog = ref.current
     if (!dialog) return
     if (!dialog.open) dialog.showModal()
     return () => {
+      unmountingRef.current = true
       if (dialog.open) dialog.close()
     }
   }, [])
@@ -35,7 +38,9 @@ export function Sheet({ kind, title, description, locked, onClose, children }: S
       data-sheet={kind}
       data-dialog
       aria-label={title}
-      onClose={onClose}
+      onClose={() => {
+        if (!unmountingRef.current && !locked) onClose()
+      }}
       // Escape closes a native <dialog> itself; while a save is running that
       // would unmount nothing (the store still says the sheet is open) and
       // leave the menu unopenable until navigation.
@@ -45,7 +50,7 @@ export function Sheet({ kind, title, description, locked, onClose, children }: S
       onClick={(event) => {
         // The backdrop is the dialog element itself; a tap outside the card
         // dismisses, a tap inside must not.
-        if (event.target === ref.current) onClose()
+        if (event.target === ref.current && !locked) onClose()
       }}
     >
       <div className="m-sheet__card">
@@ -54,8 +59,16 @@ export function Sheet({ kind, title, description, locked, onClose, children }: S
             <h2>{title}</h2>
             {description ? <p>{description}</p> : null}
           </div>
-          <button type="button" className="m-bar__icon" onClick={onClose} aria-label="关闭">
-            <X size={18} />
+          <button
+            type="button"
+            className="m-bar__icon"
+            disabled={locked}
+            onClick={() => {
+              if (!locked) onClose()
+            }}
+            aria-label="关闭"
+          >
+            <X size={18} aria-hidden="true" />
           </button>
         </header>
         <div className="m-sheet__body">{children}</div>

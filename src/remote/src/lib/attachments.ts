@@ -71,6 +71,10 @@ export function clearAttachments(key: string): void {
   store.delete(key)
 }
 
+export function clearAllAttachments(): void {
+  store.clear()
+}
+
 export interface PreparedAttachments {
   images: DraftImage[]
   /** Pictures the picker offered but the cap or the encoder refused. */

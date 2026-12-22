@@ -21,6 +21,8 @@ export function useAppViewportHeight(): void {
     const apply = (): void => {
       const height = Math.round(viewport.height)
       if (height > 0) root.style.setProperty('--m-viewport-h', `${height}px`)
+      const top = Math.max(0, Math.round(viewport.offsetTop))
+      root.style.setProperty('--m-viewport-top', `${top}px`)
     }
     apply()
     viewport.addEventListener('resize', apply)
@@ -32,6 +34,7 @@ export function useAppViewportHeight(): void {
       viewport.removeEventListener('resize', apply)
       viewport.removeEventListener('scroll', apply)
       root.style.removeProperty('--m-viewport-h')
+      root.style.removeProperty('--m-viewport-top')
     }
   }, [])
 }

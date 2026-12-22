@@ -93,9 +93,23 @@ export function RemoteApp() {
   }, [])
 
   const reconnecting = token !== '' && (connection === 'offline' || connection === 'reconnecting')
+  const bannerAnnouncement = reconnecting
+    ? connection === 'offline'
+      ? '离线 · 下面显示的是上次读取的内容'
+      : '连接已断开，正在重连…'
+    : ''
 
   return (
-    <div className="m-shell" data-app="remote" data-view={route.view} data-connection={connection}>
+    <div
+      className="m-shell"
+      data-app="remote"
+      data-view={route.view}
+      data-connection={connection}
+      data-banner-open={reconnecting ? 'true' : undefined}
+    >
+      <div className="m-sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {bannerAnnouncement}
+      </div>
       {!token ? <PairView /> : null}
       {token ? (
         <>

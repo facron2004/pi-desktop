@@ -77,15 +77,21 @@ function PictureTile({ file }: { file: Deliverable }) {
         type="button"
         className="turn-artifacts__preview"
         data-kind="picture"
-        draggable={Boolean(src)}
+        draggable={Boolean(src && !failed)}
         onDragStart={(event) => startPictureDrag(event.dataTransfer, target)}
-        data-state={src ? 'ready' : failed ? 'failed' : 'loading'}
+        data-state={src && !failed ? 'ready' : failed ? 'failed' : 'loading'}
         title={failed ? `${file.path} · ${t('This image could not be loaded.')}` : file.path}
         onClick={() => openProducedFile(file.name, target)}
       >
         <span className="turn-artifacts__frame">
-          {src ? (
-            <img className="turn-artifacts__image" src={src} alt="" draggable={false} />
+          {src && !failed ? (
+            <img
+              className="turn-artifacts__image"
+              src={src}
+              alt=""
+              draggable={false}
+              onError={() => setFailed(true)}
+            />
           ) : failed ? (
             <>
               <ImageOff size={16} aria-hidden="true" />

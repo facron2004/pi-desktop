@@ -1,5 +1,6 @@
 import { Folder, MessageSquarePlus } from 'lucide-react'
 import { Sheet } from './Sheet'
+import { composeTarget } from '../lib/drawer'
 import { HOME_ROUTE } from '../lib/route'
 import { useAppStore } from '../lib/store'
 
@@ -33,7 +34,7 @@ export function NewChatSheet(): React.JSX.Element {
       {workspaces.length > 0 ? (
         <div className="m-sheet__menu">
           {workspaces.map((workspace) => {
-            const selected = workspace.id === composeWorkspaceId
+            const selected = workspace.id === composeTarget(workspaces, composeWorkspaceId)?.id
             return (
               <button
                 key={workspace.id}

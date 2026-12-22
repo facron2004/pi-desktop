@@ -97,8 +97,8 @@
     --m-text-faint: #6c6d72;
 
     /* Darker than the brand coral so accent text and links clear 4.5:1 on
-       the light canvas. */
-    --m-accent: #c24520;
+       the light canvas and on `--m-accent-soft` (4.84:1 on #fbe9e3). */
+    --m-accent: #b53f1c;
     --m-accent-ink: #ffffff;
     --m-accent-soft: #fbe9e3;
     --m-primary: #1b1c1e;
@@ -108,6 +108,11 @@
     --m-bubble-ink: #191a1c;
     --m-code: #f6f6f3;
 
+    /* Status colours calibrated for >= 4.5:1 on white, #fbfbf9 and soft fills. */
+    --m-ok: #146c43;
+    --m-warn: #8a5300;
+    --m-danger: #b42318;
+    --m-danger-ink: #ffffff;
     --m-danger-soft: rgba(190, 40, 40, 0.08);
     --m-shadow-sheet: 0 -18px 50px rgba(24, 24, 24, 0.18);
     --m-shadow-float: 0 12px 32px rgba(24, 24, 24, 0.14);

@@ -87,6 +87,60 @@ function withDeadline(signal: AbortSignal | undefined, ms: number): {
   }
 }
 
+const SERVER_ERROR_MESSAGES: Record<string, string> = {
+  'This phone is not paired with Pi Desktop.': '这台手机尚未与 Pi Desktop 配对。',
+  'This phone is no longer paired with Pi Desktop.': '配对已失效，请重新连接。',
+  'Images must be a list.': '图片参数格式无效。',
+  'Each image must be an object.': '图片数据格式无效。',
+  'Only PNG, JPEG, WebP and GIF images can be attached.': '仅支持 PNG、JPEG、WebP 和 GIF 图片。',
+  'That image is not valid image data.': '图片数据无效，无法附加。',
+  'That image is too large.': '这张图片太大了。',
+  'Those images are too large for one message.': '附加的图片总大小超出单条消息限制。',
+  'Remote access is turned off.': '电脑上的远程访问已关闭。',
+  'Local network access only.': '仅允许同一局域网访问。',
+  'Invalid host header.': '请求地址无效。',
+  'This address is not served by Pi Desktop.': '当前地址不受 Pi Desktop 服务支持。',
+  'Invalid workspace id.': '项目标识无效。',
+  'Conversation not found in this project.': '该项目中未找到这个对话。',
+  'Remote endpoint not found.': '服务端不支持这个接口。',
+  'The mobile interface is not built yet.': '手机端界面尚未构建完成。',
+  'A same-origin request is required.': '请求来源不受允许。',
+  'This project is no longer registered.': '该项目已从电脑上移除。',
+  'Too many pairing attempts. Try again in a minute.': '配对尝试过于频繁，请 1 分钟后再试。',
+  'This pairing code has expired or was already used.': '配对码已过期或已被使用，请在电脑上重新生成。',
+  'Remove a paired phone before adding another.': '已配对设备数已达上限，请先在电脑上移除一台设备。',
+  'Remote access settings could not be saved.': '电脑端无法保存远程访问设置。',
+  'Request body is too large.': '发送的内容过大。',
+  'Invalid JSON request.': '请求格式无效。',
+  'Project not found.': '找不到这个项目。',
+  'Conversation id is required.': '缺少对话标识。',
+  'Pi could not start for this conversation.': '无法为这个对话启动 Pi。',
+  'Enter a name for this conversation.': '请输入对话名称。',
+  'That name is too long.': '对话名称过长。',
+  'Pi could not rename this conversation.': '无法重命名这个对话。',
+  'A dialog id is required.': '缺少问题标识。',
+  'A dialog response object is required.': '回答数据格式无效。',
+  'The dialog value must be a string.': '回答内容必须是文本。',
+  'The dialog is no longer open.': '这个问题已经结束了。',
+  'Too many live conversation connections.': '同时打开的实时连接过多，请稍后再试。',
+  'Remote access is not listening on a local port.': '远程访问尚未在本地端口监听。',
+  'The public tunnel stopped. Turn it off and on to start a new one.': '公共隧道已停止，请在电脑上重新开启。',
+  'The public tunnel exited before it was ready.': '公共隧道在就绪前意外退出。',
+  'The public tunnel did not report an address in time.': '公共隧道未能及时返回访问地址。'
+}
+
+export function localizeServerError(raw: string | undefined, status: number): string {
+  const text = raw?.trim()
+  if (!text) return `请求失败（${status}）`
+  const exact = SERVER_ERROR_MESSAGES[text]
+  if (exact) return exact
+  const imageLimit = /^Attach at most (\d+) images\.$/.exec(text)
+  if (imageLimit) return `最多只能附加 ${imageLimit[1]} 张图片。`
+  const messageLimit = /^Enter a message up to ([\d,]+) characters\.$/.exec(text)
+  if (messageLimit) return `请输入不超过 ${messageLimit[1]} 个字符的消息。`
+  return text
+}
+
 async function request<T>(path: string, token: string | undefined, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -105,7 +159,7 @@ async function request<T>(path: string, token: string | undefined, init: Request
   }
   const value = (await response.json().catch(() => ({}))) as T & { error?: string }
   if (!response.ok) {
-    throw new ApiError(value.error || `请求失败（${response.status}）`, response.status)
+    throw new ApiError(localizeServerError(value.error, response.status), response.status)
   }
   return value
 }
@@ -178,7 +232,7 @@ export const api = {
     if (response.status === 304) return { notModified: true, etag: etag ?? '' }
     const value = (await response.json().catch(() => ({}))) as RemoteActivity & { error?: string }
     if (!response.ok) {
-      throw new ApiError(value.error || `请求失败（${response.status}）`, response.status)
+      throw new ApiError(localizeServerError(value.error, response.status), response.status)
     }
     return { notModified: false, value, etag: response.headers.get('ETag') ?? '' }
   },

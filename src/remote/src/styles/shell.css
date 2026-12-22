@@ -21,6 +21,7 @@
      hide behind the keyboard; the hook in `lib/viewport.ts` writes the real
      height here. The `dvh` value is the first paint, before the hook runs. */
   height: var(--m-viewport-h, 100dvh);
+  top: var(--m-viewport-top, 0px);
   margin: 0 auto;
   overflow: hidden;
   background: var(--m-bg);
@@ -178,12 +179,17 @@
 
 .m-toast {
   position: fixed;
+  inset: auto;
+  top: calc(var(--m-viewport-top, 0px) + env(safe-area-inset-top) + 62px);
   left: 50%;
-  bottom: calc(env(safe-area-inset-bottom) + 92px);
   transform: translateX(-50%);
   z-index: 40;
+  width: fit-content;
+  height: fit-content;
   max-width: min(90vw, 460px);
+  margin: 0;
   padding: 9px var(--m-sp-4);
+  border: 0;
   border-radius: var(--m-r-full);
   background: var(--m-primary);
   color: var(--m-primary-ink);
@@ -195,8 +201,17 @@
   animation: m-toast-in 160ms ease-out;
 }
 
+.m-shell[data-banner-open='true'] .m-toast {
+  top: calc(var(--m-viewport-top, 0px) + env(safe-area-inset-top) + 114px);
+}
+
+.m-toast--error {
+  background: var(--m-danger);
+  color: var(--m-danger-ink);
+}
+
 @keyframes m-toast-in {
-  from { opacity: 0; transform: translate(-50%, 8px); }
+  from { opacity: 0; transform: translate(-50%, -8px); }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 
@@ -221,7 +236,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  max-height: 86dvh;
+  max-height: calc(var(--m-viewport-h, 100dvh) * 0.86);
   border-radius: 24px 24px 0 0;
   border-top: 1px solid var(--m-line-strong);
   background: var(--m-bg-elev);
@@ -333,7 +348,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: calc(var(--m-sp-6) + env(safe-area-inset-top)) var(--m-sp-5)
+  padding: var(--m-sp-6) var(--m-sp-5)
     calc(var(--m-sp-5) + env(safe-area-inset-bottom));
 }
 
@@ -466,8 +481,9 @@
   align-content: center;
   justify-items: center;
   gap: 12px;
-  min-height: 100dvh;
-  padding: 24px;
+  min-height: var(--m-viewport-h, 100dvh);
+  padding: calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right))
+    calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
   background: var(--m-bg);
   color: var(--m-text);
   text-align: center;

@@ -24,7 +24,7 @@ export function AppBar({ title, subtitle, onBack, actions, compact }: AppBarProp
       <div className="m-bar__side">
         {onBack ? (
           <button type="button" className="m-bar__icon" onClick={onBack} aria-label="返回">
-            <ChevronLeft size={22} />
+            <ChevronLeft size={22} aria-hidden="true" />
           </button>
         ) : null}
       </div>

@@ -35,6 +35,7 @@ export function ConversationDrawer({
 }: ConversationDrawerProps): React.JSX.Element {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  const unmountingRef = useRef(false)
   const workspaces = useAppStore((state) => state.workspaces)
   const sessions = useAppStore((state) => state.sessions)
   const workspacesLoading = useAppStore((state) => state.workspacesLoading)
@@ -49,6 +50,7 @@ export function ConversationDrawer({
   const seeded = useRef(false)
 
   useEffect(() => {
+    unmountingRef.current = false
     const dialog = dialogRef.current
     if (!dialog) return
     if (!dialog.open) dialog.showModal()
@@ -56,6 +58,7 @@ export function ConversationDrawer({
     // for the reader, and a phone should not raise its keyboard for a browse.
     panelRef.current?.focus()
     return () => {
+      unmountingRef.current = true
       if (dialog.open) dialog.close()
     }
   }, [])
@@ -111,6 +114,9 @@ export function ConversationDrawer({
       className="m-drawer"
       data-drawer
       aria-label="对话列表"
+      onClose={() => {
+        if (!unmountingRef.current) onClose()
+      }}
       onCancel={(event) => {
         event.preventDefault()
         onClose()

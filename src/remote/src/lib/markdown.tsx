@@ -7,7 +7,7 @@
  * and a link has to leave the app. So this is a small renderer rather than a
  * shared component, and it is the one place the phone turns text into blocks.
  */
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { isValidElement, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
@@ -32,27 +32,45 @@ interface CodeBlockProps {
 }
 
 export function CodeBlock({ code, language }: CodeBlockProps) {
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'done' | 'failed'>('idle')
   const [expanded, setExpanded] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lines = code.split('\n')
   const overflows = lines.length > CODE_PAGE_LINES
   const shown = overflows && !expanded ? lines.slice(0, CODE_PAGE_LINES).join('\n') : code
 
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+    }
+  }, [])
+
   const copy = useCallback(() => {
     void copyText(code).then((ok) => {
-      if (!ok) return
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1_600)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      setCopyState(ok ? 'done' : 'failed')
+      copyTimer.current = setTimeout(() => {
+        copyTimer.current = undefined
+        setCopyState('idle')
+      }, 1_600)
     })
   }, [code])
+
+  const copyLabel = copyState === 'done' ? '已复制' : copyState === 'failed' ? '复制失败' : '复制'
 
   return (
     <div className="m-code" data-code-block data-language={language || 'text'}>
       <div className="m-code__head">
         <span className="m-code__lang">{language || 'code'}</span>
-        <button type="button" className="m-code__copy" onClick={copy} aria-label="复制代码">
-          {copied ? <Check size={13} /> : <Copy size={13} />}
-          <span>{copied ? '已复制' : '复制'}</span>
+        <button
+          type="button"
+          className="m-code__copy"
+          data-failed={copyState === 'failed' ? 'true' : undefined}
+          onClick={copy}
+          aria-label={copyState === 'idle' ? '复制代码' : copyLabel}
+        >
+          {copyState === 'done' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+          <span>{copyLabel}</span>
         </button>
       </div>
       <pre className="m-code__body">
@@ -91,17 +109,17 @@ export const PHONE_COMPONENTS: Components = {
     )
   },
   pre({ children }) {
-    // The `code` renderer below owns the block surface; a <pre> wrapper
-    // would add a second scroll box around the same text.
+    // Every fenced or indented code block enters through `pre` — including
+    // single-line language-less fences whose trailing `\n` is stripped here.
+    if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+      const code = String(children.props.children ?? '').replace(/\n$/, '')
+      const language = /language-([\w+#.-]+)/.exec(children.props.className ?? '')?.[1] ?? ''
+      return <CodeBlock code={code} language={language} />
+    }
     return <>{children}</>
   },
   code({ className, children }) {
-    const text = String(children ?? '').replace(/\n$/, '')
-    const language = /language-([\w+#.-]+)/.exec(className ?? '')?.[1] ?? ''
-    if (language || text.includes('\n')) {
-      return <CodeBlock code={text} language={language} />
-    }
-    return <code className="m-md__code">{children}</code>
+    return <code className={className ? `m-md__code ${className}` : 'm-md__code'}>{children}</code>
   },
   img({ src, alt }) {
     // `safeRemoteValue` replaces images with a text marker, so a live
@@ -181,7 +199,7 @@ function LiveCode({ code, language, hiddenLines }: { code: string; language?: st
       <pre className="m-code__body">
         <code>{shown}</code>
       </pre>
-      {hidden > 0 ? <div className="m-code__more">前面还有 {hidden} 行</div> : null}
+      {hidden > 0 ? <div className="m-code__hint">前面还有 {hidden} 行</div> : null}
     </div>
   )
 }

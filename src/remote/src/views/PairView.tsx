@@ -32,7 +32,10 @@ export function PairView() {
       </div>
 
       <h1>{pairing ? '正在连接…' : pairError ? '连接失败' : '连接到工作电脑'}</h1>
-      <p className="m-pair__lead">
+      <p
+        className="m-pair__lead"
+        role={pairing ? 'status' : pairError ? 'alert' : undefined}
+      >
         {pairing
           ? '正在验证一次性配对码'
           : pairError
@@ -51,7 +54,7 @@ export function PairView() {
 
       {secret && (pairError || !pairing) ? (
         <button type="button" className="m-button m-button--primary" onClick={() => void connectPairing(secret)}>
-          <RefreshCw size={16} />
+          <RefreshCw size={16} aria-hidden="true" />
           {pairError ? '重新连接' : '连接'}
         </button>
       ) : null}
@@ -74,7 +77,7 @@ export function PairView() {
       ) : null}
 
       <div className="m-pair__note">
-        <ShieldAlert size={14} />
+        <ShieldAlert size={14} aria-hidden="true" />
         <span>
           局域网 HTTP 不加密，请只在可信网络使用；公网访问请走 HTTPS 隧道。这台设备会被记为「{deviceName()}」。
         </span>

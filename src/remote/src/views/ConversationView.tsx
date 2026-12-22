@@ -96,9 +96,9 @@ export function ConversationView({ workspaceId, sessionId, conversationEpoch }: 
                 onClick={() => void stopRun(workspaceId, sessionId)}
               >
                 {stopping ? (
-                  <span className="m-spinner" />
+                  <span className="m-spinner" aria-hidden="true" />
                 ) : (
-                  <Square size={13} fill="currentColor" strokeWidth={0} />
+                  <Square size={13} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                 )}
               </button>
             ) : null}
@@ -109,7 +109,7 @@ export function ConversationView({ workspaceId, sessionId, conversationEpoch }: 
               aria-label="对话操作"
               onClick={() => openSheet('session-actions')}
             >
-              <MoreHorizontal size={20} />
+              <MoreHorizontal size={20} aria-hidden="true" />
             </button>
           </>
         }
@@ -293,7 +293,7 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
 
       {!atBottom ? (
         <button type="button" className="m-conv__jump" onClick={jumpToBottom} aria-label="回到最新">
-          <ArrowDown size={15} />
+          <ArrowDown size={15} aria-hidden="true" />
           回到最新
         </button>
       ) : null}

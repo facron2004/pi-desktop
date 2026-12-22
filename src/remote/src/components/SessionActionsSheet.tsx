@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type * as React from 'react'
 import { ClipboardCopy, MessageSquarePlus, Pencil, RotateCw, Square } from 'lucide-react'
 import type { ThreadItem } from '@renderer/lib/thread'
@@ -80,6 +80,8 @@ export function SessionActionsSheet(): React.JSX.Element {
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
+  const [sheetError, setSheetError] = useState('')
+  const renameButtonRef = useRef<HTMLButtonElement>(null)
 
   if (sheet !== 'session-actions' || route.view !== 'conversation') return <></>
 
@@ -88,27 +90,41 @@ export function SessionActionsSheet(): React.JSX.Element {
   const canSave = name.trim().length > 0 && !saving
 
   const startRename = (): void => {
+    setSheetError('')
     setName(session ? sessionTitle(session) : '')
     setRenaming(true)
   }
 
+  const cancelRename = (): void => {
+    setSheetError('')
+    setRenaming(false)
+    requestAnimationFrame(() => renameButtonRef.current?.focus({ preventScroll: true }))
+  }
+
   const save = async (): Promise<void> => {
     if (!canSave) return
+    setSheetError('')
     setSaving(true)
     const ok = await renameSession(workspaceId, sessionId, name.trim())
     setSaving(false)
     if (ok) openSheet(null)
+    else setSheetError(useAppStore.getState().toast || '无法重命名。')
   }
 
   const copy = async (): Promise<void> => {
+    setSheetError('')
     const text = transcriptMarkdown(conversation?.items ?? [])
     if (!text) {
-      showToast('这段对话还没有文字')
+      setSheetError('这段对话还没有文字')
       return
     }
     const ok = await copyText(text)
-    showToast(ok ? '已复制' : '复制失败')
-    if (ok) openSheet(null)
+    if (ok) {
+      showToast('已复制')
+      openSheet(null)
+    } else {
+      setSheetError('复制失败')
+    }
   }
 
   const reload = (): void => {
@@ -121,8 +137,13 @@ export function SessionActionsSheet(): React.JSX.Element {
   }
 
   const stop = async (): Promise<void> => {
-    await stopRun(workspaceId, sessionId)
-    openSheet(null)
+    setSheetError('')
+    const ok = await stopRun(workspaceId, sessionId)
+    if (ok) openSheet(null)
+    else {
+      const key = conversationKey(workspaceId, sessionId)
+      setSheetError(useAppStore.getState().conversations[key]?.error || '无法停止该对话。')
+    }
   }
 
   return (
@@ -156,8 +177,13 @@ export function SessionActionsSheet(): React.JSX.Element {
             aria-busy={saving || undefined}
             onChange={(event) => setName(event.target.value)}
           />
+          {sheetError ? (
+            <p className="m-conv__error" role="alert">
+              {sheetError}
+            </p>
+          ) : null}
           <div className="m-sheet__confirm-actions">
-            <button type="button" className="m-sheet__action" disabled={saving} onClick={() => setRenaming(false)}>
+            <button type="button" className="m-sheet__action" disabled={saving} onClick={cancelRename}>
               取消
             </button>
             <button
@@ -172,7 +198,12 @@ export function SessionActionsSheet(): React.JSX.Element {
         </form>
       ) : (
         <div className="m-sheet__menu">
-          <button type="button" className="m-sheet__menu-button" onClick={startRename}>
+          {sheetError ? (
+            <p className="m-conv__error" role="alert">
+              {sheetError}
+            </p>
+          ) : null}
+          <button ref={renameButtonRef} type="button" className="m-sheet__menu-button" onClick={startRename}>
             <Pencil size={16} aria-hidden="true" />
             重命名对话
           </button>
