@@ -2586,6 +2586,11 @@ export interface PiDesktopBridge {
      */
     read(file: string): Promise<FileReadResult>
     /**
+     * The size on disk of the file a viewer names, through the same doors as
+     * `read` and without the bytes. `null` when the gate refuses it.
+     */
+    fileSize(file: string): Promise<number | null>
+    /**
      * Open a file the viewer is showing with the app's default file opener
      * (the configured editor, or the OS association for a document or a
      * picture). Answers `''` or the reason it could not be opened; the path

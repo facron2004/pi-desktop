@@ -309,18 +309,22 @@ an artifact only repeated the answer — `artifactsOfTurn` leaves
 deliverables. This is deliberately **not** the rail's deliverables list — that
 one is every file the conversation produced (`deliverablesOfTurn`) — and not
 the change card, which lists what the turn wrote or edited. Each artifact is a
-tile: a picture is drawn inside a bounded preview frame
-(`turn-artifacts__frame`, the whole image fitted with `object-fit: contain`, a
-spinner while it loads and a broken-image mark if it cannot); a document wears
-its file-type mark in the same frame; both carry the name under the frame and
-the full path in the tooltip. A press opens the file in the right panel
-(`openProducedFile`) — a picture in Images with that picture selected, a
-document in the Files viewer where Markdown is rendered — and the frame is a
-glance, not a second viewer.
-`tests/file-change-summary.test.ts` holds the filter, both tiles, the opener
-and the placement; `tests/task-panel.test.ts` holds the projection, the name
-set and the generated-picture exclusion, and `tests/i18n.test.ts` the count's
-translation.
+row (the card's full-width line): a preview frame, the name and
+`FORMAT · size`, then the `ArrowUpRight` that names the door. The frame holds
+the artifact itself — a picture fitted whole with `object-fit: contain`, or the
+top of a document's own rendering (`turn-artifacts__page`: Markdown typeset at
+its own size and scaled into the frame, other text as lines), inert so a link
+inside the preview is never a control inside the row's button; a spinner shows
+while it reads and a broken-image or file-type mark if it cannot. The size is
+`fs:fileSize` — the same workspace/external doors as the Files read, answering
+`stats.size` without the bytes, so a 400 MB PDF costs a stat rather than a
+read. A press opens the file in the right panel (`openProducedFile`) — a
+picture in Images with that picture selected, a document in the Files viewer
+where Markdown is rendered — and the row is a glance, not a second viewer.
+`tests/file-change-summary.test.ts` holds the filter, the rows, the opener and
+the placement; `tests/task-panel.test.ts` holds the projection, the name set
+and the generated-picture exclusion, `tests/fs-read.test.ts` the size door, and
+`tests/i18n.test.ts` the count's translation.
 
 **Undo is a preview of the whole turn, not a per-file checkout.** The turn card
 used to revert each file with `git checkout HEAD --`, which discarded the

@@ -1303,34 +1303,47 @@ button.tool-link__target {
 
 .turn-artifacts__list {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-3);
+  flex-direction: column;
+  gap: 2px;
   margin: 0;
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
   list-style: none;
 }
 
-/* A tile is the picture and its name. The frame is the preview: the whole
-   image fitted inside a bounded box, so a screenshot reads as itself rather
-   than as a crop, and a press opens the same picture in the right panel where
-   it is read at full size. */
-.turn-artifacts__preview {
+/* A row is the artifact: a preview of it, its name and `FORMAT · size`, and
+   the arrow that names the door. The whole row is the button — the frame is a
+   glance at the file, not a control of its own. */
+.turn-artifacts__row {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  width: 148px;
-  min-width: 0;
-  padding: 0;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 56px;
+  padding: var(--sp-2);
+  border-radius: var(--r-sm);
   color: var(--text);
-  font-size: var(--text-small);
   text-align: left;
+  transition: background var(--dur-fast) var(--ease);
 }
 
+.turn-artifacts__row:hover {
+  background: var(--bg-hover);
+}
+
+.turn-artifacts__row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* The frame is the preview box: the picture fitted whole inside it, or the top
+   of a document's own rendering, scaled down. */
 .turn-artifacts__frame {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 148px;
-  height: 100px;
+  flex: 0 0 auto;
+  width: 64px;
+  height: 44px;
   overflow: hidden;
   border: 1px solid var(--border-strong);
   border-radius: var(--r-sm);
@@ -1339,17 +1352,8 @@ button.tool-link__target {
   transition: border-color var(--dur-fast) var(--ease);
 }
 
-.turn-artifacts__preview:hover .turn-artifacts__frame {
+.turn-artifacts__row:hover .turn-artifacts__frame {
   border-color: var(--text-tertiary);
-}
-
-.turn-artifacts__preview[data-kind='document'] .turn-artifacts__frame {
-  color: var(--text-secondary);
-}
-
-.turn-artifacts__preview:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
 }
 
 .turn-artifacts__image {
@@ -1359,12 +1363,73 @@ button.tool-link__target {
   object-fit: contain;
 }
 
-.turn-artifacts__name {
-  max-width: 100%;
+/* A document preview is a tiny page: the content laid out at its own size and
+   scaled into the frame, inert so a link inside it is never a control inside
+   the row's button. Markdown keeps its typesetting; other text is lines. */
+.turn-artifacts__page {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 128px;
   overflow: hidden;
-  color: var(--text-pure);
+  transform: scale(0.5);
+  transform-origin: top left;
+  pointer-events: none;
+  color: var(--text-secondary);
+}
+
+.turn-artifacts__page[data-render='markdown'] {
+  width: 256px;
+  margin: 0;
+  padding: var(--sp-2);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  transform: scale(0.25);
+}
+
+.turn-artifacts__page pre {
+  margin: 0;
+  padding: var(--sp-1);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.turn-artifacts__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.turn-artifacts__name,
+.turn-artifacts__meta {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.turn-artifacts__name {
+  color: var(--text-pure);
+  font-size: var(--text-small);
+}
+
+.turn-artifacts__meta {
+  color: var(--text-faint);
+  font-size: var(--text-assist);
+}
+
+.turn-artifacts__arrow {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.turn-artifacts__row:hover .turn-artifacts__arrow {
+  color: var(--text-secondary);
 }
 
 /* ------------------------------------------------------------------ *

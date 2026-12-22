@@ -384,11 +384,9 @@ test('ToolCard handles settled standalone pictures, TurnArtifacts removes paddin
 
   const artifactsTsx = read('src/renderer/src/components/conversation/TurnArtifacts.tsx')
   const convCss = read('src/renderer/src/styles/conversation-stream.css')
-  assert.match(extractBlock(convCss, '.turn-artifacts__preview {'), /padding:\s*0;/)
-  assert.match(
-    artifactsTsx,
-    /title=\{failed \? `\$\{file\.path\} · \$\{t\('This image could not be loaded\.'\)\}` : file\.path\}/
-  )
+  // The artifact row is the card's full-width line, not a tile with its own box.
+  assert.match(extractBlock(convCss, '.turn-artifacts__row {'), /width:\s*100%;/)
+  assert.match(artifactsTsx, /title=\{file\.path\}/)
   assert.match(artifactsTsx, /<span className="sr-only">\{t\('This image could not be loaded\.'\)\}<\/span>/)
 
   const viewerTsx = read('src/renderer/src/components/ImageViewer.tsx')

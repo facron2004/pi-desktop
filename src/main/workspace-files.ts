@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-interface OpenedFile {
+export interface OpenedFile {
   target: string
   handle: FileHandle
   /** Initial snapshot for a bounded read that rechecks the same handle afterwards. */

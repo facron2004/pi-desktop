@@ -57,23 +57,31 @@ test('a turn shows what it produced above what it changed', () => {
   // Only a document or a picture is an artifact: a source file is already the
   // change card's row, and the rail's deliverables are the wider list.
   assert.match(artifacts, /isArtifactName\(file\.name\)/)
-  // Both kinds are a tile in the same frame; a picture reads its bytes, a
-  // document wears its file-type mark.
+  // A picture paints itself in the frame; a document renders the top of its
+  // own text into the frame (Markdown as typeset, other text as lines).
   assert.match(artifacts, /isImageName\(file\.name\)/)
-  assert.match(artifacts, /<FileIcon name=\{file\.name\} size=\{22\} \/>/)
-  // The tile is the door to the panel; the frame reads the picture itself.
-  assert.match(artifacts, /title=\{file\.path\}/)
   assert.match(artifacts, /readImageDataUrl\(target\)/)
+  assert.match(artifacts, /window\.pi\.fs\s*\n?\s*\.read\(target\)/)
+  assert.match(artifacts, /data-render=\{markdown \? 'markdown' : 'text'\}/)
+  // The row carries name, `FORMAT · size`, and the arrow that is the door; the
+  // size comes from the bridge without reading the bytes.
+  assert.match(artifacts, /fileSize\(target\)/)
+  assert.match(artifacts, /formatBytes\(size\)/)
+  assert.match(artifacts, /ArrowUpRight/)
   assert.match(artifacts, /openProducedFile\(file\.name, target\)/)
+  assert.match(artifacts, /title=\{file\.path\}/)
 
   assert.match(css, /\.turn-artifacts \{/)
-  assert.match(css, /\.turn-artifacts__list \{[\s\S]{0,200}?display: flex;/)
+  assert.match(css, /\.turn-artifacts__list \{[\s\S]{0,200}?flex-direction: column;/)
+  assert.match(css, /\.turn-artifacts__row \{[\s\S]{0,400}?align-items: center;/)
   assert.match(css, /\.turn-artifacts__frame \{[\s\S]{0,400}?place-items: center;/)
   assert.match(css, /\.turn-artifacts__image \{[\s\S]{0,200}?object-fit: contain;/)
-  assert.match(css, /\.turn-artifacts__preview:focus-visible \{/)
+  assert.match(css, /\.turn-artifacts__page \{[\s\S]{0,300}?transform: scale\(0\.5\);/)
+  assert.match(css, /\.turn-artifacts__page\[data-render='markdown'\] \{[\s\S]{0,300}?transform: scale\(0\.25\);/)
+  assert.match(css, /\.turn-artifacts__row:focus-visible \{/)
 })
 
-test('the artifact card tiles produced documents and pictures and leaves other files alone', () => {
+test('the artifact card rows name each document and picture and leave other files alone', () => {
   const html = renderToStaticMarkup(
     createElement(TurnArtifacts, {
       files: [
@@ -86,18 +94,21 @@ test('the artifact card tiles produced documents and pictures and leaves other f
   assert.match(html, /class="turn-artifacts"/)
   assert.match(html, /Artifacts/)
   assert.match(html, /2 artifacts/)
-  // A produced source file is the change card's row, not an artifact tile.
+  // A produced source file is the change card's row, not an artifact row.
   assert.doesNotMatch(html, /timeline\.ts/)
-  // A picture carries the full path as its tooltip and a frame that is loading
-  // until the bytes arrive; a document wears its file-type mark in the frame.
+  // Each row carries the full path as its tooltip, its name, its format and a
+  // frame that is loading until the bytes arrive.
   assert.match(html, /title="output\/shot\.png"/)
   assert.match(html, /shot\.png/)
   assert.match(html, /data-kind="picture"/)
-  assert.match(html, /data-state="loading"/)
   assert.match(html, /title="report\.md"/)
   assert.match(html, /report\.md/)
   assert.match(html, /data-kind="document"/)
-  assert.equal((html.match(/class="turn-artifacts__preview"/g) ?? []).length, 2)
+  assert.match(html, /turn-artifacts__meta">MD</)
+  assert.match(html, /turn-artifacts__meta">PNG</)
+  assert.match(html, /turn-artifacts__arrow/)
+  assert.equal((html.match(/class="turn-artifacts__row"/g) ?? []).length, 2)
+  assert.equal((html.match(/data-state="loading"/g) ?? []).length, 2)
 })
 
 test('a turn with no produced artifact draws no artifact card', () => {

@@ -20,6 +20,7 @@ import {
   readFileForViewer,
   readFileForViewerResult,
   readImageDataUrl,
+  fileSizeForViewer,
   registerIpc,
   resolveWorkspacePath
 } from '../src/main/ipc'
@@ -519,6 +520,32 @@ test('readFileForViewer opens a .mjs file outside every registered project', asy
   } finally {
     rmSync(project, { recursive: true, force: true })
     rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('fileSizeForViewer answers a produced file’s size without reading its bytes', async () => {
+  const temp = realpathSync(os.tmpdir())
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-viewer-size-'))
+  try {
+    const inside = path.join(project, 'report.md')
+    writeFileSync(inside, 'x'.repeat(4096))
+    const context = {
+      settings: {
+        get: () => ({
+          activeWorkspaceId: 'project',
+          workspaces: [{ id: 'project', path: project }]
+        })
+      }
+    } as unknown as IpcContext
+
+    assert.equal(await fileSizeForViewer(context, inside), 4096)
+    // The same doors as the read: a folder and a missing file answer nothing,
+    // and a relative name resolves against the project it belongs to.
+    assert.equal(await fileSizeForViewer(context, project), null)
+    assert.equal(await fileSizeForViewer(context, path.join(project, 'missing.md')), null)
+    assert.equal(await fileSizeForViewer(context, 'report.md'), 4096)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
   }
 })
 

@@ -29,7 +29,7 @@ function tokenHex(block: string, name: string): string {
 test('TurnArtifacts transitions corrupt images to failed with sr-only notice', () => {
   const artifacts = read('src/renderer/src/components/conversation/TurnArtifacts.tsx')
   assert.match(artifacts, /onError=\{\(\) => setFailed\(true\)\}/)
-  assert.match(artifacts, /draggable=\{Boolean\(src && !failed\)\}/)
+  assert.match(artifacts, /draggable=\{picture \|\| undefined\}/)
   assert.match(artifacts, /data-state=\{src && !failed \? 'ready' : failed \? 'failed' : 'loading'\}/)
   assert.match(artifacts, /<span className="sr-only">\{t\('This image could not be loaded\.'\)\}<\/span>/)
 })

@@ -185,7 +185,8 @@ import {
   openWorkspaceFile,
   resolveWorkspaceLocation,
   resolveWorkspacePath,
-  withoutWindowsNamespacePrefix
+  withoutWindowsNamespacePrefix,
+  type OpenedFile
 } from './workspace-files'
 
 export { openExternalFile, openWorkspaceFile, resolveWorkspacePath }
@@ -896,9 +897,59 @@ export async function readFileForViewerResult(
   context: IpcContext,
   file: string
 ): Promise<FileReadResult> {
+  const opened = await openViewerFile(context, file)
+  if ('reason' in opened) return { ok: false, reason: opened.reason }
+  try {
+    const result = await readBoundedHandle(opened.file.handle, MAX_FILE_BYTES, undefined, opened.file.stats)
+    if (!result) return { ok: false, reason: 'unreadable' }
+    return {
+      ok: true,
+      file: {
+        path: opened.file.target,
+        content: result.content,
+        truncated: result.truncated,
+        size: result.size,
+        language: languageForFilePath(opened.file.target) || 'text'
+      }
+    }
+  } finally {
+    await opened.file.handle.close().catch(() => {})
+  }
+}
+
+/**
+ * The size on disk of the file a viewer names, through the same doors as its
+ * read: the workspace gate, another registered project, or the external door
+ * for a file outside every project. `null` when the gate refuses it, the file
+ * is gone, or it is not a regular file.
+ *
+ * The artifact card asks for this without reading the bytes — a 400 MB PDF is
+ * a size, not a preview — and the answer carries no content back.
+ */
+export async function fileSizeForViewer(
+  context: IpcContext,
+  file: string
+): Promise<number | null> {
+  const opened = await openViewerFile(context, file)
+  if ('reason' in opened) return null
+  try {
+    const { stats } = opened.file
+    if (!stats.isFile()) return null
+    const size = Number(stats.size)
+    return Number.isSafeInteger(size) ? size : null
+  } finally {
+    await opened.file.handle.close().catch(() => {})
+  }
+}
+
+/** The file a viewer names, opened through the same gates both answers use. */
+async function openViewerFile(
+  context: IpcContext,
+  file: string
+): Promise<{ file: OpenedFile } | { reason: FileReadFailure }> {
   const root = workspaceRoot(context)
   const named = normalizeViewerPath(file, root)
-  if (!named) return { ok: false, reason: 'blocked' }
+  if (!named) return { reason: 'blocked' }
   let opened = await openWorkspaceFile(root, named)
   // What the workspace door resolved, kept for the failure reading.
   let candidate = path.resolve(root || process.cwd(), named)
@@ -909,7 +960,7 @@ export async function readFileForViewerResult(
     // the viewer can read, and the containment probe below would `realpath`
     // it first — which can stat a share that never answers.
     if (process.platform === 'win32' && isBlockedWindowsExternalPath(absolute)) {
-      return { ok: false, reason: 'blocked' }
+      return { reason: 'blocked' }
     }
     const projectRoots = registeredWorkspaceFolders(context)
     let belongsToProject = projectRoots.some((folder) => isPathWithin(folder, absolute))
@@ -941,31 +992,17 @@ export async function readFileForViewerResult(
       opened = await openExternalFile(absolute, appSecretFiles())
     }
   }
-  if (!opened) return { ok: false, reason: await viewerReadFailure(candidate) }
-  try {
-    // The workspace gate proves containment, not what a file is: a project
-    // that is itself an agent or app-data folder would otherwise hand
-    // `auth.json` (or the app's own `.tmp` copy of a store) to the viewer. The
-    // opened handle's identity and its resolved path decide, whichever door
-    // opened it.
-    if (await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())) {
-      return { ok: false, reason: 'blocked' }
-    }
-    const result = await readBoundedHandle(opened.handle, MAX_FILE_BYTES, undefined, opened.stats)
-    if (!result) return { ok: false, reason: 'unreadable' }
-    return {
-      ok: true,
-      file: {
-        path: opened.target,
-        content: result.content,
-        truncated: result.truncated,
-        size: result.size,
-        language: languageForFilePath(opened.target) || 'text'
-      }
-    }
-  } finally {
+  if (!opened) return { reason: await viewerReadFailure(candidate) }
+  // The workspace gate proves containment, not what a file is: a project
+  // that is itself an agent or app-data folder would otherwise hand
+  // `auth.json` (or the app's own `.tmp` copy of a store) to the viewer. The
+  // opened handle's identity and its resolved path decide, whichever door
+  // opened it.
+  if (await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())) {
     await opened.handle.close().catch(() => {})
+    return { reason: 'blocked' }
   }
+  return { file: opened }
 }
 
 /** The viewer's read as a file-or-nothing answer, for callers that do not need the reason. */
@@ -3344,6 +3381,11 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle('fs:read', (_event, file: string): Promise<FileReadResult> =>
     readFileForViewerResult(context, file)
+  )
+  // A produced file's size for its card: the same doors as the read, without
+  // the bytes.
+  ipcMain.handle('fs:fileSize', (_event, file: string): Promise<number | null> =>
+    fileSizeForViewer(context, file)
   )
 
   /**
