@@ -1014,16 +1014,18 @@ rather than failing the home screen; `tests/remote-app.test.ts` pins both phone
 paths and the fallback.
 
 **An unchanged activity poll costs a `304` and lists no project.** The home screen
-polls `/api/activity` every eight seconds, and one answer lists every project
-(twenty-four at the cap) to count its conversations and find the runs. The answer
-is now kept for ten seconds under a cheap signature — the session index's revision,
+polls `/api/activity` every four seconds while a run exists and every twelve when
+idle, and one answer lists every project (twenty-four at the cap) to count its
+conversations and find the runs. The answer is now kept for twenty seconds (the
+idle cadence must fall inside the window, or every idle poll paid the listing just
+to answer `304`) under a cheap signature — the session index's revision,
 the projects on offer, the runs in flight and the dialogs waiting, none of which
 needs a listing — and a poll that finds the same signature is answered from it: the
 whole body for a client that has not seen it, a bare `304` with the tag for the
 client that has, which is what an idle poll is. A run starting or stopping moves the
 signature at once, so the phone's real question — *is anything moving?* — is never
 delayed; a conversation that merely appeared on disk is reported by the poll after
-the ten seconds expire. `tests/remote-access.test.ts` holds it: the second poll is a
+the twenty seconds expire. `tests/remote-access.test.ts` holds it: the second poll is a
 `304` with an empty body and **no conversation metadata checks at all**.
 
 ## Smaller things, measured once
@@ -1712,7 +1714,7 @@ The canonical-path cache has the same shape and is worse in kind: a miss is
 blocking main-process time — against 15 ms for 4 000 paths, under the bound.
 
 The sidebar lists the library after **every settled turn**, and a paired phone
-polls `/api/activity` every 8 s, which lists every registered workspace. A
+polls `/api/activity` every 4–12 s, which lists every registered workspace. A
 6 000-conversation library therefore paid 13.9 s of parsing plus 8.2 s of
 synchronous path resolution per turn — and no instrument could see it, because
 they all measure 300 conversations.

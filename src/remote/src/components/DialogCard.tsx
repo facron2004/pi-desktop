@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MessageCircleQuestion } from 'lucide-react'
 import { askChoiceOf } from '@shared/ask-choice'
 import type { RemoteDialogRequest } from '@shared/types'
@@ -30,10 +30,30 @@ interface DialogCardProps {
  * offered it, marker included.
  */
 export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
+  const cardRef = useRef<HTMLElement>(null)
   const [text, setText] = useState(dialog.prefill ?? '')
   const [pending, setPending] = useState<string | null>(null)
   const [picked, setPicked] = useState<number | null>(null)
   const [typed, setTyped] = useState('')
+
+  // A question arrives while the reader may be typing; nothing else on the
+  // page says it did. Move the keyboard into the card (it is behind the
+  // composer in DOM order, so Tab would never reach it) and hand it back to
+  // the composer when the card goes away and nothing else took it.
+  useEffect(() => {
+    cardRef.current?.focus()
+  }, [dialog.id])
+
+  useEffect(() => {
+    return () => {
+      requestAnimationFrame(() => {
+        if (document.querySelector('[data-dialog-card]')) return
+        const active = document.activeElement
+        if (active && active !== document.body) return
+        ;(document.getElementById('remote-composer') as HTMLTextAreaElement | null)?.focus()
+      })
+    }
+  }, [])
 
   useEffect(() => {
     setText(dialog.prefill ?? '')
@@ -51,16 +71,24 @@ export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
 
   return (
     <section
+      ref={cardRef}
       className="m-dialog-card"
       data-dialog-card
       data-method={dialog.method}
+      tabIndex={-1}
       aria-label={busy ? '正在发送回答…' : 'Pi 在等待你的回答'}
       aria-busy={busy || undefined}
     >
+      <div className="m-sr-only" role="status" aria-live="assertive" aria-atomic="true">
+        {`Pi 在等待你的回答${dialog.title ? `：${dialog.title}` : ''}`}
+      </div>
       <header className="m-dialog-card__head">
         <MessageCircleQuestion size={16} aria-hidden="true" />
         <h2>{dialog.title || 'Pi 在等待你的回答'}</h2>
       </header>
+      {dialog.summary ? (
+        <p className="m-dialog-card__summary" data-dialog-summary>{dialog.summary}</p>
+      ) : null}
       {dialog.message ? <p className="m-dialog-card__message">{dialog.message}</p> : null}
 
       {choice && dialog.options ? (

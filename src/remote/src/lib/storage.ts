@@ -8,6 +8,7 @@
  * bounded. Nothing here throws: a full or disabled localStorage must degrade
  * to "the app works but forgets", never to a blank page.
  */
+import { MAX_REMOTE_MESSAGE_CHARS } from '@shared/types'
 import type { RemoteActivity, RemoteSession, RemoteWorkspace } from '@shared/types'
 import type { ThreadItem } from '@renderer/lib/thread'
 import { parseRoute, type Route } from './route'
@@ -30,8 +31,14 @@ export const STORAGE_KEYS = {
 const MAX_CACHED_TRANSCRIPTS = 3
 /** One conversation's cache is bounded so a long build log cannot fill the quota. */
 const MAX_TRANSCRIPT_CHARS = 180_000
-const MAX_DRAFT_CHARS = 20_000
+/**
+ * A draft may be as long as a message the desktop accepts. The old 20 000 cut
+ * a long prompt on save and restored a shorter one than the composer showed.
+ */
+const MAX_DRAFT_CHARS = MAX_REMOTE_MESSAGE_CHARS
 const MAX_DRAFT_ENTRIES = 40
+/** Beyond this many seen marks the oldest are forgotten; seedSeen re-adds them. */
+const MAX_SEEN_ENTRIES = 5_000
 
 type DraftMap = Record<string, string>
 type SeenMap = Record<string, number>
@@ -129,7 +136,18 @@ export function loadSeen(): SeenMap {
 }
 
 export function saveSeen(seen: SeenMap): void {
-  writeJson(STORAGE_KEYS.seen, seen)
+  // The library can be large and every row seeds a mark, so this record needs
+  // its own bound: a quota failure from one oversized write deleted the whole
+  // map, after which every conversation read as unread.
+  const entries = Object.entries(seen)
+  const bounded = entries.length > MAX_SEEN_ENTRIES
+    ? Object.fromEntries(
+        entries
+          .sort((left, right) => right[1] - left[1])
+          .slice(0, MAX_SEEN_ENTRIES)
+      )
+    : seen
+  writeJson(STORAGE_KEYS.seen, bounded)
 }
 
 /**

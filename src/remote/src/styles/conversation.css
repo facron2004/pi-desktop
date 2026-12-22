@@ -17,6 +17,17 @@
  * Scrolling column
  * ---------------------------------------------------------------- */
 
+/* The reading column and everything that floats over it. The wrapper is the
+   pill's containing block, so the pill's floor is the dock's top edge — the
+   dock grows, the pill moves up, and neither is measured. */
+.m-conv__body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
 .m-conv__scroll {
   flex: 1;
   min-height: 0;
@@ -139,7 +150,7 @@
 .m-conv__jump {
   position: absolute;
   left: 50%;
-  bottom: calc(env(safe-area-inset-bottom) + 92px);
+  bottom: var(--m-sp-2);
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -911,13 +922,41 @@
 .m-conv__gone p { margin: 0; }
 
 .m-dialog-card {
-  flex: 0 0 auto;
+  /* Shrinkable, and capped against the measured viewport rather than `dvh`:
+     on iOS the keyboard shrinks the visual viewport without changing `dvh`,
+     so a long question at 46% of the full screen pushed the composer out of
+     the shell exactly when the reader had to answer or keep typing. */
+  flex: 0 1 auto;
+  min-height: 0;
   margin: 0 var(--m-sp-3) var(--m-sp-2);
   padding: var(--m-sp-3);
   border: 1px solid color-mix(in srgb, var(--m-accent) 28%, var(--m-line));
   border-radius: var(--m-r-2);
   background: var(--m-bg-elev);
-  max-height: 46dvh;
+  max-height: calc(var(--m-viewport-h, 100dvh) * 0.46);
+  overflow-y: auto;
+}
+
+.m-dialog-card:focus-visible {
+  outline: 2px solid var(--m-accent);
+  outline-offset: 2px;
+}
+
+/* What a tool approval would run: a name and, for a shell tool, its command.
+   It is the evidence the confirm buttons answer for. */
+.m-dialog-card__summary {
+  margin: var(--m-sp-2) 0 0;
+  padding: 6px var(--m-sp-2);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-r-1);
+  background: var(--m-bg-sunken);
+  color: var(--m-text);
+  font-family: var(--m-font-mono);
+  font-size: var(--m-fs-caption);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 8em;
   overflow-y: auto;
 }
 

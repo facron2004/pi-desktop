@@ -5698,12 +5698,17 @@ Send reads 发送中…, or Cancel does, and the other keeps its own word.
   the desktop — tool-approval dialogs included.
 - A blocking dialog (`select`/`confirm`/`input`/`editor`) is forwarded to the
   phone as a sanitized `remote_dialog_request`: only `id`, `method`, `title`,
-  `message`, `options`, `placeholder` and `prefill`, each length-capped; the
-  `approval` payload, session keys and path fields never leave the main
-  process. The pending dialog rides on `/api/session` so a reconnecting phone
-  re-renders it, and the answer goes back through `respondUi`. The supervisor
-  emits `ui-responded` so every forwarded copy closes when any side answers —
-  desktop included. A settled run clears its dialog on both paths.
+  `message`, `options`, `placeholder`, `prefill`, `timeout` and a `summary`
+  built here, each bounded. The `approval` payload, session keys and path
+  fields never leave the main process as fields; a shell command is forwarded
+  as the `summary` text because it is what the reader is approving. A dialog
+  whose own text exceeds the cap (Plan Mode's whole-plan confirm) is **not**
+  forwarded and stays on the desktop — slicing it would let the phone approve
+  words it never showed. Open questions queue per conversation and ride on
+  `/api/session`, so a reconnecting phone re-renders all of them, and the
+  answer goes back through `respondUi`. The supervisor emits `ui-responded`
+  so every forwarded copy closes when any side answers — desktop included. A
+  settled run clears its dialogs on both paths.
 - A new conversation from the phone runs under a `draft:<uuid>` key (the
   scheduled-task pattern) and follows the supervisor's `rekey` event to find
   the JSONL Pi wrote, so the response can hand the phone the new session id
@@ -5737,7 +5742,9 @@ it.
   promise the other.
 - **One live conversation at a time.** Only the conversation on screen holds an
   SSE stream; background runs are observed through `GET /api/activity` every
-  eight seconds and only while the page is visible. Opening a conversation runs
+  four seconds while a run exists and every twelve when idle, only while the
+  page is visible, and the desktop answers a poll inside its 20-second window
+  from the last answer (a 304 with no listing). Opening a conversation runs
   the same snapshot-then-events merge as the desktop
   (`restoreRemoteSessionItems`), so a phone that was asleep catches up instead
   of replaying.
@@ -5772,10 +5779,28 @@ it.
   count (one write per 60-frame burst) and the ratio (at least 20x), and
   `tests/remote-storage-cache.test.ts` holds the cap, the eviction and the
   hidden-page flush. Never write the cache from the frame path.
-- **The mobile API stays closed.** `/api/status`, `/api/activity` and
-  `/api/session/name` are the only additions: the version a reader sees, what is
-  moving, and the same rename the sidebar performs. No provider, settings,
-  terminal, filesystem or Git operation crosses the phone boundary.
+- **A conversation's open questions are a queue, and an approval says what it
+  runs.** Pi can have several blocking dialogs open for one conversation
+  (parallel tool calls each await their own approval), so `pendingDialogs` is a
+  FIFO per conversation — `/api/session` carries every open question, the
+  phone's `dialogQueue` shows them in order, and answering one shows the next
+  instead of replacing the first with no way to answer it. A tool approval
+  carries a `summary` built in main (the tool and its command, or a file's
+  name); the approval payload and `cwd` still never leave main, and a shell
+  command travels as that text because it is the thing being approved. A
+  dialog whose own text does not fit (Plan Mode's whole-plan confirm) is left
+  to the desktop rather than sliced into a shorter question the reader would
+  approve unseen. `tests/remote-access.test.ts` and `tests/remote-control.test.ts`
+  hold the queue, the summary and the refusal.
+- **A page is not the library.** `/api/home` caps each project's rows; it says
+  which projects it cut in `sessionsTruncated`, and the drawer loads that
+  project's full list from `/api/workspaces/:id/sessions` before trusting its
+  count or its search. A silently capped list read as the whole library.
+- **The mobile API stays closed.** `/api/status`, `/api/activity`,
+  `/api/session/name` and `/api/home` are the phone's read surface: the version
+  a reader sees, what is moving, the same rename the sidebar performs, and the
+  one-answer library the home screen draws. No provider, settings, terminal,
+  filesystem or Git operation crosses the phone boundary.
 - **The conversation is three subscribers, and the route is a chunk.** The
   bar follows the session and the run's phase, the transcript follows `items`,
   and the dock follows the draft and the controls. Typing therefore re-renders
@@ -5812,10 +5837,12 @@ it.
   the way the desktop sidebar is: a project row folds (it never navigates), a
   conversation row opens, and a tap outside, Escape or the close button puts it
   away. The drawer is a projection of the `/api/home` answer the phone already
-  holds, so folding and filtering it cost no request. A new conversation still
-  needs a `workspaceId`: the chip above the box names the project, and that
-  choice is remembered (`composeWorkspaceId`) across launches. First sight of a
-  library seeds `seenAt` for **every** row, not only running ones, so pairing
+  holds, so folding and filtering cost no request — except that a project the
+  answer capped at 120 rows is read in full when its group is open or a search
+  runs. A new conversation still needs a `workspaceId`: the chip above the box
+  names the project, and that choice is remembered (`composeWorkspaceId`)
+  across launches. First sight of a library seeds `seenAt` for **every** row,
+  not only running ones, so pairing
   or a server restart does not paint a column of unread dots. Work in flight is
   one line above the composer and a count on the drawer button; the activity
   clock follows the answer: 4s while a run exists, 12s idle, stopped while

@@ -5,7 +5,9 @@ import {
   cacheTranscript,
   dropCachedTranscript,
   flushTranscriptCache,
-  loadCachedTranscript
+  loadCachedTranscript,
+  loadSeen,
+  saveSeen
 } from '../src/remote/src/lib/storage'
 
 /**
@@ -221,6 +223,22 @@ test('a hidden page writes what it has instead of waiting for the timer', () => 
     else Reflect.deleteProperty(globalThis, 'document')
     if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow)
     else Reflect.deleteProperty(globalThis, 'window')
+    removeStorage()
+  }
+})
+
+test('seen marks are capped, so one huge library cannot erase the whole map', () => {
+  const store = installStorage()
+  try {
+    const seen: Record<string, number> = {}
+    for (let index = 0; index < 6_000; index += 1) seen[`workspace:session-${index}`] = index
+    saveSeen(seen)
+    const persisted = loadSeen()
+    assert.equal(Object.keys(persisted).length, 5_000, 'the record is bounded')
+    assert.equal(persisted['workspace:session-5999'], 5_999, 'the newest mark survives')
+    assert.equal(persisted['workspace:session-0'], undefined, 'the oldest mark is forgotten')
+    assert.ok(store.values.get(STORAGE_KEYS.seen)?.length ?? 0 > 0)
+  } finally {
     removeStorage()
   }
 })

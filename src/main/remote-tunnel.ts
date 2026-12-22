@@ -121,8 +121,13 @@ export class CloudflareTunnel {
   }
 
   async start(port: number): Promise<void> {
+    // Reset without yielding: `start` used to `await this.stop()`, and a
+    // concurrent stop (the reader turning the tunnel off while a start was in
+    // flight) landed in that microtask gap — after it returned, the resumed
+    // start spawned a child nobody owned, leaving a public tunnel running
+    // while every other copy of the state said it was off.
     this.clearTimer()
-    await this.stop()
+    this.stopNow()
     if (!Number.isInteger(port) || port <= 0) {
       this.current = { state: 'error', error: 'Remote access is not listening on a local port.' }
       return
@@ -194,6 +199,11 @@ export class CloudflareTunnel {
   }
 
   async stop(): Promise<void> {
+    this.stopNow()
+  }
+
+  /** The synchronous body of `stop`, so `start` can reset without a yield. */
+  private stopNow(): void {
     this.clearTimer()
     const child = this.child
     this.child = null

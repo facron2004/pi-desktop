@@ -52,6 +52,13 @@ export interface ConversationState {
    * stream to echo it back. Cleared by the echo, a snapshot, or a timeout.
    */
   pendingUser: { text: string; at: number; images?: MessageImage[] } | null
+  /**
+   * The blocking questions this conversation is waiting on, in the order Pi
+   * asked. One conversation can have several open at once (parallel tool
+   * approvals); `dialog` is the head the card draws, and answering it shows
+   * the next one instead of dropping the queue.
+   */
+  dialogQueue: RemoteDialogRequest[]
   dialog: RemoteDialogRequest | null
   truncated: boolean
   loading: boolean
@@ -109,6 +116,7 @@ function emptyConversation(): ConversationState {
     conversationEpoch: 0,
     pendingUser: null,
     dialog: null,
+    dialogQueue: [],
     truncated: false,
     loading: false,
     stream: 'idle',
@@ -122,13 +130,25 @@ function emptyConversation(): ConversationState {
   }
 }
 
-/** Keep the conversations the reader touched last; the rest can be re-read. */
-function trimConversations(map: Record<string, ConversationState>): Record<string, ConversationState> {
+/**
+ * Keep the conversations the reader touched last; the rest can be re-read.
+ *
+ * `keepKey` is the conversation being ensured right now. It is always retained:
+ * a fresh conversation has no `updatedAt` yet, so ordering alone would evict
+ * the one the reader just opened and every patch for it would no-op.
+ */
+function trimConversations(
+  map: Record<string, ConversationState>,
+  keepKey?: string
+): Record<string, ConversationState> {
   const keys = Object.keys(map)
   if (keys.length <= MAX_CACHED_CONVERSATIONS) return map
+  const budget = keepKey && map[keepKey] ? MAX_CACHED_CONVERSATIONS - 1 : MAX_CACHED_CONVERSATIONS
   const keep = keys
+    .filter((key) => key !== keepKey)
     .sort((left, right) => map[right].updatedAt - map[left].updatedAt)
-    .slice(0, MAX_CACHED_CONVERSATIONS)
+    .slice(0, budget)
+  if (keepKey && map[keepKey]) keep.unshift(keepKey)
   const next: Record<string, ConversationState> = {}
   for (const key of keep) next[key] = map[key]
   return next
@@ -149,6 +169,8 @@ export interface AppStore {
   workspacesLoading: boolean
   workspacesError: string
   sessions: Record<string, RemoteSession[]>
+  /** Projects whose list is only the newest page of `/api/home`. */
+  sessionsTruncated: Record<string, boolean>
   sessionsLoading: Record<string, boolean>
   sessionsError: Record<string, string>
   activity: RemoteActivity | null
@@ -211,7 +233,7 @@ export interface AppStore {
   /** The new session id, '' when it was sent but Pi has not written it yet, or null on failure. */
   startConversation: (workspaceId: string, text: string, images?: MessageImage[]) => Promise<string | null>
   stopRun: (workspaceId: string, sessionId: string) => Promise<boolean>
-  answerDialog: (workspaceId: string, sessionId: string, response: DialogResponse) => Promise<void>
+  answerDialog: (workspaceId: string, sessionId: string, dialogId: string, response: DialogResponse) => Promise<void>
   renameSession: (workspaceId: string, sessionId: string, name: string) => Promise<boolean>
   // ui
   showToast: (text: string, tone?: 'polite' | 'error') => void
@@ -339,6 +361,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     workspaces: [],
     workspacesLoading: false,
     workspacesError: '',
+    sessionsTruncated: {},
     sessions: {},
     sessionsLoading: {},
     sessionsError: {},
@@ -568,9 +591,11 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (info.status === 'fulfilled') set({ serverInfo: info.value })
       if (home.status === 'fulfilled') {
         const value = home.value
+        const truncated = value.sessionsTruncated ?? {}
         set({
           workspaces: value.workspaces,
           sessions: value.sessions,
+          sessionsTruncated: truncated,
           sessionsLoading: {},
           sessionsError: {},
           activity: value.activity,
@@ -663,11 +688,16 @@ export const useAppStore = create<AppStore>((set, get) => {
       try {
         const result = await api.sessions(token, workspaceId)
         if (get().token !== token) return
-        set((state) => ({
-          sessions: { ...state.sessions, [workspaceId]: result.sessions },
-          sessionsLoading: { ...state.sessionsLoading, [workspaceId]: false },
-          sessionsError: { ...state.sessionsError, [workspaceId]: '' }
-        }))
+        set((state) => {
+          const sessionsTruncated = { ...state.sessionsTruncated }
+          delete sessionsTruncated[workspaceId]
+          return {
+            sessions: { ...state.sessions, [workspaceId]: result.sessions },
+            sessionsTruncated,
+            sessionsLoading: { ...state.sessionsLoading, [workspaceId]: false },
+            sessionsError: { ...state.sessionsError, [workspaceId]: '' }
+          }
+        })
         seedSeen(
           result.sessions.map((session) => ({
             workspaceId,
@@ -754,9 +784,15 @@ export const useAppStore = create<AppStore>((set, get) => {
         // used to be three endpoints and every project walked twice.
         const home = await api.home(token)
         if (get().token !== token) return
+        // A refresh is a fresh answer, page or not. The drawer re-reads a
+        // truncated project when its group is open, so a full list that shrank
+        // (conversations deleted or archived on the desktop) comes back shrunk
+        // instead of being kept because it was longer.
+        const truncated = home.sessionsTruncated ?? {}
         set({
           workspaces: home.workspaces,
           sessions: home.sessions,
+          sessionsTruncated: truncated,
           sessionsLoading: {},
           sessionsError: {},
           activity: home.activity,
@@ -812,7 +848,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         conversation.loading = true
       }
       set((state) => ({
-        conversations: trimConversations({ ...state.conversations, [key]: conversation })
+        conversations: trimConversations({ ...state.conversations, [key]: conversation }, key)
       }))
     },
 
@@ -890,9 +926,11 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     setDraft(key, text) {
-      const drafts = { ...get().drafts }
+      // Re-insert on every edit: the saved record keeps recency by key order,
+      // and assigning an existing key leaves it where it was created.
+      const drafts: Record<string, string> = { ...get().drafts }
+      delete drafts[key]
       if (text) drafts[key] = text
-      else delete drafts[key]
       if (key.startsWith('new/')) {
         const workspaceId = key.slice('new/'.length)
         if (get().startConversationErrors[workspaceId]) {
@@ -997,19 +1035,29 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
     },
 
-    async answerDialog(workspaceId, sessionId, response) {
+    async answerDialog(workspaceId, sessionId, dialogId, response) {
       const token = get().token
       const key = conversationKey(workspaceId, sessionId)
       const current = get().conversations[key]
-      const dialog = current?.dialog
-      if (!token || !dialog || current?.answeringDialog) return
+      if (!token || !dialogId || current?.answeringDialog) return
+      if (!current.dialogQueue.some((dialog) => dialog.id === dialogId)) return
       get().patchConversation(key, { answeringDialog: true })
+      // The answered id names the card that was tapped, and only that one
+      // leaves the queue. The desktop broadcasts `remote_dialog_closed` before
+      // this POST returns, so the close handler has usually promoted the next
+      // question already; clearing "the head" here would hide it.
+      const drop = (): void => {
+        const state = get().conversations[key]
+        if (!state) return
+        const queue = state.dialogQueue.filter((dialog) => dialog.id !== dialogId)
+        get().patchConversation(key, { dialogQueue: queue, dialog: queue[0] ?? null })
+      }
       try {
-        await api.dialog(token, workspaceId, sessionId, dialog.id, response)
-        get().patchConversation(key, { dialog: null })
+        await api.dialog(token, workspaceId, sessionId, dialogId, response)
+        drop()
       } catch (cause) {
         if (cause instanceof ApiError && cause.status === 409) {
-          get().patchConversation(key, { dialog: null })
+          drop()
           get().showToast('这个问题已经结束了')
           return
         }

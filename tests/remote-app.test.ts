@@ -453,7 +453,14 @@ test('remote conversation guards duplicate dialog submits, resets paging per thr
   const projectView = read('src/remote/src/views/ProjectView.tsx')
 
   assert.match(store, /answeringDialog: boolean/)
-  assert.match(store, /if \(!token \|\| !dialog \|\| current\?\.answeringDialog\) return/)
+  assert.match(store, /if \(!token \|\| !dialogId \|\| current\?\.answeringDialog\) return/)
+  assert.match(store, /if \(!current\.dialogQueue\.some\(\(dialog\) => dialog\.id === dialogId\)\) return/)
+  // The answered id leaves the queue and only that id: the close event usually
+  // promotes the next question before the POST returns, and clearing "the
+  // head" here used to hide it.
+  assert.match(store, /const queue = state\.dialogQueue\.filter\(\(dialog\) => dialog\.id !== dialogId\)/)
+  assert.match(store, /dialogQueue: queue, dialog: queue\[0\] \?\? null/)
+  assert.match(conversationView, /answerDialog\(workspaceId, sessionId, dialog\.id, response\)/)
   assert.match(store, /patchConversation\(key, \{ answeringDialog: true \}\)/)
   assert.match(store, /startConversationErrors:\s*Record<string, string>/)
 
@@ -463,6 +470,42 @@ test('remote conversation guards duplicate dialog submits, resets paging per thr
   assert.match(conversationView, /setOlderState\(\{ key, pages: 0 \}\)/)
 
   assert.match(projectView, /startError[\s\S]{0,160}?className="m-conv__error" role="alert"/)
+})
+
+test('answering one question keeps the next one it just promoted', async () => {
+  const saved = useAppStore.getState()
+  const realFetch = globalThis.fetch
+  const key = 'queue-w/s-1'
+  const first = { type: 'remote_dialog_request', id: 'dlg-a', method: 'confirm' }
+  const second = { type: 'remote_dialog_request', id: 'dlg-b', method: 'confirm' }
+  let release: () => void = () => {}
+  try {
+    useAppStore.setState({ token: 'queue-token', conversations: {} })
+    useAppStore.getState().ensureConversation(key)
+    useAppStore.getState().patchConversation(key, {
+      dialogQueue: [first, second] as never,
+      dialog: first as never
+    })
+    globalThis.fetch = (() =>
+      new Promise((resolve) => {
+        release = () => resolve(new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        }))
+      })) as typeof fetch
+    const answering = useAppStore.getState().answerDialog('queue-w', 's-1', 'dlg-a', { confirmed: true })
+    // The desktop broadcasts remote_dialog_closed synchronously inside the
+    // POST, so the phone promotes B before the POST resolves.
+    useAppStore.getState().patchConversation(key, { dialogQueue: [second] as never, dialog: second as never })
+    release()
+    await answering
+    const state = useAppStore.getState().conversations[key]
+    assert.equal(state?.dialog?.id, 'dlg-b', 'the promoted question is not cleared by the answered one')
+    assert.deepEqual(state?.dialogQueue.map((dialog) => dialog.id), ['dlg-b'])
+  } finally {
+    globalThis.fetch = realFetch
+    useAppStore.setState({ token: saved.token, conversations: saved.conversations })
+  }
 })
 
 test('the phone paints a sent message before the wire answers, then lets the echo replace it', () => {
@@ -477,7 +520,20 @@ test('the phone paints a sent message before the wire answers, then lets the ech
   assert.match(store, /if \(current\?\.at === at\) get\(\)\.patchConversation\(key, \{ pendingUser: null \}\)\s*\}, 20_000\)/)
   assert.match(store, /if \(shouldClearSubmittedMessage\(draft, text, trimmed\)\) get\(\)\.setDraft\(key, ''\)/)
   assert.match(stream, /event\.type === 'message_start'[\s\S]{0,600}?pendingUser: null/)
-  assert.match(stream, /patch\(\{ running: false, runStartedAt: 0, pendingUser: null, dialog: null \}\)/)
+  assert.match(stream, /patch\(\{ running: false, runStartedAt: 0, pendingUser: null, dialog: null, dialogQueue: \[\] \}\)/)
+  // Runtime state only exists on the apply-now path: an `agent_start` queued
+  // behind a frame never started the live clock, and a queued `message_start`
+  // never cleared the echoed bubble.
+  assert.match(
+    stream,
+    /event\.type === 'agent_start' \|\|[\s\S]{0,300}?event\.type === 'message_start'/
+  )
+  // A hidden page paints nothing, so its batch is bounded and flushed on a
+  // timer; a pocketed phone stops reconnecting after half a minute.
+  assert.match(stream, /MAX_PENDING_EVENTS = 256/)
+  assert.match(stream, /HIDDEN_FLUSH_DELAY_MS/)
+  assert.match(stream, /HIDDEN_RETRY_PAUSE_MS = 30_000/)
+  assert.match(stream, /const hiddenLongEnough =[\s\S]{0,300}?if \(!hiddenLongEnough\) retryTimer = setTimeout\(done, delay\)/)
   // The snapshot's own echo is read through the one content reader, so a prompt
   // stored as a plain string clears the bubble as a block list does.
   assert.match(stream, /function contentText\(content: unknown\): string \{\s*\n\s*if \(typeof content === 'string'\) return content/)
@@ -595,6 +651,28 @@ test('a stale mobile SSE socket is aborted via its per-stream AbortController on
 /* ------------------------------------------------------------------ *
  * Reloading a conversation
  * ------------------------------------------------------------------ */
+
+test('opening a seventh conversation keeps it instead of evicting the one just opened', () => {
+  const saved = useAppStore.getState().conversations
+  try {
+    useAppStore.setState({ conversations: {} })
+    for (let index = 1; index <= 6; index += 1) {
+      useAppStore.getState().ensureConversation(`trim-w/s-${index}`)
+      useAppStore.getState().patchConversation(`trim-w/s-${index}`, { updatedAt: 1_000 + index })
+    }
+    useAppStore.getState().ensureConversation('trim-w/s-7')
+    assert.ok(useAppStore.getState().conversations['trim-w/s-7'], 'the opened conversation survived its own ensure')
+    useAppStore.getState().patchConversation('trim-w/s-7', { error: 'landed' })
+    assert.equal(
+      useAppStore.getState().conversations['trim-w/s-7']?.error,
+      'landed',
+      'its patches still find it'
+    )
+    assert.equal(useAppStore.getState().conversations['trim-w/s-1'], undefined, 'the oldest went instead')
+  } finally {
+    useAppStore.setState({ conversations: saved })
+  }
+})
 
 test('a reload is a new stream for its conversation, not a re-selection of the route', () => {
   const store = read('src/remote/src/lib/store.ts')
@@ -915,6 +993,9 @@ test('the home screen is one composer with the desktop above it', () => {
   assert.doesNotMatch(home, /data-project-row/)
   assert.match(home, /data-home-compose/)
   assert.match(home, /data-machine-info/)
+  // Pinch-to-zoom is back on the project list, so the pull gesture must
+  // ignore a second finger instead of refreshing on release.
+  assert.match(home, /event\.touches\.length !== 1/)
   assert.match(home, /data-compose-target/)
   assert.match(home, /<Composer/)
   assert.match(home, /startConversation\(target\.id, draft, outgoing\)/)
@@ -944,8 +1025,21 @@ test('the conversation drawer groups projects and opens one like the desktop sid
   assert.match(row, /data-drawer-session=/)
   assert.match(css, /\.m-drawer\s*\{/)
   assert.match(css, /\.m-drawer__panel\s*\{[^}]*width: min\(86vw, 360px\)/)
-  // The drawer's search and rows are local projections; nothing new is fetched.
+  // The drawer's search and rows are local projections. A project the home
+  // answer capped at 120 rows is the one exception: its full list comes from
+  // the store, which reads /api/workspaces/:id/sessions — and only while the
+  // group is open or a search runs.
   assert.doesNotMatch(drawer, /api\.(workspaces|home)\(/)
+  assert.match(drawer, /sessionsTruncated\[workspace\.id\]/)
+  assert.match(drawer, /sessionsError\[workspace\.id\]/)
+  assert.match(drawer, /void loadSessions\(workspace\.id\)/)
+  // A refresh is a fresh answer: the old list is not kept because it was
+  // longer, and a group mounts a page rather than a library.
+  const store = read('src/remote/src/lib/store.ts')
+  assert.doesNotMatch(store, /sessionsComplete/)
+  assert.match(store, /sessionsTruncated: truncated/)
+  assert.match(drawer, /DRAWER_PAGE_ROWS/)
+  assert.match(drawer, /再显示 /)
 })
 
 test('the thumb-sized controls use the one tap token', () => {
@@ -972,6 +1066,10 @@ test('a live stream has a visible-page watchdog and a request deadline', () => {
   assert.match(stream, /Date\.now\(\) - lastActivityAt <= STALE_STREAM_MS/)
   assert.match(stream, /forceReconnect = true/)
   assert.match(api, /const REQUEST_TIMEOUT_MS = 20_000/)
+  // A snapshot can be a megabyte on a slow public link; its body read gets its
+  // own budget now that the deadline covers the body.
+  assert.match(api, /const SESSION_TIMEOUT_MS = 60_000/)
+  assert.match(api, /SESSION_TIMEOUT_MS\s*\n\s*\)/)
   assert.match(api, /const STREAM_CONNECT_TIMEOUT_MS = 15_000/)
   assert.match(api, /function withDeadline\(/)
   // The snapshot refresh must not fight the live stream for the transcript.

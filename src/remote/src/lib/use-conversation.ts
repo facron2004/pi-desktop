@@ -26,8 +26,21 @@ import { api, ApiError, openEventStream, type SessionDetail } from './api'
 import { conversationKey, useAppStore, type ConversationState } from './store'
 import { restoreRemoteSessionItems } from '../session-state'
 
-const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000]
+const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 10_000]
 const MAX_RETRY_DELAY_MS = 10_000
+/**
+ * Bounds for events waiting on the next paint.
+ *
+ * A frame batch is cheap because it is a frame's worth. A hidden page never
+ * paints, so a chatty run (a shell command streams a full output snapshot ten
+ * times a second) would otherwise accumulate events until the tab is shown
+ * again and then apply all of them in one freeze. Past the cap the batch is
+ * applied at once; while hidden it is applied on a timer instead of a frame.
+ */
+const MAX_PENDING_EVENTS = 256
+const HIDDEN_FLUSH_DELAY_MS = 250
+/** A hidden page stops reconnecting after this long, and resumes on sight. */
+const HIDDEN_RETRY_PAUSE_MS = 30_000
 /** How long a live stream may stay silent before a resume forces a reconnect. */
 const STALE_STREAM_MS = 45_000
 const SNAPSHOT_REFRESH_MS = 250
@@ -92,10 +105,13 @@ export function useConversationStream(
     const controller = new AbortController()
     const pending: PendingEvent[] = []
     let frameHandle: number | null = null
+    let hiddenFlushTimer: ReturnType<typeof setTimeout> | undefined
     let refreshTimer: ReturnType<typeof setTimeout> | undefined
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     let retryDelay = 0
     let lastActivityAt = Date.now()
+    /** When the page was hidden, so a retry can wait for the reader to return. */
+    let hiddenSince = document.visibilityState === 'hidden' ? Date.now() : 0
     /**
      * How many live frames this attempt has applied.
      *
@@ -122,6 +138,10 @@ export function useConversationStream(
         window.cancelAnimationFrame(frameHandle)
         frameHandle = null
       }
+      if (hiddenFlushTimer !== undefined) {
+        clearTimeout(hiddenFlushTimer)
+        hiddenFlushTimer = undefined
+      }
     }
 
     const flush = () => {
@@ -135,7 +155,17 @@ export function useConversationStream(
     }
 
     const scheduleFlush = () => {
-      if (frameHandle !== null) return
+      if (frameHandle !== null || hiddenFlushTimer !== undefined) return
+      // A hidden page does not paint, so requestAnimationFrame never fires and
+      // the batch would grow until the reader came back. Paint on the frame
+      // when visible; on a timer when not.
+      if (document.visibilityState === 'hidden') {
+        hiddenFlushTimer = setTimeout(() => {
+          hiddenFlushTimer = undefined
+          flush()
+        }, HIDDEN_FLUSH_DELAY_MS)
+        return
+      }
       frameHandle = window.requestAnimationFrame(() => {
         frameHandle = null
         flush()
@@ -145,6 +175,20 @@ export function useConversationStream(
     /** Coalesce text/thinking deltas so a fast provider paints one frame. */
     const queueEvent = (event: PiEvent) => {
       lastActivityAt = Date.now()
+      // `tool_execution_update.partialResult` is the tool's newest snapshot, not
+      // an increment, so a newer one replaces the queued copy instead of
+      // stacking a second full snapshot behind it.
+      if (event.type === 'tool_execution_update' && pending.length > 0) {
+        const toolCallId = (event as { toolCallId?: string }).toolCallId
+        for (let i = pending.length - 1; i >= 0; i -= 1) {
+          const item = pending[i]
+          if (item.event.type === 'tool_execution_update' && item.event.toolCallId === toolCallId) {
+            pending[i] = { event, context: streamContext }
+            scheduleFlush()
+            return
+          }
+        }
+      }
       if (event.type === 'message_update' && pending.length > 0) {
         const previous = pending[pending.length - 1].event
         if (previous.type === 'message_update') {
@@ -171,6 +215,10 @@ export function useConversationStream(
         }
       }
       pending.push({ event, context: streamContext })
+      if (pending.length >= MAX_PENDING_EVENTS) {
+        flush()
+        return
+      }
       scheduleFlush()
     }
 
@@ -188,14 +236,21 @@ export function useConversationStream(
         if (pending && userMessageText(event).trim() === pending.text) patch({ pendingUser: null })
       }
       if (event.type === 'remote_dialog_request') {
-        patch({ dialog: event as unknown as RemoteDialogRequest })
+        const request = event as unknown as RemoteDialogRequest
+        const queue = useAppStore.getState().conversations[key]?.dialogQueue ?? []
+        if (!queue.some((item) => item.id === request.id)) {
+          const next = [...queue, request]
+          patch({ dialogQueue: next, dialog: next[0] ?? null })
+        }
       }
       if (event.type === 'remote_dialog_closed') {
-        const current = useAppStore.getState().conversations[key]?.dialog
-        if (current && current.id === (event as { id?: string }).id) patch({ dialog: null })
+        const id = (event as { id?: string }).id
+        const queue = useAppStore.getState().conversations[key]?.dialogQueue ?? []
+        const next = queue.filter((item) => item.id !== id)
+        if (next.length !== queue.length) patch({ dialogQueue: next, dialog: next[0] ?? null })
       }
       if (event.type === 'agent_settled') {
-        patch({ running: false, runStartedAt: 0, pendingUser: null, dialog: null })
+        patch({ running: false, runStartedAt: 0, pendingUser: null, dialog: null, dialogQueue: [] })
         // A settle the reader actually watched is not unread. The home row used
         // to keep its dot for an answer that arrived on the open screen.
         const route = useAppStore.getState().route
@@ -274,11 +329,14 @@ export function useConversationStream(
         pendingUser && lastUser && contentText(lastUser.content).trim() === pendingUser.text
       )
       const current = useAppStore.getState().conversations[key]
+      const dialogs =
+        snapshot.pendingDialogs ?? (snapshot.pendingDialog ? [snapshot.pendingDialog] : [])
       const runState: Partial<ConversationState> = runtime
         ? {
             running: snapshot.isRunning,
             runStartedAt: snapshot.isRunning ? current?.runStartedAt || Date.now() : 0,
-            dialog: snapshot.pendingDialog
+            dialog: dialogs[0] ?? null,
+            dialogQueue: dialogs
           }
         : {}
       patch({
@@ -333,7 +391,15 @@ export function useConversationStream(
           resolve()
         }
         waking = done
-        retryTimer = setTimeout(done, delay)
+        // A phone in a pocket must not keep opening sockets. Once the page has
+        // been hidden for half a minute the retry waits for the reader to come
+        // back — the same door `onVisibility` already opens — instead of
+        // arming a timer the OS may never run anyway.
+        const hiddenLongEnough =
+          document.visibilityState === 'hidden' &&
+          hiddenSince > 0 &&
+          Date.now() - hiddenSince >= HIDDEN_RETRY_PAUSE_MS
+        if (!hiddenLongEnough) retryTimer = setTimeout(done, delay)
         controller.signal.addEventListener('abort', done, { once: true })
       })
 
@@ -395,6 +461,11 @@ export function useConversationStream(
                 if (
                   event.type === 'agent_settled' ||
                   event.type === 'message_end' ||
+                  // These carry runtime state (the live run row, the echoed
+                  // prompt, the dialog queue), and the queue path only reduces
+                  // items — a queued `agent_start` would never start the clock.
+                  event.type === 'agent_start' ||
+                  event.type === 'message_start' ||
                   event.type === 'remote_dialog_request' ||
                   event.type === 'remote_dialog_closed'
                 ) {
@@ -492,7 +563,12 @@ export function useConversationStream(
     }
 
     const onVisibility = () => {
-      if (document.visibilityState !== 'visible' || !isActive()) return
+      if (document.visibilityState === 'hidden') {
+        hiddenSince = Date.now()
+        return
+      }
+      hiddenSince = 0
+      if (!isActive()) return
       const silent = Date.now() - lastActivityAt
       if (live && silent < STALE_STREAM_MS) return
       retryDelay = 0

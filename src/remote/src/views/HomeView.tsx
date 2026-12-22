@@ -78,17 +78,28 @@ export function usePullToRefresh(
       // A refresh already in flight owns the list until it settles: a second
       // release must not stack a second round of requests.
       if (workingRef.current) return
+      // A second finger is a pinch, not a pull. Without this guard the pinch
+      // re-enabled on the project page would paint the indicator and could
+      // refresh the project on release.
+      if (event.touches.length !== 1) {
+        reset()
+        return
+      }
       const element = ref.current
       const touch = event.touches[0]
       if (!element || !touch || element.scrollTop > 0) return
       gesture.current = { x: touch.clientX, y: touch.clientY, claimed: false, distance: 0 }
     },
-    [ref]
+    [ref, reset]
   )
 
   const onTouchMove = useCallback(
     (event: ReactTouchEvent<HTMLDivElement>) => {
       const state = gesture.current
+      if (event.touches.length !== 1) {
+        reset()
+        return
+      }
       const touch = event.touches[0]
       if (!state || !touch) return
       const deltaX = touch.clientX - state.x

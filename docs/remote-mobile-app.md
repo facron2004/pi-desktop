@@ -119,6 +119,7 @@ hash 路由，刷新/深链/Android 返回键都走它：
 | 路径 | 文件 | Content-Type | Cache-Control |
 |---|---|---|---|
 | `/`、`/index.html` | `index.html` | `text/html; charset=utf-8` | `no-store` |
+| `/boot.css` | `boot.css` | `text/css; charset=utf-8` | `no-store` |
 | `/assets/<[\w.-]+>` | `assets/<name>` | 按扩展名 | `public, max-age=31536000, immutable` |
 | `/manifest.webmanifest` | 同名 | `application/manifest+json; charset=utf-8` | `no-store` |
 | `/sw.js` | 同名 | `text/javascript; charset=utf-8` | `no-store` |
@@ -197,6 +198,12 @@ body `{ workspaceId, sessionId, name }`，`name` trim 后 1..`MAX_REMOTE_SESSION
 `/api/message`、`/api/stop`、`/api/dialog`、配对、撤销、限流、状态文件全部保持原样。
 `tests/remote-access.test.ts` 现有 30 条断言不得回退。
 
+**只增不改的字段（手机可忽略）：** `/api/home` 增加 `sessionsTruncated`（哪些项目的
+`sessions` 只是最新一页，手机据此再读一次 `/api/workspaces/:id/sessions`）；
+`/api/session` 增加 `pendingDialogs`（同一对话可同时有多个阻塞问题，见 §7.6）；
+`RemoteDialogRequest` 增加 `summary`（工具审批的工具名与命令/文件名，由主进程生成，
+审批载荷与 `cwd` 永不作为字段离开主进程；shell 命令作为 `summary` 文本下发，因为它就是读者要批准的内容）。`pendingDialog` 保留为队列头，老手机照常工作。
+
 ## 6. PWA 契约
 
 ### 6.1 `manifest.webmanifest`
@@ -263,7 +270,8 @@ interface ConversationState {
   running: boolean
   runStartedAt: number            // 本轮开始时刻，0 表示空闲；运行行的秒表用它
   pendingUser: { text, at } | null // 已发送但尚未被 Pi 回显的消息，先画后发
-  dialog: RemoteDialogRequest | null
+  dialogQueue: RemoteDialogRequest[] // 同一对话同时打开的阻塞问题，按到达顺序
+  dialog: RemoteDialogRequest | null // 队列头，卡片画的就是它
   truncated: boolean
   loading: boolean
   stream: 'connecting' | 'live' | 'retrying' | 'offline'
@@ -283,6 +291,7 @@ interface AppState {
   workspacesLoading: boolean
   workspacesError: string
   sessions: Record<string, RemoteSession[]>      // workspaceId → 列表
+  sessionsTruncated: Record<string, boolean>     // 该列表只是 /api/home 的一页
   sessionsLoading: Record<string, boolean>
   activity: RemoteActivity | null
   conversations: Record<string, ConversationState>  // key = `${workspaceId}/${sessionId}`
@@ -313,7 +322,10 @@ interface AppState {
   `restoreRemoteSessionItems` 合并（沿用 `session-state.ts`）。
 - 断线：指数退避 1s→2s→4s→8s（上限 10s），`visibilitychange` 变可见立刻重试并清零退避。
 - `online`/`offline` 事件同步 `connection` 相位。
-- 页面隐藏 30s 后暂停重连（省电），恢复可见即重连。
+- 页面隐藏 30s 后暂停重连（省电），恢复可见即重连。隐藏期间的帧不靠
+  `requestAnimationFrame`（隐藏页不画帧）：批次有 256 条上限，并用 ~250ms 定时器落地。
+- `agent_start` / `message_start` 走「立即应用」路径：它们带的是运行状态（运行行与秒表、
+  回显清掉待定气泡），排队只做 items 归约，永远不会执行这两个分支。
 - 错误优先级：401 > 服务器错误 > 网络错误；网络错误时保留页面已有内容并显示「离线」条，
   **不得**清空 transcript。
 
@@ -368,6 +380,9 @@ interface AppState {
 - 抽屉的数据是 `/api/home` 已下发库的本地投影（`lib/drawer.ts` 的 `drawerProjects`），
   搜索也是本地过滤（项目名命中保留其全部对话，对话命中只保留命中行），展开与过滤都不发请求；
   抽屉头部有刷新按钮（`refreshHome`），不再有下拉刷新。
+- 被服务端截断的项目（`sessionsTruncated`）在展开或搜索时补读一次
+  `/api/workspaces/:id/sessions`，计数显示为 `N+ 个对话`；`refreshHome` 不会用一页覆盖
+  已读到的完整列表。
 - 首次打开时只展开「有运行中对话的项目」和「当前撰写项目」（`defaultExpandedProjects`）。
 - 断线/重连时显示顶部条（`连接已断开，正在重连…` / `离线 · 显示的是上次内容`）。
 - 加载中画骨架行，不画「暂无内容」；空库才说空。项目读失败且没有任何缓存时，首页给错误与重试；
@@ -398,6 +413,15 @@ interface AppState {
   发送 `{ value: text }`；输入会清掉已选行，已选与已输入永远只有一个高亮；
 - 正在发送时只有被按下的那一行改词（`· 发送中…`），其余按钮禁用但保持原文；
 - 取消同样回一条答复，绝不把 Pi 永久挂起。
+- **同一对话可以有多个问题同时打开**（并行工具调用各自等待审批）。服务端按对话排队，
+  `/api/session` 的 `pendingDialogs` 带全部问题；手机按 id 收进 `dialogQueue`，答完队头
+  自动显示下一个，`remote_dialog_closed` 只移除那一个 id。
+- **工具审批带 `summary`**（`bash: <命令>`，edit/write 为 `write: <文件名>`），主进程生成；
+  审批载荷与 `cwd` 不上手机；shell 命令作为 `summary` 的文本下发，因为它是读者要批准的内容。
+- **手机看不全的问题留在电脑上**：标题、正文、占位符或编辑器预填超过 2000 字符的对话框
+  不再被静默截断后转发（计划模式审阅就是这样一个 confirm），由桌面回答。
+- 卡片不是模态：`role="status"` 会播报新问题，卡片本身可聚焦，问题结束且焦点没被别处
+  拿走时交还输入区。
 
 ## 8. 视觉与 class 约定
 
@@ -517,15 +541,17 @@ interface AppState {
 左上角按钮打开的抽屉。目标是：打开即能写，历史仍在一步之内，且不新增任何 API。
 
 - **不新增路由**：电脑信息只用 `/api/status`（版本、网络、配对设备）与页面自身的
-  `location.host`；抽屉是 `/api/home` 已下发数据的本地投影，展开、收起、过滤都不发请求。
+  `location.host`；抽屉是 `/api/home` 已下发数据的本地投影，展开、收起、过滤都不发请求——
+  例外是被服务端截断的项目（`sessionsTruncated`），它在该组展开或搜索时补读一次完整列表。
 - **项目是撰写目标**：封闭 API 要求新对话带 `workspaceId`，所以输入框上方有项目 chip；
   选择写入 `pi-remote.compose-workspace.v1`，随启动恢复，项目消失时回退第一个但不覆盖偏好。
   原「新对话先选项目、再进项目页」的流程改为「选项目、留在首页输入」。
 - **抽屉与电脑端侧边栏同构**：项目行展开/收起（`aria-expanded`）、对话行进入会话；
   点遮罩、Escape 或关闭按钮退出；首次打开只展开有运行中对话的项目和当前撰写项目。
 - **保留的行为**：流式（会话页未改）、草稿（`new/<workspaceId>` 与附件键不变）、
-  离线缓存（`/api/home` 快照）、阻塞对话框（`DialogCard` 未改）、发送/停止（会话页单圆钮未改）、
+  离线缓存（`/api/home` 快照）、发送/停止（会话页单圆钮未改）、
   运行中/待回答/未读标记（抽屉行复用 `SessionRow`）、项目页深链（`#/p/<id>` 仍在）。
+  阻塞对话框（`DialogCard`）此后增加了审批摘要、问题队列、焦点与播报，见 §7.6。
 - **验证**：`npm run build:remote` 后 `npm run remote:preview`，在 390×844 真浏览器里检查
   首页只有信息行 + 撰写框、抽屉分组与开合、对话进入、遮罩关闭、无横向溢出；
   `tests/remote-app.test.ts` 钉住上述投影与钩子。
