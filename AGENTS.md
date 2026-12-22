@@ -1726,7 +1726,10 @@ The failure mark is the same `CircleAlert` drawing the failure banner wears
 colour alone. `sessionMark()` is the one mapping (spinner / alert / dot /
 badge / none); the unread answer keeps the accent dot, the running row the
 spinner, and a blocking question the one pill allowed to shout. The project
-summary hangs the same alert glyph in its action slot.
+summary hangs the same alert glyph in its action slot. A folded running
+project draws **no running mark** there: its name already pulses
+(`project-running-pulse`), and one state said twice reads as two — the status
+span keeps its "Running" label for assistive technology without a drawing.
 
 `unread` and `error` live in `thread.notice` and mean the same thing — *there
 is something in this conversation the reader has not looked at*. A run that

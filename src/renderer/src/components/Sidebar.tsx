@@ -1996,7 +1996,8 @@ export const Sidebar = memo(function Sidebar({
                 // A folded project speaks for all of its chats. An open one
                 // still keeps the dot for a failure, a waiting dialog or an
                 // answer the reader has not opened: its conversation row can
-                // sit below the fold. Running stays on the child's spinner.
+                // sit below the fold. Running is the folded name's own pulse,
+                // never a second mark beside it.
                 const projectRowIndicator: SessionIndicator =
                   expanded && projectMark === 'running' ? 'idle' : projectMark
                 const runningCollapsed = projectRowIndicator === 'running'
@@ -2200,13 +2201,12 @@ export const Sidebar = memo(function Sidebar({
                             }
                           >
                             {/* The project's summary wears the same failure
-                                drawing as the conversation and its banner;
-                                a folded running folder uses the same running
-                                mark as its conversation rows. */}
+                                drawing as the conversation and its banner.
+                                A running folder draws no mark here: the name
+                                already pulses, and one state said twice reads
+                                as two. The span keeps its "Running" status. */}
                             {projectRowIndicator === 'error' ? (
                               <CircleAlert size={12} aria-hidden="true" />
-                            ) : projectRowIndicator === 'running' ? (
-                              <RunningMark variant={progressAnimation === 'matrix' ? 'matrix' : 'dots'} />
                             ) : null}
                           </span>
                         ) : null}

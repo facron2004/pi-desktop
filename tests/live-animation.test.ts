@@ -45,8 +45,8 @@ test('the sidebar running mark can be the spinner or a pixel matrix', () => {
   assert.match(sidebar, /state\.settings\.progressAnimation/, 'the row follows the appearance choice')
   assert.equal(
     [...sidebar.matchAll(/<RunningMark variant=\{progressAnimation === 'matrix' \? 'matrix' : 'dots'\}/g)].length,
-    3,
-    'conversation, folded project and search rows share the one mark'
+    2,
+    'conversation and search rows share the one mark; a folded project speaks through its pulsing name'
   )
 })
 
