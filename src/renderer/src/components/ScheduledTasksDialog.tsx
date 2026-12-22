@@ -751,8 +751,8 @@ export function ScheduledTasksDialog() {
    */
   const newTaskMenu = (triggerClassName: string) => (
     <Popover
-      align="left"
-      width={240}
+      align="right"
+      width={200}
       renderTrigger={({ open, toggle }) => (
         <button
           type="button"
@@ -777,7 +777,7 @@ export function ScheduledTasksDialog() {
       )}
     >
       {(close) => (
-        <div role="menu" aria-label={t('Create a scheduled task')}>
+        <div role="menu" className="scheduled-tasks__new-menu" aria-label={t('Create a scheduled task')}>
           <button
             type="button"
             role="menuitem"
@@ -788,7 +788,7 @@ export function ScheduledTasksDialog() {
             }}
           >
             <SquarePen size={15} />
-            {t('Create directly')}
+            <span className="popover__item-text">{t('Create directly')}</span>
           </button>
           <button
             type="button"
@@ -800,7 +800,7 @@ export function ScheduledTasksDialog() {
             }}
           >
             <MessageSquarePlus size={15} />
-            {t('Create in conversation')}
+            <span className="popover__item-text">{t('Create in conversation')}</span>
           </button>
         </div>
       )}

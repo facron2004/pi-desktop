@@ -1750,7 +1750,10 @@ The failure mark is the same `CircleAlert` drawing the failure banner wears
 colour alone. `sessionMark()` is the one mapping (spinner / alert / dot /
 badge / none); the unread answer keeps the accent dot, the running row the
 spinner, and a blocking question the one pill allowed to shout. The project
-summary hangs the same alert glyph in its action slot.
+summary hangs the same alert glyph in its action slot. A folded running
+project draws **no running mark** there: its name already pulses
+(`project-running-pulse`), and one state said twice reads as two — the status
+span keeps its "Running" label for assistive technology without a drawing.
 
 `unread` and `error` live in `thread.notice` and mean the same thing — *there
 is something in this conversation the reader has not looked at*. A run that
@@ -4019,11 +4022,16 @@ keeps the `.input` box the fields around it use — `.settings-picker` alone is 
 25px chip for settings rows — and the open list is the app's portaled menu,
 `menuWidth` 300. Picking a preset fills the name,
 format and Base URL and takes the keyboard to the key — the key is the only
-thing left to type. The model list is filled from the same catalog
-(`providers:presetModels`, which answers only a selection the catalog names),
-so the provider is ready to save without fetching anything first; it folds
-under one summary row that reads the count and the default model, and the list
-inside opens without a second heading. Leaving the preset door through
+thing the primary flow needs. The connection details and the prefilled model
+list fold together under one **Custom settings** row at the bottom, collapsed
+by default: the provider name (the pane head follows it as it is typed), the
+API format, the Base URL and the model list. A mirror or gateway can change the
+protocol and address without losing the preset's models; those come from the
+same catalog (`providers:presetModels`, which answers only a selection the
+catalog names), and leaving the preset — another row, or the custom tab — is
+what drops a read still in flight. The fields are not `required` inside the
+closed fold, because a native validation message cannot surface there;
+`canSave` gates them instead. Leaving the preset door through
 *Custom model API* empties what a preset wrote — name, format, address and
 models go together (`clearPreset`, the rule in `hasPresetContent`), and a
 preset read still in flight is dropped first, so its models cannot land on the
@@ -4031,9 +4039,7 @@ form the reader is now writing by hand. A blank draft is left alone, so
 flipping between the two doors costs no read. *Custom model API* is the form as before
 with the list open: name, API format, Base URL, key, models. The read lives in
 `src/main/providers/presets.ts`, once per directory, because the renderer has no
-filesystem. A draft's preset read is dropped unless the form still points at
-that endpoint, so a slow answer cannot fill models for a provider the reader
-has left. `tests/providers.test.ts` and `tests/provider-presets.test.ts` hold
+filesystem. `tests/providers.test.ts` and `tests/provider-presets.test.ts` hold
 the catalog reading, the model lists, the dedupe and the labels.
 
 **A model's detail form is read in two groups, and a field that follows Pi keeps

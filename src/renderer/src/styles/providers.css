@@ -362,7 +362,8 @@
    waiting for the address it replaces. It takes the editor's `.field` weight
    too, because `.provider-editor .field { max-width: 100% }` (0,2,0) would
    otherwise win over a lone class and stretch the box across the pane. */
-.provider-editor .field.provider-preset__picker {
+.provider-editor .field.provider-preset__picker,
+.provider-editor .field.provider-custom-settings__api {
   max-width: min(100%, 22rem);
 }
 
@@ -402,14 +403,15 @@
   outline-offset: 1px;
 }
 
-/* The preset's models are already chosen, so the list folds under one summary
-   row: the count and the default model are the reading, the fold the control. */
-.provider-models-fold {
+/* A preset supplies its connection details and models, so those sit under one
+   Custom settings row at the bottom of the pane: the primary flow (pick, paste
+   key) stays the whole visible form until the reader asks for more. */
+.provider-custom-settings {
   padding-top: var(--sp-4);
   border-top: 1px solid var(--border-soft);
 }
 
-.provider-models-fold > summary {
+.provider-custom-settings > summary {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -420,21 +422,21 @@
   line-height: var(--leading-small);
 }
 
-.provider-models-fold > summary::-webkit-details-marker {
+.provider-custom-settings > summary::-webkit-details-marker {
   display: none;
 }
 
-.provider-models-fold > summary:hover,
-.provider-models-fold[open] > summary {
+.provider-custom-settings > summary:hover,
+.provider-custom-settings[open] > summary {
   color: var(--text);
 }
 
-.provider-models-fold__title {
+.provider-custom-settings__title {
   color: var(--text);
   font-weight: var(--weight-ui);
 }
 
-.provider-models-fold__meta {
+.provider-custom-settings__meta {
   margin-left: auto;
   min-width: 0;
   overflow: hidden;
@@ -443,23 +445,31 @@
   white-space: nowrap;
 }
 
-.provider-models-fold__chevron {
+.provider-custom-settings__chevron {
   flex: 0 0 auto;
   transition: transform var(--dur-fast) var(--ease);
 }
 
-.provider-models-fold[open] .provider-models-fold__chevron {
+.provider-custom-settings[open] .provider-custom-settings__chevron {
   transform: rotate(90deg);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .provider-models-fold__chevron {
+  .provider-custom-settings__chevron {
     transition: none;
   }
 }
 
-.provider-models-fold__body {
+.provider-custom-settings__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
   margin-top: var(--sp-4);
+}
+
+.provider-custom-settings__models {
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border-soft);
 }
 
 .provider-editor .input,
@@ -717,12 +727,6 @@
 
 .provider-models__actions > .btn {
   flex: 0 0 auto;
-}
-
-/* Inside a fold the actions are the first row of the body, under the summary
-   that already names the section. */
-.provider-models__actions--headless {
-  margin-bottom: var(--sp-3);
 }
 
 /* The expanded model ends on its own actions line: the default reading on the

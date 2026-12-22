@@ -77,6 +77,12 @@
   gap: 6px;
 }
 
+/* The menu hangs from the page's right edge, so its labels read from it too:
+   the icon keeps the row's left column and the label is flush right. */
+.scheduled-tasks__new-menu .popover__item-text {
+  text-align: right;
+}
+
 .scheduled-tasks__filters {
   display: flex;
   flex-wrap: wrap;
