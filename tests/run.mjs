@@ -279,6 +279,7 @@ const suites = [
   'ux-chrome-wave1.test.ts',
   'ux-wave1-polish.test.ts',
   'ux-wave2-polish.test.ts',
+  'ux-wave3-polish.test.ts',
   'ux-visual-wave2.test.ts',
   'ux-runtime-wave2.test.ts',
   'ux-flows-wave2.test.ts',
