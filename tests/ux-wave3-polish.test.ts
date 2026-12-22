@@ -274,9 +274,12 @@ test('image-canvas.css resolves all custom properties, truncates ask label, and 
   assert.match(bar, /flex-wrap:\s*wrap;/)
   assert.match(bar, /row-gap:\s*var\(--sp-1\);/)
 
-  const barControls = extractBlock(css, ".image-canvas__bar input[type='color'] {")
+  // The colour control is the app picker's popover trigger now, not a native
+  // input; the trigger keeps the same 24px floor in its place.
+  const barControls = extractBlock(css, '.image-canvas__bar > .popover-wrap {')
   assert.match(barControls, /min-width:\s*var\(--ctl-xs\);/)
   assert.match(barControls, /min-height:\s*var\(--ctl-xs\);/)
+  assert.doesNotMatch(stripped, /input\[type='color'\]/, 'the native colour input returned')
 
   const footer = extractBlock(css, '.image-canvas__footer {', css.indexOf('border-bottom: 1px solid var(--border-subtle);'))
   assert.match(footer, /flex-wrap:\s*wrap;/)

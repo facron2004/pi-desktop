@@ -176,6 +176,9 @@ module.exports = { readings, stored: readings.filter((reading) => reading.stored
   format: 'cjs',
   platform: 'node',
   outfile: bundle,
+  // The phone's storage reads a shared type; the app's bundler maps @shared
+  // through tsconfig, and a standalone esbuild build needs the same alias.
+  alias: { '@shared': path.join(root, 'src', 'shared') },
   logLevel: 'warning'
 })
 
