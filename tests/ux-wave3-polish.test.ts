@@ -340,6 +340,26 @@ test('CanvasNotes traps Tab, prevents Escape default, and restores opener focus;
   assert.match(canvasTsx, /const persistBoard = useCallback\(/)
 })
 
+test('the canvas zoom chip opens a scale menu of preset ratios', () => {
+  const canvasTsx = read('src/renderer/src/components/ImageCanvas.tsx')
+  const i18n = read('src/renderer/src/lib/i18n.ts')
+  const css = read('src/renderer/src/styles/image-canvas.css')
+  // The chip names the reading and opens the menu; the percentage alone is no
+  // longer a hidden reset.
+  assert.match(
+    canvasTsx,
+    /className="image-viewer__zoom"[\s\S]{0,240}?title=\{t\('Canvas zoom'\)\}[\s\S]{0,80}?aria-haspopup="menu"/
+  )
+  assert.match(canvasTsx, /const ZOOM_RATIOS = \[0\.25, 0\.5, 0\.75, 1, 1\.25, 1\.5, 2, 3, 4\]/)
+  assert.match(canvasTsx, /role="menuitemradio"/)
+  assert.match(canvasTsx, /aria-checked=\{checked\}/)
+  assert.match(canvasTsx, /setZoomRatio\(ratio\); close\(\)/)
+  // A picked ratio keeps the viewport's centre where it is.
+  assert.match(canvasTsx, /zoomAt\(old, \{ x: 0, y: 0 \}, ratio \/ old\.zoom\)/)
+  assert.match(i18n, /'Canvas zoom': '画布缩放'/)
+  assert.match(css, /\.image-canvas__zoom-menu \{[\s\S]{0,80}?min-width: 104px;/)
+})
+
 test('ToolCard handles settled standalone pictures, TurnArtifacts removes padding and announces failures, and ImageViewer guards Thumb/group semantics', () => {
   const toolTsx = read('src/renderer/src/components/ToolCard.tsx')
   const globalCss = read('src/renderer/src/styles/global.css')

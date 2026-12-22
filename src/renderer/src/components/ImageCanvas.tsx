@@ -3,8 +3,8 @@ import {
   type PointerEvent as ReactPointerEvent
 } from 'react'
 import {
-  BoxSelect, Download, ExternalLink, Frame, Hand, Images, LayoutGrid, MessageCircle, Minus, MousePointer2, Send,
-  MoveUpRight, Paperclip, Pencil, Plus, Redo2, Square, Trash2, Type, Undo2
+  BoxSelect, Check, ChevronDown, Download, ExternalLink, Frame, Hand, Images, LayoutGrid, MessageCircle, Minus,
+  MousePointer2, Send, MoveUpRight, Paperclip, Pencil, Plus, Redo2, Square, Trash2, Type, Undo2
 } from 'lucide-react'
 import { useT } from '../lib/i18n'
 import { draggedPicture } from '../lib/image-data'
@@ -18,6 +18,7 @@ import { exportBoard, importItem, readBoard, saveBoard } from '../lib/image-canv
 import { CanvasLabel, NoteEditor, openCanvasFile, type EditorTarget, type Note } from './CanvasNotes'
 import { CanvasSend } from './CanvasSend'
 import { ProjectPictureStrip, useProjectPictures } from './ImageViewer'
+import { Popover } from './Popover'
 import '../styles/image-canvas.css'
 
 const tools = [
@@ -31,6 +32,9 @@ const tools = [
   ['arrow', MoveUpRight, 'Draw an arrow']
 ] as const
 type Tool = typeof tools[number][0]
+
+/** The zoom ratios the canvas offers beside its zoom controls. */
+const ZOOM_RATIOS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]
 type Drag = {
   pointer: number
   start: Point
@@ -330,6 +334,10 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
   }
 
   const zoom = (factor: number) => setView((old) => zoomAt(old, { x: 0, y: 0 }, factor))
+  // A picked ratio keeps the viewport's centre where it is, the way the wheel
+  // does; picking the ratio already in effect is a no-op.
+  const setZoomRatio = (ratio: number) =>
+    setView((old) => (Math.abs(old.zoom - ratio) < 0.001 ? old : zoomAt(old, { x: 0, y: 0 }, ratio / old.zoom)))
   const openPicker = () => picker.current?.click()
   return (
     <div className="image-canvas" data-dropping={dropping} data-tool={tool}
@@ -504,8 +512,28 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
           </button>
         ) : <span title={current?.name}>{current?.name ?? t('Canvas')}</span>}
         <Button icon={Minus} label={t('Zoom out')} onClick={() => zoom(0.8)} />
-        <button type="button" className="image-viewer__zoom" title={t('Reset canvas zoom')}
-          onClick={() => setView({ ...view, zoom: 1 })}>{Math.round(view.zoom * 100)}%</button>
+        <Popover align="right" placement="top" renderTrigger={({ open, toggle }) => (
+          <button type="button" className="image-viewer__zoom" data-open={open || undefined}
+            title={t('Canvas zoom')} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+            <span>{Math.round(view.zoom * 100)}%</span>
+            <ChevronDown size={11} className="pill__caret" aria-hidden="true" />
+          </button>
+        )}>
+          {(close) => (
+            <div role="menu" aria-label={t('Canvas zoom')} className="image-canvas__zoom-menu">
+              {ZOOM_RATIOS.map((ratio) => {
+                const checked = Math.abs(view.zoom - ratio) < 0.001
+                return (
+                  <button key={ratio} type="button" className="popover__item" role="menuitemradio"
+                    aria-checked={checked} onClick={() => { setZoomRatio(ratio); close() }}>
+                    <span className="popover__item-text">{Math.round(ratio * 100)}%</span>
+                    {checked ? <Check size={14} aria-hidden="true" /> : null}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </Popover>
         <Button icon={Plus} label={t('Zoom in')} onClick={() => zoom(1.25)} />
         <Button icon={Frame} label={t('Fit all items')} onClick={() => fitAll(items)} />
       </div>

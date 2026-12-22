@@ -705,7 +705,7 @@ const zhCN: Record<string, string> = {
   'Choose Text or Comment, then click anywhere': '选择文字或评论工具，再点击画布放置',
   'Resize picture': '调整图片大小',
   'Fit all items': '显示全部内容',
-  'Reset canvas zoom': '重置画布缩放',
+  'Canvas zoom': '画布缩放',
   'Could not load the canvas': '无法加载画布',
   'Some files could not be added. Images and pasted copies must be under 24 MB.': '部分文件无法添加，图片和粘贴的副本每个不能超过 24 MB。',
   'Canvas not saved. Export a PNG before leaving.': '画布未能保存，离开前请导出 PNG。',
