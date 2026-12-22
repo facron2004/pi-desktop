@@ -5,6 +5,7 @@ import { fileCaption, makeText } from '../lib/image-canvas-io'
 import { useT } from '../lib/i18n'
 import { openProducedFile } from '../lib/open-artifact'
 import { FileIcon } from './FileIcon'
+import { ColorButton } from './ColorPicker'
 
 export type Note = CanvasText | CanvasComment
 
@@ -143,8 +144,7 @@ export function NoteEditor({ target, view, onSave, onClose }: {
       <div className="canvas-note__row">
         {kind === 'text' ? (
           <>
-            <input type="color" aria-label={t('Text color')} title={t('Text color')}
-              value={color} onChange={(event) => setColor(event.target.value)} />
+            <ColorButton label={t('Text color')} value={color} onChange={setColor} />
             <select aria-label={t('Text size')} value={fontSize}
               onChange={(event) => setFontSize(Number(event.target.value))}>
               {[14, 16, 20, 24, 32, 40, 48].map((n) => <option key={n} value={n}>{n} px</option>)}
