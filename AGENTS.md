@@ -6122,7 +6122,17 @@ and the execution hook in `task-modes.ts` both check tool names and sources.
 Only built-in file readers, desktop questions, skills, todos and the bundled
 Swarm tools are available. Workers own all implementation and repairs.
 
-Swarm starts from committed local `main`. Each name owns a linked Git worktree
+Swarm also runs in ordinary folders with no Git dependency. Workers share the
+project folder and edits take effect immediately. Assign disjoint files to
+concurrent workers, delegate verification and skip `swarm_integrate`. Stopping
+or disbanding leaves edits in place. A checkout error in an existing repository
+must never silently redirect worker writes into the shared folder.
+
+In Git repositories Swarm pins local `main` when present, otherwise the current
+local branch or
+detached HEAD. An unborn branch starts with a private empty commit for the
+worktrees. The user's index and branch stay untouched until integration.
+Each name owns a linked Git worktree
 and branch across follow-ups and process recycling. Successful edits commit
 there, then merge one at a time into the team's dedicated
 `swarm/<id>/orchestrator` checkout. A turn stays pending until this finishes.
@@ -6130,10 +6140,10 @@ Git previews concurrent merges with `merge-tree --write-tree`. On a conflict,
 send a follow-up to the same worker to resolve and stage it in its checkout.
 `swarm_status` reports the checkout, diff summary and commit to review. Pass
 `diffOffset: 0` and follow the offsets to inspect the patch without a shell.
-`swarm_integrate` runs predefined project checks there and fast-forwards local
-`main` only for that reviewed commit, with the same main base and clean
+`swarm_integrate` runs predefined project checks there and fast-forwards the
+pinned destination only for that reviewed commit, with the same base and clean
 checkouts. Keep this tool subject to normal approval. No push is involved.
-Disbanding the whole team retires clean worktrees already merged into main
+Disbanding the whole team retires clean worktrees already merged into that destination
 and reports retained paths for conflicts or unfinished work. See
 `src/main/pi/swarm-git.ts` and `tests/swarm-git.test.ts`.
 
@@ -6169,11 +6179,13 @@ bordered two-part box — a roster button that opened the Swarm page beside a
 small X — so entering a mode put a control of a different weight in the bar:
 Goal, Plan and Plugin are one borderless button whose X is the whole way out.
 Swarm now wears the same chip: the Network glyph, the label (the mode's own
-name, `Swarm`, or `Swarm N` while workers are live, with the danger ink while
-one failed), and the X. A press leaves the mode; it never opens the Swarm page,
-which keeps its own
+name, `Swarm`, or `Swarm N` while workers are live), and the X. A press leaves
+the mode; it never opens the Swarm page, which keeps its own
 doors (`Ctrl+Alt+S`, the View menu, the launcher and the tool panel's card). The
-live reading is the label and the colour only — no state dot, no border.
+live reading is the label and the colour only — no state dot, no border. A mode
+chip's active state is its ink: hovering strengthens the text and paints no grey
+pill, and a failed swarm worker stays a reading of the roster rather than a red
+chip in the bar.
 `tests/ux-chat-wave1.test.ts` holds the absence of the two-part box and the
 press.
 

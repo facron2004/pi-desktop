@@ -11,11 +11,12 @@ function git(cwd, ...args) {
   });
 }
 
-async function inspectTree(tree, requireClean = true) {
+async function inspectTree(tree, requireClean = true, unborn = false) {
   const lines = (await git(tree.path, 'status', '--porcelain=v2', '--branch', '-z',
     '--untracked-files=normal', '--ignore-submodules=none')).split('\0');
   const head = lines[0].slice('# branch.oid '.length);
-  if (!/^[0-9a-f]{40,64}$/.test(head) || lines[1] !== '# branch.head ' + tree.branch) {
+  if ((unborn ? head !== '(initial)' : !/^[0-9a-f]{40,64}$/.test(head)) ||
+      lines[1] !== '# branch.head ' + tree.branch) {
     throw new Error('Expected branch ' + tree.branch + ' at ' + tree.path + '.');
   }
   const dirty = lines.some(line => line && !line.startsWith('# '));
@@ -30,21 +31,65 @@ async function addTree(team, name) {
   const cwd = path.join(folder, team.subdir);
   const tree = { path: folder, branch, cwd, head: team.base, start: team.base };
   team.trees.push(tree);
+  if (team.unborn && team.subdir) mkdirSync(cwd, { recursive: true });
   if (path.relative(folder, realpathSync.native(cwd)) !== team.subdir) {
     throw new Error('The project folder does not resolve inside ' + folder);
   }
   return tree;
 }
 
+// Only a missing ref (or detached HEAD) is an expected negative result.
+// Preserve errors such as a missing Git executable or an inaccessible repo.
+async function optionalRef(cwd, ...args) {
+  try { return await git(cwd, ...args); }
+  catch (error) {
+    if (error.code !== 1) throw error;
+    return undefined;
+  }
+}
+
+async function resolveTarget(root) {
+  let ref = 'refs/heads/main';
+  let base = await optionalRef(root, 'rev-parse', '--verify', '--quiet', ref + '^{commit}');
+  if (!base) {
+    ref = await optionalRef(root, 'symbolic-ref', '--quiet', 'HEAD') ?? 'HEAD';
+    if (ref !== 'HEAD' && !ref.startsWith('refs/heads/')) throw new Error('Expected a local branch.');
+    base = await optionalRef(root, 'rev-parse', '--verify', '--quiet', ref + '^{commit}');
+  }
+  const branch = ref === 'HEAD' ? '(detached)' : ref.slice('refs/heads/'.length);
+  const label = ref === 'HEAD' ? 'detached HEAD' : branch;
+  if (base) return { ref, branch, label, base, unborn: false };
+  if (ref === 'HEAD') throw new Error('Cannot resolve detached HEAD.');
+  // A linked worktree needs a commit. Seed only the team's private branches,
+  // without reading the user's index or advancing their unborn branch.
+  const empty = await git(root, 'mktree');
+  base = await git(root, '-c', 'user.name=Swarm', '-c', 'user.email=swarm@localhost',
+    'commit-tree', empty, '-m', 'Swarm: empty starting point');
+  return { ref, branch, label, base, unborn: true };
+}
+
+// Detect both ordinary checkouts and linked worktrees before starting Git.
+// A Git failure inside a checkout must not silently redirect writes to it.
+function hasGitWorkspace(root) {
+  if (process.env?.GIT_DIR) return true;
+  for (let dir = root; ; dir = path.dirname(dir)) {
+    if (existsSync(path.join(dir, '.git'))) return true;
+    if (dir === path.dirname(dir)) return false;
+  }
+}
+
+const sharedFolderNotice = 'Shared folder. Workers edit files directly. Assign separate files to concurrent workers and delegate verification. No Git integration is needed.';
+
 async function createTeam(cwd) {
   const root = realpathSync.native(cwd);
+  if (!hasGitWorkspace(root)) return { sharedFolder: root };
   const repo = realpathSync.native(await git(root, 'rev-parse', '--show-toplevel'));
-  const base = await git(root, 'rev-parse', '--verify', 'refs/heads/main^{commit}');
+  const target = await resolveTarget(root);
   // A fresh directory under the project keeps approval checks scoped to this
   // project. Ignore only its contents, without editing the user's excludes.
   const dir = mkdtempSync(path.join(root, '.pi-swarm-'));
   writeFileSync(path.join(dir, '.gitignore'), '*\n', { flag: 'wx' });
-  const team = { root, dir, base, subdir: path.relative(repo, root), trees: [], pending: new Set(),
+  const team = { root, repo, dir, ...target, subdir: path.relative(repo, root), trees: [], pending: new Set(),
     prefix: 'swarm/' + path.basename(dir).slice(-6), merges: Promise.resolve() };
   team.orchestrator = await addTree(team, 'orchestrator');
   return team;
@@ -62,10 +107,14 @@ function trackGit(team, operation) {
 async function launchInCheckout(worker, ctx, current) {
   const pending = teamPromise ??= createTeam(ctx.cwd).catch(error => {
     if (teamPromise === pending) teamPromise = undefined;
-    throw new Error('Swarm requires a Git repository with a local main branch. ' + error.message);
+    throw new Error('Could not prepare isolated Swarm worktrees. ' + error.message);
   });
   const team = await pending;
   if (!current()) return false;
+  if (team.sharedFolder) {
+    worker.team = team;
+    return spawnWorker(worker, ctx, team.sharedFolder);
+  }
   if (!worker.tree) {
     const tree = await trackGit(team, addTree(team, 'w' + (++workerNumber) + '-' + worker.name));
     if (!current()) return false;
@@ -139,12 +188,15 @@ async function commitTurn(worker, turn) {
 }
 
 function teamText(team) {
+  if (team.sharedFolder) return sharedFolderNotice + '\nFolder: ' + team.sharedFolder;
   const target = team.orchestrator;
-  return 'Orchestrator ' + target.branch + ' at ' + target.path + '\nBase main: ' + team.base +
+  return 'Orchestrator ' + target.branch + ' at ' + target.path + '\nBase ' + team.label + ': ' + team.base +
+    (team.unborn ? ' (empty start, no existing commit)' : '') +
     '\nOrchestrator HEAD: ' + target.head;
 }
 
 async function reviewTeam(team, diffOffset) {
+  if (team.sharedFolder) return teamText(team);
   const target = team.orchestrator;
   const { head } = await inspectTree(target);
   if (head !== target.head) throw new Error('Orchestrator HEAD changed outside Swarm. Inspect the retained checkout.');
@@ -203,19 +255,30 @@ function runCheck(command, cwd, signal) {
   });
 }
 
-async function mainCheckout(team) {
-  const entries = (await git(team.root, 'worktree', 'list', '--porcelain', '-z')).split('\0\0');
-  const checkedOut = entries.filter(row => row.split('\0').includes('branch refs/heads/main'));
-  if (checkedOut.length > 1) throw new Error('Multiple main checkouts. Cannot update them safely.');
-  if (!checkedOut.length) return;
-  const folder = checkedOut[0].split('\0')[0].slice('worktree '.length);
+async function targetCheckout(team) {
+  const moved = () => new Error(team.label + ' moved. Start a new Swarm from the updated checkout.');
+  const current = await optionalRef(team.root, 'rev-parse', '--verify', '--quiet', team.ref + '^{commit}');
+  if (current !== (team.unborn ? undefined : team.base)) throw moved();
+  let folder = team.repo;
+  if (team.ref === 'HEAD') {
+    if (await optionalRef(folder, 'symbolic-ref', '--quiet', 'HEAD')) throw moved();
+  } else {
+    const entries = (await git(team.root, 'worktree', 'list', '--porcelain', '-z')).split('\0\0');
+    const checkedOut = entries.filter(row => row.split('\0').includes('branch ' + team.ref));
+    if (checkedOut.length > 1) throw new Error('Multiple ' + team.label + ' checkouts. Cannot update them safely.');
+    if (!checkedOut.length) {
+      if (team.unborn) throw moved();
+      return;
+    }
+    folder = checkedOut[0].split('\0')[0].slice('worktree '.length);
+  }
   const gitDir = await git(folder, 'rev-parse', '--absolute-git-dir');
   if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']
       .some(name => existsSync(path.join(gitDir, name)))) {
-    throw new Error('An unfinished Git operation is in progress on main.');
+    throw new Error('An unfinished Git operation is in progress on ' + team.label + '.');
   }
-  const state = await inspectTree({ path: folder, branch: 'main' });
-  if (state.head !== team.base) throw new Error('main moved. Start a new Swarm from the updated main.');
+  const state = await inspectTree({ path: folder, branch: team.branch }, true, team.unborn);
+  if (!team.unborn && state.head !== team.base) throw moved();
   return folder;
 }
 
@@ -224,6 +287,7 @@ async function integrate(input, signal) {
   integrating = true;
   try {
     const team = await teamPromise;
+    if (team.sharedFolder) return taskError(sharedFolderNotice);
     const target = team.orchestrator;
     const head = input.head;
     const checks = Array.isArray(input.checks) ? [...input.checks] : [];
@@ -239,12 +303,9 @@ async function integrate(input, signal) {
       if (head !== target.head || head === team.base || head !== (await inspectTree(target)).head) {
         throw new Error('No changes or stale orchestrator commit. Review swarm_status before integration.');
       }
-      if (team.base !== await git(team.root, 'rev-parse', 'refs/heads/main')) {
-        throw new Error('main moved. Start a new Swarm from the updated main.');
-      }
       await git(target.path, 'merge-base', '--is-ancestor', team.base, head);
       await git(target.path, 'diff', '--check', team.base, head);
-      return mainCheckout(team);
+      return targetCheckout(team);
     };
     await checkTeam();
     const reports = [];
@@ -252,15 +313,16 @@ async function integrate(input, signal) {
       signal?.throwIfAborted();
       reports.push(await runCheck(command, target.path, signal));
     }
-    const main = await checkTeam();
+    const checkout = await checkTeam();
     signal?.throwIfAborted();
-    if (main) await git(main, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', head);
-    else await git(team.root, 'update-ref', '-m', 'Swarm integration', 'refs/heads/main', head, team.base);
-    if (await git(team.root, 'rev-parse', 'refs/heads/main') !== head) {
-      throw new Error('main changed during integration. Inspect the branch before retrying.');
+    if (checkout) await git(checkout, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', head);
+    else await git(team.root, 'update-ref', '-m', 'Swarm integration', team.ref, head, team.base);
+    if (await git(team.root, 'rev-parse', '--verify', team.ref) !== head) {
+      throw new Error(team.label + ' changed during integration. Inspect the checkout before retrying.');
     }
     team.base = head;
-    return { content: [{ type: 'text', text: 'Merged ' + target.branch + ' into local main at ' + head +
+    team.unborn = false;
+    return { content: [{ type: 'text', text: 'Merged ' + target.branch + ' into local ' + team.label + ' at ' + head +
       '.\n' + reports.join('\n') }], details: { workers: snapshots(), head } };
   } catch (error) {
     return taskError(error.message);
@@ -269,7 +331,8 @@ async function integrate(input, signal) {
   }
 }
 
-// Only retire clean checkouts whose exact commits main already contains.
+// Retire only clean checkouts covered by the pinned destination. The private
+// seed of a still-unborn branch is also safe to remove after read-only work.
 // A conflict or an interrupted session leaves recoverable branches and files.
 async function closeTeam() {
   const pending = teamPromise;
@@ -277,12 +340,13 @@ async function closeTeam() {
   if (!pending) return '';
   const team = await pending.catch(() => undefined);
   if (!team) return '';
+  if (team.sharedFolder) return '\nEdits remain in the shared folder.';
   await Promise.allSettled(team.pending);
   const kept = [];
   for (const tree of team.trees) {
     try {
       const { head } = await inspectTree(tree);
-      await git(team.root, 'merge-base', '--is-ancestor', head, 'refs/heads/main');
+      await git(team.root, 'merge-base', '--is-ancestor', head, team.unborn ? team.base : team.ref);
       await git(team.root, 'worktree', 'remove', '--', tree.path);
       await git(team.root, 'update-ref', '-d', 'refs/heads/' + tree.branch, head);
     } catch {

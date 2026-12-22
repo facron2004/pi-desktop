@@ -2491,15 +2491,7 @@ export const Composer = memo(function Composer() {
               <button
                 type="button"
                 className="composer__mode"
-                data-tone={
-                  agentMode === 'swarm'
-                    ? swarmPulse.working > 0
-                      ? 'run'
-                      : swarmPulse.failed > 0
-                        ? 'danger'
-                        : undefined
-                    : undefined
-                }
+                data-tone={agentMode === 'swarm' && swarmPulse.working > 0 ? 'run' : undefined}
                 title={isStreaming ? t('Stop the current run before changing modes') : t(modeChip.leave)}
                 aria-label={t(modeChip.leave)}
                 disabled={isStreaming || !canCompose}

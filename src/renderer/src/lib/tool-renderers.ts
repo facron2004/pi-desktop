@@ -214,7 +214,7 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
       if (tool.toolName.startsWith('swarm_')) {
         if (tool.toolName === 'swarm_integrate') {
           label = 'Swarm'
-          detail = 'orchestrator → main · ' + str(args.head).slice(0, 8)
+          detail = 'swarm_integrate · ' + str(args.head).slice(0, 8)
           break
         }
         // One card per swarm action. The worker name is the object; a task call

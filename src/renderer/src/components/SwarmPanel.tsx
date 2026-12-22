@@ -450,8 +450,8 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
             <ol className="swarm__steps">
               <li data-done={swarmMode || undefined}>{t('Turn on Swarm Mode')}</li>
               <li>{t('Describe the goal in the composer')}</li>
-              <li>{t('Each worker gets a Git worktree from main.')}</li>
-              <li>{t('Changes merge into the orchestrator for checks before reaching main.')}</li>
+              <li>{t('In a regular folder, workers edit the project files directly.')}</li>
+              <li>{t('In a Git repository, workers use separate worktrees and changes are checked before integration.')}</li>
             </ol>
             <button
               type="button"
@@ -506,6 +506,9 @@ function SwarmSession({ sessionKey }: { sessionKey: string | undefined }) {
               </button>
             ) : null}
           </div>
+          {live && workers.some(worker => worker.sharedFolder) ? (
+            <p className="swarm__notice">{t('Shared folder. Edits take effect immediately and remain when workers stop.')}</p>
+          ) : null}
           {live && !swarmMode && summary.working === 0 ? (
             <p className="swarm__notice">{t('Swarm Mode is off. Workers can finish their current tasks.')}</p>
           ) : null}

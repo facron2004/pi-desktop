@@ -377,6 +377,8 @@ test('Swarm lead can only coordinate, inspect and integrate, even after settings
   const selectedTools = f.active()
   const prompt = f.emit('before_agent_start', { prompt: 'test', systemPromptOptions: { selectedTools } }) as { message: { content: string } }
   assert.match(prompt.message.content, /Delegate ALL implementation/)
+  assert.match(prompt.message.content, /shared folder/i)
+  assert.match(prompt.message.content, /skip swarm_integrate/i)
   assert.deepEqual(selectedTools, allowed)
   for (const toolName of ['write', 'edit', 'bash', 'powershell', 'subagent', 'desktop_schedule', 'mcp__custom',
     'browser', 'computer', 'generate_image', 'swarm_write', 'unknown']) {

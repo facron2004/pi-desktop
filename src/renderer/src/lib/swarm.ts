@@ -200,6 +200,7 @@ export interface SwarmWorkerState {
   name: string
   branch?: string
   worktree?: string
+  sharedFolder?: string
   commit?: string
   orchestrator?: string
   role?: string
@@ -246,6 +247,7 @@ function normalizeWorker(value: unknown): SwarmWorkerState | undefined {
     name,
     branch: text(raw.branch),
     worktree: text(raw.worktree),
+    sharedFolder: text(raw.sharedFolder),
     commit: text(raw.commit),
     orchestrator: text(raw.orchestrator),
     role: text(raw.role),

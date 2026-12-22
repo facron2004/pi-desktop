@@ -2,6 +2,7 @@
  * node scripts/perf/swarm-dispatch.mjs
  * One bundled Pi lead and two Pi workers. Only the model is simulated.
  * Both workers read the same temporary file through real approval dialogs.
+ * --folder runs outside the repository without Git or worktrees.
  * --batch compares single-call and multiple-call dispatch. --backlog compares
  * two parallel queues with work sharing. Add --balanced for uniform durations.
  * --approval-wait holds the first permission reply for 2.5 seconds and
@@ -13,7 +14,8 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -30,7 +32,8 @@ const release = groups || process.argv.includes('--release')
 const pressure = process.argv.includes('--pressure')
 const memory = release || pressure || process.argv.includes('--memory')
 const cli = path.resolve(root, 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')
-const cwd = mkdtempSync(path.join(root, '.tmp-swarm-dispatch-'))
+const folder = process.argv.includes('--folder')
+const cwd = mkdtempSync(path.join(folder ? realpathSync.native(tmpdir()) : root, '.tmp-swarm-dispatch-'))
 const title = 'swarm-dispatch-fixture'
 const delayMs = 500
 const compareBatch = process.argv.includes('--batch')
@@ -190,8 +193,8 @@ async function run(mode, extension, createReader) {
       if (event.type === 'extension_ui_request' && event.method === 'confirm') {
         const approval = JSON.parse(event.message)
         const confirmed = event.title === title && approval.toolName === 'read' &&
-          files.includes(approval.input.path) && path.dirname(path.dirname(approval.cwd)) === cwd &&
-          path.basename(path.dirname(approval.cwd)).startsWith('.pi-swarm-')
+          files.includes(approval.input.path) && (folder ? approval.cwd === cwd :
+            path.dirname(path.dirname(approval.cwd)) === cwd && path.basename(path.dirname(approval.cwd)).startsWith('.pi-swarm-'))
         if (confirmed) {
           state.approvals++
           approved.push(approval.input.path)
@@ -278,10 +281,12 @@ try {
   writeFileSync(context, swarmWorkerContextExtension())
   if (groups) files.forEach((file, i) => writeFileSync(path.join(cwd, file), ('fixture-content-' + i + '.').padEnd(4800, 'x')))
   else writeFileSync(path.join(cwd, 'fixture.txt'), 'fixture-content '.repeat(memory ? 3000 : 300))
-  const git = (...args) => execFileSync('git', args, { cwd, windowsHide: true })
-  git('init', '-q', '-b', 'main')
-  git('add', '--', ...new Set(files))
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-qm', 'Fixture')
+  if (!folder) {
+    const git = (...args) => execFileSync('git', args, { cwd, windowsHide: true })
+    git('init', '-q', '-b', 'main')
+    git('add', '--', ...new Set(files))
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-qm', 'Fixture')
+  }
   writeFileSync(permission, permissionExtension(title, false) + (memory ? probe +
     "recordSample(process.env.PI_SWARM_SAMPLE + '-flags', process.execArgv.includes('--memory-saver-mode') + '\\n');" +
     "recordSample(process.env.PI_SWARM_SAMPLE, process.pid + '\\n');" : ''))
@@ -303,6 +308,7 @@ try {
       samples.get(mode).push(await runMode(mode))
     }
   }
+  if (folder) assert.ok(!readdirSync(cwd).some(name => name === '.git' || name.startsWith('.pi-swarm-')))
   const median = (rows, field) => rows.map(row => row[field]).sort((a, b) => a - b)[1]
   for (const [mode, rows] of samples) {
     const ms = median(rows, 'ms')

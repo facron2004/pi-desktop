@@ -150,11 +150,21 @@ test('the swarm mode chip is one borderless chip, and pressing it leaves the mod
   assert.doesNotMatch(composer, /label: 'Swarm Mode'/)
 
   // The live reading is the label and the colour: `Swarm 2` while workers run,
-  // the danger ink while one failed, and no dot or second control to say it.
-  assert.match(composer, /data-tone=\{[\s\S]{0,200}?swarmPulse\.working > 0[\s\S]{0,80}?'run'/)
+  // and no dot or second control to say it. A failed worker stays the roster's
+  // reading — the chip never turns red.
+  assert.match(
+    composer,
+    /data-tone=\{agentMode === 'swarm' && swarmPulse\.working > 0 \? 'run' : undefined\}/
+  )
   assert.match(composer, /t\('Swarm \{count\}'\)\.replace\('\{count\}', String\(swarmPulse\.working\)\)/)
   assert.doesNotMatch(css, /\.composer__mode\[data-tone[^{]*\{[^}]*::before/, 'the swarm chip grew its state dot back')
-  assert.match(css, /\.composer__mode\[data-tone='danger'\]\s*\{[^}]*var\(--status-danger\)/)
+  assert.doesNotMatch(composer, /data-tone=\{[^}]*swarmPulse\.failed/, 'the swarm chip still picks the danger tone')
+  assert.doesNotMatch(css, /\.composer__mode[^{]*\{[^}]*status-danger/, 'the mode chip carries the danger ink')
+
+  // A mode chip's active state is its ink: hovering strengthens the text and
+  // paints no grey pill behind it, for every mode.
+  assert.match(css, /\.composer__mode:hover:not\(:disabled\)\s*\{[^}]*color: var\(--text\)/, 'hovering a mode chip does not strengthen its ink')
+  assert.doesNotMatch(css, /\.composer__mode:hover[^{]*\{[^}]*background/, 'a mode chip paints a grey pill on hover')
 
   // A press is the way out of the mode, exactly like the goal, plan and
   // plugin chips; the Swarm page keeps its own doors.

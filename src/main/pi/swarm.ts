@@ -62,7 +62,7 @@ export function swarmExtension(options: SwarmExtensionOptions = {}): string {
   const fallbackInvocation = options.fallbackInvocation ?? { command: 'pi', prefixArgs: [] }
   const workspaceToolsPath = options.workspaceToolsExtensionPath ?? ''
   return `import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { Type } from 'typebox';
@@ -199,7 +199,8 @@ function snapshot(worker) {
     branch: worker.tree?.branch,
     worktree: worker.tree?.cwd,
     commit: worker.tree?.commit,
-    orchestrator: worker.team?.orchestrator.branch,
+    orchestrator: worker.team?.orchestrator?.branch,
+    sharedFolder: worker.team?.sharedFolder,
     role: worker.role,
     status: worker.status,
     model: worker.model || worker.observedModel || undefined,
@@ -540,10 +541,14 @@ function spawnWorker(worker, ctx, cwd) {
   if (worker.thinking) args.push('--thinking', worker.thinking);
   if (worker.tools.length > 0) args.push('--tools', worker.tools.join(','));
   let systemPrompt = WORKER_SYSTEM_PROMPT + '\\n\\nYour worker name is "' + worker.name + '".';
-  systemPrompt += ' Work only in your own Git worktree using relative paths. Do not switch branches, commit, merge or push. Swarm commits your successful changes and merges them into the orchestrator. Keep generated artifacts and credentials out of the change.';
-  systemPrompt += worker.tree?.resolving
-    ? ' Swarm prepared a conflict in your worktree. Resolve the conflicting files here, stage the resolved paths with git add and verify the result before reporting success.'
-    : ' Leave staging to Swarm.';
+  if (worker.team?.sharedFolder) {
+    systemPrompt += ' You work directly in a shared folder with other workers. Use relative paths and edit only your assigned files. Preserve existing and concurrent edits. Report overlapping work to the lead before changing it. Do not initialize Git. Verify your changes and report the paths changed.';
+  } else {
+    systemPrompt += ' Work only in your own Git worktree using relative paths. Do not switch branches, commit, merge or push. Swarm commits your successful changes and merges them into the orchestrator. Keep generated artifacts and credentials out of the change.';
+    systemPrompt += worker.tree?.resolving
+      ? ' Swarm prepared a conflict in your worktree. Resolve the conflicting files here, stage the resolved paths with git add and verify the result before reporting success.'
+      : ' Leave staging to Swarm.';
+  }
   if (worker.role) systemPrompt += '\\n\\nRole:\\n' + worker.role;
   args.push('--append-system-prompt', systemPrompt);
 
@@ -788,7 +793,7 @@ function forwardDialog(worker, event, ctx) {
             respond({ type: 'extension_ui_response', id: event.id, confirmed: false });
             return;
           }
-          approval.cwd = worker.tree?.cwd ?? ctx.cwd;
+          approval.cwd = worker.tree?.cwd ?? worker.team?.sharedFolder ?? ctx.cwd;
           value = await ctx.ui.confirm(PERMISSION_TITLE, JSON.stringify(approval), options);
         } else {
           value = await ctx.ui.confirm(event.title || '', event.message || '', options);
@@ -944,7 +949,8 @@ function workerText(worker) {
   const commit = worker.tree?.commit;
   const info = commit && worker.status === 'idle'
     ? '\\n' + worker.tree.branch + ' ' + commit + ' merged into ' + worker.team.orchestrator.branch + '. Use swarm_status for review.' : '';
-  return '[' + worker.name + '] ' + worker.status + '\\n\\n' + outputOf(worker) + info;
+  const direct = worker.team?.sharedFolder ? '\\nShared folder. Edits apply directly.' : '';
+  return '[' + worker.name + '] ' + worker.status + '\\n\\n' + outputOf(worker) + info + direct;
 }
 
 function requestedSettings(worker, input) {
@@ -1240,7 +1246,8 @@ export default function (pi) {
       if (!ready) {
         return { content: [{ type: 'text', text: 'Worker "' + name + '" could not start: ' + (worker.errorMessage || 'unknown error') }], details: { workers: snapshots() }, isError: true };
       }
-      const readyText = 'Worker "' + name + '" is ready' + (worker.role ? ' — ' + worker.role.slice(0, 160) : '') + '. Keep its name for follow-up tasks.';
+      const readyText = 'Worker "' + name + '" is ready' + (worker.role ? ' — ' + worker.role.slice(0, 160) : '') + '. Keep its name for follow-up tasks.' +
+        (worker.team?.sharedFolder ? ' ' + sharedFolderNotice : '');
       return {
         content: [{
           type: 'text',
@@ -1381,7 +1388,7 @@ export default function (pi) {
   pi.registerTool({
     name: 'swarm_status',
     label: 'Swarm status',
-    description: 'List the team and combined Git changes. Use diffOffset=0 to review the patch, then follow each returned offset.',
+    description: 'List the team and its working folder. In a Git checkout use diffOffset=0 to review the combined patch, then follow each returned offset.',
     promptSnippet: 'Inspect the worker team',
     defaultActive: true,
     parameters: Type.Object({ diffOffset: Type.Optional(Type.Integer({ minimum: 0 })) }),
@@ -1412,9 +1419,9 @@ export default function (pi) {
 
   pi.registerTool({
     name: 'swarm_integrate',
-    label: 'Check and merge Swarm into main',
-    description: 'After reviewing the orchestrator diff from swarm_status, run project checks in the orchestrator worktree and fast-forward local main only if every check passes and the reviewed commit is unchanged. Does not push.',
-    promptSnippet: 'Verify the reviewed orchestrator commit and merge into local main',
+    label: 'Check and integrate Swarm changes',
+    description: 'Git teams only. Review the destination and orchestrator diff in swarm_status first. Run project checks in the orchestrator worktree and fast-forward the original local destination only if every check passes and both commits are unchanged. Does not push.',
+    promptSnippet: 'Verify the reviewed orchestrator commit and integrate into the destination shown by swarm_status',
     defaultActive: true,
     parameters: Type.Object({
       head: Type.String({ description: 'Full reviewed orchestrator commit ID from swarm_status.' }),
