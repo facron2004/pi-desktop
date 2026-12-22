@@ -1,6 +1,17 @@
-# pi-office-powerpoint
+# PowerPoint 演示
 
 PowerPoint `.pptx` 的读取、生成、修改与 16:9 排版。基于 `python-pptx`，先定叙事结构，再一页一个观点地生成。
+
+> **独立包**：一个文件夹、一份 `pi` manifest 和它自己的技能；安装与运行都不依赖插件市场。
+
+## 状态
+
+| 项目 | 说明 |
+|---|---|
+| 连接器 | Python 库：`python-pptx` |
+| 检查 | `python -c "import pptx; print(pptx.__version__)"` |
+| 就绪 | 上面的自检能输出版本号 |
+| MCP | 不注册；演示文稿读写全部在本机 Python 进程中完成 |
 
 ## 能做什么
 
@@ -23,17 +34,7 @@ python -m pip install python-pptx
 ## 安装
 
 ```bash
-pi install ./plugins/office-powerpoint
+pi install npm:@facron2004/pi-office-powerpoint
 ```
 
-安装后重启 Pi Desktop。新对话里说「按这份大纲生成一份 10 页的路演 PPT」「把这份材料压缩成 5 页」，模型会加载 `office-slides` 技能。
-
-## GitHub Packages
-
-这个包已带 scoped 名称、`publishConfig`（`npm.pkg.github.com`）和 `repository.directory`。配置有 `write:packages` 权限的 token 后可以发布：
-
-```bash
-NPM_TOKEN=... npm publish
-```
-
-发布后可以用 `pi install npm:@facron2004/pi-office-powerpoint` 安装。
+安装后重启 Pi（或 Pi Desktop）。新对话里说「按这份大纲生成一份 10 页的路演 PPT」「把这份材料压缩成 5 页」，模型会加载 `office-slides` 技能。

@@ -661,7 +661,7 @@ function MarketplaceDetailDialog({
     ...(version ? [{ label: t('Version'), value: version }] : []),
     ...(license ? [{ label: t('License'), value: license }] : []),
     ...(entry.source === 'local'
-      ? [{ label: t('Package folder'), value: entry.install }]
+      ? [{ label: t('Package folder'), value: entry.localPath ?? entry.install }]
       : entry.source === 'pi'
         ? [{ label: t('Downloads per month'), value: formatDownloads(entry.downloads ?? 0) }]
         : [
@@ -1191,7 +1191,8 @@ export function Marketplace() {
   const install = useCallback(
     async (entry: MarketplaceEntry) => {
       // Official catalog entries install through `pi install npm:<package>`;
-      // a local package installs from its own folder, by the id the scan gave.
+      // a local package's id resolves to its npm specifier first, with the
+      // folder this build ships as the offline fallback.
       const local = entry.source === 'local'
       const installFn = local
         ? window.pi?.marketplace?.install

@@ -126,6 +126,14 @@ export interface MarketplaceEntry {
   tags: string[]
   /** Where the entry came from. Absent means the bundled GitHub snapshot. */
   source?: MarketplaceEntrySource
+  /**
+   * The folder this build ships a local package from.
+   *
+   * `install` is the package's npm specifier now that the shelf publishes to
+   * npm; the shipped copy stays as the offline fallback and as the folder the
+   * details sheet names.
+   */
+  localPath?: string
   /** Monthly npm downloads, from Pi's catalog. */
   downloads?: number
   /** npm scope/author shown on the card. */

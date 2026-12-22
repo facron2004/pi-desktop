@@ -20,7 +20,7 @@ function packageAt(dir: string, manifest: Record<string, unknown>): void {
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify(manifest), 'utf8')
 }
 
-test('a local plugin is read from its manifest, with the folder as its install source', async () => {
+test('a local plugin is read from its manifest, with its npm specifier as the install source', async () => {
   const { plugins, cleanup } = fixture()
   try {
     const dir = path.join(plugins, 'mermaid')
@@ -44,10 +44,12 @@ test('a local plugin is read from its manifest, with the folder as its install s
     assert.equal(pkg?.entry.license, 'MIT')
     assert.equal(pkg?.entry.author, 'Facron')
     assert.equal(pkg?.entry.category, '')
-    // The install source is the package's own directory: `pi install` takes a
-    // folder, and Pi records that same path when the reader installs it.
-    assert.equal(pkg?.entry.install, path.resolve(dir))
-    assert.ok(pkg && marketplaceEntryKeys(pkg.entry).includes(path.resolve(dir).toLowerCase()))
+    // The published package is the install source; the folder this build ships
+    // stays the offline fallback in `installMarketplaceEntry`.
+    assert.equal(pkg?.entry.install, 'npm:pi-mermaid-plugin')
+    assert.equal(pkg?.entry.npmPackage, 'pi-mermaid-plugin')
+    assert.equal(pkg?.entry.localPath, path.resolve(dir))
+    assert.ok(pkg && marketplaceEntryKeys(pkg.entry).includes('npm:pi-mermaid-plugin'))
   } finally {
     cleanup()
   }
@@ -66,6 +68,45 @@ test('the package can name its display name and its own mark', async () => {
     const packages = await listLocalPackages(plugins)
     assert.equal(packages[0]?.entry.name, 'Product Manager Suite')
     assert.match(packages[0]?.entry.icon ?? '', /^data:image\/svg\+xml;base64,/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('a package declares the status chips its details sheet shows', async () => {
+  const { plugins, cleanup } = fixture()
+  try {
+    const dir = path.join(plugins, 'gmail')
+    packageAt(dir, {
+      name: 'pi-gmail-plugin',
+      pi: {
+        skills: ['./skills'],
+        tags: [
+          'gmcli',
+          'Google OAuth',
+          '   ',
+          'this tag is far too long to be a chip',
+          'multi-account',
+          'oauth',
+          'mail',
+          'search',
+          'drafts'
+        ]
+      }
+    })
+    mkdirSync(path.join(dir, 'skills', 'gmail'), { recursive: true })
+    writeFileSync(path.join(dir, 'skills', 'gmail', 'SKILL.md'), '---\nname: gmail\n---\n', 'utf8')
+    const [pkg] = await listLocalPackages(plugins)
+    // Blank and oversized entries are dropped, and only the first six chips
+    // survive: a row of tags is a glance, not a second description.
+    assert.deepEqual(pkg?.entry.tags, [
+      'gmcli',
+      'Google OAuth',
+      'multi-account',
+      'oauth',
+      'mail',
+      'search'
+    ])
   } finally {
     cleanup()
   }

@@ -1,6 +1,17 @@
-# pi-douyin
+# 抖音短视频
 
 抖音短视频策划，装进 Pi。从选题到分镜、标题、话题和发布后复盘，一套能直接开拍的流程。
+
+> **独立包**：一个文件夹、一份 `pi` manifest 和它自己的技能；安装与登录都不依赖插件市场。
+
+## 状态
+
+| 项目 | 说明 |
+|---|---|
+| 连接器 | CLI：`douyin-open-cli` |
+| 检查 | `douyin-open-cli auth status` |
+| 就绪 | 状态显示已登录，且 `douyin-open-cli video list` 等只读命令能返回结果 |
+| MCP | 不注册；登录态和平台调用都由 `douyin-open-cli` 负责 |
 
 ## 能做什么
 
@@ -14,7 +25,7 @@
 ## 安装与连接
 
 ```bash
-pi install ./plugins/douyin
+pi install npm:@facron2004/pi-douyin
 ```
 
 这个包用抖音开放平台的官方 CLI `douyin-open-cli`，不注册 MCP。先按官方指南安装（Windows 用 `install.ps1 -AddToPath`，macOS/Linux 用 `install.sh`）：

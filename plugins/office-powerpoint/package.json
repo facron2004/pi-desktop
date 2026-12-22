@@ -1,8 +1,8 @@
 {
   "name": "@facron2004/pi-office-powerpoint",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "displayName": "PowerPoint 演示",
-  "description": "PowerPoint .pptx 的读取、生成、修改与 16:9 排版：python-pptx 实战流程，含表格、图表、备注与交付校验。",
+  "description": "Python · 读取、生成与修改 PowerPoint .pptx：16:9 版式、表格、图表、演讲者备注，交付前重新校验。",
   "keywords": [
     "pi-package",
     "office",
@@ -24,6 +24,7 @@
     "directory": "plugins/office-powerpoint"
   },
   "publishConfig": {
+    "access": "public",
     "registry": "https://npm.pkg.github.com"
   },
   "files": [
@@ -37,6 +38,18 @@
     "category": "office",
     "skills": [
       "./skills"
+    ],
+    "tags": [
+      "python-pptx",
+      "需要 Python",
+      "写入后校验"
     ]
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/office-powerpoint",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

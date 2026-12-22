@@ -1,8 +1,8 @@
 {
   "name": "@facron2004/pi-xiaohongshu",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "displayName": "小红书运营",
-  "description": "小红书选题、爆款标题、笔记正文、封面文案、标签、内容日历与数据复盘，一套可直接执行的内容运营流程。",
+  "description": "CLI 登录 · 小红书内容运营：账号定位、选题、爆款标题、笔记正文、封面文案、标签、内容日历与数据复盘。",
   "keywords": [
     "pi-package",
     "xiaohongshu",
@@ -28,6 +28,7 @@
     "directory": "plugins/xiaohongshu"
   },
   "publishConfig": {
+    "access": "public",
     "registry": "https://npm.pkg.github.com"
   },
   "files": [
@@ -47,6 +48,18 @@
       "install": "npm install -g xhs-cli",
       "login": "xhs login",
       "status": "xhs account current"
-    }
+    },
+    "tags": [
+      "xhs CLI",
+      "需要登录",
+      "内容运营"
+    ]
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/xiaohongshu",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

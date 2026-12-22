@@ -10,5 +10,5 @@
   <rect x="33" y="26" width="30" height="4" rx="2" fill="#bfdbfe"/>
   <rect x="33" y="36" width="24" height="3" rx="1.5" fill="#dbeafe"/>
   <rect x="33" y="45" width="28" height="3" rx="1.5" fill="#dbeafe"/>
-  <text x="48" y="72" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24" font-weight="700" fill="#1e3a8a">W</text>
+  <path d="M34 57l4 14 5-11 5 11 4-14" fill="none" stroke="#1e3a8a" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

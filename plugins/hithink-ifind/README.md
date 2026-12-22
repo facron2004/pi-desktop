@@ -1,6 +1,17 @@
-# pi-hithink-ifind
+# 同花顺 iFinD
 
 同花顺 iFinD 金融数据，装进 Pi。一个包装了 10 个技能，覆盖 A 股行情、财务、估值、指数、基金、特色数据和研究取数。
+
+> **独立包**：一个文件夹、一份 `pi` manifest 和它自己的技能；安装与认证都不依赖插件市场。
+
+## 状态
+
+| 项目 | 说明 |
+|---|---|
+| 连接器 | CLI + API Key：`hithink-finance` |
+| 检查 | `hithink-finance auth status` |
+| 就绪 | 认证通过，且一次 `hithink-finance ... --format json` 查询能返回数据 |
+| MCP | 不注册；数据服务由 `hithink-finance` 直接调用 |
 
 | 技能 | 能做什么 |
 |---|---|
@@ -35,10 +46,10 @@
 
 ## 安装
 
-从本仓库安装：
+从 npm 安装：
 
 ```bash
-pi install ./plugins/hithink-ifind
+pi install npm:@facron2004/pi-hithink-ifind
 ```
 
 安装后会直接弹出 API Key 配置框：粘贴密钥、保存即可（密钥写入 `hithink-finance` 自己的系统凭据库，不经过 Pi Desktop 的设置文件）。配置完成后重启 Pi Desktop，新对话里直接说「查一下贵州茅台近一年的日线」「今天涨停板有哪些」「宁德时代最新估值」，模型会调用对应技能和 CLI。

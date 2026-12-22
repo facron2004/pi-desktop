@@ -1933,12 +1933,26 @@ export async function installMarketplaceEntry(
   if (id.trim().toLowerCase().startsWith('local:')) {
     const local = await findLocalPackage(id)
     if (!local) throw new Error(`Unknown local package: ${id}`)
-    const result = await runPiCli(['install', local.dir], {
+    const installOptions = {
       cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
       customPiPath: options.customPiPath,
       timeoutMs: INSTALL_TIMEOUT_MS,
       onOutput: options.onProgress
-    })
+    }
+    // The shelf package is published to npm under its own name; install that
+    // first so the reader gets the registry copy (and its updates). A build
+    // that is offline, or a package that is not published yet, falls back to
+    // the folder this build ships, which is the same package.
+    if (local.entry.install.startsWith('npm:')) {
+      const npmResult = await runPiCli(['install', local.entry.install], installOptions)
+      if (npmResult.code === 0) {
+        return {
+          ok: true,
+          output: `${npmResult.stdout}\n${npmResult.stderr}`.trim()
+        }
+      }
+    }
+    const result = await runPiCli(['install', local.dir], installOptions)
     return {
       ok: result.code === 0,
       output: `${result.stdout}\n${result.stderr}`.trim()
