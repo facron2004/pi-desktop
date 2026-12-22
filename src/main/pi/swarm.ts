@@ -1502,7 +1502,10 @@ export default function (pi) {
     // workers as running with a duration that only grows.
     const ctx = currentContext();
     for (const worker of workers.values()) stopWorker(worker, 'stopped', false);
-    flushWindowsStops();
+    // A shared folder has no asynchronous worktree cleanup. Pi can exit
+    // immediately after this handler, while an async taskkill still owns
+    // live handles. Use the exit path here too. Normal stops stay async.
+    flushWindowsStops(true);
     workers.clear();
     publishStatus(true, ctx);
     await closeTeam();

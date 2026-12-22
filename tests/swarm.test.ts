@@ -1199,7 +1199,7 @@ test('Windows bulk release shares taskkill and only falls back for surviving chi
   assert.deepEqual(killed, [402])
 })
 
-test('Windows stopOnExit uses synchronous taskkill and falls back to SIGKILL on error', async () => {
+async function verifyWindowsShutdown(event: 'exit' | 'session_shutdown') {
   const syncCalls: unknown[][] = []
   let sigkills = 0
   const source = swarmExtension()
@@ -1222,18 +1222,33 @@ test('Windows stopOnExit uses synchronous taskkill and falls back to SIGKILL on 
     throw new Error('taskkill unavailable')
   }
   const ctx = { cwd: process.cwd(), ui: { setStatus: () => {} } }
+  let shutdown: (() => Promise<void>) | undefined
   const load = new Function('spawn', 'execFile', 'execFileSync', 'existsSync', 'StringDecoder', 'Type', 'process', source)
   load(spawn, () => {}, execFileSync, () => true, StringDecoder, Type, proc)({
-    on: () => {},
+    on: (name: string, handler: () => Promise<void>) => {
+      if (name === 'session_shutdown') shutdown = handler
+    },
     registerCommand: () => {},
     registerTool: (tool: NonNullable<ReturnType<typeof tools.get>>) => tools.set(tool.name, tool)
   })
   await tools.get('swarm_spawn')!.execute('c', { name: 'worker' }, undefined, undefined, ctx)
 
-  proc.emit('exit')
+  if (event === 'exit') proc.emit('exit')
+  else {
+    assert.ok(shutdown)
+    await shutdown()
+  }
   assert.equal(syncCalls.length, 1)
   assert.equal(syncCalls[0]?.[0], 'taskkill.exe')
   assert.equal(sigkills, 1, 'fallback SIGKILL must fire when taskkill.exe fails')
+}
+
+test('Windows stopOnExit uses synchronous taskkill and falls back to SIGKILL on error', async () => {
+  await verifyWindowsShutdown('exit')
+})
+
+test('Windows session shutdown finishes worker cleanup before the lead can exit', async () => {
+  await verifyWindowsShutdown('session_shutdown')
 })
 
 test('parallel swarm_task calls to a cold worker queue cleanly instead of failing', async () => {
