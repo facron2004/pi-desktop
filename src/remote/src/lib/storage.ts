@@ -22,7 +22,8 @@ export const STORAGE_KEYS = {
   transcript: `${PREFIX}transcript.v1`,
   route: `${PREFIX}route.v1`,
   installHint: `${PREFIX}install-hint.v1`,
-  home: `${PREFIX}home.v1`
+  home: `${PREFIX}home.v1`,
+  compose: `${PREFIX}compose-workspace.v1`
 } as const
 
 /** Beyond this many conversations the cached transcripts are dropped oldest-first. */
@@ -368,6 +369,23 @@ export function clearCachedHome(): void {
 }
 
 /**
+ * The project the home composer last started a conversation in.
+ *
+ * A phone opens on the composer, and the closed API needs a `workspaceId` to
+ * create a conversation: remembering the reader's last choice is what keeps
+ * that from being re-asked on every launch. It is a preference, not content —
+ * a project that no longer exists simply falls back to the first one.
+ */
+export function readComposeWorkspace(): string {
+  return readText(STORAGE_KEYS.compose)
+}
+
+export function writeComposeWorkspace(workspaceId: string): void {
+  if (workspaceId) writeText(STORAGE_KEYS.compose, workspaceId)
+  else forget(STORAGE_KEYS.compose)
+}
+
+/**
  * Unpairing forgets everything this phone learned from that desktop.
  *
  * The token is the access; the drafts, seen marks, cached transcripts and
@@ -387,7 +405,8 @@ export function clearLocalData(): void {
     STORAGE_KEYS.seen,
     STORAGE_KEYS.transcript,
     STORAGE_KEYS.route,
-    STORAGE_KEYS.home
+    STORAGE_KEYS.home,
+    STORAGE_KEYS.compose
   ]) {
     forget(key)
   }

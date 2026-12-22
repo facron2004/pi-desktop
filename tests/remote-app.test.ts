@@ -23,6 +23,17 @@ import { formatDuration, formatRelative, previewLine, remoteToolStatusLabel, sho
 import { formatRoute, HOME_ROUTE, parentRoute, parseRoute, routeEquals } from '../src/remote/src/lib/route'
 import { ApiError } from '../src/remote/src/lib/api'
 import {
+  CONNECTION_LABEL,
+  connectionTone,
+  machineLine,
+  networkLabel
+} from '../src/remote/src/lib/connection-info'
+import {
+  composeTarget,
+  defaultExpandedProjects,
+  drawerProjects
+} from '../src/remote/src/lib/drawer'
+import {
   conversationKey,
   isNetworkFailure,
   isSessionUnread,
@@ -160,6 +171,82 @@ test('home lists merge across projects, newest first, and stop at the page', () 
   ]
   // A blocked conversation outranks a merely busy one even when it is older.
   assert.deepEqual(runningRows({ checkedAt: 0, runs, workspaces: [] }).map((run) => run.sessionId), ['b', 'a'])
+})
+
+test('the drawer groups by project, newest first, and filters without a request', () => {
+  const workspaces = [
+    { id: 'w1', name: 'Pi Desktop' },
+    { id: 'w2', name: '设计稿同步' },
+    { id: 'w3', name: '空项目' }
+  ]
+  const session = (id: string, name: string | undefined, preview: string, updatedAt: number) => ({
+    id,
+    ...(name ? { name } : {}),
+    preview,
+    updatedAt,
+    messageCount: 1,
+    isRunning: false
+  })
+  const sessions = {
+    w1: [session('a', '登录超时', '帮我看看登录', 3_000), session('b', undefined, '整理 CHANGELOG', 5_000)],
+    w2: [session('c', '图标导出', '导出三种尺寸', 1_000)]
+  }
+
+  const all = drawerProjects(workspaces, sessions)
+  // Project order is the desktop's; conversations are newest first.
+  assert.deepEqual(all.map((project) => project.workspace.id), ['w1', 'w2', 'w3'])
+  assert.deepEqual(all[0].sessions.map((row) => row.id), ['b', 'a'])
+  assert.deepEqual(all[2].sessions, [])
+
+  // A conversation hit narrows its project to the matches.
+  const hit = drawerProjects(workspaces, sessions, '图标')
+  assert.deepEqual(hit.map((project) => project.workspace.id), ['w2'])
+  assert.deepEqual(hit[0].sessions.map((row) => row.id), ['c'])
+
+  // A project-name hit keeps all of that project's conversations.
+  const byProject = drawerProjects(workspaces, sessions, 'pi desktop')
+  assert.deepEqual(byProject[0].sessions.map((row) => row.id), ['b', 'a'])
+
+  // Preview and model words are searchable too, and nothing found is empty.
+  assert.deepEqual(drawerProjects(workspaces, sessions, 'changelog')[0].sessions.map((row) => row.id), ['b'])
+  assert.deepEqual(drawerProjects(workspaces, sessions, '没有这个'), [])
+})
+
+test('the composer starts in the remembered project, else the first one', () => {
+  const workspaces = [
+    { id: 'w1', name: 'One' },
+    { id: 'w2', name: 'Two' }
+  ]
+  assert.equal(composeTarget(workspaces, 'w2')?.id, 'w2')
+  // A project that disappeared falls back to the first one without erasing
+  // the preference: it is only a fallback for this launch.
+  assert.equal(composeTarget(workspaces, 'gone')?.id, 'w1')
+  assert.equal(composeTarget(workspaces, '')?.id, 'w1')
+  assert.equal(composeTarget([], 'w1'), undefined)
+
+  // A freshly opened drawer shows work in flight and the composer's project.
+  const runs = [
+    { workspaceId: 'w2', sessionId: 's1', preview: '', isRunning: true, waitingForDesktop: false, updatedAt: 1 }
+  ]
+  assert.deepEqual(defaultExpandedProjects(runs, 'w1').sort(), ['w1', 'w2'])
+})
+
+test('the machine line reads the version, the network and the address', () => {
+  assert.equal(
+    machineLine({ version: '0.12.3', network: 'lan', host: '192.168.1.5:7317' }),
+    'v0.12.3 · 局域网 · 192.168.1.5:7317'
+  )
+  // An older desktop answers `unknown`; it is not a version to print.
+  assert.equal(machineLine({ version: 'unknown', host: '100.64.1.2:7317' }), '100.64.1.2:7317')
+  assert.equal(machineLine({ version: '', host: '' }), '')
+  assert.equal(networkLabel('tailscale'), 'Tailscale')
+  assert.equal(CONNECTION_LABEL.online, '已连接')
+  assert.equal(connectionTone('online'), 'ok')
+  assert.equal(connectionTone('reconnecting'), 'warn')
+  assert.equal(connectionTone('offline'), 'danger')
+  // A connecting dot is amber because the token exists, not because a class
+  // was written and styled nowhere.
+  assert.match(read('src/remote/src/styles/tokens.css'), /\.m-dot--warn\s*\{\s*background: var\(--m-warn\)/)
 })
 
 test('a transcript row keeps its element until its own item changes', () => {
@@ -563,15 +650,18 @@ test('a reload is a new stream for its conversation, not a re-selection of the r
  * The connection phase
  * ------------------------------------------------------------------ */
 
-test('a failed home refresh keeps the rows it has, and a lost connection is the connection phase', () => {
+test('a failed home refresh keeps the library it has, and a lost connection is the connection phase', () => {
   const homeView = read('src/remote/src/views/HomeView.tsx')
+  const drawer = read('src/remote/src/components/ConversationDrawer.tsx')
   const store = read('src/remote/src/lib/store.ts')
   const remoteApp = read('src/remote/src/RemoteApp.tsx')
 
-  // The error panel is the empty list's state, not a replacement for a list
-  // that loaded: a failed refresh leaves every row (and its tap) on screen and
-  // lets the banner say why nothing is moving.
-  assert.match(homeView, /: workspacesError && workspaces\.length === 0 \? \(/)
+  // The error panel is the empty screen's state, not a replacement for a
+  // library that loaded: with projects cached the composer still sends in its
+  // remembered project, and the drawer still opens them. A failed refresh must
+  // not turn either into an error page; the banner says why nothing is moving.
+  assert.match(homeView, /: workspacesError \? \(/)
+  assert.match(drawer, /: workspacesError && workspaces\.length === 0 \? \(/)
 
   // A poll that never reached the desktop is "offline"; a 500 is the server
   // talking and must not repaint the app as disconnected.
@@ -794,14 +884,68 @@ test('a deleted conversation ends in the way out, not a composer that can only f
   assert.match(view, /m-conv__gone/)
 })
 
-test('home and a conversation both offer a new chat', () => {
+test('a new chat picks its project and lands back in the home composer', () => {
   const home = read('src/remote/src/views/HomeView.tsx')
   const sheet = read('src/remote/src/components/NewChatSheet.tsx')
   const app = read('src/remote/src/RemoteApp.tsx')
-  assert.match(home, /data-new-chat/)
+  const store = read('src/remote/src/lib/store.ts')
+  const storage = read('src/remote/src/lib/storage.ts')
+  // The home screen owns the composer; the sheet only chooses its project.
+  assert.match(home, /data-compose-target/)
   assert.match(home, /openSheet\('new-chat'\)/)
-  assert.match(sheet, /openProject\(workspace\.id\)/)
+  assert.match(sheet, /setComposeWorkspace\(workspace\.id\)/)
+  assert.match(sheet, /navigate\(HOME_ROUTE\)/)
+  assert.doesNotMatch(sheet, /openProject\(/)
   assert.match(app, /sheet === 'new-chat' \? <NewChatSheet \/> : null/)
+  // The choice is a preference that survives a relaunch and is forgotten on
+  // unpair, along with the rest of that desktop's content.
+  assert.match(storage, /export function readComposeWorkspace\(\): string/)
+  assert.match(storage, /export function writeComposeWorkspace\(/)
+  assert.match(storage, /STORAGE_KEYS\.compose/)
+  assert.match(store, /composeWorkspaceId: storage\.readComposeWorkspace\(\)/)
+  assert.match(store, /setComposeWorkspace\(workspaceId\) \{/)
+})
+
+test('the home screen is one composer with the desktop above it', () => {
+  const home = read('src/remote/src/views/HomeView.tsx')
+  const css = read('src/remote/src/styles/lists.css')
+  // The list is gone from home: the compose box is the page.
+  assert.doesNotMatch(home, /data-activity-run/)
+  assert.doesNotMatch(home, /data-recent-row/)
+  assert.doesNotMatch(home, /data-project-row/)
+  assert.match(home, /data-home-compose/)
+  assert.match(home, /data-machine-info/)
+  assert.match(home, /data-compose-target/)
+  assert.match(home, /<Composer/)
+  assert.match(home, /startConversation\(target\.id, draft, outgoing\)/)
+  // The computer's readings come from the closed API and the page's own URL.
+  assert.match(home, /serverInfo\?\.version/)
+  assert.match(home, /window\.location\.host/)
+  assert.match(home, /machineLine\(/)
+  // The target is remembered across launches and the draft is the project's.
+  assert.match(home, /const draftKey = target \? `new\/\$\{target\.id\}` : ''/)
+  assert.match(css, /\.m-home__machine\s*\{/)
+  // Closing the drawer hands the keyboard back to the button that opened it.
+  assert.match(home, /drawerButtonRef\.current\?\.focus\(\{ preventScroll: true \}\)/)
+})
+
+test('the conversation drawer groups projects and opens one like the desktop sidebar', () => {
+  const drawer = read('src/remote/src/components/ConversationDrawer.tsx')
+  const row = read('src/remote/src/components/SessionRow.tsx')
+  const css = read('src/remote/src/styles/lists.css')
+  assert.match(drawer, /<dialog/)
+  assert.match(drawer, /data-drawer\b/)
+  assert.match(drawer, /data-drawer-project=\{workspace\.id\}/)
+  assert.match(drawer, /aria-expanded=\{open\}/)
+  assert.match(drawer, /data-drawer-project-new=\{workspace\.id\}/)
+  assert.match(drawer, /hook="drawer"/)
+  assert.match(drawer, /if \(event\.target === dialogRef\.current\) onClose\(\)/)
+  assert.match(drawer, /drawerProjects\(workspaces, sessions, query\)/)
+  assert.match(row, /data-drawer-session=/)
+  assert.match(css, /\.m-drawer\s*\{/)
+  assert.match(css, /\.m-drawer__panel\s*\{[^}]*width: min\(86vw, 360px\)/)
+  // The drawer's search and rows are local projections; nothing new is fetched.
+  assert.doesNotMatch(drawer, /api\.(workspaces|home)\(/)
 })
 
 test('the thumb-sized controls use the one tap token', () => {

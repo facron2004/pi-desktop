@@ -71,9 +71,12 @@ src/remote/
       use-conversation.ts         # SSE + 快照 + 重连 + visibility
       use-activity.ts             # 后台运行状态轮询
       format.ts                   # 时间、时长、工具名/状态文案
+      connection-info.ts          # 在线状态/版本/网络/地址的只读投影
+      drawer.ts                   # 抽屉的项目→对话投影与撰写目标
       mobile.ts                   # 平台识别、设备名、震动、安装提示捕获
       markdown.tsx                # Markdown 渲染（代码块/表格/链接）
     components/                   # 叶子组件（见 §7）
+      ConversationDrawer.tsx      # 首页左上角打开的对话抽屉（项目→对话）
     views/                        # PairView / HomeView / ProjectView / ConversationView
     styles/
       tokens.css  shell.css  lists.css  conversation.css  sheets.css
@@ -245,8 +248,8 @@ body `{ workspaceId, sessionId, name }`，`name` trim 后 1..`MAX_REMOTE_SESSION
 
 `mobile.ts` 捕获 `beforeinstallprompt`（Android/桌面 Chrome）暴露 `canPromptInstall`；
 iOS 判 `navigator.standalone === false && /iP(hone|ad|od)/` 给出手动步骤文案。
-首次配对成功后在首页顶部给一张可关闭的「安装到主屏幕」卡片（`storage.installHintDismissed`），
-设备 Sheet 里始终保留入口。
+首次配对成功后在首页输入框下方给一张可关闭的「安装到主屏幕」卡片
+（`storage.installHintDismissed`），设备 Sheet 里始终保留入口。
 
 ## 7. 客户端契约
 
@@ -338,19 +341,37 @@ interface AppState {
 - 滚动：贴底时自动跟随；上滑后显示「回到最新」，不得强制拉回；新对话重置分页窗口。
 - 空对话/加载中/被截断各有明确文案；错误是左边一条 2px 红线的行，不是红底卡片。
 
-### 7.4 首页与多会话（`HomeView`）
+### 7.4 首页与对话抽屉（`HomeView` + `ConversationDrawer`）
 
-- 头部是品牌行（`Pi` 珊瑚色方块 + 名称），右侧是连接点与设备按钮；不是通用 AppBar。
-- 搜索框在头部下方，本地过滤项目与会话，不发请求。
-- **正在运行**（`/api/activity`，有内容才出现）：一张分组卡片，每行是项目图标、会话名、
-  「等待回答」/「运行中」与实时点；等待回答的行带警示色左边线与浅色底，排在前面。
-- **最近**：所有项目合并、按 `updatedAt` 倒序的前 8 条，排除已在运行带中的会话；
-  每行显示项目图标、标题、项目名 · 相对时间 · 模型。
-- **项目**：项目图标 + 名称 + 最近对话数 + 相对时间，进入项目详情。
-- 安装提示是一枚紧凑的 chip，不是占满宽度的卡片。
+首页只做一件事：写下一句新对话。它不再是一张分组列表。
+
+- **左上角是抽屉按钮**（`data-drawer-button`），右上角是「设备与连接」。有运行时抽屉按钮
+  带一个计数徽标，`aria-label` 同时说出「N 个对话正在运行 / 在等你回答」。
+- **输入框上方是电脑信息**（`data-machine-info`，整行可点，进入设备 Sheet）：
+  名称 `Pi Desktop`、在线状态点与文字（已连接 / 正在连接… / 离线）、版本（`vX`，老桌面答
+  `unknown` 时省略）、网络类型（局域网 / Tailscale / 公共地址）和本页的加载地址
+  （`location.host`）。全部来自 `/api/status` 与页面自身，不新增路由。
+- **工作摘要在信息下方一行**（`data-home-runs`，只有运行时出现）：优先说「N 个对话在等你回答」，
+  否则「N 个对话正在运行」；点击打开抽屉。它不是列表，只是旧首页运行带保留下来的一句话。
+- **撰写目标**（`data-compose-target`）：封闭 API 要求新对话带 `workspaceId`，所以输入框上方
+  有一枚项目 chip，显示当前项目并可点开 `NewChatSheet` 换一个。选择记在
+  `storage.compose-workspace.v1`（`composeWorkspaceId`），随启动恢复；项目不存在时回退到第一个，
+  但不回写偏好。
+- **输入区**（`data-home-compose`）是首页的正文：草稿键 `new/<workspaceId>`、附件、16px 输入、
+  IME 安全 Enter 与项目页同一套 `Composer`；发送走 `startConversation`，成功后直接进入新对话，
+  失败在框下 `role="alert"` 行内说明。安装提示仍是框下的一枚紧凑 chip。
+- **对话抽屉**（`ConversationDrawer`，`<dialog data-drawer>`）按电脑端侧边栏的逻辑组织：
+  项目行可展开/收起（`aria-expanded`，`data-drawer-project`），展开后是该项目的对话行
+  （`data-drawer-session`，运行/待回答/未读标记与列表一致）；点项目行的笔形按钮把撰写目标切到
+  该项目并聚焦首页输入框；点对话进入会话并关闭抽屉；点抽屉外的遮罩（dialog 自身）或按 Escape
+  /关闭按钮关闭。项目顺序沿用桌面 `projectOrder`，对话按 `updatedAt` 倒序。
+- 抽屉的数据是 `/api/home` 已下发库的本地投影（`lib/drawer.ts` 的 `drawerProjects`），
+  搜索也是本地过滤（项目名命中保留其全部对话，对话命中只保留命中行），展开与过滤都不发请求；
+  抽屉头部有刷新按钮（`refreshHome`），不再有下拉刷新。
+- 首次打开时只展开「有运行中对话的项目」和「当前撰写项目」（`defaultExpandedProjects`）。
 - 断线/重连时显示顶部条（`连接已断开，正在重连…` / `离线 · 显示的是上次内容`）。
-- 下拉刷新：`overscroll` + 手势阈值 64px，调用 `refreshActivity()` + 重新拉列表。
-- 加载中画骨架行，不画「暂无内容」；空库才说空。
+- 加载中画骨架行，不画「暂无内容」；空库才说空。项目读失败且没有任何缓存时，首页给错误与重试；
+  有缓存时照常显示输入框与抽屉（连接条说明原因）。
 - **活动轮询跟着答案走**（`lib/use-activity.ts`）：有运行中的行时每 4 秒一次，空闲时每 12 秒；
   页面隐藏即停表，`visibilitychange` 变可见立刻问一次；同一时刻只有一个请求在途。
 
@@ -402,8 +423,11 @@ interface AppState {
 | `[data-connection="idle|connecting|online|reconnecting|offline|unauthorized"]` | 外壳根节点上 |
 | `[data-banner="reconnect"]` | 断线/重连条 |
 | `[data-install-card]`、`[data-install-action]` | 安装引导卡片与按钮 |
-| `[data-device-button]`、`[data-sheet="device"|"install"|"session-actions"]` | 设备 Sheet |
-| `[data-activity-run]`、`[data-recent-row]`、`[data-project-row]`、`[data-session-row]` | 首页/项目页的行 |
+| `[data-device-button]`、`[data-sheet="device"|"install"|"session-actions"|"new-chat"]` | 设备 Sheet 与项目选择 Sheet |
+| `[data-drawer-button]`、`[data-machine-info]`、`[data-home-runs]` | 首页：抽屉入口、电脑信息行、工作摘要行 |
+| `[data-home-compose]`、`[data-compose-target]` | 首页撰写区与新对话的项目 chip |
+| `[data-drawer]`、`[data-drawer-project]`、`[data-drawer-project-new]`、`[data-drawer-session]`、`[data-compose-workspace]` | 对话抽屉与项目选择 Sheet 的行 |
+| `[data-session-row]` | 项目页的对话行 |
 | `[data-composer-form]`、`[data-composer]`、`[data-send]`、`[data-stop]` | 输入区（`data-stop` 在运行且草稿为空时出现） |
 | `[data-stop-header]`、`[data-conversation-menu]` | 对话页 AppBar 的停止与菜单 |
 | `[data-newchat]` | 项目页常驻的新对话输入区 |
@@ -420,12 +444,14 @@ interface AppState {
    （3 个项目、若干运行/等待/已结束对话、Markdown/代码/工具/长输出的对话）服务
    `out/remote`，用于设计与审计，不需要启动 Electron。
 3. `node output/audit/check-remote-app.mjs`：Electron 以 390×844（DPR 3、移动 UA）打开预览服务，
-   断言：外壳 100dvh 内滚、安装入口存在、首页三段、对话渲染 Markdown/代码/工具行、
-   发送与停止打到 mock、断线条出现、返回键路由、无横向溢出、控制台无错误；截图落 `output/audit/shots/`。
+   断言：外壳 100dvh 内滚、安装入口存在、首页为「电脑信息 + 撰写框」、抽屉按项目列出对话并
+   能打开一个会话、对话渲染 Markdown/代码/工具行、发送与停止打到 mock、断线条出现、
+   返回键路由、无横向溢出、控制台无错误；截图落 `output/audit/shots/`。
 4. `tests/remote-app.test.ts`：路由解析、草稿持久化、退避策略、activity 归并、
    manifest/sw/icons 一致性（manifest 引用的文件必须存在、图标尺寸正确）、
    `index.html` 的 PWA meta、CSS 触控目标/16px 输入（结构断言）；
-   以及本轮的契约：行元素复用与缓存裁剪、运行带排序与最近列表去重、
+   以及本轮与既有契约：抽屉的项目→对话投影与本地过滤、撰写目标回退与记忆、
+   电脑信息行、行元素复用与缓存裁剪、
    发送先行气泡与回显清除、三订阅者拆分与路由分包、单按钮发送/停止、
    自适应活动轮询、自定义对话框回答。
 5. 主进程侧：`tests/remote-access.test.ts` 增补 `serveUi` 白名单/MIME/Cache-Control、
@@ -473,7 +499,8 @@ interface AppState {
 - **冷启动**：token 同步读取，已有配对时首帧不再闪配对页；首页、项目、活动与最近对话写入有界快照（`pi-remote.home.v1`），离线启动先画上次的库。
 - **可靠性**：所有 JSON 请求 20 秒超时；SSE 握手 15 秒超时；可见页面每 15 秒检查一次流是否静默超过 45 秒，静默则重连并重读快照；settle 后不再用周期快照覆盖正在直播的 transcript。
 - **状态**：被删除的对话显示终止提示与返回入口，不再保留一个只能失败的输入区；思考内容被剥离时显示「思考已省略」而不是空抽屉；未读点有「未读」文本替代；运行中的操作栏不再压缩两个 44px 按钮。
-- **操作**：首页与对话菜单都有「新对话」，先选项目；settled 回答右上角有单条复制；活动轮询发现运行开始/结束时只重读受影响的项目。
+- **操作**：首页即新对话撰写框（项目 chip 可换项目，对话菜单的「新对话」也会回到这里）；
+  settled 回答右上角有单条复制；活动轮询发现运行开始/结束时只重读受影响的项目。
 - **可读性**：`--m-text-faint` 与浅色强调色调整到满足 4.5:1；输入区发送/附件按钮、跳转、输出分页、思考行、横幅按钮与安装卡片都达到 44px 触控目标（视觉尺寸可小，命中区域补齐）。
 - **键盘**：`visualViewport` 写入 `--m-viewport-h`，iOS 键盘弹出时外壳随之缩短，输入区保持可见。
 
@@ -483,3 +510,22 @@ interface AppState {
 - `tests/remote-access.test.ts`：Tailscale 地址、公网地址校验（HTTPS/自有网络）、公网 Host 白名单与 HSTS、转发 IP 只接受合法 IP、全局配对预算、图片校验（类型/签名/数量）。
 - `tests/remote-app.test.ts`：首帧不闪配对页、Back 弹栈、离线首页快照、图片入口与占位、删除对话的终止态、新对话入口、44px 目标、请求超时与看门狗。
 - `npm run typecheck`、`npm run lint`、`npm test` 全绿。
+
+## 12. 撰写式首页与对话抽屉（2026-12）
+
+首页从「运行中 / 最近 / 项目」三段列表改为**一个新对话输入框**，层级（项目 → 对话）移进
+左上角按钮打开的抽屉。目标是：打开即能写，历史仍在一步之内，且不新增任何 API。
+
+- **不新增路由**：电脑信息只用 `/api/status`（版本、网络、配对设备）与页面自身的
+  `location.host`；抽屉是 `/api/home` 已下发数据的本地投影，展开、收起、过滤都不发请求。
+- **项目是撰写目标**：封闭 API 要求新对话带 `workspaceId`，所以输入框上方有项目 chip；
+  选择写入 `pi-remote.compose-workspace.v1`，随启动恢复，项目消失时回退第一个但不覆盖偏好。
+  原「新对话先选项目、再进项目页」的流程改为「选项目、留在首页输入」。
+- **抽屉与电脑端侧边栏同构**：项目行展开/收起（`aria-expanded`）、对话行进入会话；
+  点遮罩、Escape 或关闭按钮退出；首次打开只展开有运行中对话的项目和当前撰写项目。
+- **保留的行为**：流式（会话页未改）、草稿（`new/<workspaceId>` 与附件键不变）、
+  离线缓存（`/api/home` 快照）、阻塞对话框（`DialogCard` 未改）、发送/停止（会话页单圆钮未改）、
+  运行中/待回答/未读标记（抽屉行复用 `SessionRow`）、项目页深链（`#/p/<id>` 仍在）。
+- **验证**：`npm run build:remote` 后 `npm run remote:preview`，在 390×844 真浏览器里检查
+  首页只有信息行 + 撰写框、抽屉分组与开合、对话进入、遮罩关闭、无横向溢出；
+  `tests/remote-app.test.ts` 钉住上述投影与钩子。

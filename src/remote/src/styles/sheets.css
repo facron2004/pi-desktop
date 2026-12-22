@@ -322,6 +322,14 @@
   color: var(--m-danger);
 }
 
+/* Which project the home composer is already starting in. */
+.m-sheet__menu-check {
+  margin-left: auto;
+  color: var(--m-text-faint);
+  font-size: var(--m-fs-micro);
+  font-weight: 550;
+}
+
 .m-sheet__menu-button--danger svg {
   color: var(--m-danger);
 }

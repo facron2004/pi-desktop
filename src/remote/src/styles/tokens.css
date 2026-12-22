@@ -185,7 +185,8 @@ a {
   animation: m-dot-breathe 1.6s ease-in-out infinite;
 }
 
-.m-dot--wait { background: var(--m-warn); }
+.m-dot--wait,
+.m-dot--warn { background: var(--m-warn); }
 .m-dot--ok { background: var(--m-ok); }
 .m-dot--danger { background: var(--m-danger); }
 
