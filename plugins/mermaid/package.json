@@ -1,5 +1,5 @@
 {
-  "name": "pi-mermaid-plugin",
+  "name": "@facron2004/pi-mermaid-plugin",
   "version": "0.1.0",
   "displayName": "Mermaid Diagrams",
   "description": "Mermaid diagram authoring for Pi: product-manager templates, syntax checking and a model-facing skill.",
@@ -13,6 +13,24 @@
   ],
   "type": "module",
   "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/mermaid"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "Mermaid Diagrams",
     "icon": "./icon.svg",

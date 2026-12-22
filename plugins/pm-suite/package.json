@@ -1,5 +1,5 @@
 {
-  "name": "pi-pm-suite",
+  "name": "@facron2004/pi-pm-suite",
   "version": "1.0.0",
   "displayName": "Product Manager Suite",
   "description": "Everything a product manager needs in Pi: PRDs and user stories, RICE/ICE prioritisation, roadmaps, competitive matrices and battlecards, pricing and packaging analysis, feedback clustering, and least-privilege connector recipes.",
@@ -22,6 +22,21 @@
   "author": {
     "name": "Facron"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/pm-suite"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "Product Manager Suite",
     "icon": "./icon.svg",

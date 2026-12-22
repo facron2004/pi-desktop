@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
 import {
   arrange, bounds, editBoard, fit, HOME, isPicture, localPoint, markPath, parentAt, place,
@@ -149,6 +151,21 @@ test('canvas submissions reference files once, keep raw text, and cannot become 
   assert.doesNotMatch(result.text, /not the original/)
   const command = await canvasSubmission([note], '!echo example', translate)
   assert.match(command.text, /^Canvas request\n!echo example/)
+})
+
+test('the canvas paints the app picker, never the browser colour input', () => {
+  const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const canvas = read('src/renderer/src/components/ImageCanvas.tsx')
+  const notes = read('src/renderer/src/components/CanvasNotes.tsx')
+  const picker = read('src/renderer/src/components/ColorPicker.tsx')
+  assert.match(canvas, /<ColorButton label=\{t\('Annotation color'\)\}/)
+  assert.match(notes, /<ColorButton label=\{t\('Text color'\)\}/)
+  assert.doesNotMatch(canvas, /type="color"/)
+  assert.doesNotMatch(notes, /type="color"/)
+  assert.match(picker, /export function ColorButton\(/)
+  // The picker draws itself, so the canvas does not depend on Settings
+  // having loaded its stylesheet first.
+  assert.match(picker, /import '\.\.\/styles\/appearance\.css'/)
 })
 
 test('pathless text copies are included and unsupported copies stop the whole submission', async () => {

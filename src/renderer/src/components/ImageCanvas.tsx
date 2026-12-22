@@ -17,6 +17,7 @@ import {
 import { exportBoard, importItem, readBoard, saveBoard } from '../lib/image-canvas-io'
 import { CanvasLabel, NoteEditor, openCanvasFile, type EditorTarget, type Note } from './CanvasNotes'
 import { CanvasSend } from './CanvasSend'
+import { ColorButton } from './ColorPicker'
 import { ProjectPictureStrip, useProjectPictures } from './ImageViewer'
 import { Popover } from './Popover'
 import '../styles/image-canvas.css'
@@ -399,8 +400,7 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
           <Button key={id} icon={icon} label={t(label)} active={tool === id}
             onClick={() => { setEditor(null); setTool(id) }} />
         ))}
-        <input type="color" value={color} title={t('Annotation color')} aria-label={t('Annotation color')}
-          onChange={(event) => setColor(event.target.value)} />
+        <ColorButton label={t('Annotation color')} value={color} onChange={setColor} />
         <i />
         <Button icon={LayoutGrid} label={t('Arrange in a grid')} disabled={items.length < 2}
           onClick={() => {

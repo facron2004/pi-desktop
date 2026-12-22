@@ -532,6 +532,21 @@
 }
 
 /* ---- Color picker popover ----------------------------------------- */
+/* The chip a toolbar shows instead of the browser's colour input, whose popup
+   belongs to Chromium and cannot be themed. */
+.color-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.color-button__dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+
 .popover.color-picker__popover {
   /* The settings dialog is a modal layer at --z-modal; a picker opened from
      inside it has to paint above the dialog, like the other settings menus. */

@@ -4164,7 +4164,8 @@ package the scan produced; the renderer can never name one.
 
 The shelf now carries: the Mermaid suite (the app no longer ships its own
 Mermaid authoring policy, so the guidance arrives only when the reader installs
-`pi-mermaid-plugin`; the renderer still draws a `mermaid` fence as a diagram);
+`@facron2004/pi-mermaid-plugin`; the renderer still draws a `mermaid` fence as
+a diagram);
 `plugins/pm-suite` (five extensions and eight skills behind one `package.json`,
 so the shop shows a single `Product Manager Suite` card instead of five);
 `plugins/hithink-ifind` (the ten `hithink-finance-*` skills wrapped around the

@@ -8,6 +8,9 @@ import {
 import { X } from 'lucide-react'
 import { useT } from '../lib/i18n'
 import { Popover } from './Popover'
+// The picker draws itself: a surface that renders it (the canvas, the note
+// editor) must not depend on the settings page having loaded its stylesheet.
+import '../styles/appearance.css'
 
 const SWATCHES = [
   '#FFFFFF',
@@ -321,6 +324,45 @@ export function ColorField({
         >
           <span className="appearance-swatch-dot" style={{ backgroundColor: value }} />
           <span className="appearance-swatch-hex">{hex}</span>
+        </button>
+      )}
+    >
+      {(close) => <ColorPicker value={hex} label={label} onChange={onChange} onDone={close} />}
+    </Popover>
+  )
+}
+
+/**
+ * The round colour chip a toolbar wears in place of a native colour input:
+ * the current colour on the trigger, the app's picker behind it.
+ */
+export function ColorButton({
+  label,
+  value,
+  onChange
+}: {
+  label: string
+  value: string
+  onChange: (hex: string) => void
+}) {
+  const hex = normalizeHex(value) ?? '#000000'
+  return (
+    <Popover
+      align="right"
+      width={268}
+      className="color-picker__popover"
+      focusPanel
+      renderTrigger={({ open, toggle }) => (
+        <button
+          type="button"
+          className="icon-btn color-button"
+          title={label}
+          aria-label={label}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={toggle}
+        >
+          <span className="color-button__dot" style={{ backgroundColor: hex }} aria-hidden="true" />
         </button>
       )}
     >

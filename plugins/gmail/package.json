@@ -1,5 +1,5 @@
 {
-  "name": "pi-gmail-plugin",
+  "name": "@facron2004/pi-gmail-plugin",
   "version": "0.2.0",
   "displayName": "Gmail",
   "description": "Gmail through gmcli: search, read threads, manage labels, write drafts and send mail from Pi. One account setup in gmcli, no second Gmail client.",
@@ -16,6 +16,19 @@
   "author": {
     "name": "Facron"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/gmail"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "Gmail",
     "icon": "./icon.svg",
