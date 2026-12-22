@@ -2,6 +2,17 @@
 
 在 Pi / Pi Desktop 里读写 Gmail。这个包是 [`gmcli`](https://www.npmjs.com/package/@mariozechner/gmcli) 的薄封装：搜索、读取、标签、草稿和发送全部由 gmcli 完成，包本身只提供一份教会助手使用 gmcli 的技能，不注册 MCP，也不内置第二套 OAuth / Gmail API 客户端。
 
+> **独立包**：一个文件夹、一份 `pi` manifest 和一份 Gmail 技能；安装和连接都不依赖插件市场。
+
+## 状态
+
+| 项目 | 说明 |
+|---|---|
+| 连接器 | CLI：`gmcli` |
+| 检查 | `gmcli accounts list --json` |
+| 就绪 | 列表里有你的邮箱，且用该邮箱执行一次搜索能返回结果 |
+| MCP | 不注册；OAuth、令牌和 Gmail API 调用都由 gmcli 负责 |
+
 - 授权走 gmcli：浏览器里点同意，refresh token 存在 `~/.gmcli/`，不经过对话、不粘贴 token。
 - 一个账号配置一次，之后直接让助手查邮件、发邮件。
 - 支持多账号：命令的第一个参数就是账号邮箱。
@@ -31,17 +42,16 @@
 
 ## 安装
 
-1. 打开 **插件市场**（侧边栏的商店图标），在 **插件 / Plugins** 标签里找到 **Gmail**（本地包排在前面），点 **安装**。
-2. 在终端里装好 gmcli：`npm install -g @mariozechner/gmcli`（需要 Node.js 20+，gmcli 没有 `--version`）。
-3. 在终端里运行一次 `gmcli accounts list --json`：能输出 `[]` 就说明安装成功。
+1. 在本机装好 gmcli：`npm install -g @mariozechner/gmcli`（需要 Node.js 20+；gmcli 没有 `--version`）。
+2. 安装这个包：
 
-打包版把插件放在 `resources/plugins/gmail`，也可以在 Pi 的 CLI 里安装：
+   ```bash
+   pi install npm:@facron2004/pi-gmail-plugin
+   ```
 
-```bash
-pi install "<仓库路径>/plugins/gmail"
-```
+3. 确认 CLI 可用：`gmcli accounts list --json` 能输出 `[]` 就说明安装成功。
 
-> 本地插件安装的是这个文件夹本身；之后修改技能无需重新安装，重开会话即可生效。
+> 这个包从 npm 安装；重新执行上面的 `pi install npm:@facron2004/pi-gmail-plugin` 即可升级。
 
 ## 首次授权
 

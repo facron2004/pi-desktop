@@ -1,8 +1,8 @@
 {
-  "name": "pi-hithink-ifind",
-  "version": "1.0.0",
+  "name": "@facron2004/pi-hithink-ifind",
+  "version": "1.0.1",
   "displayName": "同花顺 iFinD",
-  "description": "同花顺 iFinD 金融数据套件：A 股行情、集合竞价、财报、估值、指数、基金、龙虎榜与特色数据，10 个技能一次安装。",
+  "description": "API Key · A 股行情、财报、估值、指数、基金、龙虎榜与特色数据：10 个技能围绕 hithink-finance CLI。",
   "keywords": [
     "pi-package",
     "finance",
@@ -22,6 +22,20 @@
   "author": {
     "name": "Facron"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/hithink-ifind"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "同花顺 iFinD",
     "icon": "./icon.svg",
@@ -45,6 +59,18 @@
       "keyLabel": "iFinD API Key",
       "hint": "在 iFinD 控制台获取 API Key；安装后在这里填入即可使用。",
       "hintUrl": "https://fuyao.aicubes.cn/admin"
-    }
+    },
+    "tags": [
+      "API Key",
+      "10 个技能",
+      "A 股数据"
+    ]
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/hithink-ifind",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

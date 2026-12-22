@@ -184,8 +184,9 @@ ever produces `npm:` installs, because that is what it lists.
 
 ## The local shelf
 
-The packages in [`plugins/`](../plugins) are ordinary Pi packages that nothing
-publishes to npm, so the catalog cannot list them. `src/main/local-packages.ts`
+The packages in [`plugins/`](../plugins) are ordinary Pi packages, published to
+GitHub Packages (`npm.pkg.github.com`) as `@facron2004/pi-*` while this build
+also ships a copy so the shelf works without registry access. `src/main/local-packages.ts`
 scans the folder this build ships (`extraResources` when packaged, the
 repository folder in development) and turns each package into a
 `source: 'local'` card:
@@ -204,10 +205,17 @@ repository folder in development) and turns each package into a
   the executable. A CLI package is an integration, so it is shown under
   **Plugins**, like a package with a `pi.setup` finish step; a package that only
   carries skills stays under **Skills**.
-- its own directory as the install source. The renderer sends back only
+- its `pi.tags` as the status chips the details sheet prints under the card
+  (at most six, 24 characters each): the CLI, an API key, a Python library or
+  `No setup`. They are requirements, not search words — `keywords` stay the
+  search haystack — and every package's README opens with the same status
+  table, so a package can be read and installed without the marketplace.
+- its npm specifier (`npm:@facron2004/pi-…`) as the install source, which is
+  also the command the details sheet prints. The renderer sends back only
   `local:<package name>`, and `marketplace:install` resolves that id through the
-  same scan before running `pi install`; no renderer-supplied path ever reaches
-  the CLI.
+  same scan: it tries the npm install first and falls back to the shipped folder
+  when the registry is unavailable or the version is not published yet. No
+  renderer-supplied path ever reaches the CLI.
 
 There is no Local tab, no Local group and no Local tag: the packages sit first
 in the tab their shape names, with their category and a

@@ -1,8 +1,8 @@
 {
   "name": "@facron2004/pi-office-excel",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "displayName": "Excel 表格",
-  "description": "Excel .xlsx/.csv 的读取、生成、公式、格式、筛选与图表：openpyxl 实战流程，含大文件与数据清洗。",
+  "description": "Python · 读取、生成与修改 Excel .xlsx/.csv：公式、格式、筛选、图表、大数据流式读写，交付前重新校验。",
   "keywords": [
     "pi-package",
     "office",
@@ -24,6 +24,7 @@
     "directory": "plugins/office-excel"
   },
   "publishConfig": {
+    "access": "public",
     "registry": "https://npm.pkg.github.com"
   },
   "files": [
@@ -37,6 +38,18 @@
     "category": "office",
     "skills": [
       "./skills"
+    ],
+    "tags": [
+      "openpyxl + pandas",
+      "需要 Python",
+      "写入后校验"
     ]
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/office-excel",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

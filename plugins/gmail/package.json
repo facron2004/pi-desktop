@@ -1,8 +1,8 @@
 {
-  "name": "pi-gmail-plugin",
-  "version": "0.2.0",
+  "name": "@facron2004/pi-gmail-plugin",
+  "version": "0.2.1",
   "displayName": "Gmail",
-  "description": "Gmail through gmcli: search, read threads, manage labels, write drafts and send mail from Pi. One account setup in gmcli, no second Gmail client.",
+  "description": "CLI · Gmail through gmcli: search, read threads, manage labels, write drafts and send mail. One OAuth setup per account.",
   "keywords": [
     "pi-package",
     "gmail",
@@ -16,6 +16,20 @@
   "author": {
     "name": "Facron"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/gmail"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "Gmail",
     "icon": "./icon.svg",
@@ -28,6 +42,18 @@
       "install": "npm install -g @mariozechner/gmcli",
       "login": "gmcli accounts add <email>",
       "status": "gmcli accounts list"
-    }
+    },
+    "tags": [
+      "gmcli",
+      "Google OAuth",
+      "multi-account"
+    ]
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/gmail",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

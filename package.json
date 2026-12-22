@@ -44,6 +44,7 @@
     "installer-art": "node scripts/make-installer-art.mjs",
     "dist": "node scripts/build-lock.mjs dist",
     "dist:dir": "node scripts/build-lock.mjs dist:dir",
+    "publish:plugins": "node scripts/publish-plugins.mjs",
     "test": "node tests/run.mjs",
     "perf": "node scripts/perf/run.mjs",
     "perf:launch": "node scripts/perf/boot-window.mjs && node scripts/perf/session-scan.mjs",

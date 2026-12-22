@@ -4079,16 +4079,18 @@ click away on npm. Never invent a reading: a failed counter prints no weekly
 number, and a failed registry answer keeps the catalog's facts with a Retry.
 
 **The packages in `plugins/` are a shelf of their own.** They are ordinary Pi
-packages (`package.json` with a `pi` manifest) that nothing publishes to npm, so
-the shop cannot find them: `src/main/local-packages.ts` reads the folder this
+packages (`package.json` with a `pi` manifest), published to GitHub Packages
+(`npm.pkg.github.com`) as `@facron2004/pi-*`; this build also ships a copy so the shelf works
+without registry access. `src/main/local-packages.ts` reads the folder this
 build ships (`extraResources` in a packaged copy, the repository folder in a
 development run) and turns each one into a card — the version/licence/author
-from its manifest, its own directory as the install source, and the shop
+from its manifest, its npm specifier as the install source, and the shop
 category its `pi.category` names (`finance`, `office`, `social`, `productivity`,
 `dev`; a package that names none gets no chip). `marketplace:localPackages`
 hands the renderer cards only; `marketplace:install` resolves the
-`local:<package name>` id back through the same scan and gives `pi install` that
-directory, never a path the renderer named. They sit first in the tab their
+`local:<package name>` id back through the same scan, tries the npm install,
+and falls back to the shipped folder when the registry does not answer — never
+a path the renderer named. They sit first in the tab their
 shape names: an extension, a `pi.setup` finish step or a `pi.cli` command-line
 tool makes the package an integration and shows it under Plugins, while a
 package that only carries skills stays under Skills — there is **no Local tab
@@ -4135,12 +4137,14 @@ one skill each — `python-docx`, `openpyxl`, `python-pptx` — with read-first,
 new-file and verify-after-write rules; each carries a scoped name,
 `publishConfig` for `npm.pkg.github.com` and `repository.directory` so it can be
 published to GitHub Packages); and `plugins/xiaohongshu` / `plugins/douyin`
-(content operations plus an MCP connection: XHS registers
-`@the-thing/xiaohongshu-mcp`, which searches, reads and publishes after a QR
-login; Douyin registers `@yc-w-cn/douyin-mcp-server`, which parses share links,
-reads video info and downloads watermark-free video, and never posts).
+(content operations plus a CLI connection: XHS drives `xhs` from `xhs-cli`,
+Douyin drives the official `douyin-open-cli`; neither registers an MCP server).
+A package may also declare `pi.tags` — short status/requirement chips the
+details sheet prints (the CLI, an API key, a Python library, or `No setup`) —
+and its README opens with the same status table, so every package is
+self-contained and installs with `pi install` without the marketplace.
 `tests/local-packages.test.ts` holds the reading, the
-category/declaration/README/setup fields, the id resolution, the icon
+category/declaration/README/setup/tags fields, the id resolution, the icon
 containment and the missing-folder case.
 **插件与技能 / Plugins & skills** is a desk page that reads an npm-derived index
 of the `pi-package` keyword (`src/main/npm-catalog.ts`; search, type tabs,

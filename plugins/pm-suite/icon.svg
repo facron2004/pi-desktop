@@ -6,8 +6,10 @@
     </linearGradient>
   </defs>
   <rect width="96" height="96" rx="22" fill="url(#pm-bg)"/>
-  <rect x="20" y="24" width="56" height="48" rx="9" fill="#ffffff" opacity="0.16"/>
-  <text x="48" y="62" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="34" font-weight="700" letter-spacing="1" fill="#ffffff">PM</text>
-  <circle cx="74" cy="70" r="7" fill="#ffd166"/>
-  <path d="M71 70.2l2.2 2.2 4.1-4.6" fill="none" stroke="#3b3fd8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="20" y="22" width="56" height="52" rx="8" fill="#ffffff"/>
+  <rect x="28" y="32" width="12" height="26" rx="3" fill="#5b6cff" opacity="0.4"/>
+  <rect x="42" y="32" width="12" height="18" rx="3" fill="#5b6cff" opacity="0.68"/>
+  <rect x="56" y="32" width="12" height="32" rx="3" fill="#5b6cff"/>
+  <circle cx="73" cy="72" r="10" fill="#ffd166"/>
+  <path d="M68.5 72.3l3 3 5.7-6.2" fill="none" stroke="#3b3fd8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

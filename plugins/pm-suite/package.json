@@ -1,8 +1,8 @@
 {
-  "name": "pi-pm-suite",
-  "version": "1.0.0",
+  "name": "@facron2004/pi-pm-suite",
+  "version": "1.0.1",
   "displayName": "Product Manager Suite",
-  "description": "Everything a product manager needs in Pi: PRDs and user stories, RICE/ICE prioritisation, roadmaps, competitive matrices and battlecards, pricing and packaging analysis, feedback clustering, and least-privilege connector recipes.",
+  "description": "No setup · Five product toolkits and eight skills in one install: PRDs, prioritisation, roadmaps, competitive analysis, pricing, feedback, metrics and connector recipes.",
   "keywords": [
     "pi-package",
     "product-management",
@@ -22,6 +22,22 @@
   "author": {
     "name": "Facron"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/pm-suite"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "Product Manager Suite",
     "icon": "./icon.svg",
@@ -35,10 +51,22 @@
     ],
     "skills": [
       "./skills"
+    ],
+    "tags": [
+      "No setup",
+      "5 toolkits",
+      "8 skills"
     ]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/pm-suite",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

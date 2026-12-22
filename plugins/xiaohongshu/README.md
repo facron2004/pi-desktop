@@ -1,6 +1,17 @@
-# pi-xiaohongshu
+# 小红书运营
 
 小红书内容运营，装进 Pi。一个技能带三份参考：标题句式库、合规清单、数据复盘手册。
+
+> **独立包**：一个文件夹、一份 `pi` manifest 和它自己的技能；安装与登录都不依赖插件市场。
+
+## 状态
+
+| 项目 | 说明 |
+|---|---|
+| 连接器 | CLI：`xhs`（npm 包 `xhs-cli`） |
+| 检查 | `xhs account current` |
+| 就绪 | 当前账号已登录，且 `xhs recent --limit 5` 能返回笔记 |
+| MCP | 不注册；登录态和平台调用都由 `xhs` 负责 |
 
 ## 能做什么
 
@@ -15,7 +26,7 @@
 ## 安装与连接
 
 ```bash
-pi install ./plugins/xiaohongshu
+pi install npm:@facron2004/pi-xiaohongshu
 ```
 
 这个包用小红书创作者 CLI `xhs`（npm 包 `xhs-cli`），不注册 MCP。需要 Node.js 20+ 和本机 Chrome：

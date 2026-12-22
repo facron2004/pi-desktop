@@ -1,7 +1,19 @@
-# pi-pm-suite
+# Product Manager Suite
 
-Everything a product manager needs in Pi, in one package. Five toolkits and eight
-skills that share one install:
+Everything a product manager needs in Pi, in one package.
+
+> **Standalone package.** One folder, one `pi` manifest, five extensions and eight
+> skills. It installs with `pi install` and does not require the plugin marketplace.
+
+## Status
+
+| Item | Value |
+|---|---|
+| Connector | None; the `pm-connectors` skill documents optional MCP recipes for third-party tools |
+| Check | After install, Pi lists the `pm_*` tools and the eight skills |
+| MCP | No server is registered by this package |
+
+## What's inside
 
 | Toolkit | What it adds |
 |---|---|
@@ -17,16 +29,8 @@ them, so the model has both the tools and the way to use them.
 
 ## Install
 
-From this repository:
-
 ```bash
-pi install ./plugins/pm-suite
-```
-
-Or try it for one invocation without installing:
-
-```bash
-pi -e ./plugins/pm-suite/extensions/pm-toolkit.ts
+pi install npm:@facron2004/pi-pm-suite
 ```
 
 ## Layout

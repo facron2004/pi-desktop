@@ -1,8 +1,8 @@
 {
-  "name": "pi-douyin",
-  "version": "1.0.0",
+  "name": "@facron2004/pi-douyin",
+  "version": "1.0.1",
   "displayName": "抖音短视频",
-  "description": "抖音选题、3 秒钩子、口播/剧情/测评/教程脚本、分镜表、标题话题、发布节奏与数据复盘，一套可直接拍摄的短视频流程。",
+  "description": "CLI 登录 · 抖音短视频策划：选题、3 秒钩子、口播/剧情/测评/教程脚本、分镜表、标题话题、发布节奏与数据复盘。",
   "keywords": [
     "pi-package",
     "douyin",
@@ -22,6 +22,20 @@
   "author": {
     "name": "Facron"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/douyin"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "抖音短视频",
     "icon": "./icon.svg",
@@ -34,6 +48,18 @@
       "install": "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md",
       "login": "douyin-open-cli auth login",
       "status": "douyin-open-cli auth status"
-    }
+    },
+    "tags": [
+      "douyin-open-cli",
+      "需要登录",
+      "短视频"
+    ]
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/douyin",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

@@ -11,11 +11,11 @@ import type {
 /**
  * The Pi packages this application ships beside itself, in `plugins/`.
  *
- * They are ordinary Pi packages (a `package.json` with a `pi` manifest), not
- * catalog entries: nothing publishes them to npm, so the shop cannot find them
- * on its own. The page lists them from this folder and installs one by its
- * directory, which is how a reader gets the full mermaid suite (the tool, the
- * `/mermaid` command and its skill) without the app reimplementing it.
+ * They are ordinary Pi packages (a `package.json` with a `pi` manifest) and
+ * are published to npm as `@facron2004/pi-*`; the shop lists the shipped copy
+ * from this folder so the shelf works without registry access. A package's
+ * `install` is its npm specifier, and the shelf falls back to this folder when
+ * the registry does not answer (see `installMarketplaceEntry`).
  */
 
 const MAX_PACKAGES = 50
@@ -23,6 +23,9 @@ const MAX_MANIFEST_BYTES = 64 * 1024
 const MAX_ICON_BYTES = 128 * 1024
 const MAX_README_BYTES = 48 * 1024
 const MAX_DECLARED_SKILLS = 40
+/** Short status/requirement chips the details sheet prints under the card. */
+const MAX_PACKAGE_TAGS = 6
+const MAX_PACKAGE_TAG_LENGTH = 24
 /** A shop category is a slug, so it can be a stable chip value. */
 const CATEGORY_PATTERN = /^[a-z][a-z0-9-]{0,23}$/
 
@@ -324,6 +327,15 @@ export async function listLocalPackages(root: string = localPluginsRoot()): Prom
     const categoryValue = text(pi?.category).toLowerCase()
     // No category is a card without a chip, not a shelf called "Local".
     const category = CATEGORY_PATTERN.test(categoryValue) ? categoryValue : ''
+    // Status/requirements the package itself declares (CLI, API key, Python
+    // library…). They are badges in the details sheet, not search words.
+    const tags = Array.isArray(pi?.tags)
+      ? pi.tags
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0 && item.length <= MAX_PACKAGE_TAG_LENGTH)
+          .slice(0, MAX_PACKAGE_TAGS)
+      : []
     const declaredSkills = await expandSkillEntries(dir, skills)
     const setup = readSetup(pi)
     const cli = readCli(pi)
@@ -342,13 +354,16 @@ export async function listLocalPackages(root: string = localPluginsRoot()): Prom
       topics: keywords,
       license: text(manifest.license) || null,
       updatedAt,
-      // The install command the page prints and `pi install` runs. It is the
-      // package's own directory, which is also how Pi records a local install.
-      install: path.resolve(dir),
-      npmPackage: null,
+      // The package is published to npm under its own name, and that is the
+      // command the shelf prints and `pi install` runs. The folder this build
+      // ships stays the offline fallback (see `installMarketplaceEntry`), so a
+      // reader without registry access still gets the same package.
+      install: `npm:${name}`,
+      npmPackage: name,
+      localPath: path.resolve(dir),
       official: false,
       category,
-      tags: [],
+      tags,
       source: 'local',
       author: authorName(manifest.author),
       version: text(manifest.version) || undefined,

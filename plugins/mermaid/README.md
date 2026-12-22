@@ -1,6 +1,16 @@
-# pi-mermaid-plugin
+# Mermaid Diagrams
 
 Mermaid diagram authoring for Pi, tuned for product managers.
+
+> **Standalone package.** One folder, one `pi` manifest, its own extension and skill. It installs with `pi install` and does not require the plugin marketplace.
+
+## Status
+
+| Item | Value |
+|---|---|
+| Connector | None |
+| Check | After install, Pi lists the `mermaid` tool and the `/mermaid` command |
+| MCP | None — this package only adds a local tool, a command and a skill |
 
 The package adds three things to Pi:
 
@@ -12,16 +22,8 @@ When a prompt mentions diagrams, the extension also appends a compact Mermaid au
 
 ## Install
 
-From this repository:
-
 ```bash
-pi install ./plugins/mermaid
-```
-
-Or try it for one invocation without installing:
-
-```bash
-pi -e ./plugins/mermaid/extensions/mermaid.ts
+pi install npm:@facron2004/pi-mermaid-plugin
 ```
 
 The package declares `@earendil-works/pi-coding-agent` and `typebox` as peer dependencies because Pi provides them. `lovely-mermaid` is a runtime dependency; it is also optional at runtime — when neither `lovely-mermaid` nor the older `grok-mermaid` package is available, checking still works and the report simply omits the Unicode preview.

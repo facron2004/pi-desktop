@@ -1,8 +1,8 @@
 {
-  "name": "pi-mermaid-plugin",
-  "version": "0.1.0",
+  "name": "@facron2004/pi-mermaid-plugin",
+  "version": "0.1.1",
   "displayName": "Mermaid Diagrams",
-  "description": "Mermaid diagram authoring for Pi: product-manager templates, syntax checking and a model-facing skill.",
+  "description": "No setup · Turn product questions into clear Mermaid diagrams: 13 starter types, a syntax checker and a PM-focused authoring skill.",
   "keywords": [
     "pi-package",
     "mermaid",
@@ -13,6 +13,25 @@
   ],
   "type": "module",
   "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/mermaid"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
   "pi": {
     "displayName": "Mermaid Diagrams",
     "icon": "./icon.svg",
@@ -22,6 +41,11 @@
     ],
     "skills": [
       "./skills"
+    ],
+    "tags": [
+      "No setup",
+      "13 diagram types",
+      "Syntax check"
     ]
   },
   "peerDependencies": {
@@ -30,5 +54,12 @@
   },
   "dependencies": {
     "lovely-mermaid": "^0.3.3"
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/mermaid",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
