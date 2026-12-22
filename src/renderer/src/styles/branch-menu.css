@@ -338,22 +338,13 @@
   background: var(--bg-hover);
 }
 
-/* The add-worktree row is a checkbox. Checking it is the create. */
-.branch-menu__check-box {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-xs);
-  background: var(--surface-raised);
-  color: var(--text);
-}
-
-.branch-menu__check-box[data-checked='true'] {
-  border-color: var(--text);
-  color: var(--text);
+/* The add-worktree row is a switch. The row is the control (a menu item, so
+   the arrow keys and Enter keep working); the switch is its reading, a span
+   wearing the shared `.switch` shape at the row's right edge. */
+.branch-menu__action-btn > .branch-menu__switch {
+  margin-left: auto;
+  pointer-events: none;
+  cursor: inherit;
 }
 
 .branch-menu__remote-actions {

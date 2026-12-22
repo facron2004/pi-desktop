@@ -14,9 +14,9 @@ import '../styles/branch-menu.css'
  * Structure:
  * - Top: Instant search box with clear button
  * - Middle: Branch list with changed files count badge on the SAME line as the branch
- * - Bottom: "Create and checkout branch", and a worktree checkbox beside it.
- *   Checking the box only arms the next session. The worktree is created when
- *   that empty conversation sends its first prompt, not when the box is ticked.
+ * - Bottom: "Create and checkout branch", and a worktree switch row. Turning
+ *   it on only arms the next session. The worktree is created when that empty
+ *   conversation sends its first prompt, not when the switch is turned on.
  *
  * Other checkouts are not listed here. A branch that is checked out in another
  * worktree still routes to that worktree when it is chosen, and the folder
@@ -380,7 +380,7 @@ export const BranchMenu = memo(function BranchMenu({
 
           <div className="branch-menu__divider" />
 
-          {/* Bottom actions. The worktree row is a checkbox: checking it is the
+          {/* Bottom actions. The worktree row is a switch: turning it on is the
               create, not a door into another form. */}
           <div className="branch-menu__footer">
             {showNew ? (
@@ -461,14 +461,16 @@ export const BranchMenu = memo(function BranchMenu({
                   title={t('The worktree is created when the session starts')}
                   onClick={() => setPendingWorktree(!pendingWorktree)}
                 >
+                  <span>{t('Add worktree')}</span>
+                  {/* The row owns the press and the state; the switch is its
+                      reading, drawn once from the shared `.switch` shape. */}
                   <span
-                    className="branch-menu__check-box"
+                    className="switch branch-menu__switch"
                     data-checked={pendingWorktree || undefined}
                     aria-hidden="true"
                   >
-                    {pendingWorktree ? <Check size={11} /> : null}
+                    <span className="switch__thumb" />
                   </span>
-                  <span>{t('Add worktree')}</span>
                 </button>
               </div>
             )}

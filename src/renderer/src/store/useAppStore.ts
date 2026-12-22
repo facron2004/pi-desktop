@@ -1148,8 +1148,9 @@ export interface AppStore {
    */
   pendingProject?: { path: string | null; name: string }
   /**
-   * The branch-menu checkbox. Checking it does not create a worktree; the
-   * folder is created when the next empty conversation sends its first prompt.
+   * The branch-menu worktree switch. Turning it on does not create a worktree;
+   * the folder is created when the next empty conversation sends its first
+   * prompt.
    */
   pendingWorktree: boolean
   setPendingWorktree: (armed: boolean) => void
@@ -2624,7 +2625,7 @@ function tracedRpc<T>(
 const skillCommandRequests = new Map<string, Promise<void>>()
 
 /**
- * The armed worktree checkbox becomes a folder only when a session starts.
+ * The armed worktree switch becomes a folder only when a session starts.
  *
  * A conversation that already has a prompt keeps its current checkout. The
  * first prompt of an empty one is the start: create the sibling worktree,

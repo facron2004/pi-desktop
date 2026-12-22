@@ -5487,9 +5487,12 @@ empty path means a sibling folder. The branch chip in the session bar is
 `BranchMenu`; a worktree row switches the app to that folder (the store registers
 it as a workspace).
 
-The branch menu keeps a **visible worktree checkbox** of its own, beside
-"Create and checkout branch". The icon that submits a new branch reads
-*Creating…* while that checkout is in flight, then returns to the idle name. Switching to another branch, or opening another worktree, says *Switching…* on the menu and marks that row busy; the generic *Working…* line is gone. Removing a worktree keeps its confirmation up and reads *Removing…* until the folder is gone. Checking it only arms the next session. The
+The branch menu keeps a **visible worktree switch row** of its own, under
+"Create and checkout branch". The row is the control and wears the app's
+`.switch` shape at its right edge as a presentation copy (the row keeps the
+menu semantics, so the arrow keys and Enter still reach it). The icon that
+submits a new branch reads
+*Creating…* while that checkout is in flight, then returns to the idle name. Switching to another branch, or opening another worktree, says *Switching…* on the menu and marks that row busy; the generic *Working…* line is gone. Removing a worktree keeps its confirmation up and reads *Removing…* until the folder is gone. Turning the switch on only arms the next session. The
 worktree is created when an empty conversation sends its first prompt — a new
 branch named from the current one (`main` → `main-wt`, then `main-wt-2`), an
 empty path so the folder is a sibling, then a switch into that checkout.
@@ -5503,7 +5506,7 @@ branch menu" commit). The menu does **not** list the repository's other
 checkouts: a branch that is checked out elsewhere is still reachable through
 the branch list, which opens that worktree when it is chosen, and the folder
 opens like any other project. `tests/branch-menu-worktree.test.ts` guards the
-checkbox and refuses the list.
+switch row and refuses the list.
 
 **A branch's pull request follows the branch, read through `gh`.** In a
 conversation it is a row of the task rail's Environment info list
