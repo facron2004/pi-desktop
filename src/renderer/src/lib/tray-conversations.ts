@@ -1,7 +1,6 @@
 import { isSideSessionKey, type SessionMeta, type TrayConversation } from '@shared/types'
 import type { SessionThread } from '../store/useAppStore'
-import { conversationRows, type ConversationRow } from './live-sessions'
-import { normalisePathKey } from './path'
+import { liveConversationRows, sessionIndex, sessionPathKey } from './live-sessions'
 
 /** Keep the tray menu short: three running and three recent conversations. */
 const MAX_RUNNING = 3
@@ -9,7 +8,7 @@ const MAX_RECENT = 3
 /** A menu label must stay on one line. */
 const MAX_TITLE = 48
 
-function titleOf(row: ConversationRow): string {
+function titleOf(row: SessionMeta): string {
   const oneLine = (row.name || row.preview || '').replace(/\s+/g, ' ').trim()
   if (!oneLine) return '(new chat)'
   return oneLine.length > MAX_TITLE ? `${oneLine.slice(0, MAX_TITLE - 1)}…` : oneLine
@@ -27,37 +26,52 @@ interface TrayGroups {
  * threads Pi has not written yet — so a chat that just started is reachable
  * from the tray during exactly the window it is missing from disk. Each row is
  * keyed by its thread key, which is what the store uses to open a conversation.
- * The lists are already newest-first from `conversationRows` and capped so the
- * native menu keeps a fixed, modest height.
+ * As in `conversationRows`, live drafts precede the disk rows in both groups.
  */
 export function trayConversationGroups(
   sessions: readonly SessionMeta[],
   threads: Readonly<Record<string, SessionThread>>,
   workspacePath: string | undefined
 ): TrayGroups {
-  const rows = conversationRows(sessions, threads, workspacePath)
   const running: TrayConversation[] = []
   const recent: TrayConversation[] = []
   const seen = new Set<string>()
 
-  for (const row of rows) {
-    if (isSideSessionKey(row.file)) continue
-    const key = normalisePathKey(row.file)
-    if (seen.has(key)) continue
+  function add(row: SessionMeta): void {
+    const key = sessionPathKey(row)
+    if (seen.has(key)) return
     seen.add(key)
-    const item: TrayConversation = {
-      key: row.file,
-      title: titleOf(row),
-      isStreaming: false
+    const isStreaming = Boolean(threads[row.file]?.isStreaming)
+    const group = isStreaming ? running : recent
+    if (group.length < (isStreaming ? MAX_RUNNING : MAX_RECENT)) {
+      group.push({ key: row.file, title: titleOf(row), isStreaming })
     }
-    if (threads[row.file]?.isStreaming) {
-      // A streaming conversation belongs to the running section only. When
-      // that section is full, drop the extra rather than show it unmarked in
-      // "recent" — the menu must not grow past its cap.
-      if (running.length < MAX_RUNNING) running.push({ ...item, isStreaming: true })
-      continue
+  }
+
+  for (const row of liveConversationRows(sessions, threads, workspacePath)) add(row)
+
+  // A running chat can be the oldest on disk. Look up just the live keys
+  // and restore their disk order, keeping the first spelling of each path.
+  if (running.length < MAX_RUNNING) {
+    const { position, byPath } = sessionIndex(sessions)
+    const active: number[] = []
+    for (const [file, thread] of Object.entries(threads)) {
+      if (!thread.isStreaming || isSideSessionKey(file)) continue
+      const index = position.get(file)
+      if (index === undefined) continue
+      const row = sessions[index]
+      if (byPath.get(sessionPathKey(row)) === row) active.push(index)
     }
-    if (recent.length < MAX_RECENT) recent.push(item)
+    active.sort((a, b) => a - b)
+    for (const index of active) {
+      if (running.length === MAX_RUNNING) break
+      add(sessions[index])
+    }
+  }
+
+  for (const row of sessions) {
+    if (recent.length === MAX_RECENT) break
+    if (!isSideSessionKey(row.file)) add(row)
   }
 
   return { running, recent }

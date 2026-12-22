@@ -55,6 +55,15 @@ const CHECKS = [
     }
   },
   {
+    name: 'session-selectors',
+    script: 'session-selectors.mjs',
+    budget: 'no disk row scans for indexed lookups, at most 24 file field reads for a warm tray refresh',
+    check: (data) => {
+      if (data.lookupReads !== 0) return `${data.lookupReads} file reads for two lookups`
+      return data.trayReads <= 24 ? null : `${data.trayReads} file reads for the tray`
+    }
+  },
+  {
     name: 'task-registry',
     script: 'task-registry.mjs',
     budget: 'unchanged conversations reuse their records, one changed thread rebuilds one, Recent is 3 and the index is bounded at 500',

@@ -139,6 +139,31 @@ Instrument: `scripts/perf/boot-window.mjs` (launch, composer, warm
 request, ready, plus a store probe and the renderer counters) and
 `output/audit/check-cold-start.mjs` (the send → model leg, budget 500 ms).
 
+### When the composer accepts input
+
+The launch probe now waits for a writable composer outside the inert startup
+screen. Earlier measurements that ended when the element existed used a
+different endpoint. The probe also reports the absolute times from process
+launch to the Pi start request and to its first state response.
+
+The HTML splash draws its grid with one SVG pattern and animates one mask.
+On a normal launch the store restores settings and the initial workspace
+before React mounts. This skips the render of a hidden default workspace.
+Session listing and Git refresh continue in the background. Reloads still
+read the saved place before the shell can overwrite it.
+
+One Windows comparison used the same Electron process entry, fixture
+provider and isolated profile, alternating the previous and updated renderer
+builds. After one warm-up per build, six launches per build gave these
+medians. They measure this fixture on this machine, with no network request.
+
+| Milestone | Previous | Updated |
+| --- | ---: | ---: |
+| Renderer document start to writable composer | 1,292 ms | 935 ms |
+| Process launch to writable composer | 2,419 ms | 2,106 ms |
+| Process launch to Pi start request | 2,386 ms | 2,034 ms |
+| Process launch to Pi's first state response | 4,932 ms | 4,654 ms |
+
 ### The launch's own IPC handlers, measured
 
 The renderer cannot see the main process's work: an open that takes longer than it
@@ -303,6 +328,39 @@ changing.
 
 Instrument: `scripts/perf/store-update.mjs` (ascending and descending
 order, 200 samples each, median).
+
+### Session lookups, tray refreshes and task deliverables
+
+Run `node scripts/perf/session-selectors.mjs` from the repository root. These
+measurements cover renderer functions in Node 24.14.0 on Windows. Disk I/O,
+IPC, painting, native menu updates and model latency are outside the timer.
+The comparison uses the median of three runs per version against `29a6cd7`,
+reversing the order in the middle run. The old lookup functions were extracted
+from the wait row and model picker so both versions used the same inputs.
+
+| Work on 6,000 synthetic session rows unless indicated | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Resolve the workspace holder after indexing | 1,961.21 µs | 0.043 µs | ~45,600× |
+| Exact file lookup for model and command selectors after indexing | 25.14 µs | 0.022 µs | ~1,150× |
+| Build tray entries from a fresh list, including index creation | 20.72 ms | 10.67 ms | 1.9× |
+| Build tray entries after renaming one row | 18.43 ms | 1.16 ms | 15.9× |
+| Build tray entries when only streaming status changes | 11.40 ms | 2.26 µs | ~5,050× |
+| Project task deliverables from 2,000 writes to different paths | 34.45 ms | 1.74 ms | 19.8× |
+
+Lookups rotate through the first, middle and last row and a missing draft.
+The warm tray alternates between idle and the oldest conversation running.
+Each warm reading uses the median time per call over seven batches. Fresh and
+renamed lists use nine individual readings each, with inputs prepared before
+timing. The tray only formats titles that fit its two groups. Running rows
+come from loaded threads in disk order, so even the oldest is reachable.
+
+Each session array owns a weakly cached index of exact file positions and
+the first row for each normalized path. Unchanged rows retain their path keys
+across refreshes. This costs an extra map of positions per live list. On the
+fixture, the two warm lookups together read the file field zero times, down
+from 17,999. The tray reads it 11 times, down from 6,000. These counts are
+more stable than sub-microsecond timings. The task panel uses a set of paths
+to keep the first target and counts duplicate names only across distinct paths.
 
 ### The command registry
 
@@ -812,6 +870,53 @@ nodes (it costs 38). The first catches a broken fold, the second a turn that
 got heavier. The gate runs in the `ui` CI job, which already builds the app.
 
 Instrument: `scripts/perf/long-session.mjs`.
+
+### Returning to an expanded conversation
+
+The 400-turn Electron fixture has 1,600 messages. Each run times five
+switches from a new chat back to its cached, folded transcript. After
+expansion it checks a return at the bottom, a rail jump into the middle
+during restoration, then a return at the top. The first frame containing
+the requested prompt and the frame containing the complete history are
+reported separately. Set `PI_DESKTOP_AUDIT_SEARCH=1` and
+`PI_DESKTOP_AUDIT_STREAM=1` to exercise search and streamed updates too.
+
+When returning to either end of a fully expanded, settled conversation
+over 100 turns, the first frame mounts 12 turns at each end. Each subsequent
+batch adds up to 24 more at each end. The intervening slots use the same
+estimated height as Chromium's off-screen turns. Scrolling close to the
+unmounted rows, searching or jumping to a missing turn requests the remaining
+rows at once. A small wheel step within the mounted turns keeps batching.
+A saved offset in the middle uses the full layout from the start. The first
+view of a new conversation still uses the usual history fold.
+
+The rail keeps every button accessible and creates a preview on hover or
+focus. In the fixture this reduces its idle descendant count from 2,001 to
+801. Alt+Down locates the next turn by binary search, reducing turn rectangle
+reads from 400 to 10. The gate checks these counts, restoration and navigation.
+Wall times vary with machine load and are reported separately.
+
+Three runs per renderer build on Windows with the same synthetic fixture
+gave these medians in the final, quieter run. The first frame is sampled by
+checking transcript text on animation frames. It measures DOM availability.
+
+| Operation | Previous | Updated |
+| --- | ---: | ---: |
+| First open via session selection | 175 ms | 134 ms |
+| Cached folded return, median of five per run | 49 ms | 26 ms |
+| Expanded return to the top, first prompt available | 265 ms | 65 ms |
+| Expanded return to the top, all 400 turns mounted | 266 ms | 722 ms |
+
+The complete mount takes longer because the browser can paint between
+batches. The final transcript still has 24,001 descendants. Streaming frame
+intervals varied with system load. On a quiet 120 Hz display both versions
+already reached a median of 8.3 ms.
+
+The fixture scrolls up 160 pixels as soon as the last answer is present.
+This checks that filling the next batch neither pins the reader back to
+the bottom nor forces a full mount. Laying out the first and last 12 turns
+at their actual height during restoration keeps Chromium's estimate changes
+from absorbing that first scroll.
 
 ### *Load all* walks a page per frame, and the page is 40 turns
 
@@ -2433,6 +2538,7 @@ times the measured headroom where only a number can be measured:
 | --- | --- | --- |
 | `entry-graph` | no heavy library back in the first screen's wait, in **either** renderer | none may be static (all are dynamic) |
 | `store-update` | the per-update transcript walk stays linear | 120 ns/item at the longest transcript (8 ns) |
+| `session-selectors` | indexed session lookups and a warm tray refresh | 0 file field reads across two lookups and at most 24 for the tray (11) |
 | `task-registry` | unchanged conversations reuse their records; one changed thread rebuilds one; Recent is 3; the index is bounded | 500-row index, 0 rebuilds for unchanged threads, 20 ms warm |
 | `extension-writes` | the six per-process extension files stay cheap to write before Pi starts | 60 ms for 168 KB (15 ms) |
 | `storage-walk` | the storage page's walk keeps its file stats in flight instead of one at a time, and counts exactly the tree it walked | at least 8 stats in flight at the peak (the pool is 64; a serial walk peaks at 1), and every area's bytes and files exactly the fixture's |

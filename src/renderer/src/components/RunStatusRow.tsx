@@ -6,44 +6,22 @@ import {
   Hand,
   X
 } from 'lucide-react'
-import type { SessionMeta } from '@shared/types'
 import {
   useAppStore,
   type CwdWaitState,
   type RetryState,
-  type RunState,
-  type SessionThread
+  type RunState
 } from '../store/useAppStore'
 import type { ToolActivity } from '../lib/activity'
 import { formatDuration } from '../lib/format'
 import { useT } from '../lib/i18n'
-import { activeConversationTitle } from '../lib/live-sessions'
-import { basename, normalisePathKey } from '../lib/path'
+import { activeConversationTitle, findSessionMeta } from '../lib/live-sessions'
+import { basename } from '../lib/path'
 import { isRateLimitError } from '../lib/provider-error'
 import { monotonicNow } from '../lib/session-timing'
 import { LabelWithEllipsis } from './AnimatedEllipsis'
 
-export function findSessionMeta(
-  sessionKey: string,
-  sessions: readonly SessionMeta[],
-  threads: Readonly<Record<string, SessionThread>>,
-  fallbackCwd?: string
-): SessionMeta | undefined {
-  const normalized = normalisePathKey(sessionKey)
-  const disk = sessions.find((s) => s.file === sessionKey || normalisePathKey(s.file) === normalized)
-  if (disk) return disk
-  const thread = threads[sessionKey]
-  if (!thread) return undefined
-  return {
-    id: thread.piState?.sessionId ?? sessionKey,
-    file: sessionKey,
-    cwd: thread.status.cwd ?? fallbackCwd ?? '',
-    createdAt: thread.run.startedAt || 0,
-    updatedAt: thread.run.startedAt || 0,
-    messageCount: thread.items.length,
-    preview: thread.piState?.sessionName ?? ''
-  }
-}
+export { findSessionMeta }
 
 /** Milliseconds a run has been going, ticking once a second while it is live. */
 function useElapsedSeconds(since: number | undefined): number {

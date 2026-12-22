@@ -134,18 +134,80 @@ let lastStreamingPaths: string[] = EMPTY_PATHS
  * row, not a duplicate.
  */
 const liveRowCache = new Map<string, LiveRowCacheEntry>()
-const sessionPathCache = new WeakMap<readonly SessionMeta[], Map<string, SessionMeta>>()
 
-function sessionsByPath(sessions: readonly SessionMeta[]): Map<string, SessionMeta> {
+interface SessionIndex {
+  byPath: ReadonlyMap<string, SessionMeta>
+  position: ReadonlyMap<string, number>
+}
+
+const sessionPathCache = new WeakMap<readonly SessionMeta[], SessionIndex>()
+const pathKeys = new WeakMap<SessionMeta, string>()
+
+// A session delta replaces the array but keeps every unchanged row.
+export function sessionPathKey(row: SessionMeta): string {
+  let key = pathKeys.get(row)
+  if (key === undefined) {
+    key = normalisePathKey(row.file)
+    pathKeys.set(row, key)
+  }
+  return key
+}
+
+// Display paths tolerate different separators and casing. Store keys are
+// exact, and their positions preserve the disk list's order in the tray.
+export function sessionIndex(sessions: readonly SessionMeta[]): SessionIndex {
   const cached = sessionPathCache.get(sessions)
   if (cached) return cached
   const byPath = new Map<string, SessionMeta>()
+  const position = new Map<string, number>()
+  let index = 0
   for (const session of sessions) {
-    const key = normalisePathKey(session.file)
+    const file = session.file
+    const key = sessionPathKey(session)
     if (!byPath.has(key)) byPath.set(key, session)
+    if (!position.has(file)) position.set(file, index)
+    index++
   }
-  sessionPathCache.set(sessions, byPath)
-  return byPath
+  const result = { byPath, position }
+  sessionPathCache.set(sessions, result)
+  return result
+}
+
+function sessionByPath(sessions: readonly SessionMeta[], file: string): SessionMeta | undefined {
+  const { byPath, position } = sessionIndex(sessions)
+  // With no aliases an exact match is also the first normalized match.
+  if (byPath.size === position.size) {
+    const index = position.get(file)
+    if (index !== undefined) return sessions[index]
+  }
+  return byPath.get(normalisePathKey(file))
+}
+
+/** Jump target for a conversation holding the workspace, including an unflushed draft. */
+export function findSessionMeta(
+  sessionKey: string,
+  sessions: readonly SessionMeta[],
+  threads: Readonly<Record<string, SessionThread>>,
+  fallbackCwd?: string
+): SessionMeta | undefined {
+  const disk = sessionByPath(sessions, sessionKey)
+  if (disk) return disk
+  const thread = threads[sessionKey]
+  if (!thread) return undefined
+  return {
+    id: thread.piState?.sessionId ?? sessionKey,
+    file: sessionKey,
+    cwd: thread.status.cwd ?? fallbackCwd ?? '',
+    createdAt: thread.run.startedAt || 0,
+    updatedAt: thread.run.startedAt || 0,
+    messageCount: thread.items.length,
+    preview: thread.piState?.sessionName ?? ''
+  }
+}
+
+export function sessionByFile(sessions: readonly SessionMeta[], file: string): SessionMeta | undefined {
+  const index = sessionIndex(sessions).position.get(file)
+  return index === undefined ? undefined : sessions[index]
 }
 
 /**
@@ -160,13 +222,12 @@ export function liveConversationRows(
   /** The folder a projectless chat runs in; it is not a project. */
   projectlessRoot?: string
 ): ConversationRow[] {
-  const onDisk = sessionsByPath(sessions)
   const live: ConversationRow[] = []
   const activeKeys = new Set<string>()
 
   for (const [key, thread] of Object.entries(threads)) {
     if (isSideSessionKey(key)) continue
-    if (onDisk.has(normalisePathKey(key))) continue
+    if (sessionByPath(sessions, key)) continue
     if (!hasWork(thread)) continue
     activeKeys.add(key)
     const draft = key.startsWith('draft:')
@@ -269,14 +330,13 @@ export function streamingProjectPaths(
   draftId: string | undefined,
   workspacePath: string | undefined
 ): string[] {
-  const byPath = sessionsByPath(sessions)
   const seen = new Set<string>()
   for (const [file, thread] of Object.entries(threads)) {
     if (isSideSessionKey(file)) continue
     if (!thread.isStreaming) continue
     const cwd =
       thread.status.cwd ||
-      byPath.get(normalisePathKey(file))?.cwd ||
+      sessionByPath(sessions, file)?.cwd ||
       (file === draftId || file.startsWith('draft:') ? workspacePath : undefined)
     if (cwd) seen.add(normalisePathKey(cwd))
   }
@@ -300,7 +360,6 @@ export function listPendingUiSessions(
   threads: Readonly<Record<string, SessionThread>>,
   sessions: readonly SessionMeta[] = []
 ): PendingUiSession[] {
-  const byPath = sessionsByPath(sessions)
   const pending: PendingUiSession[] = []
   for (const [sessionKey, thread] of Object.entries(threads)) {
     const queue = thread.uiRequests?.length
@@ -309,7 +368,7 @@ export function listPendingUiSessions(
         ? [thread.uiRequest]
         : []
     if (queue.length === 0) continue
-    const disk = byPath.get(normalisePathKey(sessionKey))
+    const disk = sessionByPath(sessions, sessionKey)
     const title =
       disk?.name ||
       disk?.preview ||
@@ -343,14 +402,14 @@ export function activeConversationTitle(
   activeKey: string | undefined
 ): string {
   if (!activeKey) return ''
-  const key = normalisePathKey(activeKey)
-  const disk = sessionsByPath(sessions).get(key)
+  const disk = sessionByPath(sessions, activeKey)
   if (disk) return disk.name || disk.preview || ''
   const activeThread = threads[activeKey]
   if (activeThread) {
     if (!hasWork(activeThread)) return ''
     return activeThread.piState?.sessionName || conversationPreview(activeThread) || ''
   }
+  const key = normalisePathKey(activeKey)
   for (const [threadKey, thread] of Object.entries(threads)) {
     if (normalisePathKey(threadKey) !== key) continue
     if (!hasWork(thread)) return ''

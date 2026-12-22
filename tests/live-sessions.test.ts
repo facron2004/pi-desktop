@@ -4,8 +4,10 @@ import type { SessionMeta } from '@shared/types'
 import {
   activeConversationTitle,
   conversationRows,
+  findSessionMeta,
   liveConversationRows,
   listPendingUiSessions,
+  sessionByFile,
   streamingProjectPaths,
   toDiskConversationRow,
   updateThreadSessionName
@@ -283,6 +285,33 @@ test('active session title reuses the normalized path index for stable sessions'
   assert.equal(activeConversationTitle(sessions, {}, 'E:/work/demo/a.jsonl'), 'Active session')
   assert.equal(activeConversationTitle(sessions, {}, 'E:/work/demo/a.jsonl'), 'Active session')
   assert.equal(iterations, 1)
+})
+
+test('workspace jumps use the first normalized path, model and command lookups require an exact key', () => {
+  const first = onDisk('E:/Work/A.jsonl')
+  const alias = onDisk('e:\\work\\a.jsonl')
+  const sessions = [first, alias, { ...alias, name: 'duplicate' }]
+  assert.equal(findSessionMeta(alias.file, sessions, {}), first)
+  assert.equal(findSessionMeta('E:/WORK/a.jsonl/', sessions, {}), first)
+  assert.equal(sessionByFile(sessions, alias.file), alias)
+  assert.equal(sessionByFile(sessions, 'E:/WORK/a.jsonl/'), undefined)
+
+  const renamed = { ...alias, name: 'new title' }
+  const refreshed = [renamed, first]
+  assert.equal(findSessionMeta(first.file, refreshed, {}), renamed)
+  assert.equal(sessionByFile(refreshed, alias.file), renamed)
+  assert.equal(sessionByFile(sessions, alias.file), alias)
+  assert.equal(sessionByFile([first], alias.file), undefined)
+})
+
+test('workspace jumps still resolve a live draft and stop resolving it after removal', () => {
+  const key = 'draft:holder'
+  const sessions = [onDisk('E:/work/A.jsonl')]
+  const threads = { [key]: thread({ isStreaming: true }) }
+  const target = findSessionMeta(key, sessions, threads, 'E:/work')
+  assert.equal(target?.file, key)
+  assert.equal(target?.cwd, 'E:/work')
+  assert.equal(findSessionMeta(key, sessions, {}), undefined)
 })
 
 test('Pi owns the name of a live conversation', () => {

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  adjacentTurnIndex,
   applyScroll,
   captureScroll,
   clearScrollMemory,
@@ -21,6 +22,27 @@ import {
 function metrics(scrollHeight: number, scrollTop: number, clientHeight: number): ScrollMetrics {
   return { scrollHeight, scrollTop, clientHeight }
 }
+
+test('keyboard steps skip the current turn in both directions, including exact tolerance boundaries', () => {
+  const tops = [-120, -8, 0, 8, 50]
+  assert.equal(adjacentTurnIndex(tops.length, -1, i => tops[i]), 0)
+  assert.equal(adjacentTurnIndex(tops.length, 1, i => tops[i]), 4)
+  assert.equal(adjacentTurnIndex(0, 1, () => assert.fail()), -1)
+  assert.equal(adjacentTurnIndex(2, -1, i => i * 120), -1)
+  assert.equal(adjacentTurnIndex(2, 1, i => i * 120 - 120), -1)
+})
+
+test('keyboard steps measure a logarithmic number of turn rectangles in a long conversation', () => {
+  for (const direction of [-1, 1] as const) {
+    let reads = 0
+    const index = adjacentTurnIndex(4096, direction, i => {
+      reads++
+      return (i - 1735) * 80
+    })
+    assert.equal(index, 1735 + direction)
+    assert.ok(reads <= 13)
+  }
+})
 
 test('distanceFromBottom never reports a negative distance', () => {
   assert.equal(distanceFromBottom(metrics(1000, 200, 300)), 500)

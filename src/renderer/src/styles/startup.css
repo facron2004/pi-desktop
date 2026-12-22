@@ -40,25 +40,13 @@
   height: 28px;
 }
 
-.startup-screen__tile {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: startup-matrix 2s ease-in-out infinite;
+.startup-screen__wave {
+  animation: startup-sweep 2s linear infinite;
 }
 
-@keyframes startup-matrix {
-  0%, 100% {
-    opacity: 0.2;
-    transform: scale(0.72);
-  }
-  35%, 55% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  80% {
-    opacity: 0.35;
-    transform: scale(0.86);
-  }
+@keyframes startup-sweep {
+  from { transform: translate(-886px, -886px); }
+  to { transform: translate(0, 0); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -66,7 +54,8 @@
     transition: none;
   }
 
-  .startup-screen__tile {
+  .startup-screen__wave {
     animation: none;
+    fill: white;
   }
 }

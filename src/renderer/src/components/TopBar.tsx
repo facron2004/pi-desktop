@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search, X } fro
 import { selectableModels, resolveSavedModel } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
 import { useSessionMetaSlice } from '../lib/conversation-scope'
+import { sessionByFile } from '../lib/live-sessions'
 import { EffortSlider } from './EffortSlider'
 import { Popover } from './Popover'
 import { useT } from '../lib/i18n'
@@ -147,11 +148,11 @@ export const ModelPicker = memo(function ModelPicker({
   const mainLiveModel = useAppStore((state) => state.piState?.model)
   const sessionModelSpec = useAppStore((state) => {
     const key = sessionKey ?? state.activeSessionFile
-    return key ? state.sessions.find((entry) => entry.file === key)?.model : undefined
+    return key ? sessionByFile(state.sessions, key)?.model : undefined
   })
   const mainSessionModelSpec = useAppStore((state) =>
     state.activeSessionFile
-      ? state.sessions.find((entry) => entry.file === state.activeSessionFile)?.model
+      ? sessionByFile(state.sessions, state.activeSessionFile)?.model
       : undefined
   )
   const savedModel = useAppStore((state) => state.settings.model)

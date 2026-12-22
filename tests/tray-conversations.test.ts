@@ -110,3 +110,32 @@ test('a conversation is listed once even when a live key matches a disk path', (
   const flat = trayConversations(sessions, threads, undefined)
   assert.equal(flat.length, 1)
 })
+
+test('tray keeps live drafts first, disk order for distant running rows and no overflow in Recent', () => {
+  const sessions = Array.from({ length: 100 }, (_, i) => disk(`E:/sessions/${i}.jsonl`, 100 - i))
+  const running = thread({ isStreaming: true })
+  const threads = {
+    [sessions[99].file]: running,
+    [sessions[80].file]: running,
+    [sessions[0].file]: running,
+    'draft:pending': running,
+    'E:/sessions/_side-chats/hidden.jsonl': running
+  }
+  const groups = trayConversationGroups(sessions, threads, undefined)
+  assert.deepEqual(groups.running.map(row => row.key), ['draft:pending', sessions[0].file, sessions[80].file])
+  assert.deepEqual(groups.recent.map(row => row.key), sessions.slice(1, 4).map(row => row.file))
+  const reordered = [sessions[99], ...sessions.slice(0, 99)]
+  assert.deepEqual(trayConversationGroups(reordered, threads, undefined).running.map(row => row.key),
+    ['draft:pending', sessions[99].file, sessions[0].file])
+})
+
+test('a streaming alias cannot displace the first disk row, and side chats stay hidden', () => {
+  const first = disk('E:/sessions/a.jsonl', 2)
+  const alias = disk('e:\\SESSIONS\\a.jsonl', 1)
+  const side = disk('E:/sessions/_side-chats/b.jsonl', 3)
+  const sessions = [side, first, alias]
+  const running = thread({ isStreaming: true })
+  const groups = trayConversationGroups(sessions, { [alias.file]: running, [side.file]: running }, undefined)
+  assert.deepEqual(groups.running, [])
+  assert.deepEqual(groups.recent.map(row => row.key), [first.file])
+})

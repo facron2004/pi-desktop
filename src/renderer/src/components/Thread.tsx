@@ -16,7 +16,7 @@ import { findMatches, hasMatch, splitSnippet, type SearchableChunk, type SearchH
 import { toolSearchChunk } from '../lib/tool-search'
 import { modelName } from '../lib/models'
 import { scrollBehavior } from '../lib/motion'
-import { applyScroll, readScrollMemory, rememberScrollMemory, rememberScrollPosition, scrollKeyOf, scrollTopForTurnTop } from '../lib/scroll-memory'
+import { adjacentTurnIndex, applyScroll, readScrollMemory, rememberScrollMemory, rememberScrollPosition, scrollKeyOf, scrollTopForTurnTop } from '../lib/scroll-memory'
 import { readSessionTiming, roundTimingDuration, userTimingDuration } from '../lib/session-timing'
 import { readHistoryFirstVisibleTurn, readProcessOpen, writeHistoryFirstVisibleTurn, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
@@ -221,6 +221,38 @@ function useCopy(
   }, [showToast, t])
 
   return { copied, copy }
+}
+
+// Returning to a fully expanded conversation can mount tens of thousands of
+// elements at once. At either edge we know which turns the reader sees. Keep
+// both ends available and fill the middle one batch per committed frame.
+// A saved offset in the middle needs the complete layout on the first paint.
+function useHistoryRestore(clientKey: string, sessionKey: string, count: number, eligible: boolean) {
+  const key = count ? clientKey : undefined
+  const initialPage = () => {
+    if (!eligible || count <= 100) return { key, edge: 0 }
+    const entry = readScrollMemory(sessionKey)
+    return { key, edge: !entry || entry.atBottom || entry.top === 0 ? 12 : 0 }
+  }
+  const [page, setPage] = useState(initialPage)
+  if (page.key !== key) setPage(initialPage())
+  const edge = eligible && page.key === key && page.edge * 2 < count ? page.edge : 0
+  const finish = useCallback(() => {
+    setPage(current => current.edge ? { key: current.key, edge: 0 } : current)
+  }, [])
+  useEffect(() => {
+    if (!page.edge) return
+    if (!edge) {
+      finish()
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      const next = edge + 24
+      setPage(current => current === page ? { key, edge: next * 2 < count ? next : 0 } : current)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [page, key, count, edge, finish])
+  return { edge, finish }
 }
 
 export const Thread = memo(function Thread() {
@@ -545,6 +577,11 @@ export const Thread = memo(function Thread() {
     return count
   }
   const savedHistoryStart = readHistoryFirstVisibleTurn(sessionKey)
+  const pendingJump = useAppStore((state) => state.pendingJump)
+  const { edge: restoreEdge, finish: finishRestore } = useHistoryRestore(
+    clientKey, sessionKey, turns.length,
+    savedHistoryStart === 0 && !runOpen && !searchOpen && !pendingJump
+  )
   let firstVisibleTurn: number
   if (savedHistoryStart === undefined) {
     firstVisibleTurn = messagesBeforeTurn(hiddenTurnCount) >= MIN_HIDDEN_MESSAGES
@@ -619,9 +656,10 @@ export const Thread = memo(function Thread() {
     requestAnimationFrame(step)
   }, [sessionKey])
   const expandHistory = useCallback(() => {
+    finishRestore()
     writeHistoryFirstVisibleTurn(sessionKey, 0)
     setHistoryViewVersion((version) => version + 1)
-  }, [sessionKey])
+  }, [sessionKey, finishRestore])
   const visibleUserCount = firstVisibleTurn > 0
     ? visibleTurns.reduce((count, turn) => count + Number(Boolean(turn.user)), 0)
     : userMetadata.userCount
@@ -762,7 +800,7 @@ export const Thread = memo(function Thread() {
       lastItem !== previousLastItem &&
       (lastItem?.kind === 'user' || lastItem?.kind === 'bash')
 
-    if (submitChanged || newTailEntry) {
+    if (submitChanged || (newTailEntry && !pendingRestoreRef.current)) {
       pendingRestoreRef.current = null
       pendingTurnJumpRef.current = null
       pendingJumpTargetRef.current = null
@@ -784,7 +822,7 @@ export const Thread = memo(function Thread() {
       stickRef.current = restored.stick
       setAtBottom(distanceToBottom <= EDGE_RANGE)
       setAtTop(node.scrollTop <= EDGE_RANGE)
-      syncActiveTurn(node)
+      if (distanceToBottom > EDGE_RANGE) syncActiveTurn(node)
       return
     }
 
@@ -802,6 +840,24 @@ export const Thread = memo(function Thread() {
     // definition; measuring every visible turn on every streamed delta is
     // wasted layout work.
   }, [items, submitSeq, runOpen, run.settled, error, historyCollapsed, sessionKey, syncActiveTurn])
+
+  const restoreEdgeRef = useRef(restoreEdge)
+  useLayoutEffect(() => {
+    const node = scrollRef.current
+    const filling = restoreEdgeRef.current > 0
+    restoreEdgeRef.current = restoreEdge
+    if (!node || !filling || !stickRef.current || pendingRestoreRef.current) return
+    // A wheel step can precede its scroll event by a frame. Never snap
+    // back to the end while that event is waiting for the next paint.
+    const previous = previousScrollTopRef.current
+    if (previous !== null && node.scrollTop < previous &&
+      node.scrollHeight - node.scrollTop - node.clientHeight > EDGE_RANGE) {
+      stickRef.current = false
+      return
+    }
+    node.scrollTo({ top: node.scrollHeight, behavior: 'instant' })
+    previousScrollTopRef.current = node.scrollTop
+  }, [restoreEdge])
 
   // A reader who scrolls up is reading, not watching: the follow stops and
   // only a click brings it back. The window is generous enough that a
@@ -822,8 +878,22 @@ export const Thread = memo(function Thread() {
       const distance = node.scrollHeight - node.scrollTop - node.clientHeight
       const previousScrollTop = previousScrollTopRef.current
       const scrolledUp = previousScrollTop !== null && node.scrollTop < previousScrollTop
+      const restoring = restoreEdgeRef.current > 0
+      if (restoring && distance > EDGE_RANGE && node.scrollTop > EDGE_RANGE) {
+        // A normal wheel step stays within the mounted turns. Only a jump
+        // close to the gap should interrupt the batches with a full mount.
+        const gap = node.querySelectorAll<HTMLElement>('.thread__restoring')
+        const viewport = node.getBoundingClientRect()
+        const margin = node.clientHeight / 2
+        if (gap.length && gap[0].getBoundingClientRect().top < viewport.bottom + margin &&
+          gap[gap.length - 1].getBoundingClientRect().bottom > viewport.top - margin) {
+          finishRestore()
+        }
+      }
       previousScrollTopRef.current = node.scrollTop
-      stickRef.current = distance < FOLLOW_RANGE || (stickRef.current && !scrolledUp)
+      stickRef.current = restoring && scrolledUp && distance > EDGE_RANGE
+        ? false
+        : distance < FOLLOW_RANGE || (stickRef.current && !scrolledUp)
       setAtBottom(distance <= EDGE_RANGE)
       setAtTop(node.scrollTop <= EDGE_RANGE)
       rememberScrollMemory(sessionKey, node, FOLLOW_RANGE)
@@ -841,7 +911,7 @@ export const Thread = memo(function Thread() {
         activeSyncFrameRef.current = 0
       }
     }
-  }, [sessionKey, syncActiveTurn])
+  }, [sessionKey, syncActiveTurn, finishRestore])
 
   // The composer is a sibling, so growing it reduces the transcript's
   // client height without a scroll event. Keep following when the viewport
@@ -958,7 +1028,8 @@ export const Thread = memo(function Thread() {
     (turnId: string, align: TurnJumpAlign = 'center') => {
       const turnIndex = turnsRef.current.findIndex((turn) => turn.id === turnId)
       if (turnIndex < 0) return
-      if (turnIndex < firstVisibleTurn) {
+      const edge = restoreEdgeRef.current
+      if (turnIndex < firstVisibleTurn || (edge && turnIndex >= edge && turnIndex < turnsRef.current.length - edge)) {
         pendingTurnJumpRef.current = { turnId, align }
         expandHistory()
         return
@@ -1031,7 +1102,7 @@ export const Thread = memo(function Thread() {
     setAtBottom(false)
     placeTurn(node, jump.align)
     flashTurn(node)
-  }, [firstVisibleTurn, turns, placeTurn, flashTurn])
+  }, [firstVisibleTurn, restoreEdge, turns, placeTurn, flashTurn])
 
   const stepHit = useCallback(
     (delta: number) => {
@@ -1053,20 +1124,14 @@ export const Thread = memo(function Thread() {
   const jumpTurn = useCallback((direction: -1 | 1) => {
     const container = scrollRef.current
     if (!container) return
-    const visibleTurnNodes = Array.from(container.querySelectorAll<HTMLElement>('[data-turn]'))
+    const visibleTurnNodes = container.querySelectorAll<HTMLElement>('[data-turn]')
     if (visibleTurnNodes.length === 0) return
 
     const containerTop = container.getBoundingClientRect().top
     const scrollTop = container.scrollTop
-    const offsets = visibleTurnNodes.map((turn) => {
-      const rect = turn.getBoundingClientRect()
-      return { turn, offset: rect.top - containerTop + scrollTop }
-    })
-
-    const entry =
-      direction === -1
-        ? [...offsets].reverse().find((item) => item.offset < scrollTop - 8)
-        : offsets.find((item) => item.offset > scrollTop + 8)
+    const index = adjacentTurnIndex(visibleTurnNodes.length, direction,
+      (i) => visibleTurnNodes[i].getBoundingClientRect().top - containerTop)
+    const entry = visibleTurnNodes[index]
     if (!entry) {
       if (direction === -1 && firstVisibleTurn > 0) {
         const previous = turnsRef.current[firstVisibleTurn - 1]
@@ -1079,13 +1144,10 @@ export const Thread = memo(function Thread() {
     }
 
     stickRef.current = false
-    container.scrollTo({ top: entry.offset - 8, behavior: scrollBehavior() })
-    entry.turn.classList.remove('turn--flash')
-    // Force a reflow so the animation can run again on the same turn.
-    void entry.turn.offsetWidth
-    entry.turn.classList.add('turn--flash')
-    window.setTimeout(() => entry.turn.classList.remove('turn--flash'), 1400)
-  }, [firstVisibleTurn, expandHistory])
+    const offset = entry.getBoundingClientRect().top - containerTop + scrollTop
+    container.scrollTo({ top: offset - 8, behavior: scrollBehavior() })
+    flashTurn(entry)
+  }, [firstVisibleTurn, expandHistory, flashTurn])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1143,7 +1205,6 @@ export const Thread = memo(function Thread() {
   // thread is the only thing that knows where that message is on screen. The
   // request is cleared once the turn has been reached either way, so a hit
   // that no longer exists cannot keep the thread from scrolling again.
-  const pendingJump = useAppStore((state) => state.pendingJump)
   const consumeJump = useAppStore((state) => state.consumeJump)
 
   const [contextJump, setContextJump] = useState<(ContextDestination & { sessionKey: string }) | null>(null)
@@ -1158,13 +1219,14 @@ export const Thread = memo(function Thread() {
       pendingTurnJumpRef.current = null
       pendingJumpTargetRef.current = null
       stickRef.current = false
+      finishRestore()
       const index = turnsRef.current.findIndex(turn => turn.id === target.turnId)
       if (index < firstVisibleTurnRef.current) writeHistoryFirstVisibleTurn(sessionKey, index)
       setContextJump({ ...target, sessionKey })
     }
     window.addEventListener(CONTEXT_JUMP_EVENT, navigate)
     return () => window.removeEventListener(CONTEXT_JUMP_EVENT, navigate)
-  }, [isMainSurface, sessionKey])
+  }, [isMainSurface, sessionKey, finishRestore])
 
   // The turn, its process group and its result are now mounted. Clear the
   // request immediately so the reader can collapse any of them again.
@@ -1456,6 +1518,7 @@ export const Thread = memo(function Thread() {
       <ThreadRevealContext.Provider value={revealController}>
       <div
         className="thread__inner"
+        data-restoring={restoreEdge > 0 || undefined}
         data-history-collapsed={historyCollapsed}
         data-history-loading={historyLoading && items.length === 0 ? 'true' : undefined}
       >
@@ -1500,6 +1563,10 @@ export const Thread = memo(function Thread() {
             const replyId = turn.assistants.at(-1)?.id
             const userOrdinal = turn.user ? visibleUserOrdinal++ : undefined
             const roundOrdinal = turn.roundBreak ? visibleRoundOrdinal++ : undefined
+            if (restoreEdge && index >= restoreEdge && index < visibleTurns.length - restoreEdge) {
+              // Match the off-screen size Chromium already uses for a settled turn.
+              return <div key={`restoring:${turn.id}`} className="thread__restoring" aria-hidden="true" />
+            }
             const isLastTurn = turnIndex === turns.length - 1
             return (
               <ErrorBoundary key={`${clientKey}:${turn.id}`} scope="turn">

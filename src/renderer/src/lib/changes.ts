@@ -55,7 +55,7 @@ export interface ChangedFilePath {
  * picture itself, so listing the file again as an artifact of the turn (in the
  * 产物 card and the rail's deliverables) only repeated the answer.
  */
-export function changedFilePaths(items: ThreadItem[]): ChangedFilePath[] {
+export function changedFilePaths(items: readonly ThreadItem[]): ChangedFilePath[] {
   const changes = new Map<string, ChangedFilePath>()
 
   for (const item of items) {

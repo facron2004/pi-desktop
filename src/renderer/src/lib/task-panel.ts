@@ -45,24 +45,27 @@ export interface Deliverable {
  * say which one it is, and then the folder earns its place.
  */
 export function listDeliverables(files: readonly DeliverableFile[]): Deliverable[] {
-  const rows = files.reduce<Deliverable[]>((list, file) => {
+  const rows: Deliverable[] = []
+  const seen = new Set<string>()
+  const times = new Map<string, number>()
+  for (const file of files) {
+    if (seen.has(file.path)) continue
     const segments = file.path.split('/').filter(Boolean)
-    if (!segments.length) return list
+    if (!segments.length) continue
+    seen.add(file.path)
     const name = segments[segments.length - 1]
-    // The same file can be written twice; the list shows it once.
-    if (list.some((row) => row.path === file.path)) return list
-    list.push({
+    times.set(name, (times.get(name) ?? 0) + 1)
+    rows.push({
       name,
       dir: segments.length > 1 ? segments.slice(0, -1).join('/') : '',
       path: file.path,
       target: file.target
     })
-    return list
-  }, [])
-
-  const times = new Map<string, number>()
-  for (const row of rows) times.set(row.name, (times.get(row.name) ?? 0) + 1)
-  return rows.map((row) => (times.get(row.name) === 1 ? { ...row, dir: '' } : row))
+  }
+  for (const row of rows) {
+    if (times.get(row.name) === 1) row.dir = ''
+  }
+  return rows
 }
 
 /**
@@ -76,7 +79,7 @@ export function deliverablesOfTurn(
   items: readonly ToolItem[],
   workspacePath?: string
 ): Deliverable[] {
-  const files = changedFilePaths([...items]).map((change) => {
+  const files = changedFilePaths(items).map((change) => {
     const relative = relativePath(workspacePath ?? '', change.path).replace(/\\/g, '/')
     return {
       path: relative,

@@ -108,9 +108,14 @@ test('only a name two files share has to say which folder it is in', () => {
 })
 
 test('a file that was written twice is listed once', () => {
-  const rows = listDeliverables([{ path: 'src/app.ts' }, { path: 'src/app.ts' }])
+  const rows = listDeliverables([
+    { path: 'src/app.ts', target: 'first' },
+    { path: 'src/app.ts', target: 'second' }
+  ])
   assert.equal(rows.length, 1)
   assert.equal(rows[0].path, 'src/app.ts')
+  assert.equal(rows[0].target, 'first')
+  assert.equal(rows[0].dir, '')
 })
 
 test('a file with no path is not a row', () => {

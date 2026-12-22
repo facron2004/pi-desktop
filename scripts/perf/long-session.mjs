@@ -77,6 +77,15 @@ writeFileSync(sessionFile, `${records.map((record) => JSON.stringify(record)).jo
 
 const evalScript = `(async () => {
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+  const visible = async (selector, text) => {
+    const start = performance.now()
+    do {
+      await frame()
+      if (document.querySelector(selector)?.textContent?.includes(text)) return
+    } while (performance.now() - start < 30000)
+    throw new Error('Missing transcript text: ' + text)
+  }
   const until = async (fn, ms = 30000) => {
     const end = Date.now() + ms
     while (Date.now() < end) {
@@ -96,7 +105,7 @@ const evalScript = `(async () => {
   // 1. A cold open through the same door the sidebar uses.
   const openStart = performance.now()
   await store.getState().selectSession(meta, 'long-session-audit')
-  await until(() => document.querySelector('.thread')?.textContent?.includes('Answer ${TURNS - 1}'), 30000)
+  await visible('.thread', 'Answer ${TURNS - 1}')
   const openMs = Math.round(performance.now() - openStart)
   await wait(80)
   const thread = document.querySelector('.thread')
@@ -104,6 +113,7 @@ const evalScript = `(async () => {
     openMs,
     items: store.getState().items.length,
     turns: document.querySelectorAll('.turn').length,
+    railNodes: document.querySelectorAll('.session-rail *').length,
     domNodes: thread ? thread.querySelectorAll('*').length : 0,
     scrollHeight: thread?.scrollHeight ?? 0,
     clientHeight: thread?.clientHeight ?? 0,
@@ -114,6 +124,24 @@ const evalScript = `(async () => {
   const hydrateStart = performance.now()
   const hydration = await window.pi.sessions.hydrate(meta.file)
   const hydrateMs = Math.round(performance.now() - hydrateStart)
+
+  // A cached conversation still pays for its navigation rail on every switch.
+  const switches = []
+  for (let i = 0; i < 5; i++) {
+    await store.getState().newChat()
+    await until(() => !document.querySelector('.thread'))
+    const start = performance.now()
+    await store.getState().selectSession(meta, 'long-session-switch')
+    await visible('.thread', 'Answer ${TURNS - 1}')
+    switches.push(Math.round(performance.now() - start))
+    await wait(100)
+  }
+  initial.switchMedianMs = switches.sort((a, b) => a - b)[2]
+  const marker = document.querySelector('[data-rail-marker]')
+  marker?.focus({ preventScroll: true })
+  initial.railPreview = !!await until(() =>
+    marker?.querySelector('.session-rail__response')?.textContent?.includes('Answer 0:'), 2000)
+  marker?.blur()
 
   // 3. Reveal the whole history, one page per click, and measure the wall
   //    time and the DOM that results.
@@ -137,9 +165,33 @@ const evalScript = `(async () => {
     scrollHeight: expandedThread?.scrollHeight ?? 0
   }
 
-  // 4. A viewport jump through the whole document.
+  // 4. Return at the bottom and select a middle prompt before the rest
+  //    has mounted. A rail click must never land on an empty placeholder.
+  if (${TURNS} > 100) {
+    expandedThread.scrollTop = expandedThread.scrollHeight
+    await frame()
+    await frame()
+    await store.getState().newChat()
+    await until(() => !document.querySelector('.thread'))
+    await store.getState().selectSession(meta, 'long-session-bottom')
+    await visible('.thread', 'Answer ${TURNS - 1}:')
+    const thread = document.querySelector('.thread')
+    expanded.bottomGap = thread.scrollHeight - thread.scrollTop - thread.clientHeight
+    expanded.bottomFirstTurns = thread.querySelectorAll('.turn').length
+    thread.scrollTop -= 160
+    await frame()
+    await frame()
+    expanded.afterScrollGap = thread.scrollHeight - thread.scrollTop - thread.clientHeight
+    expanded.afterScrollTurns = thread.querySelectorAll('.turn').length
+    document.querySelectorAll('[data-rail-marker]')[${Math.floor(TURNS / 2)}]?.click()
+    expanded.middleJump = !!await until(() =>
+      thread.querySelector('.turn--flash')?.textContent?.includes('Question ${Math.floor(TURNS / 2)}:'), 3000)
+    await wait(500)
+  }
+
+  // A viewport jump through the whole document.
   const scrollStart = performance.now()
-  if (expandedThread) expandedThread.scrollTop = 0
+  document.querySelector('.thread').scrollTop = 0
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   const scrollMs = Math.round(performance.now() - scrollStart)
 
@@ -149,14 +201,35 @@ const evalScript = `(async () => {
   await wait(120)
   const remountStart = performance.now()
   await store.getState().selectSession(meta, 'long-session-remount')
-  await until(() => document.querySelector('.thread')?.textContent?.includes('Question 0:'), 60000)
+  await visible('.thread', 'Question 0:')
   const remountMs = Math.round(performance.now() - remountStart)
   const remountThread = document.querySelector('.thread')
+  const firstTurns = remountThread.querySelectorAll('.turn').length
+  if (firstTurns < ${TURNS}) await visible('.thread', 'Answer ${Math.floor(TURNS / 2)}:')
   const remount = {
     remountMs,
+    firstTurns,
+    completeMs: Math.round(performance.now() - remountStart),
+    scrollTop: remountThread.scrollTop,
     turns: document.querySelectorAll('.turn').length,
     domNodes: remountThread ? remountThread.querySelectorAll('*').length : 0
   }
+  // Count geometry reads from one keyboard step, separately from the timing.
+  const rect = Element.prototype.getBoundingClientRect
+  let turnReads = 0
+  try {
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.hasAttribute('data-turn')) turnReads++
+      return rect.call(this)
+    }
+    remountThread.focus({ preventScroll: true })
+    remountThread.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))
+  } finally {
+    Element.prototype.getBoundingClientRect = rect
+  }
+  remount.turnReads = turnReads
+  remount.jumped = Boolean(remountThread.querySelector('.turn--flash'))
+  await wait(300)
 
   const heapMb = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1024 / 1024) : null
   // An empty patch notifies subscribers without changing a selected field.
@@ -222,7 +295,6 @@ const evalScript = `(async () => {
     if (${process.env.PI_DESKTOP_AUDIT_STREAM === '1'}) {
       // Drive the real store once per animation frame. Report scheduling
       // intervals separately from synchronous store work and final DOM catch-up.
-      const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
       const intervals = []
       const writes = []
       let previous = await frame()
@@ -366,6 +438,22 @@ try {
   console.log(readings ? JSON.stringify(readings, null, 2) : 'no eval result:\n' + output.slice(-2000))
   assert.ok(readings, 'the measurement did not run')
   assert.ok(!readings.error, readings.error)
+  assert.ok(readings.initial.railPreview, 'the focused marker must expose the answer preview')
+  assert.ok(readings.initial.railNodes <= TURNS * 2 + 8, 'the rail mounted hidden previews')
+  if (TURNS > 100) {
+    assert.ok(readings.expanded.bottomGap <= 1, 'restoring the history moved the reader away from the bottom')
+    assert.ok(readings.expanded.bottomFirstTurns < TURNS, 'the bottom waited for the whole history')
+    assert.ok(readings.expanded.afterScrollGap > 80, 'restoration swallowed the first upward scroll')
+    if (TURNS >= 400) {
+      assert.ok(readings.expanded.afterScrollTurns < TURNS, 'a small scroll mounted the entire history')
+    }
+    assert.ok(readings.expanded.middleJump, 'a rail click during restore did not reach the middle turn')
+    assert.ok(readings.remount.firstTurns < TURNS, 'the first prompt waited for the whole history')
+  }
+  assert.equal(readings.remount.turns, TURNS, 'the previously expanded history must finish mounting')
+  assert.ok(readings.remount.scrollTop <= 1, 'restoring the history moved the reader away from the top')
+  assert.ok(readings.remount.jumped, 'Alt+Down did not reach the next turn')
+  assert.ok(readings.remount.turnReads <= Math.ceil(Math.log2(TURNS + 1)) + 1, 'the keyboard step measured every row')
   if (process.env.PI_DESKTOP_AUDIT_SEARCH === '1') {
     assert.ok(readings.search.every(sample => sample.ready), 'search did not update the result count and tool disclosure')
   }

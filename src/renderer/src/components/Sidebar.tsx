@@ -3118,6 +3118,15 @@ function MenuSub({
   )
 }
 
+// Load only the transcript code on intent. Reading the session still waits
+// for selection, and the normal lazy door owns errors and retry.
+let threadRequested = false
+function prepareThread(): void {
+  if (threadRequested) return
+  threadRequested = true
+  void import('./Thread').catch(() => { threadRequested = false })
+}
+
 const SessionRow = memo(function SessionRow({
   progressAnimation,
   session,
@@ -3294,6 +3303,8 @@ const SessionRow = memo(function SessionRow({
           type="button"
           className="session-item__main"
           data-sidebar-row
+          onPointerEnter={prepareThread}
+          onFocusCapture={prepareThread}
           onClick={() => onSelect(session)}
           disabled={deleting}
           // The card replaces the native tooltip, which could only carry the

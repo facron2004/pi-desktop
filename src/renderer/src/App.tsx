@@ -193,7 +193,6 @@ function hasAnyStreamingThread(threads: Record<string, { isStreaming: boolean }>
 }
 
 export default function App() {
-  const bootstrap = useAppStore((state) => state.bootstrap)
   const info = useAppStore((state) => state.info)
   // The task rail answers the conversation on screen (environment, background
   // work, progress, deliverables), so it exists only once that conversation has
@@ -263,7 +262,6 @@ export default function App() {
   )
   const t = useT()
 
-  const [bootstrapComplete, setBootstrapComplete] = useState(false)
   // The settings page has several doors — the launcher, the sidebar button and
   // the app menu can each ask for a section — so the section it should open on
   // is shell state, not a prop the caller forgets.
@@ -1212,39 +1210,24 @@ export default function App() {
     }
   }, [draft, sessionName, conversationTitle, renameSession])
 
-  useEffect(() => {
-    let active = true
-    void bootstrap().finally(() => {
-      if (active) setBootstrapComplete(true)
-    })
-    return () => {
-      active = false
-    }
-  }, [bootstrap])
-
-  useEffect(() => {
-    if (!bootstrapComplete) return
+  useLayoutEffect(() => {
     window.pi.app.startupReady()
-    const frame = window.requestAnimationFrame(dismissStartupScreen)
-    return () => window.cancelAnimationFrame(frame)
-  }, [bootstrapComplete])
+    dismissStartupScreen()
+  }, [])
 
   // A window reload (the crash recovery, or a reload the reader asked for) is
   // the same window coming back, not a launch — it must return to the
   // conversation it was reading. `bootstrap` reads this record; the effect
-  // writes it only once the first start has settled, so the record the reload
-  // is meant to restore is never overwritten by the empty state before it is
-  // read. `sessionStorage` dies with the window, so a launch still starts a
-  // new chat.
+  // writes it after bootstrap because main.tsx waits to mount the shell.
+  // `sessionStorage` dies with the window, so a launch still starts a new chat.
   useEffect(() => {
-    if (!bootstrapComplete) return
     rememberReloadPlace({
       version: 1,
       workspace: workspace?.path ?? null,
       sessionFile: activeSessionFile ?? null,
       draftId: draftId ?? null
     })
-  }, [bootstrapComplete, workspace?.path, activeSessionFile, draftId])
+  }, [workspace?.path, activeSessionFile, draftId])
 
   // Chromium can fail to find the platform emoji font through a broken
   // registry entry (this Windows image has Segoe UI Emoji registered with an

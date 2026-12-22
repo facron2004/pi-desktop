@@ -37,10 +37,26 @@
                 <rect x="137" y="289" width="80" height="162" />
               </g>
             </g>
-            <mask id="startup-matrix" maskUnits="userSpaceOnUse" x="0" y="0" width="886" height="886"></mask>
+            <pattern id="startup-grid" patternUnits="userSpaceOnUse" width="55.375" height="55.375">
+              <rect x="5" y="5" width="45.375" height="45.375" fill="white" />
+            </pattern>
+            <linearGradient id="startup-wave" gradientUnits="userSpaceOnUse" x2="886" y2="886" spreadMethod="repeat">
+              <stop stop-color="white" stop-opacity=".25" />
+              <stop offset=".4" stop-color="white" />
+              <stop offset=".6" stop-color="white" />
+              <stop offset="1" stop-color="white" stop-opacity=".25" />
+            </linearGradient>
+            <mask id="startup-matrix" maskUnits="userSpaceOnUse" x="0" y="0" width="886" height="886">
+              <rect width="886" height="886" fill="url(#startup-grid)" />
+            </mask>
+            <mask id="startup-sweep" maskUnits="userSpaceOnUse" x="0" y="0" width="886" height="886">
+              <rect class="startup-screen__wave" width="1772" height="1772" fill="url(#startup-wave)" />
+            </mask>
           </defs>
           <use href="#startup-brand" opacity="0.08" />
-          <use href="#startup-brand" mask="url(#startup-matrix)" />
+          <g mask="url(#startup-sweep)">
+            <use href="#startup-brand" mask="url(#startup-matrix)" />
+          </g>
         </svg>
         <svg
           class="startup-screen__name"

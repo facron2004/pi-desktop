@@ -101,11 +101,13 @@ test('a place belongs to the project it was read in', () => {
 })
 
 test('the shell records where the window is, once the start has settled', () => {
+  const main = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/main.tsx'), 'utf8')
   assert.match(
-    app,
-    /if \(!bootstrapComplete\) return\s*\n\s*rememberReloadPlace\(\{/,
-    'the record is written before the start settles, overwriting the one read on reload'
+    main,
+    /bootstrap\(\)\.then\(\(\) => \{\s*root\.render\([\s\S]*?<App \/>/,
+    'the shell must wait for the saved place to be read before mounting'
   )
+  assert.match(app, /rememberReloadPlace\(\{/)
   assert.match(app, /workspace: workspace\?\.path \?\? null/)
   assert.match(app, /sessionFile: activeSessionFile \?\? null/)
   assert.match(app, /draftId: draftId \?\? null/)

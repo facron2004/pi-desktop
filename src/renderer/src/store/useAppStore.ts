@@ -97,6 +97,7 @@ import {
   activeConversationTitle,
   conversationRows,
   listPendingUiSessions,
+  sessionByFile,
   updateThreadSessionName,
   type PendingUiSession
 } from '../lib/live-sessions'
@@ -508,7 +509,7 @@ export function resolveEffectiveSessionModel(
   if (live?.id && live.provider) return live
   const persistedFile = key && !key.startsWith('draft:') ? key : state.activeSessionFile
   const spec = persistedFile
-    ? state.sessions.find((entry) => entry.file === persistedFile)?.model
+    ? sessionByFile(state.sessions, persistedFile)?.model
     : undefined
   return resolveSavedModel(spec ?? state.settings.model, state.settings.provider, models)
 }
@@ -576,7 +577,7 @@ function currentConversationModel(
   const live = state.piState?.model
   if (live?.id && live.provider) return live
   const key = state.activeSessionFile
-  const spec = key ? state.sessions.find((entry) => entry.file === key)?.model : undefined
+  const spec = key ? sessionByFile(state.sessions, key)?.model : undefined
   return resolveSavedModel(spec ?? state.settings.model, state.settings.provider, models)
 }
 
@@ -3952,6 +3953,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // folds the reader left behind instead of expanding the restored project.
     if (sourceAction.startsWith('restore-')) {
       rememberRestoreReveal(activeKey, thread.clientKey)
+      // Bootstrap may now run before the launch probe subscribes to the store.
+      performance.mark?.('pi-desktop:workspace')
     }
     set({
       workspace,

@@ -3,6 +3,7 @@ import { ArrowLeft, Check, ChevronDown } from 'lucide-react'
 import type { AppLanguage } from '@shared/types'
 import { draftKeyOf, useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import { sessionByFile } from '../lib/live-sessions'
 import { formatElapsed } from '../lib/elapsed'
 import { toolIconOf } from '../lib/tool-icons'
 import { rowIndexAfterKey } from '../lib/row-nav'
@@ -144,7 +145,7 @@ export const CommandsPanel = memo(function CommandsPanel({
 
   const nameOf = useCallback(
     (key: string) => {
-      const meta = sessions.find((entry) => entry.file === key)
+      const meta = sessionByFile(sessions, key)
       const label = (meta?.name || meta?.preview ||
         useAppStore.getState().threads[key]?.items.find((item) => item.kind === 'user')?.text || '')
         .replace(/\s+/g, ' ').trim()
@@ -265,7 +266,7 @@ export const CommandsPanel = memo(function CommandsPanel({
     if (!selected) return
     const state = useAppStore.getState()
     if (selected.target.sessionKey !== draftKeyOf(state)) {
-      const meta = state.sessions.find((entry) => entry.file === selected.target.sessionKey)
+      const meta = sessionByFile(state.sessions, selected.target.sessionKey)
       if (meta) await state.selectSession(meta, 'task-commands')
     }
     insertIntoComposer(selected.command, 'append', selected.target.sessionKey)

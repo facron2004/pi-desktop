@@ -2436,6 +2436,7 @@ transition: background var(--dur-fast) var(--ease);
 }
 
 .thread__inner {
+  --turn-estimate: 320px;
   width: 100%;
   max-width: calc(var(--content-w) + 48px);
   min-height: 100%;
@@ -2521,7 +2522,17 @@ transition: background var(--dur-fast) var(--ease);
 
 .turn:not([data-live='true']) {
   content-visibility: auto;
-  contain-intrinsic-size: auto 320px;
+  contain-intrinsic-size: auto var(--turn-estimate);
+}
+
+.thread__restoring {
+  flex: 0 0 var(--turn-estimate);
+}
+
+/* Lay out both initial edges before restoring the scroll position. A later
+   correction from the estimated height can swallow the first wheel step. */
+.thread__inner[data-restoring] > .turn:is(:nth-child(-n+12), :nth-last-child(-n+12)) {
+  content-visibility: visible;
 }
 
 @keyframes rise {

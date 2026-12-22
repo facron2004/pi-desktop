@@ -100,20 +100,22 @@ const SessionRailMarker = memo(function SessionRailMarker({
     ) || t('Untitled session'),
     [turn.user, t]
   )
-  const response = responsePreview(turn)
   const tooltipId = useId()
+  // Every tick stays keyboard-accessible. Only hovered or focused ticks
+  // need the response preview and the popup's three extra elements.
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const open = hovered || focused
+  const response = open ? responsePreview(turn) : ''
   const [popupCoords, setPopupCoords] = useState<{ left: number; top: number } | null>(null)
-  const placePopup = useCallback(
-    (element: HTMLElement) => {
-      if (!fixedPopup) return
-      const rect = element.getBoundingClientRect()
-      setPopupCoords({
-        left: Math.round(rect.right + 8),
-        top: Math.round(Math.min(window.innerHeight - 24, Math.max(24, rect.top + rect.height / 2)))
-      })
-    },
-    [fixedPopup]
-  )
+  const placePopup = useCallback((element: HTMLElement) => {
+    if (!fixedPopup) return
+    const rect = element.getBoundingClientRect()
+    setPopupCoords({
+      left: Math.round(rect.right + 8),
+      top: Math.round(Math.min(window.innerHeight - 24, Math.max(24, rect.top + rect.height / 2)))
+    })
+  }, [fixedPopup])
 
   return (
     <button
@@ -124,9 +126,17 @@ const SessionRailMarker = memo(function SessionRailMarker({
       data-active={active || undefined}
       aria-label={`${index + 1}: ${prompt}`}
       aria-current={active ? 'location' : undefined}
-      aria-describedby={tooltipId}
-      onMouseEnter={(event) => placePopup(event.currentTarget)}
-      onFocus={(event) => placePopup(event.currentTarget)}
+      aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={(event) => {
+        setHovered(true)
+        placePopup(event.currentTarget)
+      }}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={(event) => {
+        setFocused(true)
+        placePopup(event.currentTarget)
+      }}
+      onBlur={() => setFocused(false)}
       onClick={() => onSelect(turn.id)}
     >
       <span
@@ -134,7 +144,7 @@ const SessionRailMarker = memo(function SessionRailMarker({
         style={{ animationDelay: `${(index % 8) * 75}ms` }}
         aria-hidden="true"
       />
-      <span
+      {open ? <span
         className="session-rail__popup"
         id={tooltipId}
         role="tooltip"
@@ -146,7 +156,7 @@ const SessionRailMarker = memo(function SessionRailMarker({
       >
         <span className="session-rail__prompt">{prompt}</span>
         {response ? <span className="session-rail__response">{response}</span> : null}
-      </span>
+      </span> : null}
     </button>
   )
 })

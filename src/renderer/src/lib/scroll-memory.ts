@@ -64,6 +64,19 @@ export function applyScroll(
 /** Breathing room between the reading viewport's top edge and a chosen prompt. */
 export const TURN_TOP_GUTTER = 12
 
+/** Turn tops are ordered. Skip the current turn's eight-pixel tolerance
+ * without reading a DOM rectangle for every answer in an expanded history. */
+export function adjacentTurnIndex(count: number, direction: -1 | 1, top: (index: number) => number): number {
+  let low = 0
+  let high = count
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (direction === -1 ? top(mid) < -8 : top(mid) <= 8) low = mid + 1
+    else high = mid
+  }
+  return direction === -1 ? low - 1 : low < count ? low : -1
+}
+
 /**
  * The scroll offset that puts a turn's own top edge at the top of the reading
  * viewport.

@@ -310,7 +310,7 @@ async function launch() {
 const composerReady = `(() => {
   const box = document.querySelector('.composer__input')
   const send = document.querySelector('.composer__send')
-  if (!box || !send) return null
+  if (!box || !send || box.closest('[inert]') || box.matches(':disabled, [readonly]')) return null
   return { at: performance.timeOrigin + performance.now(), origin: performance.timeOrigin }
 })()`
 
@@ -323,10 +323,9 @@ const newChatReady = `(() => {
 /**
  * Record the renderer's own milestones.
  *
- * The composer paints before bootstrap finishes, so the window between them is
- * where the app's own start-up work sits. The store is the only thing that
- * knows when the settings, the project and the draft arrive, so the probe
- * watches it and stamps each change with the wall clock.
+ * DOM presence alone is early because the root stays inert during bootstrap.
+ * The store can restore the workspace before DevTools attaches. In that case
+ * use the renderer's mark from that same transition.
  */
 const installProbe = `(() => {
   const store = window.__piDesktopStore
@@ -411,7 +410,11 @@ async function measureOnce() {
     // when the draft does.
     const boxAt =
       milestones.find((mark) => mark.name === 'workspace')?.at ??
-      milestones.find((mark) => mark.name === 'draft')?.at
+      milestones.find((mark) => mark.name === 'draft')?.at ??
+      await app.devtools.evaluate(`(() => {
+        const mark = performance.getEntriesByName('pi-desktop:workspace')[0]
+        return mark && performance.timeOrigin + mark.startTime
+      })()`)
     if (!boxAt) throw new Error('The probe missed the moment the new chat was put on screen')
     return {
       // The renderer's own origin is when its document started: the gap before
@@ -479,6 +482,8 @@ const readings = {
     rendererOriginAfterLaunchMs: run.rendererOriginAfterLaunchMs,
     rendererToComposerMs: run.rendererToComposerMs,
     composerAfterLaunchMs: run.composerAfterLaunchMs,
+    ensureAfterLaunchMs: run.ensureAfterLaunchMs,
+    readyAfterLaunchMs: run.readyAfterLaunchMs,
     warmAfterBoxMs: Math.round(run.warmAfterBoxMs),
     warmAfterComposerMs: Math.round(run.warmAfterComposerMs),
     bootMs: run.bootMs,
@@ -487,6 +492,8 @@ const readings = {
   warmMedian: {
     rendererToComposerMs: medianOf('rendererToComposerMs'),
     composerAfterLaunchMs: medianOf('composerAfterLaunchMs'),
+    ensureAfterLaunchMs: medianOf('ensureAfterLaunchMs'),
+    readyAfterLaunchMs: medianOf('readyAfterLaunchMs'),
     warmAfterBoxMs: Math.round(medianOf('warmAfterBoxMs')),
     warmAfterComposerMs: Math.round(medianOf('warmAfterComposerMs')),
     bootMs: medianOf('bootMs'),
