@@ -358,12 +358,16 @@ function MenuSub({ label, icon, children }: { label: string; icon: ReactNode; ch
       const panel = panelRef.current
       if (!trigger || !panel) return
       const rect = trigger.getBoundingClientRect()
+      // The row sits inside the menu card's own padding, so the card's edge —
+      // not the row's — is what the flyout keeps its distance from: measuring
+      // the row put the two cards flush against each other.
+      const card = trigger.closest('.popover')?.getBoundingClientRect() ?? rect
       const width = panel.offsetWidth
       const height = panel.offsetHeight
       const edge = 8
-      const gap = 4
-      let left = rect.right + gap
-      if (left + width > innerWidth - edge) left = rect.left - width - gap
+      const gap = 6
+      let left = card.right + gap
+      if (left + width > innerWidth - edge) left = card.left - width - gap
       left = Math.max(edge, Math.min(left, innerWidth - edge - width))
       const top = Math.max(edge, Math.min(rect.top - 6, innerHeight - edge - height))
       panel.style.left = `${left}px`

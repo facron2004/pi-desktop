@@ -160,6 +160,12 @@ test('the conversation submenu is a flyout card with a safe-triangle bridge and 
   // The bridge is the triangle the pointer crosses between the row and the card.
   assert.match(submenu, /className="menu-sub__bridge"/)
   assert.match(submenu, /clipPath: `polygon\(/)
+  // The flyout keeps a gap from the menu card's own edge. The row's right edge
+  // sits inside that card's padding, so measuring the row put the cards flush.
+  assert.match(submenu, /trigger\.closest\('\.popover'\)\?\.getBoundingClientRect\(\) \?\? rect/)
+  assert.match(submenu, /const gap = 6/)
+  assert.match(submenu, /let left = card\.right \+ gap/)
+  assert.match(submenu, /left = card\.left - width - gap/)
   // ArrowRight opens and focuses; ArrowLeft/Escape close back onto the row.
   assert.match(submenu, /event\.key === 'ArrowRight'[\s\S]{0,200}?openNow\(\)[\s\S]{0,80}?focusFirst\(\)/)
   assert.match(submenu, /ArrowLeft' \|\| event\.key === 'Escape'[\s\S]{0,160}?closeSubmenu\(true\)/)
