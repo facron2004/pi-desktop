@@ -30,3 +30,23 @@ test('the session rail is one Tab stop and the arrows carry it', () => {
   // Each tick stays a button, so Enter still jumps to its turn.
   assert.match(rail, /onClick=\{\(\) => onSelect\(turn\.id\)\}/)
 })
+
+test('only a maximized panel that is on screen hides the rail', () => {
+  const css = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/styles/session-rail.css'),
+    'utf8'
+  )
+  // A closed panel keeps its `tool-panel--maximized` class (it is hidden, not
+  // unmounted), so the rule must require the panel to be visible or the rail
+  // stays gone after the panel is closed.
+  assert.match(
+    css,
+    /\.app:has\(\.tool-panel--maximized:not\(\[hidden\]\)\) \.main \.session-rail/,
+    'a closed, maximized panel still hides the rail'
+  )
+  assert.doesNotMatch(
+    css,
+    /\.app:has\(\.tool-panel--maximized\) \.main \.session-rail/,
+    'the rail is hidden by the maximized class alone'
+  )
+})

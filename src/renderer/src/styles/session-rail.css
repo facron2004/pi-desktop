@@ -14,8 +14,14 @@
    conversation's left edge. The rail rides at the popover layer so its tooltip
    can cross into the thread; without this it prints its ticks over the panel.
    `visibility` keeps the rail's 22px in the thread layout, so restoring the
-   panel does not reflow and move the reader's scroll position. */
-.app:has(.tool-panel--maximized) .main .session-rail {
+   panel does not reflow and move the reader's scroll position.
+
+   The panel is hidden rather than unmounted when it closes, so its maximized
+   class outlives the panel itself: hiding the rail on the class alone left the
+   ticks gone after a maximized panel was closed, until the next restart. A
+   hidden panel covers nothing; only a maximized panel on screen hides the
+   rail. */
+.app:has(.tool-panel--maximized:not([hidden])) .main .session-rail {
   visibility: hidden;
 }
 

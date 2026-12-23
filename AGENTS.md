@@ -1185,7 +1185,12 @@ row, the target every other dense control wears, spread a short conversation's
 ticks over twice the height and broke the rail's shape; the hit area is widened
 sideways and by a hair vertically, and Up/Down (with Home/End) is the precise
 pointer-free door. The rail is covered by the maximized
-panel, so the keys only act when a tick itself has focus. **It is also one Tab
+panel, so the keys only act when a tick itself has focus. **A maximized panel
+hides the rail only while the panel is on screen**: closing the panel hides it
+rather than unmounting it (`ToolPanel`'s `hidden`, so its pages stay alive), and
+its `tool-panel--maximized` class outlives it. A rule keyed on the class alone
+therefore left the rail invisible after a maximized panel was closed, until the
+next restart; the selector requires `:not([hidden])`. **It is also one Tab
 stop:** a tick per turn used to be a Tab stop per turn, so a 40-turn conversation
 put 40 stops between the sidebar and the transcript; only the reader's current
 tick (`activeTurnId`, else the first) is in the Tab order, and every arrow moves
