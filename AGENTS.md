@@ -6614,6 +6614,15 @@ can still use its first exchange after a quick follow-up; an image-only request 
 first answer to pick the title language. If the throwaway model call fails, a
 secret-redacted prompt title is used. A prompt read gets three 250 ms retries before it
 hands the conversation to its settle; every failure path logs at most one line.
+**An empty session file is not an attempt.** A prewarmed start announces (and Pi
+creates) the JSONL before the reader types, so a rekey or a state read can hand the
+title service a conversation with nothing in it. Reading that as a failed attempt
+marked the conversation attempted — the one title this process allows — and the first
+prompt that arrived afterwards was never named: every new conversation of the day kept
+its preview. The service now stops on an empty transcript without marking anything (a
+settle keeps one short retry for the user message's own write race), so the accepted
+prompt or the first settle still names the conversation.
+`tests/auto-title.test.ts` pins the early-bind case.
 
 ## Settings
 

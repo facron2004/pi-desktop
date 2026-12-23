@@ -827,7 +827,12 @@ test('per-session auto-title bookkeeping stays bounded', async (t) => {
   assert.equal(internals.newDrafts.has('draft:199'), true)
 })
 
-test('exhausted transcript retries clear per-session draft state', async (t) => {
+test('an empty transcript clears per-session draft state without spending the title', async (t) => {
+  // Pi creates and announces a session file at boot (a prewarmed draft), so a
+  // rekey or a state read can hand this service a conversation the reader has
+  // not typed into yet. That used to be read as a failed attempt and marked
+  // the conversation attempted — the first prompt that arrived afterwards was
+  // never named, and a day of new conversations stayed "New chat".
   const h = harness(t, { messages: null })
   const internals = h.service as unknown as {
     attempted: Set<string>
@@ -838,13 +843,52 @@ test('exhausted transcript retries clear per-session draft state', async (t) => 
   h.host.start('draft:retry')
   h.host.settle('draft:retry')
   h.host.emit('rekey', { from: 'draft:retry', to: SESSION })
-  // The prompt read gets three 250 ms retries, then the settle fallback gets
-  // its own retry before the conversation is marked as attempted.
-  await delay(1_400)
+  await delay(100)
 
-  assert.equal(internals.attempted.has(SESSION), true)
+  assert.equal(internals.attempted.has(SESSION), false, 'nothing has happened in the file yet')
   assert.equal(internals.readRetries.size, 0)
-  assert.equal(internals.newDrafts.size, 0)
+  assert.equal(internals.newDrafts.has(SESSION), true, 'the conversation is still new — it has had no exchange')
+  assert.deepEqual(h.logs, [], 'an empty file is not a failure worth a line')
+  // The first prompt still names it.
+  h.host.prompt(SESSION, chat()[0]!.content as string)
+  await h.drain()
+  assert.deepEqual(h.renamed.map((entry) => entry.name), ['Fix the stale lockfile'])
+})
+
+test('a file announced before the first prompt does not spend the one title', async (t) => {
+  let answered = false
+  const h = harness(t, {
+    deps: { readMessages: async () => (answered ? chat() : []) }
+  })
+  // A send's own `ensure` (or a state read) binds the announced file before
+  // the prompt reaches Pi, so the rekey schedules a prompt-mode read of a file
+  // with no messages in it yet.
+  h.host.emit('rekey', { from: 'draft:fresh', to: SESSION })
+  await delay(100)
+  assert.deepEqual(h.renamed, [])
+  assert.deepEqual(h.logs, [])
+  answered = true
+  h.host.prompt(SESSION, chat()[0]!.content as string)
+  await h.drain()
+  assert.deepEqual(h.renamed.map((entry) => entry.name), ['Fix the stale lockfile'])
+  assert.deepEqual(h.allowRunningRenames.map((entry) => entry.name), ['Fix the stale lockfile'])
+})
+
+test('a conversation read empty at agent_start is named by its first settle', async (t) => {
+  let answered = false
+  const h = harness(t, {
+    deps: { readMessages: async () => (answered ? chat() : []) }
+  })
+  // A conversation bound before its prompt (a prewarmed draft adopted its
+  // file) never rekeys, so agent_start is its first title chance — and the
+  // file can still be empty at that instant.
+  h.host.start(SESSION)
+  await delay(100)
+  assert.deepEqual(h.renamed, [])
+  answered = true
+  h.host.settle(SESSION)
+  await h.drain()
+  assert.equal(h.renamed.length, 1)
 })
 
 test('agent_start and dispose abort an active title CLI run and prevent renaming', async (t) => {

@@ -668,6 +668,26 @@ export class AutoTitleService {
         return
       }
       const result = await this.readExchange(file, this.newDrafts.has(file), prompt)
+      if (result.kind === 'empty') {
+        // The file exists before its first message. That is not a title
+        // attempt: marking the conversation attempted here spent its one
+        // title before the reader typed, and every prompt afterwards went
+        // unnamed. A settle does get one short retry — Pi writes the user
+        // message at `message_end`, and the settle can beat that write —
+        // but running out of retries still leaves it un-attempted, waiting
+        // for the accepted prompt or a later settle.
+        this.promptMode.delete(file)
+        const retries = this.readRetries.get(file) ?? 0
+        if (!prompt && retries < MAX_READ_RETRIES) {
+          this.readRetries.set(file, retries + 1)
+          this.markWaiting(file)
+          this.schedule(file, READ_RETRY_DELAY_MS)
+          retryScheduled = true
+          return
+        }
+        this.readRetries.delete(file)
+        return
+      }
       if (result.kind === 'retry') {
         const retries = this.readRetries.get(file) ?? 0
         const limit = prompt ? MAX_PROMPT_READ_RETRIES : MAX_READ_RETRIES
@@ -722,6 +742,7 @@ export class AutoTitleService {
     | { kind: 'exchange'; exchange: FirstExchange }
     | { kind: 'skip' }
     | { kind: 'defer' }
+    | { kind: 'empty' }
     | { kind: 'retry'; detail: string }
   > {
     const getMeta = this.deps.getMeta ?? getSessionMeta
@@ -731,9 +752,13 @@ export class AutoTitleService {
       // The user named it themselves, or another pass already did.
       if (meta?.name) return { kind: 'skip' }
       const messages = await readMessages(file)
-      if (messages.length === 0) {
-        return { kind: 'retry', detail: 'the session transcript was empty' }
-      }
+      // A prewarmed start announces (and Pi creates) the session file at boot,
+      // so a rekey or a state read can hand this service a conversation the
+      // reader has not typed into yet. An empty transcript is "nothing has
+      // happened", not an exchange this pass failed to read: treating it as a
+      // failure marks the conversation attempted, and the first prompt that
+      // arrives afterwards can never name it.
+      if (messages.length === 0) return { kind: 'empty' }
       const userTurns = messages.filter((message) => message?.role === 'user').length
       // A prompt-time read that meets an older conversation is not a failure;
       // its settle still owns the decision (and a new draft may legitimately
