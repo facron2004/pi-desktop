@@ -1486,7 +1486,6 @@ Unarchive: '取消归档',
   Deliverables: '交付物',
   'Git status': 'Git 状态',
   Todo: '待办',
-  Artifacts: '产物',
   'Refresh Git status': '刷新 Git 状态',
   'No Git repository': '无 Git 仓库',
   'Git changed files': 'Git 变更文件',
@@ -3529,8 +3528,6 @@ export function translate(text: string, language: AppLanguage): string {
   if (onlyModel) return `仅 ${onlyModel[1]} 可用`
   const editedFiles = /^Edited (\d+) files?$/.exec(text)
   if (editedFiles) return `已编辑 ${editedFiles[1]} 个文件`
-  const artifacts = /^(\d+) artifacts?$/.exec(text)
-  if (artifacts) return `${artifacts[1]} 个产物`
   const moreFiles = /^Show (\d+) more files?$/.exec(text)
   if (moreFiles) return `再显示 ${moreFiles[1]} 个文件`
   const earlierMessages = /^Up (\d+) messages$/.exec(text)

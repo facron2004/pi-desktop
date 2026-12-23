@@ -1260,70 +1260,34 @@ button.tool-link__target {
  * ------------------------------------------------------------------ */
 
 /* The closing cards read top-down: what the run made, then what it changed.
-   The artifact card is the same sheet as the change card — one surface, one
-   hairline — so the two read as one statement about the turn rather than as
-   two panels competing for the same attention. */
+   Each artifact is a card of its own — the same sheet and hairline as the
+   change card — so the list carries no heading, no label and no count above
+   it: one artifact is one card, and three are three cards. */
 .turn-artifacts {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-md);
-  background: var(--surface-canvas);
-  overflow: hidden;
-}
-
-.turn-artifacts__head {
-  display: flex;
-  align-items: center;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-4);
-  background: var(--surface-chrome);
-  border-bottom: 1px solid var(--border-strong);
-}
-
-.turn-artifacts__icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  color: var(--text-secondary);
-}
-
-.turn-artifacts__title {
-  font-size: var(--text-small);
-  font-weight: 600;
-  color: var(--text-pure);
-}
-
-.turn-artifacts__count {
-  font-size: var(--text-assist);
-  color: var(--text-tertiary);
-}
-
-.turn-artifacts__list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   margin: 0;
-  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  padding: 0;
   list-style: none;
 }
 
-/* A row is the artifact: a preview of it, its name and `FORMAT · size`, and
-   the arrow that names the door. The whole row is the button — the frame is a
-   glance at the file, not a control of its own. */
+/* A row is the artifact's card: a preview of it, its name and `FORMAT · size`,
+   and the arrow that names the door. The whole card is the button — the frame
+   is a glance at the file, not a control of its own. */
 .turn-artifacts__row {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
   width: 100%;
   min-height: 56px;
-  padding: var(--sp-2);
-  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-canvas);
   color: var(--text);
   text-align: left;
-  transition: background var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 
 .turn-artifacts__row:hover {

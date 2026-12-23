@@ -17,7 +17,6 @@ const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), '
 const source = read('src/renderer/src/components/BranchMenu.tsx')
 const store = read('src/renderer/src/store/useAppStore.ts')
 const menuCss = read('src/renderer/src/styles/branch-menu.css')
-const controlsCss = read('src/renderer/src/styles/base/controls.css')
 
 test('turning the worktree switch on waits for the session to start', () => {
   assert.match(source, /data-worktree-button/, 'the worktree action needs a stable, visible control')
@@ -32,10 +31,32 @@ test('turning the worktree switch on waits for the session to start', () => {
   assert.doesNotMatch(source, /branch-menu__check-box/, 'the checkbox square must not come back')
   assert.match(menuCss, /\.branch-menu__action-btn > \.branch-menu__switch/, 'the switch needs its row placement')
   assert.doesNotMatch(menuCss, /branch-menu__check-box/, 'the checkbox styles must not come back')
+  // The menu's switch is drawn at the menu's density, not a settings row's:
+  // the smaller track sits in the row's own padding, so the line keeps the
+  // height of the action beside it.
   assert.match(
-    controlsCss,
-    /\.switch\[aria-checked='true'\],\s*\.switch\[data-checked='true'\]/,
-    'the presentation copy of the switch shares the checked state'
+    menuCss,
+    /\.branch-menu__switch \{[\s\S]{0,260}?--switch-w: 32px;[\s\S]{0,120}?--switch-h: 20px;[\s\S]{0,120}?--switch-thumb-size: 14px;[\s\S]{0,160}?box-sizing: border-box;/,
+    'the worktree switch is drawn at the menu density'
+  )
+  // A menu row is not the app's primary action: the on track is neutral ink,
+  // never the accent.
+  assert.match(
+    menuCss,
+    /\.branch-menu__switch\[data-checked='true'\]\s*\{[^}]*background: var\(--text-tertiary\)/,
+    'the on track is neutral ink'
+  )
+  // Both footer rows share one floor, so a small text preset cannot make the
+  // worktree row taller than the action beside it.
+  assert.match(
+    menuCss,
+    /\.branch-menu__footer-actions > \.branch-menu__action-btn\s*\{[^}]*min-height: var\(--ctl-sm\)/,
+    'the footer action rows share one height at every text size'
+  )
+  assert.doesNotMatch(
+    menuCss,
+    /\.branch-menu__switch[^{]*\{[^}]*var\(--accent\)/,
+    'the menu switch wears the accent'
   )
   assert.doesNotMatch(source, /addWorktree/, 'the menu must not create the worktree on click')
   assert.doesNotMatch(source, /showWorktree/, 'the name and path form must not come back')

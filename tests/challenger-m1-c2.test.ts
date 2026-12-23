@@ -357,11 +357,20 @@ test('editor launch passes shell metacharacters as one literal path argument', a
       }),
       true
     )
+    // The capture file is visible as soon as the child opens it, a moment
+    // before its contents are written; a parse that fails is a read too early,
+    // not a wrong answer.
+    let captured: unknown
     const deadline = Date.now() + 2_000
-    while (!existsSync(capture) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+    while (Date.now() < deadline) {
+      try {
+        captured = JSON.parse(readFileSync(capture, 'utf8'))
+        break
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
     }
-    assert.deepEqual(JSON.parse(readFileSync(capture, 'utf8')), [target])
+    assert.deepEqual(captured, [target])
     assert.equal(existsSync(injected), false)
   } finally {
     rmSync(tempDir, { recursive: true, force: true })

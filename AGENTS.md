@@ -309,8 +309,9 @@ an artifact only repeated the answer — `artifactsOfTurn` leaves
 deliverables. This is deliberately **not** the rail's deliverables list — that
 one is every file the conversation produced (`deliverablesOfTurn`) — and not
 the change card, which lists what the turn wrote or edited. Each artifact is a
-row (the card's full-width line): a preview frame, the name and
-`FORMAT · size`, then the `ArrowUpRight` that names the door. The frame holds
+card of its own — the list carries no section head, no label and no count
+above it: a preview frame, the name and `FORMAT · size`, then the
+`ArrowUpRight` that names the door. The frame holds
 the artifact itself — a picture fitted whole with `object-fit: contain`, or the
 top of a document's own rendering (`turn-artifacts__page`: Markdown typeset at
 its own size and scaled into the frame, other text as lines), inert so a link
@@ -320,11 +321,10 @@ while it reads and a broken-image or file-type mark if it cannot. The size is
 `stats.size` without the bytes, so a 400 MB PDF costs a stat rather than a
 read. A press opens the file in the right panel (`openProducedFile`) — a
 picture in Images with that picture selected, a document in the Files viewer
-where Markdown is rendered — and the row is a glance, not a second viewer.
-`tests/file-change-summary.test.ts` holds the filter, the rows, the opener and
+where Markdown is rendered — and the card is a glance, not a second viewer.
+`tests/file-change-summary.test.ts` holds the filter, the cards, the opener and
 the placement; `tests/task-panel.test.ts` holds the projection, the name set
-and the generated-picture exclusion, `tests/fs-read.test.ts` the size door, and
-`tests/i18n.test.ts` the count's translation.
+and the generated-picture exclusion, and `tests/fs-read.test.ts` the size door.
 
 **Undo is a preview of the whole turn, not a per-file checkout.** The turn card
 used to revert each file with `git checkout HEAD --`, which discarded the
@@ -5540,7 +5540,11 @@ it as a workspace).
 The branch menu keeps a **visible worktree switch row** of its own, under
 "Create and checkout branch". The row is the control and wears the app's
 `.switch` shape at its right edge as a presentation copy (the row keeps the
-menu semantics, so the arrow keys and Enter still reach it). The icon that
+menu semantics, so the arrow keys and Enter still reach it). It is drawn at the
+menu's density, not a settings row's — a 32×20 track with a 14px thumb sits in
+the actions row's own padding, so the line keeps the height of the action
+beside it — and its on track is neutral ink (`--text-tertiary`), never the
+accent: a menu row is not the app's primary action. The icon that
 submits a new branch reads
 *Creating…* while that checkout is in flight, then returns to the idle name. Switching to another branch, or opening another worktree, says *Switching…* on the menu and marks that row busy; the generic *Working…* line is gone. Removing a worktree keeps its confirmation up and reads *Removing…* until the folder is gone. Turning the switch on only arms the next session. The
 worktree is created when an empty conversation sends its first prompt — a new

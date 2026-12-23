@@ -390,7 +390,7 @@ test('ToolCard handles settled standalone pictures, TurnArtifacts removes paddin
 
   const artifactsTsx = read('src/renderer/src/components/conversation/TurnArtifacts.tsx')
   const convCss = read('src/renderer/src/styles/conversation-stream.css')
-  // The artifact row is the card's full-width line, not a tile with its own box.
+  // The artifact card is the row itself, full width in the conversation column.
   assert.match(extractBlock(convCss, '.turn-artifacts__row {'), /width:\s*100%;/)
   assert.match(artifactsTsx, /title=\{file\.path\}/)
   assert.match(artifactsTsx, /<span className="sr-only">\{t\('This image could not be loaded\.'\)\}<\/span>/)

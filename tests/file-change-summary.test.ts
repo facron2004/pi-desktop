@@ -52,8 +52,11 @@ test('a turn shows what it produced above what it changed', () => {
   assert.match(thread, /artifactsOfTurn\(turn\.tools, workspacePath\)/)
 
   assert.match(artifacts, /className="turn-artifacts"/)
-  assert.match(artifacts, /t\('Artifacts'\)/)
-  assert.match(artifacts, /count === 1 \? 'artifact' : 'artifacts'/)
+  // Each artifact is the card: the list carries no section head, no label and
+  // no count above the artifacts themselves.
+  assert.doesNotMatch(artifacts, /turn-artifacts__head|turn-artifacts__title|turn-artifacts__count/)
+  assert.doesNotMatch(artifacts, /t\('Artifacts'\)/)
+  assert.doesNotMatch(artifacts, /'artifact' : 'artifacts'/)
   // Only a document or a picture is an artifact: a source file is already the
   // change card's row, and the rail's deliverables are the wider list.
   assert.match(artifacts, /isArtifactName\(file\.name\)/)
@@ -71,9 +74,13 @@ test('a turn shows what it produced above what it changed', () => {
   assert.match(artifacts, /openProducedFile\(file\.name, target\)/)
   assert.match(artifacts, /title=\{file\.path\}/)
 
-  assert.match(css, /\.turn-artifacts \{/)
-  assert.match(css, /\.turn-artifacts__list \{[\s\S]{0,200}?flex-direction: column;/)
-  assert.match(css, /\.turn-artifacts__row \{[\s\S]{0,400}?align-items: center;/)
+  assert.match(css, /\.turn-artifacts \{[\s\S]{0,200}?flex-direction: column;/)
+  assert.doesNotMatch(css, /\.turn-artifacts__list|\.turn-artifacts__head|\.turn-artifacts__count/)
+  // The row is the card: the same sheet and hairline as the change card.
+  assert.match(css, /\.turn-artifacts__row \{[\s\S]{0,500}?align-items: center;/)
+  assert.match(css, /\.turn-artifacts__row \{[\s\S]{0,500}?border: 1px solid var\(--border-strong\);/)
+  assert.match(css, /\.turn-artifacts__row \{[\s\S]{0,500}?border-radius: var\(--r-md\);/)
+  assert.match(css, /\.turn-artifacts__row \{[\s\S]{0,500}?background: var\(--surface-canvas\);/)
   assert.match(css, /\.turn-artifacts__frame \{[\s\S]{0,400}?place-items: center;/)
   assert.match(css, /\.turn-artifacts__image \{[\s\S]{0,200}?object-fit: contain;/)
   assert.match(css, /\.turn-artifacts__page \{[\s\S]{0,300}?transform: scale\(0\.5\);/)
@@ -92,8 +99,9 @@ test('the artifact card rows name each document and picture and leave other file
     })
   )
   assert.match(html, /class="turn-artifacts"/)
-  assert.match(html, /Artifacts/)
-  assert.match(html, /2 artifacts/)
+  // No head above the cards: no label and no count in the markup.
+  assert.doesNotMatch(html, /Artifacts/)
+  assert.doesNotMatch(html, /2 artifacts/)
   // A produced source file is the change card's row, not an artifact row.
   assert.doesNotMatch(html, /timeline\.ts/)
   // Each row carries the full path as its tooltip, its name, its format and a

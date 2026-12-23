@@ -17,12 +17,6 @@ test('the thinking disclosure has a short Chinese label', () => {
   assert.equal(translate('Thinking content', 'zh-CN'), '思考内容')
 })
 
-test('an artifact count is translated as a sentence', () => {
-  assert.equal(translate('1 artifact', 'zh-CN'), '1 个产物')
-  assert.equal(translate('7 artifacts', 'zh-CN'), '7 个产物')
-  assert.equal(translate('7 artifacts', 'en'), '7 artifacts')
-})
-
 test('dynamic toasts translate their template and keep the placeholder', () => {
   const templates: Array<[string, string]> = [
     ['Worktree created at {path}', '工作树已创建：{path}'],

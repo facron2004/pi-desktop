@@ -304,6 +304,13 @@
   gap: var(--sp-1);
 }
 
+/* Both footer rows keep one height at every text preset: the worktree row's
+   20px switch plus the row's padding is the line, and a small text size must
+   not shorten the action beside it by 3px. */
+.branch-menu__footer-actions > .branch-menu__action-btn {
+  min-height: var(--ctl-sm);
+}
+
 .branch-menu__action-btn {
   display: flex;
   align-items: center;
@@ -340,11 +347,30 @@
 
 /* The add-worktree row is a switch. The row is the control (a menu item, so
    the arrow keys and Enter keep working); the switch is its reading, a span
-   wearing the shared `.switch` shape at the row's right edge. */
+   wearing the shared `.switch` shape at the row's right edge. It is the menu's
+   density, not a settings row's: a smaller track sits in the row's own
+   padding, so the line keeps the height of the action beside it, and the on
+   state is neutral ink rather than the accent, because a menu row is not the
+   app's primary action. */
 .branch-menu__action-btn > .branch-menu__switch {
+  --switch-w: 32px;
+  --switch-h: 20px;
+  --switch-thumb-size: 14px;
+  /* The shared switch sizes its content box; here the tokens are the drawn
+     box, so the track lands at exactly 32×20 inside the row. */
+  box-sizing: border-box;
   margin-left: auto;
   pointer-events: none;
   cursor: inherit;
+}
+
+.branch-menu__action-btn > .branch-menu__switch[data-checked='true'] {
+  background: var(--text-tertiary);
+  border-color: transparent;
+}
+
+.branch-menu__action-btn > .branch-menu__switch[data-checked='true'] .switch__thumb {
+  transform: translateX(calc(var(--switch-w) - var(--switch-h)));
 }
 
 .branch-menu__remote-actions {

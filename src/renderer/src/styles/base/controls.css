@@ -271,11 +271,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   background: color-mix(in srgb, var(--text-tertiary) 42%, var(--surface-sunken));
 }
 
-/* `data-checked` is the presentation copy: a switch drawn inside a row that
-   owns the real control (the branch menu's worktree row). One shape, one
-   checked state, whichever element carries it. */
-.switch[aria-checked='true'],
-.switch[data-checked='true'] {
+.switch[aria-checked='true'] {
   background: color-mix(in srgb, var(--accent) 88%, var(--surface-sunken));
   border-color: transparent;
 }
@@ -284,8 +280,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   background: var(--accent);
 }
 
-.switch[aria-checked='true'] .switch__thumb,
-.switch[data-checked='true'] .switch__thumb {
+.switch[aria-checked='true'] .switch__thumb {
   transform: translateX(calc(var(--switch-w) - var(--switch-h)));
 }
 

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react'
-import { ArrowUpRight, ImageOff, Package } from 'lucide-react'
+import { ArrowUpRight, ImageOff } from 'lucide-react'
 import type { Deliverable } from '../../lib/task-panel'
 import { fileTone, isArtifactName, isImageName } from '../../lib/files'
 import { openProducedFile } from '../../lib/open-artifact'
@@ -13,38 +13,27 @@ import { FileIcon } from '../FileIcon'
 const PREVIEW_CHARS = 900
 
 /**
- * The documents and pictures a turn produced, as rows.
+ * The documents and pictures a turn produced, one card each.
  *
  * An artifact is what a reader opens — a report, a page, a picture — not a
- * source file the run wrote, which is the change card's row below. A row is a
- * preview of the artifact (the picture itself, or the top of the rendered
- * document), its name, its format and size, and an arrow that is the door: a
- * press opens the file in the right panel (the Files viewer renders a
+ * source file the run wrote, which is the change card's row below. The
+ * artifact is the card: a preview of it (the picture itself, or the top of the
+ * rendered document), its name, its format and size, and an arrow that is the
+ * door — a press opens the file in the right panel (the Files viewer renders a
  * document, the Images page selects a picture), where it is read at full size.
- * The card is a glance; it is not a second viewer.
+ * There is no section head above the list: one artifact is one card, and a
+ * count above them only repeated what the cards already say. The card is a
+ * glance; it is not a second viewer.
  */
 export const TurnArtifacts = memo(function TurnArtifacts({ files }: { files: Deliverable[] }) {
-  const t = useT()
   const artifacts = useMemo(() => files.filter((file) => isArtifactName(file.name)), [files])
   if (!artifacts.length) return null
-  const count = artifacts.length
   return (
-    <div className="turn-artifacts">
-      <div className="turn-artifacts__head">
-        <span className="turn-artifacts__icon" aria-hidden="true">
-          <Package size={14} />
-        </span>
-        <span className="turn-artifacts__title">{t('Artifacts')}</span>
-        <span className="turn-artifacts__count">
-          {t(`${count} ${count === 1 ? 'artifact' : 'artifacts'}`)}
-        </span>
-      </div>
-      <ul className="turn-artifacts__list">
-        {artifacts.map((file) => (
-          <ArtifactRow key={file.path} file={file} />
-        ))}
-      </ul>
-    </div>
+    <ul className="turn-artifacts">
+      {artifacts.map((file) => (
+        <ArtifactRow key={file.path} file={file} />
+      ))}
+    </ul>
   )
 })
 
