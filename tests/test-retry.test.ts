@@ -99,17 +99,32 @@ test('real node --test spec output: named failure is never retried, dying suite 
 
     const childEnv = { ...process.env }
     delete childEnv.NODE_TEST_CONTEXT
+    // The runner this test targets is the one a loaded Windows runner trips:
+    // `spawnSync` can fail to start one more child (EPERM/EAGAIN) and report no
+    // output at all. That is the hiccup `planTestRetry` exists for, so the test
+    // must not call it a product failure — try the same child again, and fail
+    // with the spawn error only after three silent attempts.
     const runSpec = (files: string[]) => {
-      const res = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...files], {
-        encoding: 'utf8',
-        env: childEnv
-      })
-      assert.notEqual(res.status, 0)
-      return `${res.stdout ?? ''}\n${res.stderr ?? ''}`
+      let lastError: Error | undefined
+      let lastOutput = ''
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const res = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...files], {
+          encoding: 'utf8',
+          env: childEnv
+        })
+        if (res.error) lastError = res.error
+        lastOutput = `${res.stdout ?? ''}\n${res.stderr ?? ''}`
+        if (res.status !== null && lastOutput.trim()) {
+          assert.notEqual(res.status, 0)
+          return lastOutput
+        }
+      }
+      throw lastError ?? new Error(`node --test produced no report: ${lastOutput.slice(0, 500)}`)
     }
 
     // Real named test failure must NOT trigger a retry.
-    assert.deepEqual(planTestRetry(runSpec([passFile, failFile])), { retry: null, files: [] })
+    const namedOutput = runSpec([passFile, failFile])
+    assert.deepEqual(planTestRetry(namedOutput), { retry: null, files: [] }, namedOutput)
 
     // A suite process dying before reporting any test retries ONLY that file.
     const diePlan = planTestRetry(runSpec([passFile, dieFile]))
@@ -118,7 +133,8 @@ test('real node --test spec output: named failure is never retried, dying suite 
     assert.equal(path.basename(diePlan.files[0]), 'die.test.mjs')
 
     // A dying suite alongside a real named failure must NOT trigger a retry.
-    assert.deepEqual(planTestRetry(runSpec([failFile, dieFile])), { retry: null, files: [] })
+    const mixedOutput = runSpec([failFile, dieFile])
+    assert.deepEqual(planTestRetry(mixedOutput), { retry: null, files: [] }, mixedOutput)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
