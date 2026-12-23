@@ -3270,7 +3270,7 @@ const SessionRow = memo(function SessionRow({
           {!deleting && (session.onDisk || running) ? (
             <Popover
               align="right"
-              width={248}
+              width={200}
               className="session-actions-menu"
               renderTrigger={({ open, toggle }) => (
                 <button

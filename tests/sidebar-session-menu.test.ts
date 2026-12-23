@@ -36,6 +36,8 @@ test('the conversation menu reads pin, rename, copy, unread, branch, archive, de
   assert.match(sidebar, /onContextMenu=\{openActionsFromPointer\}/)
   assert.match(sidebar, /if \(more\.getAttribute\('aria-expanded'\) !== 'true'\) more\.click\(\)/)
   assert.match(sidebar, /<ConversationMenu/)
+  // The sidebar card is the title card's width (200px): one menu, one size.
+  assert.match(sidebar, /<Popover\s+align="right"\s+width=\{200\}\s+className="session-actions-menu"/)
 
   // The title's ellipsis opens the same conversation menu. Its old export and
   // session-tree rows were the app's actions, not the conversation's.

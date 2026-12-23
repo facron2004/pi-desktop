@@ -1112,8 +1112,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 /* A project or conversation action menu is a short list of verbs hanging beside
    the row it acts on. The project menu keeps the view menu's 26px density; the
    conversation menu takes 30px, because its rows carry a shortcut letter or a
-   submenu chevron at the right edge, and its submenus open indented in place
-   rather than as a second portal. */
+   submenu chevron at the right edge, and its submenus open as flyout cards
+   beside it (`components/ConversationMenu.tsx`). */
 .popover.project-actions-menu .popover__item {
   min-height: 26px;
   padding: 0 var(--sp-2);
