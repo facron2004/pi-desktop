@@ -218,6 +218,27 @@ What that buys, and what it costs:
   a stop in flight (`phase === 'aborting'`) is never revived, because the
   records it already emitted are not a new run. `tests/run-revival.test.ts`
   pins the reading and the wiring.
+- **A reload reattaches to the run Pi is still doing, and never restarts its
+  clock.** Pi lives in the main process, so a renderer reload (the crash
+  recovery's `loadRenderer()`, a dev HMR rebuild) leaves the agent working
+  while the store that timed it is gone. Three rules keep that honest, and
+  each one was a visible bug when it was missing: `reviveSettledRun` keeps a
+  clock and never invents one (minting "now" made a 20-minute turn re-read
+  "Working 12s" after every reload); `lib/run-clock.ts` records the run's wall
+  clock per conversation in `sessionStorage` (it survives the reload of the
+  same window and dies with the window, like the reload place), the reattach
+  turns it back into a monotonic start, and it moves on a draft→file rekey and
+  is cleared at the settle; and `refreshState` adopts Pi's own `isStreaming`
+  for a conversation whose store run is idle (no outcome, no duration), so the
+  transcript, the sidebar spinner and the stop control say a run is going from
+  the moment the window is back, not from the next event that happens to
+  arrive. An adopted run carries `attached` and no run id: `agent_start` and a
+  steer echo must not re-mint it (that is the same run, not a prompt opening
+  one), and `sessionMetrics` never pairs the turn's tokens with a window that
+  began at the reattach — the 180,820 tok/s a real turn read — so it settles
+  with no partial window and the line keeps Pi's per-answer durations.
+  `tests/run-clock.test.ts` holds the record, the restored clock and every
+  wiring; `tests/session-metrics.test.ts` holds the partial-window refusal.
 - The run state lives in the store (`run`, `transport`), not in the thread:
   `runId` / `turnId` are minted by the client because Pi's protocol has
   neither, and `transport` is deliberately separate from the run phase —

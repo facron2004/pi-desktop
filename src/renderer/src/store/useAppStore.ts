@@ -136,6 +136,12 @@ import {
   syncSharedSessionTiming
 } from '../lib/session-timing'
 import { runOutputSince } from '../lib/session-metrics'
+import {
+  forgetRunStart,
+  migrateRunStart,
+  rememberRunStart,
+  withRememberedRunStart
+} from '../lib/run-clock'
 import { conversationStarted, nextWorktreeBranch } from '../lib/worktree-name'
 import {
   composerDraftAfterSend,
@@ -222,6 +228,17 @@ export interface RunState {
   compaction?: { reason: string; startedAt: number; startedMonotonicAt: number }
   /** Client-minted id of the run, set on `agent_start`. */
   runId?: string
+  /**
+   * The run was already in flight when this window met it.
+   *
+   * A renderer reload leaves Pi working in the main process, and the store
+   * that timed that run is gone: the first event afterwards reopens a run that
+   * has no id and (unless `sessionStorage` remembers it) no start clock. It is
+   * the same run, not a prompt about to open one, so `agent_start` must not
+   * mint a second id and a fresh clock for it. Never persisted; it describes
+   * this document's view of the run.
+   */
+  attached?: boolean
   /**
    * A send that Pi has not echoed yet — the window between the reader
    * pressing send and the prompt's `message_start` (on a cold start, the whole
@@ -3721,6 +3738,29 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         await get().openWorkspace(undefined, undefined, 'restore-projectless')
         const nextSettings = await window.pi.settings.patch({ activeWorkspaceId: null })
         if (nextSettings) set({ settings: nextSettings })
+      }
+      // A reload is the same window coming back to a conversation Pi may still
+      // be working on: the run lives in the main process, so the renderer that
+      // timed it is gone while the agent keeps going. Pi's own state is the
+      // truth the restored screen needs — read it now instead of waiting for
+      // the next event (a long tool call can be silent for minutes, and until
+      // it returns the conversation read as finished).
+      const restoredKey = threadKey(draftKeyOf(get()))
+      if (
+        restoredKey && !restoredKey.startsWith('draft:') &&
+        typeof window.pi.runtime.has === 'function'
+      ) {
+        // Not awaited: the restart's first paint is the composer, and a busy
+        // Pi answers its state read on its own clock.
+        void (async () => {
+          try {
+            if (await window.pi.runtime.has(restoredKey)) {
+              await get().refreshState(restoredKey, { allowRekey: false })
+            }
+          } catch {
+            // A conversation Pi no longer holds is simply a cold one.
+          }
+        })()
       }
     })()
     const guarded = work.catch((error: unknown) => {
@@ -7309,6 +7349,23 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         thinkingLevels: nextLevels,
         stats
       })
+      // A renderer that reloaded mid-run has no run in its store while Pi
+      // (in the main process) is still working. Pi's own state is the truth:
+      // the conversation says a run is going, with the start this window
+      // remembers and no run id — the run's items are already in flight, and
+      // a fabricated id or clock is what read a 20-minute turn as "Working
+      // 12s" after every reload. A settled run with an outcome is a real
+      // ending, never this case.
+      if (state?.isStreaming === true) {
+        const settled = bindGet(get, owner)().run
+        if (settled.settled && settled.outcome === undefined && settled.durationMs === undefined) {
+          const attachedBase: RunState = { phase: 'working', turns: 0, settled: false, attached: true }
+          const attached = withRememberedRunStart(attachedBase, threadKey(owner))
+          const attachedStart = attached.startedAt
+          if (attachedStart !== undefined) rememberRunStart(threadKey(owner), attachedStart)
+          bindSet(set, get, owner)({ isStreaming: true, run: attached })
+        }
+      }
       // Pi reports no model when its settings have no default and this launch
       // did not pass one. Put the saved/effective model back once the list can name it.
       const storeSnapshot = get()
@@ -9720,6 +9777,7 @@ function rekeyThread(
     migrateScrollMemory(from, to)
     migrateViewState(from, to)
     migrateSessionTiming(from, to)
+    migrateRunStart(from, to)
     migrateQueuedPrompts(from, to)
     // What the draft opened is the same conversation once Pi writes its file,
     // so the attribution follows the key rather than staying on the draft id.
@@ -10295,6 +10353,7 @@ function forgetDeletedThread(file: string): void {
     clearScrollMemory(key)
     clearViewState(key)
     forgetSessionTiming(key)
+    forgetRunStart(key)
     resetStreamState(key)
     try {
       cachedDraftStorage()?.removeItem(`pi-desktop.session-tree.collapsed:${key}`)
@@ -10467,10 +10526,21 @@ function handleEvent(
   // sidebar spinner follow the events rather than a stale settle.
   const lateActivity = liveRunActivityOf(event)
   if (lateActivity && get().run.settled) {
+    // The start belongs to the conversation, not to this document: a reload
+    // that reattaches to a live run reads the wall clock the previous document
+    // wrote (Pi kept working through it), and a run this window never timed
+    // gets no clock rather than one that begins at the revival.
+    const clockKey = threadKey(owner ?? viewKeyOf(get()) ?? '')
     set((state) => {
-      const revived = reviveSettledRun(state.run, lateActivity, Date.now(), monotonicNow())
-      return revived ? { run: revived, isStreaming: true, notice: undefined } : {}
+      const revived = reviveSettledRun(state.run, lateActivity)
+      return revived
+        ? { run: withRememberedRunStart(revived, clockKey), isStreaming: true, notice: undefined }
+        : {}
     })
+    // A revival is the run going on, so its start is on record again: the
+    // settle that just cancelled the clock described work that was not over.
+    const revivedStart = get().run.startedAt
+    if (revivedStart !== undefined) rememberRunStart(clockKey, revivedStart)
   }
   switch (event.type) {
     case 'agent_start': {
@@ -10504,8 +10574,15 @@ function handleEvent(
       liveStatsAt.delete(sessionKey)
       // One run per prompt. A follow-up prompt that arrives while a run is
       // active does not open a second one: Pi folds it into the current run.
+      // A run this window met in flight (`attached`: Pi kept working through a
+      // renderer reload) is that same run: it must keep its id-less reading
+      // and whatever clock the reload restored, instead of being re-minted
+      // here with a start that begins at the continuation.
       const startedAt = Date.now()
       const startedMonotonicAt = monotonicNow()
+      const before = get().run
+      const mintsRun = (!before.runId && !before.attached) ||
+        before.phase === 'idle' || before.settled
       set((state) => ({
         isStreaming: true,
         error: undefined,
@@ -10518,7 +10595,7 @@ function handleEvent(
         // A new run supersedes whatever the last one left behind: the row is
         // working again, so there is nothing left to notice.
         notice: undefined,
-        run: !state.run.runId || state.run.phase === 'idle' || state.run.settled
+        run: (!state.run.runId && !state.run.attached) || state.run.phase === 'idle' || state.run.settled
           ? {
               phase: phaseFor(state, 'working'),
               runId: nextId('run'),
@@ -10532,12 +10609,11 @@ function handleEvent(
             }
           : {
               ...state.run,
-              startedAt: state.run.startedAt ?? startedAt,
-              startedMonotonicAt: state.run.startedMonotonicAt ?? startedMonotonicAt,
               phase: phaseFor(state, 'working'),
               settled: false
             }
       }))
+      if (mintsRun) rememberRunStart(threadKey(canonicalKey), startedAt)
       break
     }
     case 'turn_start': {
@@ -10600,6 +10676,8 @@ function handleEvent(
             settled: false
           }
         }))
+        // The round's own clock, and the one a reload would come back to.
+        rememberRunStart(threadKey(timingKey), now)
         scheduleItems(set, get, event, owner, true)
       } else if (entry?.type === 'custom' && entry.customType === SIDE_CHAT_TURN_META_ENTRY_TYPE) {
         scheduleItems(set, get, event, owner, true)
@@ -10683,7 +10761,11 @@ function handleEvent(
           // beside its window, so a turn that also holds answers from a run
           // that never settled is read pair by pair, never as one lump.
           const generatedMs = state.run.generationMs ?? 0
-          if (generatedMs > 0) {
+          // A run this renderer met mid-flight (`attached`, no id) has a
+          // window that began after its work did: writing it beside the turn
+          // would divide the turn's tokens by a clock that missed most of them.
+          // Its reading stays Pi's own per-answer durations.
+          if (generatedMs > 0 && state.run.runId !== undefined) {
             const runOutput = state.run.runId !== undefined && runUserIndex >= 0
               ? runOutputSince(settledItems, runUserIndex, state.run.runId)
               : 0
@@ -10751,6 +10833,10 @@ function handleEvent(
         uiRequests: [],
         uiRequest: state.uiRequest ? undefined : state.uiRequest
       })
+      // The run ended with its start: a later run must not inherit this clock,
+      // and a reload after a stale settle re-records the start if the run
+      // revives (see the live-activity revival above).
+      forgetRunStart(threadKey(contextSessionKey || settledKey || viewKeyOf(state)))
       if (isSide) {
         if (realSet && settledKey) {
           realSet((current) => {
@@ -10999,6 +11085,12 @@ function handleEvent(
         const liveRunId = get().run.runId
         const steerIntoRun = Boolean(liveRunId) &&
           get().items.some((item) => (item as { runId?: string }).runId === liveRunId)
+        // A run this window met in flight is not a prompt opening its own run:
+        // Pi echoed a steer into it, and a second id and clock would restart
+        // the reading of work that was already under way.
+        const before = get().run
+        const mintsRun = (!before.runId && !before.attached) ||
+          before.phase === 'idle' || before.settled
         set((state) => ({
           // A prompt can start before `agent_start`; invalidate the same
           // cached snapshot here so transcript usage stays current.
@@ -11010,7 +11102,7 @@ function handleEvent(
           cwdWait: undefined,
           submitSeq: (state.submitSeq ?? 0) + 1,
           run:
-            !state.run.runId || state.run.phase === 'idle' || state.run.settled
+            (!state.run.runId && !state.run.attached) || state.run.phase === 'idle' || state.run.settled
               ? // A prompt that started a run before the client saw `agent_start`
                 // still needs one, or the items would belong to no run.
                 {
@@ -11045,6 +11137,7 @@ function handleEvent(
                   messageGenerationStartedAt: undefined
                 }
         }))
+        if (mintsRun) rememberRunStart(threadKey(owner ?? viewKeyOf(get()) ?? ''), startedAt)
       }
       scheduleItems(set, get, event, owner, role === 'user')
       if (role === 'user' && !isSideKeyInState(owner || viewKeyOf(get()), realGet ? realGet() : get())) {

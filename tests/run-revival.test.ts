@@ -14,6 +14,8 @@ import {
   reviveSettledRun,
   type LiveRunActivity
 } from '../src/renderer/src/lib/run-revival.ts'
+import { recallRunStart, rememberRunStart } from '../src/renderer/src/lib/run-clock.ts'
+import { monotonicNow } from '../src/renderer/src/lib/session-timing.ts'
 import type { RunState } from '../src/renderer/src/store/useAppStore.ts'
 
 const settledRun = (patch: Partial<RunState> = {}): RunState => ({
@@ -28,8 +30,8 @@ const settledRun = (patch: Partial<RunState> = {}): RunState => ({
 })
 
 test('a live event after a settle reopens the run instead of leaving a finished turn', () => {
-  const run = settledRun()
-  const revived = reviveSettledRun(run, 'message', 9_000, 8_000)
+  const run = settledRun({ runId: 'run-1' })
+  const revived = reviveSettledRun(run, 'message')
   assert.ok(revived)
   assert.equal(revived.settled, false)
   assert.equal(revived.phase, 'working')
@@ -45,7 +47,7 @@ test('a live event after a settle reopens the run instead of leaving a finished 
 })
 
 test('tool activity reopens the run as tool_running', () => {
-  const tool = reviveSettledRun(settledRun(), 'tool', 2_000, 2_000)
+  const tool = reviveSettledRun(settledRun(), 'tool')
   assert.equal(tool?.phase, 'tool_running')
 })
 
@@ -64,19 +66,31 @@ test('a manual compaction leaves a settled idle run settled', () => {
 })
 
 test('an open run and a stop in flight are never reopened by a late record', () => {
-  assert.equal(reviveSettledRun(settledRun({ settled: false }), 'message', 1, 1), null)
-  assert.equal(reviveSettledRun(settledRun({ phase: 'aborting' }), 'message', 1, 1), null)
+  assert.equal(reviveSettledRun(settledRun({ settled: false }), 'message'), null)
+  assert.equal(reviveSettledRun(settledRun({ phase: 'aborting' }), 'message'), null)
 })
 
-test('a stale finish with no start time gets the revival clock', () => {
+test('a stale finish with no start time keeps no clock', () => {
+  // A run the store met without a start (a renderer reload reattached to a
+  // run Pi kept working) must not date itself from the revival: a 20-minute
+  // turn read "Working 12s" right after every reload. No start means the live
+  // summary prints no figure until a new run opens one.
   const revived = reviveSettledRun(
     settledRun({ startedAt: undefined, startedMonotonicAt: undefined }),
-    'message',
-    9_000,
-    8_900
+    'message'
   )
-  assert.equal(revived?.startedAt, 9_000)
-  assert.equal(revived?.startedMonotonicAt, 8_900)
+  assert.equal(revived?.startedAt, undefined)
+  assert.equal(revived?.startedMonotonicAt, undefined)
+  // No run id means nothing timed this run from its beginning: the usage line
+  // must not pair the turn's tokens with a window that began here.
+  assert.equal(revived?.attached, true)
+})
+
+test('a run this window timed keeps its id and its clock as they were', () => {
+  const revived = reviveSettledRun(settledRun({ runId: 'run-1' }), 'tool')
+  assert.equal(revived?.runId, 'run-1')
+  assert.equal(revived?.startedAt, 1_000)
+  assert.equal(revived?.attached, undefined)
 })
 
 test('only live activity is read as proof the run goes on', () => {
@@ -103,8 +117,9 @@ test('the store asks the helper before it projects a live event', () => {
   const store = read('src/renderer/src/store/useAppStore.ts')
   assert.match(store, /const lateActivity = liveRunActivityOf\(event\)/)
   assert.match(store, /if \(lateActivity && get\(\)\.run\.settled\)/)
-  assert.match(store, /reviveSettledRun\(state\.run, lateActivity, Date\.now\(\), monotonicNow\(\)\)/)
-  assert.match(store, /revived \? \{ run: revived, isStreaming: true, notice: undefined \} : \{\}/)
+  assert.match(store, /const revived = reviveSettledRun\(state\.run, lateActivity\)/)
+  assert.match(store, /withRememberedRunStart\(revived, clockKey\)/)
+  assert.match(store, /revived\s*\? \{ run: withRememberedRunStart\(revived, clockKey\), isStreaming: true, notice: undefined \}/)
   assert.match(store, /if \(!hasKey && !options\?\.activeThreadHydrated && !options\?\.sideThreadHydrated\) return prev/)
   assert.match(store, /let hasKey = false\s*for \(const _key in patch\) \{\s*hasKey = true\s*break\s*\}\s*if \(!hasKey\) return/)
 })
@@ -130,6 +145,7 @@ test('streaming text_delta events on an open run coalesce without per-token Zust
   const prevDoc = g.document
   const prevWin = g.window
   const prevStorage = g.localStorage
+  const prevSessionStorage = g.sessionStorage
   const prevRaf = g.requestAnimationFrame
   const prevCancelRaf = g.cancelAnimationFrame
 
@@ -141,6 +157,7 @@ test('streaming text_delta events on an open run coalesce without per-token Zust
     addEventListener: () => {}
   }
   g.localStorage = storageMock
+  g.sessionStorage = storageMock
   g.requestAnimationFrame = (cb: () => void) => {
     rafQueue.push(cb)
     return rafQueue.length
@@ -323,6 +340,49 @@ test('streaming text_delta events on an open run coalesce without per-token Zust
       assert.equal(useAppStore.getState().run.settled, true, 'the end of a compaction reopened a settled run')
       assert.equal(useAppStore.getState().run.compaction, undefined)
       while (rafQueue.length > 0) rafQueue.shift()?.()
+
+      // A renderer reload reattaches to the run Pi kept going: the store has
+      // no run id and no start of its own, so the revival must not date the
+      // run from itself (a 20-minute turn read "Working 12s" after every
+      // reload) and must mark it `attached` so `agent_start` cannot re-mint
+      // it with a fresh clock.
+      const reattached = { phase: 'idle' as const, turns: 0, settled: true }
+      const putRun = (run: typeof reattached) =>
+        useAppStore.setState((state) => ({
+          run,
+          threads: {
+            ...state.threads,
+            [sessionKey]: { ...state.threads[sessionKey], run }
+          }
+        }))
+      putRun(reattached)
+      onEventHandler({ type: 'message_start', sessionKey, message: { role: 'assistant' } })
+      {
+        const run = useAppStore.getState().run
+        assert.equal(run.settled, false)
+        assert.equal(run.attached, true)
+        assert.equal(run.runId, undefined)
+        assert.equal(run.startedAt, undefined, 'the revival must not date the run from itself')
+        assert.equal(run.startedMonotonicAt, undefined)
+      }
+      while (rafQueue.length > 0) rafQueue.shift()?.()
+
+      // The start the previous document wrote belongs to the run: the
+      // reattach resumes its elapsed reading instead of beginning at zero.
+      const sessionStart = Date.now() - 60_000
+      rememberRunStart(sessionKey, sessionStart)
+      putRun(reattached)
+      onEventHandler({ type: 'message_start', sessionKey, message: { role: 'assistant' } })
+      {
+        const run = useAppStore.getState().run
+        assert.equal(run.startedAt, sessionStart)
+        assert.ok(
+          run.startedMonotonicAt !== undefined && run.startedMonotonicAt < monotonicNow(),
+          'the age is carried into the new document’s monotonic clock'
+        )
+        assert.equal(recallRunStart(sessionKey), sessionStart, 'the revived run keeps its start on record')
+      }
+      while (rafQueue.length > 0) rafQueue.shift()?.()
     } finally {
       unsubscribe()
     }
@@ -330,6 +390,7 @@ test('streaming text_delta events on an open run coalesce without per-token Zust
     g.document = prevDoc
     g.window = prevWin
     g.localStorage = prevStorage
+    g.sessionStorage = prevSessionStorage
     g.requestAnimationFrame = prevRaf
     g.cancelAnimationFrame = prevCancelRaf
   }

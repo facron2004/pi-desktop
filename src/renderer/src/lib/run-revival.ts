@@ -47,13 +47,19 @@ export function liveRunActivityOf(event: PiEvent): LiveRunActivity | null {
  * Returns null when nothing should change: the run is already open, or the
  * reader asked it to stop and Pi has not finished settling that stop. A stop in
  * flight is not revived by the records it was already emitting.
+ *
+ * The start clock is kept, never invented. A run this window timed carries
+ * one, and the work that a stale settle interrupted keeps its own elapsed
+ * reading. A run the store met without a clock (a reload reattached to a run
+ * Pi was already doing) stays without one — the live summary says it is
+ * working and prints no figure — because minting "now" here is what made a
+ * 20-minute turn read "Working 12s" right after a reload.
+ *
+ * `attached` marks a run that was already in flight when this window met it:
+ * it has no run id, so it must not be treated as a prompt about to open its
+ * own run (that reading mints a fresh id and a fresh clock).
  */
-export function reviveSettledRun(
-  run: RunState,
-  activity: LiveRunActivity,
-  now: number,
-  monotonic: number
-): RunState | null {
+export function reviveSettledRun(run: RunState, activity: LiveRunActivity): RunState | null {
   if (!run.settled || run.phase === 'aborting') return null
   return {
     ...run,
@@ -64,7 +70,6 @@ export function reviveSettledRun(
     outcome: undefined,
     durationMs: undefined,
     hadError: undefined,
-    startedAt: run.startedAt ?? now,
-    startedMonotonicAt: run.startedMonotonicAt ?? monotonic
+    ...(run.runId === undefined || run.attached ? { attached: true } : {})
   }
 }

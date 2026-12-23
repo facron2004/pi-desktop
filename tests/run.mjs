@@ -35,6 +35,7 @@ const esbuild = require('esbuild')
 const suites = [
   'thread.test.ts',
   'run-revival.test.ts',
+  'run-clock.test.ts',
   'run-state.test.ts',
   'live-animation.test.ts',
   'projects.test.ts',

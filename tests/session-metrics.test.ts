@@ -678,6 +678,70 @@ test('a restarted run does not borrow the dead process\'s tokens for its own clo
   assert.equal(metrics.tps, null)
 })
 
+test('a live run this window met mid-flight does not pair the turn with a partial window', () => {
+  // A renderer reload reattaches to the run Pi kept going: the transcript
+  // holds every answer of the turn, the store holds no run id, and the window
+  // it measured began at the reattach. Dividing 60,000 tokens by the first
+  // 300 ms of that window read 180,820 tok/s on a real turn.
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('a1', 30_000), timestamp: 2_000 },
+    { ...assistant('a2', 30_000), timestamp: 3_000 }
+  ]
+  const attached = {
+    phase: 'tool_running' as const,
+    settled: false,
+    generationMs: 300,
+    firstTokenAt: 600,
+    lastTokenAt: 900
+  }
+  assert.equal(sessionMetrics(items, undefined, attached).tps, null)
+  // Pi's per-answer durations are the honest reading that remains.
+  const timed: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('a1', 30_000), timestamp: 2_000, durationMs: 10_000 },
+    { ...assistant('a2', 30_000), timestamp: 3_000, durationMs: 10_000 }
+  ]
+  assert.equal(sessionMetrics(timed, undefined, attached).tps, 3000)
+  // A reopened conversation (no live run) still reads its recorded pair: the
+  // window there was measured for the whole turn.
+  assert.equal(
+    sessionMetrics(items, undefined, {}, {
+      modelDurationsMs: {},
+      ttftDurationsMs: {},
+      toolDurationsMs: {},
+      runDurationsMs: {},
+      generationWindowMs: { 'user:0:1000': 2_000 },
+      generationOutputTokens: { 'user:0:1000': 60_000 }
+    }).tps,
+    30_000
+  )
+})
+
+test('a journal pair with no output does not suppress the turn\'s fallback', () => {
+  // The settle of a run this window met mid-flight records no window; one
+  // recorded before that guard could still carry the window with zero tokens.
+  // It must not count as "paired" and silence the per-answer fallback.
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('a1', 100), timestamp: 2_000, durationMs: 2_000 },
+    { ...user('u2'), timestamp: 3_000 },
+    { ...assistant('a2', 200), timestamp: 4_000, durationMs: 4_000 },
+    { ...user('u3'), timestamp: 5_000 }
+  ]
+  const timing = {
+    modelDurationsMs: {},
+    ttftDurationsMs: {},
+    toolDurationsMs: {},
+    runDurationsMs: {},
+    generationWindowMs: { 'user:0:1000': 2_000 },
+    generationOutputTokens: { 'user:0:1000': 0 }
+  }
+  // Turn one has no usable pair, so it reads its answer's own duration (50
+  // tok/s) rather than contributing nothing; turn two is untimed.
+  assert.equal(sessionMetrics(items, undefined, {}, timing).tps, 50)
+})
+
 test('reopened conversations do not infer TTFT from message timestamps', () => {
   const items: ThreadItem[] = [
     { ...user('u1'), timestamp: 1_000 },

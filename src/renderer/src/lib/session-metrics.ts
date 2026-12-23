@@ -553,10 +553,14 @@ export function sessionMetrics(
     let paired = 0
     let legacyWindowMs = 0
     for (const run of runs) {
-      if (run.windowMs !== undefined && run.outputTokens !== undefined) {
+      // A pair only counts when it carries a reading on both sides: a run
+      // recorded with no output (it settled before completing an answer) must
+      // not suppress the turn's per-answer fallback.
+      if (run.windowMs !== undefined && run.outputTokens !== undefined &&
+        run.windowMs > 0 && run.outputTokens > 0) {
         addSpeedSample(run.outputTokens, run.windowMs)
         paired += 1
-      } else if (run.windowMs !== undefined) {
+      } else if (run.windowMs !== undefined && run.outputTokens === undefined) {
         legacyWindowMs += run.windowMs
       }
     }
@@ -590,6 +594,13 @@ export function sessionMetrics(
       ? run.lastTokenAt - run.firstTokenAt
       : 0
   const runWindowMs = measuredWindowMs > 0 ? measuredWindowMs : legacyWindowMs
+  // A live run this window met in flight — a reload reattached to the run Pi
+  // kept going — has no run id, and its `generationMs` began at the reattach
+  // while the transcript still holds every answer of the turn. Pairing those
+  // tokens with that clock read 180,820 tok/s on a real turn. Until such a run
+  // settles (and writes no partial window), the live reading is Pi's own
+  // per-answer durations, which the fallback below prints.
+  const partialLiveRun = run.settled === false && run.runId === undefined
   if (lastUserIndex >= 0) {
     const runs = userGenerationRuns(
       generationWindows,
@@ -623,14 +634,14 @@ export function sessionMetrics(
     const runOutputSample = run.runId !== undefined
       ? runOutputSince(items, lastUserIndex, run.runId)
       : lastTurnOutput
-    if (runWindowMs > 0 && runOutputSample > 0 && (live || !runRecorded)) {
+    if (!partialLiveRun && runWindowMs > 0 && runOutputSample > 0 && (live || !runRecorded)) {
       // The run being watched, or one that ended without a journal entry (a
       // stop, a failure, a crash): exactly the answers it timed itself. A run
       // whose settle recorded its own pair is already counted above.
       addSpeedSample(runOutputSample, runWindowMs)
       paired += 1
     }
-    if (paired === 0 && legacyJournalMs > 0 && !lastTurnMissingOutput && lastTurnOutput > 0 &&
+    if (paired === 0 && !partialLiveRun && legacyJournalMs > 0 && !lastTurnMissingOutput && lastTurnOutput > 0 &&
       !(run.runId !== undefined && runOutputSample > 0)) {
       // Windows recorded before tokens were stored beside them pair with the
       // whole turn only while no unjournaled run has an answer of its own:
