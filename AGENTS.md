@@ -1309,14 +1309,21 @@ entry ID is resolved from the saved branch by timestamp and text, the same rule
 the in-place editor uses). A settled answer's response row carries a fork beside
 its copy: it branches *after* that answer by forking before the next turn's
 prompt, with the box left empty; on the last turn, where there is no next
-prompt, it clones the conversation instead. The sidebar row's menu is one list,
-opened by its ellipsis or by a right-click anywhere on the row: **pin**,
-**rename**, **copy**, **mark as unread**, **branch**, **archive** and
-**delete** (the screenshot-driven order), with `P`, `R` and `A` shown at the
-right edge and acting as accelerators while the menu owns the keyboard. Copy
-and Branch are submenus that open indented in place — the menu is one portal
-and one Tab order, so a menu opened near the window's edge cannot clip its own
-children. **Copy conversation** and **Copy the last answer** work on a cold row
+prompt, it clones the conversation instead. The conversation menu is one list,
+opened by the sidebar row's ellipsis, by a right-click anywhere on the row, or
+by the conversation title's ellipsis: **pin**, **rename**, **copy**, **mark as
+unread**, **branch**, **stop** (while it runs), **archive** and **delete** (the
+screenshot-driven order), with `P`, `R` and `A` shown at the right edge and
+acting as accelerators while the menu owns the keyboard. Copy and Branch open
+as a flyout card beside the menu (`components/ConversationMenu.tsx`), not as a
+list indented inside it: the conversation menu scrolls, so a child in its flow
+would be cut off near the window's edge, and the card is its own portal. A
+transparent safe-triangle bridge — apex where the pointer left the row, base on
+the card's near edge — keeps the card open across the gap, and its rows have
+their own keyboard: ArrowRight opens and focuses, ArrowLeft/Escape closes back
+onto the row, and the arrows walk the actions. The title's ellipsis renders the
+same menu for the conversation on screen; its old export and session-tree rows
+were the app's actions, not the conversation's, and are gone from it. **Copy conversation** and **Copy the last answer** work on a cold row
 too: `copySession` hydrates the conversation from its own file through
 `sessions.hydrate(file, 'branch')` when the thread is not loaded, then copies
 `transcriptOf` / `lastAssistantText`; the branch scope keeps the read from
@@ -2633,8 +2640,9 @@ stayed English in the Chinese interface while `Conversation deleted` did not.
 **A toast that names a file carries `openPath`, and the card offers Open.** The
 Markdown export and both HTML export outcomes put the destination on the toast.
 HTML export reads *Exporting…* while Pi is still starting — the save dialog
-cannot open until then — and a cancelled dialog clears that notice. The title
-bar's More actions button reads the same word until the export returns. Then
+cannot open until then — and a cancelled dialog clears that notice. The File
+menu and the launcher are its doors; the conversation title's ellipsis opens
+the conversation's own menu, so it no longer carries the export's reading. Then
 the action calls `shell.openPath` and closes on success. Its accessible label is
 "Open the exported file" — the visible text stays the short "Open". A failure
 from that retry replaces the toast with the translated "Could not open the

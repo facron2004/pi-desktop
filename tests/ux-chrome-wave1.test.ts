@@ -256,7 +256,8 @@ test('item 10: a11y, ReviewView line navigation and icon, embedded terminal focu
     /aria-label=\{projectRenameBusy \? t\('Renaming…'\) : `\$\{t\('Rename'\)\}: \$\{project\.name\}`\}/
   )
   // Draft sessions without a disk file do not offer file-backed Rename.
-  assert.match(sidebar, /\{session\.onDisk \? \([\s\S]{0,800}?t\('Rename'\)/)
+  const conversationMenu = read('src/renderer/src/components/ConversationMenu.tsx')
+  assert.match(conversationMenu, /\{onDisk && canRename \? \([\s\S]{0,600}?t\('Rename'\)/)
 
   // SwarmPanel only references #swarm-worker-detail when that panel is mounted.
   assert.match(swarm, /aria-controls=\{selected \? 'swarm-worker-detail' : undefined\}/)

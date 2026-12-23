@@ -11,19 +11,16 @@ import {
   BookText,
   Bot,
   ChevronRight,
-  Download,
   Ellipsis,
-  Loader2,
   FolderOpen,
   FolderTree,
-  GitBranch,
   PanelRight,
   PanelRightClose,
   PanelRightOpen,
-  Pencil,
   Search
 } from 'lucide-react'
-import type { AppMenuAction, InspectorRequest } from '@shared/types'
+import type { AppMenuAction, InspectorRequest, SessionMeta } from '@shared/types'
+import { archiveSessionKey } from '@shared/session-archive'
 import { applyAppearance, useAppStore } from './store/useAppStore'
 import { collectProjects, sortProjects } from './lib/projects'
 import { samePath } from './lib/path'
@@ -32,6 +29,7 @@ import { Sidebar } from './components/Sidebar'
 import { Composer } from './components/Composer'
 import { AppToast } from './components/AppToast'
 import { UpdateResultDialog } from './components/UpdateResultDialog'
+import { ConversationMenu } from './components/ConversationMenu'
 import { HoverTip } from './components/HoverTip'
 import { OverlayLoading } from './components/OverlayLoading'
 import { Welcome } from './components/Welcome'
@@ -58,7 +56,8 @@ import {
 import { matchesAnyShortcut, withChordHint, type ShortcutId } from './lib/shortcuts'
 import { errorText } from './lib/ipc-error'
 import { isEditingField } from './lib/editing-field'
-import { activeConversationTitle } from './lib/live-sessions'
+import { activeConversationTitle, findSessionMeta, sessionByFile } from './lib/live-sessions'
+import { requestDeleteSession } from './lib/session-delete'
 import { OPEN_SIDE_CHAT_EVENT, type SideChatOpenRequest } from './lib/side-chat-context'
 import { useT } from './lib/i18n'
 import { dismissStartupScreen } from './lib/startup-screen'
@@ -250,6 +249,69 @@ export default function App() {
     () => hasAnyStreamingThread(useAppStore.getState().threads),
     [threadsMetaVersion]
   )
+
+  // The conversation menu is the sidebar row's own list. The title bar's
+  // ellipsis opens it for the conversation on screen, so the two doors can
+  // never disagree about which actions a conversation has.
+  const togglePinSession = useAppStore((state) => state.togglePin)
+  const copySessionText = useAppStore((state) => state.copySession)
+  const markSessionUnread = useAppStore((state) => state.markSessionUnread)
+  const forkSessionFrom = useAppStore((state) => state.forkSessionFrom)
+  const duplicateSessionFrom = useAppStore((state) => state.duplicateSessionFrom)
+  const archiveSession = useAppStore((state) => state.archiveSession)
+  const restoreSession = useAppStore((state) => state.restoreSession)
+  const stopConversation = useAppStore((state) => state.stop)
+  const pinnedSessions = useAppStore((state) => state.settings.pinnedSessions)
+  const archivedSessions = useAppStore((state) => state.settings.archivedSessions)
+  const activeMenuState = useAppStore((state) => {
+    const key = state.activeSessionFile ?? state.draftId
+    const thread = key ? state.threads[key] : undefined
+    return `${thread?.isStreaming ? '1' : '0'}|${thread?.run.phase === 'aborting' ? '1' : '0'}`
+  })
+  const [menuRunning, menuStopping] = activeMenuState.split('|').map((flag) => flag === '1')
+  const activePinned = Boolean(activeSessionFile && (pinnedSessions ?? []).includes(activeSessionFile))
+  const activeArchived = useMemo(() => {
+    if (!activeSessionFile) return false
+    const key = archiveSessionKey(activeSessionFile)
+    return (archivedSessions ?? []).some((entry) => archiveSessionKey(entry) === key)
+  }, [activeSessionFile, archivedSessions])
+  const activeSessionKey = activeSessionFile ?? draftId ?? ''
+  // The sidebar row is on disk only once the session index lists it, and the
+  // title's menu has to answer the same question: a rekeyed draft whose file
+  // Pi announced but has not listed yet is still a live chat, not a file.
+  const activeSessionOnDisk = useAppStore((state) =>
+    Boolean(state.activeSessionFile && sessionByFile(state.sessions, state.activeSessionFile))
+  )
+  const menuSessionMeta = useCallback((): SessionMeta | undefined => {
+    const state = useAppStore.getState()
+    const key = state.activeSessionFile
+    if (!key) return undefined
+    return findSessionMeta(key, state.sessions, state.threads, workspace?.path)
+  }, [workspace?.path])
+  const copyConversation = useCallback((kind: 'conversation' | 'answer') => {
+    const file = useAppStore.getState().activeSessionFile
+    if (file) void copySessionText(file, kind)
+  }, [copySessionText])
+  const forkConversation = useCallback(() => {
+    const target = menuSessionMeta()
+    if (target) void forkSessionFrom(target)
+  }, [forkSessionFrom, menuSessionMeta])
+  const duplicateConversation = useCallback(() => {
+    const target = menuSessionMeta()
+    if (target) void duplicateSessionFrom(target)
+  }, [duplicateSessionFrom, menuSessionMeta])
+  const toggleArchiveConversation = useCallback(() => {
+    const state = useAppStore.getState()
+    const file = state.activeSessionFile
+    if (!file) return
+    if (!activeArchived) {
+      void archiveSession(file)
+      return
+    }
+    const key = archiveSessionKey(file)
+    const saved = state.settings.archivedSessions?.find((entry) => archiveSessionKey(entry) === key)
+    if (saved) void restoreSession(saved)
+  }, [activeArchived, archiveSession, restoreSession])
   const setSideChatOpen = useAppStore((state) => state.setSideChatOpen)
   const ensureSideChatForActiveMain = useAppStore((state) => state.ensureSideChatForActiveMain)
   const hasActiveUiRequest = useAppStore((state) =>
@@ -373,7 +435,6 @@ export default function App() {
   const filesFileRef = useRef<{ path: string; line?: number } | null>(null)
   const [subagentSelection, setSubagentSelection] = useState<SubagentSelection | null>(null)
   const [renaming, setRenaming] = useState(false)
-  const [exportingHtml, setExportingHtml] = useState(false)
   const [draft, setDraft] = useState('')
   const exportedRef = useRef(false)
   const devCommitOpenedRef = useRef(false)
@@ -805,8 +866,7 @@ export default function App() {
     [openProjectDialog]
   )
   const handleExportConversation = useCallback(() => {
-    setExportingHtml(true)
-    void exportSession().finally(() => setExportingHtml(false))
+    void exportSession()
   }, [exportSession])
   const handleExportMarkdown = useCallback(() => void exportSessionMarkdown(), [exportSessionMarkdown])
   const handleOpenSessionTree = useCallback(() => setSessionTreeOpen(true), [])
@@ -2033,74 +2093,63 @@ export default function App() {
             )}
             {/* The actions for this conversation sit with its name, not at the
                 far end of the bar with the window controls. */}
-            {!deskPage && hasItems ? (
+            {!deskPage && hasItems && (activeSessionOnDisk || menuRunning) ? (
               <Popover
+                key={activeSessionKey}
                 align="left"
-                width={220}
+                width={200}
+                className="session-actions-menu"
                 renderTrigger={({ open, toggle }) => (
                   <button
                     className="icon-btn no-drag"
                     type="button"
-                    aria-label={t(exportingHtml ? 'Exporting…' : 'More actions')}
-                    title={t(exportingHtml ? 'Exporting…' : 'More actions')}
-                    aria-busy={exportingHtml || undefined}
-                    disabled={exportingHtml}
+                    aria-label={t('More actions')}
+                    title={t('More actions')}
                     aria-haspopup="menu"
                     aria-expanded={open}
                     onClick={toggle}
                   >
-                    {exportingHtml ? (
-                      <Loader2 size={17} strokeWidth={1.6} className="spin" />
-                    ) : (
-                      <Ellipsis size={17} strokeWidth={1.6} />
-                    )}
+                    <Ellipsis size={17} strokeWidth={1.6} />
                   </button>
                 )}
               >
                 {(close) => (
-                  <div role="menu" aria-label={t('More actions')}>
-                    {!subagentSelection ? (
-                      <button
-                        className="popover__item"
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          close()
-                          startRename()
-                        }}
-                      >
-                        <Pencil size={15} />
-                        {t('Rename conversation')}
-                      </button>
-                    ) : null}
-                    <button
-                      className="popover__item"
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        close()
-                        handleExportConversation()
-                      }}
-                    >
-                      <Download size={15} />
-                      {t('Export this conversation as HTML')}
-                    </button>
-                    <button
-                      className="popover__item"
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        close()
-                        setSessionTreeOpen(true)
-                      }}
-                    >
-                      <GitBranch size={15} />
-                      {t('Session tree')}
-                    </button>
-                  </div>
-                  )}
-                </Popover>
-              ) : null}
+                  <ConversationMenu
+                    close={close}
+                    onDisk={activeSessionOnDisk}
+                    running={menuRunning}
+                    stopping={menuStopping}
+                    archived={activeArchived}
+                    pinned={activePinned}
+                    canRename={!subagentSelection}
+                    branchDisabledReason={
+                      menuRunning || menuStopping
+                        ? t('Wait for the current turn to finish before branching')
+                        : undefined
+                    }
+                    onTogglePin={() => {
+                      const file = activeSessionFile
+                      if (file) void togglePinSession(file)
+                    }}
+                    onStartRename={startRename}
+                    onCopy={copyConversation}
+                    onMarkUnread={() => {
+                      if (activeSessionFile) markSessionUnread(activeSessionFile)
+                    }}
+                    onFork={forkConversation}
+                    onDuplicate={duplicateConversation}
+                    onStop={() => {
+                      void stopConversation()
+                    }}
+                    onToggleArchive={toggleArchiveConversation}
+                    onDelete={() => {
+                      const file = activeSessionFile
+                      if (file) requestDeleteSession(file)
+                    }}
+                  />
+                )}
+              </Popover>
+            ) : null}
             {/* The project and the branch are not repeated here. SessionBar
                 already carries both — with a project menu that can switch and a
                 BranchMenu that can act — so a second copy in the header was two

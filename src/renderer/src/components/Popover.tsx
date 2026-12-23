@@ -269,10 +269,15 @@ export function Popover({
     const arm = window.setTimeout(() => {
       armed = true
     }, 0)
+    // A submenu is a portal of its own beside this panel; a press or a focus
+    // move inside it belongs to this popover, not to the page behind it.
     const inside = (target: Node | null) =>
       Boolean(
         target &&
-          (containerRef.current?.contains(target) || popoverRef.current?.contains(target))
+          (containerRef.current?.contains(target) ||
+            popoverRef.current?.contains(target) ||
+            (target instanceof Element &&
+              target.closest('[data-popover-parent]')?.getAttribute('data-popover-parent') === popoverId))
       )
     const onPointerDown = (event: MouseEvent) => {
       if (!armed || inside(event.target as Node)) return
@@ -290,6 +295,8 @@ export function Popover({
         // `defaultPrevented` so this document listener does not move focus twice.
         if (event.defaultPrevented) return
         const active = document.activeElement
+        // A submenu owns the arrows while one of its rows has the focus.
+        if (active instanceof Element && active.closest('.menu-sub__panel')) return
         if (
           active instanceof HTMLElement &&
           active.matches('input, textarea, select, [contenteditable="true"], [role="application"]')
@@ -324,6 +331,8 @@ export function Popover({
       }
       if (event.key !== 'Escape') return
       if (event.defaultPrevented) return
+      // Escape in a submenu closes that submenu first, not the whole menu.
+      if (event.target instanceof Element && event.target.closest('.menu-sub__panel')) return
       event.preventDefault()
       event.stopPropagation()
       close()

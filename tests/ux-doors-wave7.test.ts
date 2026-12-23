@@ -155,11 +155,14 @@ test('Wave 4 titlebar More actions alignment, rename guards, and Settings/Launch
   const launcher = read('src/renderer/src/components/Launcher.tsx')
 
   assert.match(css, /\.titlebar__identity > \.popover-wrap \{\s*flex: 0 0 auto;/)
-  assert.match(app, /<Popover\s+align="left"\s+width=\{220\}/)
-  assert.match(app, /exportingHtml \? 'Exporting…' : 'More actions'/)
+  assert.match(app, /<Popover\s+key=\{activeSessionKey\}\s+align="left"\s+width=\{200\}\s+className="session-actions-menu"/)
+  assert.match(app, /<ConversationMenu/)
+  assert.match(app, /canRename=\{!subagentSelection\}/)
+  assert.match(app, /aria-label=\{t\('More actions'\)\}/)
   assert.match(app, /if \(deskPage \|\| subagentSelection\) setRenaming\(false\)/)
   assert.match(app, /if \(deskPage \|\| subagentSelection \|\| !\(hasItems \|\| activeSessionFile \|\| sessionName\)\) return/)
-  assert.match(app, /\{!subagentSelection \? \(\s*<button[\s\S]{0,500}?t\('Rename conversation'\)/)
+  const conversationMenu = read('src/renderer/src/components/ConversationMenu.tsx')
+  assert.match(conversationMenu, /\{onDisk && canRename \? \([\s\S]{0,600}?t\('Rename'\)/)
   assert.match(app, /conversationAvailable:\s*deskPage !== 'settings'/)
   assert.match(app, /renameAvailable:\s*!deskPage && !subagentSelection/)
 

@@ -1,25 +1,19 @@
-import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Archive,
-  ArchiveRestore,
   ArrowDown,
   ArrowUp,
   Check,
   ChevronRight,
   CircleAlert,
   Clock,
-  Copy,
-  CopyPlus,
   Download,
   Ellipsis,
   Folder,
   FolderEdit,
   FolderOpen,
-  GitFork,
   Loader2,
-  Mail,
-  MessageSquare,
   Pencil,
   Pin,
   Plus,
@@ -38,6 +32,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useNow } from '../hooks/useNow'
 import { lazyDoor } from '../lib/lazy-door'
 import { archiveSessionKey } from '@shared/session-archive'
+import { REQUEST_DELETE_SESSION_EVENT } from '../lib/session-delete'
 import { isSideSessionKey, MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { ProgressAnimation, ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
 import { formatBytes, formatDateTime, formatRelativeTime, formatSessionTimestamp } from '../lib/format'
@@ -67,6 +62,7 @@ import { liveConversationRows, toDiskConversationRow, type ConversationRow } fro
 import { neighbourConversation, type ConversationStep } from '../lib/conversation-nav'
 import { basename } from '../lib/path'
 import { ConfirmDialog } from './ConfirmDialog'
+import { ConversationMenu } from './ConversationMenu'
 import { Popover } from './Popover'
 import { SidebarTip, SIDEBAR_TIP_ID, useHoverTip, type SidebarTipRow } from './SidebarTip'
 import { SidebarPullRequestCard } from './SidebarPullRequestCard'
@@ -445,6 +441,18 @@ export const Sidebar = memo(function Sidebar({
   const projectRowRefs = useRef(new Map<string, HTMLButtonElement | null>())
   const [projectDraft, setProjectDraft] = useState('')
   const [pendingDelete, setPendingDelete] = useState<SessionMeta | null>(null)
+  // The title bar's ellipsis is the same conversation menu, so its Delete row
+  // asks this sidebar to run the one confirmation and mark the row busy.
+  useEffect(() => {
+    const onRequest = (event: Event): void => {
+      const file = (event as CustomEvent<{ file?: string }>).detail?.file
+      if (!file) return
+      const target = useAppStore.getState().sessions.find((session) => session.file === file)
+      if (target) setPendingDelete(target)
+    }
+    window.addEventListener(REQUEST_DELETE_SESSION_EVENT, onRequest)
+    return () => window.removeEventListener(REQUEST_DELETE_SESSION_EVENT, onRequest)
+  }, [])
   // The confirm closes before the file is gone: stopping the runtime is the
   // slow part, and the row has to say which conversation that wait belongs to.
   const [deletingFiles, setDeletingFiles] = useState<ReadonlySet<string>>(() => new Set())
@@ -3003,121 +3011,6 @@ function useCreatedPullRequest(
   )
 }
 
-/**
- * One row of the row's menu that opens a nested list in place.
- *
- * The menu is a portal whose own keyboard walker only sees buttons inside its
- * panel, so the submenu is drawn in the flow — indented under its row — rather
- * than as a second floating panel. That keeps one Tab order, lets the arrows
- * walk straight into the children, and keeps a menu that opened near the
- * bottom of the window from clipping its own submenu.
- */
-function MenuSub({
-  label,
-  icon,
-  children
-}: {
-  label: string
-  icon: ReactNode
-  children: ReactNode
-}) {
-  const [open, setOpen] = useState(false)
-  const panelId = useId()
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
-  const closeTimer = useRef<number | null>(null)
-
-  const cancelClose = (): void => {
-    if (closeTimer.current !== null) {
-      window.clearTimeout(closeTimer.current)
-      closeTimer.current = null
-    }
-  }
-  const openNow = (): void => {
-    cancelClose()
-    setOpen(true)
-  }
-  const closeSoon = (): void => {
-    cancelClose()
-    closeTimer.current = window.setTimeout(() => {
-      closeTimer.current = null
-      setOpen(false)
-    }, 140)
-  }
-  useEffect(() => cancelClose, [])
-
-  const focusFirst = (): void => {
-    requestAnimationFrame(() => {
-      panelRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
-    })
-  }
-
-  return (
-    <div className="menu-sub" role="none" data-open={open || undefined} onMouseEnter={openNow} onMouseLeave={closeSoon}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="popover__item popover__item--sub"
-        role="menuitem"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? panelId : undefined}
-        // Keyboard activation (Enter/Space) reports detail === 0: toggle open
-        // and focus the first enabled child. The pointer has already opened it
-        // on the way in, so a pointer click must not close what the reader aims at.
-        onClick={(event) => {
-          if (event.detail === 0) {
-            if (open) {
-              setOpen(false)
-            } else {
-              openNow()
-              focusFirst()
-            }
-            return
-          }
-          setOpen(true)
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowRight') {
-            event.preventDefault()
-            event.stopPropagation()
-            openNow()
-            focusFirst()
-          }
-          if (event.key === 'ArrowLeft' && open) {
-            event.preventDefault()
-            event.stopPropagation()
-            setOpen(false)
-          }
-        }}
-      >
-        {icon}
-        <span className="popover__label">{label}</span>
-        <ChevronRight size={12} className="popover__chevron" aria-hidden="true" />
-      </button>
-      {open ? (
-        <div
-          id={panelId}
-          ref={panelRef}
-          className="menu-sub__panel"
-          role="group"
-          aria-label={label}
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowLeft' || event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              setOpen(false)
-              triggerRef.current?.focus()
-            }
-          }}
-        >
-          {children}
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
 // Load only the transcript code on intent. Reading the session still waits
 // for selection, and the normal lazy door owns errors and retry.
 let threadRequested = false
@@ -3164,7 +3057,6 @@ const SessionRow = memo(function SessionRow({
   const wasRenamingRef = useRef(renaming)
   const wasBusyRef = useRef(renamingBusy)
   const moreButtonRef = useRef<HTMLButtonElement>(null)
-  const branchReasonId = useId()
   const branchDisabled = running || stopping
   const branchDisabledReason = branchDisabled
     ? t('Wait for the current turn to finish before branching')
@@ -3187,12 +3079,6 @@ const SessionRow = memo(function SessionRow({
       renameInputRef.current?.focus()
     }
   }, [renaming, renamingBusy])
-  const focusMenuItem = useCallback((button: HTMLButtonElement | null) => {
-    if (!button) return
-    requestAnimationFrame(() => {
-      if (button.isConnected) button.focus()
-    })
-  }, [])
   const title = session.name || session.preview || t('Untitled session')
   // One source for the row's mark: a running conversation spins, a failure
   // wears the alert glyph, an unread answer a dot. A waiting dialog is the
@@ -3402,204 +3288,24 @@ const SessionRow = memo(function SessionRow({
               )}
             >
               {(close) => (
-                <div
-                  role="menu"
-                  aria-label={t('More actions')}
-                  onKeyDown={(event) => {
-                    // The letters shown on the rows' right edge are menu
-                    // accelerators, not app-wide chords: they act only while
-                    // this menu owns the keyboard.
-                    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
-                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                    if (event.target instanceof Element && event.target.closest('.menu-sub__panel')) return
-                    if (!session.onDisk) return
-                    const act = (run: () => void): void => {
-                      event.preventDefault()
-                      close()
-                      run()
-                    }
-                    if (event.key === 'p' || event.key === 'P') act(() => onTogglePin(session.file))
-                    else if (event.key === 'r' || event.key === 'R') act(() => onStartRename(session))
-                    else if (event.key === 'a' || event.key === 'A') act(() => onToggleArchive(session.file, archived))
-                  }}
-                >
-                  {/* Pinning, renaming and deleting all address a JSONL file.
-                      A conversation Pi has not written yet has none, so its menu
-                      offers only what its own process can answer. */}
-                  {session.onDisk ? (
-                    <button
-                      ref={focusMenuItem}
-                      type="button"
-                      className="popover__item"
-                      role="menuitem"
-                      aria-keyshortcuts="P"
-                      onClick={() => {
-                        close()
-                        onTogglePin(session.file)
-                      }}
-                    >
-                      <Pin size={12} />
-                      <span className="popover__label">{pinned ? t('Unpin from top') : t('Pin to top')}</span>
-                      <span className="popover__hint" aria-hidden="true">P</span>
-                    </button>
-                  ) : null}
-                  {session.onDisk ? (
-                    <button
-                      type="button"
-                      className="popover__item"
-                      role="menuitem"
-                      aria-keyshortcuts="R"
-                      onClick={() => {
-                        close()
-                        onStartRename(session)
-                      }}
-                    >
-                      <Pencil size={12} />
-                      <span className="popover__label">{t('Rename')}</span>
-                      <span className="popover__hint" aria-hidden="true">R</span>
-                    </button>
-                  ) : null}
-                  {session.onDisk ? (
-                    <MenuSub label={t('Copy')} icon={<Copy size={12} />}>
-                      <button
-                        type="button"
-                        className="popover__item"
-                        role="menuitem"
-                        onClick={() => {
-                          close()
-                          onCopySession(session.file, 'conversation')
-                        }}
-                      >
-                        <Copy size={12} />
-                        <span className="popover__label">{t('Copy conversation')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="popover__item"
-                        role="menuitem"
-                        onClick={() => {
-                          close()
-                          onCopySession(session.file, 'answer')
-                        }}
-                      >
-                        <MessageSquare size={12} />
-                        <span className="popover__label">{t('Copy the last answer')}</span>
-                      </button>
-                    </MenuSub>
-                  ) : null}
-                  {session.onDisk ? (
-                    <button
-                      type="button"
-                      className="popover__item"
-                      role="menuitem"
-                      onClick={() => {
-                        close()
-                        onMarkUnread(session.file)
-                      }}
-                    >
-                      <Mail size={12} />
-                      <span className="popover__label">{t('Mark as unread')}</span>
-                    </button>
-                  ) : null}
-                  {/* Branching and copying both replace the conversation's
-                      session, so they wait for its run the same way the store
-                      does; the row says so by greying them out. */}
-                  {session.onDisk ? (
-                    <MenuSub label={t('Branch')} icon={<GitFork size={12} />}>
-                      <button
-                        type="button"
-                        className="popover__item"
-                        role="menuitem"
-                        disabled={running || stopping}
-                        title={branchDisabledReason}
-                        aria-describedby={branchDisabledReason ? branchReasonId : undefined}
-                        onClick={() => {
-                          close()
-                          onForkSession(session)
-                        }}
-                      >
-                        <GitFork size={12} />
-                        <span className="popover__label">{t('Fork from the latest state')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="popover__item"
-                        role="menuitem"
-                        disabled={running || stopping}
-                        title={branchDisabledReason}
-                        aria-describedby={branchDisabledReason ? branchReasonId : undefined}
-                        onClick={() => {
-                          close()
-                          onDuplicateSession(session)
-                        }}
-                      >
-                        <CopyPlus size={12} />
-                        <span className="popover__label">{t('Duplicate this conversation')}</span>
-                      </button>
-                      {branchDisabled ? (
-                        <p
-                          id={branchReasonId}
-                          className="popover__item-sub"
-                          role="note"
-                          style={{ margin: 0, padding: '2px var(--sp-3) var(--sp-1)', color: 'var(--text-secondary)' }}
-                        >
-                          {branchDisabledReason}
-                        </p>
-                      ) : null}
-                    </MenuSub>
-                  ) : null}
-                  {running ? (
-                    <button
-                      ref={session.onDisk ? undefined : focusMenuItem}
-                      type="button"
-                      className="popover__item"
-                      role="menuitem"
-                      disabled={stopping}
-                      onClick={() => {
-                        if (stopping) return
-                        close()
-                        onStop(session.file)
-                      }}
-                    >
-                      <Square size={12} />
-                      <span className="popover__label">
-                        {stopping ? t('Stopping…') : t('Stop this conversation')}
-                      </span>
-                    </button>
-                  ) : null}
-                  {session.onDisk ? (
-                    <button
-                      type="button"
-                      className="popover__item"
-                      role="menuitem"
-                      aria-keyshortcuts="A"
-                      onClick={() => {
-                        close()
-                        onToggleArchive(session.file, archived)
-                      }}
-                    >
-                      {archived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
-                      <span className="popover__label">{t(archived ? 'Restore' : 'Archive')}</span>
-                      {/* The archived row toggles the other way; its word alone
-                          is the reading, and `A` still toggles it. */}
-                      {archived ? null : <span className="popover__hint" aria-hidden="true">A</span>}
-                    </button>
-                  ) : null}
-                  {session.onDisk ? (
-                    <button
-                      type="button"
-                      className="popover__item popover__item--danger"
-                      role="menuitem"
-                      onClick={() => {
-                        close()
-                        onDelete(session)
-                      }}
-                    >
-                      <Trash2 size={12} />
-                      <span className="popover__label">{t('Delete')}</span>
-                    </button>
-                  ) : null}
-                </div>
+                <ConversationMenu
+                  close={close}
+                  onDisk={session.onDisk}
+                  running={running}
+                  stopping={stopping}
+                  archived={archived}
+                  pinned={pinned}
+                  branchDisabledReason={branchDisabledReason}
+                  onTogglePin={() => onTogglePin(session.file)}
+                  onStartRename={() => onStartRename(session)}
+                  onCopy={(kind) => onCopySession(session.file, kind)}
+                  onMarkUnread={() => onMarkUnread(session.file)}
+                  onFork={() => onForkSession(session)}
+                  onDuplicate={() => onDuplicateSession(session)}
+                  onStop={() => onStop(session.file)}
+                  onToggleArchive={() => onToggleArchive(session.file, archived)}
+                  onDelete={() => onDelete(session)}
+                />
               )}
             </Popover>
           ) : null}

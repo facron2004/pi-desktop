@@ -160,7 +160,8 @@ test('stopping a run from the row names that wait', () => {
   const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/styles/sidebar-workspace.css'), 'utf8')
   assert.match(source, /thread\.run\.phase === 'aborting'/, 'the row must hear that the stop has been asked for')
   assert.match(source, /session-item__stopping[\s\S]{0,80}?t\('Stopping…'\)/, 'the stop control must say the stop in words')
-  assert.match(source, /stopping \? t\('Stopping…'\) : t\('Stop this conversation'\)/, 'the menu must not offer another stop')
+  const menu = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ConversationMenu.tsx'), 'utf8')
+  assert.match(menu, /stopping \? t\('Stopping…'\) : t\('Stop this conversation'\)/, 'the menu must not offer another stop')
   assert.match(css, /\.session-item__stopping \{[\s\S]{0,160}?white-space: nowrap/, 'the word stays one line in the action slot')
 })
 

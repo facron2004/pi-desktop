@@ -147,42 +147,42 @@ test('RemoteAccessSettings preserves dirty/invalid drafts, exposes inline errors
   }
 })
 
-test('Sidebar MenuSub uses group semantics, keyboard guard, disabled reason, and inline disabled={running || stopping}', () => {
-  const tsx = read('src/renderer/src/components/Sidebar.tsx')
-  const menuSubStart = tsx.indexOf('function MenuSub({')
-  const sessionRowStart = tsx.indexOf('const SessionRow =', menuSubStart)
-  assert.ok(menuSubStart >= 0 && sessionRowStart > menuSubStart, 'MenuSub function bounds not found')
-  const menuSub = tsx.slice(menuSubStart, sessionRowStart)
+test('the conversation submenu is a flyout card with a safe-triangle bridge and its own keyboard', () => {
+  const menu = read('src/renderer/src/components/ConversationMenu.tsx')
+  const subStart = menu.indexOf('function MenuSub({')
+  assert.ok(subStart >= 0, 'MenuSub function not found in the shared conversation menu')
+  const submenu = menu.slice(subStart)
 
-  assert.match(menuSub, /const panelId = useId\(\)/)
-  assert.match(menuSub, /<div className="menu-sub" role="none" data-open=\{open \|\| undefined\}/)
-  assert.match(menuSub, /aria-controls=\{open \? panelId : undefined\}/)
+  assert.match(submenu, /createPortal\(/)
+  assert.match(submenu, /className="popover menu-sub__panel"/)
+  assert.match(submenu, /role="menu"/)
+  assert.match(submenu, /data-popover-parent=\{parentId\}/)
+  // The bridge is the triangle the pointer crosses between the row and the card.
+  assert.match(submenu, /className="menu-sub__bridge"/)
+  assert.match(submenu, /clipPath: `polygon\(/)
+  // ArrowRight opens and focuses; ArrowLeft/Escape close back onto the row.
+  assert.match(submenu, /event\.key === 'ArrowRight'[\s\S]{0,200}?openNow\(\)[\s\S]{0,80}?focusFirst\(\)/)
+  assert.match(submenu, /ArrowLeft' \|\| event\.key === 'Escape'[\s\S]{0,160}?closeSubmenu\(true\)/)
+  // The flyout panel's own handler is what keeps Escape closing only the card.
+  const flyout = submenu.slice(submenu.indexOf('className="popover menu-sub__panel"'))
   assert.match(
-    menuSub,
-    /if \(event\.detail === 0\) \{\s*if \(open\) \{\s*setOpen\(false\)\s*\} else \{\s*openNow\(\)\s*focusFirst\(\)\s*\}\s*return\s*\}/
+    flyout,
+    /onKeyDown=\{\(event\) => \{[\s\S]{0,420}?event\.key === 'ArrowLeft' \|\| event\.key === 'Escape'[\s\S]{0,160}?closeSubmenu\(true\)/
   )
-  assert.match(menuSub, /id=\{panelId\}[\s\S]{0,80}?className="menu-sub__panel"[\s\S]{0,40}?role="group"/)
-  assert.doesNotMatch(menuSub, /className="menu-sub__panel"[\s\S]{0,40}?role="menu"/)
 
-  assert.match(tsx, /const branchReasonId = useId\(\)/)
-  assert.match(tsx, /const branchDisabled = running \|\| stopping/)
+  assert.match(menu, /const branchDisabled = running \|\| stopping/)
+  assert.match(menu, /\(event\.key === 'r' \|\| event\.key === 'R'\) && canRename/)
+  assert.match(menu, /disabled=\{branchDisabled\}/)
+  assert.match(menu, /event\.target\.closest\('\.menu-sub__panel'\)\) return/)
+
+  const sidebar = read('src/renderer/src/components/Sidebar.tsx')
+  assert.match(sidebar, /const branchDisabled = running \|\| stopping/)
   assert.match(
-    tsx,
+    sidebar,
     /const branchDisabledReason = branchDisabled\s*\?\s*t\('Wait for the current turn to finish before branching'\)\s*:\s*undefined/
   )
-  assert.match(tsx, /if \(event\.target instanceof Element && event\.target\.closest\('\.menu-sub__panel'\)\) return/)
-
-  for (const handler of ['onForkSession(session)', 'onDuplicateSession(session)']) {
-    const escaped = handler.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    assert.match(
-      tsx,
-      new RegExp(
-        `disabled=\\{running \\|\\| stopping\\}\\s+title=\\{branchDisabledReason\\}\\s+aria-describedby=\\{branchDisabledReason \\? branchReasonId : undefined\\}[\\s\\S]{0,160}?${escaped}`
-      ),
-      `Branch menu action for ${handler} must keep inline disabled={running || stopping} and disabled reason`
-    )
-  }
-  assert.match(tsx, /<p\s+id=\{branchReasonId\}[\s\S]{0,120}?role="note"[\s\S]{0,240}?\{branchDisabledReason\}/)
+  assert.match(sidebar, /onFork=\{\(\) => onForkSession\(session\)\}/)
+  assert.match(sidebar, /onDuplicate=\{\(\) => onDuplicateSession\(session\)\}/)
 })
 
 test('Wave 3 layout polish keeps 24px links, button-scoped hover, badge wrap, and folded folder shrink', () => {

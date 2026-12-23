@@ -417,15 +417,16 @@ test('a fork is offered from a prompt, an answer, a sidebar row and Pi’s comma
   assert.match(thread, /aria-label=\{t\('Fork from this answer'\)\}/)
   assert.match(thread, /<GitFork size=\{13\} aria-hidden="true" \/>/)
 
-  // The sidebar's row menu names both actions and waits for that row's run.
-  assert.match(sidebar, /onForkSession\(session\)/)
-  assert.match(sidebar, /onDuplicateSession\(session\)/)
-  assert.match(sidebar, /t\('Fork from the latest state'\)/)
-  assert.match(sidebar, /t\('Duplicate this conversation'\)/)
+  // The shared conversation menu names both actions and waits for that run.
+  const menu = read('src/renderer/src/components/ConversationMenu.tsx')
+  assert.match(sidebar, /onFork=\{\(\) => onForkSession\(session\)\}/)
+  assert.match(sidebar, /onDuplicate=\{\(\) => onDuplicateSession\(session\)\}/)
+  assert.match(menu, /t\('Fork from the latest state'\)/)
+  assert.match(menu, /t\('Duplicate this conversation'\)/)
   assert.equal(
-    sidebar.match(/disabled=\{running \|\| stopping\}/g)?.length,
+    menu.match(/disabled=\{branchDisabled\}/g)?.length,
     2,
-    'both row actions wait for that conversation’s run'
+    'both branch actions wait for that conversation’s run'
   )
   // The sidebar's fork is the conversation's latest state, not its last prompt.
   assert.match(store, /async forkSessionFrom\(session\)[\s\S]{0,500}?cloneConversation\(set, get, 'branch'\)/)

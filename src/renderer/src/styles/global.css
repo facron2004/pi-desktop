@@ -1157,26 +1157,52 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   opacity: 0.55;
 }
 
-/* A submenu opens in place, indented under the row that owns it: the menu is
-   one portal and one Tab order, and an indented list cannot be clipped by a
-   menu that opened near the window's edge. */
+/* A submenu is a flyout card beside its row, not a list indented inside the
+   menu: the conversation menu scrolls, so a child in its flow would be cut off
+   near the window's edge, and a menu inside a menu is harder to read than a
+   panel beside it. The card is its own portal. The bridge is the invisible
+   safe triangle a pointer crosses between the row and the card, so the card
+   stays open while the pointer is in the gap. */
 .menu-sub {
   display: flex;
   flex-direction: column;
 }
 
-.menu-sub__panel {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin: 1px 0 3px calc(var(--sp-4) + var(--sp-1));
-  padding-left: var(--sp-2);
-  border-left: 1px solid var(--border-soft);
+.popover.menu-sub__panel {
+  min-width: 0;
+  width: max-content;
+  max-width: 260px;
+  padding: var(--sp-1);
+  background: var(--surface-overlay);
 }
 
 .menu-sub__panel .popover__item {
-  min-height: 28px;
+  min-height: 30px;
+  padding: 0 var(--sp-2);
   font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.menu-sub__panel .popover__item svg {
+  width: 13px;
+  height: 13px;
+}
+
+.menu-sub__bridge {
+  position: fixed;
+  z-index: calc(var(--z-floating) - 1);
+  background: transparent;
+}
+
+.menu-sub__note {
+  margin: 0;
+  padding: 2px var(--sp-3) var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+}
+
+.menu-sub[data-open] > .popover__item--sub {
+  background: var(--bg-active);
 }
 
 .popover.project-actions-menu .popover__divider,
