@@ -53,10 +53,12 @@ import { withTimeout } from '../lib/with-timeout'
 import { loadSessionNotices, saveSessionNotices } from '../lib/session-notices'
 import {
   commandCreatesPullRequest,
-  createdPullRequestNumberOf,
+  createdPullRequestOf,
+  createdPullRequestsInItems,
   loadCreatedPullRequests,
   saveCreatedPullRequests
 } from '../lib/created-pull-requests'
+import type { CreatedPullRequest } from '../lib/created-pull-requests'
 import {
   composerDraftAcceptsPrediction,
   type PromptPrediction
@@ -1036,13 +1038,17 @@ export interface AppStore {
   rememberSessionNotice: (file: string, notice: SessionNotice) => void
   forgetSessionNotice: (file: string) => void
   /**
-   * The pull request numbers each conversation opened with `gh pr create`.
+   * The pull requests each conversation opened with `gh pr create`.
    *
    * A pull request belongs to its branch, and every conversation in the folder
    * shares that branch — so the sidebar marks a row only when *this*
-   * conversation created the pull request it is on.
+   * conversation created the pull request it is on. Each entry also keeps the
+   * page the create printed, because the run may have opened it in another
+   * repository than the folder it runs in.
    */
-  createdPullRequests: Record<string, number[]>
+  createdPullRequests: Record<string, CreatedPullRequest[]>
+  /** The created pull request pages, read from the pages themselves. */
+  createdPullRequestReadings: Record<string, GitPullRequestReading>
   /** Per-session unsent composer text, attachments, pasted chunks, and input history. */
   drafts: Record<string, ComposerDraft>
   updateDraft: (
@@ -1483,6 +1489,14 @@ export interface AppStore {
    * when twelve rows share it.
    */
   refreshSessionPullRequests: (cwds: string[], options?: { maxAgeMs?: number }) => Promise<void>
+  /**
+   * Ask GitHub about pull request pages a conversation created.
+   *
+   * A created pull request can live in another repository than the
+   * conversation's folder, so its page is the reading's identity; a page read
+   * within `SESSION_PULL_REQUESTS_FRESH_MS` is not asked again.
+   */
+  refreshCreatedPullRequests: (urls: string[], options?: { maxAgeMs?: number }) => Promise<void>
   /** Fill the ± line counts of a status that was read without them. */
   ensureGitLineCounts: () => Promise<void>
   /**
@@ -2981,6 +2995,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   gitReadAt: 0,
   pullRequestReadAt: 0,
   sessionPullRequests: {},
+  createdPullRequestReadings: {},
   sessionPullRequestsReadAt: 0,
   agentMode: 'default',
   isStreaming: false,
@@ -4392,6 +4407,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         } else {
           commit({ threads, ...clearHydrating })
         }
+        // A session whose attribution was written before the index kept pages
+        // still holds the create's output; opening it once fills the page in,
+        // so the row can read a pull request opened in another repository.
+        backfillCreatedPullRequests(file, next.items, set, get)
       } catch (error) {
         // `openWorkspace` fires this read without awaiting it; a rejected read
         // must surface on the conversation instead of becoming an unhandled
@@ -8311,6 +8330,58 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
 
   /**
+   * Ask GitHub about pull request pages a conversation created.
+   *
+   * A created pull request can live in another repository than the
+   * conversation's folder (the run `cd`s into a sibling checkout, or names it
+   * with `--repo`), so the page the create printed is what the row reads. A
+   * page read inside `SESSION_PULL_REQUESTS_FRESH_MS` is not asked again.
+   */
+  async refreshCreatedPullRequests(urls, options = {}) {
+    const bridge = window.pi?.git
+    if (!bridge?.pullRequestsByUrl) return
+    const maxAgeMs = options.maxAgeMs ?? SESSION_PULL_REQUESTS_FRESH_MS
+    const known = get().createdPullRequestReadings
+    const now = Date.now()
+    const asked: string[] = []
+    const seen = new Set<string>()
+    for (const raw of urls) {
+      if (typeof raw !== 'string') continue
+      const url = raw.trim()
+      if (!url || seen.has(url)) continue
+      seen.add(url)
+      // Each page answers for itself: the freshness of one reading must not
+      // make another page's older reading look new.
+      const reading = known[url]
+      if (maxAgeMs > 0 && reading && now - reading.readAt < maxAgeMs) continue
+      asked.push(url)
+    }
+    if (asked.length === 0) return
+    try {
+      const readings = await bridge.pullRequestsByUrl(asked)
+      set((state) => {
+        const next = { ...state.createdPullRequestReadings }
+        for (const entry of readings) {
+          if (!entry?.url) continue
+          const prior = next[entry.url]
+          // A transient probe failure (a timeout, a rate limit, the network)
+          // must not erase a found reading; only a durable answer may replace
+          // it, the same rule the folder's read keeps.
+          if (
+            prior?.status === 'found' &&
+            entry.reading.status === 'unavailable' &&
+            entry.reading.reason === 'error'
+          ) continue
+          next[entry.url] = entry.reading
+        }
+        return { createdPullRequestReadings: next }
+      })
+    } catch {
+      // A bridge that failed is not news: the row keeps its mark.
+    }
+  },
+
+  /**
    * Fill the ± line counts a background status read skipped.
    *
    * The counts are a second git process, and only the surfaces that show them
@@ -9502,20 +9573,90 @@ function bindSet(
 }
 
 /**
- * Record that `key`'s run opened pull request `number`.
+ * Merge created pull requests into one conversation's index.
+ *
+ * An entry is identified by its number: a page found later (the transcript's
+ * backfill, or a live event that carried the URL) replaces the bare number
+ * written by an older build. Entries are otherwise appended in the order the
+ * conversation opened them.
+ */
+function mergeCreatedPullRequests(
+  current: readonly CreatedPullRequest[] | undefined,
+  incoming: readonly CreatedPullRequest[]
+): CreatedPullRequest[] {
+  const merged = [...(current ?? [])]
+  for (const created of incoming) {
+    const at = merged.findIndex((entry) => entry.number === created.number)
+    if (at < 0) {
+      merged.push(created)
+      continue
+    }
+    // A number with no page can gain one; it never loses the one it has.
+    if (created.url && merged[at].url !== created.url) merged[at] = created
+  }
+  return merged
+}
+
+function sameCreatedPullRequests(
+  a: readonly CreatedPullRequest[],
+  b: readonly CreatedPullRequest[]
+): boolean {
+  return a.length === b.length &&
+    a.every((entry, index) => entry.number === b[index].number && entry.url === b[index].url)
+}
+
+/**
+ * Record that `key`'s run opened `created`.
  *
  * A repeat is a no-op, so a replayed or duplicated event costs no write.
  */
 function rememberCreatedPullRequest(
   key: string,
-  number: number,
+  created: CreatedPullRequest,
   set: SetState,
   get: GetState
 ): void {
   const index = get().createdPullRequests
-  const current = index[key]
-  if (current?.includes(number)) return
-  const createdPullRequests = { ...index, [key]: [...(current ?? []), number] }
+  const current = index[key] ?? []
+  const existing = current.find((entry) => entry.number === created.number)
+  if (existing && (!created.url || existing.url === created.url)) return
+  const next = mergeCreatedPullRequests(current, [created])
+  if (sameCreatedPullRequests(current, next)) return
+  const createdPullRequests = { ...index, [key]: next }
+  saveCreatedPullRequests(createdPullRequests)
+  set({ createdPullRequests })
+}
+
+/**
+ * Fill the pages of a conversation's created pull requests from its transcript.
+ *
+ * A session written before the index kept pages recorded only numbers; the
+ * create's own output is still in the transcript, so opening the conversation
+ * once gives the row the page it needs to read a pull request from another
+ * repository. It only enriches numbers the index already names: a fork or a
+ * duplicate copies the transcript's create output without ever running the
+ * command, and must not claim the original conversation's pull request.
+ */
+function backfillCreatedPullRequests(
+  key: string,
+  items: readonly ThreadItem[],
+  set: SetState,
+  get: GetState
+): void {
+  const found = createdPullRequestsInItems(items)
+  if (found.length === 0) return
+  const current = get().createdPullRequests[key] ?? []
+  if (current.length === 0) return
+  const pages = new Map(
+    found.filter((entry) => entry.url).map((entry) => [entry.number, entry.url as string])
+  )
+  const next = current.map((entry) =>
+    entry.url === undefined && pages.has(entry.number)
+      ? { number: entry.number, url: pages.get(entry.number) }
+      : entry
+  )
+  if (sameCreatedPullRequests(current, next)) return
+  const createdPullRequests = { ...get().createdPullRequests, [key]: next }
   saveCreatedPullRequests(createdPullRequests)
   set({ createdPullRequests })
 }
@@ -9584,9 +9725,10 @@ function rekeyThread(
     // so the attribution follows the key rather than staying on the draft id.
     if (from in state.createdPullRequests) {
       const createdPullRequests = { ...state.createdPullRequests }
-      createdPullRequests[to] = [
-        ...new Set([...(createdPullRequests[to] ?? []), ...createdPullRequests[from]])
-      ]
+      createdPullRequests[to] = mergeCreatedPullRequests(
+        createdPullRequests[to],
+        createdPullRequests[from]
+      )
       delete createdPullRequests[from]
       saveCreatedPullRequests(createdPullRequests)
       set({ createdPullRequests })
@@ -10702,6 +10844,15 @@ function handleEvent(
             settledThread.sessions.find((entry) => entry.file === touchedKey)?.cwd
           if (settledCwd) void get().refreshSessionPullRequests([settledCwd], { maxAgeMs: 0 })
         }
+        // A created pull request's page can change on its own (a merge made
+        // elsewhere, a close), and the settled turn may have been the one that
+        // changed it; read the pages the conversation created at the same
+        // moment the folder's reading is forced. The set is the conversation's
+        // own creations, normally one page.
+        const createdUrls = (realGet ? realGet() : get()).createdPullRequests[touchedKey]
+          ?.map((entry) => entry.url)
+          .filter((url): url is string => Boolean(url)) ?? []
+        if (createdUrls.length > 0) void get().refreshCreatedPullRequests(createdUrls, { maxAgeMs: 0 })
         // The prompt of this turn is a new branch point. Refreshing here as
         // well as on `message_start` covers the case where Pi had not recorded
         // the message yet when the event arrived.
@@ -10974,12 +11125,22 @@ function handleEvent(
           !event.isError &&
           commandCreatesPullRequest(existing.toolName, existing.args)
         ) {
-          const number = createdPullRequestNumberOf(
+          const created = createdPullRequestOf(
             typeof event.result === 'string' ? event.result : ''
           )
           const ownerKey = threadKey(owner ?? viewKeyOf(get()) ?? '')
-          if (number !== undefined && ownerKey) {
-            rememberCreatedPullRequest(ownerKey, number, set, get)
+          if (created && ownerKey) {
+            // The attribution lives in the store beside the threads, so a
+            // background conversation's create must write through the real
+            // setter; the bound one only carries its own thread.
+            rememberCreatedPullRequest(ownerKey, created, realSet ?? set, realGet ?? get)
+            // The row reads the page the create printed, which also answers
+            // for a pull request opened in another repository than the
+            // conversation's own folder. Read it now so the mark is there
+            // when the turn settles, not when the row is next remounted.
+            if (created.url) {
+              void get().refreshCreatedPullRequests([created.url], { maxAgeMs: 0 })
+            }
           }
         }
         const startedMonotonicAt = toolCallId ? takeToolStart(timingKey, toolCallId) : undefined

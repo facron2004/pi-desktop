@@ -5605,12 +5605,18 @@ branch.** A pull request is the branch's, and every conversation in the folder
 shares that branch, so the folder's reading alone would mark every row in the
 project. `lib/created-pull-requests.ts` keeps the attribution: when a
 conversation's `bash`/`powershell` tool result is a successful `gh pr create`
-(the command word pair in its args, the new pull request's number in the
-output), the store records it under that conversation's key
-(`createdPullRequests`, localStorage, 500 entries) and `SessionRow` shows the
-mark only when the folder's pull request is one *this* conversation created. A
-draft gaining its file carries the attribution across the rekey, and deleting
-a conversation drops it. The row carries **the state alone** — one glyph (`.session-item__pr`) drawn by
+(the command word pair in its args, the new pull request's page in the output),
+the store records its number and that page under the conversation's key
+(`createdPullRequests`, localStorage, 500 entries). **A created pull request is
+read from its own page**, because a run can open one in a repository other than
+the conversation's folder (it `cd`s into a sibling checkout, or names it with
+`--repo`): `refreshCreatedPullRequests` asks `git:pullRequestsByUrl`, which runs
+one `gh pr view <page>` from the projectless folder, and the row shows a found
+pull request only when its number is the entry's. The folder's branch reading
+is the fallback for a record written before pages were kept, and opening such a
+session once backfills the page from the transcript's create output. A draft
+gaining its file carries the attribution across the rekey, and deleting a
+conversation drops it. The row carries **the state alone** — one glyph (`.session-item__pr`) drawn by
 the state, `GitPullRequest` / `GitMerge` / `GitPullRequestClosed` /
 `GitPullRequestDraft`, in the same open/merged/closed/draft ink the chip and the
 rail use. No number sits on the row: the title is the row's subject, and the
@@ -5631,8 +5637,8 @@ rather than zero. The card takes the pointer (its link is pressed), so
 `useHoverTip` exposes `cardRef`, the pointer watcher treats the card (and the
 10px strip between it and the row) as part of the row, and a press or scroll
 inside the card does not dismiss it. `tests/pull-request.test.ts` holds the
-counts query and parser, the per-folder probe, the repository reading and the
-wiring.
+counts query and parser, the per-folder probe, the page read, the backfill, the
+repository reading and the wiring.
 
 ## MCP
 

@@ -172,7 +172,9 @@ import {
 } from './git'
 import {
   MAX_SESSION_PR_CWDS,
+  MAX_SESSION_PR_URLS,
   readPullRequest,
+  readPullRequestsByUrl,
   readSessionPullRequests
 } from './pull-request'
 import { SettingsStore } from './settings'
@@ -3229,6 +3231,24 @@ export function registerIpc(context: IpcContext): void {
     }
     if (cwds.length === 0) return []
     return readSessionPullRequests(cwds)
+  })
+
+  // The sidebar's other read: a conversation that opened a pull request in
+  // another repository (`cd` into a sibling checkout, or `--repo`) is not
+  // answered by its own folder's branch, so the row reads the page the create
+  // printed. `gh` resolves a page from any directory; the projectless folder
+  // is a stable one that exists, and no workspace path is accepted here.
+  ipcMain.handle('git:pullRequestsByUrl', (_event, rawUrls: unknown) => {
+    const urls: string[] = []
+    for (const entry of Array.isArray(rawUrls) ? rawUrls : []) {
+      if (typeof entry !== 'string') continue
+      const url = entry.trim()
+      if (!/^https?:\/\/[^\s]+$/i.test(url) || url.length > 2048) continue
+      urls.push(url)
+      if (urls.length >= MAX_SESSION_PR_URLS) break
+    }
+    if (urls.length === 0) return []
+    return readPullRequestsByUrl(urls, projectlessRoot())
   })
 
   ipcMain.handle('git:switchBranch', (_event, name: string, expectedRoot: unknown) =>

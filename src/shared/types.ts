@@ -896,6 +896,20 @@ export interface GitSessionPullRequestReading {
   error?: string
 }
 
+/**
+ * One pull request read from its own page, not from a folder's branch.
+ *
+ * A conversation can open a pull request in a repository other than the folder
+ * it runs in (an agent `cd`s into a sibling checkout), so the sidebar reads
+ * the page the create printed. The page is the reading's identity because a
+ * failed probe has no pull request to be keyed by.
+ */
+export interface GitPullRequestUrlReading {
+  /** The pull request page the reading was asked for. */
+  url: string
+  reading: GitPullRequestReading
+}
+
 /** One ref that points at a commit, as the change graph prints it. */
 export interface GitCommitRef {
   /** The display name: `main`, `origin/main`, `v0.12.1` or `HEAD`. */
@@ -2542,6 +2556,12 @@ export interface PiDesktopBridge {
      * asks about the branch checked out there.
      */
     sessionPullRequests(cwds: string[]): Promise<GitSessionPullRequestReading[]>
+    /**
+     * Read pull requests by their own pages. A conversation can open one in a
+     * repository other than its own folder, so the sidebar reads the page a
+     * `gh pr create` printed rather than asking a folder's branch.
+     */
+    pullRequestsByUrl(urls: string[]): Promise<GitPullRequestUrlReading[]>
     switchBranch(name: string, expectedRoot: string): Promise<GitCommitResult>
     createBranch(name: string, checkout: boolean, expectedRoot: string): Promise<GitCommitResult>
     /** Add a worktree, creating its branch when `createBranch` is set. */

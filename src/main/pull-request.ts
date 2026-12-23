@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import type {
   GitPullRequest,
   GitPullRequestReading,
+  GitPullRequestUrlReading,
   GitSessionPullRequestReading
 } from '@shared/types'
 
@@ -12,6 +13,7 @@ const run = promisify(execFile)
 /** How long `gh pr view` may take before the probe is abandoned. */
 export const GH_TIMEOUT_MS = 10_000
 const GH_MAX_BUFFER = 1024 * 1024
+const MAX_PULL_REQUEST_URL_CHARS = 2048
 
 /** The query the chip is built from: what the branch's chip prints. */
 export const GH_PR_ARGS = [
@@ -31,6 +33,8 @@ export const GH_PR_COUNT_ARGS = [
   '--json',
   'number,title,state,isDraft,url,headRefName,baseRefName,additions,deletions'
 ] as const
+
+const GH_PR_COUNT_FIELDS = 'number,title,state,isDraft,url,headRefName,baseRefName,additions,deletions'
 
 /**
  * How the probe is started.
@@ -367,4 +371,99 @@ function readOneSessionPullRequest(
   })
   sessionInFlight.set(key, task)
   return task
+}
+
+/** How many pull request pages one sidebar read may ask about. */
+export const MAX_SESSION_PR_URLS = 48
+
+const urlInFlight = new Map<string, Promise<GitPullRequestReading>>()
+
+/** A pull request page `gh` can resolve from any folder, or undefined. */
+function pullRequestPage(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const url = raw.trim()
+  if (!url || url.length > MAX_PULL_REQUEST_URL_CHARS) return undefined
+  if (!/^https?:\/\/[^\s"'<>]+\/pull\/\d+\b/i.test(url)) return undefined
+  return url
+}
+
+function readOnePullRequestUrl(
+  url: string,
+  cwd: string,
+  runGh: GhRunner
+): Promise<GitPullRequestReading> {
+  const key = process.platform === 'win32' ? url.toLowerCase() : url
+  const existing = urlInFlight.get(key)
+  if (existing) return existing
+  const task = (async (): Promise<GitPullRequestReading> => {
+    try {
+      const { stdout } = await runGh(['pr', 'view', url, '--json', GH_PR_COUNT_FIELDS], {
+        cwd,
+        timeout: GH_TIMEOUT_MS,
+        maxBuffer: GH_MAX_BUFFER,
+        windowsHide: true,
+        env: ghEnvironment()
+      })
+      const pullRequest = parsePullRequestJson(stdout)
+      if (!pullRequest) {
+        return {
+          status: 'unavailable',
+          reason: 'error',
+          error: 'The GitHub CLI answered something unexpected.',
+          readAt: Date.now()
+        }
+      }
+      return { status: 'found', pullRequest, readAt: Date.now() }
+    } catch (error) {
+      const failure = error as GhFailure
+      const stderr = typeof failure?.stderr === 'string' ? failure.stderr : ''
+      if (isNoPullRequestError(stderr)) return { status: 'none', readAt: Date.now() }
+      return { status: 'unavailable', ...classifyPullRequestFailure(error), readAt: Date.now() }
+    }
+  })().finally(() => {
+    if (urlInFlight.get(key) === task) urlInFlight.delete(key)
+  })
+  urlInFlight.set(key, task)
+  return task
+}
+
+/**
+ * Read pull requests by their own pages.
+ *
+ * A conversation can open a pull request in a repository other than the folder
+ * it runs in — the run `cd`s into a sibling checkout, or names another repo
+ * with `--repo` — so the row cannot ask its own folder's branch. The page the
+ * create printed names the pull request and the host, and `gh` resolves it
+ * from any working directory. `cwd` only has to exist; it is not the repo.
+ */
+export async function readPullRequestsByUrl(
+  urls: readonly string[],
+  cwd: string,
+  runGh: GhRunner = defaultGhRunner
+): Promise<GitPullRequestUrlReading[]> {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const raw of urls) {
+    const url = pullRequestPage(raw)
+    if (!url) continue
+    const key = process.platform === 'win32' ? url.toLowerCase() : url
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(url)
+    if (unique.length >= MAX_SESSION_PR_URLS) break
+  }
+
+  const results: GitPullRequestUrlReading[] = []
+  for (let start = 0; start < unique.length; start += SESSION_READ_CONCURRENCY) {
+    const batch = unique.slice(start, start + SESSION_READ_CONCURRENCY)
+    results.push(
+      ...(await Promise.all(
+        batch.map(async (url) => ({
+          url,
+          reading: await readOnePullRequestUrl(url, cwd, runGh)
+        }))
+      ))
+    )
+  }
+  return results
 }

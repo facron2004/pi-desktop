@@ -11,6 +11,7 @@ import {
   isNoPullRequestError,
   parsePullRequestJson,
   readPullRequest,
+  readPullRequestsByUrl,
   readSessionPullRequests
 } from '../src/main/pull-request'
 import {
@@ -19,10 +20,13 @@ import {
   pullRequestStateOf,
   sessionPullRequestKey
 } from '../src/renderer/src/lib/pull-request'
+import { itemsFromMessages } from '../src/renderer/src/lib/thread'
 import {
   commandCreatesPullRequest,
   CREATED_PULL_REQUESTS_STORAGE_KEY,
   createdPullRequestNumberOf,
+  createdPullRequestOf,
+  createdPullRequestsInItems,
   loadCreatedPullRequests,
   saveCreatedPullRequests
 } from '../src/renderer/src/lib/created-pull-requests'
@@ -556,6 +560,42 @@ test('the sidebar reads one probe per folder and the branch its checkout has', a
   assert.equal(missing[0].status, 'unavailable')
 })
 
+test('a created pull request is read from its own page, in any folder', async () => {
+  const calls: { args: string[]; cwd: string }[] = []
+  const runGh = async (args: string[], options: { cwd: string }) => {
+    calls.push({ args: [...args], cwd: options.cwd })
+    return {
+      stdout: JSON.stringify({
+        number: 2875,
+        title: "README: how to run a package's own tests",
+        state: 'OPEN',
+        isDraft: false,
+        url: 'https://github.com/magpie-community/plugins/pull/2875',
+        headRefName: 'docs/run-package-tests'
+      })
+    }
+  }
+  const page = 'https://github.com/magpie-community/plugins/pull/2875'
+  const readings = await readPullRequestsByUrl(
+    [page, page, 'not a page', 'https://github.com/magpie-community/plugins/issues/7'],
+    process.cwd(),
+    runGh
+  )
+  // The same page twice is one probe, and a page that is not a pull request
+  // is not asked at all.
+  assert.equal(readings.length, 1)
+  assert.equal(readings[0].url, page)
+  assert.equal(readings[0].reading.status, 'found')
+  assert.equal(readings[0].reading.pullRequest?.number, 2875)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].args.slice(0, 3), ['pr', 'view', page])
+  assert.match(calls[0].args.join(' '), /additions,deletions/)
+  // The working folder only has to exist; it is not the pull request's repo.
+  assert.equal(calls[0].cwd, process.cwd())
+
+  assert.deepEqual(await readPullRequestsByUrl(['nope'], process.cwd(), runGh), [])
+})
+
 test('the sidebar mark and the card are wired, and the store reads per folder', () => {
   const sidebar = read('src', 'renderer', 'src', 'components', 'Sidebar.tsx')
   assert.match(sidebar, /import \{ SidebarPullRequestCard \} from '\.\/SidebarPullRequestCard'/)
@@ -630,6 +670,8 @@ test('the sidebar mark and the card are wired, and the store reads per folder', 
   assert.match(store, /sessionPullRequests: Record<string, GitSessionPullRequestReading>/)
   assert.match(store, /refreshSessionPullRequests: \(cwds: string\[\], options\?: \{ maxAgeMs\?: number \}\) => Promise<void>/)
   assert.match(store, /bridge\.sessionPullRequests\(asked\)/)
+  assert.match(store, /refreshCreatedPullRequests: \(urls: string\[\], options\?: \{ maxAgeMs\?: number \}\) => Promise<void>/)
+  assert.match(store, /bridge\.pullRequestsByUrl\(asked\)/)
   // A settled turn that wrote to the tree re-reads its own folder's pull
   // request, so a `gh pr create` or a merge lands on the row at once.
   assert.match(store, /refreshSessionPullRequests\(\[settledCwd\], \{ maxAgeMs: 0 \}\)/)
@@ -662,10 +704,13 @@ test('the sidebar mark and the card are wired, and the store reads per folder', 
   ] as const) {
     assert.match(i18n, new RegExp(`${key}:\\s+'${value}'`), `${key} has no Chinese reading`)
   }
-  // The shared types carry the two new readings.
+  // The shared types carry the readings, including a created pull request's
+  // own page (a conversation can open one in another repository).
   const types = read('src', 'shared', 'types.ts')
   assert.match(types, /export interface GitSessionPullRequestReading/)
   assert.match(types, /sessionPullRequests\(cwds: string\[\]\): Promise<GitSessionPullRequestReading\[\]>/)
+  assert.match(types, /export interface GitPullRequestUrlReading/)
+  assert.match(types, /pullRequestsByUrl\(urls: string\[\]\): Promise<GitPullRequestUrlReading\[\]>/)
   assert.match(types, /additions\?: number/)
 })
 
@@ -683,6 +728,12 @@ test('only the conversation that opened a pull request carries its mark', () => 
   assert.equal(createdPullRequestNumberOf(''), undefined)
   assert.equal(createdPullRequestNumberOf('no link here'), undefined)
   assert.equal(createdPullRequestNumberOf('https://github.com/o/r/issues/3'), undefined)
+  // The page is kept beside the number: a run can open the pull request in a
+  // repository other than its own folder, and the row reads the page itself.
+  assert.deepEqual(createdPullRequestOf('https://github.com/o/r/pull/9\n'), {
+    number: 9,
+    url: 'https://github.com/o/r/pull/9'
+  })
 
   // The command word pair, in a shell tool's own argument.
   assert.equal(commandCreatesPullRequest('bash', { command: 'gh pr create --fill' }), true)
@@ -693,6 +744,56 @@ test('only the conversation that opened a pull request carries its mark', () => 
   assert.equal(commandCreatesPullRequest('bash', { command: 'cd repo && gh pr create -f' }), true)
   assert.equal(commandCreatesPullRequest('read', { command: 'gh pr create' }), false)
 
+  // A transcript written before the index kept pages still answers: the
+  // create's own output names the page, and the real projection carries both
+  // the command and its result through hydration.
+  assert.deepEqual(
+    createdPullRequestsInItems([
+      {
+        kind: 'tool',
+        toolName: 'bash',
+        status: 'ok',
+        args: { command: 'cd repo && gh pr create -f' },
+        result: 'https://github.com/o/r/pull/9\n'
+      },
+      {
+        kind: 'tool',
+        toolName: 'bash',
+        status: 'ok',
+        args: { command: 'gh pr view' },
+        result: 'https://github.com/o/r/pull/7'
+      },
+      { kind: 'user' }
+    ]),
+    [{ number: 9, url: 'https://github.com/o/r/pull/9' }]
+  )
+  assert.deepEqual(
+    createdPullRequestsInItems(itemsFromMessages([
+      { role: 'user', content: 'open the PR', timestamp: 1 },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'call-1',
+            name: 'bash',
+            arguments: { command: 'cd repo && gh pr create -f' }
+          }
+        ],
+        timestamp: 2
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 'call-1',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'https://github.com/o/r/pull/9\n' }],
+        isError: false,
+        timestamp: 3
+      }
+    ] as never)),
+    [{ number: 9, url: 'https://github.com/o/r/pull/9' }]
+  )
+
   // The index is bounded and refuses junk, the way the notices store does.
   const store: Record<string, string> = {}
   const storage = {
@@ -701,8 +802,24 @@ test('only the conversation that opened a pull request carries its mark', () => 
       store[key] = value
     }
   }
-  saveCreatedPullRequests({ 'C:/a.jsonl': [2, 2, 5] }, storage)
-  assert.deepEqual(loadCreatedPullRequests(storage), { 'C:/a.jsonl': [2, 5] })
+  saveCreatedPullRequests({
+    'C:/a.jsonl': [
+      { number: 2, url: 'https://github.com/o/r/pull/2' },
+      { number: 2 },
+      { number: 5 }
+    ]
+  }, storage)
+  assert.deepEqual(loadCreatedPullRequests(storage), {
+    'C:/a.jsonl': [
+      { number: 2, url: 'https://github.com/o/r/pull/2' },
+      { number: 5 }
+    ]
+  })
+  // A record written before pages were kept still loads, as bare numbers.
+  store[CREATED_PULL_REQUESTS_STORAGE_KEY] = JSON.stringify({ 'C:/a.jsonl': [2, 5] })
+  assert.deepEqual(loadCreatedPullRequests(storage), {
+    'C:/a.jsonl': [{ number: 2 }, { number: 5 }]
+  })
   store[CREATED_PULL_REQUESTS_STORAGE_KEY] = 'not json'
   assert.deepEqual(loadCreatedPullRequests(storage), {})
 
@@ -710,15 +827,23 @@ test('only the conversation that opened a pull request carries its mark', () => 
   // The row reads its own conversation's attribution, not the folder's reading.
   assert.match(sidebar, /function useCreatedPullRequest\(/)
   assert.match(sidebar, /state\.createdPullRequests\[file\]/)
-  assert.match(sidebar, /created\?\.includes\(pullRequest\.number\) \? pullRequest : undefined/)
+  // The page the create printed is the exact pull request; the folder's
+  // reading is only the fallback for a record that carries no page.
+  assert.match(sidebar, /state\.createdPullRequestReadings\[entry\.url\]/)
+  assert.match(sidebar, /pullRequest\?\.number === entry\.number/)
+  assert.match(sidebar, /entries\.some\(\(entry\) => !entry\.url && entry\.number === pullRequest\.number\)/)
+  assert.match(sidebar, /refreshCreatedPullRequests\(urls\)/)
   assert.match(sidebar, /useCreatedPullRequest\(session\.file, session\.cwd\)/)
 
   const appStore = read('src', 'renderer', 'src', 'store', 'useAppStore.ts')
   assert.match(appStore, /createdPullRequests: loadCreatedPullRequests\(\)/)
   assert.match(appStore, /commandCreatesPullRequest\(existing\.toolName, existing\.args\)/)
-  assert.match(appStore, /rememberCreatedPullRequest\(ownerKey, number, set, get\)/)
+  assert.match(appStore, /rememberCreatedPullRequest\(ownerKey, created, realSet \?\? set, realGet \?\? get\)/)
+  assert.match(appStore, /refreshCreatedPullRequests\(\[created\.url\], \{ maxAgeMs: 0 \}\)/)
+  // A session written before pages were kept fills them in when it is opened.
+  assert.match(appStore, /backfillCreatedPullRequests\(file, next\.items, set, get\)/)
   // A draft gaining its file keeps what it opened, and a deleted conversation
   // takes its attribution with it.
-  assert.match(appStore, /createdPullRequests\[to\] = \[/)
+  assert.match(appStore, /createdPullRequests\[to\] = mergeCreatedPullRequests\(/)
   assert.match(appStore, /delete createdPullRequests\[key\]/)
 })

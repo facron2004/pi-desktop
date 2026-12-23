@@ -2996,17 +2996,42 @@ function useCreatedPullRequest(
   file: string,
   cwd: string | undefined
 ): GitPullRequest | undefined {
+  const created = useAppStore(useCallback((state) => state.createdPullRequests[file], [file]))
+  const refreshCreatedPullRequests = useAppStore((state) => state.refreshCreatedPullRequests)
+  useEffect(() => {
+    const urls = created?.map((entry) => entry.url).filter((url): url is string => Boolean(url)) ?? []
+    if (urls.length > 0) void refreshCreatedPullRequests(urls)
+  }, [created, refreshCreatedPullRequests])
   return useAppStore(
     useCallback(
       (state) => {
+        const entries = created ?? []
+        // The page a create printed names the exact pull request, even when
+        // the run opened it in another repository than the conversation's
+        // folder; the folder's branch cannot answer for that one. The newest
+        // evidence wins: a conversation that opened two pull requests shows
+        // the one it opened last, not the first one still on record.
+        for (let index = entries.length - 1; index >= 0; index -= 1) {
+          const entry = entries[index]
+          if (!entry.url) continue
+          const reading = state.createdPullRequestReadings[entry.url]
+          const pullRequest = reading?.status === 'found' ? reading.pullRequest : undefined
+          if (pullRequest?.number === entry.number) return pullRequest
+        }
+        // A number written before the index kept pages, or a create whose
+        // output carried no page: the folder's reading still answers when it
+        // names a pull request this conversation opened. A page-carrying entry
+        // never borrows it — pull request numbers are per repository, so the
+        // folder's #42 is not the #42 the run opened elsewhere.
         if (!cwd) return undefined
         const reading = state.sessionPullRequests[sessionPullRequestKey(cwd)]
         const pullRequest = reading?.status === 'found' ? reading.pullRequest : undefined
         if (!pullRequest) return undefined
-        const created = state.createdPullRequests[file]
-        return created?.includes(pullRequest.number) ? pullRequest : undefined
+        return entries.some((entry) => !entry.url && entry.number === pullRequest.number)
+          ? pullRequest
+          : undefined
       },
-      [cwd, file]
+      [created, cwd]
     )
   )
 }
