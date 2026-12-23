@@ -348,8 +348,8 @@ test('SessionRail uses unique tooltip IDs and scopes maximized hiding to .main',
   assert.doesNotMatch(rail, /`session-turn-\$\{index\}`/, 'SessionRail must not emit hardcoded colliding session-turn IDs')
   assert.match(
     railCss,
-    /\.app:has\(\.tool-panel--maximized\)\s+\.main\s+\.session-rail/,
-    'maximized panel rule must only hide the main session rail, not Side Chat'
+    /\.app:has\(\.tool-panel--maximized:not\(\[hidden\]\)\)\s+\.main\s+\.session-rail/,
+    'maximized panel rule must only hide the main session rail, not Side Chat, and only while the panel is on screen'
   )
 })
 
