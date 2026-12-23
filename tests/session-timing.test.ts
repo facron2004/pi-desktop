@@ -40,7 +40,7 @@ test('timing samples are deduplicated and migrate from a draft to its session fi
     recordModelDuration('draft:1', 'turn-1', 9_000)
     recordTtftDuration('draft:1', 'run-1', 650)
     recordToolDuration('draft:1', 'call-1', 300)
-    recordGenerationWindow('draft:1', 1_700_000_000_000, 2_500)
+    recordGenerationWindow('draft:1', 1_700_000_000_000, 2_500, 120)
 
     migrateSessionTiming('draft:1', 'C:/sessions/session.jsonl')
 
@@ -49,14 +49,16 @@ test('timing samples are deduplicated and migrate from a draft to its session fi
       ttftDurationsMs: {},
       toolDurationsMs: {},
       runDurationsMs: {},
-      generationWindowMs: {}
+      generationWindowMs: {},
+      generationOutputTokens: {}
     })
     assert.deepEqual(readSessionTiming('C:/sessions/session.jsonl'), {
       modelDurationsMs: { 'turn-1': 1_200 },
       ttftDurationsMs: { 'run-1': 650 },
       toolDurationsMs: { 'call-1': 300 },
       runDurationsMs: {},
-      generationWindowMs: { '1700000000000': 2_500 }
+      generationWindowMs: { '1700000000000': 2_500 },
+      generationOutputTokens: { '1700000000000': 120 }
     })
   } finally {
     restore()
@@ -82,7 +84,8 @@ test('pre-v4 timing records drop duration samples measured against the wall cloc
       ttftDurationsMs: {},
       toolDurationsMs: {},
       runDurationsMs: {},
-      generationWindowMs: {}
+      generationWindowMs: {},
+      generationOutputTokens: {}
     })
 
     // Version 3 kept monotonic model timing, but other duration fields still
@@ -102,7 +105,8 @@ test('pre-v4 timing records drop duration samples measured against the wall cloc
       ttftDurationsMs: {},
       toolDurationsMs: {},
       runDurationsMs: {},
-      generationWindowMs: {}
+      generationWindowMs: {},
+      generationOutputTokens: {}
     })
 
     recordModelDuration(sessionKey, 'newTurn', 800)
@@ -137,7 +141,8 @@ test('v6 TTFT samples are dropped while other monotonic timings survive migratio
       ttftDurationsMs: {},
       toolDurationsMs: { call1: 12_000 },
       runDurationsMs: { '1': 540_000 },
-      generationWindowMs: { '1': 510_000 }
+      generationWindowMs: { '1': 510_000 },
+      generationOutputTokens: {}
     })
     recordTtftDuration(sessionKey, 'run2', 250)
     assert.deepEqual(JSON.parse(store.getItem(storageKey)!).ttftDurationsMs, { run2: 250 })
@@ -172,7 +177,8 @@ test('v9 TTFT samples are dropped from the snapshot and the journal', () => {
       ttftDurationsMs: {},
       toolDurationsMs: { 'call-1': 1_200 },
       runDurationsMs: {},
-      generationWindowMs: {}
+      generationWindowMs: {},
+      generationOutputTokens: {}
     })
 
     recordTtftDuration(sessionKey, 'run-3', 320)
@@ -251,6 +257,46 @@ test('does not guess between timing samples with the same timestamp', () => {
 test('does not apply one saved sample to another user message with the same timestamp', () => {
   const durations = { 'user:42:1700000000000': 1_200 }
   assert.equal(userTimingDuration(durations, 1_700_000_000_000, 43, 2), undefined)
+})
+
+test('a prompt\'s timing samples add every run recorded under it', () => {
+  // A Goal Mode turn settles once per round; each round's window is its own
+  // entry under the prompt, so the turn's reading is their sum — not the first
+  // round's sample with the rest silently outnumbering it.
+  const durations = {
+    'user:42:1700000000000': 1_200,
+    'user:42:1700000000000:run-a': 800,
+    'user:42:1700000000000:run-b': 400
+  }
+  assert.equal(userTimingDuration(durations, 1_700_000_000_000, 42, 1), 2_400)
+  // A bounded tail can renumber the prompts; the timestamp still names one turn.
+  assert.equal(userTimingDuration(durations, 1_700_000_000_000, 0, 1), 2_400)
+})
+
+test('a generation window is recorded per run under its prompt', () => {
+  const restore = installStorage()
+  const sessionKey = 'C:/sessions/goal.jsonl'
+  try {
+    recordGenerationWindow(sessionKey, 1_700_000_000_000, 1_000, 100, 0, 'run-a')
+    recordGenerationWindow(sessionKey, 1_700_000_000_000, 1_500, 200, 0, 'run-b')
+    // A revived run settles again with its cumulative reading: the larger
+    // window and the larger token count replace the shorter ones together, and
+    // a stale smaller reading never shrinks them.
+    recordGenerationWindow(sessionKey, 1_700_000_000_000, 1_800, 170, 0, 'run-a')
+    recordGenerationWindow(sessionKey, 1_700_000_000_000, 1_200, 140, 0, 'run-a')
+    const record = readSessionTiming(sessionKey)
+    assert.deepEqual(record.generationWindowMs, {
+      'user:0:1700000000000:run-a': 1_800,
+      'user:0:1700000000000:run-b': 1_500
+    })
+    assert.deepEqual(record.generationOutputTokens, {
+      'user:0:1700000000000:run-a': 170,
+      'user:0:1700000000000:run-b': 200
+    })
+  } finally {
+    forgetSessionTiming(sessionKey)
+    restore()
+  }
 })
 
 test('new timing samples append without rewriting the full session snapshot', () => {
@@ -409,7 +455,8 @@ test('forgetting a deleted conversation drops its timing record', () => {
       ttftDurationsMs: {},
       toolDurationsMs: {},
       runDurationsMs: {},
-      generationWindowMs: {}
+      generationWindowMs: {},
+      generationOutputTokens: {}
     })
   } finally {
     restore()

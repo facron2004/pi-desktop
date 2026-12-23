@@ -105,8 +105,8 @@ function usageMetricsSignature(slice: SessionViewSlice, state: AppStore): string
 
 /**
  * The compact reading centred under the composer once a conversation has an
- * answer: turn/step counts and generation speed, then token usage and cache hit
- * rate, then context.
+ * answer: turn/step counts and the conversation's average output speed, then
+ * token usage and cache hit rate, then context.
  *
  * Session statistics and usage are separate controls because they describe
  * different scopes. Their order follows the status line in the reference UI.

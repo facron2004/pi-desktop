@@ -299,17 +299,112 @@ test('tool time uses persisted client timings when Pi did not save a duration', 
 
 test('TPS is the conversation\'s average, not the newest turn\'s', () => {
   const items: ThreadItem[] = [
-    user('u1'),
-    assistant('a1', 1000),
-    user('u2'),
-    assistant('a2', 120)
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('a1', 1_000), timestamp: 2_000 },
+    { ...user('u2'), timestamp: 5_000 },
+    { ...assistant('a2', 120), timestamp: 6_000 }
   ]
+  const timing = {
+    modelDurationsMs: {},
+    ttftDurationsMs: {},
+    toolDurationsMs: {},
+    runDurationsMs: {},
+    // 1,000 tokens over 10s, then 120 tokens over 2s: the line reads the sum
+    // of both (93.3 tok/s), not the newest turn's 60.
+    generationWindowMs: { 'user:0:1000': 10_000, 'user:1:5000': 2_000 },
+    generationOutputTokens: { 'user:0:1000': 1_000, 'user:1:5000': 120 }
+  }
+  assert.equal(sessionMetrics(items, undefined, {}, timing).tps, 93.3)
+  // A prompt just sent does not erase the conversation's reading.
+  const asked: ThreadItem[] = [...items, { ...user('u3'), timestamp: 9_000 }]
+  assert.equal(sessionMetrics(asked, undefined, {}, timing).tps, 93.3)
+
   const metrics = sessionMetrics(items, undefined, {
-    firstTokenAt: 10_000,
-    lastTokenAt: 12_000
+    firstTokenAt: 12_000,
+    lastTokenAt: 14_000
   })
-  assert.equal(metrics.tps, 60)
+  assert.equal(metrics.tps, 60, 'the run\'s own span is the reading when no turn was timed')
   assert.equal(sessionMetrics(items, undefined, { firstTokenAt: 10_000 }).tps, null)
+})
+
+test('a goal turn adds one window per run under its prompt', () => {
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('a1', 200), timestamp: 2_000 },
+    { ...assistant('a2', 200), timestamp: 4_000 }
+  ]
+  const timing = {
+    modelDurationsMs: {},
+    ttftDurationsMs: {},
+    toolDurationsMs: {},
+    runDurationsMs: {},
+    // Two goal rounds on one prompt: 400 tokens over both rounds' 4s, not over
+    // round one's 2s alone.
+    generationWindowMs: { 'user:0:1000:run-a': 2_000, 'user:0:1000:run-b': 2_000 },
+    generationOutputTokens: { 'user:0:1000:run-a': 200, 'user:0:1000:run-b': 200 }
+  }
+  assert.equal(sessionMetrics(items, undefined, { settled: true }, timing).tps, 100)
+
+  // While the next round runs, the settled rounds keep their pair and only
+  // the live round adds its own clock, so the reading does not dip mid-round.
+  const live: ThreadItem[] = [
+    ...items,
+    { ...assistant('a3', 100), timestamp: 6_000, runId: 'run-c' }
+  ]
+  assert.equal(
+    sessionMetrics(live, undefined, { runId: 'run-c', generationMs: 1_000 }, timing).tps,
+    100,
+    '400 tokens over the settled 4s plus the live round\'s 100 over 1s'
+  )
+})
+
+test('a turn without a window contributes its answer durations to the same average', () => {
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('a1', 100), timestamp: 2_000, durationMs: 2_000 },
+    { ...user('u2'), timestamp: 5_000 },
+    { ...assistant('a2', 400), timestamp: 6_000, durationMs: 4_000 },
+    { ...user('u3'), timestamp: 9_000 }
+  ]
+  const timing = {
+    modelDurationsMs: {},
+    ttftDurationsMs: {},
+    toolDurationsMs: {},
+    runDurationsMs: {},
+    // The first turn was timed by this app; the second only has Pi's own
+    // durations. Both describe the same conversation's output per second.
+    generationWindowMs: { 'user:0:1000': 2_000 },
+    generationOutputTokens: { 'user:0:1000': 100 }
+  }
+  assert.equal(sessionMetrics(items, undefined, {}, timing).tps, 83.3)
+})
+
+test('a stopped run\'s tokens are never divided by another run\'s window', () => {
+  // Round one settled (1,000 tokens over 10s on record); the reader resumed,
+  // the second run was stopped after completing 5,000 tokens (a stop records
+  // nothing), and a third run answered 200 tokens over 2s and settled. The
+  // average may only use the runs it actually measured: 1,200 tokens over 12s.
+  // Pairing the whole turn (6,200 tokens) with the recorded windows read
+  // 516.7 tok/s.
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('r1', 1_000), timestamp: 2_000 },
+    { ...assistant('r2', 5_000), timestamp: 3_000 },
+    { ...assistant('r3', 200), timestamp: 4_000, runId: 'run-c' }
+  ]
+  const timing = {
+    modelDurationsMs: {},
+    ttftDurationsMs: {},
+    toolDurationsMs: {},
+    runDurationsMs: {},
+    generationWindowMs: { 'user:0:1000:run-a': 10_000, 'user:0:1000:run-c': 2_000 },
+    generationOutputTokens: { 'user:0:1000:run-a': 1_000, 'user:0:1000:run-c': 200 }
+  }
+  assert.equal(sessionMetrics(items, undefined, {}, timing).tps, 100)
+  // The same pairing after the next prompt: the stopped run's tokens are still
+  // left out of the finished turn.
+  const asked: ThreadItem[] = [...items, { ...user('u2'), timestamp: 9_000 }]
+  assert.equal(sessionMetrics(asked, undefined, {}, timing).tps, 100)
 })
 
 test('TPS averages every completed answer, so a later turn does not take over', () => {
@@ -476,6 +571,27 @@ test('TPS is restored from the saved generation window after reopening a session
   assert.equal(metrics.tps, 60)
 })
 
+test('a legacy window does not divide another run\'s tokens', () => {
+  // A goal's first round settled under the previous build (a v10 window and
+  // no token count); the second run was stopped after answering. Pairing the
+  // whole turn with round one's window reads 620 t/s; the per-answer fallback
+  // reads (5000 + 1200) / 12 s.
+  const items: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000 },
+    { ...assistant('round-one', 5_000), timestamp: 2_000, durationMs: 10_000, runId: 'run-a' },
+    { ...assistant('stopped-run', 1_200), timestamp: 3_000, durationMs: 2_000, runId: 'run-b' },
+    { ...user('u2'), timestamp: 4_000 }
+  ]
+  const timing = {
+    modelDurationsMs: {},
+    ttftDurationsMs: {},
+    toolDurationsMs: {},
+    runDurationsMs: {},
+    generationWindowMs: { 'user:0:1000': 10_000 }
+  }
+  assert.equal(sessionMetrics(items, undefined, {}, timing).tps, 516.7)
+})
+
 test('TPS survives a long-session tail that restarts user ordinals at zero', () => {
   const items: ThreadItem[] = [
     { ...user('u43'), timestamp: 2_000 },
@@ -540,7 +656,7 @@ test('TPS divides only the answers whose windows the current run timed', () => {
   )
 })
 
-test('TPS holds the previous reading until the restarted run has an answer of its own', () => {
+test('a restarted run does not borrow the dead process\'s tokens for its own clock', () => {
   const streaming: AssistantItem = {
     ...assistant('after-restart', 0),
     streaming: true,

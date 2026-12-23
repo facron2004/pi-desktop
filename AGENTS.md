@@ -2863,9 +2863,10 @@ cache hit rate, uncached input, cache read, cache write and output. Two
 questions, two cards; a reading printed in both would be two things to keep in
 sync.
 
-**The usage line keeps its readings while a run is live.** The counts, tokens
-and cache hit rate describe the conversation so far; they stay printed while Pi
-is still working, or waiting for a retry, so a reader comparing a long run does
+**The usage line keeps its readings while a run is live.** The counts, tokens,
+average speed and cache hit rate describe the conversation so far; they stay
+printed while Pi is still working, or waiting for a retry, so a reader
+comparing a long run does
 not lose the figures they were watching. The ring is not one of those readings —
 it is the live gauge of how full the window the next prompt has to fit in is —
 and the line keeps its 18px height so the composer never jumps. The line's model
@@ -2983,24 +2984,47 @@ block of any kind — text, thinking or a tool call — summing the window into
 `generationMs` when the block ends (`text_end`, `thinking_end`,
 `toolcall_end`, `message_update:done` or `message_end`). A tool gap between
 answers is not model time. `session-timing.ts` stores per-conversation model
-time, TTFT, generation windows and fallback tool durations.
-**Output speed is the answer's own generation window, not the request it waited
-in.** `session-metrics.ts` divides a turn's output tokens by the windows `run`
-summed while that turn streamed (`turnTps`), holds the previous turn's reading
-while the next answer is still arriving (`heldTps`), and only then falls back to
-pairing completed assistant usage with Pi's recorded model duration. Pi's
-`durationMs` runs from the request to the end of the response — the queue, the
-prefill and the wait for the first token are all inside it — so on an agentic
-turn, whose answers are mostly short tool calls, that average reads **29 t/s for
-answers under 300 tokens** where the same model decodes at **115 t/s for long
-answers and 190+ on the longest** (measured over a real 50-answer session). It is
-the fallback for a transcript this app never ran, which has no window to divide
-by. A locally recorded duration is used
-only when its assistant timestamp identifies one unambiguous sample. Older
-records can fall back to the matching turn's generation window. Session token
-totals can cover more history than the timed answers, so the speed calculation
-uses only output from the timed samples.
-**The numerator is scoped to the run whose windows it divides.** A turn's
+time, TTFT, generation windows with each run's output tokens, and fallback tool
+durations.
+**Output speed is the conversation's average decode rate, not the newest turn's
+reading.** `session-metrics.ts` sums every completed turn's output tokens and
+the decode windows measured for that turn, and prints the ratio: the line under
+the composer describes what the model did over the whole conversation, so a
+slow first turn keeps shaping it after later, faster ones. A turn's time is the
+`generationMs` `run` summed while that turn streamed — started at the answer's
+first block of any kind and closed at `text_end`, `thinking_end`,
+`toolcall_end`, `message_update:done` or `message_end` — recorded at settle
+under the prompt **per run** (`user:<ordinal>:<timestamp>:<runId>`), with the
+run's output tokens stored beside its own window (`generationOutputTokens`).
+The pair is what makes the reading exact: a Goal Mode turn can also hold
+answers from a run that never settled (a stop, a failure, a crash), and those
+tokens have no window to divide. Pairing a whole turn's tokens with only the
+settled runs' windows read **516 tok/s** on a resumed goal where 100 was
+right; `userGenerationRuns` therefore returns one sample per run, and only a
+run with both a window and its tokens contributes. A Goal Mode turn settles
+once per round, and each round's pair adds to the prompt's instead of losing to
+the first one. A revived run that settles again reports its cumulative reading,
+and the larger window and token count replace the shorter ones under the same
+id rather than becoming a second round; the two generation fields are
+cumulative, so the shared store and an origin merge take the larger value for
+an id those samples name (a mirrored `raise: true` sample is how the growth
+reaches the other launch mode). A bounded tail that renumbers the
+prompts still finds a turn by timestamp. Windows recorded before tokens were
+stored beside them (`v10` records) pair with the whole turn's output, but only
+while no unjournaled run has output of its own. A turn this app never timed —
+an imported transcript, history from before the journal — contributes Pi's
+recorded `durationMs` for its answers instead. Pi's `durationMs` runs from the
+request to the end of the response — the queue, the prefill and the wait for
+the first token are all inside it — so on an agentic turn, whose answers are
+mostly short tool calls, that average reads **29 t/s for answers under 300
+tokens** where the same model decodes at **115 t/s for long answers and 190+ on
+the longest** (measured over a real 50-answer session). That is why the window
+wins wherever it exists and the duration is only the per-turn fallback for what
+this app never measured. A locally recorded duration is used only when its
+assistant timestamp identifies one unambiguous sample. Session token totals can
+cover more history than the timed answers, so the speed calculation uses only
+output from the timed samples.
+**The live numerator is scoped to the run whose windows it divides.** A turn's
 visible answers can outlive one run: the app restarting while a goal keeps
 working reopens the conversation at the same prompt, so the transcript still
 holds the answers from the process that died while the new `run` starts its
@@ -3009,10 +3033,13 @@ produced **1,449 tok/s** on a real goal. `runOutputSince` sums only completed
 assistant items stamped with the current `run.runId` (and after the latest user
 item, because a steer resets the windows without starting a new run); a
 transcript with no run identity — reopened, cold — keeps the whole turn,
-because its saved window was measured for that whole turn. Held TPS now tests
-that scoped output, so a restarted run with no answer of its own holds the
-previous turn's reading instead of borrowing the dead process's tokens.
-`tests/session-metrics.test.ts` pins the window, the run scope and the fallback.
+because its saved window was measured for that whole turn. A prompt that has
+not produced an answer yet leaves the conversation's reading in place instead
+of blanking it, and a settled turn whose window is on record is read from the
+journal (every round under the prompt), never from the live run's partial
+clock. `tests/session-metrics.test.ts` pins the per-turn sum, the goal-round
+accumulation, the per-turn duration fallback and the run scope;
+`tests/session-timing.test.ts` holds the per-run journal keys.
 
 ## The session bar
 
@@ -6245,14 +6272,15 @@ row opening its child conversation.
 bordered two-part box — a roster button that opened the Swarm page beside a
 small X — so entering a mode put a control of a different weight in the bar:
 Goal, Plan and Plugin are one borderless button whose X is the whole way out.
-Swarm now wears the same chip: the Network glyph, the label (the mode's own
-name, `Swarm`, or `Swarm N` while workers are live), and the X. A press leaves
-the mode; it never opens the Swarm page, which keeps its own
+Swarm now wears the same chip: the Network glyph, the mode's own name and the X.
+A press leaves the mode; it never opens the Swarm page, which keeps its own
 doors (`Ctrl+Alt+S`, the View menu, the launcher and the tool panel's card). The
-live reading is the label and the colour only — no state dot, no border. A mode
-chip's active state is its ink: hovering strengthens the text and paints no grey
-pill, and a failed swarm worker stays a reading of the roster rather than a red
-chip in the bar.
+label never carries a roster count: `Swarm 1` read as a broken label, and the
+worker count is the Swarm page's reading, not the composer's. While the team
+works the chip changes its colour only — no count, no state dot, no border. A
+mode chip's active state is its ink: hovering strengthens the text and paints no
+grey pill, and a failed swarm worker stays a reading of the roster rather than a
+red chip in the bar.
 `tests/ux-chat-wave1.test.ts` holds the absence of the two-part box and the
 press.
 
@@ -6342,11 +6370,27 @@ The delegation contract is part of the generated source, not a renderer concern:
   agent > the batch default (Settings, then the dispatching session). An unknown
   `agent` fails that task before a child starts, with the available names in the
   error; a sibling in the same batch keeps running.
-- Subagent token/cost is a separate reading, never folded into the parent's
-  `totalTokens` or cache hit rate (`lib/subagent-usage.ts` → `SessionMetrics`):
-  a child is its own Pi process and never appears in the parent's transcript or
-  `get_session_stats`. `UsagePanel` shows the row only when a conversation
-  actually delegated.
+- **A child's tokens are part of the conversation's usage, and a Swarm roster is
+  how its workers' arrive.** A child is its own Pi process, so nothing it burns
+  appears in the parent's transcript or `get_session_stats`; the reader is still
+  asking what the conversation cost, so `lib/subagent-usage.ts` folds each
+  child's split into the matching row and `sessionMetrics` adds them to the
+  total and the cache rate. A `subagent` call reports one usage per task,
+  additive across calls. A Swarm worker is long-lived and its roster snapshot
+  carries **cumulative** usage, so the scan keeps the largest reading per worker
+  instance (`uid`, falling back to the name for snapshots written before it) and
+  never adds two snapshots of one worker — summing them would multiply a running
+  team's spend by the number of tool results. A recreated worker with the same
+  name starts at zero and is another instance. A roster written before the split
+  existed contributes its `tokens` total without an invented input/cache/output
+  split, and a worker cost of 0 is "nothing reported", not a free turn. A
+  worker a disband removes appears in that result's `details.retired` with its
+  final reading, because the disband result is the last roster it can ever
+  appear in — a background dispatch never collected again would otherwise leave
+  its spend with no record. `UsagePanel` prints a `Subagents and swarm workers`
+  row (children's share of the total) only when a conversation delegated
+  something and that share is non-zero; the row's tooltip explains it is a
+  breakdown, never another charge.
 
 Computer Use is a built-in capability (`computerUse`), not a task mode. Its
 switch lives on **Settings → Extensions → Plugins**, in the page's

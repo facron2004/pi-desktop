@@ -63,6 +63,70 @@ function freshTimingFile(): { file: string; cleanup: () => void } {
   }
 }
 
+test('a revived run\'s cumulative generation sample raises the shared value', async () => {
+  const { file, cleanup } = freshTimingFile()
+  const sessionKey = 'C:/sessions/goal.jsonl'
+  const id = 'user:0:1000:run-a'
+  try {
+    const store = new SessionTimingStore(file)
+    await store.load()
+    store.applySample({ sessionKey, field: 'generationWindowMs', id, duration: 1_000 })
+    store.applySample({ sessionKey, field: 'generationOutputTokens', id, duration: 100 })
+    store.applySample({ sessionKey, field: 'modelDurationsMs', id, duration: 800 })
+    // A per-message duration keeps the first sample it was given.
+    store.applySample({ sessionKey, field: 'modelDurationsMs', id, duration: 9_999 })
+
+    // A revived run settles again with its cumulative reading.
+    store.applySample({ sessionKey, field: 'generationWindowMs', id, duration: 1_800, raise: true })
+    store.applySample({ sessionKey, field: 'generationOutputTokens', id, duration: 170, raise: true })
+    // A stale smaller reading never shrinks it.
+    store.applySample({ sessionKey, field: 'generationWindowMs', id, duration: 1_200, raise: true })
+
+    const record = store.snapshot()[sessionKey]
+    assert.equal(record.generationWindowMs[id], 1_800)
+    assert.equal(record.generationOutputTokens[id], 170)
+    assert.equal(record.modelDurationsMs[id], 800)
+
+    // A whole-record merge follows the same rule for the cumulative fields.
+    store.mergeRecords({
+      [sessionKey]: {
+        generationWindowMs: { [id]: 2_400 },
+        generationOutputTokens: { [id]: 210 }
+      }
+    })
+    const merged = store.snapshot()[sessionKey]
+    assert.equal(merged.generationWindowMs[id], 2_400)
+    assert.equal(merged.generationOutputTokens[id], 210)
+  } finally {
+    cleanup()
+  }
+})
+
+test('hydrating a raised sample updates a value this origin saw earlier', () => {
+  const restore = installBrowser()
+  try {
+    const id = 'user:0:1000:run-a'
+    hydrateSessionTiming({
+      raised: {
+        generationWindowMs: { [id]: 1_000 },
+        generationOutputTokens: { [id]: 100 }
+      }
+    })
+    assert.equal(readSessionTiming('raised').generationWindowMs[id], 1_000)
+    hydrateSessionTiming({
+      raised: {
+        generationWindowMs: { [id]: 1_800 },
+        generationOutputTokens: { [id]: 170 }
+      }
+    })
+    assert.equal(readSessionTiming('raised').generationWindowMs[id], 1_800)
+    assert.equal(readSessionTiming('raised').generationOutputTokens[id], 170)
+  } finally {
+    forgetSessionTiming('raised')
+    restore()
+  }
+})
+
 test('the shared store merges, moves, forgets and reloads across launches', async () => {
   const { file, cleanup } = freshTimingFile()
   try {

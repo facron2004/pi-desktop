@@ -94,6 +94,10 @@ const WORKER_SYSTEM_PROMPT = 'You are a named worker in a swarm led by a desktop
 
 const workers = new Map();
 let turnSequence = 0;
+// A worker's name is reused across teams (and a recreated worker starts at
+// zero usage), so the cumulative usage in a roster needs an identity that does
+// not collide with an earlier instance of the same name.
+let workerSequence = 0;
 let uiQueue = Promise.resolve();
 let uiRequestSequence = 0;
 const abortGroups = new WeakMap();
@@ -151,6 +155,7 @@ function sameSpawnConfig(a, b) {
 function emptyWorker(name) {
   return {
     name,
+    uid: name + ':' + (++workerSequence) + ':' + Date.now(),
     role: '',
     model: '',
     thinking: '',
@@ -196,6 +201,7 @@ function emptyWorker(name) {
 function snapshot(worker) {
   return {
     name: worker.name,
+    uid: worker.uid,
     branch: worker.tree?.branch,
     worktree: worker.tree?.cwd,
     commit: worker.tree?.commit,
@@ -217,6 +223,17 @@ function snapshot(worker) {
     queued: worker.queue.length || undefined,
     turns: worker.usage.turns,
     tokens: worker.usage.input + worker.usage.output + worker.usage.cacheRead + worker.usage.cacheWrite,
+    // The split, so the conversation's usage card can fold a worker into its
+    // own input/cache/output rows instead of printing a second total. It is
+    // cumulative for this worker instance; a later snapshot replaces an
+    // earlier one rather than adding to it.
+    usage: {
+      input: worker.usage.input,
+      output: worker.usage.output,
+      cacheRead: worker.usage.cacheRead,
+      cacheWrite: worker.usage.cacheWrite,
+      cost: worker.usage.cost
+    },
     cost: worker.usage.cost,
     errorMessage: worker.errorMessage || undefined
   };
@@ -1453,16 +1470,22 @@ export default function (pi) {
           return { content: [{ type: 'text', text: 'No worker named "' + name + '".' }], details: { workers: snapshots() }, isError: true };
         }
         stopWorker(worker, 'stopped', false);
+        // This result is the last roster the worker can ever appear in. Its
+        // final cumulative reading travels as a retired entry, because a
+        // worker dispatched in the background may never be collected again
+        // and its spend would otherwise leave no record the client can read.
+        const retired = [snapshot(worker)];
         workers.delete(name);
         publishStatus(true, ctx);
-        return { content: [{ type: 'text', text: 'Worker "' + name + '" was disbanded.' }], details: { workers: snapshots() } };
+        return { content: [{ type: 'text', text: 'Worker "' + name + '" was disbanded.' }], details: { workers: snapshots(), retired } };
       }
       const names = [...workers.keys()];
       for (const worker of workers.values()) stopWorker(worker, 'stopped', false);
+      const retired = snapshots();
       workers.clear();
       publishStatus(true, ctx);
       const kept = await closeTeam();
-      return { content: [{ type: 'text', text: (names.length ? 'Disbanded ' + names.length + ' worker(s): ' + names.join(', ') : 'The swarm had no workers.') + kept }], details: { workers: [] } };
+      return { content: [{ type: 'text', text: (names.length ? 'Disbanded ' + names.length + ' worker(s): ' + names.join(', ') : 'The swarm had no workers.') + kept }], details: { workers: [], retired } };
     }
   });
 

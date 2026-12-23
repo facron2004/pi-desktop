@@ -133,6 +133,7 @@ import {
   recordTtftDuration,
   syncSharedSessionTiming
 } from '../lib/session-timing'
+import { runOutputSince } from '../lib/session-metrics'
 import { conversationStarted, nextWorktreeBranch } from '../lib/worktree-name'
 import {
   composerDraftAfterSend,
@@ -10534,9 +10535,24 @@ function handleEvent(
         if (runUser) {
           // The summed windows of the answers in this turn. A tool gap between
           // them is not generation time and must not slow the restored TPS.
+          // The run is part of the key: a Goal Mode turn settles once per
+          // round, and each round's window has to add to the prompt's, not
+          // lose to the first one. The tokens this run produced are stored
+          // beside its window, so a turn that also holds answers from a run
+          // that never settled is read pair by pair, never as one lump.
           const generatedMs = state.run.generationMs ?? 0
           if (generatedMs > 0) {
-            recordGenerationWindow(timingKey, runUser.timestamp, generatedMs, runUserOrdinal)
+            const runOutput = state.run.runId !== undefined && runUserIndex >= 0
+              ? runOutputSince(settledItems, runUserIndex, state.run.runId)
+              : 0
+            recordGenerationWindow(
+              timingKey,
+              runUser.timestamp,
+              generatedMs,
+              runOutput,
+              runUserOrdinal,
+              state.run.runId
+            )
           }
         }
       }

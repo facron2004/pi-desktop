@@ -9,10 +9,10 @@ import type { SessionMetrics } from '../lib/session-metrics'
  * The popover behind the tokens and the cache hit rate: a compact total and
  * token breakdown.
  *
- * Generation is deliberately not here. Speed and first-token delay describe one
- * answer rather than the conversation's running totals, so they live in the
- * card behind the session statistics reading (`GenerationPanel`) and must not
- * be printed twice.
+ * Generation is deliberately not here. The output speed and the first-token
+ * delay are model measurements over the conversation rather than token totals,
+ * so they live in the card behind the session statistics reading
+ * (`GenerationPanel`) and must not be printed twice.
  * Everything is derived by `lib/session-metrics.ts`; this panel only formats
  * what that function handed over.
  */
@@ -38,7 +38,7 @@ export function UsagePanel({
           <span
             title={[
               t(hasLiveStats ? 'From the live session' : 'Estimated from the transcript'),
-              metrics.subagentTaskCount > 0 ? t('Includes subagents') : ''
+              metrics.subagentTaskCount > 0 ? t('Includes subagents and swarm workers') : ''
             ].filter(Boolean).join(' · ')}
           >
             <strong>{formatNumber(metrics.totalTokens)}</strong> tok
@@ -64,6 +64,15 @@ export function UsagePanel({
           <span>{t('Output')}</span>
           <span>{formatExactTokens(metrics.outputTokens)}</span>
         </div>
+        {metrics.subagentTaskCount > 0 && metrics.subagentTokens > 0 ? (
+          // A breakdown of the total above, not another charge: the children's
+          // tokens are already in every row, and this says how much of them
+          // came from delegated work (Swarm workers included).
+          <div className="usage-panel__row">
+            <span title={t('Includes subagents and swarm workers')}>{t('Subagents and swarm workers')}</span>
+            <span>{formatExactTokens(metrics.subagentTokens)}</span>
+          </div>
+        ) : null}
       </div>
     </div>
   )
@@ -116,7 +125,7 @@ export function GenerationPanel({ metrics }: { metrics: SessionMetrics }) {
           </span>
         </div>
         <div className="usage-panel__row">
-          <span>{t('Output speed (TPS)')}</span>
+          <span>{t('Average output speed (TPS)')}</span>
           <span>
             {metrics.tps !== null ? `${formatNumber(metrics.tps)} ${t('tok/s')}` : '—'}
           </span>

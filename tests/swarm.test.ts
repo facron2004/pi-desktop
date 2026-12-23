@@ -20,7 +20,23 @@ function swarmExtension(options?: Parameters<typeof buildSwarm>[0]) {
 
 interface ToolResult {
   content: { text: string }[]
-  details: { workers: { name: string; status: string }[]; assignments?: { status: string }[] }
+  details: {
+    workers: {
+      name: string
+      status: string
+      uid?: string
+      tokens?: number
+      usage?: Record<string, number>
+    }[]
+    retired?: {
+      name: string
+      status: string
+      uid?: string
+      tokens?: number
+      usage?: Record<string, number>
+    }[]
+    assignments?: { status: string }[]
+  }
   isError?: boolean
 }
 
@@ -129,6 +145,77 @@ test('new processes adapt to memory pressure without delaying any worker or chan
   await f.call('spawn', { name: 'custom' })
   assert.equal(workerArgs(f, 14)[0], 'fake-pi')
   await f.call('disband', {})
+})
+
+test('a roster snapshot carries each worker cumulative usage split', async () => {
+  const f = fixture()
+  await f.call('spawn', { name: 'alpha' })
+  f.children[0].emitRecord({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Done' }],
+      usage: { input: 120, output: 30, cacheRead: 40, cacheWrite: 10, cost: { total: 0.25 } }
+    }
+  })
+  const first = await f.call('status', {})
+  const worker = first.details.workers[0]
+  // The split is what lets the conversation's usage card fold a worker into
+  // its own input/cache/output rows instead of printing an unaddable total.
+  assert.equal(worker.tokens, 200)
+  assert.deepEqual(worker.usage, { input: 120, output: 30, cacheRead: 40, cacheWrite: 10, cost: 0.25 })
+  // The uid is the instance identity: a name can be reused by a later team,
+  // and a recreated worker starts its own usage at zero.
+  assert.match(worker.uid, /^alpha:\d+:\d+$/)
+
+  f.children[0].emitRecord({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'More' }],
+      usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 1, cost: { total: 0.01 } }
+    }
+  })
+  const second = await f.call('status', {})
+  assert.deepEqual(second.details.workers[0].usage, {
+    input: 130,
+    output: 35,
+    cacheRead: 42,
+    cacheWrite: 11,
+    cost: 0.26
+  })
+  await f.call('disband', {})
+})
+
+test('a disband hands the retired roster its final cumulative usage', async () => {
+  const f = fixture()
+  await f.call('spawn', { name: 'alpha' })
+  await f.call('spawn', { name: 'beta' })
+  f.children[0].emitRecord({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Done' }],
+      usage: { input: 120, output: 30, cacheRead: 40, cacheWrite: 10, cost: { total: 0.25 } }
+    }
+  })
+  // The disband result is the last roster a removed worker can appear in, so
+  // its final reading travels as `retired`: a background dispatch that is
+  // never collected again would otherwise leave its spend with no record.
+  const one = await f.call('disband', { name: 'alpha' })
+  assert.deepEqual(one.details.workers.map((w) => w.name), ['beta'])
+  assert.deepEqual(one.details.retired?.map((w) => w.name), ['alpha'])
+  assert.equal(one.details.retired?.[0].tokens, 200)
+  assert.deepEqual(one.details.retired?.[0].usage, {
+    input: 120,
+    output: 30,
+    cacheRead: 40,
+    cacheWrite: 10,
+    cost: 0.25
+  })
+  const all = await f.call('disband', {})
+  assert.deepEqual(all.details.workers, [])
+  assert.deepEqual(all.details.retired?.map((w) => w.name), ['beta'])
 })
 
 test('first assignments start independently and share a single boot and context per name', async () => {

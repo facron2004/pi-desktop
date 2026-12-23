@@ -1,13 +1,17 @@
 import { unknownCacheInput } from '../../../shared/cache-usage'
 import type { SessionStats } from '@shared/types'
 import type { ThreadItem } from './thread'
-import { subagentCallOf } from './subagents'
-import { accumulateSubagentCall, createSubagentUsage, type SubagentUsage } from './subagent-usage'
+import {
+  accumulateDelegationUsage,
+  createDelegationUsageScan,
+  finishDelegationUsage,
+  type SubagentUsage
+} from './subagent-usage'
 import {
   monotonicNow,
   type SessionTimingRecord,
   timingFieldRevision,
-  userTimingDuration
+  userGenerationRuns
 } from './session-timing'
 
 /**
@@ -65,7 +69,15 @@ export interface SessionMetrics {
   contextTokens: number | null
   contextWindow: number | null
   contextPercent: number | null
-  /** Average output tokens per second over completed, timed responses. */
+  /**
+   * The conversation's average output speed.
+   *
+   * Every completed turn's tokens over the generation time measured for that
+   * turn, summed across the conversation — not the newest turn's own rate.
+   * A turn's time is the decode windows this app timed (one per run under the
+   * prompt); a turn it never timed falls back to the durations Pi recorded on
+   * its answers.
+   */
   tps: number | null
   /** Pi's run-start to first-text timing sample. */
   ttftMs: number | null
@@ -107,7 +119,7 @@ function validNonNegative(value: unknown): number | undefined {
  * A steer keeps the run id and resets the windows at the new prompt, which is
  * why the scan stops at the latest user item as well.
  */
-function runOutputSince(
+export function runOutputSince(
   items: readonly ThreadItem[],
   afterIndex: number,
   runId: string
@@ -121,6 +133,30 @@ function runOutputSince(
   return output
 }
 
+/**
+ * One prompt's answered output, for the conversation-wide speed reading.
+ *
+ * `output` is the turn's completed answer tokens; `missingOutput` says one of
+ * those answers did not report them, which makes the total untrustworthy.
+ * `timedOutput` / `timedMs` pair only the answers that carried Pi's own
+ * duration, the fallback for a turn this app never timed.
+ */
+interface TurnDigest {
+  timestamp: number
+  ordinal: number
+  output: number
+  missingOutput: boolean
+  timedOutput: number
+  timedMs: number
+  /**
+   * The runs that produced completed output in this turn ('' for an answer
+   * with no run identity, e.g. a transcript read from disk). A legacy window
+   * recorded before per-run pairs existed covers only the runs it measured, so
+   * the whole-turn fallback must know whether every producing run is on record.
+   */
+  runsWithOutput: string[]
+}
+
 interface ItemsDigest {
   toolDurationsRef: Record<string, number> | undefined
   toolDurationsRev: number
@@ -130,13 +166,15 @@ interface ItemsDigest {
   cacheRead: number
   cacheWrite: number
   total: number
+  /** Every finished prompt of the transcript, oldest first. */
+  completedTurns: TurnDigest[]
   lastTurnOutput: number
+  lastTurnMissingOutput: boolean
+  lastTurnTimedOutput: number
+  lastTurnTimedMs: number
   lastUserIndex: number
   lastUserTimestamp: number | undefined
   lastUserOrdinal: number | undefined
-  previousUserIndex: number
-  previousUserTimestamp: number | undefined
-  previousUserOrdinal: number | undefined
   userTimestampCounts: Map<number, number>
   transcriptTurnCount: number
   /** User messages that were interjections, folded into the turn they hit. */
@@ -144,7 +182,6 @@ interface ItemsDigest {
   toolItemCount: number
   knownToolTimeMs: number
   timedToolCalls: number
-  previousTurnOutput: number
   hasStreamingAssistant: boolean
   transcriptModelMs: number
   timedOutput: number
@@ -176,19 +213,19 @@ function summarizeItems(
   let total = 0
   let currentTurnCompletedOutput = 0
   let currentTurnMissingOutput = false
+  let currentTurnTimedOutput = 0
+  let currentTurnTimedMs = 0
+  let currentTurnRuns: string[] = []
+  const completedTurns: TurnDigest[] = []
   let lastUserIndex = -1
   let lastUserTimestamp: number | undefined
   let lastUserOrdinal: number | undefined
-  let previousUserIndex = -1
-  let previousUserTimestamp: number | undefined
-  let previousUserOrdinal: number | undefined
   const userTimestampCounts = new Map<number, number>()
   let transcriptTurnCount = 0
   let steeringTurnCount = 0
   let toolItemCount = 0
   let knownToolTimeMs = 0
   let timedToolCalls = 0
-  let previousTurnOutput = 0
   let hasStreamingAssistant = false
   let transcriptModelMs = 0
   let timedOutput = 0
@@ -196,7 +233,7 @@ function summarizeItems(
   const untimedOutputByTimestamp = new Map<number, number | null>()
   let completedAssistantCount = 0
   let completedAssistantDurationCount = 0
-  const subagents: SubagentUsage = createSubagentUsage()
+  const subagents = createDelegationUsageScan()
 
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
@@ -219,15 +256,23 @@ function summarizeItems(
         userTimestampCounts.set(item.timestamp, (userTimestampCounts.get(item.timestamp) ?? 0) + 1)
         continue
       }
-      if (lastUserIndex >= 0) {
-        previousTurnOutput = currentTurnMissingOutput ? 0 : currentTurnCompletedOutput
+      if (lastUserIndex >= 0 && lastUserTimestamp !== undefined && lastUserOrdinal !== undefined) {
+        completedTurns.push({
+          timestamp: lastUserTimestamp,
+          ordinal: lastUserOrdinal,
+          output: currentTurnCompletedOutput,
+          missingOutput: currentTurnMissingOutput,
+          timedOutput: currentTurnTimedOutput,
+          timedMs: currentTurnTimedMs,
+          runsWithOutput: currentTurnRuns
+        })
       }
       currentTurnCompletedOutput = 0
       currentTurnMissingOutput = false
+      currentTurnTimedOutput = 0
+      currentTurnTimedMs = 0
+      currentTurnRuns = []
       hasStreamingAssistant = false
-      previousUserIndex = lastUserIndex
-      previousUserTimestamp = lastUserTimestamp
-      previousUserOrdinal = lastUserOrdinal
       lastUserIndex = index
       lastUserTimestamp = item.timestamp
       lastUserOrdinal = transcriptTurnCount
@@ -243,9 +288,7 @@ function summarizeItems(
           timedToolCalls += 1
         }
       }
-      if (item.toolName === 'subagent') {
-        accumulateSubagentCall(subagents, subagentCallOf(item))
-      }
+      accumulateDelegationUsage(subagents, item)
     } else if (item.kind === 'assistant') {
       const duration = validNonNegative(item.durationMs)
       if (!item.streaming) {
@@ -253,6 +296,7 @@ function summarizeItems(
         completedAssistantCount += 1
         currentTurnCompletedOutput += produced ?? 0
         currentTurnMissingOutput ||= produced === undefined
+        if (produced) currentTurnRuns.push(item.runId ?? '')
         if (duration !== undefined) {
           completedAssistantDurationCount += 1
           // Only a completed answer has a final duration. A streaming message
@@ -264,6 +308,8 @@ function summarizeItems(
         if (duration && produced) {
           timedOutput += produced
           timedOutputMs += duration
+          currentTurnTimedOutput += produced
+          currentTurnTimedMs += duration
         }
         untimedOutputByTimestamp.set(
           item.timestamp,
@@ -292,20 +338,20 @@ function summarizeItems(
     cacheRead,
     cacheWrite,
     total,
+    completedTurns,
     lastTurnOutput: currentTurnMissingOutput ? 0 : currentTurnCompletedOutput,
+    lastTurnMissingOutput: currentTurnMissingOutput,
+    lastTurnTimedOutput: currentTurnTimedOutput,
+    lastTurnTimedMs: currentTurnTimedMs,
     lastUserIndex,
     lastUserTimestamp,
     lastUserOrdinal,
-    previousUserIndex,
-    previousUserTimestamp,
-    previousUserOrdinal,
     userTimestampCounts,
     transcriptTurnCount,
     steeringTurnCount,
     toolItemCount,
     knownToolTimeMs,
     timedToolCalls,
-    previousTurnOutput,
     hasStreamingAssistant,
     transcriptModelMs,
     timedOutput,
@@ -313,7 +359,7 @@ function summarizeItems(
     untimedOutputByTimestamp,
     completedAssistantCount,
     completedAssistantDurationCount,
-    subagents
+    subagents: finishDelegationUsage(subagents)
   }
   itemsDigestCache.set(items, digest)
   return digest
@@ -333,20 +379,20 @@ export function sessionMetrics(
     cacheRead,
     cacheWrite,
     total,
+    completedTurns,
     lastTurnOutput,
+    lastTurnMissingOutput,
+    lastTurnTimedOutput,
+    lastTurnTimedMs,
     lastUserIndex,
     lastUserTimestamp,
     lastUserOrdinal,
-    previousUserIndex,
-    previousUserTimestamp,
-    previousUserOrdinal,
     userTimestampCounts,
     transcriptTurnCount,
     steeringTurnCount,
     toolItemCount,
     knownToolTimeMs,
     timedToolCalls,
-    previousTurnOutput,
     hasStreamingAssistant,
     transcriptModelMs,
     timedOutput,
@@ -469,25 +515,68 @@ export function sessionMetrics(
   const modelTimeMs = baseModelMs > 0 || liveModelTime > 0
     ? baseModelMs + liveModelTime
     : null
-  // Pair every completed response with its own duration. Session totals can
-  // include other branches, a truncated prefix or newer live usage.
+  // ------------------------------------------------------------ output speed
   //
-  // Pi's `durationMs` runs from the request to the end of the response, so this
-  // average is end-to-end: it pays the queue, the prefill and the wait for the
-  // first token again on every answer. On an agentic turn (mostly tool-call
-  // answers of a few hundred tokens) that wait dominates — measured at 29 t/s
-  // for answers under 300 tokens against 115-250 t/s for long ones — which is
-  // why it is the last resort and not the reading. The generation window below
-  // is the answer's own decode time.
-  let speedOutput = timedOutput
-  let speedMs = timedOutputMs
-  for (const [timestamp, duration] of journalSpeedDurations) {
-    if (!duration) continue
-    speedOutput += untimedOutputByTimestamp.get(timestamp) ?? 0
-    speedMs += duration
+  // The reading is the conversation's average, not the newest turn's rate:
+  // every completed turn contributes the tokens it produced over the time the
+  // model spent generating them, and the line prints the sum of both.
+  //
+  // A turn's time is the decode windows this app measured for it
+  // (`generationWindowMs`, one entry per run under the prompt), and each run's
+  // tokens are stored beside its own window (`generationOutputTokens`). The
+  // pair is what makes the reading exact: a turn can also hold answers from a
+  // run that never settled (a stop, a failure, a crash), and those tokens have
+  // no window to divide. A turn this app never timed — an imported transcript,
+  // or history from before the journal existed — falls back to Pi's own
+  // per-answer `durationMs`. That duration is end-to-end — the queue, the
+  // prefill and the first-token wait are inside it — and reads roughly three
+  // times slower on the short tool-call answers of an agentic turn, which is
+  // why the window wins wherever it exists.
+  const generationWindows = timing?.generationWindowMs ?? {}
+  const generationOutputs = timing?.generationOutputTokens ?? {}
+  let speedOutput = 0
+  let speedMs = 0
+  const addSpeedSample = (turnOutput: number, turnMs: number): void => {
+    if (turnOutput > 0 && turnMs > 0) {
+      speedOutput += turnOutput
+      speedMs += turnMs
+    }
   }
-  const averageTps = speedMs > 0 ? round(speedOutput / (speedMs / 1000)) : null
-
+  for (const turn of completedTurns) {
+    const runs = userGenerationRuns(
+      generationWindows,
+      generationOutputs,
+      turn.timestamp,
+      turn.ordinal,
+      userTimestampCounts.get(turn.timestamp) ?? 0
+    )
+    let paired = 0
+    let legacyWindowMs = 0
+    for (const run of runs) {
+      if (run.windowMs !== undefined && run.outputTokens !== undefined) {
+        addSpeedSample(run.outputTokens, run.windowMs)
+        paired += 1
+      } else if (run.windowMs !== undefined) {
+        legacyWindowMs += run.windowMs
+      }
+    }
+    if (paired > 0) continue
+    // Windows recorded before tokens were stored beside them: the whole turn
+    // is the only numerator that can be paired with them — but only while the
+    // transcript's run identities are all on record. A turn that also holds a
+    // stopped or crashed run's answers would otherwise divide those tokens by
+    // another run's clock. A transcript read from disk carries no run ids at
+    // all, and there the legacy pairing is the only reading there is.
+    const journaledRuns = new Set(runs.map((sample) => sample.runId))
+    const hasRunIds = turn.runsWithOutput.some((runId) => runId !== '')
+    const unjournaled = hasRunIds &&
+      turn.runsWithOutput.some((runId) => runId === '' || !journaledRuns.has(runId))
+    if (legacyWindowMs > 0 && !turn.missingOutput && turn.output > 0 && !unjournaled) {
+      addSpeedSample(turn.output, legacyWindowMs)
+    } else {
+      addSpeedSample(turn.timedOutput, turn.timedMs)
+    }
+  }
   // Usage arrives when the message completes. Pair those tokens only with
   // completed messages' windows: a growing live denominator with a frozen
   // numerator makes the reading fall on every delta and jump on completion.
@@ -500,45 +589,72 @@ export function sessionMetrics(
     !hasStreamingAssistant && run.lastTokenAt !== undefined && run.firstTokenAt !== undefined
       ? run.lastTokenAt - run.firstTokenAt
       : 0
-  const restoredWindowMs = hasStreamingAssistant || lastUserTimestamp === undefined
-    ? undefined
-    : userTimingDuration(
-      timing?.generationWindowMs ?? {},
+  const runWindowMs = measuredWindowMs > 0 ? measuredWindowMs : legacyWindowMs
+  if (lastUserIndex >= 0) {
+    const runs = userGenerationRuns(
+      generationWindows,
+      generationOutputs,
       lastUserTimestamp,
       lastUserOrdinal,
-      userTimestampCounts.get(lastUserTimestamp) ?? 0
+      lastUserTimestamp === undefined ? 0 : userTimestampCounts.get(lastUserTimestamp) ?? 0
     )
-  const windowMs = measuredWindowMs > 0
-    ? measuredWindowMs
-    : legacyWindowMs > 0
-      ? legacyWindowMs
-      : restoredWindowMs ?? 0
-  // Older transcripts can still pair the turn's usage with its generation window.
-  // The numerator is scoped to the run when the store knows which one it is:
-  // after a restart the transcript still holds the answers from the process
-  // that died, while `generationMs` starts again at zero. A transcript with no
-  // run identity (reopened, cold) keeps the whole turn as its scope, because
-  // its restored window was measured for that whole turn.
-  const runScopedOutput = run.runId !== undefined
-    ? runOutputSince(items, lastUserIndex, run.runId)
-    : undefined
-  const turnOutput = runScopedOutput ?? lastTurnOutput
-  const turnTps = windowMs > 0 && turnOutput > 0 ? round(turnOutput / (windowMs / 1000)) : null
-  // A prompt does not produce tokens at the instant it is sent. Blanking the
-  // reading there hid the speed of the turn that had just finished, so hold
-  // that completed turn's value until this one has an answer of its own.
-  const previousWindowMs = (previousUserIndex >= 0
-    ? userTimingDuration(
-      timing?.generationWindowMs ?? {},
-      previousUserTimestamp,
-      previousUserOrdinal,
-      previousUserTimestamp === undefined ? 0 : userTimestampCounts.get(previousUserTimestamp) ?? 0
-    )
-    : undefined) ?? 0
-  const heldTps =
-    turnOutput === 0 && previousTurnOutput > 0 && previousWindowMs > 0
-      ? round(previousTurnOutput / (previousWindowMs / 1000))
-      : null
+    const live = !run.settled && run.runId !== undefined
+    let paired = 0
+    let legacyJournalMs = 0
+    let runRecorded = false
+    for (const sample of runs) {
+      // A live run's own entry is the previous settle of a revived run; the
+      // cumulative pair below already covers everything it measured.
+      if (live && sample.runId === run.runId) continue
+      if (sample.windowMs !== undefined && sample.outputTokens !== undefined) {
+        addSpeedSample(sample.outputTokens, sample.windowMs)
+        paired += 1
+        if (run.runId !== undefined && sample.runId === run.runId) runRecorded = true
+      } else if (sample.windowMs !== undefined) {
+        legacyJournalMs += sample.windowMs
+      }
+    }
+    // The numerator is scoped to the run when the store knows which one it is:
+    // after a restart the transcript still holds the answers from the process
+    // that died, while `generationMs` starts again at zero. Dividing those
+    // tokens by this run's clock is the 1,449 tok/s reading a real goal
+    // produced. A transcript with no run identity (reopened, cold) keeps the
+    // whole turn as its scope, the way its restored window was measured.
+    const runOutputSample = run.runId !== undefined
+      ? runOutputSince(items, lastUserIndex, run.runId)
+      : lastTurnOutput
+    if (runWindowMs > 0 && runOutputSample > 0 && (live || !runRecorded)) {
+      // The run being watched, or one that ended without a journal entry (a
+      // stop, a failure, a crash): exactly the answers it timed itself. A run
+      // whose settle recorded its own pair is already counted above.
+      addSpeedSample(runOutputSample, runWindowMs)
+      paired += 1
+    }
+    if (paired === 0 && legacyJournalMs > 0 && !lastTurnMissingOutput && lastTurnOutput > 0 &&
+      !(run.runId !== undefined && runOutputSample > 0)) {
+      // Windows recorded before tokens were stored beside them pair with the
+      // whole turn only while no unjournaled run has an answer of its own:
+      // otherwise those tokens would be divided by another run's clock.
+      addSpeedSample(lastTurnOutput, legacyJournalMs)
+      paired += 1
+    }
+    if (paired === 0) addSpeedSample(lastTurnTimedOutput, lastTurnTimedMs)
+  } else if (runWindowMs > 0 && run.runId !== undefined) {
+    // A run whose prompt is not in the visible tail (a bounded transcript).
+    addSpeedSample(runOutputSince(items, -1, run.runId), runWindowMs)
+  }
+  // A journal can hold per-message durations whose transcript lost its own
+  // (an older Pi wrote the session without them). They are the last resort, for
+  // a conversation in which no turn produced a usable pair at all.
+  let fallbackOutput = timedOutput
+  let fallbackMs = timedOutputMs
+  for (const [timestamp, duration] of journalSpeedDurations) {
+    if (!duration) continue
+    fallbackOutput += untimedOutputByTimestamp.get(timestamp) ?? 0
+    fallbackMs += duration
+  }
+  const fallbackTps = fallbackMs > 0 ? round(fallbackOutput / (fallbackMs / 1000)) : null
+  const tps = speedMs > 0 ? round(speedOutput / (speedMs / 1000)) : fallbackTps
 
   return {
     totalTokens,
@@ -557,12 +673,10 @@ export function sessionMetrics(
     contextTokens,
     contextWindow,
     contextPercent,
-    // The answer's own window comes first: it starts at the first streamed
-    // token and ends when the block does, so it measures decoding rather than
-    // the wait in front of it. The end-to-end average is the last resort — a
-    // transcript this app never ran has no window to divide by, and Pi's own
-    // duration is then the only time on record.
-    tps: turnTps ?? heldTps ?? averageTps,
+    // The conversation's average: every timed turn's tokens over the decode
+    // windows measured for it, with Pi's end-to-end durations only where no
+    // window exists at all.
+    tps,
     ttftMs,
     subagentTokens: subagents.tokens,
     subagentCost: subagents.cost ?? null,

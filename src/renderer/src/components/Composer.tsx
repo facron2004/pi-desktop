@@ -2484,9 +2484,10 @@ export const Composer = memo(function Composer() {
                 exists while a task mode is on, and in front of that control it
                 pushed 完全访问 sideways the moment a mode was picked. The
                 permission control keeps one position; the chip grows to its
-                right. One chip for every mode: the swarm uses it too, showing
-                the live worker count, because a second bordered box with its
-                own click target read as a control of a different kind. */}
+                right. One chip for every mode. The chip names the mode, never
+                a roster count: a naked number glued to "Swarm" read as a
+                broken label, and the live worker count is the Swarm page's
+                reading. While the team works the chip only changes ink. */}
             {showModeChip ? (
               <button
                 type="button"
@@ -2506,11 +2507,7 @@ export const Composer = memo(function Composer() {
                 ) : (
                   <Wrench size={13} />
                 )}
-                <span>
-                  {agentMode === 'swarm' && swarmPulse.working > 0
-                    ? t('Swarm {count}').replace('{count}', String(swarmPulse.working))
-                    : t(modeChip.label)}
-                </span>
+                <span>{t(modeChip.label)}</span>
                 <X size={11} />
               </button>
             ) : null}

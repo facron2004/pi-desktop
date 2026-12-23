@@ -3,6 +3,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  isCumulativeTimingField,
   SESSION_TIMING_FIELDS,
   type SessionTimingBatch,
   type SessionTimingRecord,
@@ -52,7 +53,8 @@ function emptyRecord(): SessionTimingRecord {
     ttftDurationsMs: {},
     toolDurationsMs: {},
     runDurationsMs: {},
-    generationWindowMs: {}
+    generationWindowMs: {},
+    generationOutputTokens: {}
   }
 }
 
@@ -96,13 +98,27 @@ function cloneRecord(record: SessionTimingRecord): SessionTimingRecord {
   return copy
 }
 
-/** Add the ids `target` does not have yet; an existing id is never rewritten. */
+/**
+ * Add the ids `target` does not have yet.
+ *
+ * A generation sample is a cumulative reading of one run; a revived run
+ * settles again with a larger total, so those fields take the larger value
+ * instead of keeping the first one.
+ */
 function mergeMissingSamples(target: SessionTimingRecord, source: SessionTimingRecord): boolean {
   let changed = false
   for (const field of SESSION_TIMING_FIELDS) {
     const bucket = target[field]
+    const cumulative = isCumulativeTimingField(field)
     for (const [id, duration] of Object.entries(source[field])) {
-      if (!id || Object.hasOwn(bucket, id)) continue
+      if (!id) continue
+      if (Object.hasOwn(bucket, id)) {
+        if (cumulative && duration > bucket[id]) {
+          bucket[id] = duration
+          changed = true
+        }
+        continue
+      }
       bucket[id] = duration
       changed = true
     }
@@ -260,7 +276,13 @@ export class SessionTimingStore {
     if (!isValidSample(sample)) return false
     const current = this.sessions.get(sample.sessionKey)
     const entry = current ?? { record: emptyRecord(), updatedAt: 0 }
-    if (Object.hasOwn(entry.record[sample.field], sample.id)) return false
+    if (Object.hasOwn(entry.record[sample.field], sample.id)) {
+      // A per-message sample is kept as first written; a cumulative reading a
+      // revived run settled again may raise the stored value.
+      if (sample.raise !== true || sample.duration <= entry.record[sample.field][sample.id]) {
+        return false
+      }
+    }
     entry.record[sample.field][sample.id] = sample.duration
     entry.updatedAt = Date.now()
     this.sessions.set(sample.sessionKey, entry)
@@ -345,6 +367,7 @@ export class SessionTimingStore {
         toolDurationsMs: entry.record.toolDurationsMs,
         runDurationsMs: entry.record.runDurationsMs,
         generationWindowMs: entry.record.generationWindowMs,
+        generationOutputTokens: entry.record.generationOutputTokens,
         updatedAt: entry.updatedAt
       }
     }

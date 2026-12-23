@@ -149,14 +149,17 @@ test('the swarm mode chip is one borderless chip, and pressing it leaves the mod
   assert.match(composer, /swarm: \{ label: 'Swarm', leave: 'Leave Swarm Mode' \}/)
   assert.doesNotMatch(composer, /label: 'Swarm Mode'/)
 
-  // The live reading is the label and the colour: `Swarm 2` while workers run,
-  // and no dot or second control to say it. A failed worker stays the roster's
-  // reading — the chip never turns red.
+  // The live reading is the colour, and the label stays the mode's own name.
+  // The chip used to print `Swarm 2` while workers ran; a naked count glued to
+  // the mode name read as a broken label, and the roster is where that number
+  // belongs. A failed worker stays the roster's reading — the chip never turns
+  // red.
   assert.match(
     composer,
     /data-tone=\{agentMode === 'swarm' && swarmPulse\.working > 0 \? 'run' : undefined\}/
   )
-  assert.match(composer, /t\('Swarm \{count\}'\)\.replace\('\{count\}', String\(swarmPulse\.working\)\)/)
+  assert.match(composer, /<span>\{t\(modeChip\.label\)\}<\/span>/)
+  assert.doesNotMatch(composer, /Swarm \{count\}|swarmPulse\.working\)\)/, 'the mode chip prints a worker count again')
   assert.doesNotMatch(css, /\.composer__mode\[data-tone[^{]*\{[^}]*::before/, 'the swarm chip grew its state dot back')
   assert.doesNotMatch(composer, /data-tone=\{[^}]*swarmPulse\.failed/, 'the swarm chip still picks the danger tone')
   assert.doesNotMatch(css, /\.composer__mode[^{]*\{[^}]*status-danger/, 'the mode chip carries the danger ink')

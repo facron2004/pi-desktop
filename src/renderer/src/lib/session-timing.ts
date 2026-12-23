@@ -1,4 +1,5 @@
 import {
+  isCumulativeTimingField,
   SESSION_TIMING_FIELDS,
   SESSION_TIMING_STORAGE_PREFIX,
   type SessionTimingBatch,
@@ -39,8 +40,54 @@ interface MemoryTimingEntry {
  */
 const MEMORY_LIMIT = 40
 const memoryByStorage = new WeakMap<Storage, Map<string, MemoryTimingEntry>>()
-const userTimingIndexes = new WeakMap<Record<string, number>, Map<string, number | null>>()
-const roundTimingIndexes = new WeakMap<Record<string, number>, Map<string, number | null>>()
+
+/**
+ * One prompt's samples, summed across the runs that answered it.
+ *
+ * A Goal Mode turn spans several runs, and each settle records its own window
+ * under the prompt (`user:<ordinal>:<timestamp>:<runId>`), so a lookup has to
+ * add them rather than return the first. The timestamp map answers the one
+ * case an ordinal cannot: a bounded transcript read from the middle of a long
+ * session renumbers the prompts it can see.
+ */
+interface TurnTimingIndex {
+  /** Summed duration per `<ordinal>:<timestamp>` turn. */
+  byTurn: Map<string, number>
+  /** Summed duration per timestamp when one turn owns it; null when several do. */
+  byTimestamp: Map<string, number | null>
+}
+const userTimingIndexes = new WeakMap<Record<string, number>, TurnTimingIndex>()
+const roundTimingIndexes = new WeakMap<Record<string, number>, TurnTimingIndex>()
+
+/** One run's generation reading: its decode window and the tokens it produced. */
+export interface GenerationRunSample {
+  /** The run-keyed id's suffix; '' for an entry written before run ids existed. */
+  runId: string
+  windowMs?: number
+  outputTokens?: number
+}
+
+interface GenerationBucket {
+  windowMs?: number
+  outputTokens?: number
+}
+
+interface GenerationIndex {
+  outputs: Record<string, number>
+  /** `<ordinal>:<timestamp>` → run suffix → its sample. */
+  byTurn: Map<string, Map<string, GenerationBucket>>
+  /** A timestamp owned by one turn, or null when several turns share it. */
+  turnByTimestamp: Map<string, string | null>
+}
+
+/**
+ * The generation journal read as per-run pairs.
+ *
+ * Keyed by the window map, because that is the record the usage bar holds;
+ * a new output map (or a mutated window map) is a new index. Recording a
+ * sample resets both through `resetTimingIndexes`.
+ */
+const generationIndexes = new WeakMap<Record<string, number>, GenerationIndex>()
 const fieldRevisions = new WeakMap<Record<string, number>, number>()
 const idleCompactions = new WeakMap<Storage, Map<string, number>>()
 
@@ -91,16 +138,31 @@ function resetTimingIndexes(record: SessionTimingRecord): void {
   roundTimingIndexes.delete(record.runDurationsMs)
   userTimingIndexes.delete(record.generationWindowMs)
   roundTimingIndexes.delete(record.generationWindowMs)
+  generationIndexes.delete(record.generationWindowMs)
 }
 
-/** Add the samples `target` does not have; an existing id is never rewritten. */
+/**
+ * Add the samples `target` does not have.
+ *
+ * A per-message duration is written once; a generation sample is a cumulative
+ * reading of one run, and a revived run settles again with a larger total, so
+ * those two fields take the larger value instead of keeping the first one.
+ */
 function mergeMissingSamples(target: SessionTimingRecord, source: SessionTimingRecord): boolean {
   let changed = false
   for (const field of TIMING_FIELDS) {
     const bucket = target[field]
+    const cumulative = isCumulativeTimingField(field)
     for (const [id, duration] of Object.entries(source[field])) {
-      if (!id || Object.hasOwn(bucket, id)) continue
+      if (!id) continue
       if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) continue
+      if (Object.hasOwn(bucket, id)) {
+        if (cumulative && duration > bucket[id]) {
+          bucket[id] = duration
+          changed = true
+        }
+        continue
+      }
       bucket[id] = duration
       changed = true
     }
@@ -555,7 +617,10 @@ function recordOf(value: unknown): SessionTimingRecord {
     ttftDurationsMs: version >= 10 ? durationsOf(raw.ttftDurationsMs) : {},
     toolDurationsMs: version >= 4 ? durationsOf(raw.toolDurationsMs) : {},
     runDurationsMs: version >= 4 ? durationsOf(raw.runDurationsMs) : {},
-    generationWindowMs: version >= 4 ? durationsOf(raw.generationWindowMs) : {}
+    generationWindowMs: version >= 4 ? durationsOf(raw.generationWindowMs) : {},
+    // An additive field: records written before it existed simply have none,
+    // and nothing they do carry is invalidated by its absence.
+    generationOutputTokens: durationsOf(raw.generationOutputTokens)
   }
 }
 
@@ -717,7 +782,8 @@ function cloneTimingRecord(record: SessionTimingRecord): SessionTimingRecord {
     ttftDurationsMs: { ...record.ttftDurationsMs },
     toolDurationsMs: { ...record.toolDurationsMs },
     runDurationsMs: { ...record.runDurationsMs },
-    generationWindowMs: { ...record.generationWindowMs }
+    generationWindowMs: { ...record.generationWindowMs },
+    generationOutputTokens: { ...record.generationOutputTokens }
   }
 }
 
@@ -759,6 +825,9 @@ function recordDuration(
   if (field === 'runDurationsMs' || field === 'generationWindowMs') {
     userTimingIndexes.delete(record[field])
     roundTimingIndexes.delete(record[field])
+  }
+  if (field === 'generationWindowMs' || field === 'generationOutputTokens') {
+    generationIndexes.delete(record.generationWindowMs)
   }
   try {
     const key = storageKey(sessionKey)
@@ -850,18 +919,94 @@ export function recordRoundDuration(
   )
 }
 
+/**
+ * Record one run's generation reading: the decode window, and the output
+ * tokens it produced.
+ *
+ * Both live under the same id: the prompt's turn (`user:<ordinal>:<timestamp>`)
+ * with the run appended (`:<runId>`). A Goal Mode turn runs several times, and
+ * `recordDuration` never overwrites an id: writing only the prompt's key kept
+ * the first round's window and silently dropped the rest. The token count is
+ * stored beside the window because a turn can also hold answers from a run
+ * that never settled (a stop, a failure, a crash); without it the whole turn's
+ * tokens had to be divided by the windows of the runs that did settle, which
+ * is the 1,449 tok/s reading a resumed goal produced. A turn is only ever
+ * paired run by run, so an unmeasured run contributes nothing.
+ */
 export function recordGenerationWindow(
   sessionKey: string | undefined,
   userTimestamp: number | undefined,
   durationMs: number,
-  userOrdinal?: number
+  outputTokens: number,
+  userOrdinal?: number,
+  runId?: string
 ): void {
-  recordDuration(
-    sessionKey,
-    'generationWindowMs',
-    indexedTimingKey('user:', userTimestamp, userOrdinal, ''),
-    durationMs
-  )
+  const base = indexedTimingKey('user:', userTimestamp, userOrdinal, '')
+  if (!base) return
+  const id = runId && typeof userOrdinal === 'number' ? `${base}:${runId}` : base
+  if (raiseGenerationSample(sessionKey, id, durationMs, outputTokens)) return
+  recordDuration(sessionKey, 'generationWindowMs', id, durationMs)
+  recordDuration(sessionKey, 'generationOutputTokens', id, outputTokens)
+}
+
+/**
+ * Raise an existing run's reading to a later, larger one.
+ *
+ * A run that settles, receives a late event and settles again (the revived run
+ * in `lib/run-revival.ts`) reports its generation cumulative — the second
+ * settle's `generationMs` already contains the first one, and so does its
+ * output. Write-once would keep the shorter reading and the reopened turn
+ * would divide the late answer's tokens by a clock that stopped before it. The
+ * snapshot is rewritten because the journal only ever appends; its old sample
+ * for this id is folded in and removed, and `readStoredRecord` lets the
+ * snapshot's value win.
+ */
+function raiseGenerationSample(
+  sessionKey: string | undefined,
+  id: string,
+  durationMs: number,
+  outputTokens: number
+): boolean {
+  if (!sessionKey) return false
+  if (!Number.isFinite(durationMs) || durationMs < 0) return false
+  if (!Number.isFinite(outputTokens) || outputTokens < 0) return false
+  const store = storage()
+  if (!store) return false
+  const entry = readTimingEntry(store, sessionKey)
+  const record = entry.record
+  const existingWindow = record.generationWindowMs[id]
+  const existingOutput = record.generationOutputTokens[id]
+  if (existingWindow === undefined && existingOutput === undefined) return false
+  const windowMs = Math.max(existingWindow ?? 0, durationMs)
+  const output = Math.max(existingOutput ?? 0, outputTokens)
+  if (windowMs === existingWindow && output === existingOutput) return true
+  record.generationWindowMs[id] = windowMs
+  record.generationOutputTokens[id] = output
+  bumpFieldRevision(record.generationWindowMs)
+  bumpFieldRevision(record.generationOutputTokens)
+  userTimingIndexes.delete(record.generationWindowMs)
+  roundTimingIndexes.delete(record.generationWindowMs)
+  generationIndexes.delete(record.generationWindowMs)
+  // The shared store keeps the first sample of an id; a raised one needs to
+  // say so, or another launch mode divides the late answer by the old clock.
+  queueTimingMirror((batch) => {
+    batch.samples.push(
+      { sessionKey, field: 'generationWindowMs', id, duration: windowMs, raise: true },
+      { sessionKey, field: 'generationOutputTokens', id, duration: output, raise: true }
+    )
+  })
+  try {
+    const key = storageKey(sessionKey)
+    cancelIdleCompaction(store, key)
+    writeRecord(store, key, record)
+    removeSampleRecords(store, key)
+    entry.version = MODEL_TIMING_VERSION
+    entry.journalCount = 0
+  } catch {
+    // The in-memory record is already correct; a full storage must not fail a
+    // settle. The old snapshot simply keeps the shorter reading.
+  }
+  return true
 }
 
 function indexedTimingKey(
@@ -875,6 +1020,90 @@ function indexedTimingKey(
     return `${prefix}${ordinal}:${timestamp}`
   }
   return `${fallbackPrefix}${timestamp}`
+}
+
+/**
+ * The generation samples of one turn, one per run.
+ *
+ * A pair exists only where both the window and the run's output tokens were
+ * recorded under the same id, so a turn that spans a stopped or crashed run
+ * can never divide that run's tokens by another run's clock. Window entries
+ * without a token count are the records written before tokens were stored
+ * beside them; the caller sums those separately.
+ *
+ * A bounded-tail transcript renumbers the prompts, so a turn is found by its
+ * timestamp when that timestamp occurs once in the loaded transcript. A
+ * timestamp several turns share stays unresolved unless the ordinal matches.
+ */
+export function userGenerationRuns(
+  windows: Record<string, number>,
+  outputs: Record<string, number>,
+  userTimestamp: number | undefined,
+  userOrdinal: number | undefined,
+  timestampOccurrences: number
+): GenerationRunSample[] {
+  if (userTimestamp === undefined) return []
+  const index = generationIndex(windows, outputs)
+  const hasOrdinal = typeof userOrdinal === 'number' && Number.isInteger(userOrdinal) && userOrdinal >= 0
+  const exact = hasOrdinal ? `${userOrdinal}:${userTimestamp}` : undefined
+  let turn = exact !== undefined && index.byTurn.has(exact) ? exact : undefined
+  if (turn === undefined) {
+    if (timestampOccurrences !== 1) return []
+    const owner = index.turnByTimestamp.get(String(userTimestamp))
+    if (owner === null) return []
+    if (owner === undefined) {
+      // A record written before ordinals existed is keyed by the timestamp alone.
+      const legacy = windows[String(userTimestamp)]
+      return legacy === undefined ? [] : [{ runId: '', windowMs: legacy }]
+    }
+    turn = owner
+  }
+  const runs = index.byTurn.get(turn)
+  if (!runs) return []
+  return [...runs.entries()].map(([runId, bucket]) => ({
+    runId,
+    ...(bucket.windowMs !== undefined ? { windowMs: bucket.windowMs } : {}),
+    ...(bucket.outputTokens !== undefined ? { outputTokens: bucket.outputTokens } : {})
+  }))
+}
+
+/**
+ * Windows and output tokens indexed per turn and run.
+ *
+ * Keyed by the window map (the record the usage bar holds); a different output
+ * map is a new index. Recording a generation sample resets it.
+ */
+function generationIndex(
+  windows: Record<string, number>,
+  outputs: Record<string, number>
+): GenerationIndex {
+  const cached = generationIndexes.get(windows)
+  if (cached && cached.outputs === outputs) return cached
+  const byTurn = new Map<string, Map<string, GenerationBucket>>()
+  const turnByTimestamp = new Map<string, string | null>()
+  const add = (key: string, field: 'windowMs' | 'outputTokens', value: number): void => {
+    const match = /^user:(\d+):(\d+)(?::(.*))?$/.exec(key)
+    if (!match) return
+    const turn = `${match[1]}:${match[2]}`
+    const runId = match[3] ?? ''
+    let runs = byTurn.get(turn)
+    if (!runs) {
+      runs = new Map()
+      byTurn.set(turn, runs)
+    }
+    const bucket = runs.get(runId) ?? {}
+    bucket[field] = value
+    runs.set(runId, bucket)
+    const timestamp = match[2]
+    const owner = turnByTimestamp.get(timestamp)
+    if (owner === undefined) turnByTimestamp.set(timestamp, turn)
+    else if (owner !== turn) turnByTimestamp.set(timestamp, null)
+  }
+  for (const [key, value] of Object.entries(windows)) add(key, 'windowMs', value)
+  for (const [key, value] of Object.entries(outputs)) add(key, 'outputTokens', value)
+  const index: GenerationIndex = { outputs, byTurn, turnByTimestamp }
+  generationIndexes.set(windows, index)
+  return index
 }
 
 /** Prefer collision-safe samples and fall back to records written by older versions. */
@@ -914,7 +1143,7 @@ export function roundTimingDuration(
 }
 
 function indexedTimingDuration(
-  indexes: WeakMap<Record<string, number>, Map<string, number | null>>,
+  indexes: WeakMap<Record<string, number>, TurnTimingIndex>,
   prefix: string,
   fallbackPrefix: string,
   durations: Record<string, number>,
@@ -923,16 +1152,22 @@ function indexedTimingDuration(
   timestampOccurrences: number
 ): number | undefined {
   if (timestamp === undefined) return undefined
-  const key = indexedTimingKey(prefix, timestamp, ordinal, fallbackPrefix)
-  if (!key) return undefined
-  const exact = durations[key]
-  if (exact !== undefined) return exact
+  const hasOrdinal = typeof ordinal === 'number' && Number.isInteger(ordinal) && ordinal >= 0
+  const index = turnTimingIndex(indexes, prefix, durations)
+  if (hasOrdinal) {
+    const exact = index.byTurn.get(`${ordinal}:${timestamp}`)
+    if (exact !== undefined) return exact
+  } else {
+    const legacy = durations[`${fallbackPrefix}${timestamp}`]
+    if (legacy !== undefined) return legacy
+  }
   if (timestampOccurrences !== 1) return undefined
 
-  const timestampKey = String(timestamp)
-  const indexed = prefixTimingIndex(indexes, prefix, durations).get(timestampKey)
+  const indexed = index.byTimestamp.get(String(timestamp))
   if (indexed === null) return undefined
-  return indexed ?? durations[`${fallbackPrefix}${timestampKey}`]
+  if (indexed !== undefined) return indexed
+  // A record written before ordinals existed is keyed by the timestamp alone.
+  return durations[`${fallbackPrefix}${timestamp}`]
 }
 
 /**
@@ -940,24 +1175,36 @@ function indexedTimingDuration(
  * ordinals can change after reopening. Recover a single matching sample
  * by timestamp only when that timestamp occurs once in the loaded transcript.
  * Colliding timestamps remain unresolved unless their ordinal matches exactly.
+ *
+ * Keys are `<prefix><ordinal>:<timestamp>` with an optional `:<runId>` suffix;
+ * every entry of one turn is added, because a turn can span several runs.
  */
-function prefixTimingIndex(
-  indexes: WeakMap<Record<string, number>, Map<string, number | null>>,
+function turnTimingIndex(
+  indexes: WeakMap<Record<string, number>, TurnTimingIndex>,
   prefix: string,
   durations: Record<string, number>
-): Map<string, number | null> {
+): TurnTimingIndex {
   const cached = indexes.get(durations)
   if (cached) return cached
 
-  const index = new Map<string, number | null>()
+  const byTurn = new Map<string, number>()
+  const turnByTimestamp = new Map<string, string | null>()
   for (const [key, duration] of Object.entries(durations)) {
     if (!key.startsWith(prefix)) continue
-    const separator = key.lastIndexOf(':')
-    if (separator <= prefix.length || !/^\d+$/.test(key.slice(prefix.length, separator))) continue
-    const timestamp = key.slice(separator + 1)
-    if (index.has(timestamp)) index.set(timestamp, null)
-    else index.set(timestamp, duration)
+    const match = /^(\d+):(\d+)(?::.*)?$/.exec(key.slice(prefix.length))
+    if (!match) continue
+    const turn = `${match[1]}:${match[2]}`
+    byTurn.set(turn, (byTurn.get(turn) ?? 0) + duration)
+    const timestamp = match[2]
+    const owner = turnByTimestamp.get(timestamp)
+    if (owner === undefined) turnByTimestamp.set(timestamp, turn)
+    else if (owner !== turn) turnByTimestamp.set(timestamp, null)
   }
+  const byTimestamp = new Map<string, number | null>()
+  for (const [timestamp, owner] of turnByTimestamp) {
+    byTimestamp.set(timestamp, owner === null ? null : (byTurn.get(owner) ?? null))
+  }
+  const index: TurnTimingIndex = { byTurn, byTimestamp }
   indexes.set(durations, index)
   return index
 }
@@ -996,7 +1243,8 @@ function hasTimingSamples(record: SessionTimingRecord | undefined): boolean {
       Object.keys(record.ttftDurationsMs).length ||
       Object.keys(record.toolDurationsMs).length ||
       Object.keys(record.runDurationsMs).length ||
-      Object.keys(record.generationWindowMs).length
+      Object.keys(record.generationWindowMs).length ||
+      Object.keys(record.generationOutputTokens).length
   )
 }
 
@@ -1048,7 +1296,8 @@ function migrateLocalSessionTiming(store: Storage, from: string, to: string): vo
       ttftDurationsMs: { ...source.ttftDurationsMs, ...target.ttftDurationsMs },
       toolDurationsMs: { ...source.toolDurationsMs, ...target.toolDurationsMs },
       runDurationsMs: { ...source.runDurationsMs, ...target.runDurationsMs },
-      generationWindowMs: { ...source.generationWindowMs, ...target.generationWindowMs }
+      generationWindowMs: { ...source.generationWindowMs, ...target.generationWindowMs },
+      generationOutputTokens: { ...source.generationOutputTokens, ...target.generationOutputTokens }
     }
     if (hasTimingSamples(merged)) {
       writeRecord(store, targetKey, merged)

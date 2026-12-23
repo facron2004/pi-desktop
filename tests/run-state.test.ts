@@ -711,7 +711,11 @@ test('a prompt event before agent_start keeps its identity and elapsed metrics',
 
   const timing = readSessionTiming(sessionKey)
   assert.equal(timing.runDurationsMs['user:0:900'], 800)
-  assert.equal(timing.generationWindowMs['user:0:900'], 550)
+  // The window is keyed by the turn *and* the run that measured it, so a goal
+  // keeps one entry per round instead of only the first one.
+  const windows = Object.entries(timing.generationWindowMs)
+    .filter(([key]) => key.startsWith('user:0:900:'))
+  assert.deepEqual(windows.map(([, ms]) => ms), [550])
   assert.equal(timing.modelDurationsMs[turnId!], 800)
 })
 
@@ -1306,8 +1310,11 @@ test('P04e — a steer keeps accumulating its round, and the settle records it o
     const timings = readSessionTiming(sessionKey)
     // The round's own prompt is the anchor `Thread` and `sessionMetrics` look up
     // when the conversation is reopened; a key on the interjection is never read.
-    assert.equal(timings.generationWindowMs['user:0:1000'], 600)
-    assert.equal(timings.generationWindowMs['user:1:2000'], undefined)
+    // The run is part of the key, so a second round on the prompt adds its own.
+    const windows = Object.keys(timings.generationWindowMs)
+    assert.equal(windows.filter((key) => key.startsWith('user:0:1000:')).length, 1)
+    assert.equal(timings.generationWindowMs[windows.find((key) => key.startsWith('user:0:1000:'))!], 600)
+    assert.equal(windows.some((key) => key.startsWith('user:1:2000')), false)
   } finally {
     if (sessionKey) forgetSessionTiming(sessionKey)
     Date.now = originalNow
@@ -1378,6 +1385,43 @@ test('TPS pairs completed message usage with its generation time across streamed
     forgetSessionTiming(useAppStore.getState().activeSessionFile ?? useAppStore.getState().draftId)
     if (descriptor) Object.defineProperty(globalThis, 'performance', descriptor)
     if (frameDescriptor) Object.defineProperty(globalThis, 'requestAnimationFrame', frameDescriptor)
+    useAppStore.setState(previous)
+  }
+})
+
+test('a settle records the run\'s output tokens beside its generation window', async () => {
+  const previous = useAppStore.getState()
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance')
+  let monotonic = 1_000
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => monotonic } })
+  let sessionKey: string | undefined
+  const usage = (output: number) => ({
+    input: 10, output, cacheRead: 0, cacheWrite: 0, totalTokens: 10 + output
+  })
+  try {
+    await useAppStore.getState().newChat()
+    startRun()
+    sessionKey = useAppStore.getState().activeSessionFile ?? useAppStore.getState().draftId
+    emit({ type: 'message_start', message: { role: 'user', content: 'Prompt', timestamp: 1_000 } })
+    emit({ type: 'agent_start' })
+    emit({ type: 'turn_start' })
+    emit({ type: 'message_start', message: { role: 'assistant', content: [] } })
+    monotonic = 1_100
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'answer' } })
+    monotonic = 1_600
+    emit({ type: 'message_end', message: { role: 'assistant', content: 'answer', usage: usage(120) } })
+    emit({ type: 'agent_settled', aborted: false })
+    const timing = readSessionTiming(sessionKey)
+    const key = Object.keys(timing.generationWindowMs).find((id) => id.startsWith('user:0:1000:'))
+    assert.ok(key, 'the window is keyed by its run')
+    assert.equal(timing.generationWindowMs[key], 500)
+    // The tokens live beside the window that timed them: a turn can also hold
+    // answers from a run that never settled, and those must not be divided by
+    // another run's clock.
+    assert.equal(timing.generationOutputTokens[key], 120)
+  } finally {
+    if (sessionKey) forgetSessionTiming(sessionKey)
+    if (descriptor) Object.defineProperty(globalThis, 'performance', descriptor)
     useAppStore.setState(previous)
   }
 })
@@ -2110,7 +2154,11 @@ test('Goal Mode entry_appended records separate per-round timings, resets roundT
     assert.equal(timing.runDurationsMs['user:0:1000'], 1_400)
     assert.equal(timing.runDurationsMs['round:0:2000'], 1_700)
     assert.equal(timing.runDurationsMs['round:1:3000'], 1_900)
-    assert.equal(typeof timing.generationWindowMs['user:0:1000'], 'number')
+    // Every goal round records its own window under the prompt, so the
+    // reopened turn's average covers all of them rather than only round one.
+    const windows = Object.values(timing.generationWindowMs)
+    assert.ok(windows.length >= 1)
+    assert.ok(windows.every((ms) => typeof ms === 'number'))
   } finally {
     if (sessionKey) forgetSessionTiming(sessionKey)
     Date.now = originalNow

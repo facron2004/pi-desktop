@@ -157,6 +157,29 @@ test('the usage cards stay compact', () => {
  * and painted the open state in the accent, which made the trigger read as
  * intent instead of as a control.
  */
+/**
+ * The total includes the children, and the card says so.
+ *
+ * A subagent — and a Swarm worker — is its own Pi process, so its tokens never
+ * reach Pi's own session statistics. The reader is still asking what this
+ * conversation cost, so the figure is folded into the totals, and the card
+ * names the delegated share instead of leaving the difference unexplained. A
+ * conversation that delegated nothing must not grow the row.
+ */
+test('the usage card folds delegated tokens into the total and names their share', () => {
+  const panel = read('src/renderer/src/components/UsagePanel.tsx')
+  assert.match(
+    panel,
+    /metrics\.subagentTaskCount > 0 && metrics\.subagentTokens > 0 \?/,
+    'the delegated-share row is printed even when there is no delegated spend'
+  )
+  assert.match(panel, /t\('Subagents and swarm workers'\)/)
+  assert.match(panel, /formatExactTokens\(metrics\.subagentTokens\)/)
+  assert.match(panel, /t\('Includes subagents and swarm workers'\)/)
+  const metrics = read('src/renderer/src/lib/session-metrics.ts')
+  assert.match(metrics, /const totalTokens = parentTotal \+ subagents\.tokens/, 'child tokens left the conversation total')
+})
+
 test('the context ring wears its grey bubble while hovered and open', () => {
   const css = read('src/renderer/src/styles/global.css')
   const bubble = /button\.context-ring:hover,\s*\nbutton\.context-ring\[data-active='true'\] \{([^}]*)\}/.exec(css)?.[1] ?? ''

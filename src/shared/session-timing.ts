@@ -19,6 +19,16 @@ export interface SessionTimingRecord {
   runDurationsMs: Record<string, number>
   /** Generation windows use the same stable timestamp fallback for restored TPS. */
   generationWindowMs: Record<string, number>
+  /**
+   * Output tokens a run produced beside its generation window.
+   *
+   * Stored under the same id as `generationWindowMs`, so a turn that spans
+   * several runs can pair each run's tokens with the window measured for them.
+   * A run that never settled (stopped, failed, crashed) has neither entry and
+   * contributes nothing; dividing a whole turn's tokens by the windows of the
+   * runs that did settle is how a resumed goal reads several times its speed.
+   */
+  generationOutputTokens: Record<string, number>
 }
 
 export const SESSION_TIMING_FIELDS = [
@@ -26,17 +36,42 @@ export const SESSION_TIMING_FIELDS = [
   'ttftDurationsMs',
   'toolDurationsMs',
   'runDurationsMs',
-  'generationWindowMs'
+  'generationWindowMs',
+  'generationOutputTokens'
 ] as const satisfies readonly (keyof SessionTimingRecord)[]
 
 export type SessionTimingField = (typeof SESSION_TIMING_FIELDS)[number]
+
+/**
+ * Fields whose sample is a cumulative reading of one run.
+ *
+ * A revived run settles again with a larger total for the same id, so these
+ * merge by taking the larger value instead of keeping the first one.
+ */
+export const SESSION_TIMING_CUMULATIVE_FIELDS = [
+  'generationWindowMs',
+  'generationOutputTokens'
+] as const
+
+export function isCumulativeTimingField(field: SessionTimingField): boolean {
+  return (SESSION_TIMING_CUMULATIVE_FIELDS as readonly string[]).includes(field)
+}
 
 /** One sample as the renderer records and the shared store merges it. */
 export interface SessionTimingSample {
   sessionKey: string
   field: SessionTimingField
   id: string
+  /** Milliseconds, except `generationOutputTokens`, where it is a token count. */
   duration: number
+  /**
+   * A cumulative reading that grew.
+   *
+   * The shared store keeps the first sample of an id, which is right for a
+   * per-message duration and wrong for a revived run's cumulative window: this
+   * asks the store to raise the stored value when the new one is larger.
+   */
+  raise?: boolean
 }
 
 /**
