@@ -129,6 +129,21 @@ test('Finding 4: SwarmPanel attaches ResizeObserver after spawn, stops WorkerDet
   assert.match(swarm, /t\(stoppingThis \? 'Stopping…' : 'Stop'\)/, 'a worker stop must name the stop in flight')
   assert.match(swarm, /stoppingName === '\*' \? 'Stopping…' : 'Stop all'/, 'Stop all must stay itself while one worker stops')
   assert.match(css, /\.swarm__filter\[aria-pressed='true'\] > span\s*\{\s*color:\s*var\(--text-secondary\);/, 'Active filter count must use --text-secondary for dark WCAG contrast')
+
+  // The console: one shared lamp, lanes that carry their hand-overs, a split
+  // board when the panel is maximized, and Escape owned only by what is open.
+  assert.match(swarm, /import \{ StatusSignal \} from '\.\/StatusSignal'/, 'a lane must wear the shared status signal')
+  assert.doesNotMatch(swarm, /Loader2|swarm__mark/, 'the Swarm page must not keep its own spinner or breathing dot')
+  assert.match(swarm, /className="swarm__lane-blocks"/, 'each lane must list the hand-overs it was given')
+  assert.match(swarm, /className="swarm__reader"[\s\S]{0,500}?onKeyDown=\{leaveReader\}/, 'the assignment reader must own Escape inside itself')
+  assert.match(css, /repeat\(auto-fill, minmax\(132px, 1fr\)\)/, 'dispatch blocks must wrap inside the lane')
+  assert.match(css, /@container \(min-width: 880px\)/, 'the maximized panel must split the board and the inspector')
+  assert.match(
+    css,
+    /@container \(min-width: 880px\)[\s\S]*?\.swarm__identity\s*\{[^}]*flex-direction:\s*column/,
+    'the status column must stack the role under the name'
+  )
+  assert.match(css, /\.swarm__progress > span\[data-tone='completed'\]/, 'the composition bar must paint the completed share')
 })
 
 test('Finding 5: SubagentConversation renders errors after turns, ticks timer, offers Stop, and the subagent stage survives draft rekey', () => {

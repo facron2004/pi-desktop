@@ -5009,9 +5009,11 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   passed.push('a side-chat draft comes back with its panel')
   await store.getState().updateSettings({ model: 'fixture/sidebar-test', provider: 'fixture' })
   store.setState({ models: [], catalogModels: [] })
-  // The Swarm page: one situation line, a two-line roster, a filter, and the
-  // selected worker's turn, which opens the child conversation. Injected
-  // through the store because the fake provider does not run a real team.
+  // The Swarm page: the team header (live pill, situation, readings, filters,
+  // a failed-worker alert), one lane per worker with its hand-over blocks, the
+  // selected worker's dossier, and a dispatch that opens the child
+  // conversation. Injected through the store because the fake provider does
+  // not run a real team.
   const swarmNow = Date.now()
   const swarmItem = {
     id: 'swarm-assign-1', kind: 'tool', toolCallId: 'swarm-assign-1', toolName: 'swarm_task',
@@ -5038,6 +5040,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     return names.length === 3 ? names : null
   }, 'The Swarm worker list did not render')
   check(workerNames.includes('know-safety') && workerNames.includes('math-reason'), 'The worker list lost a worker')
+  check(document.querySelector('.swarm__live')?.textContent?.includes('Live'), 'The team header did not read Live')
+  const readingLabels = [...document.querySelectorAll('.swarm__reading dt')].map((node) => node.textContent?.trim())
+  check(readingLabels.includes('Done') && readingLabels.includes('Tokens') && readingLabels.includes('Elapsed'),
+    'The team readings lost a reading')
+  check(document.querySelectorAll('.swarm__worker-facts').length === 3, 'A lane has no facts column')
+  const alert = await until(() => document.querySelector('.swarm__alert'), 'The failed worker has no alert')
+  check((alert.textContent ?? '').includes('know-safety'), 'The alert does not name the failed worker')
+  const laneBlock = await until(() => document.querySelector('.swarm__task'), 'A lane did not list its hand-over')
+  check((laneBlock.getAttribute('aria-label') ?? '').includes('expand the math direction'), 'The hand-over block lost its task')
   const failedFilter = [...document.querySelectorAll('.swarm__filter')].find((node) => node.textContent?.startsWith('Failed'))
   failedFilter?.click()
   await until(() => document.querySelectorAll('.swarm__worker').length === 1, 'The worker filter did not narrow the list')

@@ -75,11 +75,24 @@ export interface SwarmAssignmentCounts {
   failed: number
 }
 
-export function countAssignments(assignments: readonly SwarmAssignment[]): SwarmAssignmentCounts {
+/**
+ * What the header says the hand-overs are doing.
+ *
+ * `dispatched` is a `wait: false` hand-over that a worker took: it is in
+ * flight, not waiting in a queue, so it counts as active while the team is
+ * live. A closed session is a snapshot, so nothing is active there — a
+ * replayed `running` or `dispatched` record says what was true then, not that
+ * work is happening now.
+ */
+export function countAssignments(
+  assignments: readonly SwarmAssignment[],
+  live = true
+): SwarmAssignmentCounts {
   const counts: SwarmAssignmentCounts = { total: assignments.length, active: 0, queued: 0, completed: 0, failed: 0 }
   for (const assignment of assignments) {
-    if (assignment.status === 'running') counts.active += 1
-    else if (assignment.status === 'queued' || assignment.status === 'dispatched') counts.queued += 1
+    if (assignment.status === 'running' || assignment.status === 'dispatched') {
+      if (live) counts.active += 1
+    } else if (assignment.status === 'queued') counts.queued += 1
     else if (assignment.status === 'failed' || assignment.status === 'timed_out') counts.failed += 1
     else if (assignment.status === 'completed') counts.completed += 1
   }
@@ -106,11 +119,16 @@ export type SwarmAssignmentFilter = 'all' | 'active' | 'done' | 'failed'
 
 export function filterAssignments(
   assignments: readonly SwarmAssignment[],
-  filter: SwarmAssignmentFilter
+  filter: SwarmAssignmentFilter,
+  live = true
 ): SwarmAssignment[] {
   if (filter === 'all') return [...assignments]
   return assignments.filter((assignment) => {
-    if (filter === 'active') return assignment.status === 'running' || assignment.status === 'queued' || assignment.status === 'dispatched'
+    if (filter === 'active') {
+      if (assignment.status === 'queued') return true
+      if (!live) return false
+      return assignment.status === 'running' || assignment.status === 'dispatched'
+    }
     if (filter === 'failed') return assignment.status === 'failed' || assignment.status === 'timed_out'
     return assignment.status === 'completed'
   })
@@ -181,6 +199,159 @@ export function swarmStartedAt(workers: readonly SwarmWorkerState[]): number | u
   return earliest
 }
 
+/**
+ * How long the team has been at it.
+ *
+ * A worker snapshot rewrites `startedAt` on every turn, so the anchor is the
+ * earliest start any hand-over recorded — that record lives in the tool result
+ * and does not move when a follow-up starts. The end is now while anyone is
+ * working, otherwise the last finish on record. A team with no clock at all
+ * answers `undefined` rather than a zero that reads as a measurement.
+ */
+export function swarmElapsedMs(
+  workers: readonly SwarmWorkerState[],
+  now: number,
+  live: boolean,
+  assignments: readonly SwarmAssignment[] = []
+): number | undefined {
+  let start: number | undefined
+  const noteStart = (value: number | undefined): void => {
+    if (value === undefined) return
+    if (start === undefined || value < start) start = value
+  }
+  for (const worker of workers) noteStart(worker.startedAt)
+  for (const assignment of assignments) noteStart(assignment.result.startedAt)
+  if (start === undefined) return undefined
+  if (live && workers.some((worker) => isSwarmWorking(worker))) return Math.max(0, now - start)
+  let end: number | undefined
+  const noteEnd = (value: number | undefined): void => {
+    if (value === undefined) return
+    if (end === undefined || value > end) end = value
+  }
+  for (const worker of workers) noteEnd(worker.finishedAt)
+  for (const assignment of assignments) noteEnd(assignment.result.finishedAt)
+  return end === undefined ? undefined : Math.max(0, end - start)
+}
+
+/**
+ * Workers that a `swarm_disband` retired.
+ *
+ * A disband result replaces the roster with an empty one, so the final
+ * cumulative reading of the workers it removed travels in `details.retired`.
+ * Every disband reading is accumulated — a second disband must not erase the
+ * first team's spend. One lane per name, newest snapshot winning: a worker
+ * re-spawned under the same name keeps the latest final reading, and the
+ * earlier instance's spend stays in the conversation's usage total.
+ */
+export function swarmRetired(items: readonly ThreadItem[]): SwarmWorkerState[] {
+  const byWorker = new Map<string, { worker: SwarmWorkerState; at: number }>()
+  for (const item of items) {
+    if (item.kind !== 'tool' || !item.toolName.startsWith('swarm_')) continue
+    const details = record(item.details)
+    if (!Array.isArray(details.retired)) continue
+    const at = item.finishedAt ?? item.timestamp ?? 0
+    for (const entry of details.retired) {
+      const worker = normalizeWorker(entry)
+      if (!worker) continue
+      // One lane per name: a re-spawned worker's latest final reading is the
+      // one the board should carry, and the earlier instance's spend stays in
+      // the conversation's usage total.
+      const key = worker.name.trim().toLowerCase()
+      const prior = byWorker.get(key)
+      if (prior && prior.at > at) continue
+      byWorker.set(key, { worker: { ...worker, status: 'stopped', retired: true }, at })
+    }
+  }
+  return [...byWorker.values()].map((entry) => entry.worker)
+}
+
+/** One worker's lane on the dispatch board. */
+export interface SwarmLane {
+  key: string
+  worker: SwarmWorkerState
+  retired: boolean
+  /** Oldest → newest, the order the work happened. */
+  assignments: SwarmAssignment[]
+}
+
+/**
+ * The board's lanes: one stable slot per worker, in roster order, with the
+ * retired snapshots appended behind the live team and a lane synthesized for a
+ * worker that only exists in the hand-over history. Lanes never re-sort as
+ * statuses change — a lane moving under the reader's pointer is exactly what
+ * the board exists to prevent.
+ */
+export function swarmLanes(
+  workers: readonly SwarmWorkerState[],
+  assignments: readonly SwarmAssignment[],
+  retired: readonly SwarmWorkerState[] = []
+): SwarmLane[] {
+  const lanes: SwarmLane[] = []
+  const byName = new Map<string, SwarmLane>()
+  const uids = new Set<string>()
+  const add = (worker: SwarmWorkerState, isRetired: boolean): void => {
+    const key = worker.name.trim().toLowerCase()
+    if (!key || byName.has(key)) return
+    const lane: SwarmLane = { key, worker, retired: isRetired, assignments: [] }
+    byName.set(key, lane)
+    lanes.push(lane)
+    if (worker.uid) uids.add(worker.uid)
+  }
+  for (const worker of workers) add(worker, worker.retired === true)
+  for (const worker of retired) {
+    if (worker.uid && uids.has(worker.uid)) continue
+    add({ ...worker, status: 'stopped', retired: true }, true)
+  }
+  for (const assignment of [...assignments].reverse()) {
+    const name = assignment.worker.trim()
+    // A backlog entry no worker claimed has no name: it counts in the readings
+    // but must not become a lane for a worker that does not exist.
+    if (!name) continue
+    const key = name.toLowerCase()
+    let lane = byName.get(key)
+    if (!lane) {
+      lane = { key, worker: { name, status: 'idle', task: assignment.task }, retired: false, assignments: [] }
+      byName.set(key, lane)
+      lanes.push(lane)
+    }
+    lane.assignments.push(assignment)
+  }
+  return lanes
+}
+
+/** One reading a lane's lamp takes; `undefined` leaves the lamp quiet. */
+export type SwarmSignal = 'running' | 'warn' | 'error' | 'aborted'
+
+/** The traffic-lamp reading for a worker's display status. */
+export function swarmSignalOf(status: SwarmDisplayStatus): SwarmSignal | undefined {
+  if (status === 'starting' || status === 'working') return 'running'
+  if (status === 'queued') return 'warn'
+  if (status === 'failed') return 'error'
+  if (status === 'stopped' || status === 'history') return 'aborted'
+  return undefined
+}
+
+/** The team's lamp: a closed connection outranks any count, then failure, then work. */
+export function swarmTeamSignal(summary: SwarmSummary, live: boolean): SwarmSignal | 'ok' {
+  if (!live) return 'aborted'
+  if (summary.failed > 0) return 'error'
+  if (summary.working > 0) return 'running'
+  return 'ok'
+}
+
+export type SwarmAssignmentStatus = SwarmAssignment['status'] | 'snapshot'
+
+/**
+ * A replayed roster keeps a worker's last status; a hand-over that says
+ * `running` in a closed session is a snapshot of it, not work in flight.
+ */
+export function assignmentDisplayStatus(
+  status: SwarmAssignment['status'],
+  live: boolean
+): SwarmAssignmentStatus {
+  return !live && status === 'running' ? 'snapshot' : status
+}
+
 
 
 /**
@@ -196,8 +367,23 @@ export const SWARM_STATUS_KEY = 'pi-desktop-swarm'
 
 export type SwarmWorkerStatus = 'starting' | 'working' | 'idle' | 'failed' | 'stopped'
 
+/** The split a worker's cumulative usage carries; every part is optional. */
+export interface SwarmWorkerUsage {
+  input?: number
+  output?: number
+  cacheRead?: number
+  cacheWrite?: number
+  cost?: number
+}
+
 export interface SwarmWorkerState {
   name: string
+  /** The worker instance this snapshot describes; a re-spawn starts a new one. */
+  uid?: string
+  thinking?: string
+  usage?: SwarmWorkerUsage
+  /** True for a snapshot that arrived through `swarm_disband`'s `retired` list. */
+  retired?: boolean
   branch?: string
   worktree?: string
   sharedFolder?: string
@@ -238,6 +424,18 @@ function numberOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+function usageOf(value: unknown): SwarmWorkerUsage | undefined {
+  const raw = record(value)
+  const usage: SwarmWorkerUsage = {
+    input: numberOf(raw.input),
+    output: numberOf(raw.output),
+    cacheRead: numberOf(raw.cacheRead),
+    cacheWrite: numberOf(raw.cacheWrite),
+    cost: numberOf(raw.cost)
+  }
+  return Object.values(usage).some((part) => part !== undefined) ? usage : undefined
+}
+
 function normalizeWorker(value: unknown): SwarmWorkerState | undefined {
   const raw = record(value)
   const name = text(raw.name)
@@ -245,6 +443,10 @@ function normalizeWorker(value: unknown): SwarmWorkerState | undefined {
   const status = text(raw.status) as SwarmWorkerStatus | undefined
   return {
     name,
+    uid: text(raw.uid),
+    thinking: text(raw.thinking),
+    usage: usageOf(raw.usage),
+    retired: raw.retired === true,
     branch: text(raw.branch),
     worktree: text(raw.worktree),
     sharedFolder: text(raw.sharedFolder),
@@ -389,17 +591,22 @@ export function swarmRosterLine(worker: SwarmWorkerState, live: boolean): SwarmR
  * The roster the page lists.
  *
  * A live status entry wins. A saved roster wins after the process is gone.
- * When a session only kept the hand-overs, one idle row per worker still
- * opens those turns — the names stay in the order the work first appeared.
+ * When a session only kept the hand-overs, one row per worker still opens
+ * those turns — and a worker a later disband retired keeps its final reading
+ * instead of being re-synthesized as an idle row with no metrics.
  */
 export function rosterForPage(
   liveWorkers: readonly SwarmWorkerState[],
   historyWorkers: readonly SwarmWorkerState[],
   assignments: readonly SwarmAssignment[],
-  live: boolean
+  live: boolean,
+  retired: readonly SwarmWorkerState[] = []
 ): SwarmWorkerState[] {
   if (live) return [...liveWorkers]
   if (historyWorkers.length) return [...historyWorkers]
+  const retiredByName = new Map(
+    retired.map((worker) => [worker.name.trim().toLowerCase(), worker])
+  )
   const seen = new Set<string>()
   const synthesized: SwarmWorkerState[] = []
   for (const assignment of [...assignments].reverse()) {
@@ -407,7 +614,10 @@ export function rosterForPage(
     const key = name.toLowerCase()
     if (!name || seen.has(key)) continue
     seen.add(key)
-    synthesized.push({ name, status: 'idle', task: assignment.task })
+    const snapshot = retiredByName.get(key)
+    synthesized.push(snapshot
+      ? { ...snapshot, status: 'stopped', retired: true }
+      : { name, status: 'idle', task: assignment.task })
   }
   return synthesized
 }

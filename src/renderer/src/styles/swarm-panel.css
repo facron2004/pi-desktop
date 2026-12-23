@@ -1,10 +1,11 @@
 /*
  * The Swarm page beside the conversation.
  *
- * One sentence says what the team is doing. The roster is a fixed two-line
- * list that does not reorder. Selecting a worker opens the detail under the
- * list; a narrow panel replaces the list until Back. Dispatch history belongs
- * to that worker, not to a second page.
+ * A dispatch console, not a roster: the header is the team's instrument row
+ * (situation, readings, filters, failures), each worker owns one stable lane
+ * with its status column and the hand-overs it was given, selecting a lane
+ * opens its dossier beside the board, and a dispatch opens that turn's
+ * projected report. The board does not re-sort as statuses change.
  */
 
 .swarm {
@@ -23,6 +24,10 @@
   display: none;
 }
 
+/* ---------------------------------------------------------------- *
+ * Empty and spawning
+ * ---------------------------------------------------------------- */
+
 .swarm--empty {
   align-items: center;
   justify-content: center;
@@ -38,7 +43,7 @@
 
 .swarm--empty > h2 {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-small);
   font-weight: 600;
 }
 
@@ -47,7 +52,7 @@
   max-width: 320px;
   margin: 0;
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-assist);
   line-height: 1.6;
 }
 
@@ -83,6 +88,10 @@
   gap: var(--sp-2);
 }
 
+/* ---------------------------------------------------------------- *
+ * The team header
+ * ---------------------------------------------------------------- */
+
 .swarm__head {
   display: flex;
   flex: 0 0 auto;
@@ -92,53 +101,84 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.swarm__summary {
+.swarm__title-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-1) var(--sp-3);
+  gap: var(--sp-2);
+  min-width: 0;
   min-height: var(--ctl-md);
 }
 
+.swarm__live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  font-weight: 600;
+}
+
 .swarm__situation {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
   color: var(--text-primary);
-  font-size: var(--text-sm);
+  font-size: var(--text-small);
   font-weight: 600;
   line-height: 1.4;
-}
-
-.swarm__situation-tokens,
-.swarm__notice,
-.swarm__detail-role,
-.swarm__detail-meta,
-.swarm__worker-role,
-.swarm__worker-line,
-.swarm__duration,
-.swarm__queue {
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-.swarm__situation-tokens,
-.swarm__detail-meta,
-.swarm__duration,
-.swarm__queue {
-  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .swarm__spacer {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
 }
 
-.swarm__notice {
+.swarm__meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  min-width: 0;
+}
+
+.swarm__readings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-4);
   margin: 0;
+}
+
+.swarm__reading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+}
+
+.swarm__reading dt {
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+}
+
+.swarm__reading dd {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm__reading[data-tone='danger'] dd {
+  color: var(--status-danger);
 }
 
 .swarm__filters {
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-1);
+  margin-inline-start: auto;
 }
 
 .swarm__filter {
@@ -149,7 +189,7 @@
   padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-assist);
 }
 
 .swarm__filter > span {
@@ -171,6 +211,85 @@
   color: var(--text-primary);
 }
 
+/* The team's composition: one bar, one segment per hand-over state. */
+.swarm__progress {
+  display: flex;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-active);
+}
+
+.swarm__progress > span {
+  display: block;
+  flex-basis: 0;
+  min-width: 2px;
+}
+
+.swarm__progress > span[data-tone='completed'] {
+  background: var(--status-success);
+}
+
+.swarm__progress > span[data-tone='active'] {
+  background: var(--status-warning);
+}
+
+.swarm__progress > span[data-tone='queued'] {
+  background: var(--border-strong);
+}
+
+.swarm__progress > span[data-tone='failed'] {
+  background: var(--status-danger);
+}
+
+.swarm__alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.swarm__alert {
+  display: grid;
+  grid-template-columns: 16px auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--ctl-sm);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  color: var(--status-danger);
+  font-size: var(--text-assist);
+  text-align: left;
+}
+
+.swarm__alert:hover {
+  background: var(--status-danger-soft);
+}
+
+.swarm__alert strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm__alert > span {
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm__notice {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+}
+
+/* ---------------------------------------------------------------- *
+ * The board
+ * ---------------------------------------------------------------- */
+
 .swarm__stage {
   display: flex;
   flex: 1 1 auto;
@@ -178,14 +297,15 @@
   min-height: 0;
 }
 
-.swarm__roster {
+.swarm__board {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable;
 }
 
-.swarm__workers,
+.swarm__lanes,
+.swarm__lane-blocks,
 .swarm__turns {
   margin: 0;
   padding: 0;
@@ -194,9 +314,7 @@
 
 .swarm__worker {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  min-height: 56px;
+  grid-template-columns: minmax(0, 1fr);
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -204,73 +322,47 @@
   background: var(--bg-active);
 }
 
-.swarm__worker-toggle,
-.swarm__turn {
+.swarm__lane-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--sp-2);
   min-width: 0;
-  text-align: left;
+  padding: var(--sp-2) var(--sp-3) var(--sp-1);
 }
 
 .swarm__worker-toggle {
-  grid-template-columns: 14px 22px minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+  border-radius: var(--r-sm);
+  text-align: left;
+}
+
+.swarm__worker-toggle:hover .swarm__worker-name {
+  color: var(--accent-text);
+}
+
+.swarm__worker-identity {
+  display: grid;
+  grid-template-columns: 14px 22px minmax(0, 1fr);
   align-items: center;
-  align-content: center;
-  column-gap: var(--sp-2);
-  min-height: 56px;
-  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  gap: var(--sp-2);
+  min-width: 0;
 }
 
-.swarm__worker-toggle:hover,
-.swarm__turn:hover,
-.swarm__back:hover {
-  background: var(--bg-hover);
-}
-
-.swarm__worker[data-selected] .swarm__worker-toggle:hover {
-  background: transparent;
-}
-
-.swarm__mark {
-  grid-column: 1;
-  grid-row: 1 / span 2;
-  width: 8px;
-  height: 8px;
-  justify-self: center;
-  border-radius: 50%;
-  background: var(--text-tertiary);
-}
-
-.swarm__mark[data-status='working'],
-.swarm__mark[data-status='starting'],
-.swarm__mark[data-status='queued'] {
-  background: var(--text-primary);
-}
-
-.swarm__mark[data-status='failed'] {
-  background: var(--status-danger);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .swarm__mark[data-status='working'],
-  .swarm__mark[data-status='starting'] {
-    animation: swarm-pulse 1.6s ease-in-out infinite;
-  }
-}
-
-@keyframes swarm-pulse {
-  50% { opacity: 0.35; }
+.swarm__lane-signal {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
 }
 
 .swarm__avatar {
-  grid-column: 2;
-  grid-row: 1 / span 2;
   display: flex;
 }
 
 .swarm__identity {
-  grid-column: 3;
-  grid-row: 1;
   display: flex;
   align-items: baseline;
   gap: var(--sp-2);
@@ -279,7 +371,7 @@
 
 .swarm__worker-name,
 .swarm__worker-role,
-.swarm__worker-line,
+.swarm__task-text,
 .swarm__turn-copy > * {
   min-width: 0;
   overflow: hidden;
@@ -290,43 +382,159 @@
 .swarm__worker-name {
   flex: 0 1 auto;
   color: var(--text-primary);
-  font-size: var(--text-sm);
+  font-size: var(--text-small);
   font-weight: 600;
 }
 
 .swarm__worker-role {
   flex: 1 1 auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
 }
 
-.swarm__worker-status {
-  grid-column: 4;
-  grid-row: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
+.swarm__worker[data-selected] .swarm__worker-role,
+.swarm__worker[data-selected] .swarm__lane-activity:not([data-status='failed']) {
+  color: var(--text-secondary);
+}
+
+/* The active wash lifts every tertiary reading it carries: 12px tertiary
+   measures 3.84:1 on --bg-active in the dark theme, under the text floor. */
+.swarm__worker[data-selected] .swarm__queue,
+.swarm__worker[data-selected] .swarm__metric,
+.swarm__worker[data-selected] .swarm__lane-empty {
+  color: var(--text-secondary);
+}
+
+/* One aligned row of readings per lane: state, spend, clock, rounds. */
+.swarm__worker-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
   min-width: 0;
+  padding-inline-start: calc(14px + 22px + var(--sp-2) * 2);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  font-variant-numeric: tabular-nums;
 }
 
-.swarm__worker-line {
-  grid-column: 3 / span 2;
-  grid-row: 2;
+.swarm__badge {
+  color: var(--text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.swarm__worker-line[data-status='failed'],
-.swarm__detail-action dd[data-status='failed'],
-.swarm__worker-error,
 .swarm__badge[data-status='failed'] {
   color: var(--status-danger);
 }
 
-.swarm__badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  color: var(--text-secondary);
-  font-size: var(--text-assist);
-  line-height: 1.2;
+.swarm__queue,
+.swarm__metric {
+  color: var(--text-tertiary);
   white-space: nowrap;
+}
+
+.swarm__lane-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: 0 var(--sp-3) var(--sp-2);
+}
+
+.swarm__lane-activity {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm__lane-activity[data-status='failed'] {
+  color: var(--status-danger);
+}
+
+.swarm__lane-blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: var(--sp-1);
+}
+
+.swarm__task {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-inline-start: 2px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised);
+  text-align: left;
+}
+
+.swarm__task:hover {
+  background: var(--bg-hover);
+}
+
+.swarm__task[data-status='completed'] {
+  border-inline-start-color: var(--status-success);
+}
+
+.swarm__task[data-status='running'] {
+  border-inline-start-color: var(--status-warning);
+}
+
+.swarm__task[data-status='failed'],
+.swarm__task[data-status='timed_out'] {
+  border-inline-start-color: var(--status-danger);
+}
+
+.swarm__task[data-status='snapshot'],
+.swarm__task[data-status='aborted'],
+.swarm__task[data-status='proposed'] {
+  border-inline-start-color: var(--text-faint);
+}
+
+.swarm__task-text {
+  color: var(--text-primary);
+  font-size: var(--text-small);
+}
+
+.swarm__task-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm__task-status[data-status='completed'] {
+  color: var(--status-success);
+}
+
+.swarm__task-status[data-status='running'] {
+  color: var(--status-warning);
+}
+
+.swarm__task-status[data-status='failed'],
+.swarm__task-status[data-status='timed_out'] {
+  color: var(--status-danger);
+}
+
+.swarm__task-clock {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+
+.swarm__lane-empty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
 }
 
 .swarm__stop {
@@ -335,52 +543,54 @@
   gap: var(--sp-1);
   flex: 0 0 auto;
   min-height: var(--ctl-sm);
-  margin-inline-end: var(--sp-2);
   padding: 0 var(--sp-2);
   border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
   border-radius: var(--r-sm);
   color: var(--status-danger);
-  font-size: var(--text-xs);
+  font-size: var(--text-assist);
 }
 
 .swarm__stop:hover:not(:disabled) {
   background: var(--status-danger-soft);
 }
 
-.swarm__detail {
-  flex: 0 1 48%;
+/* ---------------------------------------------------------------- *
+ * The inspector
+ * ---------------------------------------------------------------- */
+
+.swarm__inspector {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable;
-  padding: var(--sp-3);
-  border-top: 1px solid var(--border-subtle);
   background: var(--surface-raised);
 }
 
-.swarm__detail-head {
+.swarm__inspector-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   min-height: var(--ctl-md);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
 }
 
-.swarm__detail-head h3,
-.swarm__detail h4 {
-  margin: 0;
+.swarm__inspector-head h3 {
+  flex: 1 1 auto;
   min-width: 0;
+  margin: 0;
   overflow: hidden;
+  font-size: var(--text-small);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.swarm__detail-head h3 {
-  flex: 1 1 auto;
-}
-
-.swarm__detail h4 {
-  margin-top: var(--sp-3);
 }
 
 .swarm__back {
@@ -389,71 +599,192 @@
   padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-assist);
 }
 
-.swarm__detail-role,
-.swarm__worker-error,
-.swarm__detail-action {
-  margin: var(--sp-2) 0 0;
+.swarm__back:hover,
+.swarm__copy:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.swarm__inspector-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+}
+
+.swarm__inspector h4 {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.swarm__detail-role {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
   overflow-wrap: anywhere;
 }
 
-.swarm__detail-action {
-  display: grid;
+.swarm__brief p {
+  margin: var(--sp-1) 0 0;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
-.swarm__detail-action div {
-  display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr);
-  gap: var(--sp-2);
-  align-items: baseline;
-}
-
-.swarm__detail-action dt {
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.swarm__detail-action dd {
+.swarm__worker-error {
   margin: 0;
-  min-width: 0;
+  padding-inline-start: var(--sp-2);
+  border-inline-start: 2px solid var(--status-danger);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  overflow-wrap: anywhere;
+}
+
+.swarm__facts,
+.swarm__usage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: var(--sp-2) var(--sp-3);
+  margin: var(--sp-1) 0 0;
+}
+
+.swarm__usage-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.swarm__facts dt,
+.swarm__usage-grid dt {
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+}
+
+.swarm__facts dd,
+.swarm__usage-grid dd {
+  margin: 0;
   overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-xs);
 }
 
-.swarm__detail-meta {
+.swarm__checkout {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm__report-head,
+.swarm__work-head {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-1) var(--sp-3);
-  margin: var(--sp-2) 0 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-block-end: var(--sp-1);
+}
+
+.swarm__copy {
+  min-height: 24px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+}
+
+.swarm__report-body {
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+
+.swarm__note {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
 }
 
 .swarm__worker-output {
   max-height: 180px;
-  margin: var(--sp-2) 0 0;
+  margin: 0;
   overflow: auto;
   padding: var(--sp-2);
   color: var(--text-primary);
   background: var(--surface-sunken);
   border-radius: var(--r-sm);
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-assist);
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
+.swarm__turn-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.swarm__turn-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--ctl-sm);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+}
+
+.swarm__turn-filter > span {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm__turn-filter[aria-pressed='true'] {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.swarm__turn-filter[aria-pressed='true'] > span {
+  color: var(--text-secondary);
+}
+
+.swarm__turn-filter:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.swarm__turns {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .swarm__turn {
+  display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--sp-2);
   width: 100%;
   min-height: var(--ctl-md);
-  padding: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-sm);
+  text-align: left;
+}
+
+.swarm__turn:hover {
+  background: var(--bg-hover);
 }
 
 .swarm__turn-copy {
@@ -463,7 +794,7 @@
 
 .swarm__turn-copy strong {
   color: var(--text-primary);
-  font-size: var(--text-xs);
+  font-size: var(--text-small);
   font-weight: 600;
 }
 
@@ -473,28 +804,94 @@
   font-size: var(--text-assist);
 }
 
+.swarm__turn[data-status='failed'] .swarm__turn-copy span,
+.swarm__turn[data-status='timed_out'] .swarm__turn-copy span {
+  color: var(--status-danger);
+}
+
 .swarm__turn-open {
+  color: var(--text-tertiary);
   white-space: nowrap;
 }
+
+/* ---------------------------------------------------------------- *
+ * The assignment reader
+ * ---------------------------------------------------------------- */
+
+.swarm__reader {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.swarm__reader:focus {
+  outline: none;
+}
+
+/* ---------------------------------------------------------------- *
+ * Focus and width
+ * ---------------------------------------------------------------- */
 
 .swarm__worker-toggle:focus-visible,
 .swarm__stop:focus-visible,
 .swarm__filter:focus-visible,
 .swarm__back:focus-visible,
+.swarm__alert:focus-visible,
+.swarm__task:focus-visible,
 .swarm__turn:focus-visible,
+.swarm__turn-filter:focus-visible,
+.swarm__copy:focus-visible,
 .swarm__worker-output:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
-@container (max-width: 479px) {
-  .swarm[data-selected] .swarm__roster {
-    display: none;
+/* Maximized: the board and the dossier read side by side, each scrolling
+   on its own, and each lane becomes a status column beside its tasks. */
+@container (min-width: 880px) {
+  .swarm[data-selected] .swarm__stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 36%, 420px);
+    min-height: 0;
   }
 
-  .swarm[data-selected] .swarm__detail {
-    flex: 1 1 auto;
-    max-height: none;
-    border-top: 0;
+  .swarm__worker {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .swarm__lane-head {
+    align-content: start;
+    padding: var(--sp-3) var(--sp-2) var(--sp-3) var(--sp-3);
+    border-inline-end: 1px solid var(--border-subtle);
+  }
+
+  .swarm__lane-tasks {
+    padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-2);
+  }
+
+  .swarm__worker-facts {
+    padding-inline-start: 0;
+  }
+
+  /* 220px is not enough for a name and its role on one line: the role would
+     squeeze `math-reason` down to `mat…`. The status column stacks them. */
+  .swarm__identity {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0;
+  }
+
+
+  .swarm__inspector {
+    flex: none;
+    border-inline-start: 1px solid var(--border-subtle);
+  }
+}
+
+/* Docked: opening a lane replaces the board with its dossier. */
+@container (max-width: 879px) {
+  .swarm[data-selected] .swarm__board {
+    display: none;
   }
 }

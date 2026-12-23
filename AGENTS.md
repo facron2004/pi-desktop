@@ -6202,30 +6202,44 @@ and reports retained paths for conflicts or unfinished work. See
 
 ### The Swarm page
 
-`SwarmPanel` is the reader's window into that team, and it answers three
-questions separately because during a run they disagree constantly:
-
-- **Overview** — one row of readings (workers, active and queued tasks, tokens,
-  elapsed), one lane per worker with a block per dispatched task, and a feed
-  that puts live workers first and hand-overs after them. A lane exists for a
-  worker before it was handed anything, so the page always shows the whole
-  team; a worker with no task yet shows what it is doing instead.
-- **Workers** — the roster, filtered by status, each row expandable to its live
-  output or its report. Arrow keys move between rows; Stop is drawn only for a
-  worker that is really running. Stopping one worker reads *Stopping…* on that
-  row only; *Stop all* stays itself until the whole team is the stop in flight.
-- **Dispatches** — the `swarm_task` / `swarm_message` calls as a log, newest
-  first, filtered by status; a row opens the existing `SubagentConversation`
-  and Back returns to the log.
+`SwarmPanel` is the reader's dispatch console over that team. The header is the
+team's instrument row: a Live/Snapshot lamp (`StatusSignal`), the situation
+sentence, Done/Running/Queued/Failed counts from `countAssignments`, the lanes'
+token total and the team's elapsed clock (`swarmElapsedMs`, anchored to the
+earliest hand-over record — a worker snapshot rewrites `startedAt` every turn),
+a 3px composition bar, the worker filters, and a `Failed workers` alert row
+that opens the failed lane. The board gives every worker one **stable lane** (`swarmLanes`) in roster
+order: a status column (state, queue, tokens, elapsed, turns, `—` where the
+snapshot has no reading) beside the hand-over blocks it was given, oldest →
+newest, each block bordered by its state and opening the existing
+`SubagentConversation` at the panel's full width. Selecting a lane opens its
+dossier — brief, live activity, facts, the snapshot's token split, checkout,
+report, and its tasks with their own All/Active/Done/Failed filter — while a
+dispatch replaced the board; the header and Stop all stay mounted either way.
+A worker retired by `swarm_disband` keeps a lane with its final reading, because
+`details.retired` travels with the disband result that empties the roster
+(`swarmRetired`, accumulated per name with the newest reading winning, so a
+second disband cannot erase the first team's spend). Hand-over counts read a
+`dispatched` background hand-over as running while the team is live and as a
+snapshot once the session is closed (`countAssignments` and the filters take
+`live`). At `@container (min-width: 880px)` — a maximized panel — board and
+dossier split; below it the dossier replaces the board behind Back.
+Escape is claimed only by the open inspector, the assignment reader and the
+confirm dialog; the board never claims it, because walking lanes must not
+swallow the app's stop key. The console refuses what the data does not emit: a
+per-worker chat transcript, per-dispatch tokens, a time-scaled gantt and a
+needs-input inbox (workers never ask; approvals are re-asked on the lead).
 
 **A roster read from the thread rather than the live status entry is history**:
 a `running` worker there did finish, so it reads "Previously active", and a
-queued count is not a live queue (`displayStatusOf`). All of those readings live
-in `lib/swarm.ts` (`swarmAssignments`, `assignmentsByWorker`, `swarmFeed`,
-`countAssignments`, the filters) so they are tested without a DOM
+queued count is not a live queue (`displayStatusOf`, `assignmentDisplayStatus`).
+All of those readings live in `lib/swarm.ts` (`swarmAssignments`,
+`countAssignments`, `swarmLanes`, `swarmRetired`, `swarmElapsedMs`, the signal
+maps, the filters) so they are tested without a DOM
 (`tests/swarm-view.test.ts`). `tests/ui-regressions.mjs` drives the page with
-an injected roster and asserts the three views, the lanes, a status filter and a
-dispatch row opening its child conversation.
+an injected roster and asserts the readings, the lanes and their hand-over
+blocks, the failed-worker alert, a status filter, the dossier, and a dispatch
+row opening its child conversation.
 
 **The swarm chip in the composer is a mode chip, not a door.** It used to be a
 bordered two-part box — a roster button that opened the Swarm page beside a
