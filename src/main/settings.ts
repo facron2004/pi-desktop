@@ -28,6 +28,7 @@ import { withNewProjectFirst } from '@shared/project-order'
 import { syncAgentDefaults } from './pi/retry-policy'
 import { isSafeImageOutputDir, normaliseImageOutputDir, OUTPUT_DIR_ERROR } from './image-generation'
 import { properLockfile } from './proper-lockfile'
+import { isScratchSessionCwd } from './scratch-path'
 
 /** Same folder, whatever slash style or drive-letter case it was opened with. */
 function workspaceKey(value: string): string {
@@ -982,9 +983,25 @@ export class SettingsStore {
     })
     // A projectless chat's folder is not a project (see `projectlessFolder`).
     const projectlessKey = workspaceKey(projectlessFolder())
-    const workspaces = dedupeWorkspaces(saved.workspaces).filter(
-      (workspace) => workspaceKey(workspace.path) !== projectlessKey
-    )
+    const workspaces = dedupeWorkspaces(saved.workspaces)
+      .filter((workspace) => workspaceKey(workspace.path) !== projectlessKey)
+      // A project auto-registered from a conversation recorded under the OS
+      // temp folder is a harness fixture or Pi's own runtime, not a folder the
+      // reader chose: opening one of those sessions wrote a `session-<id>` row
+      // (`projectSettingsPatch`), and a run of Pi's upstream suite left several
+      // behind in the sidebar. A folder the reader picked themselves wears a
+      // real id and stays, wherever it is.
+      .filter(
+        (workspace) => !(workspace.id.startsWith('session-') && isScratchSessionCwd(workspace.path))
+      )
+    // The order keeps a scratch path only when a workspace the reader kept
+    // owns it — the sidebar records every project it discovers there, so the
+    // rest is debris from a fixture row that no longer exists.
+    const keptWorkspaceKeys = new Set<string>()
+    for (const workspace of workspaces) {
+      keptWorkspaceKeys.add(workspaceKey(workspace.path))
+      for (const folder of workspace.folders ?? []) keptWorkspaceKeys.add(workspaceKey(folder))
+    }
     const savedActiveWorkspaceId = optionalString(saved.activeWorkspaceId) ?? null
     const activeWorkspaceId = workspaces.some((workspace) => workspace.id === savedActiveWorkspaceId)
       ? savedActiveWorkspaceId
@@ -1023,8 +1040,15 @@ export class SettingsStore {
       dismissedUpdateVersion: optionalString(saved.dismissedUpdateVersion),
       workspaces,
       activeWorkspaceId,
+      // The sidebar records every project it discovers in `projectOrder`, so a
+      // session-only row under the temp folder left its path here. The order
+      // is a view preference; a scratch path no kept workspace owns names
+      // nothing the library draws, so it goes with the same rule the listing
+      // uses — while a folder the reader registered keeps its place.
       projectOrder: normalizeProjectOrder(saved.projectOrder).filter(
-        (item) => workspaceKey(item) !== projectlessKey
+        (item) =>
+          workspaceKey(item) !== projectlessKey &&
+          (!isScratchSessionCwd(item) || keptWorkspaceKeys.has(workspaceKey(item)))
       ),
       externalChatFolderHistory: normalizeExternalChatFolderHistory(
         saved.externalChatFolderHistory,

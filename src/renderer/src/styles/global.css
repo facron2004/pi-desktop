@@ -2696,6 +2696,70 @@ transition: background var(--dur-fast) var(--ease);
   margin-top: 0.6em;
 }
 
+/* A long prompt keeps a fixed height.
+   The bubble is a snapshot of what was sent, not the whole document: a pasted
+   PRD used to run for a thousand lines and push the answer it belongs to — and
+   the composer — off the screen. The body clamps to a line count (so a
+   font-scale preset keeps the same number of visible lines), the cut fades into
+   the bubble's floor, and `Show more` (a view preference in `view-state.ts`)
+   gives the prompt its full height back. The clamp belongs to the body, not the
+   bubble: the attachments and the action row stay visible. */
+.user-msg__body {
+  position: relative;
+  min-width: 0;
+}
+
+.user-msg__body:not([data-open='true']) {
+  max-height: calc(var(--leading-user) * var(--user-msg-fold-lines, 16));
+  overflow: hidden;
+}
+
+.user-msg__body[data-fold='true']:not([data-open='true'])::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--leading-user) * 2);
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--bubble-surface));
+}
+
+.user-msg__fold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--ctl-xs);
+  margin-top: var(--sp-1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  font-weight: 500;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.user-msg__fold:hover,
+.user-msg__fold:focus-visible {
+  color: var(--text-primary);
+}
+
+.user-msg__fold:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.user-msg__fold .caret {
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.user-msg__fold .caret[data-open='true'] {
+  transform: rotate(180deg);
+}
+
 /* Editing a sent prompt happens where the prompt is: the bubble becomes the
    editor, and the session does not move until Send. The bubble widens to the
    message column's reading width so a long prompt is not edited through a

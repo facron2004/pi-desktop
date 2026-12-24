@@ -1,6 +1,7 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   CircleAlert,
@@ -19,7 +20,8 @@ import { ImageButton } from './Lightbox'
 import { useT } from '../lib/i18n'
 import { stripImageAnnotations } from '../lib/message-text'
 import { useAppStore } from '../store/useAppStore'
-import { readProcessOpen, writeProcessOpen } from '../lib/view-state'
+import { readMessageOpen, readProcessOpen, writeMessageOpen, writeProcessOpen } from '../lib/view-state'
+import { promptOverflows, USER_PROMPT_FOLD_LINES } from '../lib/user-prompt-fold'
 import { useConversationValue } from '../hooks/useConversationValue'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { SideChatRefChip } from './side-chat/SideChatRefChip'
@@ -48,9 +50,47 @@ export const UserMessage = memo(function UserMessage({
   editing?: boolean
 }) {
   const t = useT()
-  const { language } = useThreadEnv()
+  const { language, threadKey } = useThreadEnv()
   const clockLanguage = language === 'zh-CN' ? 'zh-CN' : 'en'
   const sideRefs = (item as UserItem & { sideRefs?: SideChatReference[] }).sideRefs
+  // A long prompt keeps a fixed height and offers the rest behind one control.
+  // The reader pasted a brief, not a second page: an uncapped bubble pushed
+  // every answer below it off the screen (a real 1 000-line PRD did), so the
+  // body clamps to `--user-msg-fold-lines` lines. The expansion is a view
+  // preference, so it lives in view-state with the process fold, and it
+  // survives a remount the way every other expansion in the stream does.
+  const [promptOpen, setPromptOpen] = useConversationValue(
+    `${threadKey}\0prompt-fold\0${item.id}`,
+    () => readMessageOpen(threadKey, item.id) === true
+  )
+  const [promptOverflowing, setPromptOverflowing] = useState(false)
+  const promptBodyRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (editing || !item.text) return
+    const body = promptBodyRef.current
+    const text = body?.querySelector<HTMLElement>('.md')
+    if (!body || !text) return
+    // The cap is the stylesheet's (line count × the bubble's line box), so a
+    // font-scale preset keeps the same number of visible lines. `offsetHeight`
+    // is the content's own box, unclamped by the body's `max-height`, which is
+    // what makes this measurement right in both states.
+    const measure = () => {
+      const lineHeight = Number.parseFloat(getComputedStyle(text).lineHeight)
+      setPromptOverflowing(promptOverflows(text.offsetHeight, lineHeight))
+    }
+    measure()
+    // The prompt is static once sent, but its width follows the panel and the
+    // reader's font size, and a Markdown picture can finish loading later.
+    const observer = new ResizeObserver(measure)
+    observer.observe(text)
+    observer.observe(body)
+    return () => observer.disconnect()
+  }, [editing, item.text])
+  const togglePrompt = () => {
+    const next = !promptOpen
+    setPromptOpen(next)
+    writeMessageOpen(threadKey, item.id, next ? true : undefined)
+  }
   // The editor obeys the reader's send shortcut, the same setting the composer
   // does, so a reader who sends with Ctrl+Enter does not send by accident here.
   /**
@@ -178,12 +218,36 @@ export const UserMessage = memo(function UserMessage({
               </div>
             </div>
           ) : item.text ? (
-            // A prompt is quoted, not written: the lines the reader typed are
-            // the lines the bubble shows. A reply keeps the standard Markdown
-            // reading, where one newline inside a paragraph is a space.
-            <Markdown breaks>
-              {item.images.length > 0 ? stripImageAnnotations(item.text) : item.text}
-            </Markdown>
+            <>
+              <div
+                className="user-msg__body"
+                ref={promptBodyRef}
+                data-open={promptOpen ? 'true' : undefined}
+                data-fold={promptOverflowing ? 'true' : undefined}
+                // The stylesheet's cap reads this number, and the measurement
+                // uses the same constant, so the two cannot drift.
+                style={{ '--user-msg-fold-lines': String(USER_PROMPT_FOLD_LINES) } as CSSProperties}
+              >
+                {/* A prompt is quoted, not written: the lines the reader typed
+                    are the lines the bubble shows. A reply keeps the standard
+                    Markdown reading, where one newline inside a paragraph is a
+                    space. */}
+                <Markdown breaks>
+                  {item.images.length > 0 ? stripImageAnnotations(item.text) : item.text}
+                </Markdown>
+              </div>
+              {promptOverflowing ? (
+                <button
+                  type="button"
+                  className="user-msg__fold"
+                  aria-expanded={promptOpen}
+                  onClick={togglePrompt}
+                >
+                  <ChevronDown size={12} className="caret" data-open={promptOpen} aria-hidden="true" />
+                  {t(promptOpen ? 'Show less' : 'Show more')}
+                </button>
+              ) : null}
+            </>
           ) : null}
         </div>
         {editing ? null : (

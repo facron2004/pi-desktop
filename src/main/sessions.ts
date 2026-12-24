@@ -35,6 +35,7 @@ import type {
   Usage
 } from '@shared/types'
 import { canonicalChildPath, canonicalKnownPath, canonicalSessionFile } from './pi/session-file'
+import { isScratchSessionCwd } from './scratch-path'
 
 /** What the canonical-path cache holds, for diagnostics and the perf gate. */
 export { getSessionPathCacheStats } from './pi/session-file'
@@ -4085,17 +4086,34 @@ export function normalizeSessionListAnswer(
 export async function listSessions(
   cwd: string | undefined,
   customRoot: string | undefined,
-  options: { changed?: readonly string[]; reuse?: boolean; delta: true }
+  options: {
+    changed?: readonly string[]
+    reuse?: boolean
+    delta: true
+    hideScratch?: boolean
+    scratchKeep?: readonly string[]
+  }
 ): Promise<SessionListDelta>
 export async function listSessions(
   cwd?: string,
   customRoot?: string,
-  options?: { changed?: readonly string[]; reuse?: boolean }
+  options?: {
+    changed?: readonly string[]
+    reuse?: boolean
+    hideScratch?: boolean
+    scratchKeep?: readonly string[]
+  }
 ): Promise<SessionMeta[]>
 export async function listSessions(
   cwd?: string,
   customRoot?: string,
-  options: { changed?: readonly string[]; reuse?: boolean; delta?: boolean } = {}
+  options: {
+    changed?: readonly string[]
+    reuse?: boolean
+    delta?: boolean
+    hideScratch?: boolean
+    scratchKeep?: readonly string[]
+  } = {}
 ): Promise<SessionMeta[] | SessionListDelta> {
   // The index written by an earlier launch is what makes the first listing of
   // this one warm; it is awaited here rather than at start-up so a caller that
@@ -4131,7 +4149,14 @@ export async function listSessions(
   const removed: string[] = []
   sessionListScans += 1
   for (const root of roots) {
-    for (const session of await listSessionsInRoot(cwd, root, reuse, onFresh)) {
+    for (const session of await listSessionsInRoot(
+      cwd,
+      root,
+      reuse,
+      onFresh,
+      options.hideScratch === true,
+      options.scratchKeep ?? []
+    )) {
       sessions.set(session.key, session.meta)
     }
   }
@@ -4353,9 +4378,23 @@ async function readListedMetas(
     realDir?: string
     reuse?: SessionListReuse
     onFresh?: (meta: SessionMeta) => void
+    /** The reader's library: sessions recorded in the OS temp folder stay out. */
+    skipScratch?: boolean
+    /** Cwds the reader chose (registered workspaces, the chats folder) that stay in. */
+    scratchKeep?: readonly string[]
   }
 ): Promise<ListedSession[]> {
-  const { root, realRoot, expectedCwd, dirVerified = false, realDir, reuse, onFresh } = options
+  const {
+    root,
+    realRoot,
+    expectedCwd,
+    dirVerified = false,
+    realDir,
+    reuse,
+    onFresh,
+    skipScratch = false,
+    scratchKeep = []
+  } = options
   // The folder's canonical form is resolved once: every file in it is a child of
   // that path, and `canonicalKnownPath` on each child would resolve, parse and
   // normalise the whole path again (54 ms for a 6 000-file listing).
@@ -4397,13 +4436,22 @@ async function readListedMetas(
       } else {
         sessionListMetaChecks += 1
         meta = await getSessionMeta(entry.file, root, realRoot, fast, key)
-        if (meta) onFresh?.(meta)
       }
       if (
         meta === null ||
         isSideSessionKey(meta.file) ||
-        (expectedCwd && !pathsEqual(meta.cwd, expectedCwd))
+        (expectedCwd && !pathsEqual(meta.cwd, expectedCwd)) ||
+        // A session recorded in the OS temp folder is a harness fixture or
+        // Pi's own runtime, never a project the reader opened; the library
+        // leaves it out — unless its folder is one the reader chose
+        // (`scratchKeep`: a registered workspace, a projectless chat). The
+        // check sits before `reuse.seen` and `onFresh`, so a kept listing
+        // drops the row and a delta reports it as removed.
+        (skipScratch &&
+          isScratchSessionCwd(meta.cwd) &&
+          !scratchKeep.some((keep) => pathsEqual(keep, meta.cwd)))
       ) continue
+      if (!kept) onFresh?.(meta)
       if (key !== undefined && reuse) reuse.seen.add(key)
       listed[index] = { meta, key: key ?? canonicalSessionFile(meta.file) }
     }
@@ -4479,7 +4527,9 @@ async function listSessionsInRoot(
   cwd: string | undefined,
   root: string,
   reuse?: SessionListReuse,
-  onFresh?: (meta: SessionMeta) => void
+  onFresh?: (meta: SessionMeta) => void,
+  skipScratch = false,
+  scratchKeep: readonly string[] = []
 ): Promise<ListedSession[]> {
   let realRoot: string
   try {
@@ -4497,7 +4547,17 @@ async function listSessionsInRoot(
     dirVerified = false,
     realDir?: string
   ): Promise<ListedSession[]> =>
-    readListedMetas(files, { root, realRoot, expectedCwd, dirVerified, realDir, reuse, onFresh })
+    readListedMetas(files, {
+      root,
+      realRoot,
+      expectedCwd,
+      dirVerified,
+      realDir,
+      reuse,
+      onFresh,
+      skipScratch,
+      scratchKeep
+    })
 
   if (cwd && cwd.trim()) {
     // Targeted workspace directory resolution (R3), plus direct `.jsonl` files

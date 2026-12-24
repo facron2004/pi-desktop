@@ -545,6 +545,31 @@ test('the reader\'s message is Codex\'s compact neutral bubble', () => {
   const text = extractBlock(globalCss, '.user-msg__bubble .md {')
   assert.match(text, /line-height: var\(--leading-user\);/)
 
+  // A very long prompt keeps a fixed height. The body clamps to a line count —
+  // a font-scale preset keeps the same number of visible lines — the cut fades
+  // into the bubble's floor, and one quiet control gives the prompt back. The
+  // expansion is a view preference (`view-state.ts`), so a remount keeps it.
+  const body = extractBlock(globalCss, '.user-msg__body {')
+  assert.match(body, /position: relative;/)
+  const folded = extractBlock(globalCss, ".user-msg__body:not([data-open='true']) {")
+  assert.match(folded, /max-height: calc\(var\(--leading-user\) \* var\(--user-msg-fold-lines, 16\)\);/)
+  assert.match(folded, /overflow: hidden;/)
+  const foldLib = read('src/renderer/src/lib/user-prompt-fold.ts')
+  assert.match(foldLib, /export const USER_PROMPT_FOLD_LINES = 16/)
+  assert.match(foldLib, /contentHeight > cap \+ 1/)
+  const fold = extractBlock(globalCss, '.user-msg__fold {')
+  assert.match(fold, /min-height: var\(--ctl-xs\);/)
+  assert.doesNotMatch(fold, /background: var\(--accent/)
+  const messageSource = read('src/renderer/src/components/MessageItem.tsx')
+  assert.match(messageSource, /className="user-msg__body"/)
+  assert.match(messageSource, /className="user-msg__fold"/)
+  assert.match(messageSource, /'--user-msg-fold-lines': String\(USER_PROMPT_FOLD_LINES\)/)
+  assert.match(messageSource, /aria-expanded=\{promptOpen\}/)
+  assert.match(messageSource, /readMessageOpen\(threadKey, item\.id\)/)
+  assert.match(messageSource, /writeMessageOpen\(threadKey, item\.id, next \? true : undefined\)/)
+  assert.match(messageSource, /t\(promptOpen \? 'Show less' : 'Show more'\)/)
+  assert.match(messageSource, /const observer = new ResizeObserver\(measure\)/)
+
   // A picture the reader sent is drawn as the picture, in a bounded thumbnail.
   // A fixed mark standing in for it hid the one thing the bubble is for: what
   // was attached. One picture keeps its own shape inside the box; several are

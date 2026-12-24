@@ -429,16 +429,25 @@ export function sessionMetrics(
   const hitBase = cacheReadTokens + inputTokens + cacheWriteTokens - excluded
   const cacheHitPercent = hitBase > 0 ? round((cacheReadTokens / hitBase) * 100) : null
 
-  // A round is a prompt the reader wrote, not every user message: an
-  // interjection is handed to the run it interrupted and the transcript folds it
-  // into that turn, so it must not read as a second round. Pi's own total counts
-  // it as a user message, which is why the visible build subtracts the
-  // interjections it can see. (A transcript loaded from the middle of a long
-  // session cannot see the older ones; the count is then at most high by those.)
-  const turnCount = stats?.userMessages !== undefined
-    ? Math.max(0, stats.userMessages - steeringTurnCount)
-    : transcriptTurnCount
-  const stepCount = stats?.toolCalls ?? toolItemCount
+  // Rounds and steps describe the conversation on screen — the branch the
+  // reader is reading, which is also what the turn rail's ticks count. Pi's
+  // `get_session_stats` walks every entry in the session tree (all branches),
+  // so its `userMessages` and `toolCalls` also count prompts the reader edited
+  // away or abandoned on a fork: a four-prompt conversation read "6 rounds"
+  // because two earlier prompts were still in the file. The transcript is the
+  // authority for the branch it shows; only a bounded tail — where it cannot
+  // see the whole branch — falls back to Pi's file-wide count.
+  //
+  // An interjection never was another round either way: the transcript folds it
+  // into the turn it interrupted, and when Pi's total is the source the
+  // delivered ones are subtracted (a held one is not in Pi's session yet).
+  const branchCounts = options.historyTruncated !== true && transcriptTurnCount > 0
+  const turnCount = branchCounts
+    ? transcriptTurnCount
+    : stats?.userMessages !== undefined
+      ? Math.max(0, stats.userMessages - steeringTurnCount)
+      : transcriptTurnCount
+  const stepCount = branchCounts ? toolItemCount : stats?.toolCalls ?? toolItemCount
   const toolTimeMs = stepCount === 0 && toolItemCount === 0
     ? 0
     : timedToolCalls > 0

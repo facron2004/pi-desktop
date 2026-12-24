@@ -12,6 +12,8 @@ interface ConversationViewState {
   toolFull: Map<string, boolean>
   fileOpen: Map<string, boolean>
   processOpen: Map<string, boolean>
+  /** A long prompt the reader expanded past its fixed height. */
+  messageOpen: Map<string, boolean>
   historyFirstVisibleTurn?: number
 }
 
@@ -39,7 +41,8 @@ function stateFor(threadId: string, create = false): ConversationViewState | und
       toolOpen: new Map(),
       toolFull: new Map(),
       fileOpen: new Map(),
-      processOpen: new Map()
+      processOpen: new Map(),
+      messageOpen: new Map()
     }
     touchConversation(threadId, state)
   }
@@ -52,6 +55,7 @@ function prune(threadId: string, state: ConversationViewState): void {
     state.toolFull.size === 0 &&
     state.fileOpen.size === 0 &&
     state.processOpen.size === 0 &&
+    state.messageOpen.size === 0 &&
     state.historyFirstVisibleTurn === undefined
   ) {
     conversations.delete(threadId)
@@ -109,6 +113,26 @@ export function writeProcessOpen(
   prune(threadId, state)
 }
 
+/** Whether one long prompt is expanded past its fixed height. */
+export function readMessageOpen(threadId: string, messageId: string): boolean | undefined {
+  return stateFor(threadId)?.messageOpen.get(messageId)
+}
+
+export function writeMessageOpen(
+  threadId: string,
+  messageId: string,
+  open: boolean | undefined
+): void {
+  if (open !== undefined) {
+    stateFor(threadId, true)!.messageOpen.set(messageId, open)
+    return
+  }
+  const state = stateFor(threadId)
+  if (!state) return
+  state.messageOpen.delete(messageId)
+  prune(threadId, state)
+}
+
 export function readHistoryFirstVisibleTurn(threadId: string): number | undefined {
   return stateFor(threadId)?.historyFirstVisibleTurn
 }
@@ -136,6 +160,7 @@ export function clearViewState(
   state.toolFull.clear()
   state.fileOpen.clear()
   state.processOpen.clear()
+  state.messageOpen.clear()
   prune(threadId, state)
 }
 
@@ -162,6 +187,9 @@ export function migrateViewState(from: string, to: string): void {
   }
   for (const [id, value] of source.processOpen) {
     if (!target.processOpen.has(id)) target.processOpen.set(id, value)
+  }
+  for (const [id, value] of source.messageOpen) {
+    if (!target.messageOpen.has(id)) target.messageOpen.set(id, value)
   }
   if (source.historyFirstVisibleTurn !== undefined) {
     target.historyFirstVisibleTurn = target.historyFirstVisibleTurn === undefined

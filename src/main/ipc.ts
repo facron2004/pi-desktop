@@ -216,6 +216,7 @@ import {
   warmRemainingSessionSearchIndexes,
   warmSessionSearchIndexes
 } from './sessions'
+import { isScratchSessionCwd } from './scratch-path'
 import { querySystemFonts } from './fonts'
 import { invalidateFileSearchWalk, searchWorkspaceFiles, walkProjectFiles } from './file-search'
 import { launchEditor } from './editor-launch'
@@ -566,6 +567,24 @@ function withoutProjectFolder<T extends { cwd: string }>(session: T): T {
   return session.cwd && path.relative(projectlessPath(), session.cwd) === ''
     ? { ...session, cwd: '' }
     : session
+}
+
+/**
+ * The folders the reader chose, which the scratch rule must not hide.
+ *
+ * The library leaves sessions recorded under the OS temp folder out (see
+ * `isScratchSessionCwd`), but a folder the reader registered is a project even
+ * if it lives there — and the projectless chats folder is a project in the
+ * same sense when `PI_DESKTOP_USER_DATA` points inside temp. Their rows are
+ * the library's, so the keep list travels with the same two doors.
+ */
+function scratchKeepRoots(settings: AppSettings): string[] {
+  const keep = [projectlessPath()]
+  for (const workspace of settings.workspaces) {
+    if (workspace.path) keep.push(workspace.path)
+    for (const folder of workspace.folders ?? []) keep.push(folder)
+  }
+  return keep
 }
 
 /**
@@ -2777,16 +2796,24 @@ export function registerIpc(context: IpcContext): void {
         : undefined
     const wantsDelta =
       Boolean(changed) && Boolean(options && typeof options === 'object' && (options as { delta?: unknown }).delta === true)
+    // The renderer's list is the reader's library, and a session recorded in
+    // the OS temp folder belongs to a harness or to Pi's own runtime — its
+    // cwd is not a project the reader opened, so it must not grow a project
+    // row (or a flat-list conversation) here. Folders the reader registered
+    // stay (see `scratchKeepRoots`), and a caller that lists on behalf of an
+    // explicit folder (the phone's project pages) does not pass this rule.
+    const currentSettings = settings.get()
+    const scratch = { hideScratch: true, scratchKeep: scratchKeepRoots(currentSettings) }
     const listed = wantsDelta
       ? await listSessions(
           typeof cwd === 'string' ? cwd : undefined,
-          settings.get().externalChatFolder,
-          { changed, delta: true }
+          currentSettings.externalChatFolder,
+          { changed, delta: true, ...scratch }
         )
       : await listSessions(
           typeof cwd === 'string' ? cwd : undefined,
-          settings.get().externalChatFolder,
-          changed ? { changed } : {}
+          currentSettings.externalChatFolder,
+          changed ? { changed, ...scratch } : scratch
         )
     // A launch lists everything once; afterwards the newest conversations' search
     // sidecars are warmed in the background, so the first content search finds
@@ -3072,7 +3099,15 @@ export function registerIpc(context: IpcContext): void {
         : (file) => archived.has(archiveSessionKey(file)) === (archiveFilter === 'archived'),
       shouldStop: () => event.sender.isDestroyed?.() === true || latestSessionSearches.get(event.sender) !== token
     })
-    return hits.map(withoutProjectFolder)
+    // A hit in a scratch conversation names a project the library does not
+    // hold — a harness fixture or Pi's own runtime under the OS temp folder.
+    // The listing already leaves those out; a search result must not be the
+    // one door that still shows them, and a folder the reader registered stays
+    // visible the way the listing keeps it.
+    const keep = scratchKeepRoots(current)
+    return hits
+      .filter((hit) => !isScratchSessionCwd(hit.cwd) || keep.some((root) => pathsEqual(root, hit.cwd)))
+      .map(withoutProjectFolder)
   })
 
   ipcMain.handle('sessions:usageStats', async () => {

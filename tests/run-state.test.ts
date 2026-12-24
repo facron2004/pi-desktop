@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import type { AgentMessage, AppSettings, ModelInfo, PiEvent, PiState, RuntimeRekey, RuntimeStartOptions, RuntimeStatus, SessionHydrationResult } from '@shared/types'
+import type { AgentMessage, AppSettings, ModelInfo, PiEvent, PiState, RuntimeRekey, RuntimeStartOptions, RuntimeStatus, SessionHydrationResult, SessionStats } from '@shared/types'
 import { forgetSessionTiming, readSessionTiming } from '../src/renderer/src/lib/session-timing'
 import { readScrollMemory, rememberScrollPosition } from '../src/renderer/src/lib/scroll-memory'
 import { sessionMetrics } from '../src/renderer/src/lib/session-metrics'
@@ -487,6 +487,34 @@ for (const rejected of [false, true]) {
     }
   })
 }
+
+test('a new run keeps the last good usage snapshot instead of falling back to the transcript', async () => {
+  const previous = useAppStore.getState()
+  try {
+    await previous.newChat()
+    startRun()
+    const kept: SessionStats = {
+      userMessages: 4,
+      assistantMessages: 6,
+      toolCalls: 549,
+      toolResults: 0,
+      totalMessages: 10,
+      tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 0, total: 42_900_000 },
+      cost: 0
+    }
+    useAppStore.setState({ stats: kept })
+    // `get_session_stats` totals only grow for one session file. Dropping the
+    // snapshot at a run start let the line fall back to the visible transcript
+    // for the first seconds of every prompt, which is how a 40M-token
+    // conversation read 30M the moment its next prompt began.
+    emit({ type: 'agent_start' })
+    assert.equal(useAppStore.getState().stats, kept, 'agent_start dropped the cumulative total')
+    emit({ type: 'message_start', message: { role: 'user', content: 'the next prompt', timestamp: Date.now() } })
+    assert.equal(useAppStore.getState().stats, kept, 'the prompt echo dropped the cumulative total')
+  } finally {
+    useAppStore.setState(previous)
+  }
+})
 
 test('a busy conversation keeps running when a new provider cannot be loaded yet', async () => {
   const previous = useAppStore.getState()

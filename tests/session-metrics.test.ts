@@ -78,6 +78,40 @@ test('an interjection is not another round', () => {
   assert.equal(sessionMetrics([user('u1'), assistant('a1', 50)], stats({ userMessages: 1 }), {}).turnCount, 1)
 })
 
+test('rounds and steps follow the visible branch, not prompts edited away', () => {
+  const tool: ThreadItem = {
+    id: 'tool-1',
+    kind: 'tool',
+    toolCallId: 'call-1',
+    toolName: 'read',
+    args: {},
+    status: 'ok',
+    timestamp: 2,
+    order: 2
+  }
+  const branch: ThreadItem[] = [
+    user('u1'), assistant('a1', 10), user('u2'), assistant('a2', 10),
+    user('u3'), assistant('a3', 10), tool, user('u4'), assistant('a4', 10)
+  ]
+  // Pi's `get_session_stats` walks every entry in the session tree, so the two
+  // prompts the reader edited away (and their tool calls) are still counted
+  // there; the rail and the reader count the four prompts on this branch.
+  const metrics = sessionMetrics(branch, stats({ userMessages: 6, toolCalls: 9 }), {})
+  assert.equal(metrics.turnCount, 4)
+  assert.equal(metrics.stepCount, 1)
+  // A bounded tail cannot see the whole branch; Pi's file-wide count is then
+  // the only reading that covers the turns above the tail.
+  const tail = sessionMetrics(
+    [user('u4'), assistant('a4', 10)],
+    stats({ userMessages: 6, toolCalls: 9 }),
+    {},
+    undefined,
+    { historyTruncated: true }
+  )
+  assert.equal(tail.turnCount, 6)
+  assert.equal(tail.stepCount, 9)
+})
+
 test('an interjection Pi still holds is not subtracted yet', () => {
   // The bubble stands in the transcript the moment Pi queues the message, but
   // Pi's own `userMessages` does not count it until it hands the message to the

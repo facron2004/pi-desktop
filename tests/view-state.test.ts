@@ -6,11 +6,13 @@ import {
   migrateViewState,
   readFileOpen,
   readHistoryFirstVisibleTurn,
+  readMessageOpen,
   readProcessOpen,
   readToolFull,
   readToolOpen,
   writeFileOpen,
   writeHistoryFirstVisibleTurn,
+  writeMessageOpen,
   writeProcessOpen,
   writeToolFull,
   writeToolOpen
@@ -45,6 +47,15 @@ test('process and history position survive a component remount', () => {
   assert.equal(readHistoryFirstVisibleTurn('thread-a'), undefined)
 })
 
+test('a long prompt stays expanded for its own conversation and message', () => {
+  writeMessageOpen('thread-a', 'message-1', true)
+  assert.equal(readMessageOpen('thread-a', 'message-1'), true)
+  assert.equal(readMessageOpen('thread-a', 'message-2'), undefined)
+  assert.equal(readMessageOpen('thread-b', 'message-1'), undefined)
+  writeMessageOpen('thread-a', 'message-1', undefined)
+  assert.equal(readMessageOpen('thread-a', 'message-1'), undefined)
+})
+
 test('a draft migration carries every expansion map to the session file', () => {
   const draft = 'draft:view-state'
   const file = 'view-state.jsonl'
@@ -52,6 +63,7 @@ test('a draft migration carries every expansion map to the session file', () => 
   writeToolFull(draft, 'tool-1', true)
   writeFileOpen(draft, 'src/a.ts', true)
   writeProcessOpen(draft, 'process-1', true)
+  writeMessageOpen(draft, 'message-1', true)
   writeHistoryFirstVisibleTurn(draft, 3)
 
   migrateViewState(draft, file)
@@ -61,6 +73,7 @@ test('a draft migration carries every expansion map to the session file', () => 
   assert.equal(readToolFull(file, 'tool-1'), true)
   assert.equal(readFileOpen(file, 'src/a.ts'), true)
   assert.equal(readProcessOpen(file, 'process-1'), true)
+  assert.equal(readMessageOpen(file, 'message-1'), true)
   assert.equal(readHistoryFirstVisibleTurn(file), 3)
 })
 
@@ -72,6 +85,7 @@ test('deleting a conversation clears only its saved view preferences', () => {
     writeToolFull(thread, 'tool-1', true)
     writeFileOpen(thread, 'src/a.ts', true)
     writeProcessOpen(thread, 'process-1', true)
+    writeMessageOpen(thread, 'message-1', true)
     writeHistoryFirstVisibleTurn(thread, 2)
   }
 
@@ -81,11 +95,13 @@ test('deleting a conversation clears only its saved view preferences', () => {
   assert.equal(readToolFull(deleted, 'tool-1'), false)
   assert.equal(readFileOpen(deleted, 'src/a.ts'), false)
   assert.equal(readProcessOpen(deleted, 'process-1'), undefined)
+  assert.equal(readMessageOpen(deleted, 'message-1'), undefined)
   assert.equal(readHistoryFirstVisibleTurn(deleted), undefined)
   assert.equal(readToolOpen(retained, 'tool-1'), true)
   assert.equal(readToolFull(retained, 'tool-1'), true)
   assert.equal(readFileOpen(retained, 'src/a.ts'), true)
   assert.equal(readProcessOpen(retained, 'process-1'), true)
+  assert.equal(readMessageOpen(retained, 'message-1'), true)
   assert.equal(readHistoryFirstVisibleTurn(retained), 2)
 })
 

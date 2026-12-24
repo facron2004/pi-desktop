@@ -704,6 +704,30 @@ radius, the fixed-gray surface, the 18px line box and the 456px cap). The cap
 belongs to the bubble: the picture strip inside it is a bounded thumbnail, so a
 screenshot never widens the prompt.
 
+**A long prompt keeps a fixed height, and the rest is one control away.** A
+pasted PRD used to render in full, so the bubble alone could push the answer it
+belongs to — and the composer — off the screen. The prompt body
+(`.user-msg__body`, the Markdown only; attachments and the action row stay
+visible) clamps to `USER_PROMPT_FOLD_LINES` (16) line boxes of `--leading-user`
+— a line count written inline as `--user-msg-fold-lines`, so a font-scale preset
+keeps the same number of visible lines — and the cut fades into the bubble's
+floor. `Show more` / `Show less` (`user-msg__fold`, a 24px target inside the
+bubble) gives the prompt its full height back; the expansion is a view
+preference in `lib/view-state.ts` (`readMessageOpen` / `writeMessageOpen`),
+keyed by conversation and message, so a remount keeps it. The component measures
+the `.md` box against the line cap with a `ResizeObserver` (`lib/user-prompt-
+fold.ts` owns the arithmetic) and draws the control only when the content really
+overflows; a reading that cannot be taken never folds, because a clipped prompt
+with no way back is the one failure this control must not have. The in-place
+editor is never clamped — it keeps its own 50vh box. Measured in the real
+renderer against a 1 389px prompt: the body is **288px** (16 × 18px) with
+`overflow: hidden`, the fade on, and `Show more`; pressing it reads 1 389px
+with `Show less` and no fade, and pressing again returns to 288px.
+`tests/renderer-utils.test.ts` holds the line arithmetic (including the
+font-scale case and the unusable-reading refusal), `tests/view-state.test.ts`
+holds the per-conversation expansion, and `tests/ux-visual-wave2.test.ts` holds
+the stylesheet and the wiring.
+
 **Editing a sent prompt happens in place.** The pencil on a prompt turns its
 bubble into the prompt's own editor (`user-msg__editor` in `MessageItem.tsx`):
 the text, Cancel, and Send, caret at the end. Nothing in the session moves while
@@ -758,11 +782,16 @@ question up and reads *Discarding…* until Pi drops it; recalling the same
 messages into the editor names that button *Recalling…* for the same wait. `MessageItem` keeps a held interjection
 looking sent (its clock, no "Waiting to send", no dimming).
 `lib/turns.ts` folds `steering` user items into the turn they interrupted, and
-`lib/session-metrics.ts` counts rounds the same way: `turnCount` skips **delivered**
-steering items in the transcript (a held one — `pending` — is not in Pi's session
-yet, so Pi's own `userMessages` does not count it either) **and** subtracts them
-from that total, so the usage line does not go from "1 轮" to "2 轮" because the
-reader said one extra thing, and does not read "0 轮" while a first turn runs.
+`lib/session-metrics.ts` counts rounds the same way: `turnCount` skips steering
+items and counts the prompts the transcript shows, so the usage line does not go
+from "1 轮" to "2 轮" because the reader said one extra thing. The turn rail's
+ticks and this count are the same number by construction. Pi's own
+`userMessages` is only the source when the transcript is a bounded tail
+(`historyTruncated`): it walks every entry in the session tree, so an edited-away
+prompt or a fork still counts there — a four-prompt conversation read "6 轮"
+beside a four-tick rail — and the delivered steering items the tail can see are
+subtracted from it. Steps follow the same scope: the transcript's tool calls for
+the branch, Pi's file-wide `toolCalls` only for a bounded tail.
 The settle-time timing records are keyed by the same anchors: `runUser` and its
 ordinal are taken from the settled transcript, so a reopened turn finds its
 "Worked for" duration and its generation window.
@@ -1464,6 +1493,37 @@ project switch) gets a full walk, and the kept listing is dropped after 60 s so
 an append from another Pi process cannot stay stale. Do not add a second cache
 of the list — `getSessionListStats()` reads this one, and
 `scripts/perf/session-list.mjs` holds the counts in the gate.
+
+**A scratch session is not a project.** Every distinct session cwd used to
+become a project row, so a run of Pi's upstream test suite (which spawns `pi`
+in `mkdtemp` folders with Pi's `faux` provider and, without an isolated
+session directory, writes those runs into the real `~/.pi/agent/sessions`)
+turned every fixture into a sidebar project the reader never opened —
+`pi-runtime-*`, `pi-<pid>-…`, conversations named `hello` and `seed`.
+`isScratchSessionCwd` in `src/main/scratch-path.ts` owns the rule: a cwd equal
+to the OS temp folder or under it (the configured spelling and its `realpath`,
+because macOS's `/var` links to `/private/var`) is scratch. A root that is a
+filesystem root, or that contains the home folder or the launch folder, is not
+trusted (a CI that exports `TEMP` as the workspace would otherwise empty the
+library); with no trusted root the rule fails open. The reader's library
+leaves those rows out, which is why `sessions:list` passes `hideScratch` and
+why the filter sits in `readListedMetas` **before** `reuse.seen` and
+`onFresh`: a kept listing drops the row and a delta reports it as removed,
+while the conversation search drops hits in the same temp folder and
+background memory learning skips the same rows. The rule belongs to the
+library, not to the session store: a folder the reader registered — and the
+app's own projectless chats folder — is the keep list `scratchKeepRoots` builds
+from settings and both `sessions:list` and `sessions:search` pass as
+`scratchKeep`, so a project the reader chose keeps its conversations even
+under temp, and a listing that does not opt in (the phone's project pages, a
+test that fixtures a whole run under temp) keeps every row. The debris reaches
+settings too: opening one of those rows registered its folder through
+`projectSettingsPatch`, so `SettingsStore.read` drops a workspace whose id is
+`session-<id>` **and** whose path is scratch (a folder the reader picked wears
+a generated id and survives), and a `projectOrder` entry the sidebar recorded
+for such a path goes unless a kept workspace owns it. Running Pi's upstream
+suite is the one thing that still writes there: point it at
+`PI_CODING_AGENT_SESSION_DIR` when you run it.
 
 **The phone's read routes are the same refresh.** A project listing is what
 `/api/home`, `/api/activity`, the project page and every `resolveSession` do, and
@@ -2999,9 +3059,14 @@ the scaffolding-only split drawing no segments at all).
 
 Token totals and the hit rate come from `get_session_stats`, with the visible
 transcript as a fallback; the hit rate counts cache reads against every prompt
-token — fresh input, cache reads and cache writes. A run start drops the old
-snapshot so the transcript can drive the line, and every finished answer or
-tool result re-reads Pi's statistics (throttled per conversation by
+token — fresh input, cache reads and cache writes. **The last good snapshot
+stays on screen when a run starts or a prompt echoes.** Pi's totals are
+cumulative for one session file, so the snapshot is the line's floor, not stale
+news: clearing it at `agent_start` and at the user `message_start` let the line
+fall back to the visible transcript until the first new read, and a 40M-token
+conversation with history off the visible branch (prompts edited away, a bounded
+tail) visibly read 30M the moment its next prompt began. Every finished answer
+or tool result re-reads Pi's statistics (throttled per conversation by
 `refreshLiveStats`) — the readings move during a long tool-heavy turn instead of
 jumping only at `agent_settled`. Pi reports no generation
 timing, so `run` mints `firstTokenAt` on the first nonempty content delta of

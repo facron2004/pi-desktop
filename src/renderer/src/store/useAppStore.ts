@@ -10568,8 +10568,13 @@ function handleEvent(
         get().forgetSessionNotice(canonicalKey)
       }
       // A live-stats read issued before this run describes the session as it
-      // was; it must not land on the fresh transcript numbers below, and the
-      // first answer of the new run should be allowed to ask again at once.
+      // was; the next answer's read must not be throttled by it. The snapshot
+      // itself stays: `get_session_stats` totals are cumulative for the file, so
+      // the last good reading is the line's floor. Clearing it here made the
+      // total fall back to the visible transcript for the first seconds of every
+      // run, and a conversation with history off the visible branch (edited
+      // prompts, a bounded tail) visibly lost tens of millions of tokens until
+      // the next read answered.
       setBoundedMap(liveStatsEpoch, sessionKey, (liveStatsEpoch.get(sessionKey) ?? 0) + 1)
       liveStatsAt.delete(sessionKey)
       // One run per prompt. A follow-up prompt that arrives while a run is
@@ -10587,10 +10592,11 @@ function handleEvent(
         isStreaming: true,
         error: undefined,
         cwdWait: undefined,
-        // `stats` is only a snapshot from the last Pi read. Let the live
-        // transcript drive the usage line until the settled refresh gets a
-        // new snapshot; otherwise the old totals mask newer session events.
-        stats: undefined,
+        // The last good `get_session_stats` reading stays on screen. Pi's
+        // totals only grow for this session file, so the snapshot is a floor,
+        // not stale news; dropping it here let the line fall back to the
+        // transcript until the first new read, which is how a 40M-token
+        // conversation showed 30M the moment its next prompt started.
         retry: undefined,
         // A new run supersedes whatever the last one left behind: the row is
         // working again, so there is nothing left to notice.
@@ -11092,9 +11098,9 @@ function handleEvent(
         const mintsRun = (!before.runId && !before.attached) ||
           before.phase === 'idle' || before.settled
         set((state) => ({
-          // A prompt can start before `agent_start`; invalidate the same
-          // cached snapshot here so transcript usage stays current.
-          stats: undefined,
+          // `stats` deliberately stays: the prompt starts a run before
+          // `agent_start` sometimes, and the last Pi reading is still this
+          // session's cumulative total. The next answer's read updates it.
           // The prompt is in the conversation: whatever the folder queue said
           // about it is history. A clear event that never arrives (a queue entry
           // dropped while this thread was off screen) must not leave the row

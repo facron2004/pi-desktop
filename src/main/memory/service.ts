@@ -413,9 +413,14 @@ export class MemoryService extends EventEmitter {
       // has. `reuse` still enumerates the folders, so a conversation created
       // elsewhere is found; only an append waits for the next walk, and this is
       // background learning. Tests inject `deps.list` for their own library.
+      // `hideScratch`: a harness fixture or Pi's own runtime recorded in the OS
+      // temp folder is not something the reader wrote, so background learning
+      // leaves it out (the library's keep list is not passed here: a workspace
+      // under temp is rare, and learning from fixtures is worse than skipping
+      // one).
       listed = this.deps.list
         ? await this.deps.list()
-        : await listSessions(undefined, undefined, { reuse: true })
+        : await listSessions(undefined, undefined, { reuse: true, hideScratch: true })
     } catch (error) {
       if (automaticBatchCancelled()) return { ok: true, added: 0, skipped: 'Automatic memory generation was cancelled' }
       return {

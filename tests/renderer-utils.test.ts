@@ -27,6 +27,11 @@ import {
   writeToolOpen
 } from '../src/renderer/src/lib/view-state'
 import { fileTone, languageOf } from '../src/renderer/src/lib/files'
+import {
+  promptFoldHeight,
+  promptOverflows,
+  USER_PROMPT_FOLD_LINES
+} from '../src/renderer/src/lib/user-prompt-fold'
 
 test('file tone and syntax lookup treat prototype property names as ordinary filenames', () => {
   assert.equal(fileTone('constructor'), 'plain')
@@ -457,4 +462,22 @@ test('isToday is a calendar-day test, not a 24-hour window', () => {
   assert.equal(isToday(new Date(2026, 10, 13).getTime(), justAfterMidnight), true)
   assert.equal(isToday(undefined, justAfterMidnight), false)
   assert.equal(isToday(Number.NaN, justAfterMidnight), false)
+})
+
+test('a long prompt folds by line count, so a font-scale preset keeps the same lines', () => {
+  assert.equal(USER_PROMPT_FOLD_LINES, 16)
+  assert.equal(promptFoldHeight(18), 288)
+  // Exactly the cap fits; a hair past it does not. The one-pixel tolerance
+  // absorbs subpixel line-box rounding, which would otherwise fold a prompt
+  // whose sixteenth line merely rendered at 16.4px.
+  assert.equal(promptOverflows(16 * 18, 18), false)
+  assert.equal(promptOverflows(16 * 18 + 2, 18), true)
+  // The cap moves with the line box, so the visible count stays 16 lines.
+  assert.equal(promptFoldHeight(22.5), 360)
+  assert.equal(promptOverflows(300, 22.5), false)
+  assert.equal(promptOverflows(400, 22.5), true)
+  // An unusable reading never folds: a clipped prompt with no way back is the
+  // one failure this control must not have.
+  assert.equal(promptOverflows(400, Number.NaN), false)
+  assert.equal(promptOverflows(400, 0), false)
 })

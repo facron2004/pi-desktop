@@ -52,6 +52,7 @@ import {
   truncateHydratedToolOutputs
 } from '../src/main/sessions'
 import { canonicalChildPath, canonicalKnownPath, canonicalSessionFile } from '../src/main/pi/session-file'
+import { isScratchSessionCwd } from '../src/main/scratch-path'
 import {
   EXTERNAL_CONTEXT_CHECKED_ENTRY,
   EXTERNAL_CONTEXT_CLASSIFICATION_VERSION,
@@ -607,6 +608,91 @@ test('an incremental refresh reads only the conversation it is told changed', as
   const beforeFull = getSessionListStats()
   await listSessions()
   assert.equal(getSessionListStats().metaChecks - beforeFull.metaChecks, 6, 'a full walk checks every conversation')
+})
+
+/**
+ * The reader's library leaves the OS temp folder alone.
+ *
+ * Pi's own runtime folders and a test harness that runs `pi` in a `mkdtemp`
+ * folder leave real sessions behind — a `faux` provider, `hello`/`seed`
+ * prompts, `pi-runtime-*` names — and every distinct cwd used to become a
+ * sidebar project the reader never opened. `isScratchSessionCwd` recognises
+ * the folder, and a library listing (what `sessions:list` asks for) drops
+ * those rows before the snapshot and the delta are built, so a kept listing
+ * cannot keep one and a delta reports it as removed. A caller listing on
+ * behalf of an explicit folder (the phone's project pages, the tests that
+ * fixture a whole run under temp) keeps its rows.
+ */
+test('a library listing leaves sessions recorded in the OS temp folder out', async (t) => {
+  clearSessionCache()
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-session-scratch-'))
+  const root = path.join(parent, 'sessions')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  clearSessionCache()
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+
+  const project = 'C:/scratch-library'
+  const scratchCwd = path.join(tmpdir(), 'pi-runtime-scratch-fixture')
+  const projectDir = path.join(root, encodeWorkspaceDir(project))
+  const scratchDir = path.join(root, encodeWorkspaceDir(scratchCwd))
+  mkdirSync(projectDir, { recursive: true })
+  mkdirSync(scratchDir, { recursive: true })
+  writeCacheTestSession(path.join(projectDir, 'real.jsonl'), project, [['real question', 'answer']])
+  const scratchFile = path.join(scratchDir, 'fixture.jsonl')
+  writeCacheTestSession(scratchFile, scratchCwd, [['hello', 'one']])
+
+  // The helper itself: the temp root and anything below it, and nothing that
+  // merely shares a name with it.
+  assert.equal(isScratchSessionCwd(''), false)
+  assert.equal(isScratchSessionCwd(tmpdir()), true)
+  assert.equal(isScratchSessionCwd(scratchCwd), true)
+  assert.equal(isScratchSessionCwd(`${tmpdir()}-not-a-child`), false)
+  assert.equal(isScratchSessionCwd(project), false)
+
+  // A caller that names no library (a phone route, a test fixture) still sees
+  // every row; that is what keeps an explicitly opened folder working.
+  const plain = await listSessions()
+  assert.deepEqual(plain.map((session) => session.id).sort(), ['fixture', 'real'])
+  // A targeted listing is one folder a caller asked for by name; the library
+  // rule must not hide a project from the door that opens it explicitly.
+  assert.deepEqual((await listSessions(scratchCwd)).map((session) => session.id), ['fixture'])
+
+  // The non-library listing above filled the kept snapshot with both rows.
+  // A library delta must drop the fixture and say so, and its total must agree
+  // with the filtered list the renderer holds.
+  const delta = await listSessions(undefined, undefined, { changed: [], delta: true, hideScratch: true })
+  assert.deepEqual(delta.changed, [])
+  assert.equal(delta.total, 1)
+  assert.deepEqual(delta.removed, [scratchFile])
+
+  // The library: the project row is there, the fixture is not.
+  const library = await listSessions(undefined, undefined, { hideScratch: true })
+  assert.deepEqual(library.map((session) => session.id), ['real'])
+
+  // A delta that re-reads the fixture (a harness writes into it while the app
+  // runs) must not hand the renderer a row the library does not hold.
+  const touched = await listSessions(undefined, undefined, {
+    changed: [scratchFile],
+    delta: true,
+    hideScratch: true
+  })
+  assert.deepEqual(touched.changed, [])
+  assert.equal(touched.total, 1)
+
+  // A folder the reader registered is kept even under the temp folder: the
+  // rule belongs to the library, and a project the reader chose is the
+  // library's. This is the keep list `sessions:list` builds from settings.
+  const kept = await listSessions(undefined, undefined, {
+    hideScratch: true,
+    scratchKeep: [scratchCwd]
+  })
+  assert.deepEqual(kept.map((session) => session.id).sort(), ['fixture', 'real'])
 })
 
 /**
@@ -4246,6 +4332,71 @@ test('a delta request answers the whole list when the kept listing cannot serve 
   const answered = await ipc._invoke('sessions:list', {}, undefined, { changed: [], delta: true })
   assert.equal(Array.isArray(answered), true, 'a cold delta request answers the whole list')
   assert.equal((answered as unknown[]).length, 1)
+})
+
+/**
+ * The renderer's listing is the one that asks the library rule for.
+ *
+ * `hideScratch` is an option on the listing, so a caller has to pass it; the
+ * sidebar only ever sees what `sessions:list` answers. A refactor that dropped
+ * the flag at the handler would bring every `pi-runtime-*` fixture back as a
+ * project while all the helper tests stayed green — this invokes the real
+ * handler over both shapes (full list and delta) to pin the wiring.
+ */
+test('sessions:list is the library door: the OS temp folder stays out of it', async (t) => {
+  clearSessionCache()
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-library-door-'))
+  const root = path.join(parent, 'sessions')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+  const projectDir = path.join(root, encodeWorkspaceDir('C:/library-door'))
+  const scratchCwd = path.join(tmpdir(), 'pi-runtime-library-door')
+  const scratchDir = path.join(root, encodeWorkspaceDir(scratchCwd))
+  // A registered workspace under the temp folder is a project the reader
+  // chose; the handler's keep list must not hide its conversations.
+  const chosenCwd = path.join(tmpdir(), 'pi-runtime-chosen-project')
+  const chosenDir = path.join(root, encodeWorkspaceDir(chosenCwd))
+  mkdirSync(projectDir, { recursive: true })
+  mkdirSync(scratchDir, { recursive: true })
+  mkdirSync(chosenDir, { recursive: true })
+  writeCacheTestSession(path.join(projectDir, 'kept.jsonl'), 'C:/library-door', [['kept', 'answer']])
+  writeCacheTestSession(path.join(scratchDir, 'fixture.jsonl'), scratchCwd, [['hello', 'one']])
+  writeCacheTestSession(path.join(chosenDir, 'chosen.jsonl'), chosenCwd, [['chosen', 'answer']])
+
+  const ipc = ipcMain as unknown as {
+    _reset: () => void
+    _invoke: (channel: string, event: unknown, ...args: unknown[]) => Promise<unknown>
+  }
+  ipc._reset()
+  registerIpc({
+    supervisor: {},
+    settings: {
+      get: () => ({
+        externalChatFolder: undefined,
+        activeWorkspaceId: null,
+        workspaces: [{ id: 'chosen', path: chosenCwd }]
+      })
+    },
+    getWindow: () => null,
+    terminals: {}
+  } as unknown as IpcContext)
+
+  const full = (await ipc._invoke('sessions:list', {}, undefined)) as { id: string }[]
+  assert.deepEqual(full.map((session) => session.id).sort(), ['chosen', 'kept'])
+
+  const delta = (await ipc._invoke('sessions:list', {}, undefined, {
+    changed: [],
+    delta: true
+  })) as { changed: unknown[]; total: number }
+  assert.equal(Array.isArray(delta), false, 'the answer is the delta shape')
+  assert.equal(delta.total, 2)
+  assert.deepEqual(delta.changed, [])
 })
 
 /**

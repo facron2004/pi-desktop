@@ -489,6 +489,55 @@ test('the projectless chats folder is never a project', () => {
   }
 })
 
+test('a project auto-registered from a session under the OS temp folder is debris', () => {
+  const fileName = `settings-scratch-workspace-${process.pid}.json`
+  const scratch = path.join(tmpdir(), 'pi-runtime-1798033689518-test')
+  const ordered = path.join(tmpdir(), 'pi-runtime-suite-1798033690366-test', 'other')
+  // The auto-registration `projectSettingsPatch` writes when a conversation in
+  // an unknown folder is opened; a folder the reader picked themselves wears a
+  // generated id instead.
+  const auto = workspace('session-01a2a328', scratch, 500)
+  const picked = workspace(
+    '8d1c2f40-9a3b-4c5d-8e7f-0123456789ab',
+    path.join(tmpdir(), 'a-folder-the-reader-chose'),
+    400
+  )
+  const alpha = workspace('alpha', 'C:/alpha', 100)
+  writeFileSync(
+    settingsFile(fileName),
+    JSON.stringify({
+      workspaces: [auto, picked, alpha],
+      activeWorkspaceId: auto.id,
+      projectOrder: [scratch, ordered, 'C:/alpha', picked.path],
+      hiddenProjects: []
+    }),
+    'utf8'
+  )
+  try {
+    const store = new SettingsStore(fileName)
+    const settings = store.get()
+    // Opening a fixture conversation used to register the folder the harness
+    // ran `pi` in, so a run of Pi's upstream suite left `pi-runtime-*` projects
+    // in the sidebar. The auto-registered row is dropped (and the order with
+    // it); a folder the reader picked is kept wherever it is.
+    assert.deepEqual(settings.workspaces.map((item) => item.id), [picked.id, 'alpha'])
+    assert.equal(settings.activeWorkspaceId, null)
+    // A path a kept workspace owns keeps its place; a path nothing owns is debris.
+    assert.deepEqual(settings.projectOrder, ['C:/alpha', picked.path])
+
+    // The read is where the migration happens; the next write persists it.
+    store.patch({ language: 'zh' })
+    const saved = JSON.parse(readFileSync(settingsFile(fileName), 'utf8')) as {
+      workspaces: { id: string }[]
+      projectOrder: string[]
+    }
+    assert.deepEqual(saved.workspaces.map((item) => item.id), [picked.id, 'alpha'])
+    assert.deepEqual(saved.projectOrder, ['C:/alpha', picked.path])
+  } finally {
+    rmSync(settingsFile(fileName), { force: true })
+  }
+})
+
 test('a workspace added later joins at the end', () => {
   const alpha = workspace('alpha', 'C:/alpha', 9000)
   const beta = workspace('beta', 'C:/beta', 100)

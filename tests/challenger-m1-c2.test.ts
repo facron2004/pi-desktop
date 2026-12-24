@@ -553,12 +553,31 @@ test('project file and text searches stop when their renderer is destroyed', asy
     writeFileSync(path.join(tempDir, 'match-file.txt'), 'needle text', 'utf8')
     const sessionDir = path.join(sessionRoot, 'workspace')
     mkdirSync(sessionDir, { recursive: true })
+    // The header cwd is synthetic on purpose: the library (and the search over
+    // it) leaves a conversation recorded under the OS temp folder out, and the
+    // search below must still answer for this one. The scratch file beside it
+    // pins the other half — its text is a hit the sidebar must not be handed.
     writeFileSync(path.join(sessionDir, 'session.jsonl'), [
-      JSON.stringify({ type: 'session', version: 3, id: 'session-1', cwd: tempDir }),
+      JSON.stringify({ type: 'session', version: 3, id: 'session-1', cwd: 'C:/destroyed-window-search' }),
       JSON.stringify({
         type: 'message',
         id: 'message-1',
         message: { role: 'user', content: [{ type: 'text', text: 'needle in a session' }] }
+      })
+    ].join('\n') + '\n', 'utf8')
+    const scratchDir = path.join(sessionRoot, 'scratch')
+    mkdirSync(scratchDir, { recursive: true })
+    writeFileSync(path.join(scratchDir, 'session.jsonl'), [
+      JSON.stringify({
+        type: 'session',
+        version: 3,
+        id: 'session-2',
+        cwd: path.join(tempDir, 'pi-runtime-fixture')
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'message-2',
+        message: { role: 'user', content: [{ type: 'text', text: 'needle in a fixture' }] }
       })
     ].join('\n') + '\n', 'utf8')
 

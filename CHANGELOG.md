@@ -1,5 +1,28 @@
 # 更新日志
 
+## v0.17.7 · 2026-12-24
+
+本版把临时目录里的测试/运行时会话挡在项目列表之外，为超长提问加上固定高度的折叠，并修正用量行的轮次与总量：轮次和步数跟随屏幕上的会话，运行开始时累计用量不再回退。
+
+### 侧栏与项目
+
+- **临时目录不是项目**：Pi 上游测试套件在 `%TEMP%` 里直接跑 vitest 时，会把 `faux` provider 的会话写进真实的 `~/.pi/agent/sessions`；桌面按 cwd 建项目，于是每个 `pi-runtime-*` / `pi-2860-*` 夹具都成了侧栏里的项目。新增 `isScratchSessionCwd`（`src/main/scratch-path.ts`）：OS 临时目录及其 `realpath` 都算 scratch，盘符根、包含用户主目录或启动目录的「临时目录」不信任（规则失效时宁可不隐藏）。`sessions:list` 传入 `hideScratch`，在 `readListedMetas` 的 `reuse.seen`/`onFresh` 之前过滤，delta 会把它报成 removed；对话搜索命中同样过滤，后台记忆学习跳过；已注册的工作区与无项目聊天在保留名单里，显式打开文件夹的列表（手机项目页、测试）不受影响。
+- **设置里的残留一并清掉**：打开过这些行会把文件夹注册成 `session-<id>` 工作区；`SettingsStore.read` 现在会丢掉这种 scratch 工作区，以及没有归属工作区的 `projectOrder` 路径；手动选择的项目保留。运行 Pi 上游套件时请设置 `PI_CODING_AGENT_SESSION_DIR`。
+
+### 对话
+
+- **超长提问折叠**：读者粘贴的长 brief 会占满整个屏幕，把回答和输入框挤出视野。用户消息正文（附件和操作行不受影响）固定显示 `USER_PROMPT_FOLD_LINES`（16）行，底部渐隐，`Show more` / `Show less` 展开或收回；展开状态按「会话 + 消息」记在 view-state，切换页面再回来仍保持；行数以内联的 `--user-msg-fold-lines` 交给样式表，字号预设下可见行数不变；测量用 ResizeObserver，只有内容真的溢出才出现按钮，读不到尺寸时永不折叠（避免没有回头路的裁剪）。编辑器不折叠。
+
+### 用量与统计
+
+- **轮次/步数跟随屏幕上的会话**：Pi 的 `get_session_stats.userMessages` 遍历整个会话文件的所有条目（包括编辑掉/分叉掉的分支），于是 4 轮的对话在用量行上显示 6 轮，而左侧回合条只有 4 个刻度。现在转录完整时以转录为准（和回合条同源），只有转录是被截断的历史尾部才回退到 Pi 的整文件计数，并继续减去已送达的 steer；步数同理。
+- **累计用量不再回退**：`agent_start` 和用户 `message_start` 不再清空 `stats`，Pi 的用量对同一会话文件只增不减，快照是下限，下一次回答/工具结果读取继续推高。修复了 40M 用量在下一轮开始时掉到 30M 的回落。
+
+### 工程
+
+- 新增 `src/main/scratch-path.ts` 与 `src/renderer/src/lib/user-prompt-fold.ts`；`tests/sessions-cache.test.ts`、`tests/settings.test.ts`、`tests/challenger-m1-c2.test.ts`、`tests/session-metrics.test.ts`、`tests/run-state.test.ts`、`tests/view-state.test.ts`、`tests/renderer-utils.test.ts`、`tests/ux-visual-wave2.test.ts` 补充用例。
+- 版本号升至 **0.17.7**；内置 Pi 保持 **1.11.0**。
+
 ## v0.17.6 · 2026-12-23
 
 本版把蜂群页面重做成一块调度控制台，并让蜂群成员的 token 计入会话用量、输出速度改为整个会话的平均值；渲染层重载后能直接附着仍在运行的 Pi，运行时钟与用量配对不再错乱；侧栏按创建时记录的 PR 页面读取跨仓库的拉取请求；对话菜单的二级菜单改为弹出卡片，产物行改为带预览的卡片。
