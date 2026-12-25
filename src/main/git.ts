@@ -7,7 +7,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { applyPatch as applyTextPatch, createTwoFilesPatch, diffLines, OMIT_HEADERS } from 'diff'
 import { TURN_UNDO_FILE_BYTES, TURN_UNDO_TOTAL_BYTES, type TurnUndoEdit, type TurnUndoFile, type TurnUndoPreview } from '@shared/turn-undo'
-import { readGitObject } from './git-objects'
+import { readGitObject, warmGitObjects } from './git-objects'
 import type {
   GitBranch,
   GitBranches,
@@ -546,6 +546,10 @@ export async function readLineCounts(root: string): Promise<Record<string, { add
     task = readHeadNumstat(root)
       .then(diff => readWorkingTreeStats(root, false, diff))
     inFlightLineCounts.set(key, task)
+    // The panels that ask for ± counts are the panels that draw diffs, so this is
+    // the reader saying "I am about to look at files": start the review's object
+    // child now, and the first file view is a warm read (see `warmGitObjects`).
+    warmGitObjects(root)
   }
   let stats
   try {
@@ -1919,6 +1923,37 @@ function parseNameStatus(raw: string): Map<string, { status: string; oldPath?: s
 }
 
 /**
+ * Split `git show --numstat --format= -M -z -p` into its rows and its patch.
+ *
+ * One invocation prints both: the NUL-framed `added\tremoved\t<path>` rows, a
+ * separator, then the unified patch — so a commit's ± counts and its patch are
+ * one process instead of two. The rows are walked positionally (a rename spends
+ * two extra NUL fields on its paths) and everything after the last row is the
+ * patch; walking rather than searching for `diff --git` keeps a *file* called
+ * `diff --git something` from being mistaken for the boundary.
+ */
+function splitNumstatAndPatch(raw: string): { rows: string; patch: string } {
+  const row = /^(?:\d+|-)\t(?:\d+|-)\t/
+  let index = 0
+  while (index < raw.length) {
+    const end = raw.indexOf('\0', index)
+    if (end < 0) break
+    const field = raw.slice(index, end)
+    if (!row.test(field)) break
+    index = end + 1
+    // A rename's row ends at its tab, and its two paths follow as own fields.
+    if (field.endsWith('\t')) {
+      const oldPathEnd = raw.indexOf('\0', index)
+      if (oldPathEnd < 0) break
+      const newPathEnd = raw.indexOf('\0', oldPathEnd + 1)
+      if (newPathEnd < 0) break
+      index = newPathEnd + 1
+    }
+  }
+  return { rows: raw.slice(0, index), patch: raw.slice(index).replace(/^[\0\n]+/, '') }
+}
+
+/**
  * Parse `git show --numstat --format= -M -z`.
  *
  * A rename is split over three NUL fields (`added\tremoved\t`, old path, new
@@ -2052,14 +2087,16 @@ export async function readCommitDetail(
       ],
       COMMIT_TIMEOUT_MS
     )
-    const numstatRead = git(root, ['show', '--numstat', '--format=', '-M', '-z', hash], COMMIT_TIMEOUT_MS)
-    const [metaAndStatus, numstat, shown] = await Promise.all([
-      metaRead,
-      numstatRead,
-      includePatch
-        ? git(root, ['show', '--no-color', '--format=', '-M', hash], COMMIT_TIMEOUT_MS)
-        : Promise.resolve<GitOutput | null>(null)
-    ])
+    // The ± counts and the patch are one read: `--numstat` prints the numbered
+    // rows, `-p` adds the unified diff after them, and `splitNumstatAndPatch`
+    // tells the two apart. Three processes became two (`--format=` keeps the
+    // commit header off the rows, so the patch starts at the separator).
+    const numstatRead = git(
+      root,
+      ['show', '--format=', '--numstat', '-M', '-z', ...(includePatch ? ['-p', '--no-color'] : []), hash],
+      COMMIT_TIMEOUT_MS
+    )
+    const [metaAndStatus, diffRead] = await Promise.all([metaRead, numstatRead])
     if (metaAndStatus.code !== 0 || !metaAndStatus.stdout.trim()) return null
 
     const firstNull = metaAndStatus.stdout.indexOf('\0')
@@ -2076,8 +2113,11 @@ export async function readCommitDetail(
     const parentHash = parts[4]?.trim().split(' ')[0] || undefined
     const body = parts.slice(5).join('\u001f').trim()
 
+    const { rows, patch: rawPatch } = includePatch
+      ? splitNumstatAndPatch(diffRead.stdout)
+      : { rows: diffRead.stdout, patch: '' }
     const statuses = parseNameStatus(nameStatusRaw)
-    const files = parseNumstatZ(numstat.stdout).map((file) => {
+    const files = parseNumstatZ(rows).map((file) => {
       const known = statuses.get(file.path)
       return {
         ...file,
@@ -2086,8 +2126,9 @@ export async function readCommitDetail(
       }
     })
 
-    const cappedPatch =
-      shown && shown.code === 0 ? capUtf8Text(shown.stdout, MAX_PATCH_BYTES) : { text: '', truncated: false }
+    const cappedPatch = diffRead.code === 0
+      ? capUtf8Text(rawPatch, MAX_PATCH_BYTES)
+      : { text: '', truncated: false }
     const patch = cappedPatch.text
     const truncated = cappedPatch.truncated
 

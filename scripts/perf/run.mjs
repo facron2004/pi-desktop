@@ -602,7 +602,7 @@ const CHECKS = [
     name: 'commit-read',
     script: 'commit-read.mjs',
     budget: 'opening a commit starts git processes the first time and none after, and the kept reading is identical',
-    baseline: '3 processes (336 ms) the first time and 0 (0 ms) after; a file inside it 1 then 0 (4 before the warm child)',
+    baseline: '2 processes (249 ms) the first time and 0 (0 ms) after — the patch rides with the ± counts — a file inside it 1 then 0 (4 before the warm child)',
     check: (data) => {
       if (!data.detail) return 'the commit detail did not run'
       if (data.detailAgain?.spawns !== 0) {
@@ -614,6 +614,47 @@ const CHECKS = [
       if (data.same?.detail !== true) return 'the cached commit detail differs from the first reading'
       if (data.same?.file !== true) return 'the cached file diff differs from the first reading'
       return null
+    }
+  },
+  {
+    name: 'commit-open',
+    script: 'commit-open.mjs',
+    budget: 'a commit open is two processes with git\'s own rows and patch, a re-open is none, and the ± counts read warms the review child so the first file view starts nothing',
+    baseline: '2 processes (249 ms) against 3, 0 on a re-open; the first file view 10 ms with 0 processes after the counts read warmed the child',
+    check: (data) => {
+      // Counts first. `first` is the whole detail: metadata with its name-status,
+      // and the ± rows with the patch in one invocation.
+      if (data.commit?.first?.spawns !== 2) {
+        return `a commit open started ${data.commit?.first?.spawns} git processes`
+      }
+      if (data.commit?.again?.spawns !== 0) {
+        return `a re-opened commit started ${data.commit?.again?.spawns} git processes`
+      }
+      if (data.commit?.metaOnly?.spawns !== 0) {
+        return `a metadata read of a kept commit started ${data.commit?.metaOnly?.spawns} git processes`
+      }
+      if (data.commit?.files?.length !== 4) return `the commit read ${data.commit?.files?.length} of four files`
+      // The child: the counts read starts it, and the view after it starts nothing.
+      if (data.review?.warmHelpers !== 1) {
+        return `the counts read started ${data.review?.warmHelpers} review children`
+      }
+      if (data.review?.firstView?.helpers !== 0) {
+        return 'the first file view started another child after the warm-up'
+      }
+      if (data.review?.firstView?.spawns !== 0) {
+        return `the first file view started ${data.review?.firstView?.spawns} git processes`
+      }
+      return null
+    },
+    describe: (data) => {
+      const commit = data.commit ?? {}
+      const review = data.review ?? {}
+      return [
+        `a commit open ${commit.first?.spawns} processes (${commit.first?.ms} ms), re-open ` +
+          `${commit.again?.spawns} (${commit.again?.ms} ms)`,
+        `the first file view ${review.firstView?.ms} ms with ${review.firstView?.spawns} processes ` +
+          `after a ${review.warmUpMs} ms warm-up`
+      ].join(', ')
     }
   },
   {

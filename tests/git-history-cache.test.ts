@@ -60,6 +60,29 @@ async function readCost<T>(read: () => Promise<T>): Promise<{ value: T; spawns: 
   return { value, spawns: getGitStats().spawns - before }
 }
 
+test('a file whose name looks like a patch header still splits into rows and patch', async () => {
+  const { root, git, cleanup } = fixture()
+  try {
+    // The rows and the patch come from one read now, and the split walks the
+    // NUL-framed rows instead of searching for `diff --git` — so a file called
+    // `diff --git …` is a file, not the start of the patch.
+    const name = 'diff --git trick.txt'
+    writeFileSync(path.join(root, name), 'only one line\n')
+    git('add', '.')
+    git('commit', '-qm', 'a name that looks like a header')
+    const hash = git('rev-parse', 'HEAD').trim()
+
+    const detail = await readCommitDetail(root, hash)
+    assert.equal(detail?.files.length, 1)
+    assert.equal(detail?.files[0]?.path, name)
+    assert.equal(detail?.files[0]?.status, 'A')
+    assert.equal(detail?.files[0]?.added, 1)
+    assert.equal(detail?.patch, git('show', '--no-color', '--format=', '-M', hash))
+  } finally {
+    await cleanup()
+  }
+})
+
 test('history retains recently used roots and pages when older readings are evicted', async () => {
   const { root, cleanup } = fixture()
   try {

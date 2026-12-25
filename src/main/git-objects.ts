@@ -308,6 +308,30 @@ export async function readGitObject(root: string, spec: string): Promise<GitObje
 }
 
 /**
+ * Start the child for a repository the reader is about to look at.
+ *
+ * A review's first file view pays the child's start-up — 169–202 ms measured,
+ * about what the `git show` it replaces costs — and every view after it 4–12 ms.
+ * The panel that shows diffs asks for its ± line counts before it draws them, so
+ * that read is the moment the reader said "I am about to look at files": the
+ * child is started there, and the first click is a warm read.
+ *
+ * Nothing waits for it. A child started here is idle-stopped after a minute
+ * exactly as one started by a read is, so a reader who never opens a file pays
+ * one background process for that minute and nothing else.
+ */
+export function warmGitObjects(root: string): void {
+  if (!root) return
+  const key = process.platform === 'win32' ? root.toLowerCase() : root
+  if (helpers.has(key)) return
+  // The HEAD commit object is a few hundred bytes, and reading it is what opens
+  // the object database: the first read pays for the child's start-up itself.
+  void readGitObject(root, 'HEAD').catch(() => {
+    /* a warm-up that fails changes nothing: the next read starts its own child */
+  })
+}
+
+/**
  * Stop every child.
  *
  * Resolves once they have exited, so a caller that is about to remove a
